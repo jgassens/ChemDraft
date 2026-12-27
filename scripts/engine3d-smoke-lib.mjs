@@ -2,9 +2,11 @@
 // measures. New smokes import from here instead of copying its helpers.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { BOUNDS_PATH } from "./engine3d-conformance-lib.mjs";
+import { join } from "node:path";
+import { BOUNDS_PATH, FIXTURES_DIR } from "./engine3d-conformance-lib.mjs";
 
-export const protocolVersion = 2;
+// Engine3DProtocolVersion in packages/engine3d-api (engine3d-conformance.test.ts holds the two together).
+export const protocolVersion = 3;
 export const commitRequestId = "req_commit";
 
 const desktopRequire = createRequire(new URL("../apps/desktop/package.json", import.meta.url));
@@ -284,6 +286,84 @@ export function appSeededFixture(fixture, bondLength = 1.45) {
     }];
   }));
   return { ...fixture, coords3dByAtomId };
+}
+
+const HYDROGEN_SEEDS_PATH = join(FIXTURES_DIR, "hydrogen-seeds.json");
+
+/** The names of the committed all-hydrogen seeds (hydrogen-seeds.json). */
+export function hydrogenSeedNames() {
+  return Object.keys(JSON.parse(readFileSync(HYDROGEN_SEEDS_PATH, "utf8")).molecules);
+}
+
+/**
+ * One committed 3D seed with every hydrogen: its atoms, bonds, coordinates and molfile, and the
+ * createSession input that opens a session on it. The coordinates are the molfile's, each moved by under
+ * 0.00005 A so that they need more digits than the engine prints for a frame. `stereoProblem(coords)`
+ * says which stereocenter `coords` inverts or which double bond it flips, or returns undefined.
+ */
+export function hydrogenSeedFixture(name, input = { keepSeed: true }) {
+  const entry = JSON.parse(readFileSync(HYDROGEN_SEEDS_PATH, "utf8")).molecules[name];
+  if (!entry) fail(`No all-hydrogen seed for ${name}.`);
+  const lines = entry.molfile.split("\n");
+  const [atomCount, bondCount] = [Number(lines[3].slice(0, 3)), Number(lines[3].slice(3, 6))];
+  const atoms = lines.slice(4, 4 + atomCount).map((line, index) => ({
+    id: `atom_${index + 1}`,
+    element: line.slice(31, 34).trim(),
+    x: Number(line.slice(0, 10)) + Math.sin(index + 1) * 4e-5,
+    y: Number(line.slice(10, 20)) + Math.sin(index + 2) * 4e-5,
+    z: Number(line.slice(20, 30)) + Math.sin(index + 3) * 4e-5
+  }));
+  const bonds = lines.slice(4 + atomCount, 4 + atomCount + bondCount).map((line, index) => ({
+    id: `bond_${index + 1}`,
+    fromAtomId: `atom_${Number(line.slice(0, 3))}`,
+    toAtomId: `atom_${Number(line.slice(3, 6))}`,
+    order: Number(line.slice(6, 9))
+  }));
+  const atomIds = atoms.map((atom) => atom.id);
+  const coords3dByAtomId = Object.fromEntries(atoms.map(({ id, x, y, z }) => [id, { x, y, z }]));
+  const neighbors = (id) => bonds.flatMap((bond) =>
+    bond.fromAtomId === id ? [bond.toAtomId] : bond.toAtomId === id ? [bond.fromAtomId] : []);
+  const cross = (a, b) => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
+  const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+  // How a stereocenter's four ligands turn: the sign their tetrahedron's volume has.
+  const handedness = (coords, id) => {
+    const [a, b, c, d] = neighbors(id).map((ligand) => normalize(subtract(coords[ligand], coords[id])));
+    return Math.sign(dot(cross(subtract(b, a), subtract(c, a)), subtract(d, a)));
+  };
+  // Which side of the double bond its two named ligands are on: positive for the same side.
+  const side = (coords, [first, from, to, second]) => {
+    const axis = normalize(subtract(coords[to], coords[from]));
+    return Math.sign(dot(cross(axis, subtract(coords[first], coords[from])), cross(axis, subtract(coords[second], coords[to]))));
+  };
+  const centers = entry.stereocenters.map((number) => `atom_${number}`);
+  const doubleBonds = entry.doubleBonds.map((numbers) => numbers.map((number) => `atom_${number}`));
+  return {
+    name,
+    atoms,
+    bonds,
+    atomIds,
+    coords3dByAtomId,
+    molfile: entry.molfile,
+    graphSignature: `atoms=${atoms.map((atom) => `${atom.id}:${atom.element}`).join("|")}`,
+    bondSignature: bonds.map((bond) => `${bond.fromAtomId}-${bond.toAtomId}:${bond.order}`).join("|"),
+    sessionInput() {
+      return {
+        molfile: this.molfile,
+        format: "molfile-v2000",
+        atomIdByMolfileIndex: atomIds,
+        graphSignature: this.graphSignature,
+        bondSignature: this.bondSignature,
+        coords3dByAtomId,
+        ...input
+      };
+    },
+    stereoProblem(coords) {
+      const inverted = centers.find((id) => handedness(coords, id) !== handedness(coords3dByAtomId, id));
+      if (inverted) return `the stereocenter ${inverted} is inverted`;
+      const flipped = doubleBonds.find((bond) => side(coords, bond) !== side(coords3dByAtomId, bond));
+      return flipped && `the double bond ${flipped[1]}-${flipped[2]} is flipped`;
+    }
+  };
 }
 
 // How far the module may sit from a release native: the `module` entry of the conformance bounds.json,

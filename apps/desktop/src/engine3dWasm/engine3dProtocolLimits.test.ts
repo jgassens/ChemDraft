@@ -26,16 +26,16 @@ describe("the Interactive 3D protocol limits", () => {
   // engine3d_log_summarizes_protocol_lines_without_payloads (src-tauri/src/lib.rs)
   it("summarize protocol lines without payloads", () => {
     expect(engine3dProtocolLineSummary(
-      "{\"protocolVersion\":2,\"requestId\":\"engine3d-4\",\"type\":\"beginDrag\",\"sessionId\":\"s1\",\"atomId\":\"a1\"}"
+      "{\"protocolVersion\":3,\"requestId\":\"engine3d-4\",\"type\":\"beginDrag\",\"sessionId\":\"s1\",\"atomId\":\"a1\"}"
     )).toBe("beginDrag (engine3d-4)");
     expect(engine3dProtocolLineSummary(
-      "{\"protocolVersion\":2,\"requestId\":\"engine3d-4\",\"sessionId\":\"s1\",\"type\":\"response\",\"ok\":true}"
+      "{\"protocolVersion\":3,\"requestId\":\"engine3d-4\",\"sessionId\":\"s1\",\"type\":\"response\",\"ok\":true}"
     )).toBe("response ok (engine3d-4)");
     expect(engine3dProtocolLineSummary(
-      "{\"protocolVersion\":2,\"requestId\":\"engine3d-5\",\"sessionId\":\"s1\",\"type\":\"response\",\"ok\":false,\"error\":\"Unknown dragged atom id.\"}"
+      "{\"protocolVersion\":3,\"requestId\":\"engine3d-5\",\"sessionId\":\"s1\",\"type\":\"response\",\"ok\":false,\"error\":\"Unknown dragged atom id.\"}"
     )).toBe("response failed: Unknown dragged atom id. (engine3d-5)");
     const coordinates = engine3dProtocolLineSummary(
-      "{\"protocolVersion\":2,\"requestId\":\"engine3d-6.event\",\"sessionId\":\"s1\",\"type\":\"event\",\"eventType\":\"coordinatesChanged\",\"coordinateRevision\":7,\"reason\":\"settle\",\"coords3dByAtomId\":{\"a1\":{\"x\":1.25,\"y\":0,\"z\":0}}}"
+      "{\"protocolVersion\":3,\"requestId\":\"engine3d-6.event\",\"sessionId\":\"s1\",\"type\":\"event\",\"eventType\":\"coordinatesChanged\",\"coordinateRevision\":7,\"reason\":\"settle\",\"coords3dByAtomId\":{\"a1\":{\"x\":1.25,\"y\":0,\"z\":0}}}"
     );
     expect(coordinates).toBe("event coordinatesChanged reason=settle (engine3d-6.event)");
     expect(coordinates).not.toContain("1.25");

@@ -43,7 +43,10 @@ const USAGE = "usage: node scripts/smoke-web-demo.mjs [--url <address>] [--brows
 
 const ASPIRIN = "CC(=O)Oc1ccccc1C(=O)O";
 const INSPECTOR = "core.molecularInspector";
-const SIZES = [[1440, 780], [1280, 640], [1024, 700]];
+const SIZES = [[1440, 780], [1280, 640], [1024, 700], [900, 700]];
+// 900x700 is the smallest window that starts the demo. The Main toolbar may not fit there, so at that size only the
+// demo bar is measured against the menus and tabs.
+const BAR_ONLY_SIZE = [900, 700];
 /** What the status line says once Interactive 3D's engine has answered (apps/desktop/src/interactive3dStatus.ts). */
 const INTERACTIVE_3D_READY = "Drag empty space to rotate";
 /** The panel of the built-in NMR predictor, and what the page shows while the plugin loads. */
@@ -440,7 +443,7 @@ const measureNmrPanel = `(() => {
   if (!panel) return { error: "the NMR panel is not on the page" };
   const rect = element => element.getBoundingClientRect();
   const box = rect(panel), report = panel.querySelector('.plugin-report'), title = rect(panel.querySelector('.plugin-panel-title'));
-  const bar = [...document.querySelectorAll('aside[aria-label="Browser demo"] :is(span, a)')].filter(e => rect(e).width > 0 && rect(e).height > 0);
+  const bar = [...document.querySelectorAll('aside[aria-label="Browser demo"] :is(span, a, button)')].filter(e => rect(e).width > 0 && rect(e).height > 0);
   const inner = rect(report);
   return {
     box: [box.left, box.top, box.right, box.bottom].map(Math.round), window: [innerWidth, innerHeight],
@@ -585,14 +588,35 @@ const MEASURE = `(() => {
   const buttons = [...main.querySelectorAll('button')].filter(button => !button.closest('[role=menu]') && rect(button).width > 0 && rect(button).height > 0);
   const outside = buttons.filter(button => { const r = rect(button); return r.left < -0.5 || r.top < -0.5 || r.right > width + 0.5 || r.bottom > height + 0.5; })
     .map(button => { const r = rect(button); return label(button) + ' [' + [r.left, r.top, r.right, r.bottom].map(Math.round).join(',') + ']'; });
-  const bar = [...document.querySelectorAll('aside[aria-label="Browser demo"] :is(span, a)')].filter(e => rect(e).width > 0 && rect(e).height > 0);
+  const bar = [...document.querySelectorAll('aside[aria-label="Browser demo"] :is(span, a, button)')].filter(e => rect(e).width > 0 && rect(e).height > 0);
   const under = [...document.querySelectorAll('[role=menubar] button, [role=tab], [role=tablist] button')].filter(e => !e.closest('[role=menu]') && rect(e).width > 0 && rect(e).height > 0);
   const covered = [];
   for (const item of bar) for (const other of under) {
     const a = rect(item), b = rect(other);
     if (a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5) covered.push(label(item) + ' covers ' + label(other));
   }
-  return { width, height, buttons: buttons.length, outside, covered, barItems: bar.length };
+  const historyButtons = [...document.querySelectorAll('.web-demo-history-group button')].filter(e => rect(e).width > 0 && rect(e).height > 0);
+  const titles = [...document.querySelectorAll('.menu-bar .menu-section:last-of-type .menu-section-button')];
+  const lastTitle = titles.length ? rect(titles[titles.length - 1]) : null;
+  const rightPart = [...document.querySelectorAll('.web-demo-version, .web-demo-download')].filter(e => rect(e).width > 0 && rect(e).height > 0);
+  const placeProblems = [];
+  if (!lastTitle) placeProblems.push('no last menu title');
+  for (const [index, button] of historyButtons.entries()) {
+    const r = rect(button);
+    if (lastTitle) {
+      // Undo, first in document order, stands after the last title; Redo stands after Undo.
+      const before = index === 0 ? lastTitle : rect(historyButtons[index - 1]);
+      const gap = r.left - before.right;
+      const from = index === 0 ? 'the last menu title' : label(historyButtons[index - 1]);
+      if (gap < -0.5 || gap > 24) placeProblems.push(label(button) + ' is ' + Math.round(gap) + 'px right of ' + from + ', not 0 to 24');
+      if (r.top < lastTitle.top - 0.5 || r.bottom > lastTitle.bottom + 0.5) placeProblems.push(label(button) + ' is not on the menu bar row');
+    }
+    for (const other of rightPart) {
+      const o = rect(other);
+      if (r.left < o.right - 0.5 && r.right > o.left + 0.5 && r.top < o.bottom - 0.5 && r.bottom > o.top + 0.5) placeProblems.push(label(button) + ' overlaps ' + label(other));
+    }
+  }
+  return { width, height, buttons: buttons.length, outside, covered, barItems: bar.length, historyButtons: historyButtons.length, placeProblems };
 })()`;
 
 async function main() {
@@ -737,6 +761,36 @@ async function main() {
       for (let look = 0; look < 6; look++) {
         if (look > 0) await page.sleep(100);
         if (await hintShown(page)) return "the hint came back";
+      }
+      return true;
+    });
+
+    // The bar's Undo and Redo run the app's own commands and must not take the focus from the drawing. On a Mac,
+    // Ctrl+Z also undoes (for a visitor whose browser or extension keeps Cmd+Z from the page); Control is 2 and Meta 4 in a real key event.
+    await check("the demo bar's Undo and Redo take the ring away and bring it back without taking the focus, and Ctrl+Z undoes it on a Mac", async () => {
+      const ring = n => page.waitFor(`new Set([...document.querySelectorAll('.page-stage [data-object-id]')].map(e => e.getAttribute('data-object-id'))).size === ${n}`, { timeout: 10_000, what: `${n} objects on the page` });
+      const press = async label => {
+        const point = await page.centerOf(`aside[aria-label="Browser demo"] button[aria-label="${label}"]`);
+        if (!point) throw new Error(`no ${label} button in the demo bar`);
+        await page.click(...point);
+        await page.sleep(250);
+      };
+      // The drawing area has the focus before and after: the same element, and none of the bar's.
+      await page.evaluate("window.__smokeFocus = document.activeElement, true");
+      await press("Redo");
+      await ring(1);
+      await press("Undo");
+      await ring(0);
+      const kept = await page.evaluate("document.activeElement === window.__smokeFocus && !document.activeElement.closest('aside[aria-label=\"Browser demo\"]')");
+      if (!kept) return "the focus left the drawing area after a click on the demo bar";
+      await press("Redo");
+      await ring(1);
+      if (await page.evaluate("/Mac/i.test(navigator.platform)")) {
+        await page.key("z", "KeyZ", 90, 2);
+        await ring(0);
+      } else {
+        await press("Undo");
+        await ring(0);
       }
       return true;
     });
@@ -1115,15 +1169,18 @@ async function main() {
 
     // ---- window sizes
     for (const [width, height] of SIZES) {
-      await check(`at ${width}x${height} every Main toolbar button is inside the window and the demo bar covers no menu or tab`, async () => {
+      await check(`at ${width}x${height} every Main toolbar button is inside the window and the demo bar covers no menu or tab, and Undo and Redo sit right of Help`, async () => {
         await loadFresh(page, url, { width, height });
         const measured = await page.evaluate(MEASURE);
         await shot(`size-${width}x${height}`);
         if (measured.error) return measured.error;
-        if (measured.buttons < 10) return `only ${measured.buttons} Main toolbar buttons were found`;
+        const barOnly = width === BAR_ONLY_SIZE[0] && height === BAR_ONLY_SIZE[1];
+        if (!barOnly && measured.buttons < 10) return `only ${measured.buttons} Main toolbar buttons were found`;
         if (measured.barItems < 2) return `only ${measured.barItems} items of the demo bar were found`;
-        if (measured.outside.length) return `${measured.outside.length} outside the ${measured.width}x${measured.height} window: ${measured.outside.slice(0, 4).join("; ")}`;
+        if (!barOnly && measured.outside.length) return `${measured.outside.length} outside the ${measured.width}x${measured.height} window: ${measured.outside.slice(0, 4).join("; ")}`;
         if (measured.covered.length) return measured.covered.slice(0, 4).join("; ");
+        if (measured.historyButtons !== 2) return `${measured.historyButtons} of the 2 Undo and Redo buttons are showing`;
+        if (measured.placeProblems.length) return measured.placeProblems.slice(0, 4).join("; ");
         return true;
       });
     }

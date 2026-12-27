@@ -1,6 +1,6 @@
 import { carriedElectronMarkSvgTransform } from "@chemdraft/layout-engine";
 import { useCanvasHandwritingFont } from "../../canvasHandwritingFont";
-import { type PointerEvent, useMemo } from "react";
+import { type PointerEvent, type ReactNode, useMemo } from "react";
 import type { MoleculeAtom, MoleculeObject, NativeDrawingStyle } from "@chemdraft/chem-core";
 import {
   type PageSvgElementFragment, atomLabelHaloWidthPx, atomLabelRunFontSize,
@@ -72,7 +72,8 @@ export function SpinOverlay({
   onPointerDown,
   onPointerMove,
   onPointerUp,
-  onPointerCancel
+  onPointerCancel,
+  children
 }: {
   state: Spin3dState;
   /** Charge/radical marks that follow their atoms through the spin. */
@@ -89,6 +90,8 @@ export function SpinOverlay({
   onPointerMove: (event: PointerEvent<SVGSVGElement>) => void;
   onPointerUp: (event: PointerEvent<SVGSVGElement>) => void;
   onPointerCancel: (event: PointerEvent<SVGSVGElement>) => void;
+  /** Drawn over the molecule, under the hint: an atom pull's marks. */
+  children?: ReactNode;
 }) {
   const fonts = useCanvasHandwritingFont(useMemo(() => ({
     drawingStyle, atomLabelStyles: state.atomLabelStyles, sourceMolecule: state.sourceMolecule
@@ -143,7 +146,9 @@ export function SpinOverlay({
       aria-hidden="true"
       data-spin3d-overlay="true"
       viewBox={`0 0 ${pageWidth} ${pageHeight}`}
-      style={{ position: "absolute", inset: 0, width: "100%", height: "100%", zIndex: 50, pointerEvents: "auto", cursor: "grab", touchAction: "none" }}
+      // No text selection: WebKit starts one on a drag even when pointerdown's default is prevented.
+      style={{ position: "absolute", inset: 0, width: "100%", height: "100%", zIndex: 50, pointerEvents: "auto", cursor: "grab", touchAction: "none",
+        userSelect: "none", WebkitUserSelect: "none" }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -220,6 +225,7 @@ export function SpinOverlay({
           </g>
         );
       })}
+      {children}
       <text
         x={pageWidth / 2}
         y={24}

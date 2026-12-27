@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import { createRequire } from "node:module";
-import { engineLine, resolveEngine, runModule } from "./engine3d-smoke-lib.mjs";
+import { engineLine, protocolVersion, resolveEngine, runModule } from "./engine3d-smoke-lib.mjs";
 
-const protocolVersion = 2;
 const commitRequestId = "req_commit";
 const defaultSmiles = String.raw`CCN1/C(=C\C=C\C=C\C=C\C2=[N+](C3=C(C2)C=C(C=C3)S(=O)(=O)[O-])CCCCCC(=O)O)/CC4=C1C=CC(=C4)S(=O)(=O)O`;
 const desktopRequire = createRequire(new URL("../apps/desktop/package.json", import.meta.url));

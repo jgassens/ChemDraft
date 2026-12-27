@@ -298,6 +298,17 @@ export interface OpenPluginPanelRequest extends PluginPanelIdentity {
   height?: number;
   /** @deprecated Ignored for legacy callers. Only trusted input/text selection leases take focus. */
   focus?: boolean;
+  /**
+   * Where the window opens the first time, before it has a saved place. Left out, it opens centered over the
+   * document window. "besideMain": beside the document window where there is room, else in the corner of it the
+   * floating palettes cover least, as an analysis window opens. A saved place always wins.
+   */
+  firstPlacement?: "besideMain";
+  /**
+   * The document window's page: how far down it the canvas starts (below its bars) and its own size, in CSS pixels.
+   * Sent with `firstPlacement`, whose corner inside the window then opens below the bars where the screen is high enough.
+   */
+  firstPlacementBars?: { top: number; pageWidth: number; pageHeight: number };
 }
 
 export async function openPluginPanelWindow(request: OpenPluginPanelRequest): Promise<void> {
@@ -317,7 +328,12 @@ export async function openPluginPanelWindow(request: OpenPluginPanelRequest): Pr
       panelId: pluginPanelWindowId(request.pluginId, request.panelId),
       title: request.title,
       width: request.width,
-      height: request.height
+      height: request.height,
+      // Sent only when asked for: every other panel's request stays exactly as it was.
+      ...(request.firstPlacement ? {
+        firstPlacement: request.firstPlacement,
+        ...(request.firstPlacementBars ? { firstPlacementBars: request.firstPlacementBars } : {})
+      } : {})
     }
   });
 }
@@ -338,8 +354,11 @@ async function emitPanelEvent(event: string, payload: unknown): Promise<void> {
   }
 }
 
-/** Deliver only into the recipient webview; Tauri targeted events also reach Any listeners. */
-async function publishPanelWindowEvent(targetLabel: string, event: string, payload: unknown): Promise<void> {
+/**
+ * Deliver only into the recipient webview; Tauri targeted events also reach Any listeners.
+ * Opens no window, so an open number box stays open. Desktop only: callers check the runtime.
+ */
+export async function publishPanelWindowEvent(targetLabel: string, event: string, payload: unknown): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("open_plugin_panel_window", { publication: { targetLabel, event, payload } });
 }

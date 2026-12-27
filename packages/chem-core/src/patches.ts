@@ -998,7 +998,10 @@ function updateObject(
   retainBracketIdentity(location.object, updated);
   // An edit, restyle, or move keeps the object's host identity (objectIdentity.ts).
   retainObjectIdentity(location.object, updated);
-  if (location.object.type === "molecule" && updated.type === "molecule") {
+  // Only atoms or bonds can edit the structure. A color, metadata or position change must not drop a
+  // stated count, not even one on an aromatic bond outside a ring, as an opened file can hold it.
+  const { atoms, bonds } = changes as Partial<MoleculeObject>;
+  if ((atoms !== undefined || bonds !== undefined) && location.object.type === "molecule" && updated.type === "molecule") {
     updated.atoms = clearChangedAtomHydrogenHints(location.object, updated.atoms, updated.bonds);
     // In place, so `updated` keeps the identity it was just given. Undo restores the molecule with its records.
     Object.assign(updated, withoutRemovedPartRecords(location.object, updated));

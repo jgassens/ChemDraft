@@ -51,14 +51,16 @@ export function retainedObjectMoveTargets(
   const ids = new Set(objectIds);
   // Collect once per gesture, scoped to this page. Descendant bond/atom catchers ride
   // with their paint wrapper; translating them individually would apply the delta twice.
-  // An object's chrome (in the page) and its handle copy (beside it) both ride along.
+  // An object's chrome (in the page) and its handle copy (beside it) both ride along, and so does a live 3D
+  // model, which is the picture seen.
   const owner = (element: Element) => element.getAttribute("data-object-controls") ?? element.getAttribute("data-object-chrome");
   return [...page.querySelectorAll<HTMLElement | SVGElement>(
-    ".document-object[data-object-id], [data-object-controls], [data-object-chrome], [data-page-svg-object-visual], [data-group-selection]"
+    ".document-object[data-object-id], [data-object-controls], [data-object-chrome], [data-page-svg-object-visual], [data-workshop3d-live], [data-group-selection]"
   )].filter(element => !arrowFragments?.has(element.getAttribute("data-page-svg-object-visual") ??
     owner(element) ?? element.getAttribute("data-object-id") ?? "") &&
     (ids.has(element.getAttribute("data-object-id") ??
-    owner(element) ?? element.getAttribute("data-page-svg-object-visual") ?? "") ||
+    owner(element) ?? element.getAttribute("data-page-svg-object-visual") ??
+    element.getAttribute("data-workshop3d-live") ?? "") ||
     (objectIds.length > 1 && element.hasAttribute("data-group-selection"))))
     .map(element => ({ element, svg: element.hasAttribute("data-page-svg-object-visual"),
       transform: element.getAttribute("transform"), translate: element.style.translate }));

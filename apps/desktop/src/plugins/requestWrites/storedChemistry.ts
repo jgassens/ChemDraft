@@ -19,7 +19,7 @@ const attachmentIdentity = <T extends { attachmentPoints: Anchor[] }>({ attachme
   ({ ...group, attachmentPoints: attachmentPoints.map(({ point, ...anchor }) => anchor) });
 /** Each commit notes the picture a flat drawing was last seen with. The flat drawing itself says what the molecule is. */
 const withoutSeenPicture = (compatibility: MoleculeObject["compatibility"]): MoleculeObject["compatibility"] => {
-  const record = compatibility?.unknown[flatDrawingKey];
+  const record = compatibility?.unknown?.[flatDrawingKey];
   if (!compatibility || typeof record !== "object" || record === null) return compatibility;
   const { seen: _seen, ...flatDrawing } = record as Record<string, unknown>;
   return { ...compatibility, unknown: { ...compatibility.unknown, [flatDrawingKey]: flatDrawing } };

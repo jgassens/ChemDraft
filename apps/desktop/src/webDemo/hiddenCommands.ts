@@ -27,7 +27,9 @@ export const WEB_DEMO_HIDDEN_COMMAND_IDS = [
   // Name to Structure belongs to a plugin the demo cannot install.
   "plugin.opsinNameToStructure.convert",
   // Reaction conditions need the desktop dialog window.
-  "arrow.conditions"
+  "arrow.conditions",
+  // The 3D Workshop is off in the demo, so no molecule shows a live model to draw from.
+  "structure.model3d.drawView"
 ] as const;
 
 let hidden: ReadonlySet<string> | undefined;

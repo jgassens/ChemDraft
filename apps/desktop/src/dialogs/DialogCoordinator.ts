@@ -70,6 +70,17 @@ interface Session {
   pageEnlargement?: PageEnlargementQuestion;
   pluginTextPrompt?: PluginTextPromptQuestion;
 }
+/**
+ * Whether a kind holds its document until it is answered. Every kind is listed, so that a new one does
+ * not compile until it has a choice. The others are modeless: the drawing stays usable beside them.
+ */
+export const DIALOG_HOLDS_DOCUMENT: Readonly<Record<DialogKind, boolean>> = {
+  pageEnlargement: true,
+  pageSize: false, pluginTextPrompt: false, arrangementSpacing: false, reactionConditions: false, export: false,
+  engineInstall: false, toolInstall: false, customColor: false, insertTable: false, structureTemplates: false,
+  atomProblem: false, vibeCodeGuide: false, guidedTour: false, about: false, appHandoff: false
+};
+
 /** Document-owned authority. A future modal kind can acquire an input lease here; pageSize never does. */
 export class DialogCoordinator {
   private sessions = new Map<string, Session>();
@@ -96,6 +107,8 @@ export class DialogCoordinator {
     onError(message: string): void;
     onPageEnlargementClosed?(tabId: string): void;
     onPluginTextPromptClosed?(tabId: string): void;
+    /** A dialog opened or settled, whatever its kind and however it ended. */
+    onDialogsChanged?(): void;
     onSettled?(tabId: string, reason: DialogCloseReason, kind?: DialogKind): void;
   }, private options: { readyTimeoutMs?: number } = {}) {}
 
@@ -138,6 +151,11 @@ export class DialogCoordinator {
       .catch(error => { this.subscription = undefined; throw error; });
   }
   hasOpenDialog(): boolean { return this.sessions.size > 0; }
+  /** Whether a dialog that holds this tab's document is open now. */
+  modalDialogOpen(tabId: string): boolean {
+    return [...this.sessions.values()].some(({ snapshot }) =>
+      snapshot.documentTabId === tabId && DIALOG_HOLDS_DOCUMENT[snapshot.dialogKind]);
+  }
 
   async openAbout(version: string, buildStamp: string): Promise<void> {
     return this.open("about", "about", { title: aboutCommand.title, version, buildStamp });
@@ -288,6 +306,7 @@ export class DialogCoordinator {
       frameKey: snapshot.dialogKind === "export" ? JSON.stringify(snapshot.data.frame) : undefined,
       timer: setTimeout(() => { this.owner.onError(`${title} did not become ready. Open it again to try again.`); void this.settle(session, "error"); }, this.options.readyTimeoutMs ?? 10000) };
     this.sessions.set(key, session);
+    this.owner.onDialogsChanged?.();
     if (pluginTextPrompt) pluginTextPrompt.session = session;
     const question = pageEnlargement ?? pluginTextPrompt;
     if (question?.signal) {
@@ -589,6 +608,7 @@ export class DialogCoordinator {
     clearTimeout(session.timer);
     const key = sessionKey(session.snapshot);
     if (this.sessions.get(key) === session) this.sessions.delete(key);
+    this.owner.onDialogsChanged?.();
     const question = session.pageEnlargement;
     if (question) {
       question.removeAbortListener?.();

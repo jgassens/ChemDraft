@@ -5,6 +5,7 @@ import type { ClientPoint } from "../types/canvasTypes";
 import type { ObjectContextMenuState } from "../types/selectionTypes";
 
 export function ObjectLayerContextMenu(props: {
+  model3dActions?: readonly CommandSpec[];
   rotateMoleculeAction?: CommandSpec;
   arrowActions?: readonly CommandSpec[];
   layoutActions?: readonly CommandSpec[];

@@ -22,8 +22,8 @@ import { useAutomaticTour } from "../tour/tourState";
 import { DemoBar } from "./DemoBar";
 import { DemoPaletteTitle } from "./DemoPaletteTitle";
 import { keepMainToolbarInWindow, mainToolbarZoom, measuredPanelWidths, openedPanelPositionsInWindow, toolbarPositionsInWindow, type ToolbarPositions } from "./mainToolbarFit";
-import { openWebDemoIssuePage, webDemoSaveStatus, WEB_DEMO_EXPORT_PNG_HINT, WEB_DEMO_ISSUE_URL } from "./text";
-import { useWebDemoHost, WEB_DEMO_FIRST_OBJECT_EVENT, type WebDemoHost } from "./useWebDemoHost";
+import { openWebDemoIssuePage, webDemoSaveStatus, webDemoUndoTitles, WEB_DEMO_EXPORT_PNG_HINT, WEB_DEMO_ISSUE_URL } from "./text";
+import { useWebDemoHost, WEB_DEMO_COMMAND_EVENT, WEB_DEMO_FIRST_OBJECT_EVENT, WEB_DEMO_HISTORY_EVENT, type WebDemoHost } from "./useWebDemoHost";
 
 const demo = vi.hoisted(() => ({ on: true }));
 vi.mock("./flag", () => ({ get WEB_DEMO() { return demo.on; } }));
@@ -437,6 +437,198 @@ describe("demo.html", () => {
   });
 });
 
+describe("the demo bar's Undo and Redo", () => {
+  /** The document window sends its state: a throwaway window that is mounted for it and then unmounted. */
+  const history = async (canUndo: boolean, canRedo: boolean) => {
+    const Sender = () => { useWebDemoHost(hostWith({ canUndo, canRedo })); return null; };
+    const holder = document.createElement("div");
+    const sender = createRoot(holder);
+    await act(async () => sender.render(<Sender />));
+    await act(async () => sender.unmount());
+  };
+  type Doc = { pages: { objects: unknown[] }[] };
+  function hostWith(overrides: Partial<WebDemoHost<Doc>>): WebDemoHost<Doc> {
+    const current: Doc = { pages: [{ objects: [] }] };
+    return {
+      activeDocumentTabId: "one", document: current, fileState: { dirty: false }, textOpen: false, canUndo: false, canRedo: false,
+      documentTabsRef: { current: [{ id: "one" }] }, activeDocumentTabIdRef: { current: "one" }, fileStateRef: { current: { dirty: false } },
+      parkedTab: () => undefined, savedDocumentsRef: { current: new Map() }, savedOnceTabsRef: { current: new Set() },
+      interactionSessions: { quitUnsavedBaselineDocument: () => undefined }, documentForFlush: () => current,
+      contentUnchanged: () => true, openPanelIds: [], setToolbarPositions: vi.fn(), ...overrides
+    };
+  }
+  const buttons = (host: HTMLElement) => ({
+    undo: host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')!,
+    redo: host.querySelector<HTMLButtonElement>('button[aria-label="Redo"]')!
+  });
+  const off = (button: HTMLButtonElement) => button.getAttribute("aria-disabled") === "true";
+
+  it.each([
+    ["a Mac", "macos" as const, "Undo (\u2318Z)", "Redo (\u21e7\u2318Z)"],
+    ["Windows", "windows" as const, "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"],
+    ["Linux", "linux" as const, "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"]
+  ])("words the tooltips for %s", (_name, platform, undo, redo) => {
+    expect(webDemoUndoTitles(platform)).toEqual({ undo, redo });
+  });
+
+  it("draws Redo as the mirror of Undo without a transform on the outer svg", async () => {
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const { undo, redo } = buttons(host);
+    const undoSvg = undo.querySelector<SVGSVGElement>("svg")!;
+    const redoSvg = redo.querySelector<SVGSVGElement>("svg")!;
+    // Safari ignores a transform on an outer svg, so only an inner group may carry the mirror.
+    expect(undoSvg.hasAttribute("transform")).toBe(false);
+    expect(redoSvg.hasAttribute("transform")).toBe(false);
+    expect(undoSvg.innerHTML).not.toBe(redoSvg.innerHTML);
+    expect(undoSvg.querySelector("g")?.getAttribute("transform")).toBeNull();
+    expect(redoSvg.querySelector("g")?.getAttribute("transform")).toBe("translate(14 0) scale(-1 1)");
+  });
+
+  describe("their place", () => {
+    const group = (host: HTMLElement) => host.querySelector<HTMLElement>(".web-demo-history-group")!;
+    let right = 300;
+    const addMenuBar = () => {
+      const bar = document.createElement("header");
+      bar.className = "menu-bar";
+      bar.innerHTML = '<nav><div class="menu-section"><button class="menu-section-button">File</button></div>' +
+        '<div class="menu-section"><button class="menu-section-button">Help</button></div></nav>';
+      document.body.append(bar);
+      const title = bar.querySelector<HTMLElement>(".menu-section:last-of-type .menu-section-button")!;
+      title.getBoundingClientRect = () => ({ left: right - 40, right, top: 0, bottom: 27, width: 40, height: 27, x: right - 40, y: 0, toJSON: () => ({}) });
+      return bar;
+    };
+    afterEach(() => { document.querySelector(".menu-bar")?.remove(); vi.unstubAllGlobals(); right = 300; });
+
+    it("is hidden while there is no menu bar, then follows the last title", async () => {
+      const host = await mount(<DemoBar version="1.2.6" />);
+      expect(group(host).style.visibility).toBe("hidden");
+      expect(group(host).style.left).toBe("");
+      await act(async () => { addMenuBar(); await Promise.resolve(); });
+      expect(group(host).style.visibility).toBe("");
+      expect(group(host).style.left).toBe("308px");
+    });
+
+    it("is measured at once when the menu bar is already there, and again when the window or a title changes", async () => {
+      const callbacks: (() => void)[] = [];
+      vi.stubGlobal("ResizeObserver", class { constructor(callback: () => void) { callbacks.push(callback); } observe() {} disconnect() {} });
+      addMenuBar();
+      const host = await mount(<DemoBar version="1.2.6" />);
+      expect(group(host).style.left).toBe("308px");
+      right = 420;
+      await act(async () => { callbacks.forEach((callback) => callback()); });
+      expect(group(host).style.left).toBe("428px");
+      right = 500;
+      await act(async () => { window.dispatchEvent(new Event("resize")); });
+      expect(group(host).style.left).toBe("508px");
+    });
+  });
+
+  it.each([
+    ["MacIntel", "Undo (\u2318Z)", "Redo (\u21e7\u2318Z)"],
+    ["Win32", "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"]
+  ])("shows the tooltips on the buttons (%s)", async (platform, undo, redo) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    expect([buttons(host).undo.title, buttons(host).redo.title]).toEqual([undo, redo]);
+  });
+
+  it("puts the buttons in their own group, apart from the version text and the download link, drawn without text, and unavailable until there is something to do", async () => {
+    await history(false, false);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const row = host.querySelector(".web-demo-menu-row")!;
+    expect([...host.querySelector(".web-demo-history-group")!.children]).toEqual([buttons(host).undo, buttons(host).redo]);
+    expect([...row.children].map((child) => child.className)).toEqual(["web-demo-version", "web-demo-download"]);
+    for (const button of Object.values(buttons(host))) {
+      expect(button.querySelector("svg")).not.toBeNull();
+      expect([off(button), button.disabled]).toEqual([true, false]);
+    }
+  });
+
+  it("follows the state the app sends, and a bar that mounts late gets the first state", async () => {
+    await history(true, false);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    expect([off(buttons(host).undo), off(buttons(host).redo)]).toEqual([false, true]);
+    await history(false, true);
+    expect([off(buttons(host).undo), off(buttons(host).redo)]).toEqual([true, false]);
+  });
+
+  it("keeps both on while a text field or text box is open", async () => {
+    await history(false, false);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const Open = () => { useWebDemoHost(hostWith({ textOpen: true })); return null; };
+    await mount(<Open />);
+    expect([off(buttons(host).undo), off(buttons(host).redo)]).toEqual([false, false]);
+  });
+
+  it("runs the app's Undo or Redo once per click and keeps the focus where it was", async () => {
+    await history(true, true);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const field = document.createElement("input");
+    document.body.append(field);
+    field.focus();
+    const sent: unknown[] = [];
+    const listen = (event: Event) => sent.push((event as CustomEvent<{ commandId: string }>).detail.commandId);
+    window.addEventListener(WEB_DEMO_COMMAND_EVENT, listen);
+    try {
+      for (const button of [buttons(host).undo, buttons(host).redo]) {
+        const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+        const pointer = new Event("pointerdown", { bubbles: true, cancelable: true });
+        await act(async () => { button.dispatchEvent(pointer); button.dispatchEvent(down); button.click(); });
+        expect([pointer.defaultPrevented, down.defaultPrevented]).toEqual([true, true]);
+      }
+      expect(sent).toEqual(["edit.undo", "edit.redo"]);
+      expect(document.activeElement).toBe(field);
+    } finally { window.removeEventListener(WEB_DEMO_COMMAND_EVENT, listen); field.remove(); }
+  });
+
+  it("is on while any text field has the focus, and follows the focus out of it", async () => {
+    await history(false, false);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const field = document.createElement("input");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    document.body.append(field, box);
+    try {
+      await act(async () => { field.focus(); });
+      expect([off(buttons(host).undo), off(buttons(host).redo)]).toEqual([false, false]);
+      // The element that gets the focus next decides, not the one that is leaving.
+      await act(async () => { box.focus(); });
+      expect([off(buttons(host).undo), off(buttons(host).redo)]).toEqual([true, true]);
+      await act(async () => { field.focus(); });
+      await act(async () => { field.blur(); });
+      expect([off(buttons(host).undo), off(buttons(host).redo)]).toEqual([true, true]);
+    } finally { field.remove(); box.remove(); }
+  });
+
+  it("keeps the focus on a button that becomes unavailable, and still runs nothing", async () => {
+    await history(true, false);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const { undo } = buttons(host);
+    await act(async () => { undo.focus(); });
+    expect(document.activeElement).toBe(undo);
+    await history(false, false);
+    expect(off(undo)).toBe(true);
+    expect(document.activeElement).toBe(undo);
+    expect(demoCss).toMatch(/\.web-demo-history\[aria-disabled="true"\] \{[^}]*cursor: default/);
+    expect(demoCss).toContain(':hover:not([aria-disabled="true"])');
+  });
+
+  it("does not click when unavailable", async () => {
+    await history(false, false);
+    const host = await mount(<DemoBar version="1.2.6" />);
+    const sent = vi.fn();
+    window.addEventListener(WEB_DEMO_COMMAND_EVENT, sent);
+    try { await act(async () => { buttons(host).undo.click(); buttons(host).redo.click(); }); } finally { window.removeEventListener(WEB_DEMO_COMMAND_EVENT, sent); }
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("has a visible focus ring and a place in the narrow row", () => {
+    expect(demoCss).toMatch(/\.web-demo-history:focus-visible \{[^}]*outline: 2px solid/);
+    expect(demoCss).toContain("@media (max-width: 1023px)");
+    expect(WEB_DEMO_HISTORY_EVENT).toBe("chemdraft-web-demo-history");
+  });
+});
+
 describe("the demo bar", () => {
   it("names the build, links to the app in a new tab, and drops the hint for good at the first object", async () => {
     const host = await mount(<DemoBar version="1.2.6" />);
@@ -555,7 +747,7 @@ describe("a panel that opens in the demo window, and a window that is resized", 
     const [placed, setPlaced] = useState(start);
     move = setPlaced;
     useWebDemoHost<Doc>({
-      activeDocumentTabId: "one", document: drawing, fileState: { dirty: false }, textOpen: false,
+      activeDocumentTabId: "one", document: drawing, fileState: { dirty: false }, textOpen: false, canUndo: false, canRedo: false,
       documentTabsRef: { current: [{ id: "one" }] }, activeDocumentTabIdRef: { current: "one" }, fileStateRef: { current: { dirty: false } },
       parkedTab: () => undefined, savedDocumentsRef: { current: new Map() }, savedOnceTabsRef: { current: new Set() }, interactionSessions: { quitUnsavedBaselineDocument: () => undefined },
       documentForFlush: () => drawing, contentUnchanged: () => true, openPanelIds: open, setToolbarPositions: setPlaced
@@ -880,7 +1072,7 @@ describe("the unsaved-work warning", () => {
   function host(overrides: Partial<WebDemoHost<Doc>> = {}): WebDemoHost<Doc> {
     const current = overrides.document ?? doc("a");
     return {
-      activeDocumentTabId: "one", document: current, fileState: { dirty: false }, textOpen: false,
+      activeDocumentTabId: "one", document: current, fileState: { dirty: false }, textOpen: false, canUndo: false, canRedo: false,
       documentTabsRef: { current: [{ id: "one" }, { id: "two" }] },
       activeDocumentTabIdRef: { current: "one" }, fileStateRef: { current: { dirty: false } },
       parkedTab: () => ({ document: doc(""), dirty: false }), savedDocumentsRef: { current: new Map() }, savedOnceTabsRef: { current: new Set() },

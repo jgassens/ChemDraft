@@ -8,7 +8,8 @@ import { detectDesktopShortcutPlatform } from "../keyboardShortcuts";
 import { MainWindow } from "../MainWindow";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT } from "../window-manager";
-import { isUndoOrRedoKey, keepUndoKeysInPage } from "./undoKeys";
+import { DemoBar } from "./DemoBar";
+import { isMacControlUndoKey, isUndoOrRedoKey, keepUndoKeysInPage } from "./undoKeys";
 
 const demo = vi.hoisted(() => ({ on: true }));
 vi.mock("./flag", () => ({ get WEB_DEMO() { return demo.on; } }));
@@ -332,5 +333,137 @@ describe("Undo and Redo keys in the document window", () => {
     demo.on = false;
     await mount("macos", molecules());
     expect((await press(document.body, MAC_UNDO[0]!.init)).defaultPrevented).toBe(false);
+  });
+
+  describe("Ctrl+Z and Shift+Ctrl+Z on a Mac", () => {
+    const CTRL_Z = { key: "z", code: "KeyZ", ctrlKey: true };
+    const CTRL_SHIFT_Z = { key: "Z", code: "KeyZ", ctrlKey: true, shiftKey: true };
+
+    it("undo and redo exactly once per press, from every place, and the original is canceled", async () => {
+      await twoSteps("macos");
+      const bodyCopies = bodyKeys();
+      try {
+        for (const [place, target] of places()) {
+          const undo = await press(target, CTRL_Z);
+          expect(undo.defaultPrevented, `Ctrl+Z on ${place}`).toBe(true);
+          expect([objects(), can("undo"), can("redo")], `Ctrl+Z on ${place}`).toEqual([1, "true", "true"]);
+          const redo = await press(target, CTRL_SHIFT_Z);
+          expect(redo.defaultPrevented, `Shift+Ctrl+Z on ${place}`).toBe(true);
+          expect([objects(), can("undo"), can("redo")], `Shift+Ctrl+Z on ${place}`).toEqual([0, "true", "false"]);
+        }
+        // The page body saw no copy of a key that came from the body or from a place under it, only its own bubbling.
+        expect(bodyCopies.seen.every(key => !key.ctrlKey || key.target === document.body)).toBe(true);
+      } finally { bodyCopies.stop(); }
+    });
+
+    it("hands the app one Cmd copy at the same target, and no Ctrl key", async () => {
+      await twoSteps("macos");
+      const seen: KeyboardEvent[] = [];
+      const listen = (event: Event) => { if (event instanceof KeyboardEvent && event.key.toLowerCase() === "z") seen.push(event); };
+      const target = canvas();
+      window.addEventListener("keydown", listen);
+      try {
+        await press(target, CTRL_Z);
+        expect(seen).toHaveLength(1);
+        expect(seen[0]).toMatchObject({ metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, key: "z" });
+        expect(objects()).toBe(1);
+      } finally { window.removeEventListener("keydown", listen); }
+    });
+
+    it("works from a dropdown through the body copy, one step per press", async () => {
+      await twoSteps("macos");
+      await press(control("select"), CTRL_Z);
+      expect(objects()).toBe(1);
+      await press(control("checkbox"), CTRL_SHIFT_Z);
+      expect(objects()).toBe(0);
+    });
+
+    it.each(["text", "number"])("changes nothing in a %s field", async kind => {
+      await twoSteps("macos");
+      const field = control(kind);
+      for (const init of [CTRL_Z, CTRL_SHIFT_Z]) expect((await press(field, init)).defaultPrevented).toBe(false);
+      expect(objects()).toBe(0);
+      const area = document.createElement("textarea");
+      document.body.append(area); added.push(area);
+      expect((await press(area, CTRL_Z)).defaultPrevented).toBe(false);
+    });
+
+    it("ignores Ctrl+Option+Z, Ctrl+Cmd+Z and other letters", async () => {
+      await twoSteps("macos");
+      for (const init of [{ ...CTRL_Z, altKey: true }, { ...CTRL_Z, metaKey: true }, { key: "y", code: "KeyY", ctrlKey: true }]) {
+        const event = await press(document.body, init);
+        expect(objects(), JSON.stringify(init)).toBe(0);
+        expect(event.defaultPrevented, JSON.stringify(init)).toBe(false);
+      }
+    });
+
+    it.each(["windows", "linux"] as const)("changes nothing on %s", async platform => {
+      await twoSteps(platform);
+      const bodyCopies = bodyKeys();
+      try {
+        // Ctrl+Z is the app's own key there, and it is not turned into any other.
+        await press(document.body, CTRL_Z);
+        expect(objects()).toBe(1);
+        expect(bodyCopies.seen).toHaveLength(1);
+        expect(isMacControlUndoKey(new KeyboardEvent("keydown", CTRL_Z), platform)).toBe(false);
+      } finally { bodyCopies.stop(); }
+    });
+
+    it("is left to the browser outside the demo", async () => {
+      demo.on = false;
+      await mount("macos", molecules());
+      expect((await press(document.body, CTRL_Z)).defaultPrevented).toBe(false);
+    });
+  });
+
+  describe("the Undo and Redo buttons in the demo bar", () => {
+    let bar: HTMLDivElement, barRoot: Root;
+    beforeEach(() => { bar = document.createElement("div"); document.body.append(bar); barRoot = createRoot(bar); });
+    afterEach(async () => { await act(async () => barRoot.unmount()); bar.remove(); });
+    const barButton = (name: string) => bar.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+    const unavailable = (name: string) => barButton(name).getAttribute("aria-disabled") === "true";
+    const click = async (name: string) => { await act(async () => barButton(name).click()); await act(async () => { await vi.dynamicImportSettled(); }); };
+
+    it("undo and redo the drawing one step per click, and the focus stays in the drawing", async () => {
+      await twoSteps("macos");
+      await act(async () => barRoot.render(<DemoBar version="1.2.6" />));
+      expect([unavailable("Undo"), unavailable("Redo")]).toEqual([false, true]);
+      const page = canvas();
+      page.tabIndex = 0;
+      page.focus();
+      await click("Undo");
+      expect([objects(), unavailable("Redo")]).toEqual([1, false]);
+      await click("Undo");
+      expect([objects(), unavailable("Undo")]).toEqual([2, true]);
+      await click("Redo");
+      expect(objects()).toBe(1);
+      expect(document.activeElement).toBe(page);
+    });
+
+    it("are unavailable with nothing to undo, and then do nothing", async () => {
+      await mount("macos", molecules());
+      await act(async () => barRoot.render(<DemoBar version="1.2.6" />));
+      expect([unavailable("Undo"), unavailable("Redo")]).toEqual([true, true]);
+      await click("Undo");
+      expect(objects()).toBe(2);
+    });
+
+    it("keep the focus in a text field when pressed", async () => {
+      await twoSteps("macos");
+      await act(async () => barRoot.render(<DemoBar version="1.2.6" />));
+      const field = document.createElement("input");
+      document.body.append(field); added.push(field);
+      field.focus();
+      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      await act(async () => { barButton("Undo").dispatchEvent(down); });
+      expect(down.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(field);
+    });
+
+    it("are not in the normal build's page", async () => {
+      demo.on = false;
+      await mount("macos", molecules());
+      expect(document.querySelector('button[aria-label="Undo"]')).toBeNull();
+    });
   });
 });

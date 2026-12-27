@@ -1,10 +1,17 @@
 /**
  * Undo and Redo keys stay in the demo page. The app claims them only when it has something to undo or redo; a key it
- * leaves alone goes to the browser, and Safari then reopens a closed tab.
+ * leaves alone goes to the browser, which may act on it (a browser can reopen a closed tab on Cmd+Z, for example).
  *
- * It cancels the browser's own action and runs no command itself. The one exception is a key from a dropdown, checkbox,
- * radio button, slider or color well: the app ignores every key whose target is an input or a select, so the page
- * passes a copy of that key on to the page body, once, and the app's own rules decide what it does. It stops no
+ * The Undo and Redo buttons, and Ctrl+Z and Shift+Ctrl+Z on a Mac outside a text field, are there for visitors whose
+ * browser or extension keeps Cmd+Z from the page. An extension that keeps websites from using keyboard shortcuts can
+ * take Ctrl+Z too; the demo does not work around that, since the visitor chose it, and the buttons always work. The app
+ * knows only Cmd on a Mac, so the original Ctrl key is canceled and the app gets one copy with Cmd in place of Ctrl, at
+ * the same target. The copy is not marked: the app looks at it like a Cmd key the visitor pressed. Cmd+Z works as
+ * before, and a text field keeps its own undo.
+ *
+ * Otherwise it cancels the browser's own action and runs no command itself. The one exception is a key from a dropdown,
+ * checkbox, radio button, slider or color well: the app ignores every key whose target is an input or a select, so the
+ * page passes a copy of that key on to the page body, once, and the app's own rules decide what it does. It stops no
  * handler and shows nothing.
  */
 import { detectShortcutPlatform, type ShortcutPlatform } from "@chemdraft/shortcut-engine";
@@ -19,13 +26,18 @@ export function isUndoOrRedoKey(event: Chord, platform: ShortcutPlatform = detec
   return key === "z" || (!mac && !event.shiftKey && key === "y");
 }
 
+/** Ctrl+Z or Shift+Ctrl+Z on a Mac, with no Cmd and no Option: a key the app does not know. */
+export function isMacControlUndoKey(event: Chord, platform: ShortcutPlatform = detectShortcutPlatform()): boolean {
+  return platform === "macos" && event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "z";
+}
+
 /** The input types that hold typed text. A checkbox, slider, color well or button has no text to undo. */
 const TEXT_INPUT_TYPES = [
   "text", "search", "email", "url", "tel", "password", "number", "date", "datetime-local", "month", "time", "week"
 ];
 
 /** Whether the key came from a field with its own text undo: a text input, a textarea or editable content. */
-function isTextField(target: EventTarget | undefined): boolean {
+export function isTextField(target: EventTarget | undefined): boolean {
   if (!(target instanceof Element)) return false;
   if (target instanceof HTMLTextAreaElement) return true;
   if (target instanceof HTMLInputElement) return TEXT_INPUT_TYPES.includes(target.type);
@@ -61,10 +73,28 @@ export function keepUndoKeysInPage(
     copies.add(copy);
     (view.document.body ?? view.document).dispatchEvent(copy);
   };
+  /** A Cmd copy of a Ctrl key. It is not marked: it is looked at like a Cmd key the visitor pressed, once. */
+  const asCommand = (original: KeyboardEvent, target: EventTarget) => {
+    const copy = new KeyboardEvent("keydown", {
+      key: original.key, code: original.code, location: original.location, repeat: original.repeat,
+      metaKey: true, ctrlKey: false, altKey: false, shiftKey: original.shiftKey,
+      bubbles: true, cancelable: true, composed: true
+    });
+    target.dispatchEvent(copy);
+  };
   const watch = (event: KeyboardEvent) => {
     // A copy we sent is not looked at again, and it must not end the watch of the key it came from.
     if (copies.has(event)) return;
     release();
+    if (isMacControlUndoKey(event, platform)) {
+      const origin = event.composedPath()[0] ?? event.target;
+      if (isTextField(origin ?? undefined) || !origin) return;
+      // The app never sees the Ctrl key: its Cmd copy (not marked) is the one press.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      asCommand(event, origin);
+      return;
+    }
     const path = event.composedPath();
     if (!isUndoOrRedoKey(event, platform) || isTextField(path[0])) return;
     // Every stop before the window. Told apart by kind: a test's global `window` is not the object in the path.

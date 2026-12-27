@@ -9,6 +9,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as oclAdapter from "@chemdraft/ocl-adapter";
+import { STORED_MODEL_HIT_SCREEN_PX } from "@chemdraft/document-workflow-core";
 import {
   Acs1996StylePreset, applyPatch, ChemDraftSyntheticStylePreset, DocumentStylePreset, RscJournalStylePreset, SketchStylePreset, stylePresetToObjectStyle,
   type ChemDraftDocument, type ChemDraftStylePreset, type DocumentObject, type MoleculeObject, type Point
@@ -1167,14 +1168,14 @@ describe("a press on a label's letters", () => {
             nearest(among.filter(({ id }) => held.includes(id)));
         };
         const name = `${JSON.stringify(places)} at ${point.x}, ${point.y}`;
-        const press = workflow.nativeLabelPressTarget({ objects }, point);
+        const press = workflow.nativeLabelPressTarget({ objects }, point, undefined, STORED_MODEL_HIT_SCREEN_PX);
         expect(press?.kind === "atom" && press.atomId, `press: ${name}`).toBe(rule(atoms));
         taken.press += 1;
         // With a bond lit there, of whichever molecule, it is that bond where no letter is drawn and no round target is.
         const lit = { objectId: objects[index % objects.length]!.id, kind: "bond", bondId: "bond", distanceToPointer: 1,
           fromAtomId: `m${index % objects.length}:head`, toAtomId: `m${index % objects.length}:carbon` } as const;
         const onlySpace = drawn.length === 0 && atoms.every((atom) => gap(atom, point) > 8);
-        const overBond = workflow.nativeLabelPressTarget({ objects }, point, lit);
+        const overBond = workflow.nativeLabelPressTarget({ objects }, point, lit, STORED_MODEL_HIT_SCREEN_PX);
         expect(overBond?.kind === "atom" ? overBond.atomId : overBond, `press on a lit bond: ${name}`).toEqual(onlySpace ? lit : rule(atoms));
         if (onlySpace) inSpace += 1;
         const others = atoms.filter((atom) => gap(atom, source) >= 4.5);
@@ -1190,7 +1191,7 @@ describe("a press on a label's letters", () => {
         const beside = { x: between(label.left - 6, label.right + 6), y: between(label.top - 6, label.bottom + 6) };
         // Between a label's first run and its last lies the space that is the label's too.
         if (labels.some(({ runs }) => runs.some((box) => inBox(box, beside)) || beside.x > runs[0]!.right && beside.x < runs.at(-1)!.left)) continue;
-        expect(workflow.nativeLabelPressTarget({ objects }, beside), name).toBeUndefined();
+        expect(workflow.nativeLabelPressTarget({ objects }, beside, undefined, STORED_MODEL_HIT_SCREEN_PX), name).toBeUndefined();
         expect(letGo(objects, source, beside), `off the letters at ${beside.x}, ${beside.y} from ${source.id}: ${name}`).toEqual(letGo(plain, source, beside));
         taken.off += 1;
       }
@@ -1630,7 +1631,7 @@ describe("a press on a label's letters", () => {
       rect.setAttribute("data-atom-id", "n");
       const hit = nativeMoleculeHitFromPointerTarget(molecule, point, box ? rect : undefined, { bondHitRadius: 8 });
       const target: workflow.NativeMoleculeDeleteTarget | undefined = hit && { objectId: molecule.id, ...hit };
-      const press = workflow.nativeLabelPressTarget({ objects: [molecule] }, point, target) ?? target;
+      const press = workflow.nativeLabelPressTarget({ objects: [molecule] }, point, target, STORED_MODEL_HIT_SCREEN_PX) ?? target;
       const name = (part: workflow.NativeMoleculeDeleteTarget | undefined) => part?.kind === "bond" ? part.bondId : part?.atomId;
       return { hover: name(target), bondTool: name(press) };
     }

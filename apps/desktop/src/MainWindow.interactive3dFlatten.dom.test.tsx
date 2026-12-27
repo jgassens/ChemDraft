@@ -201,7 +201,7 @@ describe("Interactive 3D flatten against the release natives' goldens", () => {
     vi.mocked(invoke).mockImplementation(async name =>
       name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined);
     vi.mocked(writeClipboardText).mockReset().mockResolvedValue(true);
-    window.history.replaceState(null, "", "/?agentBridge=1");
+    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -757,7 +757,7 @@ describe("Interactive 3D flatten on the WebAssembly module", () => {
     vi.mocked(invoke).mockImplementation(async name =>
       name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined);
     vi.mocked(writeClipboardText).mockReset().mockResolvedValue(true);
-    window.history.replaceState(null, "", "/?agentBridge=1");
+    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);

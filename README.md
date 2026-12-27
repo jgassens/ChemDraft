@@ -119,8 +119,9 @@ AppImage) and paste what it prints.
 
 - **Spin 3D** builds a 3D conformer with RDKit, lets you turn it with the mouse, and lays the view
   you choose back onto the page. It warns or refuses when flattening would change stereochemistry.
-- **Interactive 3D Workspace** (Structure menu) is experimental. It runs on a module built into
-  ChemDraft, using Avogadro's UFF force field, not a separate helper program.
+- **3D Workshop** (Structure menu) turns a selected molecule into a live model on the page. Turn it,
+  pull its atoms with Avogadro's UFF where the built-in engine is available, and move or resize its box.
+  The context menu chooses 2D, 3D or Both and keeps the model in the document.
 
 <p align="center">
   <img src="site/assets/spin-3d-helicene.gif" width="420" alt="Spin 3D turning a helicene out of the page in the ChemDraft Mac app">

@@ -1,17 +1,20 @@
 // A page export never crops a drawing (#655 b rounds 23 and 24). The desktop Export dialog and the CLI's
 // render-document both draw a page through `exportPageGrownToContent`, so the app and an agent cannot disagree about
-// where a page's content ends or how far the exported page grows. The measurement (`pageFitObjectVisualBounds`) is
-// the one the desktop's page fit uses, and the move (`expectedPageTranslation`) is the one its page-fit grant checks.
+// where a page's content ends or how far the exported page grows. The measurement (`pageContentBounds`, built on
+// `pageFitObjectVisualBounds`, stored 3D models included) is the one the desktop's page fit uses, and the move
+// (`expectedPageTranslation`) is the one its page-fit grant checks.
 
 import {
-  adoptDerivedDocument, applyPatch, createCustomPageLayout, createEmptyDocument, cssPxToPageSize, pageLayoutSourceUnit,
-  type Anchor, type ChemDraftDocument, type DocumentObject, type GraphicObjectData, type MechanismArrowObject, type MoleculeObject
+  MODEL3D_KEY, adoptDerivedDocument, applyPatch, createCustomPageLayout, createEmptyDocument, cssPxToPageSize, pageLayoutSourceUnit,
+  type Anchor, type ChemDraftDocument, type DocumentObject, type DocumentPage, type GraphicObjectData, type MechanismArrowObject,
+  type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
   graphicObjectVisualBounds, mechanismArrowGeometry, moleculeVisualBoundsForArrangement, objectFrameBoundsForPageFit,
-  tableVisualBoundsForArrangement, textVisualBoundsForPageFit, unionLayoutBounds, type LayoutBounds
+  storedModel3dOnPage, tableVisualBoundsForArrangement, textVisualBoundsForPageFit, transformPointForObject, unionLayoutBounds, type LayoutBounds
 } from "@chemdraft/layout-engine";
 import type { PagePoint } from "./shared";
+import { hiddenDrawingModelBounds } from "./storedModelPicks";
 
 /** The margin an export frame keeps around its content: Copy As and Content crop fit the page to the content with
  *  it, and a page export whose content has outgrown the page grows by it (`exportPageGrownToContent`). */
@@ -55,8 +58,19 @@ export function documentObjectInteractionBounds(object: DocumentObject, objects:
     }
     // First occurrence wins, as the patch engine resolves an id.
     if (!snapshot.byId) {
-      const byId = new Map<string, DocumentObject>();
-      for (const candidate of objects) if (!byId.has(candidate.id)) byId.set(candidate.id, candidate);
+      let byId = new Map<string, DocumentObject>();
+      let models = false;
+      for (const candidate of objects) {
+        if (!byId.has(candidate.id)) byId.set(candidate.id, candidate);
+        models ||= candidate.type === "molecule" && holdsStoredModel(candidate);
+      }
+      // A drawing that shows only its model has the arrow end where the model draws its atom (or the mark held
+      // there), as the page paints it.
+      const anchors = models ? storedModel3dOnPage({ ...mechanismBoundsPage, objects: [...objects] })?.anchorPage.objects : undefined;
+      if (anchors && anchors !== objects) {
+        byId = new Map();
+        for (const candidate of anchors) if (!byId.has(candidate.id)) byId.set(candidate.id, candidate);
+      }
       snapshot.byId = byId;
     }
     const byId = snapshot.byId;
@@ -91,7 +105,21 @@ export function documentObjectInteractionBounds(object: DocumentObject, objects:
     snapshot.bounds.set(object, bounds);
     return bounds;
   }
+  // A molecule shown as its model alone is measured by the model, not by the drawing it hides.
+  const model = object.type === "molecule" ? hiddenDrawingModelBounds(object) : undefined;
+  if (model) return model;
   return { x: object.x, y: object.y, width: object.width, height: object.height };
+}
+
+/** The page-space box of painted bounds, turned about the same pivot as the object's SVG. */
+function turnedObjectBounds(object: DocumentObject, bounds: LayoutBounds): LayoutBounds {
+  if (object.rotation === 0) return bounds;
+  const points = [
+    { x: bounds.x, y: bounds.y }, { x: bounds.x + bounds.width, y: bounds.y },
+    { x: bounds.x + bounds.width, y: bounds.y + bounds.height }, { x: bounds.x, y: bounds.y + bounds.height }
+  ].map(point => transformPointForObject(object, point));
+  const x = Math.min(...points.map(point => point.x)), y = Math.min(...points.map(point => point.y));
+  return { x, y, width: Math.max(...points.map(point => point.x)) - x, height: Math.max(...points.map(point => point.y)) - y };
 }
 
 /** Drawn bounds: a graphic's art ink (`graphicObjectVisualBounds`), otherwise its interaction frame. */
@@ -99,12 +127,45 @@ export function documentObjectVisualBounds(object: DocumentObject, objects: read
   return object.type === "graphic" ? graphicObjectVisualBounds(object) : documentObjectInteractionBounds(object, objects);
 }
 
-/** What a page fit measures an object by: drawn labels, text lines, table cells, art ink. */
+/** Whether a molecule holds a stored 3D model record, current or not: one key lookup. */
+function holdsStoredModel(molecule: MoleculeObject): boolean {
+  const unknown = molecule.compatibility?.unknown;
+  return unknown !== undefined && Object.hasOwn(unknown, MODEL3D_KEY);
+}
+
+/** What the page draws of a molecule: its drawing, its stored 3D model, or both. */
+function moleculePageFitBounds(molecule: MoleculeObject): LayoutBounds {
+  const model = holdsStoredModel(molecule)
+    ? storedModel3dOnPage({ ...mechanismBoundsPage, objects: [molecule] })?.models.get(molecule) : undefined;
+  if (!model) return moleculeVisualBoundsForArrangement(molecule);
+  return model.hidesDrawing ? model.bounds : unionLayoutBounds([moleculeVisualBoundsForArrangement(molecule), model.bounds])!;
+}
+
+/**
+ * What a page fit measures an object by: drawn labels, text lines, table cells, art ink, a molecule's stored 3D model
+ * (without the drawing when the model stands in for it) and a mechanism arrow as painted, ending on such a model.
+ */
 export function pageFitObjectVisualBounds(object: DocumentObject, objects: readonly DocumentObject[]): LayoutBounds {
   return object.type === "table" ? tableVisualBoundsForArrangement(object)
     : object.type === "text" ? textVisualBoundsForPageFit(object)
-    : object.type === "graphic" || object.type === "mechanism-arrow" ? documentObjectVisualBounds(object, objects)
-      : object.type === "molecule" ? moleculeVisualBoundsForArrangement(object) : objectFrameBoundsForPageFit(object);
+    : object.type === "graphic" ? documentObjectVisualBounds(object, objects)
+    : object.type === "mechanism-arrow" ? turnedObjectBounds(object, documentObjectVisualBounds(object, objects))
+      : object.type === "molecule" ? moleculePageFitBounds(object) : objectFrameBoundsForPageFit(object);
+}
+
+/** The objects whose painted bounds count on a page, with the electron marks a stored model leaves out. */
+export function pageContentObjects(page: DocumentPage): DocumentObject[] {
+  const hiddenMarkIds = storedModel3dOnPage(page)?.hiddenMarkIds;
+  return page.objects.filter(object => object.type !== "group" && object.type !== "reaction" && !hiddenMarkIds?.has(object.id));
+}
+
+/**
+ * The bounds of what the page draws (`pageFitObjectVisualBounds` of each object), or null for an empty page.
+ * Electron marks a stored 3D model leaves out, with the drawing it stands in for, are not drawn, so not measured.
+ */
+export function pageContentBounds(page: DocumentPage): LayoutBounds | null {
+  const objects = page.objects;
+  return unionLayoutBounds(pageContentObjects(page).map(object => pageFitObjectVisualBounds(object, objects)));
 }
 
 /** Each path node of a graphic, its point and its controls, through `transformPoint`. */
@@ -188,7 +249,8 @@ export function expectedPageTranslation(object: DocumentObject, dx: number, dy: 
  * drawing, and choosing another style for the document draws the same structures larger (#655 b round 23). The page
  * grows only on the sides the content reaches past, and the content moves only when it reaches past the left or top
  * edge, every object by the same amount (`expectedPageTranslation`). Measured as a page fit measures it
- * (`pageFitObjectVisualBounds`: drawn labels, text lines, art ink). A document whose content fits every page is
+ * (`pageContentBounds`: drawn labels, text lines, art ink, stored 3D models and not the drawings or marks they stand
+ * in for). A document whose content fits every page is
  * returned as it is, so it exports at exactly its page size. Only the exported copy changes: the document, its page
  * and its undo history do not. The desktop Export dialog and the CLI's render-document both use it (round 24). A page
  * that must grow but shares its id with another page is refused with an error, since the resize could not tell them
@@ -197,8 +259,7 @@ export function expectedPageTranslation(object: DocumentObject, dx: number, dy: 
 export function exportPageGrownToContent(document: ChemDraftDocument): ChemDraftDocument {
   let grown = document;
   for (const [pageIndex, page] of document.pages.entries()) {
-    const content = unionLayoutBounds(page.objects.filter(object => object.type !== "group" && object.type !== "reaction")
-      .map(object => pageFitObjectVisualBounds(object, page.objects)));
+    const content = pageContentBounds(page);
     if (!content || (content.x >= -1e-6 && content.y >= -1e-6 && content.x + content.width <= page.width + 1e-6
       && content.y + content.height <= page.height + 1e-6)) continue;
     const outside = { left: content.x < -1e-6, top: content.y < -1e-6,

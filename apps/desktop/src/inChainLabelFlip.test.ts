@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { exportDocumentToCdx, exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { deserializeDocument, serializeDocument, type ChemDraftDocument, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { exportDocumentToSvg } from "@chemdraft/export-engine";
-import { withNativeLabelBondSides } from "@chemdraft/document-workflow-core";
+import { STORED_MODEL_HIT_SCREEN_PX, withNativeLabelBondSides } from "@chemdraft/document-workflow-core";
 import { atomLabelAtPoint, atomLabelRunAdvance, atomLabelRunClipShapes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, planMoleculeAtomLabels, planPageSvgRender } from "@chemdraft/layout-engine";
 import { elementFragments } from "@chemdraft/layout-engine/testing";
 import { inChainGroupFile, inChainGroupFiles } from "../../../packages/cdx-compat/src/labelEnds.testkit";
@@ -190,7 +190,7 @@ describe("an opened in-chain group", () => {
     // Mirrored about the atom from where the stored text's letters stand: C was at 29 px to the left of H, which was on the atom.
     expect(ink[3]!.x - ink[0]!.x).toBeGreaterThan(25);
     for (const [index, middle] of ink.entries()) {
-      expect(nativeLabelPressTarget(document.pages[0]!, middle), `letter ${index}`).toMatchObject({ kind: "atom", atomId: group.id });
+      expect(nativeLabelPressTarget(document.pages[0]!, middle, undefined, STORED_MODEL_HIT_SCREEN_PX), `letter ${index}`).toMatchObject({ kind: "atom", atomId: group.id });
       expect(atomLabelAtPoint(nativeAtomLabelPressBoxes(molecule), middle), `letter ${index}`).toMatchObject({ atomId: group.id });
     }
   });

@@ -18,11 +18,13 @@ import { planMoleculeAtomLabels, planPageSvgRender, type PageSvgElementFragment 
 import { projectedDoubleBondSides } from "./projectedDoubleBondSides";
 import {
   projectPoint,
+  quatConjugate,
   quatFromAxisAngle,
   quatIdentity,
   quatMultiply,
   quatNormalize,
   quatToViewMatrix,
+  rotateVectorByQuat,
   type Quaternion,
   type Vec3
 } from "./rotation3d";
@@ -559,6 +561,30 @@ function median(sorted: number[]): number {
   return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
 }
 
+/** One point of the conformer's frame on the page, turned about `centroid`. */
+export function projectSpinPoint(
+  point: Vec3, centroid: Vec3, matrix: ViewMatrix, placement: ScreenPlacement
+): { sx: number; sy: number; depth: number } {
+  const [px, py, depth] = projectPoint(matrix, [point[0] - centroid[0], point[1] - centroid[1], point[2] - centroid[2]]);
+  return {
+    sx: placement.centerX + px * placement.scale,
+    sy: placement.centerY - py * placement.scale, // math y-up → document y-down
+    depth
+  };
+}
+
+/**
+ * A pointer's motion on the page as a motion in the conformer's frame, in the view plane of `quat`: what an
+ * atom must move to follow the pointer. `viewOffset` (view frame, conformer units) is added before turning back.
+ */
+export function spinPageDeltaToModel(
+  quat: Quaternion, placement: ScreenPlacement, dx: number, dy: number, viewOffset: Vec3 = [0, 0, 0]
+): Vec3 {
+  const scale = placement.scale > 1e-6 ? placement.scale : 1;
+  // Page y-down → view y-up.
+  return rotateVectorByQuat(quatConjugate(quat), [dx / scale + viewOffset[0], -(dy / scale) + viewOffset[1], 0]);
+}
+
 /**
  * Project a spun conformer to screen space. Atoms are centered on the conformer
  * centroid, rotated by `quat`, orthographically projected, scaled, and placed
@@ -577,18 +603,7 @@ export function projectSpin(
 
   const atoms: SpinAtom[] = [];
   for (let i = 0; i < atomCount; i += 1) {
-    const centered: Vec3 = [
-      coords3d[i * 3] - centroid[0],
-      coords3d[i * 3 + 1] - centroid[1],
-      coords3d[i * 3 + 2] - centroid[2]
-    ];
-    const [px, py, depth] = projectPoint(matrix, centered);
-    atoms.push({
-      index: i,
-      sx: placement.centerX + px * placement.scale,
-      sy: placement.centerY - py * placement.scale, // math y-up → document y-down
-      depth
-    });
+    atoms.push({ index: i, ...projectSpinPoint(atomAt(coords3d, i), centroid, matrix, placement) });
   }
 
   const bonds: SpinBond[] = bondPairs

@@ -11,7 +11,7 @@ const session = new Module.Engine3dSession();
 const lines = session.handle(requestLine); // every line one request prints, each ending in "\n"
 session.takeDiagnostics();                 // timing text since the last call
 session.delete();
-JSON.parse(Module.buildInfo());            // {"name":"avogadro3d-wasm","version":"engine3d-module-1","sourceCommit":"…","protocolVersion":2}
+JSON.parse(Module.buildInfo());            // {"name":"avogadro3d-wasm","version":"engine3d-module-1","sourceCommit":"…","protocolVersion":3}
 ```
 
 A commit from the module reports engine `avogadro3d-wasm` / `engine3d-module-1` with the pinned
@@ -25,21 +25,25 @@ module lazily, in a worker per Interactive 3D session (AGENTS.md section 13).
 
 ## Vendored artifact
 
-The committed bytes are the `avogadro3d-wasm` artifact from `wasm-build` run **50523113613**,
+The committed bytes are the `avogadro3d-wasm` artifact from `wasm-build` run **51684825261**,
 built with `-sDYNAMIC_EXECUTION=0 -sEMBIND_AOT=1`. Its build manifest names the ChemDraft source and
 the avogadrolibs, image and Eigen pins below. This run used the two-build check: its
-`"reproducible": true` compared two whole builds in fresh containers. It built the session source
-with the direction-sweep fix to the hard-pull relaxation. Only the wasm changed. The js glue is unchanged
-from run 49015546449. The link map is not: that run's link map named
-`native/avogadro3d-sidecar/src/main.cpp.o` on line 1, and the committed file was later edited by
-hand. `link-map.txt` is now run 50523113613's artifact, byte for byte.
+`"reproducible": true` compared two whole builds in fresh containers. It built the protocol 3
+session: kept seeds, `optimizeStep`, and, in kept-seed sessions, pulls that hold the stereochemistry.
+
+Against the last vendored module (run 50523113613), the wasm changed, and in the link map only the
+order of the objects did: the component set is the same, so the license texts stay. The js glue is
+still unchanged from run 49015546449. The link map has not matched that run's since before this
+module: run 49015546449's link map named `native/avogadro3d-sidecar/src/main.cpp.o` on line 1, and
+the committed file was later edited by hand. `link-map.txt` is now run 51684825261's artifact, byte
+for byte.
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
 | `avogadro3d.js` | 48,886 | `291ce5cc5d1930325b49608f7c562d672cf27215374de27ec9b007eea0f4b2bd` |
-| `avogadro3d.wasm` | 836,583 | `4396dfab38edc1e23f1519ff6f14ffa5df0a17a58baf430ac9dc57002a7118f7` |
+| `avogadro3d.wasm` | 933,939 | `ab6b76ef358aa89075b9c4578aea9f62ae1fb64e60aa7c1a99ce30c959116313` |
 
-`link-map.txt` is the link map from run 50523113613's artifact. It lists the objects in that link.
+`link-map.txt` lists the objects in the module's link.
 `licenses/` carries the corresponding texts:
 `avogadrolibs-LICENSE.txt`, `cppoptlib-LICENSE.txt`, `Eigen-COPYING.MPL2.txt`,
 `emscripten-LICENSE.txt`, `musl-COPYRIGHT.txt`, `libcxx-LICENSE.txt`,
@@ -181,11 +185,11 @@ The job then checks, uploads, and fails on any of these:
    `await initAvogadro3dModule({ wasmBinary })` is called, and each line of
    `scripts/fixtures/engine3d-conformance/inputs/handshake.jsonl` (the ethanol createSession,
    ping, commit, dispose) goes to `Engine3dSession.handle`. Every output line must be JSON with
-   `protocolVersion` 2. All four responses must be `ok: true`, and createSession must send a
+   `protocolVersion` 3. All four responses must be `ok: true`, and createSession must send a
    `ready` event. The commit's `result.engine` must be
    `{"name":"avogadro3d-wasm","version":"engine3d-module-1","sourceCommit":"<pin>"}`, with
    `result.forceField.name` `UFF` and `avogadroBacked` true. `buildInfo()` must give that
-   engine plus `"protocolVersion":2`.
+   engine plus `"protocolVersion":3`.
 3. **Exception instructions.** binaryen's `wasm-dis` (from the image) disassembles the module,
    `packages/rdkit-adapter/vendor/RDKit_minimal.wasm` and `packages/isospec-adapter/vendor/IsoSpec.wasm`.
    A file is `exnref` if an instruction line starts with `try_table`, `legacy` if one starts

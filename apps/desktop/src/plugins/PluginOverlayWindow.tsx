@@ -202,13 +202,13 @@ export function PluginOverlayWindow({ windowId, transport, acknowledgeFirstPaint
   // (`overlayChatKeys`). The chat window is an ordinary key window, outside the panels' input lease: its focus is
   // granted at once and no native lease events come.
   useEffect(() => installPluginPanelInputFocus(document.body, async editing => editing, undefined, async () => () => undefined,
-    undefined, undefined, overlayChatKeys.keepsKey, overlayControlCommand(field => {
+    undefined, undefined, { keepsKey: overlayChatKeys.keepsKey, controlCommand: overlayControlCommand(field => {
       if (portRef.current) portRef.current.pasteFromClipboard(field);
       // An overlay without files: the document reads the clipboard's text.
       else if (client) void client.filesRequest({ op: "paste" }).then(answer => {
         if (answer.ok && answer.text !== undefined) insertPastedText(field, { kind: "text", text: answer.text });
       });
-    })), [client]);
+    }) }), [client]);
   // Escape collapses the chat, also with nothing in it focused (the chat's own handler covers its parts), and
   // never during text composition. On a focused list it only leaves the list (closing it if it is open), as in a
   // panel, so one Escape never both closes a list and collapses the chat.

@@ -18,6 +18,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as oclAdapter from "@chemdraft/ocl-adapter";
 import type { ChemDraftDocument, MoleculeObject, Point } from "@chemdraft/chem-core";
+import { STORED_MODEL_HIT_SCREEN_PX } from "@chemdraft/document-workflow-core";
 import { hitToleranceForScale, nativeMoleculeCanvasHoverTarget } from "./interaction/hitTest";
 import { MainWindow } from "./MainWindow";
 import * as workflow from "./documentWorkflow";
@@ -311,7 +312,7 @@ describe("a key leaves the atom it acted on the target of the next key", () => {
         await hover(moved);
         const hit = nativeMoleculeCanvasHoverTarget(current(), moved, elementAt(moved), tolerance);
         // The drawing tools take an atom by its letters, or by its charge sign, before a bond.
-        const target = (tool === "tool.bond" ? workflow.nativeLabelPressTarget(current().pages[0], moved, hit) : undefined) ?? hit;
+        const target = (tool === "tool.bond" ? workflow.nativeLabelPressTarget(current().pages[0], moved, hit, STORED_MODEL_HIT_SCREEN_PX) : undefined) ?? hit;
         expect(highlight(), `${name}: lit after a move of one pixel`).toEqual(litBy(target));
         await key(target?.kind === "bond" ? "b" : "s");
         const keyed = molecules(current());

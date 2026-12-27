@@ -5,7 +5,9 @@ import {
   applyPatches,
   chemicalBonds,
   type ChemDraftDocument,
-  ChemDraftSyntheticStylePreset,
+  moleculeGeometryFromAtoms,
+  nativeBondLengthPx,
+  nativeSingleBondDimensions,
   type MoleculeAtom,
   type MoleculeBond,
   type MoleculeObject,
@@ -41,16 +43,9 @@ export const defaultNativeMoleculeTransform: MoleculeTransformState = {
   rotationDegrees: 0
 };
 
-export const nativeSingleBondDimensions = {
-  width: 48,
-  height: 32
-} as const;
-
-export const nativeBondLengthPx = ChemDraftSyntheticStylePreset.drawing.bondLengthPx;
+export { moleculeGeometryFromAtoms, nativeBondLengthPx, nativeSingleBondDimensions } from "@chemdraft/chem-core";
 
 export const perspectiveTemplateBoldWidthRatio = 0.136;
-
-const nativeMoleculePadding = 8;
 
 /** A 2D depiction (atoms + wedge-aware bonds) produced from a SMILES by the OCL
  *  adapter's `depictSmiles2D`. Kept structural so this module never imports the
@@ -743,22 +738,4 @@ function encloseMoleculeAround(molecule: MoleculeObject, center: { x: number; y:
   const halfWidth = Math.max(center.x - x, x + width - center.x);
   const halfHeight = Math.max(center.y - y, y + height - center.y);
   return { ...molecule, x: center.x - halfWidth, y: center.y - halfHeight, width: 2 * halfWidth, height: 2 * halfHeight };
-}
-
-export function moleculeGeometryFromAtoms(atoms: readonly MoleculeAtom[]): Pick<MoleculeObject, "x" | "y" | "width" | "height"> {
-  const xs = atoms.map((atom) => atom.x);
-  const ys = atoms.map((atom) => atom.y);
-  const minX = Math.min(...xs);
-  const maxX = Math.max(...xs);
-  const minY = Math.min(...ys);
-  const maxY = Math.max(...ys);
-  const x = minX - nativeMoleculePadding;
-  const y = minY - nativeSingleBondDimensions.height / 2;
-
-  return {
-    x,
-    y,
-    width: Math.max(nativeSingleBondDimensions.width, maxX - minX + nativeMoleculePadding * 2),
-    height: Math.max(nativeSingleBondDimensions.height, maxY - minY + nativeSingleBondDimensions.height)
-  };
 }

@@ -14,6 +14,7 @@
 
 import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
 import { distanceToSegment, inverseTransformPointForObject, nativeMoleculeRingAtPoint } from "@chemdraft/layout-engine";
+import { STORED_MODEL_HIT_SCREEN_PX, moleculeDrawingHidden, storedModelAtPoint } from "@chemdraft/document-workflow-core";
 import {
   findNativeMoleculeDeleteHit,
   findNativeMoleculeTemplateHit,
@@ -54,7 +55,8 @@ export function bondHitRadiusForScale(scale: number): number {
 
 /** The hit tolerances for the current camera scale (pointer path). */
 export function hitToleranceForScale(scale: number): NativeMoleculeHitTolerance {
-  return { bondHitRadius: bondHitRadiusForScale(scale) };
+  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  return { bondHitRadius: bondHitRadiusForScale(scale), modelHitRadius: STORED_MODEL_HIT_SCREEN_PX / safeScale };
 }
 
 const CONTEXT_STEREO_RADIUS_SCREEN_PX = 14;
@@ -71,7 +73,8 @@ export function contextStereoHits(
   // Walk from the front so exact ties follow the paint order.
   for (let index = objects.length - 1; index >= 0; index--) {
     const molecule = objects[index]!;
-    if (molecule.type !== "molecule") continue;
+    // A drawing the page shows as its 3D model alone has no parts to pick.
+    if (molecule.type !== "molecule" || moleculeDrawingHidden(molecule)) continue;
     const localPoint = inverseTransformPointForObject(molecule, point);
     const objectId = molecule.id;
     for (const atom of molecule.atoms) {
@@ -201,6 +204,28 @@ export function nativeMoleculeHitFromPointerTarget(
   return modelHit ? { ...modelHit, source: "model" } : undefined;
 }
 
+/**
+ * The one rule for what is on top where stored 3D models and drawings overlap, for a press, a double click, a right
+ * click and hover: the front-most model drawn at `point` covers every drawing below its layer. A part of its own drawing
+ * (Both) and of a drawing above it still wins. Answers the lowest layer whose drawing parts can be reached.
+ */
+function lowestReachableLayer(objects: readonly DocumentObject[], point: Point, tolerance?: NativeMoleculeHitTolerance): number {
+  return storedModelAtPoint(objects, point, tolerance?.modelHitRadius ?? STORED_MODEL_HIT_SCREEN_PX)?.layerIndex ?? 0;
+}
+
+/** Whether something drawn above `layer` takes a press at `point`: a stored model, or a part of a drawing. */
+export function canvasPointCoveredAbove(
+  objects: readonly DocumentObject[],
+  layer: number,
+  point: Point,
+  eventTarget?: EventTarget | null,
+  tolerance?: NativeMoleculeHitTolerance
+): boolean {
+  return lowestReachableLayer(objects, point, tolerance) > layer || objects.some((object, index) => index > layer &&
+    object.type === "molecule" && !moleculeDrawingHidden(object) &&
+    nativeMoleculeHitFromPointerTarget(object, point, eventTarget, tolerance) !== undefined);
+}
+
 export function nativeMoleculeCanvasHoverTarget(
   document: ChemDraftDocument,
   point: Point,
@@ -208,9 +233,10 @@ export function nativeMoleculeCanvasHoverTarget(
   tolerance?: NativeMoleculeHitTolerance
 ): NativeMoleculeDeleteTarget | undefined {
   const page = document.pages[0];
+  const lowest = lowestReachableLayer(page.objects, point, tolerance);
   const candidates = page.objects
     .map((object, layerIndex) => {
-      if (object.type !== "molecule") {
+      if (layerIndex < lowest || object.type !== "molecule" || moleculeDrawingHidden(object)) {
         return undefined;
       }
 
@@ -247,9 +273,10 @@ export function nativeMoleculeTemplateHoverTarget(
   tolerance?: NativeMoleculeHitTolerance
 ): NativeMoleculeDeleteTarget | undefined {
   const page = document.pages[0];
+  const lowest = lowestReachableLayer(page.objects, point, tolerance);
   const candidates = page.objects
     .map((object, layerIndex) => {
-      if (object.type !== "molecule") {
+      if (layerIndex < lowest || object.type !== "molecule" || moleculeDrawingHidden(object)) {
         return undefined;
       }
       const hit = findNativeMoleculeTemplateHit(object, point, tolerance);
@@ -297,7 +324,7 @@ export function templateTargetStillExists(
   const molecule = document.pages[0]?.objects.find(
     (object): object is MoleculeObject => object.id === target.objectId && object.type === "molecule"
   );
-  if (!molecule) {
+  if (!molecule || moleculeDrawingHidden(molecule)) {
     return false;
   }
   return target.kind === "atom"
@@ -397,7 +424,7 @@ export function resolveSelectionHit(
   const page = document.pages[0];
   const candidates = page.objects
     .flatMap((object, layerIndex) => {
-      if (object.type !== "molecule") {
+      if (object.type !== "molecule" || moleculeDrawingHidden(object)) {
         return [];
       }
       const ring = nativeMoleculeRingAtPoint(object, point);

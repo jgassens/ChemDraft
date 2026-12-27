@@ -1,4 +1,5 @@
 /** Words the demo shows from more than one place. Imports nothing from the app (see `flag.ts`). */
+import { detectShortcutPlatform, type ShortcutPlatform } from "@chemdraft/shortcut-engine";
 
 /** "ChemDraft 1.2.6 preview": the label is empty once that version is released (`vite.demo.config.ts`). */
 export function webDemoVersionText(version: string): string {
@@ -60,4 +61,10 @@ export function openWebDemoIssuePage(): string {
   // With "noopener" the browser returns no window, so a blocked pop-up cannot be told apart here.
   window.open(WEB_DEMO_ISSUE_URL, "_blank", "noopener,noreferrer");
   return `Opening the ChemDraft issue page in a new tab. If it did not open, go to ${WEB_DEMO_ISSUE_URL}`;
+}
+
+/** The tooltips of the demo bar's Undo and Redo: the Mac key names on a Mac, the Ctrl names elsewhere. */
+export function webDemoUndoTitles(platform: ShortcutPlatform = detectShortcutPlatform()): { readonly undo: string; readonly redo: string } {
+  if (platform === "macos") return { undo: "Undo (\u2318Z)", redo: "Redo (\u21e7\u2318Z)" };
+  return { undo: "Undo (Ctrl+Z)", redo: "Redo (Ctrl+Y)" };
 }

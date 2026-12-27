@@ -10,6 +10,7 @@ import {
   planNativeArtVisual,
   isPatrickHandFont,
   type LayoutBounds,
+  type Model3dPaper,
   type PageSvgAttributeValue,
   type PageSvgFragment
 } from "@chemdraft/layout-engine";
@@ -116,7 +117,8 @@ export function exportDocumentToSvg(document: ChemDraftDocument, options: SvgExp
   const missingPictures = page.objects.filter((object) => object.type === "graphic" && object.graphicKind === "image" && !object.data.image && object.data.imageHref === undefined);
   const missingIds = new Set(missingPictures.map((object) => object.id));
   const plan = planPageSvgRender({ ...page, objects: page.objects.filter((object) => !missingIds.has(object.id)) }, {
-    directElectronMarkEditing: options.directElectronMarkEditing
+    directElectronMarkEditing: options.directElectronMarkEditing,
+    paper: model3dPaper(options.background)
   });
   const images = new Map(page.objects.filter((object) => object.type === "graphic" && object.graphicKind === "image" && object.data.image)
     .map((object) => [object.id, object]));
@@ -202,6 +204,23 @@ export function exportDocumentToSvg(document: ChemDraftDocument, options: SvgExp
   if (warningMarkup) writer.append(`\n${warningMarkup}`);
   writer.append("\n</svg>");
   return { format: "svg", contents: writer.contents(), warnings };
+}
+
+/** What stored 3D models fade toward: the page background, over white where it lets light through. */
+function model3dPaper(background = "#ffffff"): Model3dPaper {
+  const hex = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(background.trim()) ? background.trim().slice(1) : undefined;
+  const digits = hex && (hex.length < 6 ? hex.replace(/./g, "$&$&") : hex);
+  const rgb = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/i.exec(background.trim());
+  const parts = digits ? [0, 2, 4, 6].map(at => parseInt(digits.slice(at, at + 2) || "ff", 16) / (at === 6 ? 255 : 1))
+    : rgb ? [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), Number(rgb[4] ?? 1)] : [];
+  // "transparent", and any color this does not read, counts as white.
+  if (parts.length !== 4 || !parts.every(Number.isFinite)) return { color: "#ffffff", dark: false };
+  const alpha = Math.min(1, parts[3]!);
+  const [r, g, b] = parts.slice(0, 3).map(channel => Math.round(255 - alpha * (255 - Math.min(255, channel)))) as [number, number, number];
+  return {
+    color: `#${[r, g, b].map(channel => channel.toString(16).padStart(2, "0")).join("")}`,
+    dark: 0.299 * r + 0.587 * g + 0.114 * b < 128
+  };
 }
 
 function physicalPictureFrame(frame: { x: number; y: number; width: number; height: number }, pointsPerUnit: number) {

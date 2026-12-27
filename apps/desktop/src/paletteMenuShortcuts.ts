@@ -52,6 +52,7 @@ export const NATIVE_MENU_COMMAND_IDS: ReadonlySet<string> = new Set([
   "analyze.molecularProperties",
   "chemistry.validateSelection",
   "structure.openInteractive3d",
+  "structure.model3d.drawView",
   "plugins.manage",
   "plugins.vibeCodeStarter",
   aboutCommand.id,
