@@ -27,6 +27,7 @@ const same = (a: unknown, b: unknown) => stable(a) === stable(b);
 export function declaredChange(before: MoleculeObject, after: MoleculeObject, declared: DeclaredChange): string | undefined {
   for (const molecule of [before, after]) {
     if (new Set(molecule.atoms.map(atom => atom.id)).size !== molecule.atoms.length) return "the molecule has duplicate atom ids";
+    if (new Set(molecule.bonds.map(bond => bond.id)).size !== molecule.bonds.length) return "the molecule has duplicate bond ids";
   }
   const oldIds = new Set(before.atoms.map(atom => atom.id));
   if (after.atoms.filter(atom => oldIds.has(atom.id)).some((atom, i) => atom.id !== before.atoms[i]?.id)) return "the old atoms changed order";

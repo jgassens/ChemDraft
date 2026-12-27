@@ -9,7 +9,7 @@ export interface EditGraph {
   /** Element of each engine atom: the engine's own (a stand-in's element for a group label), then "H". */
   elements: readonly string[];
   /** Bonds between engine atoms with their order; added hydrogens are single bonds to their parents. */
-  bonds: readonly { a: number; b: number; order: string }[];
+  bonds: readonly { a: number; b: number; order: string; marked?: boolean }[];
   neighbors: readonly number[][];
 }
 
@@ -40,8 +40,9 @@ const RADII: Record<string, [number, number?, number?]> = {
 
 /** The normal length of a bond between two elements; undefined for an element or order without one. */
 export function bondLength(a: string, b: string, order: string): number | undefined {
+  if (!["single", "double", "triple", "aromatic"].includes(order)) return undefined;
   const k = order === "double" ? 1 : order === "triple" ? 2 : 0;
-  const r = (e: string) => RADII[e]?.[k] ?? (k ? undefined : RADII[e]?.[0]);
+  const r = (e: string) => RADII[e]?.[k];
   const [ra, rb] = [r(a), r(b)];
   if (ra === undefined || rb === undefined) return undefined;
   if (order !== "aromatic") return ra + rb;
@@ -51,13 +52,23 @@ export function bondLength(a: string, b: string, order: string): number | undefi
 
 /** How far a bond may be from its normal length, and how close two atoms may come. */
 export const BOND_TOLERANCE = 0.25;
-const SMALLEST_ANGLE_DEGREES = 50;
-const CLOSEST_WITH_HYDROGEN = 1.0;
-const CLOSEST_HEAVY = 1.8;
+// van der Waals radii in Å.
+export const VDW: Record<string, number> = {
+  H: 1.2, D: 1.2, T: 1.2, B: 1.92, C: 1.7, N: 1.55, O: 1.52, F: 1.47, Si: 2.1, P: 1.8, S: 1.8,
+  Cl: 1.75, Ge: 2.11, As: 1.85, Se: 1.9, Br: 1.85, Sb: 2.06, Te: 2.06, I: 1.98
+};
+// UFF minima in the real edit cases are 0.86 and 0.99 of the radii sum, respectively.
+const hydrogen = (e: string) => ["H", "D", "T"].includes(e);
+
+export function angleFloor(graph: EditGraph, center: number, a: number, b: number): number {
+  const near = graph.neighbors[a]!;
+  if (near.includes(b)) return 38;
+  return near.some(n => n !== center && graph.neighbors[b]!.includes(n)) ? 65 : 80;
+}
 
 /**
  * Why a shape is not sound, or undefined: a bond far from its normal length, a crushed angle, two atoms on top of
- * each other (hydrogens included), or a bond through a ring of up to eight atoms.
+ * each other (hydrogens included), or a bond through a ring of up to sixteen atoms.
  */
 export function soundShape(graph: EditGraph, shape: ArrayLike<number>): string | undefined {
   if (shape.length !== graph.elements.length * 3 || !Array.prototype.every.call(shape, Number.isFinite)) return "the shape has missing or infinite coordinates";
@@ -65,39 +76,69 @@ export function soundShape(graph: EditGraph, shape: ArrayLike<number>): string |
   for (const { a, b, order } of graph.bonds) {
     const normal = bondLength(graph.elements[a]!, graph.elements[b]!, order);
     const length = dist(shape, a, b);
-    if (normal !== undefined && Math.abs(length - normal) > BOND_TOLERANCE) {
+    if (normal === undefined) return `the bond ${name(a)}-${name(b)} has no known length`;
+    if (Math.abs(length - normal) > BOND_TOLERANCE) {
       return `the bond ${name(a)}-${name(b)} would be ${length.toFixed(2)} Å long instead of about ${normal.toFixed(2)} Å`;
     }
   }
-  const cosLimit = Math.cos((SMALLEST_ANGLE_DEGREES * Math.PI) / 180);
   for (const [center, near] of graph.neighbors.entries()) {
     for (let i = 0; i < near.length; i++) for (let j = i + 1; j < near.length; j++) {
       const [u, v] = [sub(at(shape, near[i]!), at(shape, center)), sub(at(shape, near[j]!), at(shape, center))];
+      const cosLimit = Math.cos(angleFloor(graph, center, near[i]!, near[j]!) * Math.PI / 180);
       if (dot(u, v) / (norm(u) * norm(v)) > cosLimit) return `the angle at ${name(center)} would be crushed`;
     }
   }
-  const close = new Set(graph.neighbors.flatMap((near, i) => [i, ...near, ...near.flatMap(n => graph.neighbors[n]!)].map(j => `${i}:${j}`)));
-  const n = graph.elements.length;
-  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
-    const limit = graph.elements[i] === "H" || graph.elements[j] === "H" ? CLOSEST_WITH_HYDROGEN : CLOSEST_HEAVY;
-    if (!close.has(`${i}:${j}`) && dist(shape, i, j) < limit) return `${name(i)} and ${name(j)} would lie on top of each other`;
-  }
   const threaded = bondThroughRing(graph, shape);
-  return threaded ? `the bond ${name(threaded[0])}-${name(threaded[1])} would go through a ring` : undefined;
+  if (threaded) return `the bond ${name(threaded[0])}-${name(threaded[1])} would go through a ring`;
+  for (const [i, a] of graph.elements.entries()) {
+    const near = bondsAwayWithin(graph, i, 3);
+    for (let j = i + 1; j < graph.elements.length; j++) {
+      if (graph.neighbors[i]!.includes(j)) continue;
+      const b = graph.elements[j]!;
+      const light = hydrogen(a) || hydrogen(b);
+      const limit = near.has(j) ? (light ? 1.0 : 1.6) : (VDW[a]! + VDW[b]!) * (light ? 0.55 : 0.7);
+      if (dist(shape, i, j) < limit) return `${name(i)} and ${name(j)} would lie on top of each other`;
+    }
+  }
+  return undefined;
 }
 
-/** Rings of three to eight atoms, each once, as atom lists. */
-export function smallRings(graph: EditGraph, largest = 8): number[][] {
-  const rings: number[][] = [];
-  const walk = (path: number[]) => {
-    for (const next of graph.neighbors[path.at(-1)!]!) {
-      if (graph.elements[next] === "H") continue;
-      if (next === path[0] && path.length >= 3 && path[1]! < path.at(-1)!) rings.push(path);
-      else if (path.length < largest && next > path[0]! && !path.includes(next)) walk([...path, next]);
+/** Shortest path with the direct bond removed. No size cutoff for detecting ring bonds. */
+const paths = new WeakMap<EditGraph, Map<string, number[]>>();
+export function ringThrough(graph: EditGraph, a: number, b: number): readonly number[] {
+  if (graph.neighbors[a]!.length < 2 || graph.neighbors[b]!.length < 2) return [];
+  let cache = paths.get(graph);
+  if (!cache) paths.set(graph, cache = new Map());
+  const key = [a, b].sort().join("-");
+  const known = cache.get(key);
+  if (known) return known;
+  const queue = [a], previous = new Map([[a, a]]);
+  for (let k = 0; k < queue.length && !previous.has(b); k++) {
+    const i = queue[k]!;
+    for (const j of graph.neighbors[i]!) {
+      if ((i === a && j === b) || previous.has(j)) continue;
+      previous.set(j, i);
+      queue.push(j);
     }
-  };
-  graph.elements.forEach((element, i) => { if (element !== "H") walk([i]); });
-  return rings;
+  }
+  const path: number[] = [];
+  if (previous.has(b)) {
+    for (let i = b; i !== a; i = previous.get(i)!) path.push(i);
+    path.push(a);
+  }
+  cache.set(key, path);
+  return path;
+}
+
+export function smallRings(graph: EditGraph, largest = 16): number[][] {
+  const rings = new Map<string, number[]>();
+  for (const { a, b } of graph.bonds) {
+    const path = ringThrough(graph, a, b);
+    if (!path.length || path.length > largest) continue;
+    const edges = path.map((x, i) => [x, path[(i + 1) % path.length]!].sort().join("-"));
+    rings.set(edges.sort().join(), [...path]);
+  }
+  return [...rings.values()];
 }
 
 /** A bond that passes through the fan of triangles spanning a small ring it has no atom in. */
@@ -140,7 +181,7 @@ export function bondsAway(graph: EditGraph, from: number): number[] {
   return away;
 }
 
-const orderOf = (graph: EditGraph, a: number, b: number) =>
+export const orderOf = (graph: EditGraph, a: number, b: number) =>
   graph.bonds.find(bond => (bond.a === a && bond.b === b) || (bond.a === b && bond.b === a))?.order;
 const hasDouble = (graph: EditGraph, atom: number) => graph.neighbors[atom]!.some(n => ["double", "aromatic"].includes(orderOf(graph, atom, n)!));
 const isCarbonyl = (graph: EditGraph, atom: number) =>
@@ -167,6 +208,20 @@ export function dihedral(shape: ArrayLike<number>, a: number, b: number, c: numb
   return Math.atan2(dot(cross(n1, n2), unit(b2)), dot(n1, n2));
 }
 
+/** HeldStereo::addBiarylAxis in the pull engine, also protecting explicitly marked axes. */
+export function protectedAxis(graph: EditGraph, a: number, b: number): boolean {
+  const places = (end: number, other: number) => {
+    const near = graph.neighbors[end]!.filter(n => n !== other);
+    const sp2 = hasDouble(graph, end) || (graph.elements[end] === "N" && near.every(n => hasDouble(graph, n)));
+    return sp2 && near.length === 2 && near.every(n => ringThrough(graph, end, n).length) ? near : [];
+  };
+  const near = places(a, b), far = places(b, a);
+  if (!near.length || !far.length || ringThrough(graph, a, b).length) return false;
+  const crowded = [...near, ...far].filter(i => graph.neighbors[i]!.filter(n => !hydrogen(graph.elements[n]!)).length >= 3);
+  return crowded.length >= 3 || graph.bonds.some(bond => bond.marked &&
+    (bond.a === a || bond.a === b || bond.b === a || bond.b === b));
+}
+
 /** A bond that may turn, the atoms that turn with it (its smaller side), and the angles it may take. */
 export interface TurnableBond { axis: [number, number]; moving: number[]; angles: readonly number[] }
 
@@ -175,12 +230,11 @@ const FREE_ANGLES = Array.from({ length: 23 }, (_, k) => ((k + 1) * 15 * Math.PI
  * Single bonds outside rings with heavy atoms beyond both ends, each with its smaller side. Amides never turn;
  * esters and bonds between two double-bonded atoms only by half a turn.
  */
-export function turnableBonds(graph: EditGraph, _rings: readonly number[][]): TurnableBond[] {
+export function turnableBonds(graph: EditGraph, _rings?: readonly number[][]): TurnableBond[] {
   const amides = new Set(amideBonds(graph).map(pair => [...pair].sort().join("-")));
-  const inRing = (a: number, b: number) => graph.neighbors[a]!.some(n => n !== b && sideOf(graph, n, a).includes(b));
   const heavyBeyond = (atom: number, but: number) => graph.neighbors[atom]!.some(n => n !== but && graph.elements[n] !== "H");
   return graph.bonds.flatMap(({ a, b, order }) => {
-    if (order !== "single" || graph.elements[a] === "H" || graph.elements[b] === "H" || inRing(a, b) || amides.has([a, b].sort().join("-"))) return [];
+    if (order !== "single" || graph.elements[a] === "H" || graph.elements[b] === "H" || ringThrough(graph, a, b).length || protectedAxis(graph, a, b) || amides.has([a, b].sort().join("-"))) return [];
     if (!heavyBeyond(a, b) || !heavyBeyond(b, a)) return [];
     const [sideA, sideB] = [sideOf(graph, a, b), sideOf(graph, b, a)];
     const half = (hasDouble(graph, a) && hasDouble(graph, b)) || ((isCarbonyl(graph, a) && graph.elements[b] === "O") || (isCarbonyl(graph, b) && graph.elements[a] === "O"));
@@ -236,13 +290,15 @@ function bondsAwayWithin(graph: EditGraph, from: number, most: number): Set<numb
  * plain geometry, the rest of the molecule never moves. `ignore` atoms take no part in collisions.
  */
 export function turnSearch(
-  graph: EditGraph, shape: Float64Array, bonds: readonly TurnableBond[], cost: (shape: Float64Array) => number, ignore: ReadonlySet<number> = new Set()
+  graph: EditGraph, shape: Float64Array, bonds: readonly TurnableBond[], cost: (shape: Float64Array) => number, ignore: ReadonlySet<number> = new Set(),
+  deadline = Infinity
 ): Float64Array {
   let best = shape;
   let bestCost = cost(shape);
   for (let round = 0; round < 2; round++) {
     for (const bond of bonds) {
       for (const angle of bond.angles) {
+        if (performance.now() >= deadline) return best;
         const next = turned(best, bond, angle);
         const value = cost(next);
         if (value < bestCost - 1e-6 && !clashes(graph, next, bond.moving, ignore)) [best, bestCost] = [next, value];

@@ -1,11 +1,10 @@
 /**
  * Test support for 3D editing, Node only: molecules written by hand, hydrogens and an engine to fake them, and the
- * real engine, RDKit and stereo judge for the real tests (whose files must mock "../../rdkitWasmLoader").
+ * real engine and RDKit for the real tests (whose files must mock "../../rdkitWasmLoader").
  */
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { ensureRdkit, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { drawSmiles, fakeEngineTransport, moduleTransport, spin3dShape, strictStereoCheck } from "../../atomPull/atomPullTestKit";
-import { stereoJudge } from "../../atomPull/atomPullStereoJudge";
 import type { AtomPullHydrogenPlacer } from "../../atomPull/atomPullController";
 import { atomPullStandIns } from "../../atomPull/engineInput";
 import { placeHydrogensOnShape } from "../../chemistry3d/hydrogens";
@@ -44,7 +43,7 @@ export const coneHydrogens: AtomPullHydrogenPlacer = async (molfile, shape) => {
     const side = unit(cross(axis, Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
     for (let k = 0; k < need; k++) {
       const turn = turned(Float64Array.from([0, 0, 0, ...axis, ...add(axis, side)]), { axis: [0, 1], moving: [2] }, (2 * Math.PI * k) / need);
-      const spread = need === 1 ? axis : unit(add(axis, sub(at(turn, 2), axis), 0.94));
+      const spread = need === 1 ? axis : unit(add(axis, sub(at(turn, 2), axis), need === 3 ? Math.sqrt(8) : Math.SQRT2));
       coords.push(...add(at(shape, i), spread, 1.09));
       parents.push(i);
     }
@@ -58,7 +57,7 @@ export function fakeTools(): { tools: EditTools; fakes: ReturnType<typeof fakeEn
   return {
     fakes,
     tools: {
-      judge: () => () => new Map(), checkStereo: async () => () => undefined, placeHydrogens: coneHydrogens,
+      checkStereo: async () => () => undefined, placeHydrogens: coneHydrogens,
       transport: () => { const fake = fakeEngineTransport(); fakes.push(fake); return fake.transport; },
       pull: { engineStatus: async () => undefined }
     }
@@ -73,14 +72,14 @@ export async function coneShape(molecule: MoleculeObject, coords: number[]): Pro
   return { drawn: Float64Array.from(coords), hydrogens: placed.placement.coords, hydrogenParents: placed.placement.parents };
 }
 
-/** The real engine module, RDKit's hydrogens in this thread, and the atom-pull measurement's stereo judge. */
+/** The real engine module, RDKit's hydrogens in this thread, and the strict drawing check. */
 export async function realTools(): Promise<{ tools: EditTools; rdkit: RdkitMinimalModule }> {
   const rdkit = await ensureRdkit();
   const placeHydrogens: AtomPullHydrogenPlacer = async (molfile, shape) => ({ status: "placed", placement: placeHydrogensOnShape(rdkit, molfile, shape) });
   return {
     rdkit,
     tools: {
-      judge: (molfile, opening) => stereoJudge(rdkit, molfile, opening), checkStereo: strictStereoCheck, placeHydrogens,
+      checkStereo: strictStereoCheck, placeHydrogens,
       transport: moduleTransport, pull: { engineStatus: async () => undefined }
     }
   };

@@ -6,8 +6,9 @@
  */
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { openAtomPull } from "../../atomPull/atomPullController";
-import { budget, engineMolecule, engineShape, messageOf, split, stereoChange, whole, type Budget, type EditShape, type EditTools } from "./editEngine";
-import { amideSides, at, bondsAway, norm, smallRings, soundShape, sub, turnableBonds, turnSearch, type Vec3 } from "./geometry";
+import { openingEngine } from "./editInput";
+import { budget, checkTime, drawingCheck, engineShape, failure, split, stereoChange, whole, type Budget, type EditShape, type EditTools } from "./editEngine";
+import { at, bondsAway, norm, soundShape, sub, turnableBonds, turnSearch, type Vec3 } from "./geometry";
 
 /** How far the far half of the molecule may move for a shape to count as leaving the rest where it was. */
 export const REST_LIMIT_ANGSTROM = 0.5;
@@ -18,7 +19,7 @@ const PULL_STEPS = 6;
 const PULL_REST = 4;
 
 export type MoveCandidateName = "turned" | "pulled";
-export interface MoveCandidate { name: MoveCandidateName; ms: number; distance?: number; restMoved?: number; refusal?: string; shape?: EditShape }
+export interface MoveCandidate { name: MoveCandidateName; ms: number; distance?: number; restMoved?: number; refusal?: string; resting?: boolean; shape?: EditShape }
 
 export interface MoveAtomInput {
   molecule: MoleculeObject;
@@ -35,8 +36,14 @@ export interface MoveAtomInput {
 }
 
 export type MoveAtomResult =
-  | { status: "moved"; winner: MoveCandidateName; shape: EditShape; startDistance: number; candidates: MoveCandidate[] }
+  | { status: "moved"; winner: MoveCandidateName; resting: boolean; shape: EditShape; startDistance: number; candidates: MoveCandidate[] }
   | { status: "back"; reason: string; startDistance: number; candidates: MoveCandidate[] };
+
+/** Include the whole shell at the cutoff, even when only one of its atoms would fill the half. */
+export function farHalf(away: readonly number[]): number[] {
+  const boundary = [...away].sort((a, b) => b - a)[Math.max(1, Math.floor(away.length / 2)) - 1]!;
+  return away.flatMap((distance, i) => distance >= boundary ? [i] : []);
+}
 
 export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
   const { molecule, shape, atomId, release, tools } = input;
@@ -46,51 +53,56 @@ export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
   const startDistance = index < 0 ? NaN : norm(sub(at(full, index), release));
   const back = (reason: string, candidates: MoveCandidate[] = []): MoveAtomResult => ({ status: "back", reason, startDistance, candidates });
   try {
+    checkTime(time);
     if (index < 0) return back("the atom is not in this molecule");
-    const engine = engineMolecule(molecule, shape.hydrogenParents);
+    const engine = openingEngine(molecule, shape, false);
+    const strict = await drawingCheck(tools, molecule, time, shape);
     if (engine.standIns.includes(index) || molecule.atoms[index]!.labelLiteral) return back("a typed label can't be moved in 3D yet");
     const { graph } = engine;
     const n = molecule.atoms.length;
-    // The far half of its piece, counted in bonds: what must stay where it was.
-    const away = bondsAway(graph, index);
-    const piece = Array.from({ length: n }, (_, i) => i).filter(i => Number.isFinite(away[i]));
-    const boundary = [...piece].sort((a, b) => away[b]! - away[a]!)[Math.max(1, Math.floor(piece.length / 2)) - 1]!;
-    const rest = piece.filter(i => away[i]! >= away[boundary]!);
-    const amides = amideSides(graph, full).join();
+    const rest = farHalf(bondsAway(graph, index).slice(0, n));
     const judged = (settled: Float64Array): Omit<MoveCandidate, "name" | "ms"> => {
-      const refusal = soundShape(graph, settled) ?? stereoChange(tools, engine, full, settled) ??
-        (amideSides(graph, settled).join() === amides ? undefined : "an amide bond would turn");
+      const refusal = strict(settled.slice(0, 3 * n)) ?? soundShape(graph, settled) ?? stereoChange(engine, full, settled);
       if (refusal) return { refusal };
       const restMoved = Math.max(...rest.map(i => norm(sub(at(settled, i), at(full, i)))));
       return { distance: norm(sub(at(settled, index), release)), restMoved, shape: split(settled, n, shape.hydrogenParents) };
     };
-    const run = async (name: MoveCandidateName, make: () => Promise<Float64Array>): Promise<MoveCandidate> => {
+    const run = async (name: MoveCandidateName, limit: Budget, make: () => Promise<{ shape: Float64Array; resting: boolean }>): Promise<MoveCandidate> => {
       const started = performance.now();
       try {
+        checkTime(limit);
         const made = await make();
-        return { name, ...judged(made), ms: performance.now() - started };
+        return { name, resting: made.resting, ...judged(made.shape), ms: performance.now() - started };
       } catch (error) {
-        return { name, refusal: time.signal.aborted ? "no answer in time" : messageOf(error), ms: performance.now() - started };
+        return { name, refusal: failure(limit, error), ms: performance.now() - started };
       }
     };
-    const candidates = [
-      await run("turned", async () => {
-        const bonds = turnableBonds(graph, smallRings(graph)).filter(bond => bond.moving.includes(index) && !bond.axis.includes(index));
-        const turned = turnSearch(graph, full, bonds, s => norm(sub(at(s, index), release)));
+    const half = budget(time.left() / 2, input.signal);
+    const candidates: MoveCandidate[] = [];
+    try {
+      candidates.push(await run("turned", half, async () => {
+        const bonds = turnableBonds(graph).filter(bond => bond.moving.includes(index) && !bond.axis.includes(index));
+        const turned = turnSearch(graph, full, bonds, s => norm(sub(at(s, index), release)), undefined,
+          performance.now() + half.left() / 2);
         if (turned === full) throw new Error("no bond turns it nearer without a collision");
-        return (await engineShape(tools, engine, turned, time, true)).shape;
-      }),
-      await run("pulled", () => pulled(input, index, time))
-    ];
+        return engineShape(tools, engine, turned, half, true);
+      }));
+    } finally {
+      half.end();
+    }
+    candidates.push(await run("pulled", time, async () => ({
+      shape: await pulled(input, index, time, strict), resting: true
+    })));
     if (input.signal?.aborted) return back("the edit was canceled", candidates);
     const winner = chooseMove(candidates, startDistance, input.restLimit);
     if (!winner) {
+      if (!time.left()) return back("no nearer shape was found in time", candidates);
       const reasons = candidates.filter(c => c.refusal).map(c => `${c.name}: ${c.refusal}`);
       return back(`it found no resting place nearer to where it was let go${reasons.length ? ` (${reasons.join("; ")})` : ""}`, candidates);
     }
-    return { status: "moved", winner: winner.name, shape: winner.shape!, startDistance, candidates };
+    return { status: "moved", winner: winner.name, resting: winner.resting!, shape: winner.shape!, startDistance, candidates };
   } catch (error) {
-    return back(messageOf(error));
+    return back(failure(time, error));
   } finally {
     time.end();
   }
@@ -107,8 +119,8 @@ export function chooseMove(candidates: readonly MoveCandidate[], startDistance: 
 }
 
 /** Today's pull, in steps that each wait for the engine's answer; the session is closed on every path. */
-async function pulled({ molecule, shape, release, tools }: MoveAtomInput, index: number, time: Budget): Promise<Float64Array> {
-  const checkStereo = await tools.checkStereo(molecule);
+async function pulled({ molecule, shape, release, tools }: MoveAtomInput, index: number, time: Budget,
+  checkStereo: (drawn: Float64Array) => string | undefined): Promise<Float64Array> {
   const left = time.left();
   const opening = await openAtomPull({
     ...tools.pull, molecule, coords: shape.drawn, checkStereo, signal: time.signal,
@@ -122,6 +134,8 @@ async function pulled({ molecule, shape, release, tools }: MoveAtomInput, index:
   if (opening.status !== "ready") throw new Error(opening.reason);
   const session = opening.session;
   try {
+    // Match before moving. Matching after a turn could silently exchange two hydrogens.
+    const order = hydrogenOrder(shape, session.state);
     const from = at(shape.drawn, index);
     session.grab(index);
     for (let step = 1; step <= PULL_STEPS + PULL_REST; step++) {
@@ -133,9 +147,22 @@ async function pulled({ molecule, shape, release, tools }: MoveAtomInput, index:
     const state = await session.whenIdle();
     if (state.phase === "closed") throw new Error(state.closedReason ?? "the 3D engine stopped");
     if (state.putBack) throw new Error(state.putBack);
-    if (state.hydrogenParents.join() !== shape.hydrogenParents.join()) throw new Error("the pull's hydrogens came back in another order");
-    return whole(state);
+    checkTime(time);
+    return Float64Array.from([...state.drawn, ...order.flatMap(h => at(state.hydrogens, h))]);
   } finally {
     session.close();
   }
+}
+
+function hydrogenOrder(before: EditShape, opened: EditShape): number[] {
+  const free = new Set(opened.hydrogenParents.keys());
+  const order = before.hydrogenParents.map((parent, h) => {
+    const distance = (k: number) => norm(sub(at(before.hydrogens, h), at(opened.hydrogens, k)));
+    const nearest = [...free].filter(k => opened.hydrogenParents[k] === parent).sort((a, b) => distance(a) - distance(b))[0];
+    if (nearest === undefined) throw new Error("the pull lost a hydrogen");
+    free.delete(nearest);
+    return nearest;
+  });
+  if (free.size) throw new Error("the pull added a hydrogen");
+  return order;
 }

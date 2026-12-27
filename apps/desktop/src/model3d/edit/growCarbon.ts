@@ -10,9 +10,10 @@ import {
   createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, previewNativeMoleculeBondGrowth, type NativeMoleculeDeleteTarget, type PagePoint
 } from "../../documentWorkflow";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
+import { openingEngine } from "./editInput";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
 import {
-  budget, engineMolecule, engineShape, messageOf, refused, split, stereoChange, whole, workerHydrogens,
+  budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, refused, split, stereoChange, whole, workerHydrogens,
   type EditShape, type EditTools, type EngineMolecule, type Refusal
 } from "./editEngine";
 import { add, at, bondLength, dihedral, dist, soundShape, sub, unit } from "./geometry";
@@ -34,7 +35,7 @@ export interface GrowCarbonInput {
 }
 
 export type GrowCarbonResult =
-  | { status: "grown"; molecule: MoleculeObject; shape: EditShape; newAtomId: string; settled?: EditShape; times: EditTimes }
+  | { status: "grown"; molecule: MoleculeObject; shape: EditShape; newAtomId: string; settled?: EditShape; resting: boolean; times: EditTimes }
   | Refusal;
 
 /** Why an atom can't be edited in this try-out, or undefined. Full stereo, charges and labels come later. */
@@ -80,7 +81,14 @@ const FLAT_MARGIN = 10_000;
  * bond, planned with free margins all round: the caller moves the drawing back onto the page. Never a plan that
  * closes onto an existing atom.
  */
-export function flatGrowth(molecule: MoleculeObject, atomId: string): { molecule: MoleculeObject; newAtomId: string } | { reason: string } {
+type FlatGrowth = { molecule: MoleculeObject; newAtomId: string };
+type FlatResult = FlatGrowth | { reason: string };
+
+export function flatGrowth(molecule: MoleculeObject, atomId: string): FlatResult {
+  return flatChoices(molecule, atomId).next().value;
+}
+
+function* flatChoices(molecule: MoleculeObject, atomId: string): Generator<FlatGrowth, { reason: string }> {
   const atom = molecule.atoms.find(candidate => candidate.id === atomId)!;
   const shifted = {
     ...molecule, x: molecule.x + FLAT_MARGIN, y: molecule.y + FLAT_MARGIN,
@@ -89,17 +97,20 @@ export function flatGrowth(molecule: MoleculeObject, atomId: string): { molecule
   const size = 4 * FLAT_MARGIN;
   const preview = previewNativeMoleculeBondGrowth(shifted, { x: atom.x + FLAT_MARGIN, y: atom.y + FLAT_MARGIN }, size, size, atomId);
   const length = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
-  const direction = preview?.candidateDirections.find(d => flatFree(molecule, atom, { x: atom.x + d.x * length, y: atom.y + d.y * length }, length));
-  if (!direction) return { reason: `the flat drawing has no free place beside ${atom.element}${molecule.atoms.indexOf(atom) + 1}` };
+  const directions = preview?.candidateDirections.filter(d => flatFree(molecule, atom, { x: atom.x + d.x * length, y: atom.y + d.y * length }, length));
+  if (!directions?.length) return { reason: `the flat drawing has no free place beside ${atom.element}${molecule.atoms.indexOf(atom) + 1}` };
   const document = createPhase4Document();
   const page = { ...document.pages[0]!, objects: [molecule] };
   const target = { kind: "atom", atomId, distanceToPointer: 0, objectId: molecule.id } as NativeMoleculeDeleteTarget;
-  const plan = { newAtomPoint: { x: atom.x + direction.x * length, y: atom.y + direction.y * length }, direction };
-  const done = nativeSingleBondHotkeyAtAtomTarget({ ...document, pages: [page] }, target, plan);
-  const grown = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
-  const added = grown?.atoms.filter(a => !molecule.atoms.some(old => old.id === a.id)) ?? [];
-  if (done.refusal || !grown || added.length !== 1) return { reason: `the flat drawing refused the bond${done.refusal ? ` (${done.refusal})` : ""}` };
-  return { molecule: grown, newAtomId: added[0]!.id };
+  for (const direction of directions) {
+    const plan = { newAtomPoint: { x: atom.x + direction.x * length, y: atom.y + direction.y * length }, direction };
+    const done = nativeSingleBondHotkeyAtAtomTarget({ ...document, pages: [page] }, target, plan);
+    const grown = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
+    const added = grown?.atoms.filter(a => !molecule.atoms.some(old => old.id === a.id)) ?? [];
+    if (done.refusal || !grown || added.length !== 1) continue;
+    yield { molecule: grown, newAtomId: added[0]!.id };
+  }
+  return { reason: "the flat drawing refused the bond" };
 }
 
 /** Nothing within half a bond of the new atom, nor within a third of one of the new bond, and no bond crossed. */
@@ -107,9 +118,8 @@ function flatFree(molecule: MoleculeObject, source: PagePoint & { id: string }, 
   const others = molecule.atoms.filter(a => a.id !== source.id);
   if (others.some(a => Math.hypot(a.x - point.x, a.y - point.y) < length / 2 || segmentDistance(a, source, point) < length / 3)) return false;
   const byId = new Map(molecule.atoms.map(a => [a.id, a]));
-  return !molecule.bonds.some(bond => bond.fromAtomId !== source.id && bond.toAtomId !== source.id &&
-    (segmentDistance(point, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!) < length / 3 ||
-      crosses(source, point, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!)));
+  return !molecule.bonds.some(bond => segmentDistance(point, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!) < length / 3 ||
+    (bond.fromAtomId !== source.id && bond.toAtomId !== source.id && crosses(source, point, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!)));
 }
 
 function segmentDistance(p: PagePoint, a: PagePoint, b: PagePoint): number {
@@ -136,31 +146,49 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
   let mark = performance.now();
   const lap = (key: keyof EditTimes) => { const now = performance.now(); times[key] = (times[key] ?? 0) + now - mark; mark = now; };
   try {
+    checkTime(time);
+    const before = openingEngine(molecule, shape, true);
     const index = molecule.atoms.findIndex(atom => atom.id === atomId);
     if (index < 0) return refused("the atom is not in this molecule");
-    const before = engineMolecule(molecule, shape.hydrogenParents);
+    await drawingCheck(tools, molecule, time, shape);
     const limit = editedAtomRefusal(molecule, before, index);
     if (limit) return refused(limit);
     const name = `${molecule.atoms[index]!.element}${index + 1}`;
     const place = input.place ?? defaultGrowPlace(molecule, shape, atomId);
     if (place === undefined || shape.hydrogenParents[place] !== index) return refused(`${name} has no free place for a bond`);
-    const flat = flatGrowth(molecule, atomId);
-    if ("reason" in flat) return refused(flat.reason);
-    const grown = flat.molecule;
     const n = molecule.atoms.length;
-    const declared = checkedEdit(molecule, grown, { addedCarbons: [flat.newAtomId], addedBonds: [[atomId, flat.newAtomId]] });
-    if (declared) return refused(declared);
-    if (grown.atoms.some((atom, i) => i < n ? atom.id !== molecule.atoms[i]!.id : atom.id !== flat.newAtomId)) return refused("the flat drawing reordered its atoms");
-    lap("flat");
-
     const from = at(shape.drawn, index);
     const length = bondLength(before.graph.elements[index]!, "C", "single");
     if (length === undefined) return refused(`${name} has no normal bond length to carbon`);
     const drawn = new Float64Array(3 * n + 3);
     drawn.set(shape.drawn);
     drawn.set(add(from, unit(sub(at(shape.hydrogens, place), from)), length), 3 * n);
+    let reason;
+    let choice;
+    const choices = flatChoices(molecule, atomId);
+    while (!choice) {
+      checkTime(time);
+      const next = choices.next();
+      if (next.done) return refused(reason ?? next.value.reason);
+      const flat = next.value;
+      const grown = flat.molecule;
+      const declared = checkedEdit(molecule, grown, { addedCarbons: [flat.newAtomId], addedBonds: [[atomId, flat.newAtomId]] });
+      if (declared) return refused(declared);
+      if (grown.atoms[n]?.id !== flat.newAtomId) return refused("the flat drawing reordered its atoms");
+      const strict = await drawingCheck(tools, grown, time);
+      const problem = strict(drawn);
+      if (!problem) {
+        choice = { ...flat, strict };
+        break;
+      }
+      reason = `the model doesn't match the new drawing: ${problem}`;
+    }
+    const { molecule: grown, newAtomId, strict } = choice;
+    lap("flat");
+    checkTime(time);
     const standIn = atomPullStandIns(grown, serializeEngine3dMolfile(grown, []));
     const outcome = await bounded((tools.placeHydrogens ?? workerHydrogens)(standIn.molfile, drawn.slice(), time.signal), time.signal, time.left());
+    checkTime(time);
     if (outcome.status !== "placed") return refused(`hydrogens could not be placed${outcome.status === "failed" ? `: ${outcome.message}` : ""}`);
     const kept = shape.hydrogenParents.flatMap((_, h) => h === place ? [] : [h]);
     const fresh = outcome.placement.parents.flatMap((parent, h) => parent === n ? [h] : []);
@@ -176,7 +204,8 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
       ...full.slice(0, 3 * n),
       ...shape.hydrogenParents.flatMap((_, h) => h === place ? at(full, n) : at(full, n + 1 + kept.indexOf(h)))
     ]);
-    const check = (full: Float64Array) => soundShape(after.graph, full) ?? stereoChange(tools, before, whole(shape), asBefore(full));
+    const opening = whole(shape);
+    const check = (full: Float64Array) => soundShape(after.graph, full) ?? stereoChange(before, opening, asBefore(full));
     const startProblem = check(whole(start));
     if (startProblem) return refused(startProblem);
     lap("checks");
@@ -185,17 +214,18 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
     if (input.settle) {
       times.settle = engine.settleMs;
       mark = performance.now();
-      const settledProblem = check(engine.shape);
+      const settledProblem = strict(engine.shape.slice(0, drawn.length)) ?? check(engine.shape);
       lap("settledChecks");
+      if (time.canceled) return refused("the edit was canceled");
       if (settledProblem) return refused(`the settled shape is not sound: ${settledProblem}`);
     }
     if (input.signal?.aborted) return refused("the edit was canceled");
     return {
-      status: "grown", molecule: grown, shape: start, newAtomId: flat.newAtomId, times,
+      status: "grown", molecule: grown, shape: start, newAtomId, resting: engine.resting, times,
       ...(input.settle ? { settled: split(engine.shape, n + 1, parents) } : {})
     };
   } catch (error) {
-    return refused(time.left() <= 0 && !input.signal?.aborted ? "no new shape was found in time" : messageOf(error));
+    return refused(failure(time, error));
   } finally {
     time.end();
   }

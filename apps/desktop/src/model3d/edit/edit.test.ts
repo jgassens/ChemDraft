@@ -1,15 +1,16 @@
 // The 3D edits without the real engine: the pure rules (soundness, the declared change, the snap, the flat place)
 // and growCarbon, closeRing and moveAtom on the engine-api's fake engine, every session of which must be closed.
 import type { MoleculeObject } from "@chemdraft/chem-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
 import { previewNativeMoleculeBondGrowth } from "../../documentWorkflow";
 import { closeRing, ringPartnerRefusal } from "./closeRing";
 import { declaredChange } from "./declaredChange";
-import { engineMolecule, whole } from "./editEngine";
+import { budget, engineMolecule, engineShape, whole } from "./editEngine";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
-import { at, bondLength, dist, editGraph, soundShape, sub, turnableBonds, unit } from "./geometry";
+import { at, bondLength, dist, editGraph, soundShape, turnSearch, sub, turnableBonds, unit } from "./geometry";
 import { defaultGrowPlace, flatGrowth, growCarbon } from "./growCarbon";
-import { moveAtom } from "./moveAtom";
+import { farHalf, moveAtom } from "./moveAtom";
 import { snap, type SnapAtom } from "./snap";
 
 const ethane = () => drawn([["C", 0, 0], ["C", 20, 0]], [[1, 2]]);
@@ -159,7 +160,10 @@ describe("growCarbon on a fake engine", () => {
     const wedged = ethane();
     expect(await grow({ ...wedged, bonds: [{ ...wedged.bonds[0]!, display: { bondStyle: "wedge" } }] }, [0, 0, 0, 1.54, 0, 0])).toMatch(/wedge/);
     const charged = ethane();
-    expect(await grow({ ...charged, atoms: charged.atoms.map((a, i) => i ? a : { ...a, formalCharge: 1 }) }, [0, 0, 0, 1.54, 0, 0])).toMatch(/charge/);
+    const ion = { ...charged, atoms: charged.atoms.map((a, i) => i ? a : { ...a, formalCharge: 1 }) };
+    const neutral = await coneShape(charged, [0, 0, 0, 1.54, 0, 0]);
+    expect(await grow(ion, [], { shape: { ...neutral, hydrogens: neutral.hydrogens.slice(3),
+      hydrogenParents: neutral.hydrogenParents.slice(1) } })).toMatch(/charge/);
     expect(await grow(drawn([["C", 0, 0], ["Na", 20, 0]], [[1, 2]]), [0, 0, 0, 2.5, 0, 0])).toMatch(/metal/);
     const molecule = ethane();
     const shape = await coneShape(molecule, [0, 0, 0, 1.54, 0, 0]);
@@ -183,7 +187,7 @@ describe("closeRing and moveAtom on a fake engine", () => {
     const full = await coneShape(neopentane, [0, 0, 0, 1.54, 0, 0, -1.54, 0, 0, 0, 1.54, 0, 0, -1.54, 0]);
     expect(ringPartnerRefusal(neopentane, full, ids(neopentane)[0]!, ids(neopentane)[1]!)).toMatch(/bonded already|no free place/);
     const pieces = drawn([["C", 0, 0], ["C", 20, 0], ["C", 60, 0]], [[1, 2]]);
-    expect(ringPartnerRefusal(pieces, await coneShape(pieces, [0, 0, 0, 1.54, 0, 0, 5, 0, 0]), ids(pieces)[0]!, ids(pieces)[2]!)).toMatch(/two pieces/);
+    expect(ringPartnerRefusal(pieces, await coneShape(pieces, [0, 0, 0, 1.54, 0, 0, 5, 0, 0]), ids(pieces)[0]!, ids(pieces)[2]!)).toMatch(/several pieces/);
     void c;
     // The fake engine settles without moving the ends together: every shape keeps a long bond, so none is taken.
     const { tools, fakes } = fakeTools();
@@ -212,4 +216,149 @@ describe("closeRing and moveAtom on a fake engine", () => {
     expect(started.every(fake => fake.stopped)).toBe(true);
     expect(engineMolecule(molecule, shape.hydrogenParents).graph.bonds).toHaveLength(3 + shape.hydrogenParents.length);
   });
+});
+
+it("includes every atom tied at the far boundary, in either order", () => {
+  expect(farHalf([0, 1, 2, 2, 2, 3])).toEqual([2, 3, 4, 5]);
+  expect(farHalf([2, 3, 0, 1, 2, 2])).toEqual([0, 1, 4, 5]);
+});
+
+it("checks angles, near and distant contacts, and unknown bond lengths", () => {
+  const bonds = [{ a: 0, b: 1, order: "single" }, { a: 1, b: 2, order: "single" }];
+  const chain = editGraph(["C", "C", "C"], bonds);
+  expect(soundShape(chain, [1.5, 0, 0, 0, 0, 0, 0.5, 1.41, 0])).toMatch(/crushed/);
+  const short = editGraph(["O", "O", "O"], bonds);
+  expect(soundShape(short, [1.1, 0, 0, 0, 0, 0, 0, 1.1, 0])).toMatch(/on top/);
+  expect(soundShape(editGraph(["I", "I"], []), [0, 0, 0, 2.5, 0, 0])).toMatch(/on top/);
+  expect(soundShape(editGraph(["Xx", "C"], bonds.slice(0, 1)), [0, 0, 0, 1.5, 0, 0])).toMatch(/no known length/);
+  expect(bondLength("C", "C", "unknown")).toBeUndefined();
+  for (const pair of ["SO", "PO", "NO", "CS"]) expect(bondLength(pair[0]!, pair[1]!, "double")).toBeDefined();
+  for (const e of ["F", "Cl", "Br", "I"]) expect(bondLength("S", e, "single")).toBeDefined();
+});
+
+it("finds a bond threaded through a nine-membered ring", () => {
+  const radius = 1.5 / (2 * Math.sin(Math.PI / 9));
+  const ring = Array.from({ length: 9 }, (_, i) => [radius * Math.cos(i * 2 * Math.PI / 9), radius * Math.sin(i * 2 * Math.PI / 9), 0]);
+  const bonds = ring.map((_, a) => ({ a, b: (a + 1) % 9, order: "single" }));
+  const g = editGraph(Array(11).fill("C"), [...bonds, { a: 9, b: 10, order: "single" }]);
+  expect(soundShape(g, [...ring.flat(), 0, 0, -0.75, 0, 0, 0.75])).toMatch(/through a ring/);
+});
+
+it("keeps a new flat carbon away from the middle of an existing bond", () => {
+  const molecule = propane();
+  const source = molecule.atoms[2]!;
+  const first = flatGrowth(molecule, source.id);
+  if ("reason" in first) throw new Error(first.reason);
+  const point = first.molecule.atoms.at(-1)!;
+  const [x, y] = [point.x - source.x, point.y - source.y];
+  const ends = [-1, 1].map(k => ({ ...point, id: String(k), x: point.x + x * 0.1 + k * y, y: point.y + y * 0.1 - k * x }));
+  const next = flatGrowth({ ...molecule, atoms: [...molecule.atoms, ...ends], bonds: [...molecule.bonds,
+    { id: "crowding", order: "single", fromAtomId: "-1", toAtomId: "1" }] }, source.id);
+  if ("reason" in next) throw new Error(next.reason);
+  const last = next.molecule.atoms.at(-1)!;
+  expect(Math.hypot(point.x - last.x, point.y - last.y)).toBeGreaterThan(5);
+});
+
+it("refuses a missing hydrogen, disconnected pieces, duplicate ids and unresolved aromatic bonds at every door", async () => {
+  const base = butane();
+  const model = await coneShape(base, zigzag(4));
+  const [a, , , d] = ids(base);
+  const { tools, fakes } = fakeTools();
+  for (const [molecule, shape, pattern] of [
+    [base, { ...model, hydrogens: model.hydrogens.slice(3), hydrogenParents: model.hydrogenParents.slice(1) }, /hydrogen/],
+    [{ ...base, bonds: base.bonds.map((b, i) => i === 1 ? { ...b, order: "hydrogen" } : b) }, model, /several pieces/],
+    [{ ...base, atoms: [...base.atoms, base.atoms[0]!] }, model, /duplicate/],
+    [{ ...base, bonds: base.bonds.map(b => ({ ...b, order: "aromatic" })) }, model, /Kekulé/]
+  ] as [MoleculeObject, typeof model, RegExp][]) {
+    const input = { molecule, shape, tools, atomId: a! };
+    expect(ringPartnerRefusal(molecule, shape, a!, d!)).toMatch(pattern);
+    for (const result of [await growCarbon(input), await moveAtom({ ...input, release: [0, 0, 0] }),
+      await closeRing({ ...input, fromAtomId: a!, toAtomId: d! })]) {
+      expect(result).toMatchObject({ reason: expect.stringMatching(pattern) });
+    }
+  }
+  expect(fakes).toHaveLength(0);
+});
+
+it("keeps imports with atom maps and enhanced stereo for moves only", async () => {
+  const base = butane();
+  const shape = await coneShape(base, zigzag(4));
+  const { tools } = fakeTools();
+  for (const structure of ["[CH3:5]CCC", "CCCC |&1:2|", "CCCC |a:1|", "CCCC |o2:1|", "M  V30 MDLV30/STEREL1 ATOMS=(1 1)"]) {
+    const molecule: MoleculeObject = { ...base, structure, structureFormat: structure.startsWith("M ") ? "molfile-v3000" : "smiles" };
+    const input = { molecule, shape, tools, atomId: ids(base)[0]! };
+    expect(await growCarbon(input)).toMatchObject({ status: "refused", reason: expect.stringMatching(/atom maps|stereo groups/) });
+    expect(ringPartnerRefusal(molecule, shape, input.atomId, ids(base)[3]!)).toMatch(/atom maps|stereo groups/);
+    expect((await moveAtom({ ...input, release: [0, 1, 1] })).candidates).toHaveLength(2);
+  }
+});
+
+it("bounds both stereo and hydrogen waits and distinguishes cancellation", async () => {
+  const molecule = ethane();
+  const shape = await coneShape(molecule, zigzag(2));
+  const input = { molecule, shape, atomId: ids(molecule)[0]! };
+  for (const key of ["checkStereo", "placeHydrogens"] as const) {
+    const { tools } = fakeTools();
+    tools[key] = () => new Promise<never>(() => {});
+    expect(await growCarbon({ ...input, tools, timeLimitMs: 30 })).toMatchObject({ reason: expect.stringMatching(/in time/) });
+    const abort = new AbortController();
+    const pending = growCarbon({ ...input, tools, signal: abort.signal });
+    abort.abort();
+    expect(await pending).toMatchObject({ reason: "the edit was canceled" });
+  }
+});
+
+it("refuses movement without coordinates and accepts both resting limits", async () => {
+  const molecule = butane();
+  const shape = await coneShape(molecule, zigzag(4));
+  const engine = engineMolecule(molecule, shape.hydrogenParents);
+  for (const stopReason of ["no-progress", "iteration-limit", "missing"]) {
+    const { tools } = fakeTools();
+    tools.transport = () => fakeEngineTransport({ change(request, messages) {
+      if (request.type !== "optimizeStep") return;
+      if (stopReason === "missing") messages.splice(1);
+      else Object.assign(messages[0]!.result as object, { settled: true, stopReason });
+    } }).transport;
+    const time = budget();
+    try {
+      const pending = engineShape(tools, engine, whole(shape), time, true);
+      if (stopReason === "missing") await expect(pending).rejects.toThrow(/without coordinates/);
+      else expect(await pending).toMatchObject({ resting: true, stopReason });
+    } finally {
+      time.end();
+    }
+  }
+});
+
+it("keeps a checked frame on timeout and leaves time for the pull", async () => {
+  const molecule = butane();
+  const shape = await coneShape(molecule, zigzag(4));
+  const atomId = ids(molecule)[0]!;
+  const graph = engineMolecule(molecule, shape.hydrogenParents).graph;
+  const cost = vi.fn(() => 1);
+  turnSearch(graph, whole(shape), turnableBonds(graph), cost, undefined, 0);
+  expect(cost).toHaveBeenCalledTimes(1);
+  vi.useFakeTimers();
+  try {
+    const { tools, fakes } = fakeTools();
+    const ordinary = tools.transport!;
+    const slow = () => fakeEngineTransport({ answerDelayMs: 60 }).transport;
+    tools.transport = slow;
+    const growing = growCarbon({ molecule: ethane(), shape: await coneShape(ethane(), zigzag(2)), atomId, tools, settle: true, timeLimitMs: 100 });
+    await vi.advanceTimersByTimeAsync(100);
+    const grown = await growing;
+    if (grown.status !== "grown") throw new Error(grown.reason);
+    expect(grown.resting).toBe(false);
+    expect(grown.settled!.drawn[2]).toBeCloseTo(0.01, 8);
+    let sessions = 0;
+    tools.transport = () => sessions++ ? ordinary() : slow();
+    const moving = moveAtom({ molecule, shape, atomId, tools, release: [0, 1, 1], timeLimitMs: 200 });
+    await vi.advanceTimersByTimeAsync(200);
+    const result = await moving;
+    expect(result.candidates[0]).toMatchObject({ name: "turned", resting: false, ms: 100 });
+    expect(result.candidates[0]!.shape).toBeDefined();
+    expect(fakes[0]?.requests.some(r => r.type === "beginDrag")).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });

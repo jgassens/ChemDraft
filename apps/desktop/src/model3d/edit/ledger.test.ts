@@ -1,0 +1,54 @@
+import { expect, it } from "vitest";
+import { editGraph, turnableBonds } from "./geometry";
+import { ledgerChange, sides } from "./ledger";
+
+const graph = (elements: string[], bonds: [number, number, string?][]) =>
+  editGraph(elements, bonds.map(([a, b, order = "single"]) => ({ a, b, order })));
+
+it("names exchanged methyl hydrogens and refuses a lost or newly readable side", () => {
+  const g = graph(["C", "C", "H", "H", "H"], [[0, 4], [0, 1], [0, 3], [0, 2]]);
+  const read = (z: number) => sides(g, [0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, z, 0, 1, -z]);
+  expect(ledgerChange(read(1), read(-1))).toMatch(/center C1/);
+  expect(ledgerChange(read(1), read(0))).toMatch(/can't tell/);
+  expect(ledgerChange(read(0), read(1))).toMatch(/can't tell/);
+  expect(ledgerChange(read(1), new Map())).toMatch(/center C1/);
+});
+
+it("counts pyramids, including a three-ring and bridgehead nitrogen but no ordinary amine", () => {
+  const read = (e: string, links: [number, number][], z: number) =>
+    sides(graph([e, "C", "C", "C", "C"], [[0, 1], [0, 2], [0, 3], ...links]),
+      [0, 0, z, 1, 0, 0, 0, 1, 0, -1, -1, 0, 0, 0, 3]);
+  for (const e of ["S", "Se", "P", "As"]) expect(ledgerChange(read(e, [], 1), read(e, [], -1))).toMatch(/center/);
+  expect(read("N", [], 1).size).toBe(0);
+  expect(read("N", [[1, 2]], 1).size).toBe(1);
+  expect(read("N", [[1, 4], [2, 4], [3, 4]], 1).size).toBe(1);
+});
+
+it("reads double bonds, allenes, amides and ambiguous projections", () => {
+  const double = graph(["C", "C", "H", "H"], [[0, 1, "double"], [0, 2], [1, 3]]);
+  const amide = graph(["C", "N", "O", "H"], [[0, 1], [0, 2, "double"], [1, 3]]);
+  const points = [0, 0, 0, 2, 0, 0, 0, 1, 0];
+  for (const g of [double, amide]) {
+    const read = (y: number) => [...sides(g, [...points, 3, y, 0]).values()];
+    expect(read(1)).toEqual(["cis"]);
+    expect(read(-1)).toEqual(["trans"]);
+    expect(read(0)).toEqual(["unreadable"]);
+  }
+  const allene = graph(["C", "C", "H", "H", "C"], [[0, 4, "double"], [4, 1, "double"], [0, 2], [1, 3]]);
+  const twist = (z: number) => sides(allene, [...points, 2, 0, z, 1, 0, 0]);
+  expect(ledgerChange(twist(-1), twist(1))).toMatch(/axis/);
+});
+
+it("protects a hindered axis from turns and checks its twist", () => {
+  const rings = Array.from({ length: 12 }, (_, a) => ({ a, b: a % 6 === 5 ? a - 5 : a + 1, order: "aromatic" }));
+  const crowded = [1, 5, 7].map((a, i) => ({ a, b: i + 12, order: "single" }));
+  const g = editGraph(Array(15).fill("C"), [...rings, ...crowded, { a: 0, b: 6, order: "single" }]);
+  const read = (z: number) => {
+    const shape = new Float64Array(45);
+    shape.set([0, 1, 0], 3);
+    shape.set([1, 0, 0, 1, 0, z], 18);
+    return sides(g, shape);
+  };
+  expect(ledgerChange(read(1), read(-1))).toMatch(/axis/);
+  expect(turnableBonds(g)).toHaveLength(0);
+});

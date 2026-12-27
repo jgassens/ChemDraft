@@ -1,0 +1,40 @@
+import { chemicalBonds, type MoleculeObject } from "@chemdraft/chem-core";
+import { moleculeSourceHasAtomMaps } from "@chemdraft/document-workflow-core";
+import { nativeBondOrderResolution, nativeEnhancedStereoAtomIndicators } from "@chemdraft/layout-engine";
+import { assertDrawnHydrogenCounts } from "../../atomPull/engineInput";
+import { engineMolecule, type EditShape } from "./editEngine";
+
+function hasGroups(molecule: MoleculeObject): boolean {
+  const cx = (value: unknown) => typeof value === "string" &&
+    /(?:^|,)\s*(?:a|[&o]\d+):\d/.test(value.split("|", 3)[1] ?? "");
+  return nativeEnhancedStereoAtomIndicators(molecule).length > 0 ||
+    /\bMDLV30\/STE(?:ABS|REL\d*|RAC\d*)\b/i.test(molecule.structure) ||
+    cx(molecule.structure) || cx(molecule.compatibility?.unknown?.smiles);
+}
+
+/** Synchronous so the snap can apply the same rules before a drag. */
+export function openingEngine(molecule: MoleculeObject, shape: EditShape, changesStructure: boolean) {
+  const ids = new Set(molecule.atoms.map(a => a.id));
+  if (ids.size !== molecule.atoms.length) throw new Error("the molecule has duplicate atom ids");
+  if (new Set(molecule.bonds.map(b => b.id)).size !== molecule.bonds.length) throw new Error("the molecule has duplicate bond ids");
+  const adjacent = new Map([...ids].map(id => [id, [] as string[]]));
+  for (const { fromAtomId: a, toAtomId: b } of chemicalBonds(molecule.bonds)) {
+    if (!ids.has(a) || !ids.has(b)) throw new Error("a bond has a missing atom");
+    adjacent.get(a)!.push(b);
+    adjacent.get(b)!.push(a);
+  }
+  const piece = new Set([...ids].slice(0, 1));
+  for (const id of piece) for (const n of adjacent.get(id)!) piece.add(n);
+  if (piece.size !== ids.size) throw new Error("a molecule of several pieces can't be edited in 3D yet");
+  if (changesStructure && moleculeSourceHasAtomMaps(molecule)) throw new Error("the edit would lose atom maps");
+  if (changesStructure && hasGroups(molecule)) throw new Error("the edit would lose stereo groups");
+  const orders = nativeBondOrderResolution(molecule.atoms, molecule.bonds);
+  if (orders.unresolvedAromaticBondCount || orders.nonRingAromaticBondCount) throw new Error("the aromatic bonds have no Kekulé structure");
+  if (shape.drawn.length !== 3 * ids.size || !shape.drawn.every(Number.isFinite)) throw new Error("the model has missing atom positions");
+  if (shape.hydrogenParents.some(i => !Number.isInteger(i) || i < 0 || i >= ids.size)) {
+    throw new Error("a hydrogen has no parent atom");
+  }
+  const engine = engineMolecule(molecule, shape.hydrogenParents);
+  assertDrawnHydrogenCounts(molecule, { coords: shape.hydrogens, parents: [...shape.hydrogenParents] }, engine.standIns);
+  return engine;
+}

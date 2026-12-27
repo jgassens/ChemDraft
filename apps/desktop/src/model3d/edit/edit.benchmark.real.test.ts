@@ -7,10 +7,10 @@ import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { closeRing } from "./closeRing";
-import type { EditShape, EditTools } from "./editEngine";
+import { engineMolecule, type EditShape, type EditTools } from "./editEngine";
 import { branchedAlkane, realTools, ringConformation, stretched, workshopModel } from "./editTestKit";
 import { add, at, unit, type Vec3 } from "./geometry";
-import { growCarbon, type EditTimes } from "./growCarbon";
+import { editedAtomRefusal, growCarbon, type EditTimes } from "./growCarbon";
 import { chooseMove, moveAtom, type MoveCandidate } from "./moveAtom";
 
 vi.mock("../../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
@@ -55,15 +55,18 @@ describe.runIf(RUN)("3D editing try-out measurements", () => {
     for (const [name, smiles] of SIZES) {
       const { molecule, shape } = await model(smiles);
       const atomId = molecule.atoms[lastMethyl(molecule, shape)]!.id;
+      const engine = engineMolecule(molecule, shape.hydrogenParents);
+      const growAt = molecule.atoms.filter((atom, i) => atom.element === "C" &&
+        shape.hydrogenParents.filter(p => p === i).length === 3 && !editedAtomRefusal(molecule, engine, i)).at(-1)!;
       const heavy = `${name} (${molecule.atoms.length})`;
       const runs: { times: EditTimes; start: number; total: number; status: string }[] = [];
       for (let k = 0; k < 4; k++) {
         const started = performance.now();
-        const result = await growCarbon({ molecule, shape, atomId, tools, settle: true });
+        const result = await growCarbon({ molecule, shape, atomId: growAt.id, tools, settle: true });
         const total = performance.now() - started;
         const times = result.status === "grown" ? result.times : {};
         const start = (times.flat ?? 0) + (times.shape ?? 0) + (times.checks ?? 0) + (times.engineOpen ?? 0);
-        runs.push({ times, start, total, status: result.status === "grown" ? "grown" : result.reason });
+        runs.push({ times, start, total, status: result.status === "grown" ? (result.resting ? "grown" : "still settling") : result.reason });
       }
       runs.forEach((run, k) => {
         if (k > 1) return;
