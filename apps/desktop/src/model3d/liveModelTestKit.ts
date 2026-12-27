@@ -209,16 +209,6 @@ export class FakeSession implements AtomPullSession {
     this.report();
     return true;
   }
-  /** A chunk that fails the checks ends the run: nothing new is shown, and the engine takes the shown shape again (`reseed`). */
-  refuseChunk(): boolean {
-    if (this.closed || !this.optimizing) return false;
-    this.optimizing = false;
-    this.chunkOut = false;
-    this.engineHoldsShown = false;
-    this.extra.optimizationReason = "the test refused a chunk";
-    this.report();
-    return true;
-  }
   /** The optimization settles. */
   converge(): boolean {
     if (this.closed || !this.optimizing) return false;
