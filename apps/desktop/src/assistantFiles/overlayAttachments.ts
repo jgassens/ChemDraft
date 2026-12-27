@@ -142,11 +142,13 @@ export class OverlayAttachments {
     return this.#disposed ? 0 : Math.max(0, MAX_ASSISTANT_FILES - this.#entries.length - this.#waiting.length);
   }
 
-  /** Adds or refuses each file by itself, in order. */
-  add(sources: readonly AttachmentSource[]): void {
+  /** Adds or refuses each file by itself, in order. The sources from `fits` on are refused at once by the count limit
+   *  and never wait for a place (a pasted file copy past the room its files were allowed for). */
+  add(sources: readonly AttachmentSource[], fits = sources.length): void {
     if (this.#disposed || sources.length === 0) return;
     this.#clearNotices();
-    this.#waiting.push(...sources.map(source => ({ source, name: attachmentName(source.name) })));
+    this.#waiting.push(...sources.slice(0, fits).map(source => ({ source, name: attachmentName(source.name) })));
+    for (const source of sources.slice(fits)) this.#refuse(countRefusal(attachmentName(source.name)));
     this.#pump();
   }
 

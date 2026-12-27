@@ -5,19 +5,21 @@
 //! Two commands, both for the document window only (their capability,
 //! `capabilities/clipboard-file-paste.json`, and [`authorize`]); neither takes a path from any page.
 //!
-//! - [`read_clipboard_file_paths`] reads the list from the system clipboard itself, only while the
-//!   document window or a plugin's chat window has the focus, and allows nothing. It says for each
+//! - [`read_clipboard_file_paths`] reads the list from the system clipboard itself and allows
+//!   nothing. It says for each
 //!   path whether it is a file, a folder or gone, keeps the paths under a number ([`FileLists`]) and
 //!   returns the number with the entries. A new read drops the list kept before.
 //! - [`grant_clipboard_files`] takes that number and positions in the list, and allows exactly the
 //!   files there for the document's file reading, each by itself as tauri-plugin-fs allows a dropped
-//!   file, and only if it is a file at that moment. A folder is never allowed. The list is dropped.
+//!   file, and only if it is a regular file when it is resolved. A folder is never allowed. The list is dropped.
 //!   An old or unknown number is refused.
 //!
 //! Both are asynchronous on every platform. Only taking the list off the clipboard runs on the main
 //! thread, where the system needs it; every question to the disk (what a path is, resolving a file
 //! reference URL, the fs scope's own lookup when it allows a path) runs on a detached thread of its
 //! own, so a network volume that does not answer freezes no window and quitting never waits for it.
+//! At most [`MAX_UNFINISHED_THREADS`] such threads may be unfinished at once; past that a command
+//! fails at once, so pastes from a dead volume do not pile up threads.
 //!
 //! Where each platform's list comes from:
 //!
@@ -388,20 +390,27 @@ impl FileLists {
 /// The list the commands share.
 static LISTS: FileLists = FileLists::new();
 
-/// Allows each selected path that is a regular file now, as a dropped file is allowed (that file by
-/// itself), and returns the positions allowed. A path that became a folder or went away is not.
+/// The resolved path of `path` (symbolic links followed) when it is a regular file, asked of the
+/// disk without the fs scope's lock: a volume that stops answering here holds only this thread.
+pub(crate) fn resolved_file(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path)
+        .ok()
+        .filter(|resolved| resolved.is_file())
+}
+
+/// Allows each selected path that `resolve` finds to be a regular file, by its resolved path, as a
+/// dropped file is allowed (that file by itself), and returns the positions allowed. A path that
+/// became a folder or went away is not.
 pub(crate) fn allow_selected(
     selected: Vec<(usize, PathBuf)>,
-    mut is_file: impl FnMut(&Path) -> bool,
+    mut resolve: impl FnMut(&Path) -> Option<PathBuf>,
     mut allow: impl FnMut(&Path) -> Result<(), String>,
 ) -> Vec<usize> {
     selected
         .into_iter()
         .filter_map(|(position, path)| {
-            if !is_file(&path) {
-                return None;
-            }
-            match allow(&path) {
+            let resolved = resolve(&path)?;
+            match allow(&resolved) {
                 Ok(()) => Some(position),
                 Err(error) => {
                     eprintln!("Could not allow a pasted file for reading: {error}");
@@ -410,30 +419,6 @@ pub(crate) fn allow_selected(
             }
         })
         .collect()
-}
-
-/// The list is read only while the user is pasting into the document window or a plugin's chat
-/// window: one of the two must be the focused window.
-pub(crate) fn focus_allows(focused: Option<&str>) -> Result<(), String> {
-    match focused {
-        Some(label)
-            if label == crate::MAIN_WINDOW_LABEL || crate::is_plugin_overlay_window_label(label) =>
-        {
-            Ok(())
-        }
-        _ => Err("The clipboard's files are read only for a paste into ChemDraft's document window or a plugin's chat window.".into()),
-    }
-}
-
-/// The focused window's label. `is_focused` answers on every platform (macOS `isKeyWindow`, Windows
-/// the activation tao records from the window's messages, GTK `is-active`); the menu's command
-/// routing and a plugin's `overlays.open` rely on it the same way.
-fn focused_window_label<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<String> {
-    use tauri::Manager;
-    app.webview_windows()
-        .into_iter()
-        .find(|(_, window)| window.is_focused().unwrap_or(false))
-        .map(|(label, _)| label)
 }
 
 /// `work` on the main thread, which AppKit's pasteboard and GTK's clipboard want; the answer comes
@@ -454,16 +439,63 @@ async fn on_main_thread<R: tauri::Runtime, T: Send + 'static>(
         .map_err(|_| "The clipboard was not read: the main thread stopped.".to_string())
 }
 
+/// The most background threads of these commands that may be unfinished at once. Each paste from a
+/// volume that stopped answering leaves one stuck; past this many, a command fails at once.
+pub(crate) const MAX_UNFINISHED_THREADS: usize = 4;
+
+/// Counts the unfinished background threads.
+pub(crate) struct ThreadSlots {
+    unfinished: std::sync::atomic::AtomicUsize,
+}
+
+/// One unfinished thread's place, given back when it is dropped (when the thread's work ends).
+pub(crate) struct ThreadSlot<'a>(&'a ThreadSlots);
+
+impl ThreadSlots {
+    pub(crate) const fn new() -> Self {
+        Self {
+            unfinished: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// A place for one more thread, or `None` while [`MAX_UNFINISHED_THREADS`] are unfinished.
+    pub(crate) fn take(&self) -> Option<ThreadSlot<'_>> {
+        use std::sync::atomic::Ordering;
+        self.unfinished
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < MAX_UNFINISHED_THREADS).then_some(count + 1)
+            })
+            .ok()
+            .map(|_| ThreadSlot(self))
+    }
+}
+
+impl Drop for ThreadSlot<'_> {
+    fn drop(&mut self) {
+        self.0
+            .unfinished
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+static THREADS: ThreadSlots = ThreadSlots::new();
+
 /// `work` on a thread of its own, for every question to the disk: a path on a network volume that
 /// does not answer holds only that thread. The thread is detached, so quitting never waits for it.
+/// While [`MAX_UNFINISHED_THREADS`] are unfinished, it fails at once instead.
 async fn off_main_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
+    let slot = THREADS
+        .take()
+        .ok_or("The copied files could not be examined: earlier ones are still not answering.")?;
     let (sender, receiver) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("chemdraft-clipboard-files".into())
         .spawn(move || {
-            let _ = sender.send(work());
+            let result = work();
+            drop(slot);
+            let _ = sender.send(result);
         })
         .map_err(|error| error.to_string())?;
     receiver
@@ -546,8 +578,8 @@ async fn read_list<R: tauri::Runtime>(
     Ok((Vec::new(), Vec::new()))
 }
 
-/// The file list of a file copy on the system clipboard, for the document window only, while it
-/// or a plugin's chat window has the focus. It allows nothing: Rust keeps the paths under the
+/// The file list of a file copy on the system clipboard, for the document window only. It allows
+/// nothing: Rust keeps the paths under the
 /// returned number, for [`grant_clipboard_files`]. Empty when the clipboard holds no file list.
 #[tauri::command]
 pub(crate) async fn read_clipboard_file_paths(
@@ -555,7 +587,6 @@ pub(crate) async fn read_clipboard_file_paths(
     window: tauri::WebviewWindow,
 ) -> Result<ClipboardFileList, String> {
     authorize(window.label())?;
-    focus_allows(focused_window_label(&app).as_deref())?;
     let number = LISTS.begin();
     let (paths, entries) = read_list(&app).await?;
     if !LISTS.finish(number, paths) {
@@ -579,14 +610,18 @@ pub(crate) async fn grant_clipboard_files(
 ) -> Result<Vec<usize>, String> {
     authorize(window.label())?;
     let selected = LISTS.take(list, &positions)?;
-    // The fs scope's own lookup (it resolves the path) asks the disk too.
     off_main_thread(move || {
         use tauri_plugin_fs::FsExt;
         let Some(scope) = app.try_fs_scope() else {
             eprintln!("Could not allow pasted files: file access scope is unavailable");
             return Vec::new();
         };
-        allow_selected(selected, Path::is_file, |path| {
+        // `allow_file` resolves the path on disk again while it holds the scope's lock, which every
+        // file command and a drop on the main thread wait for. Resolving it here first, without the
+        // lock, makes that second lookup one the system has just answered, so it returns at once
+        // unless the volume dies in the very short moment between the two: that moment is shorter
+        // now, not gone.
+        allow_selected(selected, resolved_file, |path| {
             scope.allow_file(path).map_err(|error| error.to_string())
         })
     })
@@ -858,23 +893,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn clipboard_files_are_read_only_while_the_document_or_a_chat_window_has_the_focus() {
-        assert!(focus_allows(Some("main")).is_ok());
-        assert!(focus_allows(Some("plugin-panel-v1o61x62")).is_ok());
-        for focused in [
-            None,
-            Some("plugin-panel-x"),
-            Some("plugin-panel-v1x61x62"),
-            Some("preferences"),
-            Some("toolset-core-main"),
-            Some("dialog-main-engineInstall-1"),
-            Some(""),
-        ] {
-            assert!(focus_allows(focused).is_err(), "{focused:?}");
-        }
-    }
-
     struct TempDir(PathBuf);
 
     impl TempDir {
@@ -1045,19 +1063,25 @@ mod tests {
         ));
         let selected = lists.take(number, &[0, 2, 3, 4]).unwrap();
         let mut allowed = Vec::new();
-        let positions = allow_selected(selected, Path::is_file, |path| {
+        let positions = allow_selected(selected, resolved_file, |path| {
             allowed.push(path.to_path_buf());
             Ok(())
         });
-        // Only the files asked for, each by itself: the folder and the gone file are not allowed,
-        // the file not asked for is never touched.
+        // Only the files asked for, each by itself and by its resolved path: the folder and the
+        // gone file are not allowed, the file not asked for is never touched.
         assert_eq!(positions, [0, 3]);
-        assert_eq!(allowed, [first.clone(), second.clone()]);
+        assert_eq!(
+            allowed,
+            [
+                std::fs::canonicalize(&first).unwrap(),
+                std::fs::canonicalize(&second).unwrap()
+            ]
+        );
 
         // A file the scope refuses is not reported allowed.
         let positions = allow_selected(
             vec![(0, first.clone()), (1, second.clone())],
-            |_| true,
+            |path| Some(path.to_path_buf()),
             |path| {
                 if path == first {
                     Err("no".into())
@@ -1067,6 +1091,22 @@ mod tests {
             },
         );
         assert_eq!(positions, [1]);
+    }
+
+    #[test]
+    fn clipboard_files_leave_at_most_four_background_threads_unfinished() {
+        let slots = ThreadSlots::new();
+        let mut held = (0..MAX_UNFINISHED_THREADS)
+            .map(|_| slots.take().expect("a place"))
+            .collect::<Vec<_>>();
+        assert_eq!(MAX_UNFINISHED_THREADS, 4);
+        // A fifth fails at once while the four are stuck.
+        assert!(slots.take().is_none());
+        // A thread that ends gives its place back.
+        drop(held.pop());
+        let again = slots.take();
+        assert!(again.is_some());
+        assert!(slots.take().is_none());
     }
 
     #[test]

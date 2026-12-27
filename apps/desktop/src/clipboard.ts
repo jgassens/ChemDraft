@@ -83,20 +83,19 @@ function clipboardFileList(value: unknown): ClipboardFileList | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const { list, entries } = value as { list?: unknown; entries?: unknown };
   if (typeof list !== "number" || !Number.isSafeInteger(list) || list <= 0 || !Array.isArray(entries)) return undefined;
-  return {
-    list,
-    entries: entries.flatMap((entry: unknown): ClipboardFileEntry[] => {
-      const { path, kind } = (entry ?? {}) as { path?: unknown; kind?: unknown };
-      return typeof path === "string" && path.length > 0 && ENTRY_KINDS.has(kind)
-        ? [{ path, kind: kind as ClipboardFileEntry["kind"] }] : [];
-    })
-  };
+  const valid = entries.map((entry: unknown): ClipboardFileEntry | undefined => {
+    const { path, kind } = (entry ?? {}) as { path?: unknown; kind?: unknown };
+    return typeof path === "string" && path.length > 0 && ENTRY_KINDS.has(kind)
+      ? { path, kind: kind as ClipboardFileEntry["kind"] } : undefined;
+  });
+  // Positions are what the grant names: one invalid entry would shift those after it, so the whole list is refused.
+  return valid.every(entry => entry !== undefined) ? { list, entries: valid } : undefined;
 }
 
 /**
  * The file list of a file copy on the system clipboard (Finder, Explorer, a Linux file manager), with what each path
- * is; undefined in the web build. Only the document window may ask, while it or a plugin's chat window has the focus:
- * Rust reads the list itself, takes no path from the page and allows nothing yet. It keeps the paths under the
+ * is; undefined in the web build, and when the answer is malformed. Only the document window may ask: Rust reads the
+ * list itself, takes no path from the page and allows nothing yet. It keeps the paths under the
  * returned number; a later read replaces them.
  */
 export async function readClipboardFileList(): Promise<ClipboardFileList | undefined> {

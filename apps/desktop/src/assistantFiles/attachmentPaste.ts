@@ -225,7 +225,7 @@ function nothingLeftOfFileCopy(
  * The positions of a file copy's entries that the store is about to add, the only ones allowed for reading: files
  * (never a folder or a gone path) of a kind the store accepts, in order, as many as the count limit leaves room for.
  * The other entries are still given to the store, which refuses them with its own sentences (a folder, a kind it does
- * not take, the count) or fails to read them (a file that is gone).
+ * not take, the count: every entry after the room is used up, at once) or fails to read them (a file that is gone).
  */
 export function filesToAllow(
   entries: readonly ClipboardFileEntry[], store: Pick<OverlayAttachments, "kinds" | "room">
@@ -344,13 +344,17 @@ export function readNativeAttachmentPaste(store: OverlayAttachments): Promise<Na
       if (isFileList(files, payload, meaning, decision)) {
         // A file copy: added as dropped files are, in order, with every limit and refusal of the store. Only the
         // files it is about to add are allowed for reading, once text, picture or files has been decided.
+        const room = store.room;
         const positions = filesToAllow(files.entries, store);
+        // The entries after the room is used up are refused by the count at once: none may get a place later without
+        // having been allowed.
+        const fits = positions.length < room ? files.entries.length : (positions.at(-1) ?? -1) + 1;
         if (positions.length > 0) {
           const granted = await deadline.within(grantFiles(files.list, positions));
           if (store.disposed) return { kind: "none" };
           if (granted === TIMED_OUT) return refuse(PASTE_READ_TOO_SLOW);
         }
-        store.add(files.entries.map(clipboardFileSource));
+        store.add(files.entries.map(clipboardFileSource), fits);
         return { kind: "files" };
       } else if (isFileCopy(payload, meaning.plainText) || nothingLeftOfFileCopy(files, payload, meaning, decision)) {
         return refuse(PASTE_NOTHING);

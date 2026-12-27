@@ -4,7 +4,7 @@ import type { ClipboardReadPayload } from "@chemdraft/clipboard-adapter";
 import { attachmentPasteDecision, filesToAllow, handleAttachmentPaste, insertPastedText, PASTE_NOTHING, PASTE_PICTURE_FAILURE, PASTE_READ_FAILURE, PASTE_READ_TIMEOUT_MS, PASTE_READ_TOO_SLOW, pasteNativeAttachment, readNativeAttachmentPaste, takeAttachmentPaste } from "./attachmentPaste";
 import { DAMAGED_PNG_PASTE_REASON } from "../clipboardPngIntegrity";
 import { assistantFileKind, type AssistantFile } from "./assistantFileTypes";
-import type { AttachmentSource } from "./attachmentSources";
+import { clipboardFileSource, type AttachmentSource } from "./attachmentSources";
 import { OverlayAttachments, type PrepareAttachment } from "./overlayAttachments";
 import { deferred } from "../testSupport/deferred";
 
@@ -741,6 +741,32 @@ describe("a file copied in the file manager", () => {
     await vi.waitFor(() => expect(store.getSnapshot().items.length).toBe(room));
     await vi.waitFor(() => expect(store.getSnapshot().notAddedCount).toBe(25 - room));
     expect(room).toBeLessThan(25);
+  });
+
+  it("refuses the entries past the room at once, so none gets a place freed later without being allowed", async () => {
+    const asked: string[] = [];
+    const failing: PrepareAttachment = async (source, signal) => {
+      asked.push(source.name);
+      return source.name === "a.png" ? { ok: false, message: "a.png couldn't be read." } : prepareAll(source, signal);
+    };
+    store = new OverlayAttachments({ kinds, prepare: failing });
+    store.add(Array.from({ length: 8 }, (_, index) => clipboardFileSource({ path: `C:\\held\\h${index}.png`, kind: "file" })));
+    await vi.waitFor(() => expect(store.getSnapshot().items.filter(item => item.state === "ready")).toHaveLength(8));
+    asked.length = 0;
+    clipboard.read.mockResolvedValue({ types: ["CF_HDROP"], textItems: [] });
+    const list = listOf(["C:\\in\\a.png", "C:\\in\\b.png", "C:\\in\\c.png", "C:\\in\\Folder"], { "C:\\in\\Folder": "folder" });
+    clipboard.files.mockResolvedValue(list);
+    await pasteNativeAttachment(store, field);
+    expect(clipboard.grant).toHaveBeenCalledExactlyOnceWith(list.list, [0, 1]);
+    await vi.waitFor(() => expect(store.getSnapshot().notAddedCount).toBe(3));
+    // a.png's failed read freed a place, which c.png never took: it was past the room when the files were allowed.
+    expect(asked).toEqual(["a.png", "b.png"]);
+    expect(names(store)).not.toContain("c.png");
+    expect(store.getSnapshot().notAdded).toEqual(expect.arrayContaining([
+      "c.png can't be added. One request can include at most 10 files.",
+      "Folder can't be added. One request can include at most 10 files.",
+      "a.png couldn't be read."
+    ]));
   });
 
   it("asks for no access to a file the store refuses by its kind, or when the draft is full", async () => {

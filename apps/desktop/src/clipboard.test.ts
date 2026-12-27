@@ -4,6 +4,7 @@ import {
   CLIPBOARD_IN_USE_REASON,
   clipboardPayloadFromDataTransfer,
   readClipboardPayload,
+  readClipboardFileList,
   normalizeClipboardWriteTextItems,
   pngWithPhysicalDensity,
   writeClipboardDataTransfer,
@@ -699,5 +700,26 @@ describe("the browser's own spectrum copy", () => {
     native.desktop = true;
     native.invoke.mockResolvedValue({ types: ["image/png"], textItems: [], imageItems: [{ type: "image/png", bytesBase64: bytesToBase64(written) }] });
     expect((await readClipboardPayload("macos")).textItems).toEqual([]);
+  });
+});
+
+describe("a file copy's list from Rust", () => {
+  const file = { path: "/in/a.png", kind: "file" };
+  const folder = { path: "/in/F", kind: "folder" };
+
+  it("keeps a valid list as it is, in order", async () => {
+    native.invoke.mockResolvedValue({ list: 3, entries: [file, folder, { path: "/in/g", kind: "missing" }] });
+    await expect(readClipboardFileList()).resolves.toEqual({ list: 3, entries: [file, folder, { path: "/in/g", kind: "missing" }] });
+    expect(native.invoke).toHaveBeenCalledExactlyOnceWith("read_clipboard_file_paths");
+  });
+
+  it.each([
+    ["an empty path", { path: "", kind: "file" }],
+    ["an unknown kind", { path: "/in/b.png", kind: "link" }],
+    ["no path", { kind: "file" }],
+    ["no object", null]
+  ])("refuses the whole list for one invalid entry (%s), so no position shifts", async (_name, entry) => {
+    native.invoke.mockResolvedValue({ list: 3, entries: [file, entry, folder] });
+    await expect(readClipboardFileList()).resolves.toBeUndefined();
   });
 });

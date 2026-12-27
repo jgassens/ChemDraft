@@ -294,22 +294,25 @@ included: they stay in the document window).
   `src-tauri/src/clipboard_files.rs`, both the document window's only: their capability
   (`capabilities/clipboard-file-paste.json`) is for `main`, and Rust also checks the caller's label before anything
   else. Neither takes a path from any page.
-  - `read_clipboard_file_paths` reads the list, only while the document window or a plugin's chat window is the
-    focused window (`is_focused`, which macOS, Windows and GTK all answer; the chat's host also refuses a paste
-    request from a chat whose window is not open). It allows nothing. It answers `{ list, entries }`: a number, and
+  - `read_clipboard_file_paths` reads the list when the document asks, for a paste in the document window or in a
+    plugin's chat window whose window is open (the chat's host refuses a paste request from a chat whose window is
+    not open). Rust does not check which window is focused: on Windows `is_focused` is false while the keyboard is
+    in the web view, so it would refuse every honest paste there. It allows nothing. It answers `{ list, entries }`: a number, and
     for each path whether it is a `file`, a `folder` or `missing` (gone, or the system would not say). Rust keeps
     the paths under that number; a new read drops the list kept before, and a read that a newer one overtook keeps
     nothing, so a read the page gave up on leaves nothing a later paste could mix up.
   - `grant_clipboard_files(list, positions)` takes that number and positions in the list, never a path, and allows
-    exactly the files there that are still regular files, each by itself (`allow_file`), as tauri-plugin-fs allows a
-    dropped file. A folder is never allowed. The list is used up by the call, refused or not; an old or unknown number
+    exactly the files there that are still regular files, each by itself (`allow_file`, by its resolved path), as
+    tauri-plugin-fs allows a dropped file. A folder is never allowed. The list is used up by the call, refused or not; an old or unknown number
     is refused.
 
   The document asks for the grant only after it has decided that the paste is files (not text or a picture), and only
   for the entries it is about to add (`filesToAllow`): files, never a folder or a missing path, of a kind the store
   takes, in order, no more than the count limit leaves room for. Every entry still goes to the store in order: a folder
   is refused with the dropped folder's sentence without being examined (Rust said what it is), a kind the store does
-  not take and the files past the count limit with their sentences, a missing file with the reader's. A file Rust did
+  not take with its sentence, a missing file with the reader's. Every entry after the room counted at the grant is used
+  up is refused at once with the count limit's sentence and never waits for a place, so no file gets a place freed
+  later without having been allowed (drops and the + button still wait for a place as before). A file Rust did
   not allow is still added; its read then works only where the document window's own file permissions reach. The list
   is read in the paste's queued step, after the earlier pastes are applied, so each paste grants from the list it read.
 
@@ -321,8 +324,14 @@ included: they stay in the document window).
 
   Both commands are asynchronous on every platform. Only taking the list off the clipboard runs on the main thread,
   where the system needs it (`run_on_main_thread` and a channel); every question to the disk (what each path is,
-  resolving a file reference URL, and the fs scope's own lookup when it allows a path) runs on a detached thread, so a
-  network volume that does not answer freezes no window and quitting never waits for it.
+  resolving a file reference URL, resolving a path before it is allowed) runs on a detached thread, so a network
+  volume that does not answer freezes no window and quitting never waits for it. At most four such threads may be
+  unfinished at once; past that a command fails at once (the page shows its existing sentence), so pastes from a dead
+  volume do not pile up stuck threads. `allow_file` resolves the path on disk again while it holds the fs scope's lock,
+  which every file command and a drop on the main thread wait for. The grant therefore resolves the path
+  (`canonicalize`) and checks that it is a regular file first, on its thread and without the lock, and allows only
+  then: the lookup under the lock is one the system has just answered. That leaves a very short moment, not none, in
+  which a volume that dies would hold the lock.
   - macOS: the `public.file-url` of every pasteboard item, on the main thread. A file reference URL
     (`file:///.file/id=…`) asks the file system for the path of a file id, so `NSURL.filePathURL`, a thread-safe
     Foundation call, resolves it off the main thread. A reference whose file is gone is left out.
