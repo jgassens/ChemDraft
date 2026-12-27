@@ -610,7 +610,9 @@ its painted, rotated bounds.
   the window itself: note where it lands, nothing more. In a browser, the panel's first place is wholly visible.
 - Again with no remembered place and the document window maximized (Windows, Linux, macOS; on Linux and Windows also
   at 150% scaling): the panel opens below the menu bar and document tabs, covering neither. On a screen too low for
-  that it stays wholly on the screen, as low as it can.
+  that it stays wholly on the screen, as low as it can. There, park a small floating palette where the panel's title
+  would land (and, separately, a full-width toolbar just below the document tabs on a taller screen): the title and
+  2D / 3D / Both row open clear of them wherever a place allows.
 - Move the native window to another monitor, close and reopen it, and check its remembered position
   and clamping to an existing work area. It hides and restores with the other utility windows and
   closes with the document window. On Windows, verify document ownership, no taskbar or Alt-Tab

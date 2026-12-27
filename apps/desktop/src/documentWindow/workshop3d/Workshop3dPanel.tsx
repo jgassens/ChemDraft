@@ -344,6 +344,8 @@ function scrollPanelByWheel(box: HTMLInputElement): () => void {
   const wheel = (event: WheelEvent) => {
     // Without the keyboard the box steps nothing, and the browser's own scrolling is left alone.
     if (document.activeElement !== box) return;
+    // A scroll already under way can't be canceled: the browser scrolls it, so adding ours would scroll twice.
+    if (!event.cancelable) return;
     event.preventDefault();
     // A trackpad pinch arrives as a wheel with Ctrl: it scrolls nothing.
     if (event.ctrlKey) return;
