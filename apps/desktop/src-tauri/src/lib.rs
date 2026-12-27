@@ -6431,7 +6431,7 @@ mod plugin_panel_label_tests {
         }
     }
 
-    /// The panel's first frame with the page's bars as one more toolbar.
+    /// The panel's first frame with the page's bars known.
     fn frame_below_bars(
         main: ScreenRect,
         area: ScreenRect,
@@ -6440,9 +6440,7 @@ mod plugin_panel_label_tests {
         palettes: &[ScreenRect],
     ) -> (ScreenRect, ScreenRect) {
         let strip = page_bars_strip(main, client_top, bars).expect("a strip");
-        let mut covering = palettes.to_vec();
-        covering.push(strip);
-        let frame = choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &covering);
+        let frame = choose_panel_first_frame(main, area, PANEL.0, PANEL.1, palettes, Some(strip));
         (frame, strip)
     }
 
@@ -6459,7 +6457,7 @@ mod plugin_panel_label_tests {
             ScreenRect::new(1300.0, 100.0, 300.0, 800.0),
             ScreenRect::new(0.0, 700.0, 60.0, 200.0),
         ];
-        let before = choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &palettes);
+        let before = choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &palettes, None);
         assert_eq!((before.x, before.y), (16.0, 48.0));
         let (frame, strip) = frame_below_bars(main, area, 37.0, bars, &palettes);
         assert_eq!(strip, ScreenRect::new(0.0, 0.0, 1600.0, 102.0));
@@ -6483,6 +6481,39 @@ mod plugin_panel_label_tests {
         assert_within(frame, area);
         // As low as the screen lets it: the least of the bars is covered.
         assert_eq!((frame.y, frame.height), (78.0, 650.0));
+    }
+
+    #[test]
+    fn workshop_panel_title_row_clears_the_palettes_on_a_screen_too_low_to_clear_the_bars() {
+        let area = ScreenRect::new(0.0, 0.0, 1366.0, 728.0);
+        let main = ScreenRect::new(-8.0, -8.0, 1366.0, 685.0);
+        let palettes = [
+            ScreenRect::new(1100.0, 85.0, 220.0, 60.0),
+            ScreenRect::new(8.0, 190.0, 56.0, 420.0),
+        ];
+        let (frame, _) =
+            frame_below_bars(main, area, 43.0, page_bars(40.0, 1366.0, 685.0), &palettes);
+        assert_within(frame, area);
+        assert!(
+            palettes
+                .iter()
+                .all(|palette| title_row(frame).overlap_area(palette) == 0.0),
+            "{frame:?}"
+        );
+        // As low as the screen lets it, so the least of the bars is covered.
+        assert_eq!((frame.x, frame.y), (8.0, 78.0));
+    }
+
+    #[test]
+    fn workshop_panel_title_row_steps_below_the_bars_and_then_below_a_toolbar() {
+        let area = ScreenRect::new(0.0, 0.0, 1600.0, 860.0);
+        let main = ScreenRect::new(0.0, 0.0, 1600.0, 823.0);
+        let toolbar = ScreenRect::new(0.0, 140.0, 1600.0, 50.0);
+        let (frame, strip) =
+            frame_below_bars(main, area, 37.0, page_bars(40.0, 1600.0, 798.0), &[toolbar]);
+        assert_eq!(strip.y + strip.height, 102.0);
+        assert_within(frame, area);
+        assert_eq!((frame.x, frame.y), (1328.0, 198.0));
     }
 
     #[test]
@@ -6518,7 +6549,7 @@ mod plugin_panel_label_tests {
     fn workshop_panel_first_opens_beside_the_main_window_when_the_screen_has_room() {
         let monitor = ScreenRect::new(0.0, 0.0, 2560.0, 1440.0);
         let main = ScreenRect::new(401.0, 134.0, 1280.0, 820.0);
-        let frame = choose_panel_first_frame(main, monitor, PANEL.0, PANEL.1, &[]);
+        let frame = choose_panel_first_frame(main, monitor, PANEL.0, PANEL.1, &[], None);
         assert_eq!(frame, ScreenRect::new(1697.0, 182.0, 256.0, 650.0));
         // Where an analysis window of its size would open.
         assert_eq!(
@@ -6532,7 +6563,7 @@ mod plugin_panel_label_tests {
         // A small laptop screen with a 25 pt menu bar, the main window filling the work area.
         let area = ScreenRect::new(0.0, 25.0, 1215.0, 734.0);
         let main = area;
-        let frame = choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &[]);
+        let frame = choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &[], None);
         assert_within(frame, area);
         assert_eq!(frame, ScreenRect::new(943.0, 73.0, 256.0, 650.0));
         // Centered over the main window, as before, it stood over the page's middle.
@@ -6547,7 +6578,7 @@ mod plugin_panel_label_tests {
         let toolbar = ScreenRect::new(0.0, 52.0, 1215.0, 48.0);
         let tools = ScreenRect::new(8.0, 108.0, 56.0, 420.0);
         let palettes = [toolbar, tools];
-        let frame = choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &palettes);
+        let frame = choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &palettes, None);
         assert_within(frame, area);
         assert!(
             palettes
@@ -6565,7 +6596,7 @@ mod plugin_panel_label_tests {
             ScreenRect::new(1000.0, 500.0, 440.0, 300.0),
             ScreenRect::new(0.0, 500.0, 440.0, 300.0),
         ];
-        let frame = choose_panel_first_frame(area, area, PANEL.0, PANEL.1, &palettes);
+        let frame = choose_panel_first_frame(area, area, PANEL.0, PANEL.1, &palettes, None);
         assert_within(frame, area);
         assert!(palettes
             .iter()
@@ -6585,7 +6616,7 @@ mod plugin_panel_label_tests {
             ScreenRect::new(-2000.0, -2000.0, 1200.0, 800.0),
         ] {
             assert_within(
-                choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &[]),
+                choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &[], None),
                 area,
             );
         }
@@ -6596,7 +6627,7 @@ mod plugin_panel_label_tests {
         // A second monitor to the right of a 1440-wide one, with a taskbar along its bottom.
         let second = ScreenRect::new(1440.0, 0.0, 1920.0, 1040.0);
         let main = ScreenRect::new(1600.0, 100.0, 1600.0, 900.0);
-        let frame = choose_panel_first_frame(main, second, PANEL.0, PANEL.1, &[]);
+        let frame = choose_panel_first_frame(main, second, PANEL.0, PANEL.1, &[], None);
         assert_within(frame, second);
         assert_eq!((frame.x, frame.y), (2928.0, 148.0));
     }
@@ -6604,7 +6635,7 @@ mod plugin_panel_label_tests {
     #[test]
     fn workshop_panel_taller_than_the_work_area_gets_its_height() {
         let area = ScreenRect::new(0.0, 25.0, 1215.0, 600.0);
-        let frame = choose_panel_first_frame(area, area, PANEL.0, PANEL.1, &[]);
+        let frame = choose_panel_first_frame(area, area, PANEL.0, PANEL.1, &[], None);
         assert_eq!((frame.y, frame.height), (25.0, 600.0));
         assert_within(frame, area);
     }
@@ -7086,12 +7117,12 @@ fn plugin_panel_beside_main_placement<R: Runtime>(
         main_size.width,
         main_size.height,
     );
-    let mut covering = visible_palette_frames(app);
-    covering.extend(bars.and_then(|bars| {
+    let strip = bars.and_then(|bars| {
         let client = main.inner_position().ok()?.to_logical::<f64>(scale);
         page_bars_strip(main_frame, client.y, bars)
-    }));
-    let frame = choose_panel_first_frame(main_frame, work_area, width, height, &covering);
+    });
+    let palettes = visible_palette_frames(app);
+    let frame = choose_panel_first_frame(main_frame, work_area, width, height, &palettes, strip);
     Some(logical_frame_placement(frame, monitor.scale_factor()))
 }
 
@@ -7532,18 +7563,21 @@ fn choose_analysis_window_position(
 
 /// Where a panel that asks for it (`PanelFirstPlacement::BesideMain`) first opens, in the work
 /// area's units: where an analysis window would, and at most as tall and wide as the work area.
-/// Where a wide toolbar lies over the top of the main window, the inner columns are also tried just
-/// below it. When every place is partly covered, one that leaves the panel's title and first row
-/// clear comes first: the panel can then be told and dragged.
+/// Where a wide toolbar or the page's `bars` lie over the top of the main window, the inner columns
+/// are also tried just below them. When every place is partly covered, one whose title and first
+/// row are clear of the floating `palettes` comes first: the panel can then be told and dragged.
+/// The bars count toward the coverage only, since on a low screen every place touches them.
 fn choose_panel_first_frame(
     main: ScreenRect,
     monitor: ScreenRect,
     width: f64,
     height: f64,
     palettes: &[ScreenRect],
+    bars: Option<ScreenRect>,
 ) -> ScreenRect {
     let width = width.min(monitor.width);
     let height = height.min(monitor.height);
+    let covering: Vec<ScreenRect> = palettes.iter().copied().chain(bars).collect();
     let mut candidates = analysis_window_candidates(main, monitor, width, height);
     let max_x = (monitor.x + monitor.width - width).max(monitor.x);
     let max_y = (monitor.y + monitor.height - height).max(monitor.y);
@@ -7554,21 +7588,28 @@ fn choose_panel_first_frame(
         main.x + ANALYSIS_WINDOW_GAP,
     ] {
         let x = x.clamp(monitor.x, max_x);
-        let title = ScreenRect::new(x, top, width, title_height);
-        let below = palettes
-            .iter()
-            .filter(|palette| title.overlap_area(palette) > 0.0)
-            .map(|palette| palette.y + palette.height)
-            .fold(f64::NEG_INFINITY, f64::max);
-        if below.is_finite() {
-            candidates.push((
-                x,
-                (below + ANALYSIS_WINDOW_GAP / 2.0).clamp(monitor.y, max_y),
-            ));
+        let mut y = top;
+        // Every step passes at least one more of `covering`, or reaches the end of the screen.
+        for _ in 0..covering.len() {
+            let title = ScreenRect::new(x, y, width, title_height);
+            let below = covering
+                .iter()
+                .filter(|cover| title.overlap_area(cover) > 0.0)
+                .map(|cover| cover.y + cover.height)
+                .fold(f64::NEG_INFINITY, f64::max);
+            if !below.is_finite() {
+                break;
+            }
+            let next = (below + ANALYSIS_WINDOW_GAP / 2.0).clamp(monitor.y, max_y);
+            if next <= y {
+                break;
+            }
+            y = next;
+            candidates.push((x, y));
         }
     }
     let covered =
-        |(x, y): (f64, f64)| palette_coverage(palettes, ScreenRect::new(x, y, width, height));
+        |(x, y): (f64, f64)| palette_coverage(&covering, ScreenRect::new(x, y, width, height));
     let title_clear = |&(x, y): &(f64, f64)| {
         palette_coverage(palettes, ScreenRect::new(x, y, width, title_height)) == 0.0
     };
@@ -7583,7 +7624,7 @@ fn choose_panel_first_frame(
 }
 
 /// The strip across the top of the document window `main` that holds its title, menu and tabs, for
-/// [`choose_panel_first_frame`] to treat as one more toolbar. `client_top` is where the window's
+/// [`choose_panel_first_frame`] to keep free where it can. `client_top` is where the window's
 /// inside starts on the screen. Measured up from the window's bottom edge: GTK's menu bar (Linux)
 /// lies inside the window above the page, so the page's top is not the window's. The page's width
 /// gives its pixel's size in the window's units, whatever zoom or font scale draws it.

@@ -426,6 +426,13 @@ describe("the native 3D Workshop panel side", () => {
     expect(actions.slice(sent)).toEqual([]);
   });
 
+  it("leaves a wheel that can't be canceled to the browser, so the panel does not scroll twice", () => {
+    const top = scrollable(panel().querySelector<HTMLElement>(".workshop3d-native-content")!, 100);
+    sizeBox().focus();
+    wheel(sizeBox(), { deltaY: 100, cancelable: false });
+    expect(top()).toBe(100);
+  });
+
   it("leaves a wheel over the Size box to the browser while the keyboard is elsewhere, and listens no more once gone", async () => {
     const box = sizeBox();
     expect(wheel(box, { deltaY: 100 }).defaultPrevented).toBe(false);
