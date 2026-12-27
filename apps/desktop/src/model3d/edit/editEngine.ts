@@ -12,6 +12,7 @@ import { assertPullableAtoms, atomPullEngineInput, atomPullStandIns, coordsByAto
 import { bounded, DeadlinePassed, EngineLink } from "../../atomPull/engineLink";
 import type { HydrogenPlacement } from "../../chemistry3d/hydrogens";
 import { createDefaultEngine3dTransport, engine3dCoordsInAtomOrder, serializeEngine3dMolfile, type Engine3dTransport } from "../../engine3dSidecar";
+import type { DrawingStereo } from "./drawingStereo";
 import { ledgerChange, sides } from "./ledger";
 import { editGraph, type EditGraph } from "./geometry";
 
@@ -24,7 +25,7 @@ export interface EditShape {
 
 export interface EditTools {
   /** The drawing's strict stereo check, for today's pull (`Spin3dStereoReference.checkGeometry(drawn, true)`). */
-  checkStereo: (molecule: MoleculeObject, signal: AbortSignal) => Promise<(drawn: Float64Array) => string | undefined>;
+  checkStereo: (molecule: MoleculeObject, signal: AbortSignal) => Promise<DrawingStereo>;
   /** RDKit's hydrogens; the conformer worker's by default. */
   placeHydrogens?: AtomPullHydrogenPlacer;
   /** A transport for engine sessions; the app's module transport by default. */
@@ -65,7 +66,7 @@ export async function drawingCheck(tools: EditTools, molecule: MoleculeObject, t
   checkTime(time);
   const check = await bounded(tools.checkStereo(molecule, time.signal), time.signal, time.left());
   checkTime(time);
-  const problem = opening && check(opening.drawn);
+  const problem = opening && check.check(opening.drawn);
   checkTime(time);
   if (problem) throw new Error(`the model doesn't match the drawing: ${problem}`);
   return check;
@@ -157,7 +158,7 @@ export async function engineShape(
       if (result.settled) {
         if (!Number.isFinite(energy)) throw new Error("UFF's energy of the settled shape is not finite");
         if (NOT_SETTLED.includes(result.stopReason!)) throw new Error(`UFF did not settle (${result.stopReason}${result.warning ? `: ${result.warning}` : ""})`);
-        return { resting: true, shape: current, energy, stopReason: result.stopReason, openMs, settleMs: performance.now() - started - openMs };
+        return { resting: result.stopReason !== "iteration-limit", shape: current, energy, stopReason: result.stopReason, openMs, settleMs: performance.now() - started - openMs };
       }
       // An undone step: the engine is back where it was; fewer iterations next, as the pull's own settle does.
       const wasUndone = !step.coords && result.maxForce === undefined && result.maxAtomMove === 0;

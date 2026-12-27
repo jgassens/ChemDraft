@@ -6,12 +6,14 @@ import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { changedElements, stereoJudge } from "../../atomPull/atomPullStereoJudge";
-import { relabel, sameSide, strictStereoCheck } from "../../atomPull/atomPullTestKit";
+import { coordsByAtomId } from "../../atomPull/engineInput";
+import { fakeEngineTransport, relabel, sameSide, strictStereoCheck } from "../../atomPull/atomPullTestKit";
 import * as engine from "./editEngine";
-import { closeRing } from "./closeRing";
+import { nearestHydrogens, closeRing } from "./closeRing";
 import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, ringConformation, stretched, workshopModel } from "./editTestKit";
-import { amideSides, angleFloor, at, bondsAway, dist, dot, norm, soundShape, sub, unit, VDW, type Vec3 } from "./geometry";
+import { amideSides, angleFloor, at, bondsAway, dist, dot, norm, sideOf, soundShape, sub, turned, unit, VDW, type Vec3 } from "./geometry";
+import { sides, ledgerChange } from "./ledger";
 import { growCarbon } from "./growCarbon";
 import { moveAtom, REST_LIMIT_ANGSTROM } from "./moveAtom";
 
@@ -61,6 +63,7 @@ function sound(molecule: MoleculeObject, shape: EditShape) {
       if (away[j]! < 2) continue;
       const a = graph.elements[i]!, b = graph.elements[j]!;
       const kind = a === "H" || b === "H" ? "H" : "heavy";
+      if (away[j] === 3) record(`1,4 fraction ${kind}`, dist(full, i, j) / (VDW[a]! + VDW[b]!));
       if (away[j]! <= 3) record(`near Å ${kind}`, dist(full, i, j));
       else record(`far fraction ${kind}`, dist(full, i, j) / (VDW[a]! + VDW[b]!));
     }
@@ -102,7 +105,7 @@ describe("growCarbon", () => {
 describe("closeRing", () => {
   it.each([4, 5, 6, 7])("closes a chain of %i carbons end to end into a sound ring", LIMIT, async size => {
     const { molecule, shape } = await workshopModel(tools, rdkit, "C".repeat(size));
-    const result = await closeRing({ molecule, shape, fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[size - 1]!.id, tools, timeLimitMs: SLOW });
+    const result = await closeRing({ molecule, shape, hydrogens: nearestHydrogens(shape, 0, size - 1)!, fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[size - 1]!.id, tools, timeLimitMs: SLOW });
     if (result.status !== "closed") throw new Error(result.reason);
     expect(result.ringSize).toBe(size);
     expect(result.molecule.bonds).toHaveLength(size);
@@ -117,7 +120,7 @@ describe("closeRing", () => {
     const model = await workshopModel(tools, rdkit, "CCCCCC");
     const shape = stretched(model.molecule, model.shape, [0, 1, 2, 3, 4, 5]);
     expect(dist(shape.drawn, 0, 5)).toBeGreaterThan(6);
-    const result = await closeRing({ molecule: model.molecule, shape, fromAtomId: model.molecule.atoms[0]!.id, toAtomId: model.molecule.atoms[5]!.id, tools, timeLimitMs: SLOW });
+    const result = await closeRing({ molecule: model.molecule, shape, hydrogens: nearestHydrogens(shape, 0, 5)!, fromAtomId: model.molecule.atoms[0]!.id, toAtomId: model.molecule.atoms[5]!.id, tools, timeLimitMs: SLOW });
     if (result.status === "closed") {
       expect(sound(result.molecule, result.shape)).toBeUndefined();
       expect(dist(result.shape.drawn, 0, 5)).toBeLessThan(1.65);
@@ -128,7 +131,7 @@ describe("closeRing", () => {
 
   it("refuses a bond that is there already", LIMIT, async () => {
     const { molecule, shape } = await workshopModel(tools, rdkit, "CCCC");
-    const result = await closeRing({ molecule, shape, fromAtomId: molecule.atoms[1]!.id, toAtomId: molecule.atoms[2]!.id, tools });
+    const result = await closeRing({ molecule, shape, hydrogens: nearestHydrogens(shape, 1, 2)!, fromAtomId: molecule.atoms[1]!.id, toAtomId: molecule.atoms[2]!.id, tools });
     expect(result).toEqual({ status: "refused", reason: "the two atoms are bonded already" });
   });
 });
@@ -201,17 +204,12 @@ it("grows either end hydrogen of propene with matching E and Z drawings", async 
 it("checks both methyl extensions against a newly meaningful 2-propanol wedge", async () => {
   const model = await workshopModel(tools, rdkit, "CC(O)C");
   for (const i of [0, 3]) {
-    // Extending the other methyl changes priorities in both readings. Reverse the wedge to change just one.
-    const results = [];
     for (const bondStyle of ["wedge", "hashed"] as const) {
       const molecule: MoleculeObject = { ...model.molecule, bonds: model.molecule.bonds.map((bond, j) =>
         j === 1 ? { ...bond, display: { bondStyle } } : bond) };
       const result = await growCarbon({ molecule, shape: model.shape, atomId: molecule.atoms[i]!.id, tools, settle: true });
-      if (result.status === "refused") expect(result.reason).toMatch(/new drawing.*invert/);
-      else expect(sound(result.molecule, result.settled!)).toBeUndefined();
-      results.push(result.status);
+      expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/wedge/) });
     }
-    expect(results.sort()).toEqual(["grown", "refused"]);
   }
 });
 
@@ -223,7 +221,7 @@ it("refuses a mirrored opening at a drawn wedge in all three edits", async () =>
   const atomId = molecule.atoms[0]!.id;
   const input = { molecule, shape, tools, atomId };
   for (const result of [await growCarbon(input), await moveAtom({ ...input, release: [0, 0, 1] }),
-    await closeRing({ ...input, fromAtomId: atomId, toAtomId: molecule.atoms[5]!.id })]) {
+    await closeRing({ ...input, hydrogens: nearestHydrogens(shape, 0, 5)!, fromAtomId: atomId, toAtomId: molecule.atoms[5]!.id })]) {
     expect(result).toMatchObject({ reason: expect.stringMatching(/doesn't match the drawing/) });
   }
 });
@@ -260,9 +258,10 @@ it.each(["C1CS1", "C1CN1", "C1CC1"])("accepts the UFF angles in %s", async smile
 it("closes cyclodecane to decalin only with a sound shape", async () => {
   const { molecule, shape } = await workshopModel(tools, rdkit, "C1CCCCCCCCC1");
   expect(sound(molecule, shape)).toBeUndefined();
-  const result = await closeRing({ molecule, shape, tools, fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[5]!.id });
-  if (result.status === "refused") expect(result.reason).toMatch(/no sound ring/);
-  else expect(sound(result.molecule, result.shape)).toBeUndefined();
+  const result = await closeRing({ molecule, shape, tools, hydrogens: nearestHydrogens(shape, 0, 5)!, fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[5]!.id });
+  if (result.status !== "closed") throw new Error(result.reason);
+  expect(result.molecule.bonds).toHaveLength(11);
+  expect(sound(result.molecule, result.shape)).toBeUndefined();
 });
 
 it("matches the pull's reordered hydrogens when OMe comes first", async () => {
@@ -288,7 +287,7 @@ it("cancellation after a sound candidate wins over both searches", async () => {
     } };
     const input = { molecule, shape, atomId, tools: canceling, signal: abort.signal };
     const result = move ? await moveAtom({ ...input, release: at(shape.drawn, 5) })
-      : await closeRing({ ...input, fromAtomId: atomId, toAtomId: molecule.atoms[5]!.id });
+      : await closeRing({ ...input, hydrogens: nearestHydrogens(shape, 0, 5)!, fromAtomId: atomId, toAtomId: molecule.atoms[5]!.id });
     expect(abort.signal.aborted).toBe(true);
     expect(result).toMatchObject({ reason: "the edit was canceled" });
   }
@@ -296,7 +295,7 @@ it("cancellation after a sound candidate wins over both searches", async () => {
 
 it("ranks a no-progress ring above a cheaper iteration-limit frame", async () => {
   const { molecule, shape } = await workshopModel(tools, rdkit, "CCCCCC");
-  const input = { molecule, shape, fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[5]!.id, tools };
+  const input = { molecule, shape, hydrogens: nearestHydrogens(shape, 0, 5)!, fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[5]!.id, tools };
   const ring = await closeRing(input);
   if (ring.status !== "closed") throw new Error(ring.reason);
   const frame = { shape: whole(ring.shape), openMs: 1, settleMs: 1, resting: true };
@@ -309,4 +308,103 @@ it("ranks a no-progress ring above a cheaper iteration-limit frame", async () =>
   } finally {
     settle.mockRestore();
   }
+});
+
+it.each([
+  ["squaraine", "CN(C)c1ccc(C2=C([O-])C(=C3C=CC(=[N+](C)C)C=C3)C2=O)cc1"],
+  ["cyanine", "CN1C(=CC=CC2=[N+](C)c3ccccc3C2(C)C)C(C)(C)c2ccccc21"],
+  ["ester", "CC(=O)OC"], ["sulfone", "CS(=O)(=O)CC"], ["sulfoxide", "CS(=O)CC"],
+  ["ammonium", "C[N+](C)(C)C"], ["phosphine", "CP(C)C"], ["naphthalene", "c1ccc2ccccc2c1"],
+  ["azulene", "C1=CC=C2C=CC=C2C=C1"], ["furan", "c1ccoc1"], ["caffeine", "Cn1cnc2c1c(=O)n(C)c(=O)n2C"],
+  ["julolidine", "c1cc2c3c(c1)CCCN3CCC2"]
+])("reads the settled shape of %s", LIMIT, async (name, smiles) => {
+  const { molecule, shape } = await workshopModel(tools, rdkit, smiles);
+  const reading = sides(engineMolecule(molecule, shape.hydrogenParents).graph, whole(shape));
+  if (name === "julolidine") expect([...reading.keys()].some(k => k.startsWith("center N"))).toBe(false);
+  expect(sound(molecule, shape)).toBeUndefined();
+  expect(ledgerChange(reading, reading)).toBeUndefined();
+  expect([...reading.values()]).not.toContain("unreadable");
+});
+
+it("ignores regenerated OMe hydrogens missing from a stored shape", async () => {
+  const model = await workshopModel(tools, rdkit, "OCCC");
+  const molecule = relabel(model.molecule, { 0: "OMe" });
+  expect(model.shape.hydrogenParents[0]).toBe(0);
+  const shape = { drawn: model.shape.drawn, hydrogens: model.shape.hydrogens.slice(3), hydrogenParents: model.shape.hydrogenParents.slice(1) };
+  const result = await moveAtom({ molecule, shape, tools, atomId: molecule.atoms[3]!.id, release: sub(at(shape.drawn, 3), [0, 1, 0]) });
+  const pull = result.candidates.find(c => c.name === "pulled")!;
+  expect(pull.refusal).toBeUndefined();
+  expect(pull.shape!.hydrogenParents).toEqual(shape.hydrogenParents);
+  expect(sound(molecule, pull.shape!)).toBeUndefined();
+});
+
+it("keeps pyrrole's N-H and an untouched ammonium charge through growth", async () => {
+  const { molecule, shape } = await workshopModel(tools, rdkit, "CCCc1cc[nH]c1C[N+](C)(C)C");
+  const result = await growCarbon({ molecule, shape, tools, atomId: molecule.atoms[0]!.id, settle: true });
+  if (result.status !== "grown") throw new Error(result.reason);
+  for (const i of [6, 9]) {
+    expect(result.molecule.atoms[i]).toEqual(molecule.atoms[i]);
+    expect(result.molecule.atoms[i]).toMatchObject({ element: "N", formalCharge: i === 6 ? 0 : 1 });
+    expect(result.settled!.hydrogenParents.filter(parent => parent === i)).toHaveLength(i === 6 ? 1 : 0);
+  }
+});
+
+it("refuses a newly specified distant alkene", async () => {
+  const { molecule, shape } = await workshopModel(tools, rdkit, "CC(C)=CC");
+  const result = await growCarbon({ molecule, shape, tools, atomId: molecule.atoms[0]!.id });
+  expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/double bond/) });
+});
+
+it("refuses putting a third ortho substituent on a biaryl", async () => {
+  const { molecule, shape } = await workshopModel(tools, rdkit, "Cc1cccc(C)c1-c1ccccc1");
+  const result = await growCarbon({ molecule, shape, tools, atomId: molecule.atoms[9]!.id });
+  expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/axis/) });
+});
+
+it("rejects an otherwise sound fake settle that turns the amide during growth", async () => {
+  const { molecule, shape } = await workshopModel(tools, rdkit, "O=CNCC");
+  const input = { molecule, shape, atomId: molecule.atoms[4]!.id, tools };
+  const start = await growCarbon(input);
+  if (start.status !== "grown") throw new Error(start.reason);
+  const { graph, atomIds } = engineMolecule(start.molecule, start.shape.hydrogenParents);
+  const full = whole(start.shape);
+  const flipped = turned(full, { axis: [2, 1], moving: sideOf(graph, 1, 2) }, Math.PI);
+  expect(soundShape(graph, flipped)).toBeUndefined();
+  expect(amideSides(graph, flipped)).toEqual(amideSides(graph, full).map(side => !side));
+  const transport = () => fakeEngineTransport({ change(request, messages) {
+    if (request.type === "optimizeStep") messages[1]!.coords3dByAtomId = coordsByAtomId(atomIds, flipped);
+  } }).transport;
+  const result = await growCarbon({ ...input, tools: { ...tools, transport }, settle: true });
+  expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/amide/) });
+});
+
+it("gives the first of at most 16 starts a quarter of the remaining time on a long chain", async () => {
+  const { molecule, shape } = await workshopModel(tools, rdkit, "C".repeat(60), m =>
+    Float64Array.from(m.atoms.flatMap((_, i) => [1.26 * i, i % 2 ? 0.89 : 0, 0])));
+  const spy = vi.spyOn(engine, "budget");
+  try {
+    const start = performance.now();
+    const result = await closeRing({ molecule, shape, tools, hydrogens: nearestHydrogens(shape, 0, 59)!,
+      fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[59]!.id });
+    const elapsed = performance.now() - start;
+    expect(["closed", "refused"]).toContain(result.status);
+    const limits = spy.mock.calls.slice(1).map(([limit]) => limit!);
+    expect(limits[0]).toBeGreaterThan(200);
+    expect(limits[0]).toBeLessThanOrEqual(engine.DEFAULT_TIME_LIMIT_MS / 4);
+    expect(Math.min(...limits)).toBeGreaterThanOrEqual(40);
+    expect(limits.length).toBeLessThanOrEqual(16);
+    expect(elapsed).toBeLessThan(engine.DEFAULT_TIME_LIMIT_MS);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("refuses closing a ring that would give an old wedge a meaning", async () => {
+  const model = await workshopModel(tools, rdkit, "CC(C)(O)COCC");
+  const { shape } = model;
+  const molecule: MoleculeObject = { ...model.molecule, bonds: model.molecule.bonds.map((bond, j) =>
+    j === 2 ? { ...bond, display: { bondStyle: "wedge" } } : bond) };
+  const result = await closeRing({ molecule, shape, tools, hydrogens: nearestHydrogens(shape, 0, 7)!,
+    fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[7]!.id });
+  expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/wedge/) });
 });

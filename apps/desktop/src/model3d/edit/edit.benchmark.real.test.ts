@@ -6,7 +6,7 @@ import type { MoleculeObject } from "@chemdraft/chem-core";
 import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { closeRing } from "./closeRing";
+import { nearestHydrogens, closeRing } from "./closeRing";
 import { engineMolecule, type EditShape, type EditTools } from "./editEngine";
 import { branchedAlkane, realTools, ringConformation, stretched, workshopModel } from "./editTestKit";
 import { add, at, unit, type Vec3 } from "./geometry";
@@ -138,7 +138,7 @@ describe.runIf(RUN)("3D editing try-out measurements", () => {
       for (const start of size === 6 ? ["as settled", "all-anti"] : ["as settled"]) {
         const from = start === "all-anti" ? stretched(molecule, shape, [0, 1, 2, 3, 4, 5]) : shape;
         const started = performance.now();
-        const result = await closeRing({ molecule, shape: from, fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[size - 1]!.id, tools });
+        const result = await closeRing({ molecule, shape: from, hydrogens: nearestHydrogens(from, 0, size - 1)!, fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[size - 1]!.id, tools });
         const time = performance.now() - started;
         rows.push([size, start, ms(time), result.status === "closed" ? result.tried : "–", result.status === "closed" ? result.sound : "–",
           result.status === "closed" ? result.energy.toFixed(1) : result.reason,

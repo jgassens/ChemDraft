@@ -4,7 +4,7 @@ import type { MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it, vi } from "vitest";
 import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
 import { previewNativeMoleculeBondGrowth } from "../../documentWorkflow";
-import { closeRing, ringPartnerRefusal } from "./closeRing";
+import { nearestHydrogens, closeRing, ringPartnerRefusal } from "./closeRing";
 import { declaredChange } from "./declaredChange";
 import { budget, engineMolecule, engineShape, whole } from "./editEngine";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
@@ -191,7 +191,7 @@ describe("closeRing and moveAtom on a fake engine", () => {
     void c;
     // The fake engine settles without moving the ends together: every shape keeps a long bond, so none is taken.
     const { tools, fakes } = fakeTools();
-    const result = await closeRing({ molecule, shape, fromAtomId: a!, toAtomId: d!, tools });
+    const result = await closeRing({ molecule, shape, hydrogens: nearestHydrogens(shape, 0, 3)!, fromAtomId: a!, toAtomId: d!, tools });
     expect(result.status).toBe("refused");
     expect(result.status === "refused" && result.reason).toMatch(/no sound ring came out.*Å long/);
     expect(fakes.length).toBeGreaterThan(1);
@@ -273,7 +273,7 @@ it("refuses a missing hydrogen, disconnected pieces, duplicate ids and unresolve
     const input = { molecule, shape, tools, atomId: a! };
     expect(ringPartnerRefusal(molecule, shape, a!, d!)).toMatch(pattern);
     for (const result of [await growCarbon(input), await moveAtom({ ...input, release: [0, 0, 0] }),
-      await closeRing({ ...input, fromAtomId: a!, toAtomId: d! })]) {
+      await closeRing({ ...input, hydrogens: nearestHydrogens(shape, 0, 3)!, fromAtomId: a!, toAtomId: d! })]) {
       expect(result).toMatchObject({ reason: expect.stringMatching(pattern) });
     }
   }
@@ -299,16 +299,22 @@ it("bounds both stereo and hydrogen waits and distinguishes cancellation", async
   const input = { molecule, shape, atomId: ids(molecule)[0]! };
   for (const key of ["checkStereo", "placeHydrogens"] as const) {
     const { tools } = fakeTools();
-    tools[key] = () => new Promise<never>(() => {});
+    const stall = vi.fn(() => new Promise<never>(() => {}));
+    tools[key] = stall;
     expect(await growCarbon({ ...input, tools, timeLimitMs: 30 })).toMatchObject({ reason: expect.stringMatching(/in time/) });
     const abort = new AbortController();
+    const entered = new Promise<void>(resolve => stall.mockImplementationOnce(() => {
+      resolve();
+      return new Promise<never>(() => {});
+    }));
     const pending = growCarbon({ ...input, tools, signal: abort.signal });
+    await entered;
     abort.abort();
     expect(await pending).toMatchObject({ reason: "the edit was canceled" });
   }
 });
 
-it("refuses movement without coordinates and accepts both resting limits", async () => {
+it("refuses movement without coordinates and distinguishes no progress from the iteration limit", async () => {
   const molecule = butane();
   const shape = await coneShape(molecule, zigzag(4));
   const engine = engineMolecule(molecule, shape.hydrogenParents);
@@ -323,7 +329,7 @@ it("refuses movement without coordinates and accepts both resting limits", async
     try {
       const pending = engineShape(tools, engine, whole(shape), time, true);
       if (stopReason === "missing") await expect(pending).rejects.toThrow(/without coordinates/);
-      else expect(await pending).toMatchObject({ resting: true, stopReason });
+      else expect(await pending).toMatchObject({ resting: stopReason === "no-progress", stopReason });
     } finally {
       time.end();
     }
@@ -361,4 +367,55 @@ it("keeps a checked frame on timeout and leaves time for the pull", async () => 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("holds linear centers above 140 degrees and keeps 1,4 iodines apart", () => {
+  for (const [elements, first, second] of [
+    ["CCN", "single", "triple"], ["CCC", "double", "double"], ["CCO", "double", "double"], ["NNN", "double", "double"]
+  ] as const) {
+    const graph = editGraph([...elements], [{ a: 0, b: 1, order: first }, { a: 1, b: 2, order: second }]);
+    const shape = (d: number) => [1.4, 0, 0, 0, 0, 0, 1.2 * Math.cos(d * Math.PI / 180), 1.2 * Math.sin(d * Math.PI / 180), 0];
+    expect(soundShape(graph, shape(139))).toMatch(/crushed/);
+    expect(soundShape(graph, shape(141))).toBeUndefined();
+  }
+  const graph = editGraph(["I", "C", "C", "I"], [0, 1, 2].map(a => ({ a, b: a + 1, order: "single" })));
+  expect(soundShape(graph, [-0.2, 2, 0, 0, 0, 0, 1.5, 0, 0, 1.7, 2, 0])).toMatch(/I1 and I4/);
+});
+
+it("refuses an odd aromatic carbon ring with no Kekulé structure", async () => {
+  const base = propane();
+  const molecule: MoleculeObject = { ...base, bonds: [...base.bonds,
+    { id: "last", fromAtomId: ids(base)[2]!, toAtomId: ids(base)[0]! }].map(b => ({ ...b, order: "aromatic" })) };
+  expect(ringPartnerRefusal(molecule, await coneShape(base, zigzag(3)), ids(base)[0]!, ids(base)[1]!)).toMatch(/Kekulé/);
+});
+
+it("reports iteration-limited growth and turns as unfinished", async () => {
+  const { tools } = fakeTools();
+  tools.transport = () => fakeEngineTransport({ change(request, messages) {
+    if (request.type === "optimizeStep") Object.assign(messages[0]!.result as object, { settled: true, stopReason: "iteration-limit" });
+  } }).transport;
+  const molecule = butane();
+  const atomId = ids(molecule)[0]!;
+  const result = await moveAtom({ molecule, shape: await coneShape(molecule, zigzag(4)), atomId, tools, release: [0, 1, 1] });
+  expect(result.candidates[0]).toMatchObject({ name: "turned", resting: false });
+  const small = ethane();
+  expect(await growCarbon({ molecule: small, shape: await coneShape(small, zigzag(2)), atomId, tools, settle: true }))
+    .toMatchObject({ status: "grown", resting: false });
+});
+
+it("picks the nearest hydrogen pair in the release picture", () => {
+  const picture = (x: number) => ({ drawn: new Float64Array(), hydrogenParents: [0, 0, 1, 1],
+    hydrogens: Float64Array.of(x - 1, 0, 0, x + 1, 0, 0, -1, 0, 0, 1, 0, 0) });
+  expect(nearestHydrogens(picture(-4), 0, 1)).toEqual([1, 2]);
+  expect(nearestHydrogens(picture(4), 0, 1)).toEqual([0, 3]);
+  expect(nearestHydrogens(picture(4), 1, 2)).toBeUndefined();
+});
+
+it.each([8, 12, 13])("checks a trans bond in a ring of %i atoms at the door", async size => {
+  const molecule = drawn(Array.from({ length: size }, (_, i) => ["C", i * 20, i % 2 * 10]),
+    Array.from({ length: size }, (_, i) => [i + 1, (i + 1) % size + 1, i === 1 ? 2 : 1]));
+  const shape = await coneShape(molecule, zigzag(size));
+  const reason = ringPartnerRefusal(molecule, shape, ids(molecule)[0]!, ids(molecule)[4]!);
+  if (size <= 12) expect(reason).toMatch(/trans double bond/);
+  else expect(reason).toBeUndefined();
 });

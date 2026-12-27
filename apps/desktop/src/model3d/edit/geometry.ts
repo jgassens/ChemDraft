@@ -57,10 +57,12 @@ export const VDW: Record<string, number> = {
   H: 1.2, D: 1.2, T: 1.2, B: 1.92, C: 1.7, N: 1.55, O: 1.52, F: 1.47, Si: 2.1, P: 1.8, S: 1.8,
   Cl: 1.75, Ge: 2.11, As: 1.85, Se: 1.9, Br: 1.85, Sb: 2.06, Te: 2.06, I: 1.98
 };
-// UFF minima in the real edit cases are 0.86 and 0.99 of the radii sum, respectively.
 const hydrogen = (e: string) => ["H", "D", "T"].includes(e);
 
 export function angleFloor(graph: EditGraph, center: number, a: number, b: number): number {
+  // Two-coordinate cumulenes are linear. A sulfone also has two double bonds.
+  const orders = graph.neighbors[center]!.map(n => orderOf(graph, center, n));
+  if (orders.includes("triple") || (orders.length === 2 && orders.every(order => order === "double"))) return 140;
   const near = graph.neighbors[a]!;
   if (near.includes(b)) return 38;
   return near.some(n => n !== center && graph.neighbors[b]!.includes(n)) ? 65 : 80;
@@ -96,7 +98,10 @@ export function soundShape(graph: EditGraph, shape: ArrayLike<number>): string |
       if (graph.neighbors[i]!.includes(j)) continue;
       const b = graph.elements[j]!;
       const light = hydrogen(a) || hydrogen(b);
-      const limit = near.has(j) ? (light ? 1.0 : 1.6) : (VDW[a]! + VDW[b]!) * (light ? 0.55 : 0.7);
+      const two = near.has(j) && graph.neighbors[i]!.some(n => graph.neighbors[n]!.includes(j));
+      // The shortest settled 1,4 contacts in the real tests are about 0.8 of the sum.
+      const factor = near.has(j) ? (light ? 0.5 : 0.6) : (light ? 0.55 : 0.7);
+      const limit = two ? (light ? 1.0 : 1.6) : (VDW[a]! + VDW[b]!) * factor;
       if (dist(shape, i, j) < limit) return `${name(i)} and ${name(j)} would lie on top of each other`;
     }
   }

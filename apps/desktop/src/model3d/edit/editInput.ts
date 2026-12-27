@@ -2,7 +2,8 @@ import { chemicalBonds, type MoleculeObject } from "@chemdraft/chem-core";
 import { moleculeSourceHasAtomMaps } from "@chemdraft/document-workflow-core";
 import { nativeBondOrderResolution, nativeEnhancedStereoAtomIndicators } from "@chemdraft/layout-engine";
 import { assertDrawnHydrogenCounts } from "../../atomPull/engineInput";
-import { engineMolecule, type EditShape } from "./editEngine";
+import { dihedral, orderOf, protectedAxis, type EditGraph } from "./geometry";
+import { engineMolecule, whole, type EditShape } from "./editEngine";
 
 function hasGroups(molecule: MoleculeObject): boolean {
   const cx = (value: unknown) => typeof value === "string" &&
@@ -36,5 +37,36 @@ export function openingEngine(molecule: MoleculeObject, shape: EditShape, change
   }
   const engine = engineMolecule(molecule, shape.hydrogenParents);
   assertDrawnHydrogenCounts(molecule, { coords: shape.hydrogens, parents: [...shape.hydrogenParents] }, engine.standIns);
+  const problem = transRing(engine.graph, whole(shape));
+  if (problem) throw new Error(problem);
   return engine;
+}
+
+/** Test both ring ligands even when a shorter path around a fused ring exists. */
+export function transRing(graph: EditGraph, shape: Float64Array): string | undefined {
+  for (const { a, b, order } of graph.bonds) {
+    if (order !== "double") continue;
+    for (const p of graph.neighbors[a]!) {
+      if (p === b || graph.neighbors[p]!.length < 2) continue;
+      const away = new Map([[p, 0]]);
+      for (const [i, distance] of away) {
+        if (distance === 9) break;
+        for (const j of graph.neighbors[i]!) if (j !== a && j !== b && !away.has(j)) away.set(j, distance + 1);
+      }
+      for (const q of graph.neighbors[b]!) {
+        if (away.has(q) && Math.abs(dihedral(shape, p, a, b, q)) > Math.PI / 2) {
+          return "a trans double bond in a small ring can't be edited in 3D";
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+export function newAxis(before: EditGraph, after: EditGraph): string | undefined {
+  for (const { a, b, order } of after.bonds) {
+    if (order === "single" && protectedAxis(after, a, b) &&
+        (orderOf(before, a, b) !== "single" || !protectedAxis(before, a, b))) return "the edit would create a protected axis";
+  }
+  return undefined;
 }

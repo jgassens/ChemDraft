@@ -10,7 +10,8 @@ import {
   createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, previewNativeMoleculeBondGrowth, type NativeMoleculeDeleteTarget, type PagePoint
 } from "../../documentWorkflow";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
-import { openingEngine } from "./editInput";
+import { drawingChange } from "./drawingStereo";
+import { newAxis, openingEngine } from "./editInput";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
 import {
   budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, refused, split, stereoChange, whole, workerHydrogens,
@@ -150,7 +151,7 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
     const before = openingEngine(molecule, shape, true);
     const index = molecule.atoms.findIndex(atom => atom.id === atomId);
     if (index < 0) return refused("the atom is not in this molecule");
-    await drawingCheck(tools, molecule, time, shape);
+    const original = await drawingCheck(tools, molecule, time, shape);
     const limit = editedAtomRefusal(molecule, before, index);
     if (limit) return refused(limit);
     const name = `${molecule.atoms[index]!.element}${index + 1}`;
@@ -175,7 +176,10 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
       const declared = checkedEdit(molecule, grown, { addedCarbons: [flat.newAtomId], addedBonds: [[atomId, flat.newAtomId]] });
       if (declared) return refused(declared);
       if (grown.atoms[n]?.id !== flat.newAtomId) return refused("the flat drawing reordered its atoms");
-      const strict = await drawingCheck(tools, grown, time);
+      const reading = await drawingCheck(tools, grown, time);
+      const change = drawingChange(original, reading, grown, [atomId], true);
+      if (change) return refused(change);
+      const strict = reading.check;
       const problem = strict(drawn);
       if (!problem) {
         choice = { ...flat, strict };
@@ -199,6 +203,8 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
     lap("shape");
 
     const after = engineMolecule(grown, parents);
+    const axis = newAxis(before.graph, after.graph);
+    if (axis) return refused(axis);
     // The new shape in the old structure's atoms: the new carbon stands in the place of the hydrogen it took.
     const asBefore = (full: Float64Array) => Float64Array.from([
       ...full.slice(0, 3 * n),

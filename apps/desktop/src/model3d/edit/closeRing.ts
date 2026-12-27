@@ -9,7 +9,8 @@ import { createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, type NativeMo
 import {
   budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, messageOf, refused, split, stereoChange, whole, type EditShape, type EditTools, type Refusal
 } from "./editEngine";
-import { openingEngine } from "./editInput";
+import { drawingChange } from "./drawingStereo";
+import { newAxis, openingEngine, transRing } from "./editInput";
 import { add, at, bondLength, bondsAway, dihedral, dist, editGraph, orderOf, ringThrough, sideOf, soundShape, sub, turnableBonds, turned, turnSearch, unit } from "./geometry";
 import { checkedEdit, editedAtomRefusal } from "./growCarbon";
 
@@ -19,8 +20,8 @@ export interface CloseRingInput {
   /** The atom held, and the one it was dropped on. */
   fromAtomId: string;
   toAtomId: string;
-  /** The two added hydrogens that give way, one on each; the pair nearest each other by default. */
-  hydrogens?: readonly [number, number];
+  /** The two added hydrogens that give way, one on each, as shown at release. */
+  hydrogens: readonly [number, number];
   tools: EditTools;
   signal?: AbortSignal;
   timeLimitMs?: number;
@@ -30,7 +31,16 @@ export type CloseRingResult =
   | { status: "closed"; molecule: MoleculeObject; shape: EditShape; energy: number; resting: boolean; tried: number; sound: number; ringSize: number }
   | Refusal;
 
-const TURN_DEGREES = 60;
+const MAX_STARTS = 16;
+const MIN_START_MS = 40;
+const FINAL_CHECK_MS = 20;
+
+/** Hydrogen indices for the two drawn atom indices in the picture at release. */
+export function nearestHydrogens(shape: EditShape, a: number, b: number): [number, number] | undefined {
+  const own = (atom: number) => shape.hydrogenParents.flatMap((parent, h) => parent === atom ? [h] : []);
+  return own(a).flatMap(x => own(b).map(y => [x, y] as [number, number]))
+    .sort((p, q) => dist(shape.hydrogens, ...p) - dist(shape.hydrogens, ...q))[0];
+}
 
 /** Why `fromAtomId` can't be bonded to `toAtomId` in this try-out, or undefined; the snap asks it once per atom at the press. */
 export function ringPartnerRefusal(molecule: MoleculeObject, shape: EditShape, fromAtomId: string, toAtomId: string): string | undefined {
@@ -61,13 +71,12 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     const limit = ringPartnerRefusal(molecule, shape, fromAtomId, toAtomId);
     if (limit) return refused(limit);
     const [a, b] = [fromAtomId, toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
-    await drawingCheck(tools, molecule, time, shape);
+    const original = await drawingCheck(tools, molecule, time, shape);
     const n = molecule.atoms.length;
     const full = whole(shape);
-    const own = (atom: number) => shape.hydrogenParents.flatMap((parent, h) => parent === atom ? [n + h] : []);
-    const [ha, hb] = input.hydrogens?.map(h => n + h) ?? own(a).flatMap(x => own(b).map(y => [x, y] as const))
-      .sort((p, q) => dist(full, ...p) - dist(full, ...q))[0]!;
-    if (shape.hydrogenParents[ha - n] !== a || shape.hydrogenParents[hb - n] !== b) return refused("those hydrogens are not on the two atoms");
+    const [x, y] = input.hydrogens;
+    if (shape.hydrogenParents[x] !== a || shape.hydrogenParents[y] !== b) return refused("those hydrogens are not on the two atoms");
+    const ha = n + x, hb = n + y;
 
     const document = createPhase4Document();
     const [from, to] = [molecule.atoms[a]!, molecule.atoms[b]!];
@@ -80,11 +89,15 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     const declared = checkedEdit(molecule, closed, { addedCarbons: [], addedBonds: [[fromAtomId, toAtomId]] });
     if (declared) return refused(declared);
 
-    const strict = await drawingCheck(tools, closed, time);
+    const reading = await drawingCheck(tools, closed, time);
+    const change = drawingChange(original, reading, closed, [fromAtomId, toAtomId]);
+    if (change) return refused(change);
     const before = engineMolecule(molecule, shape.hydrogenParents);
     const keptHydrogens = shape.hydrogenParents.flatMap((_, h) => n + h === ha || n + h === hb ? [] : [h]);
     const parents = keptHydrogens.map(h => shape.hydrogenParents[h]!);
     const after = engineMolecule(closed, parents);
+    const axis = newAxis(before.graph, after.graph);
+    if (axis) return refused(axis);
     const withoutPair = (s: Float64Array) => Float64Array.from([...s.slice(0, 3 * n), ...keptHydrogens.flatMap(h => at(s, n + h))]);
     // A settled shape in the old structure's atoms: each hydrogen that gave way stands toward the other end.
     const asBefore = (s: Float64Array) => {
@@ -103,7 +116,7 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     const reach = bondLength(before.graph.elements[a]!, before.graph.elements[b]!, "single");
     if (!reach) return refused("the new bond has no known length");
     const toward = turnSearch(ringed, full, pathBonds, s => Math.max(reach, dist(s, a, b)), new Set([ha, hb]), performance.now() + time.left() / 4);
-    const radians = (TURN_DEGREES * Math.PI) / 180;
+
     // Point the selected hydrogen at the partner by rotating its end about the last chain bond.
     const face = (s: Float64Array, end: number, h: number, partner: number) => {
       const next = before.graph.neighbors[end]!.find(onPath)!;
@@ -113,9 +126,28 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
       return turned(s, { axis: [next, end], moving }, dihedral(s, h, next, end, partner));
     };
     const aim = (s: Float64Array) => face(face(s, a, ha, b), b, hb, a);
-    const first = aim(toward);
-    const starts = [...(first === full ? [] : [first]), ...pathBonds.flatMap(bond => [radians, -radians].map(angle =>
-      aim(turned(toward, bond, angle)))), full];
+    let first = aim(toward);
+    // Across a ring there is no free end to turn. Aim the remaining H away from the new bond.
+    if (first === full) {
+      for (const [end, partner, lost] of [[a, b, ha], [b, a, hb]] as const) {
+        const near = before.graph.neighbors[end]!.filter(i => i !== lost);
+        const h = near.find(i => i >= n);
+        if (h === undefined || near.length !== 3) continue;
+        const origin = at(full, end);
+        const direction = [...near.filter(i => i !== h), partner].reduce((sum, i) =>
+          add(sum, unit(sub(origin, at(full, i)))), [0, 0, 0] as [number, number, number]);
+        if (first === full) first = full.slice();
+        first.set(add(origin, unit(direction), 1.09), h * 3);
+      }
+    }
+    // Reserve the original shape and spend the turns on bonds closest to either end.
+    const distance = (i: number) => Math.min(away[i]!, awayB[i]!);
+    const rank = ({ axis: [u, v] }: typeof pathBonds[number]) => Math.min(distance(u), distance(v));
+    const turns = pathBonds.sort((p, q) => rank(p) - rank(q)).slice(0, (MAX_STARTS - 2) / 2)
+      .flatMap(bond => [Math.PI / 3, -Math.PI / 3].map(angle => aim(turned(toward, bond, angle))));
+    const gap = (s: Float64Array) => Math.abs(dist(s, a, b) - reach);
+    const starts = [first, ...turns.sort((p, q) => gap(p) - gap(q))];
+    if (first !== full) starts.push(full);
 
     type Choice = { shape: Float64Array; energy: number };
     let best: Choice | undefined, fallback: Choice | undefined;
@@ -124,12 +156,15 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     let tried = 0;
     for (const start of starts) {
       if (time.canceled) return refused("the edit was canceled");
-      if (time.left() <= 0) break;
-      const limit = budget(time.left() / (starts.length - tried), input.signal);
+      const left = time.left();
+      if (left < MIN_START_MS + FINAL_CHECK_MS) break;
+      const share = tried === 0 ? left / 4 : left / (starts.length - tried);
+      const limit = budget(Math.max(MIN_START_MS, Math.min(share, left - FINAL_CHECK_MS)), input.signal);
       tried += 1;
       try {
         const settled = await engineShape(tools, after, withoutPair(start), limit, true);
-        const problem = strict(settled.shape.slice(0, n * 3)) ?? soundShape(after.graph, settled.shape) ??
+        const problem = reading.check(settled.shape.slice(0, n * 3)) ?? soundShape(after.graph, settled.shape) ??
+          transRing(after.graph, settled.shape) ??
           stereoChange(before, full, asBefore(settled.shape));
         if (problem) { lastProblem = problem; continue; }
         sound += 1;

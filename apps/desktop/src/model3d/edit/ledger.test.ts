@@ -11,6 +11,7 @@ it("names exchanged methyl hydrogens and refuses a lost or newly readable side",
   expect(ledgerChange(read(1), read(-1))).toMatch(/center C1/);
   expect(ledgerChange(read(1), read(0))).toMatch(/can't tell/);
   expect(ledgerChange(read(0), read(1))).toMatch(/can't tell/);
+  expect(ledgerChange(read(0), read(0))).toMatch(/can.t tell/);
   expect(ledgerChange(read(1), new Map())).toMatch(/center C1/);
 });
 
@@ -46,9 +47,28 @@ it("protects a hindered axis from turns and checks its twist", () => {
   const read = (z: number) => {
     const shape = new Float64Array(45);
     shape.set([0, 1, 0], 3);
+    shape.set([0, -1, 0], 15);
     shape.set([1, 0, 0, 1, 0, z], 18);
+    shape.set([1, 0, -z], 33);
     return sides(g, shape);
   };
   expect(ledgerChange(read(1), read(-1))).toMatch(/axis/);
   expect(turnableBonds(g)).toHaveLength(0);
+});
+
+it("requires all four ligand pairs to give one alkene geometry", () => {
+  const g = graph(["C", "C", "F", "Cl", "Br", "I"], [[0, 1, "double"], [0, 2], [1, 3], [0, 4], [1, 5]]);
+  const read = (l: number, r: number) => [...sides(g,
+    [0, 0, 0, 1.34, 0, 0, -1, 1, 0, 2, 1, 0, -1, l, 0.4, 2, r, -0.4]).values()];
+  expect(read(-1, -1)).toEqual(["cis"]);
+  expect(read(1, -1)).toEqual(["unreadable"]);
+  expect(read(-1, 1)).toEqual(["unreadable"]);
+});
+
+it("reads each explicit double bond in an alternating six-ring", () => {
+  const ring = (aromatic: boolean) => editGraph(Array(6).fill("C"), Array.from({ length: 6 }, (_, a) =>
+    ({ a, b: (a + 1) % 6, order: aromatic ? "aromatic" : a % 2 ? "single" : "double" })));
+  const shape = Array.from({ length: 6 }, (_, a) => [Math.cos(a * Math.PI / 3), Math.sin(a * Math.PI / 3), 0]).flat();
+  expect([...sides(ring(false), shape).values()]).toEqual(["cis", "cis", "cis"]);
+  expect(sides(ring(true), shape).size).toBe(0);
 });

@@ -56,7 +56,7 @@ export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
     checkTime(time);
     if (index < 0) return back("the atom is not in this molecule");
     const engine = openingEngine(molecule, shape, false);
-    const strict = await drawingCheck(tools, molecule, time, shape);
+    const { check: strict } = await drawingCheck(tools, molecule, time, shape);
     if (engine.standIns.includes(index) || molecule.atoms[index]!.labelLiteral) return back("a typed label can't be moved in 3D yet");
     const { graph } = engine;
     const n = molecule.atoms.length;
@@ -135,7 +135,7 @@ async function pulled({ molecule, shape, release, tools }: MoveAtomInput, index:
   const session = opening.session;
   try {
     // Match before moving. Matching after a turn could silently exchange two hydrogens.
-    const order = hydrogenOrder(shape, session.state);
+    const order = hydrogenOrder(shape, session.state, session.standInAtoms);
     const from = at(shape.drawn, index);
     session.grab(index);
     for (let step = 1; step <= PULL_STEPS + PULL_REST; step++) {
@@ -154,7 +154,7 @@ async function pulled({ molecule, shape, release, tools }: MoveAtomInput, index:
   }
 }
 
-function hydrogenOrder(before: EditShape, opened: EditShape): number[] {
+function hydrogenOrder(before: EditShape, opened: EditShape, standIns: readonly number[]): number[] {
   const free = new Set(opened.hydrogenParents.keys());
   const order = before.hydrogenParents.map((parent, h) => {
     const distance = (k: number) => norm(sub(at(before.hydrogens, h), at(opened.hydrogens, k)));
@@ -163,6 +163,10 @@ function hydrogenOrder(before: EditShape, opened: EditShape): number[] {
     free.delete(nearest);
     return nearest;
   });
-  if (free.size) throw new Error("the pull added a hydrogen");
+  // Stored models omit the rest of a label. The session fills it back in.
+  for (const h of free) {
+    const parent = opened.hydrogenParents[h]!;
+    if (!standIns.includes(parent) || before.hydrogenParents.includes(parent)) throw new Error("the pull added a hydrogen");
+  }
   return order;
 }

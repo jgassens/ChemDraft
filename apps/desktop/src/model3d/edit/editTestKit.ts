@@ -4,12 +4,13 @@
  */
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { ensureRdkit, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
-import { drawSmiles, fakeEngineTransport, moduleTransport, spin3dShape, strictStereoCheck } from "../../atomPull/atomPullTestKit";
+import { drawSmiles, fakeEngineTransport, moduleTransport, spin3dShape } from "../../atomPull/atomPullTestKit";
 import type { AtomPullHydrogenPlacer } from "../../atomPull/atomPullController";
 import { atomPullStandIns } from "../../atomPull/engineInput";
 import { placeHydrogensOnShape } from "../../chemistry3d/hydrogens";
 import { createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule } from "../../documentWorkflow";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
+import { drawingStereo } from "./drawingStereo";
 import { budget, engineMolecule, engineShape, split, whole, type EditShape, type EditTools } from "./editEngine";
 import { add, at, cross, dihedral, norm, sub, turned, unit, type Vec3 } from "./geometry";
 
@@ -57,7 +58,7 @@ export function fakeTools(): { tools: EditTools; fakes: ReturnType<typeof fakeEn
   return {
     fakes,
     tools: {
-      checkStereo: async () => () => undefined, placeHydrogens: coneHydrogens,
+      checkStereo: async () => ({ check: () => undefined, centers: new Set(), doubles: new Set() }), placeHydrogens: coneHydrogens,
       transport: () => { const fake = fakeEngineTransport(); fakes.push(fake); return fake.transport; },
       pull: { engineStatus: async () => undefined }
     }
@@ -79,7 +80,7 @@ export async function realTools(): Promise<{ tools: EditTools; rdkit: RdkitMinim
   return {
     rdkit,
     tools: {
-      checkStereo: strictStereoCheck, placeHydrogens,
+      checkStereo: async molecule => drawingStereo(rdkit, molecule), placeHydrogens,
       transport: moduleTransport, pull: { engineStatus: async () => undefined }
     }
   };
