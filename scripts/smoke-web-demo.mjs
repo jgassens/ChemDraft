@@ -47,8 +47,12 @@ const SIZES = [[1440, 780], [1280, 640], [1024, 700], [900, 700]];
 // 900x700 is the smallest window that starts the demo. The Main toolbar may not fit there, so at that size only the
 // demo bar is measured against the menus and tabs.
 const BAR_ONLY_SIZE = [900, 700];
-/** What the status line says once Interactive 3D's engine has answered (apps/desktop/src/interactive3dStatus.ts). */
-const INTERACTIVE_3D_READY = "Drag empty space to rotate";
+/** The 3D Workshop's settings panel in a browser (apps/desktop/src/documentWindow/workshop3d/Workshop3dPanel.tsx). */
+const WORKSHOP_PANEL = '[data-workshop3d-panel="browser"]';
+/** The model the Workshop draws on the page (Workshop3dLayer.tsx and model3d/livePaint.ts). */
+const WORKSHOP_MODEL = '[data-workshop3d-live] [data-live-model3d="model"]';
+/** How the status line and the panel begin when the 3D engine did not work (model3d/liveModel.ts). */
+const WORKSHOP_CANT_PULL = "Atoms can't be pulled";
 /** The panel of the built-in NMR predictor, and what the page shows while the plugin loads. */
 const NMR_PANEL = '.plugin-panel[data-panel-id="panel.nmrPredictor.review"]';
 const PLUGIN_LOADING = ".web-demo-plugin-loading";
@@ -875,21 +879,28 @@ async function main() {
       return /could not|failed|unavailable|error/i.test(status) ? `the status line says "${status.slice(0, 120)}"` : true;
     });
 
-    await check("Interactive 3D starts from the Structure menu: its overlay is on the page and its engine answers", async () => {
+    await check("3D Workshop opens from the Structure menu: its panel and model are on the page, the engine settles the shape, and 2D puts the drawing back", async () => {
       await page.waitFor("!document.querySelector('[data-spin3d-overlay]')", { timeout: 10_000, what: "the Spin 3D overlay to go" });
-      await chooseMenu(page, "Structure", "Interactive 3D");
-      await page.waitFor("!!document.querySelector('[data-spin3d-overlay]')", { timeout: 60_000, what: "the Interactive 3D overlay (data-spin3d-overlay) to appear on the page" });
-      try {
-        // The overlay is Spin 3D's too, and can be there before the engine is. This line comes only after the engine answered.
-        await page.waitFor(`(document.querySelector('[data-status-message]')?.textContent ?? '').includes(${JSON.stringify(INTERACTIVE_3D_READY)})`, { timeout: 60_000, what: `the status line to say "${INTERACTIVE_3D_READY}"` });
-        await shot("interactive-3d");
-        return true;
-      } catch (error) {
-        return `${error.message}; the status line says "${(await statusText(page)).slice(0, 160)}"`;
-      } finally {
-        await page.key("Escape", "Escape", 27);
-        await page.waitFor("!document.querySelector('[data-spin3d-overlay]')", { timeout: 10_000, what: "the Interactive 3D overlay to go" });
-      }
+      await chooseMenu(page, "Structure", "3D Workshop");
+      await page.waitFor(`!!document.querySelector('${WORKSHOP_PANEL}')`, { timeout: 60_000, what: "the 3D Workshop panel" });
+      await page.waitFor(`!!document.querySelector('${WORKSHOP_MODEL}')?.firstElementChild`, { timeout: 120_000, what: "the 3D model on the page" });
+      // Draw 3D View is enabled only for a model that is finished, stored and at rest.
+      await page.waitFor(`document.querySelector('${WORKSHOP_PANEL} .workshop3d-draw-view')?.disabled === false`, { timeout: 120_000, what: "the 3D model to be finished (Draw 3D View enabled)" });
+      await shot("workshop-3d");
+      const said = `${await statusText(page)} ${await page.evaluate(`document.querySelector('${WORKSHOP_PANEL}').textContent`)}`;
+      const refused = said.indexOf(WORKSHOP_CANT_PULL);
+      if (refused >= 0) return `the 3D engine did not work: "${said.slice(refused, refused + 160)}"`;
+      const choose = async (selector, what) => {
+        const point = await page.centerOf(selector);
+        if (!point) throw new Error(`the 3D Workshop panel has no ${what}`);
+        await page.click(...point);
+        await page.sleep(250);
+      };
+      await choose(`${WORKSHOP_PANEL} [data-mode="2d"]`, "2D button");
+      await page.waitFor("!document.querySelector('[data-workshop3d-live]')", { timeout: 15_000, what: "the 3D model to fold back into the drawing" });
+      await choose(`${WORKSHOP_PANEL} [aria-label="Close 3D Workshop"]`, "Close button");
+      await page.waitFor(`!document.querySelector('${WORKSHOP_PANEL}')`, { timeout: 5000, what: "the 3D Workshop panel to close" });
+      return true;
     });
 
     await check("Copy As SMILES puts the structure's SMILES on the clipboard", async () => {

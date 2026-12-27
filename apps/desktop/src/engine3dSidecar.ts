@@ -34,9 +34,9 @@ import { WEB_DEMO } from "./webDemo/flag";
 
 // The browser demo's words for an engine that failed: its visitors know of no sidecar. Behind WEB_DEMO only.
 /** The status line when the engine did not start. */
-const WebDemoEngine3dNotStarted = "The 3D engine could not start. Try Interactive 3D again, or reload the page.";
+const WebDemoEngine3dNotStarted = "The 3D engine could not start. Try 3D Workshop again, or reload the page.";
 /** The status line when the engine stopped while the 3D view was open. */
-export const WebDemoEngine3dStopped = "The 3D engine stopped. Try Interactive 3D again, or reload the page.";
+export const WebDemoEngine3dStopped = "The 3D engine stopped. Try 3D Workshop again, or reload the page.";
 
 /**
  * The status line for a start that failed in the browser demo, or undefined when the error is about the drawing (a bond
@@ -182,7 +182,7 @@ const Engine3dWorkspaceSettleTimeoutMs = 2_000;
 const WorkspaceSeedRefinementWarning = "Could not refine the 3D starting shape. The structure may look bent.";
 // Shown after "Interactive 3D kept the last valid geometry because", with a period after it.
 const Engine3dSettleTimedOutReason = WEB_DEMO
-  ? "the 3D engine stopped answering. Try Interactive 3D again, or reload the page"
+  ? "the 3D engine stopped answering. Try 3D Workshop again, or reload the page"
   : "the sidecar timed out settling the tug";
 
 // Shell-wide, not document state: whether the shell's diagnostic is on, and the engine switches set

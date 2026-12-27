@@ -308,7 +308,8 @@ iterations in 68 s, a median 24 ms apart. How many iterations a settle needs dep
   such a measure was dropped, and at 80 ms a picture 12 of 12 steps in WKWebView went unmeasured and stayed at
   14 ms.
 - **Not seen: drawing off the page's main thread.** Slow drawing outside it (Chromium without graphics
-  acceleration) leaves the page free, so steps stay at 14 ms and the 5 s limit ends the animation.
+  acceleration, and WKWebView as well) leaves the page free, so steps stay at 14 ms and the 5 s limit ends the
+  animation.
 - **Why not the round trip.** Until 2026-12-26 the wait was the round trip less the engine's time. Every answer also
   carries 1 to 5 ms of parsing and transport, which counted as waiting, so on a fast computer the budget followed
   the last chunk's own length and the chunks stayed large or crept up to 50 iterations. From 0b870c248 the budget

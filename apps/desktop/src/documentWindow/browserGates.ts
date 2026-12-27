@@ -41,11 +41,10 @@ export function shouldEnableArtStyleQaLayer(): boolean {
 }
 
 /**
- * The browser demo keeps the old window until it is taken out everywhere. Otherwise it is for tests and
- * development builds only: the build replaces `DEV`, so a released app has no way to it.
+ * The old window is for tests and development builds only: the build replaces `DEV`, so neither a released
+ * app nor the browser demo has a way to it.
  */
 export function shouldUseLegacyInteractive3dWorkspace(): boolean {
-  if (WEB_DEMO) return true;
   if (!import.meta.env.DEV || typeof window === "undefined") return false;
   try {
     return new URLSearchParams(window.location.search).get("legacyInteractive3d") === "1" ||

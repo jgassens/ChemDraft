@@ -2740,7 +2740,7 @@ export function MainWindow({
     structureSearchController.current = createStructureSearchController({ enabled: () => structureSearchEnabledRef.current });
   }
   const directElectronMarkEditing = useDirectElectronMarkEditing();
-  const [unfilteredToolsetRegistry, setToolsetRegistry] = useState<DesktopToolsetRegistry>(() => WEB_DEMO ? createToolbarCatalog().registry() : desktopToolsetRegistry);
+  const [unfilteredToolsetRegistry, setToolsetRegistry] = useState<DesktopToolsetRegistry>(() => desktopToolsetRegistry);
   const toolsetRegistry = useMemo(() => sessionAvailableRegistry(
     compoundLayoutRegistry(unfilteredToolsetRegistry, compoundLayoutsEnabled, compoundLayoutSettings, isDesktopRuntime()),
     unavailableCommandIds

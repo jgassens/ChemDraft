@@ -486,7 +486,7 @@ export function virtualPage(inner: Engine3dTransport, options: {
     postTask,
     clock: () => now,
     frames: () => frames,
-    /** Tasks queued and neither run nor cancelled. */
+    /** Tasks queued and neither run nor canceled. */
     tasks: () => tasks.length,
     setDrawMs(ms: number) { drawMs = ms; },
     work() { now += options.workMs ?? 0; },

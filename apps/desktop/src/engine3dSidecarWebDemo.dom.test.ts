@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-// Interactive 3D in the browser demo, in a mounted document window with no desktop shell: nothing answers
-// `invoke` (the real one throws here), the toolbar and the Structure menu offer the command, and it starts a
-// session in the app's own module worker. `Worker` is a stand-in that answers as the module does, so the
-// default transport and worker factory are the ones under test. The ordinary browser build offers nothing.
+// The 3D engine in the browser demo, in a mounted document window with no desktop shell: nothing answers
+// `invoke` (the real one throws here). The 3D command of the toolbar and the Structure menu opens the Workshop.
+// The words for a failed engine are still said by the old window, which only a development build can switch on
+// (here, by its stored flag) and which goes with them. `Worker` is a stand-in that answers as the module does,
+// so the default transport and worker factory are the ones under test.
 import type { Engine3DCoordinate, Engine3DRequest } from "@chemdraft/engine3d-api";
 import { Engine3DProtocolVersion } from "@chemdraft/engine3d-api";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
@@ -142,6 +143,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+/** The old window, by the flag only a development or test build reads. */
+const useOldWindow = () => localStorage.setItem("chemdraft.legacyInteractive3d", "enabled");
+
 async function mount(drawing = modeledDrawing()) {
   await act(async () => root.render(createElement(MainWindow, {
     initialDocument: drawing, initialActiveToolCommandId: "tool.select", initialPaletteMode: "floating",
@@ -159,45 +163,41 @@ async function openStructureMenu() {
 }
 const menuItem = () => offered().find(entry => !entry.closest("[data-floating-palette]"));
 
-describe("Interactive 3D in the browser demo", () => {
+describe("the 3D command in the browser demo", () => {
   it.each([["the Main toolbar", async () => toolbarButton()!], ["the Structure menu", async () => { await openStructureMenu(); return menuItem()!; }]] as const)(
-    "starts a session in the module worker from %s, with no desktop shell", async (_name, find) => {
+    "opens the 3D Workshop and its settings panel from %s, not the old window", async (_name, find) => {
       expect("__TAURI_INTERNALS__" in window).toBe(false);
       await mount();
       const button = await find();
       expect(button).toBeTruthy();
-      expect(ScriptedWorker.engine3d()).toHaveLength(0);
       await act(async () => button.click());
-      await act(async () => {
-        await vi.waitFor(() => expect(status()).toContain(`${interactive3dPhaseLabel("ready")} · `), { timeout: 10_000 });
-      });
-      const [worker, ...others] = ScriptedWorker.engine3d();
-      expect(others).toEqual([]);
-      expect(worker!.options).toEqual({ type: "module" });
-      // No shell, so no engine switches.
-      expect(worker!.posted[0]).toEqual({ kind: "init", env: {} });
-      expect(worker!.requests()).toEqual(["createSession"]);
-    }, 30_000);
-
-  it("is the 3D Workshop on the toolbar and menu of the ordinary browser build, and opens no old window there", async () => {
-    demo.on = false;
-    await mount();
-    expect(container.querySelector('[data-floating-palette] [data-command-id="structure.spin3d"]')).not.toBeNull();
-    expect(toolbarButton()).not.toBeNull();
-    await openStructureMenu();
-    expect(menuItem()?.textContent).toContain("3D Workshop");
-    await act(async () => {
-      window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: structureInteractive3dCommandId } }));
-      await vi.dynamicImportSettled();
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(container.querySelector("[data-workshop3d-panel='browser']")!.textContent).toContain("3D Workshop");
+      expect(container.querySelector("[data-workshop3d-live]")).not.toBeNull();
+      expect(container.querySelector("[data-spin3d-overlay]")).toBeNull();
     });
+
+  it("starts the old window's session in the module worker with no desktop shell", async () => {
+    useOldWindow();
+    await mount();
     expect(ScriptedWorker.engine3d()).toHaveLength(0);
-    expect(container.querySelector("[data-spin3d-overlay]")).toBeNull();
-  });
+    await act(async () => toolbarButton()!.click());
+    await act(async () => {
+      await vi.waitFor(() => expect(status()).toContain(`${interactive3dPhaseLabel("ready")} · `), { timeout: 10_000 });
+    });
+    const [worker, ...others] = ScriptedWorker.engine3d();
+    expect(others).toEqual([]);
+    expect(worker!.options).toEqual({ type: "module" });
+    // No shell, so no engine switches.
+    expect(worker!.posted[0]).toEqual({ kind: "init", env: {} });
+    expect(worker!.requests()).toEqual(["createSession"]);
+  }, 30_000);
 });
 
 describe("an engine that fails in the browser demo", () => {
-  const NOT_STARTED = "The 3D engine could not start. Try Interactive 3D again, or reload the page.";
-  const STOPPED = "The 3D engine stopped. Try Interactive 3D again, or reload the page.";
+  beforeEach(useOldWindow);
+  const NOT_STARTED = "The 3D engine could not start. Try 3D Workshop again, or reload the page.";
+  const STOPPED = "The 3D engine stopped. Try 3D Workshop again, or reload the page.";
   const start = () => act(async () => toolbarButton()!.click());
   const says = (text: string) => act(async () => { await vi.waitFor(() => expect(status()).toContain(text), { timeout: 10_000 }); });
   const refusal = (request: Engine3DRequest, error?: string) => JSON.stringify({

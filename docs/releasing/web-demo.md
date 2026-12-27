@@ -49,6 +49,8 @@ without git has none.
   that opens, and every panel when the window is resized, moves left until all of it is inside the window (never
   closer than 8 pixels to the left edge), by its measured width, before the first paint. Main keeps its own rule, and
   a drag keeps its limits.
+- The 3D Workshop is there as in the ordinary browser build. Its settings panel is that build's own, with its own close
+  button and its own rule for staying in the window.
 - Save starts a download. A browser never tells the page whether the file was kept, so a drawing that was saved with a
   download still asks before it is lost: closing or reloading the page asks while any tab saved in this visit has an
   object on a page, and closing that tab asks "Close this drawing?" (Cancel, Close, Save again), also when it has no
@@ -249,8 +251,9 @@ It checks:
 - **Drawing:** a ring drawn by a real click, undo, the demo bar's Undo and Redo (the ring goes and comes back, the drawing area keeps the focus, and on a Mac Ctrl+Z undoes it), `CC(=O)Oc1ccccc1C(=O)O` pasted by a real paste, the Inspector
   showing C9H8O4, Spin 3D starting (its overlay, `data-spin3d-overlay`, is on the page), Copy As SMILES and PNG, Save downloading a `.chemdraft` file (XML, with the
   molecule's atoms in it), SVG export downloading an SVG.
-- **Interactive 3D:** started from the Structure menu, its overlay is on the page and the status line shows the
-  instructions that come only after its engine has answered.
+- **3D Workshop:** opened from the Structure menu for aspirin, its settings panel and the model are on the page, the
+  model is finished (Draw 3D View becomes enabled) with no word that atoms can't be pulled, which is what a failed
+  3D engine says, and the panel's 2D button puts the drawing back.
 - **The built-in plugin:** nothing under `/demo/plugins/` asked for before a prediction; "Predict ¹³C NMR Shifts" shows
   that it is loading (the line is in the window, not hidden and not covered), then opens a panel in which all nine of
   aspirin's carbons are GNN predictions, where aspirin's are, with no notice that the model was unavailable or failed; the
