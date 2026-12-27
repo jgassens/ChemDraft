@@ -28,6 +28,9 @@
  *   end it: the next, shorter one is asked for, up to `OPTIMIZE_UNDONE_IN_A_ROW` undone in a row. A run
  *   the engine ends by going back to its last acceptable shape (`refused` with coordinates) keeps that
  *   shape when it passes the same checks.
+ * - An optimization is shown one chunk per display frame, each sized to the engine's own time (`chunkBudgetMs`).
+ *   A run not over `optimizeAnimationMs` after it began goes on without display frames and without reports
+ *   until it ends, every chunk checked as before; only its end is reported.
  * - One request at a time. While one runs only the newest pointer position is kept. Every wait on
  *   something outside ends at the deadline or at close, and nothing late is applied.
  */
@@ -139,7 +142,10 @@ export interface AtomPullSession {
   release(): void;
   /** Lets go and puts back the shape from before the grab; also ends an optimization. */
   cancel(): void;
-  /** Optimizes one checked chunk per display frame until the engine settles. A grab ends the run. */
+  /**
+   * Optimizes one checked chunk per display frame until the engine settles; past the animation's limit the chunks
+   * follow one another without frames, and only the end is reported. A grab ends the run.
+   */
   optimize(): void;
   close(): void;
   /** Resolves when nothing is held, sent or waiting, or the session closed. */
@@ -159,7 +165,11 @@ export type AtomPullTrace =
   | { kind: "open"; hydrogensMs: number; engineMs: number; atoms: number }
   | { kind: "frame"; ms: number; shown: boolean; atomToTarget?: number; heldBy?: Engine3DPullHold; refusal?: string }
   | { kind: "settle"; ms: number; outcome: "kept" | "cancelled" | "put-back"; reason?: string }
-  | { kind: "optimize"; ms: number; iterations: number; shown: boolean; settled: boolean; reason?: string }
+  | {
+    kind: "optimize"; ms: number; iterations: number; shown: boolean; settled: boolean; reason?: string;
+    /** Iterations asked for, the engine's own time when the transport gave it, and whether past the animation's limit. */
+    asked?: number; engineMs?: number; late?: boolean;
+  }
   | { kind: "reseed"; ms: number; restarted: boolean };
 
 export interface AtomPullOptions {
@@ -179,6 +189,8 @@ export interface AtomPullOptions {
   engineStatus?: () => Promise<Engine3dSidecarStatus | undefined>;
   /** Runs a callback at the next display frame and returns its cancel; requestAnimationFrame by default. */
   scheduleFrame?: (callback: () => void) => () => void;
+  /** Milliseconds on a monotonic clock, for display frame lengths and the animation's limit; `performance.now` by default. */
+  clock?: () => number;
   timeouts?: Partial<AtomPullTimeouts>;
   trace?: (event: AtomPullTrace) => void;
 }
@@ -192,9 +204,16 @@ export interface AtomPullTimeouts {
   frameMs: number;
   /** A release, its settle included. */
   settleMs: number;
+  /** How long an optimization is animated; the rest runs without display frames (`OPTIMIZE_ANIMATION_LIMIT_MS`). */
+  optimizeAnimationMs: number;
 }
 
-export const DefaultAtomPullTimeouts: AtomPullTimeouts = { startMs: 10_000, hydrogensMs: 10_000, frameMs: 5_000, settleMs: 10_000 };
+/** A user waits this long for an animated settle; after it the end matters more than the way there. */
+export const OPTIMIZE_ANIMATION_LIMIT_MS = 5_000;
+
+export const DefaultAtomPullTimeouts: AtomPullTimeouts = {
+  startMs: 10_000, hydrogensMs: 10_000, frameMs: 5_000, settleMs: 10_000, optimizeAnimationMs: OPTIMIZE_ANIMATION_LIMIT_MS
+};
 
 /**
  * Opens a pulling session on the shape, in the background: hydrogens in the conformer worker, the
@@ -430,6 +449,7 @@ class Controller implements AtomPullSession {
   private readonly idleWaiters: ((state: AtomPullState) => void)[] = [];
   private readonly quietWaiters: ((state: AtomPullState) => void)[] = [];
   private readonly scheduleFrame: (callback: () => void) => () => void;
+  private readonly clock: () => number;
   /** The shape reported last: every coordinate here passed the stereo check. */
   private shown: Float64Array;
   /** The engine is known to hold exactly `shown` (when no pull is under way). */
@@ -449,6 +469,14 @@ class Controller implements AtomPullSession {
   private optimizationReason?: string;
   /** Steps of this run the engine undid since the last one it kept. */
   private undoneInARow = 0;
+  /** When this run began, and whether it is past the animation's limit. */
+  private optimizeStarted = 0;
+  private optimizeLate = false;
+  /** The newest display frame of this run, and the lengths of the last few between them. */
+  private lastOptimizeFrame?: number;
+  private readonly frameLengths: number[] = [];
+  /** The step under way is a chunk past the animation's limit: unless it ends the run, nothing is reported. */
+  private quietStep = false;
   private putBack?: string;
   private closedReason?: string;
   private endedPulls = 0;
@@ -461,6 +489,7 @@ class Controller implements AtomPullSession {
       init.standInAtoms.includes(parent) ? [init.drawnCount + h] : []);
     this.unheldStereo = init.unheldStereo;
     this.scheduleFrame = init.options.scheduleFrame ?? defaultScheduleFrame;
+    this.clock = init.options.clock ?? (() => performance.now());
     this.shown = init.shape.slice();
     this.link = init.link;
     this.state = this.snapshot("ready", 0);
@@ -524,6 +553,10 @@ class Controller implements AtomPullSession {
     this.optimizeDue = false;
     this.optimizeIterations = Engine3DOptimizeStepDefaultIterations;
     this.undoneInARow = 0;
+    this.optimizeStarted = this.clock();
+    this.optimizeLate = false;
+    this.lastOptimizeFrame = undefined;
+    this.frameLengths.length = 0;
     this.scheduleOptimization();
     this.changed();
   }
@@ -582,7 +615,9 @@ class Controller implements AtomPullSession {
       } catch (error) {
         this.fail(messageOf(error));
       }
-      this.report();
+      const quiet = this.quietStep && this.optimizing && !this.closed;
+      this.quietStep = false;
+      if (!quiet) this.report();
     }
     this.busy = false;
     this.notifyIdle();
@@ -711,6 +746,9 @@ class Controller implements AtomPullSession {
     if (!this.optimizing || !this.optimizeDue || this.closed) return;
     this.optimizeDue = false;
     const iterations = this.optimizeIterations;
+    const late = this.optimizeLate;
+    // Past the limit only the run's end is drawn.
+    this.quietStep = late;
     const started = performance.now();
     let result: ReturnType<typeof parseEngine3DOptimizeStepResult>;
     let answer: EngineAnswer;
@@ -749,7 +787,7 @@ class Controller implements AtomPullSession {
         this.scheduleOptimization();
       }
       tell(this.init.options, { kind: "optimize", ms, iterations: result.iterationsRun, shown: false, settled: endsRun,
-        reason: endsRun ? this.optimizationReason! : result.warning ?? "the 3D engine undid the step" });
+        reason: endsRun ? this.optimizationReason! : result.warning ?? "the 3D engine undid the step", ...chunkTrace(iterations, answer, late) });
       return;
     }
     if (!answer.coords) {
@@ -759,7 +797,7 @@ class Controller implements AtomPullSession {
       // A step undone or never taken left the last good shape; a kept one whose coordinates were lost did not.
       this.engineHoldsShown = result.maxAtomMove === 0 && result.maxForce === undefined;
       tell(this.init.options, { kind: "optimize", ms, iterations: result.iterationsRun, shown: false, settled: true,
-        ...(this.optimizationReason ? { reason: this.optimizationReason } : {}) });
+        ...(this.optimizationReason ? { reason: this.optimizationReason } : {}), ...chunkTrace(iterations, answer, late) });
       if (!this.engineHoldsShown) void this.pump();
       return;
     }
@@ -776,9 +814,9 @@ class Controller implements AtomPullSession {
       this.optimizationStopReason = result.stopReason;
       this.optimizationReason = result.settled ? reason : undefined;
       this.optimizing = !result.settled;
-      this.optimizeIterations = adaptedIterations(iterations, ms);
+      this.optimizeIterations = adaptedIterations(iterations, answer.engineMs, ms, this.chunkBudgetMs());
       tell(this.init.options, { kind: "optimize", ms, iterations: result.iterationsRun, shown: true, settled: result.settled,
-        ...(this.optimizationReason ? { reason: this.optimizationReason } : {}) });
+        ...(this.optimizationReason ? { reason: this.optimizationReason } : {}), ...chunkTrace(iterations, answer, late) });
       if (this.optimizing) this.scheduleOptimization();
     } catch (error) {
       this.failOptimization(messageOf(error), true, started, iterations);
@@ -801,12 +839,47 @@ class Controller implements AtomPullSession {
 
   private scheduleOptimization(): void {
     this.cancelOptimizeFrame?.();
+    this.cancelOptimizeFrame = undefined;
     if (!this.optimizing || !this.engineHoldsShown || this.closed) return;
-    this.cancelOptimizeFrame = this.scheduleFrame(() => {
+    const due = () => {
       this.cancelOptimizeFrame = undefined;
       this.optimizeDue = true;
       void this.pump();
+    };
+    if (this.pastAnimationLimit()) {
+      // No display frame to wait for; a task of its own lets the page take input, a press included, in between.
+      const timer = setTimeout(due, 0);
+      this.cancelOptimizeFrame = () => clearTimeout(timer);
+      return;
+    }
+    this.cancelOptimizeFrame = this.scheduleFrame(() => {
+      this.noteOptimizeFrame();
+      due();
     });
+  }
+
+  private pastAnimationLimit(): boolean {
+    this.optimizeLate ||= this.clock() - this.optimizeStarted >= this.init.timeouts.optimizeAnimationMs;
+    return this.optimizeLate;
+  }
+
+  private noteOptimizeFrame(): void {
+    const now = this.clock();
+    if (this.lastOptimizeFrame !== undefined) {
+      this.frameLengths.push(now - this.lastOptimizeFrame);
+      if (this.frameLengths.length > FRAME_LENGTHS_KEPT) this.frameLengths.shift();
+    }
+    this.lastOptimizeFrame = now;
+  }
+
+  /**
+   * Engine time for the next chunk. The engine works beside the page, so it may use what a display frame leaves:
+   * the shortest of the last few, so that a frame this run itself overran does not make the next chunk larger.
+   */
+  private chunkBudgetMs(): number {
+    if (this.pastAnimationLimit()) return LATE_CHUNK_BUDGET_MS;
+    const frame = this.frameLengths.length ? Math.min(...this.frameLengths) : 0;
+    return Math.max(CHUNK_BUDGET_MS, frame - FRAME_SLACK_MS);
   }
 
   private stopOptimization(reason?: string): void {
@@ -924,10 +997,28 @@ function tell(options: AtomPullOptions, event: AtomPullTrace): void {
  *  from its 50 at most four come in a row; more means it is not ending the run itself. */
 const OPTIMIZE_UNDONE_IN_A_ROW = 6;
 
-function adaptedIterations(previous: number, ms: number): number {
-  // Leave a little of a 16 ms display frame for painting; double or halve at most to avoid oscillation.
-  const wanted = Math.round(previous * 14 / Math.max(1, ms));
-  return Math.max(1, Math.min(Engine3DOptimizeStepMaxIterations, previous * 2, Math.max(Math.ceil(previous / 2), wanted)));
+/** Engine time per chunk on a page that draws in time: a 16.7 ms display frame less a little for the answer. */
+const CHUNK_BUDGET_MS = 14;
+/** What a longer display frame keeps back from the engine's budget, for the answer to arrive before the next frame. */
+const FRAME_SLACK_MS = 3;
+/** Display frames whose lengths size the next chunk. */
+const FRAME_LENGTHS_KEPT = 4;
+/** Engine time per chunk past the animation's limit: a press waits for at most one chunk. */
+const LATE_CHUNK_BUDGET_MS = 50;
+
+/**
+ * The next chunk's iterations, for the engine's own time on this one to fill `budgetMs`; double or halve at most to
+ * avoid oscillation. Without the engine's time only the round trip is known, and that holds the page's drawing too:
+ * it may make the next chunk larger, never smaller.
+ */
+function adaptedIterations(previous: number, engineMs: number | undefined, roundTripMs: number, budgetMs: number): number {
+  const wanted = Math.round(previous * budgetMs / Math.max(1, engineMs ?? roundTripMs));
+  const next = Math.min(previous * 2, Math.max(Math.ceil(previous / 2), wanted));
+  return Math.max(1, Math.min(Engine3DOptimizeStepMaxIterations, engineMs === undefined ? Math.max(previous, next) : next));
+}
+
+function chunkTrace(asked: number, answer: EngineAnswer, late: boolean): { asked: number; engineMs?: number; late: boolean } {
+  return { asked, ...(answer.engineMs === undefined ? {} : { engineMs: answer.engineMs }), late };
 }
 
 function optimizationEndReason(reason: Engine3DOptimizeStopReason, warning?: string): string | undefined {

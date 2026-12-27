@@ -61,6 +61,8 @@ export interface EngineAnswer {
   forceField?: Engine3DForceFieldReport;
   /** The energy event's own number: the engine sends null for one that is huge or not finite. */
   energy?: number | null;
+  /** How long the engine itself worked on the request, when the transport says (`Engine3dSidecarSessionOutput.engineMs`). */
+  engineMs?: number;
 }
 
 const POLL_MS = 4;
@@ -142,7 +144,10 @@ export class EngineLink {
           }
         }
         // The answer's lines all come in the output that has its response.
-        if (answer) break;
+        if (answer) {
+          if (output.engineMs !== undefined && Number.isFinite(output.engineMs)) answer.engineMs = output.engineMs;
+          break;
+        }
         if (output.exited) throw new Error(output.stderr.trim() || "the 3D engine stopped");
         if (Date.now() >= deadline) throw new DeadlinePassed("no answer in time");
         await sleep(POLL_MS);

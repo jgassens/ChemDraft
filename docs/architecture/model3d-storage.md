@@ -290,6 +290,17 @@ box is open (or a drawing's handle is held) a record waits for it to close. Whil
 the live model for the engine. Save in that moment writes the last stored state of drawing and model. Changing the
 tab loses nothing of the drawing; the waiting 3D change may be lost.
 
+A new model is stored only once the engine has finished it. While it settles (the engine still optimizes the shape
+it opened on, shown or not), Save writes the drawing without the new model, or with the model stored before, if
+there was one. When the engine finishes, the model's record is stored as a step of its own, and the document is
+then changed against its file: closing asks whether to save, and the next Save writes the model
+(`documentWindow/workshop3d/settlingSave.dom.test.tsx`). The settle is animated for at most 5 seconds
+(`OPTIMIZE_ANIMATION_LIMIT_MS` in `atomPull/atomPullController.ts`). After that the engine goes on without display
+frames and without drawing, every chunk checked as before, and the finished shape is drawn once. Its end is still
+the engine's own or one of the existing reasons, so the stored model is settled as far as on a page that draws in
+time; a press on the model still ends the settle with the last checked shape
+([measurement](../benchmarks/atom-pull.md#how-a-chunk-is-sized-and-the-time-limit)).
+
 A size draft belongs to its tab and molecule and is discarded when the selection or tab changes. While it is being
 typed, changes in the model's raw size do not replace it. Blur or Enter commits only typed input that differs from
 the displayed whole percent; Escape discards the draft for the model's latest size without closing the panel, and a
