@@ -438,3 +438,10 @@ it.each(["C1/C=C/CCCCC1", "C1/C=C/CC2CCCCC2CC1"])("refuses trans-cyclooctene %s"
   const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[0]!.id, tools, timeLimitMs: SLOW });
   expect(result).toMatchObject({ status: "refused", reason: "a trans double bond in a small ring can't be edited in 3D" });
 });
+
+it("grows the N-methyl group of 2-azetidinone", LIMIT, async () => {
+  const { molecule, shape } = await workshopModel(tools, rdkit, "CN1CCC1=O");
+  const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[0]!.id, tools, timeLimitMs: SLOW });
+  if (result.status !== "grown") throw new Error(result.reason);
+  expect(result.status).toBe("grown");
+});

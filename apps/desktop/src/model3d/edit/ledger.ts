@@ -26,7 +26,7 @@ function centerKind(graph: EditGraph, i: number): "center" | "nitrogen" | undefi
 
   // A flat intermediate must not hide a small-ring inversion across two edits.
   const sizes = neighbors.map(n => ringThrough(graph, i, n).length);
-  if (sizes.includes(3) || sizes.includes(4)) return "center";
+  if (sizes.includes(3) || (sizes.includes(4) && sizes.every(size => size > 0))) return "center";
   return sizes.every(size => size > 0) ? "nitrogen" : undefined;
 }
 

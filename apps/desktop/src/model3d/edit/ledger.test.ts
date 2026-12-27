@@ -93,3 +93,8 @@ it("allows julolidine to flatten but refuses a readable inversion", () => {
   expect(ledgerChange(read(0), read(0.1))).toBeUndefined();
   expect(ledgerChange(read(0.1), read(0))).toBeUndefined();
 });
+
+it("ignores nitrogen in one four-membered ring with an outside substituent", () => {
+  const g = graph(["N", "C", "C", "C", "C"], [[0, 1], [1, 2], [2, 3], [3, 0], [0, 4]]);
+  expect([...sides(g, [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, -1, 0, 0]).keys()].filter(k => k.endsWith("N1"))).toEqual([]);
+});
