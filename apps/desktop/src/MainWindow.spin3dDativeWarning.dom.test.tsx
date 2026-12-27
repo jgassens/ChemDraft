@@ -26,8 +26,7 @@ vi.mock("./conformerClient", async original => {
       return () => undefined;
     },
     prefetch: () => undefined,
-    warmup: () => undefined,
-    refineWorkspaceSeed: async () => ({ status: "skipped" as const })
+    warmup: () => undefined
   };
   return { ...actual, getConformerWorkerClient: () => client };
 });

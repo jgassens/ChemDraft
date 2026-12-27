@@ -17,10 +17,8 @@
 //
 // Chemistry is compared as RDKit canonical SMILES of the live atoms (`analysisFacingStructure`) before and after
 // the flatten, against the expected structure, plus atom and bond counts.
-import { invoke } from "@tauri-apps/api/core";
 import { type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import type { Generate3DConformerResult } from "@chemdraft/chemistry-adapter";
-import { Engine3DProtocolVersion, type Engine3DCreateSessionRequest, type Engine3DRequest } from "@chemdraft/engine3d-api";
 import { ensureRdkit, rdkitConformerGenerator, resetRdkitForTesting, setRdkitModuleLoader } from "@chemdraft/rdkit-adapter";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -31,9 +29,7 @@ import {
   analysisFacingStructure, applyNativeAtomLabelDraft, applyNativeBondDisplayStyleTarget, createPhase4Document, insertNativeMolfileMolecule, insertNativeSingleBondMolecule,
   nativeSingleBondToolAtPoint, normalizeCommittedDocument, selectDocumentObject
 } from "./documentWorkflow";
-import { createEngine3dSessionInputFromMolecule, setEngine3dTransportForTesting } from "./engine3dSidecar";
-import { createEngine3dTestTransport, type Engine3dTestReply } from "./engine3dTestTransport";
-import { interactive3dPhaseLabel } from "./interactive3dStatus";
+import { serializeEngine3dMolfile } from "./engine3dSidecar";
 import { MainWindow, spin3dPrefetchMolfile } from "./MainWindow";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { DOM_COMMAND_EVENT } from "./window-manager";
@@ -54,24 +50,12 @@ vi.mock("./conformerClient", async original => {
       return () => undefined;
     },
     prefetch: (molfile: string) => { conformer.prefetched.push(molfile); },
-    warmup: () => undefined,
-    refineWorkspaceSeed: async () => ({ status: "skipped" as const })
+    warmup: () => undefined
   };
   return { ...actual, getConformerWorkerClient: () => client };
 });
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 vi.mock("@scena/react-ruler", () => ({ default: () => null }));
-// The desktop shell, for Interactive 3D: the real `invoke` unless a test answers it (`interactiveEngine`).
-vi.mock("@tauri-apps/api/core", async original => {
-  const actual = await original<typeof import("@tauri-apps/api/core")>();
-  return { ...actual, invoke: vi.fn(actual.invoke) };
-});
-// Keep Interactive 3D as the desktop build does; jsdom alone looks like the browser build, which leaves the
-// command out (sessionUnavailableCommands.ts).
-vi.mock("./sessionUnavailableCommands", async original => ({
-  ...await original<typeof import("./sessionUnavailableCommands")>(),
-  useSessionUnavailableCommandIds: () => new Set<string>()
-}));
 
 type ActGlobal = typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
@@ -238,18 +222,22 @@ describe("spin3dPrefetchMolfile spells one-element labels as the request does", 
   });
 
   it.each(["Ac", "Pr", "Ts"])("writes a bonded typed %s (acetyl, propyl, tosyl) as the dummy atom, never as the element", label => {
-    // Opened on the canvas below, in both 3D views: the metal check reads the label as the group too.
+    // Opened on the canvas below: the metal check reads the label as the group too.
     const { document, labelled } = ethaneWith(label);
     const molecule = moleculeOf(document);
     expect(molfileSymbols(spin3dPrefetchMolfile(molecule)!)).toEqual(molecule.atoms.map(atom => atom.id === labelled ? "*" : "C"));
+    expect(molfileSymbols(serializeEngine3dMolfile(molecule))).toEqual(molfileSymbols(spin3dPrefetchMolfile(molecule)!));
   });
 
-  it("writes an overfilled typed NH3 as the dummy atom, the same text the Interactive 3D session gets", () => {
+  it("writes an overfilled typed NH3 as the dummy atom with an honest warning, the same text the 3D engine gets", () => {
     const { document, labelled } = ethaneWith("NH3");
     const molecule = moleculeOf(document);
     const molfile = spin3dPrefetchMolfile(molecule)!;
     expect(molfileSymbols(molfile)).toEqual(molecule.atoms.map(atom => atom.id === labelled ? "*" : "C"));
-    expect(createEngine3dSessionInputFromMolecule(molecule).molfile).toBe(molfile);
+    const warnings: string[] = [];
+    expect(serializeEngine3dMolfile(molecule, warnings)).toBe(molfile);
+    expect(warnings.join(" ")).toContain('Atom label "NH3" puts 4 bonds on N (1 to other atoms + 3 H), more than a ' +
+      "neutral N can hold; written as a dummy atom (*)");
   });
 });
 
@@ -268,7 +256,7 @@ describe("Spin 3D's opening status names only labels that stand for a larger gro
     (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = true;
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
     vi.stubGlobal("CSS", { escape: (value: string) => value });
-    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
+    window.history.replaceState(null, "", "/?agentBridge=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -278,8 +266,6 @@ describe("Spin 3D's opening status names only labels that stand for a larger gro
     container.remove();
     window.history.replaceState(null, "", "/");
     delete window.__CHEMDRAFT_AGENT__;
-    setEngine3dTransportForTesting();
-    vi.mocked(invoke).mockReset();
     vi.unstubAllGlobals();
     if (actEnvironment.had) (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = actEnvironment.value;
     else delete (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT;
@@ -380,79 +366,29 @@ describe("Spin 3D's opening status names only labels that stand for a larger gro
     await expectSameChemistry(before, flattened, "CCc1ccccc1");
   });
 
-  it("Interactive 3D's session molfile also spells a typed OH and CH3 as their element, with no dummy-atom warning", () => {
-    // The same one-element spelling (`nativeSingleHeavyElementLabelValence`) on both 3D surfaces.
+  it("the 3D engine's molfile also spells typed OH, CH3 and Me as their element, and names only Et", () => {
+    // The same one-element spelling (`nativeSingleHeavyElementLabelValence`) as Spin 3D's request.
     for (const label of ["OH", "CH3"]) {
       const { document, labelled } = ethaneWith(label);
       const molecule = moleculeOf(document);
       const warnings: string[] = [];
-      const input = createEngine3dSessionInputFromMolecule(molecule, { warnings });
+      const molfile = serializeEngine3dMolfile(molecule, warnings);
       expect(warnings.join(" ")).not.toMatch(DUMMY_WORDING);
       const symbol = label === "OH" ? "O" : "C";
-      expect(molfileSymbols(input.molfile)).toEqual(molecule.atoms.map(atom => atom.id === labelled ? symbol : "C"));
-      expect(molfileSymbols(spin3dPrefetchMolfile(molecule)!)).toEqual(molfileSymbols(input.molfile));
+      expect(molfileSymbols(molfile)).toEqual(molecule.atoms.map(atom => atom.id === labelled ? symbol : "C"));
+      expect(molfileSymbols(spin3dPrefetchMolfile(molecule)!)).toEqual(molfileSymbols(molfile));
     }
+    const molecule = moleculeOf(alkeneWithCh3MeEt());
+    const warnings: string[] = [];
+    expect(molfileSymbols(serializeEngine3dMolfile(molecule, warnings)))
+      .toEqual(expectedSymbols(molecule, { CH3: "C", Me: "C", Et: "*" }));
+    expect(warnings.join(" ").match(/Atom label "/g)).toHaveLength(1);
+    expect(warnings.join(" ")).toContain('Atom label "Et"');
   });
 
   // -------------------------------------------------------------------------------------------
-  // A bonded typed Ac, Pr or Ts is the group in both 3D views; real actinium is still refused
+  // A bonded typed Ac, Pr or Ts is the group in Spin 3D; real actinium is still refused
   // -------------------------------------------------------------------------------------------
-
-  /** The desktop shell with an engine that embeds where the window seeds it; every request recorded. */
-  function interactiveEngine(ids: readonly string[]) {
-    const requests: Engine3DRequest[] = [];
-    let revision = 0;
-    vi.mocked(invoke).mockImplementation(async name => name === "engine3d_status" ? { available: true, source: "bundled" } : undefined);
-    setEngine3dTransportForTesting(createEngine3dTestTransport((request?: Engine3DRequest): Engine3dTestReply => {
-      const output = { stdoutLines: [] as string[] };
-      if (!request) return output;
-      requests.push(request);
-      const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
-      output.stdoutLines.push(JSON.stringify({ ...envelope, type: "response", ok: true, result: { sessionId: "session" } }));
-      if (request.type === "createSession") {
-        expect(Object.keys(request.input.coords3dByAtomId!).sort()).toEqual([...ids].sort());
-        output.stdoutLines.push(JSON.stringify({
-          ...envelope, type: "event", eventType: "coordinatesChanged", reason: "embed", coordinateRevision: ++revision,
-          coords3dByAtomId: request.input.coords3dByAtomId
-        }));
-      }
-      return output;
-    }));
-    return requests;
-  }
-
-  /**
-   * Open Interactive 3D (Spin 3D's conformer first, then the engine session), check the session molfile is
-   * Spin 3D's request text with one atom per drawn atom mapped back in drawn order, then flatten.
-   */
-  async function openInteractiveAndFlatten(document: ChemDraftDocument) {
-    const molecule = moleculeOf(document);
-    const requests = interactiveEngine(molecule.atoms.map(atom => atom.id));
-    await mount(document);
-    await command("structure.openInteractive3d");
-    await vi.waitFor(() => expect(status()).toContain(interactive3dPhaseLabel("ready")), { timeout: 10_000 });
-    const opened = status();
-    const create = requests.find((request): request is Engine3DCreateSessionRequest => request.type === "createSession")!;
-    expect(create.input.atomIdByMolfileIndex).toEqual(molecule.atoms.map(atom => atom.id));
-    expect(molfileSymbols(create.input.molfile)).toHaveLength(molecule.atoms.length);
-    // The same spelling as Spin 3D's conformer request.
-    expect(conformer.requested).toHaveLength(1);
-    expect(create.input.molfile).toBe(conformer.requested[0]!.molfile);
-
-    const svg = overlay()!;
-    svg.getBoundingClientRect = () => rectFor(document);
-    await act(async () => {
-      for (const type of ["pointerdown", "pointerup"]) {
-        svg.dispatchEvent(Object.defineProperties(new MouseEvent(type, {
-          bubbles: true, cancelable: true, button: 0, buttons: type === "pointerdown" ? 1 : 0, clientX: 20, clientY: 20
-        }), { pointerId: { value: 1 }, isPrimary: { value: true }, pointerType: { value: "mouse" } }));
-      }
-    });
-    await vi.waitFor(() => expect(overlay()).toBeNull());
-    expect(status()).toContain("Flattened");
-    expect(status()).not.toMatch(/refus|couldn't|can't/i);
-    return { opened, create, flattened: moleculeOf(snapshot()) };
-  }
 
   const groups = [
     { label: "Ac", meaning: "acetyl", smiles: "CCC(C)=O" },
@@ -470,28 +406,6 @@ describe("Spin 3D's opening status names only labels that stand for a larger gro
     expect(opened).toContain(named(label, meaning));
     expect(molfileSymbols(request.molfile)).toEqual(expectedSymbols(before, { [label]: "*" }));
     await expectSameChemistry(before, flattened, smiles);
-  });
-
-  it.each(groups)("Interactive 3D opens on a bonded typed $label: no refusal, sent as the dummy, named; flatten keeps $smiles", async ({ label, meaning, smiles }) => {
-    const { document } = ethaneWith(label);
-    const before = moleculeOf(document);
-    const { opened, create, flattened } = await openInteractiveAndFlatten(document);
-    expect(opened).not.toMatch(/can't model/);
-    expect(opened).toContain(named(label, meaning));
-    expect(molfileSymbols(create.input.molfile)).toEqual(expectedSymbols(before, { [label]: "*" }));
-    await expectSameChemistry(before, flattened, smiles);
-  });
-
-  it("Interactive 3D sends typed CH3 and Me as carbons and names only Et; flatten keeps CCC=C(C)C", async () => {
-    const document = alkeneWithCh3MeEt();
-    const before = moleculeOf(document);
-    const { opened, create, flattened } = await openInteractiveAndFlatten(document);
-    expect(molfileSymbols(create.input.molfile)).toEqual(expectedSymbols(before, { CH3: "C", Me: "C", Et: "*" }));
-    expect(opened).toContain('Atom label "Et" is not an element symbol; written as a dummy atom (*)');
-    expect(opened.match(/Atom label "/g)).toHaveLength(1);
-    expect(opened).not.toContain('"Me"');
-    expect(opened).not.toContain('"CH3"');
-    await expectSameChemistry(before, flattened, "CCC=C(C)C");
   });
 
   /** A V2000 block: C-C-`symbol` (bonded), or C-C plus a separate `symbol` atom. */
@@ -512,20 +426,18 @@ describe("Spin 3D's opening status names only labels that stand for a larger gro
     }]
   ];
 
-  it.each(actiniumCases)("still refuses actinium (%s) in Spin 3D and Interactive 3D", async (_name, build) => {
+  it.each(actiniumCases)("still refuses actinium (%s) in Spin 3D and the 3D Workshop", async (_name, build) => {
     const document = build();
     const molecule = moleculeOf(document);
     expect(molecule.atoms[2]!.element).toBe("Ac");
-    const requests = interactiveEngine(molecule.atoms.map(atom => atom.id));
     await mount(document);
     await command("structure.spin3d");
     await vi.waitFor(() => expect(status()).toContain("Spin 3D can't model Ac"));
     expect(overlay()).toBeNull();
     await command("structure.openInteractive3d");
-    await vi.waitFor(() => expect(status()).toContain("Interactive 3D can't model Ac"));
+    await vi.waitFor(() => expect(status()).toContain("3D Workshop can't model Ac"));
     expect(overlay()).toBeNull();
     expect(conformer.requested).toHaveLength(0);
-    expect(requests).toHaveLength(0);
   });
 
   // A typed NH3 on a dative bond fits on the canvas (a dative bond counts 0 there). The engine is sent the dummy
@@ -631,29 +543,5 @@ describe("Spin 3D's opening status names only labels that stand for a larger gro
     expect(overlay()).toBeNull();
     expect(conformer.requested).toHaveLength(0);
     expect(moleculeOf(snapshot())).toEqual(before);
-  });
-
-  it("an overfilled typed NH3 goes to both views as the dummy atom with an honest warning, never 'RDKit unavailable'", async () => {
-    const { document } = ethaneWith("NH3");
-    const before = moleculeOf(document);
-    const requests = interactiveEngine(before.atoms.map(atom => atom.id));
-    await mount(document);
-    await vi.waitFor(() => expect(conformer.prefetched).toHaveLength(1), { timeout: 3_000 });
-    await command("structure.openInteractive3d");
-    await vi.waitFor(() => expect(status()).toContain(interactive3dPhaseLabel("ready")), { timeout: 10_000 });
-    // Spin 3D's request (the prefetch's text) and the Interactive 3D session both send the dummy atom.
-    const request = conformer.requested[0]!;
-    expect(request.molfile).toBe(conformer.prefetched[0]);
-    expect(molfileSymbols(request.molfile)).toEqual(expectedSymbols(before, { NH3: "*" }));
-    const create = requests.find((r): r is Engine3DCreateSessionRequest => r.type === "createSession")!;
-    expect(create.input.molfile).toBe(request.molfile);
-    expect(create.input.atomIdByMolfileIndex).toEqual(before.atoms.map(atom => atom.id));
-    const warning = 'Atom label "NH3" puts 4 bonds on N (1 to other atoms + 3 H), more than a neutral N can hold; written as a dummy atom (*)';
-    expect(status()).toContain(warning);
-    expect(status()).not.toMatch(/RDKit|OpenChemLib|unavailable/i);
-    // RDKit reads and embeds exactly what was sent, so the worker has no reason to fall back.
-    const embedded = await rdkitConformerGenerator.generate3DConformer({ molfile: request.molfile, originalAtomCount: before.atoms.length }, { seed: 42, optimize: "none" });
-    expect(embedded.embed.status).toBe("ok");
-    expect(embedded.engine.name).toBe("rdkit-wasm");
   });
 });

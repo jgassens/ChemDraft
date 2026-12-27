@@ -12,7 +12,6 @@ import { createToolsetToggleCommandId } from "@chemdraft/toolset-registry";
 import { molecularInspectorToolsetId } from "./commands";
 import { DRAW_MODEL3D_VIEW_SETTLING } from "./documentWindow/workshop3d/drawModel3dView";
 import { MODEL_ONLY_EDIT_STATUS, NOT_FINISHED_STATUS, OUTDATED_STATUS } from "./documentWindow/workshop3d/useWorkshop3d";
-import { WebDemoEngine3dStopped } from "./engine3dSidecar";
 import { attachModel3d, defaultModel3dSettings, MODEL3D_KEY, model3dGraphSignature } from "@chemdraft/chem-core";
 import {
   createPhase4Document, getSelectedMolecule, insertNativeSingleBondMolecule,
@@ -1056,8 +1055,8 @@ describe("the 3D Workshop in the demo", () => {
   });
 
   it("has every entry that a status line names, in the menu, on the toolbar or in the right-click menu", async () => {
-    // "3D Workshop": a model left unfinished, and a failed engine.
-    for (const sentence of [NOT_FINISHED_STATUS, WebDemoEngine3dStopped]) expect(sentence).toContain("3D Workshop");
+    // "3D Workshop": a model left unfinished.
+    expect(NOT_FINISHED_STATUS).toContain("3D Workshop");
     const source = modeled();
     await mount(source, "macos", "floating");
     expect(toolbarEntry()!.getAttribute("aria-label")).toContain("3D Workshop");

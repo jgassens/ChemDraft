@@ -37,7 +37,7 @@ export function engineLine() {
 }
 
 // Build atoms/bonds/coordinates from a SMILES via OCL 2D layout plus deterministic depth
-// jitter, mirroring how the desktop app seeds an interactive 3D session from the drawing.
+// jitter, a stand-in for a drawing's coordinates as an engine seed.
 // The engine adds no hydrogens, and OCL folds a SMILES's [H] atoms back into implicit ones, so
 // `explicitHydrogens: true` draws every hydrogen in as an atom of its own (after the heavy atoms):
 // OCL places it beside its atom, and it is moved out along that direction to the layout's ordinary
@@ -254,8 +254,7 @@ export async function openModuleSession(envOverrides = {}) {
   };
 }
 
-// The fixture seeded the way the app seeds a session from a drawing
-// (initialEngine3dCoordsFromMolecule2d in apps/desktop/src/engine3dSidecar.ts): centred, scaled so
+// The fixture seeded from its drawing: centred, scaled so
 // the median 2D bond is `bondLength` angstroms, with depth jitter ((index % 7) - 3) * 0.045. The
 // engine takes its bond rest lengths from these seed coordinates.
 export function appSeededFixture(fixture, bondLength = 1.45) {

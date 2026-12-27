@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 // The 3D engine in the browser demo, in a mounted document window with no desktop shell: nothing answers
 // `invoke` (the real one throws here). The 3D command of the toolbar and the Structure menu opens the Workshop.
-// The words for a failed engine are still said by the old window, which only a development build can switch on
-// (here, by its stored flag) and which goes with them. `Worker` is a stand-in that answers as the module does,
-// so the default transport and worker factory are the ones under test.
+// Pulling an atom starts the engine module in a worker all the same, and an engine that fails is never put in
+// desktop words. `Worker` is a stand-in that answers as the module does, so the default transport and worker
+// factory are the ones under test.
 import type { Engine3DCoordinate, Engine3DRequest } from "@chemdraft/engine3d-api";
 import { Engine3DProtocolVersion } from "@chemdraft/engine3d-api";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
@@ -14,10 +14,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { structureInteractive3dCommandId } from "./commands";
 import { attachSpin3dModelFromConformer, createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule } from "./documentWorkflow";
 import type { Engine3dWorkerRequest, Engine3dWorkerResponse } from "./engine3dWasm/engine3dWorkerCore";
-import { setEngine3dTransportForTesting } from "./engine3dSidecar";
 import { quatFromAxisAngle, quatToViewMatrix } from "./interaction/rotation3d";
 import { orientedOverlayScale, projectSpin } from "./interaction/spinOverlay";
-import { interactive3dPhaseLabel } from "./interactive3dStatus";
+import { directHydrogenPlacer } from "./atomPull/atomPullTestKit";
+import { setSpinAtomPullOptionsForTesting } from "./atomPull/spinAtomPull";
 import { MainWindow } from "./MainWindow";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
@@ -27,16 +27,15 @@ const demo = vi.hoisted(() => ({ on: true }));
 vi.mock("./webDemo/flag", () => ({ get WEB_DEMO() { return demo.on; } }));
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 vi.mock("@scena/react-ruler", () => ({ default: () => null }));
-// The drawing carries its 3D model, so Spin 3D needs no conformer worker; there is none to refine the seed.
+// The drawing carries its 3D model, so Spin 3D needs no conformer worker; hydrogens are placed in this process.
 vi.mock("./conformerClient", async original => ({
   ...await original<typeof import("./conformerClient")>(),
-  getConformerWorkerClient: () => null,
-  refineWorkspaceSeed: async () => undefined
+  getConformerWorkerClient: () => null
 }));
 
 type Listener = (event: { data?: unknown }) => void;
 
-/** Every worker the window made. Only Interactive 3D's gets answers: a createSession is ready and relaxed at once. */
+/** Every worker the window made. Only the 3D engine's gets answers: a createSession is ready and relaxed at once. */
 class ScriptedWorker {
   static readonly made: ScriptedWorker[] = [];
   static engine3d(): ScriptedWorker[] {
@@ -125,7 +124,6 @@ beforeEach(() => {
   demo.on = true;
   ScriptedWorker.made.length = 0;
   ScriptedWorker.instead = () => undefined;
-  setEngine3dTransportForTesting();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("Worker", ScriptedWorker);
   vi.stubGlobal("localStorage", new MemoryStorage());
@@ -139,12 +137,9 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
-  setEngine3dTransportForTesting();
+  setSpinAtomPullOptionsForTesting();
   vi.unstubAllGlobals();
 });
-
-/** The old window, by the flag only a development or test build reads. */
-const useOldWindow = () => localStorage.setItem("chemdraft.legacyInteractive3d", "enabled");
 
 async function mount(drawing = modeledDrawing()) {
   await act(async () => root.render(createElement(MainWindow, {
@@ -165,7 +160,7 @@ const menuItem = () => offered().find(entry => !entry.closest("[data-floating-pa
 
 describe("the 3D command in the browser demo", () => {
   it.each([["the Main toolbar", async () => toolbarButton()!], ["the Structure menu", async () => { await openStructureMenu(); return menuItem()!; }]] as const)(
-    "opens the 3D Workshop and its settings panel from %s, not the old window", async (_name, find) => {
+    "opens the 3D Workshop and its settings panel from %s", async (_name, find) => {
       expect("__TAURI_INTERNALS__" in window).toBe(false);
       await mount();
       const button = await find();
@@ -176,78 +171,47 @@ describe("the 3D command in the browser demo", () => {
       expect(container.querySelector("[data-workshop3d-live]")).not.toBeNull();
       expect(container.querySelector("[data-spin3d-overlay]")).toBeNull();
     });
+});
 
-  it("starts the old window's session in the module worker with no desktop shell", async () => {
-    useOldWindow();
-    await mount();
-    expect(ScriptedWorker.engine3d()).toHaveLength(0);
-    await act(async () => toolbarButton()!.click());
-    await act(async () => {
-      await vi.waitFor(() => expect(status()).toContain(`${interactive3dPhaseLabel("ready")} · `), { timeout: 10_000 });
-    });
+/** Opens Spin 3D on the modeled drawing and presses its first atom, which starts the engine for a pull. */
+async function pressAtomInSpin3d() {
+  const drawing = modeledDrawing();
+  const molecule = getSelectedMolecule(drawing)!;
+  const { width, height } = drawing.pages[0]!;
+  setSpinAtomPullOptionsForTesting({ placeHydrogens: await directHydrogenPlacer() });
+  await mount(drawing);
+  await act(async () => window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "structure.spin3d" } })));
+  await act(async () => { await vi.waitFor(() => expect(container.querySelector("[data-spin3d-overlay]")).not.toBeNull()); });
+  const svg = container.querySelector<SVGSVGElement>("[data-spin3d-overlay]")!;
+  svg.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, width, height, right: width, bottom: height, toJSON: () => ({}) });
+  const pairs = molecule.bonds.map(bond => [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number]);
+  const mean = (axis: "x" | "y") => molecule.atoms.reduce((sum, atom) => sum + atom[axis], 0) / molecule.atoms.length;
+  const orientation = quatFromAxisAngle([1, 0, 0], 0);
+  const atom = projectSpin(MODEL, pairs, orientation, {
+    centerX: mean("x"), centerY: mean("y"), scale: orientedOverlayScale(molecule.atoms, MODEL, pairs, quatToViewMatrix(orientation))
+  }).atoms[0]!;
+  await act(async () => {
+    svg.dispatchEvent(Object.defineProperties(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: atom.sx, clientY: atom.sy }),
+      { pointerId: { value: 1 } }));
+  });
+}
+
+describe("pulling an atom in the browser demo", () => {
+  it("starts the engine in the module worker with no desktop shell", async () => {
+    await pressAtomInSpin3d();
+    await act(async () => { await vi.waitFor(() => expect(ScriptedWorker.engine3d()[0]?.requests()).toContain("createSession"), { timeout: 10_000 }); });
     const [worker, ...others] = ScriptedWorker.engine3d();
     expect(others).toEqual([]);
     expect(worker!.options).toEqual({ type: "module" });
     // No shell, so no engine switches.
     expect(worker!.posted[0]).toEqual({ kind: "init", env: {} });
-    expect(worker!.requests()).toEqual(["createSession"]);
   }, 30_000);
-});
 
-describe("an engine that fails in the browser demo", () => {
-  beforeEach(useOldWindow);
-  const NOT_STARTED = "The 3D engine could not start. Try 3D Workshop again, or reload the page.";
-  const STOPPED = "The 3D engine stopped. Try 3D Workshop again, or reload the page.";
-  const start = () => act(async () => toolbarButton()!.click());
-  const says = (text: string) => act(async () => { await vi.waitFor(() => expect(status()).toContain(text), { timeout: 10_000 }); });
-  const refusal = (request: Engine3DRequest, error?: string) => JSON.stringify({
-    protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId, type: "response", ok: false, ...(error ? { error } : {})
-  });
-
-  it("says that it could not start when its worker does not load, and starts when it is asked again", async () => {
+  it("says in plain words that an engine whose worker does not load can't be used", async () => {
     ScriptedWorker.instead = (_request, worker) => { worker.crash(); return []; };
-    await mount();
-    await start();
-    await says(NOT_STARTED);
-    expect(status()).not.toMatch(/sidecar/i);
-    ScriptedWorker.instead = () => undefined;
-    await start();
-    await says(`${interactive3dPhaseLabel("ready")} · `);
-  }, 30_000);
-
-  it.each([
-    ["with a reason", "UFF has no parameters; the sidecar gave up.", "Interactive 3D could not start: UFF has no parameters; the engine gave up."],
-    ["without one", undefined, NOT_STARTED]
-  ])("says so when the engine refuses the drawing %s", async (_name, error, expected) => {
-    ScriptedWorker.instead = request => [refusal(request, error)];
-    await mount();
-    await start();
-    await says(expected);
-    expect(status()).not.toMatch(/sidecar/i);
-  }, 30_000);
-
-  it("says that it stopped when its worker is lost during a pull", async () => {
-    const drawing = modeledDrawing();
-    const molecule = getSelectedMolecule(drawing)!;
-    const { width, height } = drawing.pages[0]!;
-    await mount(drawing);
-    await start();
-    await says(`${interactive3dPhaseLabel("ready")} · `);
-    ScriptedWorker.instead = (_request, worker) => { worker.crash(); return []; };
-    const svg = container.querySelector<SVGSVGElement>("[data-spin3d-overlay]")!;
-    svg.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, width, height, right: width, bottom: height, toJSON: () => ({}) });
-    const pairs = molecule.bonds.map(bond => [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number]);
-    const mean = (axis: "x" | "y") => molecule.atoms.reduce((sum, atom) => sum + atom[axis], 0) / molecule.atoms.length;
-    const orientation = quatFromAxisAngle([1, 0, 0], 0);
-    const atom = projectSpin(MODEL, pairs, orientation, {
-      centerX: mean("x"), centerY: mean("y"), scale: orientedOverlayScale(molecule.atoms, MODEL, pairs, quatToViewMatrix(orientation))
-    }).atoms[0]!;
-    await act(async () => {
-      svg.dispatchEvent(Object.defineProperties(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: atom.sx, clientY: atom.sy }),
-        { pointerId: { value: 1 } }));
-    });
-    await says(STOPPED);
-    expect(ScriptedWorker.engine3d()[0]!.requests()).toEqual(["createSession", "beginDrag"]);
+    await pressAtomInSpin3d();
+    await act(async () => { await vi.waitFor(() => expect(status()).toContain("the 3D engine"), { timeout: 10_000 }); });
+    expect(status()).toBe("Pulling atoms isn't available for this molecule: the 3D engine can't be used here. Dragging it turns it.");
     expect(status()).not.toMatch(/sidecar/i);
   }, 30_000);
 });

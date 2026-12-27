@@ -1,6 +1,5 @@
 import type { ListenForAppHandoff } from "./appHandoff/nativeMenu";
 import "@tauri-apps/api/path";
-import { interactive3dWorkspaceStatusText, Interactive3dWorkspaceStatus } from "./Interactive3dWorkspaceStatus";
 import { CanvasContextMenu, NATIVE_CANVAS_MENU_CLOSED_EVENT } from "./CanvasContextMenu";
 import { PLUGIN_CHANGE_REFUSED, RECOGNITION_REFUSED, chemistryRefusalOf, refusalSentence } from "./plugins/requestWrites/chemistryRefusal";
 import { buildObjectCanvasMenu, pageCanvasMenu, SET_DEFAULT_ARROW_STYLE_COMMAND_ID } from "./canvasContextMenuModel";
@@ -513,35 +512,11 @@ import {
   type CommandSpec
 } from "./commands";
 import {
-  beginEngine3dWorkspaceDrag,
-  closeEngine3dWorkspaceSession,
-  createEngine3dSessionInputFromMolecule,
   serializeEngine3dMolfile,
   engine3dMoleculeSizeLimitReason,
-  describeEngine3dWorkspaceSession,
-  endEngine3dWorkspaceDrag,
-  endEngine3dWorkspaceHeldDrag,
-  engine3dCoordsInAtomOrder,
-  engine3dDragStereoBlocked,
-  engine3dSidecarDisabledReason,
-  logEngine3dDiagnostic,
-  openEngine3dWorkspaceSession,
-  pollEngine3dWorkspaceSessionState,
-  readEngine3dSidecarStatus,
-  updateEngine3dWorkspaceDrag,
-  type Engine3dWorkspaceSessionState,
-  webDemoEngine3dStartFailure,
-  WebDemoEngine3dStopped
+  logEngine3dDiagnostic
 } from "./engine3dSidecar";
-import {
-  interactive3dPhaseLabel,
-  interactive3dSessionStatus,
-  spin3dFlattenHistoryLabel,
-  spin3dViewCanceledStatus,
-  spin3dViewClosedByEditStatus,
-  type Interactive3dPhase
-} from "./interactive3dStatus";
-import type { Engine3DCoordinate } from "@chemdraft/engine3d-api";
+import { spin3dViewClosedByEditStatus } from "./spin3dStatus";
 import type { RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import {
   activateDrawingToolCommand,
@@ -1214,7 +1189,7 @@ import {
   type AtomLabelEditOptions, type AtomLabelEditState, type AtomLabelFinishReason, atomLabelEditKeepsStartingText, atomLabelEditOpeningText,
   atomLabelEditUntouched, atomLabelEditWriteStart, atomLabelUndoLabel, documentHasAtomLabelDraft, finishedAtomLabelDraft
 } from "./documentWindow/atomLabelEditSession";
-import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer, shouldUseLegacyInteractive3dWorkspace } from "./documentWindow/browserGates";
+import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer } from "./documentWindow/browserGates";
 import {
   MODEL_COVERS_STATUS, MODEL_ONLY_EDIT_STATUS, statusWriteCounter, useWorkshop3d, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID,
   WORKSHOP3D_SHOW_2D_COMMAND_ID, WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
@@ -1324,11 +1299,6 @@ import {
 import {
   clientPointFromGesture, findNearestCrossingHit, pagePointFromRenderedPageRect, shouldUseViewportWheelZoom
 } from "./documentWindow/gestures/viewportHelpers";
-import {
-  INTERACTIVE_3D_DRAG_UPDATE_INTERVAL_MS, INTERACTIVE_3D_POST_OPEN_POLL_COUNT, INTERACTIVE_3D_POST_OPEN_POLL_MS,
-  type Interactive3dDragSchedulerState, type Interactive3dWorkspaceState, interactive3dAtomsForMolecule, interactive3dBondsForMolecule,
-  interactive3dEnergyLabel, interactive3dPostOpenPollingComplete, interactive3dPostOpenSessionChanged
-} from "./documentWindow/interactive3dWorkspaceModel";
 import { FileWarningsList } from "./documentWindow/prompts/FileWarningsList";
 import {
   ImportedPageFitPrompt, type ImportedPageFitPromptState, MoleculeStyleOverridePrompt, exportDialogBackdropStyle,
@@ -1468,7 +1438,6 @@ type MoleculeStyleOverridePromptState = {
 };
 
 type SpinOverlayPointer = Pick<PointerEvent<SVGSVGElement>, "pointerId" | "clientX" | "clientY" | "currentTarget" | "shiftKey">;
-type DeferredSpinGesture = { down: SpinOverlayPointer; tugOpenId?: number; move?: SpinOverlayPointer; up?: SpinOverlayPointer };
 
 /** The status of every edit refused while a gesture is held: Undo and Redo (#553) and owner decision 2. */
 const HELD_GESTURE_EDIT_STATUS = "Finish or cancel the current drag first";
@@ -1575,10 +1544,6 @@ function commandRunsDuringHeldGesture(commandId: string): boolean {
   if ((id.startsWith(ACTIVATE_TAB_COMMAND_PREFIX) && id.length > ACTIVATE_TAB_COMMAND_PREFIX.length) ||
     (id.startsWith(CLOSE_TAB_COMMAND_PREFIX) && id.length > CLOSE_TAB_COMMAND_PREFIX.length)) return true;
   return documentZoomScaleForCommand(id) !== undefined || id.startsWith(TOOLSET_TOGGLE_COMMAND_PREFIX);
-}
-
-function snapshotSpinOverlayPointer({ pointerId, clientX, clientY, currentTarget, shiftKey }: SpinOverlayPointer): SpinOverlayPointer {
-  return { pointerId, clientX, clientY, currentTarget, shiftKey };
 }
 
 function spinOverlayPagePoint(event: SpinOverlayPointer, page: { width: number; height: number }) {
@@ -1788,22 +1753,11 @@ function createShellCommandMap(commands: readonly CommandSpec[]): ReadonlyMap<st
 const SPIN_PREFETCH_MAX_ATOMS = 200;
 
 /**
- * Interactive 3D's status for a molecule past the 999 atoms or bonds the 3D engine molfile holds, in plain
- * words (no file-format name). `reason` is `engine3dMoleculeSizeLimitReason`'s text, whose "(got N atoms, M
- * bonds)" counts it carries over; Spin 3D keeps that text as it is.
- */
-function interactive3dSizeLimitStatus(reason: string): string {
-  const counts = /\(got (\d+) atoms, (\d+) bonds\)/.exec(reason);
-  return "Interactive 3D unavailable: Interactive 3D handles at most 999 atoms and 999 bonds" +
-    (counts ? ` (this structure has ${counts[1]} atoms and ${counts[2]} bonds).` : ".");
-}
-
-/**
  * The molfile Spin 3D sends the conformer engine, written by the speculative prefetch and the
  * explicit request alike: the worker caches conformers by molfile text, so the two must agree
  * character for character or the prefetch never hits.
  *
- * It is the molfile Interactive 3D sends too (`serializeEngine3dMolfile`), the storage spelling a
+ * It is the storage spelling (`serializeEngine3dMolfile`, as atom pulling and the 3D Workshop send), which a
  * flatten keeps (`serializeSpin3dStoredMolfile`): a typed label naming one heavy element and its
  * hydrogens ("OH", "NH2", "CH3") goes as that element with an explicit valence, and a group the live
  * atoms write out as one atom ("Me") as that atom, so the engine places them exactly as the same atoms
@@ -1812,7 +1766,7 @@ function interactive3dSizeLimitStatus(reason: string): string {
  * element), or a one-element label whose hydrogens overfill its element, still goes as the dummy "*",
  * with a warning naming it. Spelling never adds an atom: molfile atom i is molecule.atoms[i], so the
  * conformer's `coords3dByOriginalAtom` maps back unchanged. Unknown-order bonds are refused, never written,
- * and so is a molecule past 999 atoms or bonds (`engine3dMoleculeSizeLimitReason`; both views decline it first).
+ * and so is a molecule past 999 atoms or bonds (`engine3dMoleculeSizeLimitReason`; the 3D views decline it first).
  */
 function spin3dConformerMolfile(molecule: MoleculeObject, warnings?: string[]): string {
   return serializeEngine3dMolfile(molecule, warnings);
@@ -2288,7 +2242,7 @@ export function MainWindow({
   const moleculeInspectorPreviewRef = useRef<{ startDocument: ChemDraftDocument; undoLabel: string; commandKey: string; commandId: string;
     chemistry?: CommitChemistryPolicy } | null>(null);
   const settlePalettePreviewRef = useRef<(reason: string) => void>(() => undefined);
-  // Spin 3D (or Interactive 3D) open while a write replaces the spun molecule (`installDocumentHistory`):
+  // Spin 3D open while a write replaces the spun molecule (`installDocumentHistory`):
   // the view closes without flattening (`closeSpin3dForEditRef`, assigned beside `cancelSpin3dSession`).
   // Flatten's own commit is exempt by the exact document it approved (`spinFlattenDocumentsRef`).
   const closeSpin3dForEditRef = useRef<(drawingChanged: boolean) => void>(() => undefined);
@@ -2729,8 +2683,8 @@ export function MainWindow({
   const compoundLayoutSettings = useCompoundLayoutSettings();
   const compoundLayoutsEnabled = compoundLayoutSettings.enabled;
   const structureSearchEnabled = useStructureSearchEnabled();
-  // The bundled 3D sidecar is fixed for the life of the process: its status is read once. A build
-  // without a runnable sidecar leaves Interactive 3D out of every toolbar, menu and gallery
+  // Whether this build runs the 3D engine is fixed for the life of the process: its status is read once. A
+  // build that can't leaves the 3D command out of every toolbar, menu and gallery
   // (AGENTS.md §10) instead of listing it disabled for the whole session.
   const unavailableCommandIds = useSessionUnavailableCommandIds();
   const structureSearchEnabledRef = useRef(structureSearchEnabled);
@@ -3003,12 +2957,6 @@ export function MainWindow({
     useState<MoleculeStyleOverridePromptState | undefined>();
   const moleculeStyleOverridePromptRef = useRef(moleculeStyleOverridePrompt);
   moleculeStyleOverridePromptRef.current = moleculeStyleOverridePrompt;
-  const [interactive3dWorkspace, setInteractive3dWorkspace] = useState<Interactive3dWorkspaceState | undefined>();
-  // A save's status (saved, canceled or failed) outranks the open Interactive 3D workspace's own text until
-  // the next overlay press, or until that text changes by itself (a poll result, a timeout, an energy update):
-  // the mark holds the workspace and the text it showed when the save message went up.
-  const [saveStatusOverWorkspace, setSaveStatusOverWorkspace] =
-    useState<{ openId: number; workspaceText: string } | undefined>();
   const [, setLastAnalysis] = useState<StructureAnalysisResult | null>(null);
   const invokeCommandRef = useRef<(commandId: string, options?: { input?: PluginCommandInput; signal?: AbortSignal; onFailure?: (message: string) => void }) => void | Promise<void>>(() => undefined);
   const documentRef = useRef(document);
@@ -3132,38 +3080,6 @@ export function MainWindow({
   const handleRotationInputKeepRef = useRef<(input?: RotationInputState) => boolean>(() => false);
   const handleRotationInputCancelRef = useRef<(input?: RotationInputState) => void>(() => undefined);
   const objectResizeInputRef = useRef<ObjectResizeInputState | undefined>(undefined);
-  const interactive3dWorkspaceRef = useRef<Interactive3dWorkspaceState | undefined>(undefined);
-  const interactive3dCommandQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const interactive3dReleaseRef = useRef<Promise<void> | undefined>(undefined);
-  // Abandons the session start in progress, if any (closeInteractive3dSession aborts it).
-  const interactive3dStartAbortRef = useRef<AbortController | undefined>(undefined);
-  // Replaced on every close: a command holding an older one belongs to a closed session.
-  const interactive3dSessionLaneRef = useRef<object>({});
-  const deferredSpinGesturesRef = useRef<DeferredSpinGesture[]>([]);
-  const interactive3dOpenSerialRef = useRef(0);
-  const interactive3dDragGenerationRef = useRef(0);
-  const interactive3dDragSchedulerRef = useRef<Interactive3dDragSchedulerState | undefined>(undefined);
-  const scheduleInteractive3dDragUpdateRef = useRef<(scheduler: Interactive3dDragSchedulerState) => void>(() => undefined);
-  // Interactive 3D rides the spin overlay (owner directive: the tug experience must be
-  // indistinguishable from ChemDraft — no separate surface, the sidecar stays invisible).
-  // The command ARMS a tug attach; an effect opens a HEADLESS sidecar session once the spin
-  // overlay is live, seeded from the spin conformer (a real embed — never flat 2D). The
-  // session's coordinatesChanged events flow back into the same spin3dState the overlay
-  // renders, so the molecule the user tugs IS the drawing.
-  const interactive3dArmRef = useRef<{ objectId: string } | undefined>(undefined);
-  const [interactive3dArmToken, setInteractive3dArmToken] = useState(0);
-  // Maps a coords3d index → sidecar atomId, for writing streamed coordinates back into the
-  // overlay geometry.
-  const interactive3dAtomIdByIndexRef = useRef<string[]>([]);
-  // Live tug gesture: which atom is grabbed and where it started, so screen motion maps to a
-  // model-frame target for the dragged atom.
-  const spin3dTugDragRef = useRef<{
-    pointerId: number;
-    atomId: string;
-    startPageX: number;
-    startPageY: number;
-    startModel: Vec3;
-  } | undefined>(undefined);
   // One registry per document window over the slots and machines above. Empty dependencies:
   // the registry and its lists keep one identity for the window's life.
   const interactionSessions = useMemo(() => createInteractionSessionRegistry({
@@ -3193,8 +3109,7 @@ export function MainWindow({
     "resize-entry": objectResizeInputRef,
     "art-style-preview": artStylePreviewRef,
     "inspector-preview": moleculeInspectorPreviewRef,
-    "style-override-prompt": moleculeStyleOverridePromptRef,
-    "spin-tug": spin3dTugDragRef
+    "style-override-prompt": moleculeStyleOverridePromptRef
   }, {
     "marquee": marqueeMachineRef,
     "lasso": lassoMachineRef,
@@ -3228,12 +3143,11 @@ export function MainWindow({
   // work then, as in 1.2.2. Once it crosses the threshold it is held: its drag has begun, or its pointer has
   // moved the threshold's distance from the press (a move that reached a handler which did not start the
   // drag still crosses it). A placement press stays held: it previews on press.
-  // `countSpin` false leaves out Spin 3D's own holds (a held rotation or tug), for the assistant's amend.
+  // `countSpin` false leaves out Spin 3D's own holds (a held rotation or atom pull), for the assistant's amend.
   const heldGestureHolds = useCallback((countSpin: boolean): boolean => {
     if (tableColumnHoldRef.current !== undefined || tableResizePreviewRef.current !== undefined ||
         (countSpin && spin3dRotationHeld())) return true;
     const notHeld = (slot: unknown): boolean => {
-      if (!countSpin && slot === spin3dTugDragRef) return true;
       const press = slot === objectDragRef ? objectDragRef.current : slot === nativePartDragRef ? nativePartDragRef.current : null;
       return !!press && !press.dragging && press.startDocument === documentHistoryRef.current.present &&
         clientPointDistance(press.startPoint, press.latestPoint) < OBJECT_DRAG_THRESHOLD;
@@ -3247,15 +3161,14 @@ export function MainWindow({
   // it is refused with the #674 message, whether the held gesture previews yet or not. Held means the gesture's
   // pointer still has its capture (`pointerStillCaptured`, as the lost-capture guard reads it): a stranded slot
   // whose capture is gone holds nothing, never locks the canvas, and is ended by the next press
-  // (`admitCanvasPointerPress`). A table column drag counts from its press (`tableColumnHoldRef`). A Spin 3D
-  // tug is not counted (Spin keeps its own rules).
+  // (`admitCanvasPointerPress`). A table column drag counts from its press (`tableColumnHoldRef`).
   // A table column edge press, from its pointerdown to its release or cancel; `cancel` ends it with nothing
   // committed. Set by `TableColumnResizers` (`onHold`).
   const tableColumnHoldRef = useRef<TableColumnHold | undefined>(undefined);
   const pointerGestures = useCallback(() => {
     const gestures: Array<{ pointerId: number; captured: boolean }> = [];
     for (const family of interactionSessions.families()) {
-      if (!family.traits.pointer || family.id === "spin-tug") continue;
+      if (!family.traits.pointer) continue;
       const value = family.slot.current;
       if (!value || value.pointerId === undefined) continue;
       gestures.push({ pointerId: value.pointerId, captured: pointerStillCaptured(value.pointerId) });
@@ -3322,11 +3235,6 @@ export function MainWindow({
     flushSync(() => { ended = editor.commit(); });
     return ended;
   }, []);
-  // Forward reference to the drag-command dispatcher (defined below the spin pointer handlers),
-  // so those handlers stay stable and free of a temporal-dead-zone dependency.
-  const sendInteractive3dDragCommandRef = useRef<
-    (phase: "beginDrag" | "updateDrag" | "endDrag", atomId: string, target?: Engine3DCoordinate) => void
-  >(() => undefined);
   const activeToolCommandIdRef = useRef(activeToolState.activeCommandId);
   // Switching tools (including between arrow types) drops the just-drawn arrow's edit chrome; drawing
   // more arrows with the same tool keeps it, since the active command id is unchanged then.
@@ -3433,26 +3341,10 @@ export function MainWindow({
   statusRef.current = status;
   rotationInputRef.current = rotationInput;
   objectResizeInputRef.current = objectResizeInput;
-  interactive3dWorkspaceRef.current = interactive3dWorkspace;
   // The (!) marks of tilted molecules. A gesture and a typed preview hold them back, as `isSnapshotSessionActive` holds writes.
   const holdsDrawing = () => nativeBondDragRef.current !== null || interactionSessions.blocksForeignWrites();
   const tiltMarks = useTiltMarks(document, holdsDrawing);
   const tiltMarksOf = tiltMarks.marksOf, tiltMarksVersion = tiltMarks.version();
-  const workspaceStatusText = interactive3dWorkspace ? interactive3dWorkspaceStatusText({
-    status: interactive3dWorkspace.status, energyLabel: interactive3dWorkspace.energyLabel,
-    warnings: interactive3dWorkspace.session?.warnings ?? []
-  }) : undefined;
-  const saveStatusShowsOverWorkspace = interactive3dWorkspace !== undefined &&
-    saveStatusOverWorkspace?.openId === interactive3dWorkspace.openId &&
-    saveStatusOverWorkspace.workspaceText === workspaceStatusText;
-  const workspaceStatus = saveStatusShowsOverWorkspace ? undefined : interactive3dWorkspace;
-  // While the save message is up it also goes over an older Spin 3D / Interactive 3D message (a stereo warning).
-  const spin3dStatusMessage = saveStatusShowsOverWorkspace ? undefined : spin3dErrorMessage;
-  // A save message that has yielded stays yielded: the workspace text coming back to what it read never
-  // brings back an old save message.
-  useEffect(() => {
-    if (saveStatusOverWorkspace && !saveStatusShowsOverWorkspace) setSaveStatusOverWorkspace(undefined);
-  }, [saveStatusOverWorkspace, saveStatusShowsOverWorkspace]);
   activeToolCommandIdRef.current = activeToolState.activeCommandId;
   nativePaletteRef.current = nativePalette;
   hoveredNativeDeleteTargetRef.current = hoveredNativeDeleteTarget;
@@ -4246,7 +4138,7 @@ export function MainWindow({
     // refuses before its own side effects, so this is only the last line.
     if (!switchingTabs) history = endHeldDragBeforeForeignWrite(previous, history, write);
     if (history === previous) return;
-    // Design C (spinhandle round 4): every edit lands, and Spin 3D or Interactive 3D gives way to it. A write
+    // Design C (spinhandle round 4): every edit lands, and Spin 3D gives way to it. A write
     // that replaces the spun molecule object (the same test flatten refuses on, so it never fires where a
     // flatten would still work) closes the view first, without flattening: the write was computed against the
     // 2D drawing, and flatten is async and may ask the page-size question. Flatten's own commit is exempt by
@@ -4492,8 +4384,8 @@ export function MainWindow({
   // A refused commit's reason goes on the status line. Many callers report their own outcome right
   // after committing ("Grouped selection", "Select a group"), so it is set again once the current
   // task has finished, where it is the last word.
-  // While Spin 3D or Interactive 3D is open its own message is drawn ahead of the plain status (and the
-  // Interactive 3D workspace status hides it), so the refusal also goes there, as the overlay's error. It
+  // While Spin 3D is open its own message is drawn ahead of the plain status, so the refusal also goes there,
+  // as the overlay's error. It
   // clears as the overlay's other errors do (its next press, or the overlay closing), and on the next
   // change to the document, so it never stands over a later commit.
   const overlayRefusalRef = useRef<string | undefined>(undefined);
@@ -4793,7 +4685,7 @@ export function MainWindow({
         // included. It records no Undo entry of its own, so decision 3 cannot keep the drag as its own step
         // under it: it would replace the drag's preview, which the next pointer move rebuilds from the drag's
         // start document, and the release would record only the drag, losing the amend.
-        // A held Spin 3D rotation or tug does not count: the amend reaches the funnel, which closes Spin when
+        // A held Spin 3D rotation or atom pull does not count: the amend reaches the funnel, which closes Spin when
         // it replaces the spun molecule (design C), so a request is never cut in half on Spin's account.
         if (placementPressHeld() || (amending && heldGestureHolds(false))) {
           const current = documentHistoryRef.current;
@@ -6579,11 +6471,9 @@ export function MainWindow({
 
   // ── 3D spin (Phase 4) ──────────────────────────────────────────────────────
   const applySpin = useCallback((next: Spin3dState | undefined) => {
-    // Coordinate updates from tugs and rotations belong to the same overlay session.
+    // Coordinate updates from pulls and rotations belong to the same overlay session.
     if (next?.sourceMolecule !== spin3dStateRef.current?.sourceMolecule) {
       spin3dSessionGenerationRef.current += 1;
-      deferredSpinGesturesRef.current = [];
-      spin3dTugDragRef.current = undefined;
       spinAtomPull.end();
     }
     if (!next || next.sourceMolecule !== spin3dStateRef.current?.sourceMolecule) setSpin3dErrorMessage(undefined);
@@ -6606,8 +6496,6 @@ export function MainWindow({
 
   const reportSpin3dError = useCallback((message: string) => {
     setSpin3dErrorMessage(message);
-    // A new 3D message goes over a save message already shown.
-    setSaveStatusOverWorkspace(undefined);
     setStatus(message);
   }, []);
 
@@ -6700,20 +6588,10 @@ export function MainWindow({
     }
   });
 
-  // The open overlay is Interactive 3D when its tug is armed or attached for the molecule the overlay
-  // shows (the tug rides the Spin 3D overlay); otherwise it is Spin 3D. Read when Esc or Undo closes it.
-  const openSpin3dViewCanceledStatus = useCallback((): string => {
-    const objectId = spin3dStateRef.current?.objectId;
-    return spin3dViewCanceledStatus(objectId !== undefined && (
-      interactive3dArmRef.current?.objectId === objectId || interactive3dWorkspaceRef.current?.objectId === objectId));
-  }, []);
-
   // Design C's closer (`installDocumentHistory`, typed entries): cancels the open view and never commits it.
-  // The status names the view, set once now; a later status from the action itself may replace it.
+  // The status is set once now; a later status from the action itself may replace it.
   closeSpin3dForEditRef.current = (drawingChanged: boolean) => {
-    const objectId = spin3dStateRef.current?.objectId;
-    const message = spin3dViewClosedByEditStatus(objectId !== undefined && (
-      interactive3dArmRef.current?.objectId === objectId || interactive3dWorkspaceRef.current?.objectId === objectId), drawingChanged);
+    const message = spin3dViewClosedByEditStatus(drawingChanged);
     if (!cancelSpin3dSession()) return;
     setStatus(message);
   };
@@ -6735,8 +6613,7 @@ export function MainWindow({
     let state = spin3dStateRef.current;
     if (!state) return;
     const objectId = state.objectId;
-    const historyLabel = spin3dFlattenHistoryLabel(
-      interactive3dArmRef.current?.objectId === objectId || interactive3dWorkspaceRef.current?.objectId === objectId);
+    const historyLabel = "Flatten Spin 3D";
     // Capture the session token: the stereo perception below is async, and a cancel-and-restart on
     // the same molecule during that await must not let this stale continuation commit old coords.
     const sessionGeneration = spin3dSessionGenerationRef.current;
@@ -6796,7 +6673,7 @@ export function MainWindow({
       return;
     }
     if (spin3dSessionGenerationRef.current !== sessionGeneration || documentRef.current !== sourceDocument ||
-        spin3dTugDragRef.current || interactive3dReleaseRef.current || spinAtomPull.refusesFlatten()) return;
+        spinAtomPull.refusesFlatten()) return;
     state = spin3dStateRef.current!;
     const viewMatrix = quatToViewMatrix(state.quat);
     let outcome: ReturnType<typeof flattenSpunMolecule>;
@@ -7042,13 +6919,7 @@ export function MainWindow({
     return { bondPairs, chemicalBondPairs, atomLabels, atomLabelStyles, atoms: molecule.atoms, placement: { centerX, centerY, scale } };
   }, []);
 
-  const startSpin3d = useCallback(async (requestedView: "Spin 3D" | "Interactive 3D" = "Spin 3D") => {
-    // Interactive 3D opens on Spin 3D's overlay (`openInteractive3dWorkspace` arms it and calls this), so
-    // every refusal here names the view the user asked for. Late refusals also read the arm: a Spin 3D
-    // request already pending absorbs an Interactive 3D click on the same molecule, and a plain Spin 3D
-    // clears a stale arm before it calls this.
-    const interactive = requestedView === "Interactive 3D";
-    const unavailable = interactive ? "Interactive 3D unavailable" : "3D spin unavailable";
+  const startSpin3d = useCallback(async () => {
     const plannedRequestId = spin3dRequestRef.current + 1;
     const sessionId = `spin3d:${plannedRequestId}:${Date.now()}`;
     const emitTrace = (event: Spin3dTraceEvent): void => {
@@ -7080,13 +6951,13 @@ export function MainWindow({
     if (selection.uncarriedMarkIds.length > 0) {
       traceInfo("spin.selection", { message: `${selection.uncarriedMarkIds.length} selected marks not carried` });
       commandSpan.complete({ message: "selection rejected" });
-      setStatus(uncarriedMarksRefusal(requestedView, selection.uncarriedMarkIds.length));
+      setStatus(uncarriedMarksRefusal("Spin 3D", selection.uncarriedMarkIds.length));
       return;
     }
     if (selectedIds.length !== 1) {
       traceInfo("spin.selection", { message: `selected ${selectedIds.length}` });
       commandSpan.complete({ message: "selection rejected" });
-      setStatus(interactive ? "Select a single structure for Interactive 3D" : "Select a single molecule to spin in 3D");
+      setStatus("Select a single molecule to spin in 3D");
       return;
     }
     const objectId = selectedIds[0];
@@ -7096,16 +6967,14 @@ export function MainWindow({
     if (!molecule || !isNativeMoleculeGraph(molecule) || molecule.atoms.length < 2) {
       traceInfo("spin.selection", { message: "not an editable molecule" });
       commandSpan.complete({ message: "molecule rejected" });
-      setStatus(interactive ? "Interactive 3D needs an editable native molecule" : "Spin 3D needs an editable molecule");
+      setStatus("Spin 3D needs an editable molecule");
       return;
     }
-    const viewNow = (): "Spin 3D" | "Interactive 3D" =>
-      interactive || interactive3dArmRef.current?.objectId === objectId ? "Interactive 3D" : "Spin 3D";
     const unknownBondIds = molecule.bonds.filter((bond) => bond.order === "unknown").map((bond) => bond.id);
     if (unknownBondIds.length > 0) {
       const error = new UnknownBondOrderError(unknownBondIds);
       commandSpan.fail(error);
-      setStatus(`${unavailable}: ${error.message}`);
+      setStatus(`3D spin unavailable: ${error.message}`);
       return;
     }
     const activeSpin = spin3dStateRef.current;
@@ -7131,7 +7000,7 @@ export function MainWindow({
       traceInfo("spin.unmodeled-metal", { message: unmodeledMetals.join(",") });
       commandSpan.complete({ message: "metal rejected" });
       setStatus(
-        `${requestedView} can't model ${formatElementList(unmodeledMetals)}: the built-in force fields have ` +
+        `Spin 3D can't model ${formatElementList(unmodeledMetals)}: the built-in force fields have ` +
         "no usable parameters for coordination geometry"
       );
       return;
@@ -7142,7 +7011,7 @@ export function MainWindow({
     if (tooLarge) {
       traceInfo("spin.too-large", { atomCount: molecule.atoms.length, message: tooLarge });
       commandSpan.complete({ message: "too large" });
-      setStatus(interactive ? interactive3dSizeLimitStatus(tooLarge) : `${unavailable}: ${tooLarge}`);
+      setStatus(`3D spin unavailable: ${tooLarge}`);
       return;
     }
 
@@ -7164,7 +7033,7 @@ export function MainWindow({
         if (spin3dRequestRef.current !== requestToken) return;
         spin3dPendingRef.current = undefined;
         commandSpan.fail(error);
-        setStatus(`${viewNow()} couldn't verify stereochemistry: ${errorStatusText(error)}`);
+        setStatus(`Spin 3D couldn't verify stereochemistry: ${errorStatusText(error)}`);
         return;
       }
     } else {
@@ -7175,7 +7044,7 @@ export function MainWindow({
     if (spin3dRequestRef.current !== requestToken) return;
     if (documentRef.current.pages[0]?.objects.find(object => object.id === objectId) !== molecule) {
       spin3dPendingRef.current = undefined;
-      setStatus(viewNow() === "Interactive 3D" ? "Selection changed; Interactive 3D canceled" : "Selection changed; spin canceled");
+      setStatus("Selection changed; spin canceled");
       return;
     }
 
@@ -7252,7 +7121,7 @@ export function MainWindow({
       spin3dPendingRef.current = undefined;
       molfileSpan.fail(error, { atomCount: molecule.atoms.length });
       commandSpan.fail(error);
-      setStatus(`${viewNow() === "Interactive 3D" ? "Interactive 3D unavailable" : "3D spin unavailable"}: ${errorStatusText(error)}`);
+      setStatus(`3D spin unavailable: ${errorStatusText(error)}`);
       return;
     }
     commandSpan.complete({ atomCount: molecule.atoms.length });
@@ -7287,14 +7156,14 @@ export function MainWindow({
         message: conformer.embed.status
       });
       if (conformer.embed.status !== "ok") {
-        setStatus(`${viewNow() === "Interactive 3D" ? "Interactive 3D could not" : "Could not"} generate a 3D conformer: ` +
+        setStatus("Could not generate a 3D conformer: " +
           `${conformer.embed.failureReason ?? "unknown"}`);
         return;
       }
       // Spin may only begin if the molecule is still selected and unchanged.
       if (documentRef.current.pages[0]?.objects.find((object) => object.id === objectId) !== molecule) {
         traceInfo("spin.cancelled", { message: "selection changed" });
-        setStatus(viewNow() === "Interactive 3D" ? "Selection changed; Interactive 3D canceled" : "Selection changed; spin canceled");
+        setStatus("Selection changed; spin canceled");
         return;
       }
       // A shape a pull has shown stays: no retry's or fallback's shape replaces it.
@@ -7308,8 +7177,7 @@ export function MainWindow({
       const coords3d = fragmentArrangement ? applySpinFragmentArrangement(embeddedCoords, fragmentArrangement, placement.scale) : embeddedCoords;
       const issue = stereoReference?.checkGeometry(coords3d);
       if (issue) {
-        // Interactive 3D opens on Spin 3D's conformer, so its refusal lands here too: name the view asked for.
-        setStatus(`Couldn't open ${viewNow()}: ${issue} in the generated conformer.`);
+        setStatus(`Couldn't open Spin 3D: ${issue} in the generated conformer.`);
         return;
       }
       applySpin({
@@ -7331,7 +7199,7 @@ export function MainWindow({
       });
       // If RDKit could not load, the conformer came back from the OpenChemLib fallback and the
       // worker tags it with an `rdkit.unavailable` warning. Surface that reason here so a packaged
-      // build (no devtools) shows WHY tug/planar cleanup are off, instead of silently no-op'ing.
+      // build (no devtools) shows why planar cleanup and the rest of RDKit are off, instead of silently doing nothing.
       const rdkitUnavailable = conformer.warnings.find((warning) => warning.code === "rdkit.unavailable");
       setStatus(
         (rdkitUnavailable
@@ -7346,8 +7214,7 @@ export function MainWindow({
     const handleRefined = (conformer: Generate3DConformerResult): void => {
       if (spin3dRequestRef.current !== requestToken) return;
       const state = spin3dStateRef.current;
-      if (!state || state.objectId !== objectId || interactive3dArmRef.current?.objectId === objectId ||
-        spinAtomPull.showed(state.coords3d)) return;
+      if (!state || state.objectId !== objectId || spinAtomPull.showed(state.coords3d)) return;
       traceInfo("spin.refined-callback", {
         atomCount: conformer.originalAtomCount,
         warningCount: conformer.warnings.length,
@@ -7437,7 +7304,7 @@ export function MainWindow({
           path,
           error: (error as Error).message
         });
-        setStatus(`${viewNow() === "Interactive 3D" ? "Interactive 3D unavailable" : "3D spin unavailable"}: ${errorStatusText(error)}`);
+        setStatus(`3D spin unavailable: ${errorStatusText(error)}`);
       } finally {
         if (spin3dRefineCancelRef.current === inPage) spin3dRefineCancelRef.current = undefined;
       }
@@ -7486,7 +7353,7 @@ export function MainWindow({
               return;
             }
             setSpin3dGenerating(undefined);
-            setStatus(`${viewNow() === "Interactive 3D" ? "Interactive 3D could not" : "Could not"} generate a 3D conformer: ` +
+            setStatus("Could not generate a 3D conformer: " +
               withoutRawEngineWording(message));
           }
         }, { sessionId });
@@ -7504,7 +7371,7 @@ export function MainWindow({
       clearSlowTimer();
       spin3dPendingRef.current = undefined;
       setSpin3dGenerating(undefined);
-      setStatus(`${viewNow()} is unavailable for structures this large without background worker support`);
+      setStatus("Spin 3D is unavailable for structures this large without background worker support");
       return;
     }
     await runInPage();
@@ -7582,38 +7449,11 @@ export function MainWindow({
     return () => clearTimeout(timer);
   }, [document, selectedNativeMoleculePart, spin3dState, spin3dSettings]);
 
-  const spinOverlayTugHit = useCallback((state: Spin3dState, pageX: number, pageY: number, coords = state.coords3d) => {
-    const tugWorkspace = interactive3dWorkspaceRef.current;
-    if (!tugWorkspace?.session || tugWorkspace.objectId !== state.objectId) return undefined;
-    const bestIndex = spinOverlayAtomAt(state, pageX, pageY, coords) ?? -1;
-    const atomId = interactive3dAtomIdByIndexRef.current[bestIndex];
-    return atomId ? { index: bestIndex, atomId, openId: tugWorkspace.openId } : undefined;
-  }, []);
-
   const startSpinOverlayPointer = useCallback((event: SpinOverlayPointer) => {
     const state = spin3dStateRef.current;
     if (!state) return;
     setSpin3dErrorMessage(undefined);
     const { x: pageX, y: pageY } = spinOverlayPagePoint(event, documentRef.current.pages[0]);
-    const hit = spinOverlayTugHit(state, pageX, pageY);
-    if (hit) {
-      try {
-        captureGesturePointer(event.currentTarget, event.pointerId);
-      } catch {
-        /* best-effort */
-      }
-      const base = hit.index * 3;
-      spin3dTugDragRef.current = {
-        pointerId: event.pointerId,
-        atomId: hit.atomId,
-        startPageX: pageX,
-        startPageY: pageY,
-        startModel: [state.coords3d[base], state.coords3d[base + 1], state.coords3d[base + 2]]
-      };
-      logEngine3dDiagnostic(`press ${event.pointerId} at ${pageX.toFixed(1)}, ${pageY.toFixed(1)}: pull atom ${hit.atomId}`);
-      sendInteractive3dDragCommandRef.current("beginDrag", hit.atomId);
-      return;
-    }
     // An atom is tested before the rotate area: one drawn outside it pulls (or turns), never flattens.
     const pull = spinAtomPull.press(spinPullPointer(event, documentRef.current.pages[0], { x: pageX, y: pageY }));
     if (pull === "pull") try { captureGesturePointer(event.currentTarget, event.pointerId); } catch { /* best-effort */ }
@@ -7623,10 +7463,10 @@ export function MainWindow({
     const insideBox = pull === "turn" || spinOverlayInsideRotateArea(
       event.currentTarget.getBoundingClientRect(), documentRef.current.pages[0], rotateBox, pageX, pageY);
     if (!insideBox) {
-      // Click outside the rotate area commits the current orientation. A queued
-      // click waits for this asynchronous flatten before replaying another gesture.
+      // Click outside the rotate area commits the current orientation.
       logEngine3dDiagnostic(`press ${event.pointerId} at ${pageX.toFixed(1)}, ${pageY.toFixed(1)}: flatten (outside the rotate area)`);
-      return commitSpinFlatten();
+      void commitSpinFlatten();
+      return;
     }
     // Inside the box: grab to rotate. Capture is best-effort.
     try {
@@ -7638,25 +7478,11 @@ export function MainWindow({
     spinRotateMovesRef.current = 0;
     spinRotatePointerIdRef.current = event.pointerId;
     applySpin({ ...state, dragging: true, lastClient: { x: event.clientX, y: event.clientY } });
-  }, [applySpin, captureGesturePointer, commitSpinFlatten, spinOverlayTugHit]);
+  }, [applySpin, captureGesturePointer, commitSpinFlatten]);
 
   const moveSpinOverlayPointer = useCallback((event: SpinOverlayPointer) => {
     const state = spin3dStateRef.current;
     if (!state) return;
-    // Tug in progress: map the cursor's page motion into a model-frame target for the grabbed
-    // atom and stream it to the sidecar. The delta is un-projected through the inverse of the
-    // current view rotation so the atom follows the cursor in the view plane at any orientation.
-    const tug = spin3dTugDragRef.current;
-    if (tug && tug.pointerId === event.pointerId) {
-      const { x: pageX, y: pageY } = spinOverlayPagePoint(event, documentRef.current.pages[0]);
-      const modelDelta = spinPageDeltaToModel(state.quat, state.placement, pageX - tug.startPageX, pageY - tug.startPageY);
-      sendInteractive3dDragCommandRef.current("updateDrag", tug.atomId, {
-        x: tug.startModel[0] + modelDelta[0],
-        y: tug.startModel[1] + modelDelta[1],
-        z: tug.startModel[2] + modelDelta[2]
-      });
-      return;
-    }
     if (!state.dragging || !state.lastClient) return;
     const current = { x: event.clientX, y: event.clientY };
     let quat: Quaternion;
@@ -7691,20 +7517,6 @@ export function MainWindow({
     }
   }, []);
 
-  // Settles a held tug as its release does: the one end command goes through the dispatcher, which
-  // may set the settling status, send a pending update first, or send nothing once the session is
-  // gone. A lost capture (something outside the app took the pointer away) counts as the release.
-  const settleSpin3dTug = useCallback((pointerId: number, reason: "release" | "lost capture"): boolean => {
-    const tug = spin3dTugDragRef.current;
-    if (!tug || tug.pointerId !== pointerId) return false;
-    spin3dTugDragRef.current = undefined;
-    logEngine3dDiagnostic(reason === "release"
-      ? `release ${pointerId}: pull of atom ${tug.atomId} ended`
-      : `lost capture ${pointerId}: pull of atom ${tug.atomId} settled`);
-    sendInteractive3dDragCommandRef.current("endDrag", tug.atomId);
-    return true;
-  }, []);
-
   const finishSpinOverlayPointer = useCallback((event: SpinOverlayPointer) => {
     const state = spin3dStateRef.current;
     if (!state) return;
@@ -7715,87 +7527,28 @@ export function MainWindow({
     } catch {
       /* ignore */
     }
-    // Releasing a tug ends the drag on the sidecar (which runs its release settle); the overlay
-    // keeps the settled geometry and stays in spin mode for the next tug/rotate.
-    if (settleSpin3dTug(event.pointerId, "release") || spinAtomPull.release(event.pointerId)) return;
+    // Releasing a pull settles it (atomPull/spinAtomPull.ts); the overlay stays in spin mode for the next one.
+    if (spinAtomPull.release(event.pointerId)) return;
     // Releasing ends the rotation but STAYS in spin mode — grab inside the box again
     // to keep rotating, or click outside to flatten (handled in pointer-down). Esc cancels.
-    // Another pointer's release (a tug held beside the rotation) does not end it.
+    // Another pointer's release (a pull held beside the rotation) does not end it.
     if (state.dragging && spinRotatePointerIdRef.current === event.pointerId) {
       logEngine3dDiagnostic(`release ${event.pointerId}: rotate ended after ${spinRotateMovesRef.current} moves`);
       applySpin({ ...state, dragging: false, lastClient: undefined });
     }
-  }, [applySpin, settleSpin3dTug]);
+  }, [applySpin]);
 
   const handleSpinOverlayPointerDown = useCallback((event: PointerEvent<SVGSVGElement>) => {
-    setSaveStatusOverWorkspace(undefined);
     event.preventDefault();
     event.stopPropagation();
-    const gestures = deferredSpinGesturesRef.current;
-    const pending = gestures.at(-1);
-    if (spin3dTugDragRef.current || (pending && !pending.up)) {
-      logEngine3dDiagnostic(`press ${event.pointerId} ignored: ${spin3dTugDragRef.current
-        ? `atom ${spin3dTugDragRef.current.atomId} is still being pulled` : "a queued press is still down"}`);
-      return;
-    }
-    const release = interactive3dReleaseRef.current;
-    if (!release && !pending) {
-      void startSpinOverlayPointer(event);
-      return;
-    }
-    const state = spin3dStateRef.current;
-    if (!state) return;
-    const point = spinOverlayPagePoint(event, documentRef.current.pages[0]);
-    // Classify the queued grab against the geometry visible at pointer-down.
-    const tugOpenId = spinOverlayTugHit(state, point.x, point.y, state.previewCoords3d)?.openId;
-    logEngine3dDiagnostic(`press ${event.pointerId} queued until the last pull settles`);
-    gestures.push({ down: snapshotSpinOverlayPointer(event), tugOpenId });
-    try {
-      captureGesturePointer(event.currentTarget, event.pointerId);
-    } catch {
-      /* best-effort */
-    }
-    if (pending) return;
-    void (async () => {
-      while (gestures === deferredSpinGesturesRef.current && gestures.length) {
-        const settling = interactive3dReleaseRef.current;
-        if (settling) await settling;
-        if (gestures !== deferredSpinGesturesRef.current) return;
-        const queued = gestures[0];
-        const workspace = interactive3dWorkspaceRef.current;
-        if (queued.tugOpenId !== undefined && (!workspace?.session || workspace.openId !== queued.tugOpenId)) {
-          // Preserve the settle warning and cancel the queued tug if its session detached.
-          if (!queued.up) {
-            try {
-              releaseGesturePointer(queued.down.pointerId);
-            } catch {
-              /* best-effort */
-            }
-          }
-          gestures.shift();
-          continue;
-        }
-        const flatten = startSpinOverlayPointer(queued.down);
-        if (flatten) await flatten;
-        else {
-          if (queued.move) moveSpinOverlayPointer(queued.move);
-          if (queued.up) finishSpinOverlayPointer(queued.up);
-        }
-        gestures.shift();
-      }
-    })();
-  }, [captureGesturePointer, finishSpinOverlayPointer, moveSpinOverlayPointer, releaseGesturePointer,
-    spinOverlayTugHit, startSpinOverlayPointer]);
+    startSpinOverlayPointer(event);
+  }, [startSpinOverlayPointer]);
 
   const handleSpinOverlayPointerMove = useCallback((event: PointerEvent<SVGSVGElement>) => {
-    const deferred = deferredSpinGesturesRef.current.at(-1);
-    if (deferred?.down.pointerId === event.pointerId) {
-      event.preventDefault();
-      if (!deferred.up) deferred.move = snapshotSpinOverlayPointer(event);
-    } else if (spinAtomPull.held() && spinAtomPull.move(spinPullPointer(
+    if (spinAtomPull.held() && spinAtomPull.move(spinPullPointer(
       event, documentRef.current.pages[0], spinOverlayPagePoint(event, documentRef.current.pages[0])))) {
       event.preventDefault();
-    } else if (spin3dTugDragRef.current?.pointerId === event.pointerId || spin3dStateRef.current?.dragging) {
+    } else if (spin3dStateRef.current?.dragging) {
       event.preventDefault();
       moveSpinOverlayPointer(event);
     }
@@ -7803,16 +7556,12 @@ export function MainWindow({
 
   const handleSpinOverlayPointerUp = useCallback((event: PointerEvent<SVGSVGElement>) => {
     event.preventDefault();
-    const deferred = deferredSpinGesturesRef.current.at(-1);
-    if (deferred?.down.pointerId === event.pointerId) deferred.up ??= snapshotSpinOverlayPointer(event);
-    else finishSpinOverlayPointer(event);
+    finishSpinOverlayPointer(event);
   }, [finishSpinOverlayPointer]);
 
   // What atom pulling (atomPull/spinAtomPull.ts) may do in this window; renewed each render.
   spinAtomPull.connect({
     view: () => spin3dStateRef.current,
-    interactive3d: objectId =>
-      interactive3dArmRef.current?.objectId === objectId || interactive3dWorkspaceRef.current?.objectId === objectId,
     show: coords3d => { if (spin3dStateRef.current) applySpin({ ...spin3dStateRef.current, coords3d }); },
     status: setStatus,
     turn: ({ pointerId, clientX, clientY }) => {
@@ -7880,602 +7629,6 @@ export function MainWindow({
       }
     })();
   }, [assignHoveredNativeDeleteTarget, commitDocumentChangeWithPageFit, selectedNativeMoleculePart]);
-
-  const cancelInteractive3dDragScheduler = useCallback((): Interactive3dDragSchedulerState | undefined => {
-    const scheduler = interactive3dDragSchedulerRef.current;
-    if (scheduler?.timer !== undefined) {
-      window.clearTimeout(scheduler.timer);
-      scheduler.timer = undefined;
-    }
-    if (scheduler) {
-      scheduler.ending = true;
-    }
-    interactive3dDragSchedulerRef.current = undefined;
-    return scheduler;
-  }, []);
-
-  const updateInteractive3dWorkspaceSession = useCallback((
-    openId: number,
-    session: Engine3dWorkspaceSessionState,
-    options: { clearDragVisualTarget?: boolean; status?: string; phase?: Interactive3dPhase } = {}
-  ) => {
-    const detached = session.closed || session.exited;
-    if (detached && interactive3dWorkspaceRef.current?.openId === openId) {
-      interactive3dArmRef.current = undefined;
-    }
-    logEngine3dDiagnostic(`session ${describeEngine3dWorkspaceSession(session)}${detached ? " · detached" : ""}`);
-    const updateWorkspace = (currentWorkspace: Interactive3dWorkspaceState | undefined) => currentWorkspace?.openId === openId
-      ? {
-          ...currentWorkspace,
-          session: detached ? undefined : session,
-          selectedAtomIds: session.selectedAtomIds.length > 0 ? session.selectedAtomIds : currentWorkspace.selectedAtomIds,
-          status: options.status ?? (WEB_DEMO && detached ? WebDemoEngine3dStopped : interactive3dSessionStatus(session, options.phase)),
-          energyLabel: interactive3dEnergyLabel(session) ?? currentWorkspace.energyLabel,
-          dragVisualTarget: detached || options.clearDragVisualTarget || session.stereo?.needsReseed
-            ? undefined : currentWorkspace.dragVisualTarget
-        }
-      : currentWorkspace;
-    interactive3dWorkspaceRef.current = updateWorkspace(interactive3dWorkspaceRef.current);
-    setInteractive3dWorkspace(updateWorkspace);
-  }, []);
-
-  const abandonInteractive3dStart = useCallback(() => {
-    const start = interactive3dStartAbortRef.current;
-    interactive3dStartAbortRef.current = undefined;
-    start?.abort();
-  }, []);
-
-  // Closes the window's Interactive 3D session at once (Esc, unmount, or a new session replacing it):
-  // it never waits behind the session's command queue, a pending drag update or a settle, and it
-  // abandons a start that has not answered. The caller has already cancelled the drag scheduler, so
-  // the closed session's queued and in-flight commands drop out without touching the window; its
-  // queue and release are retired here, so the next session waits on nothing of it.
-  const closeInteractive3dSession = useCallback((session: Engine3dWorkspaceSessionState | undefined) => {
-    abandonInteractive3dStart();
-    interactive3dSessionLaneRef.current = {};
-    interactive3dCommandQueueRef.current = Promise.resolve();
-    interactive3dReleaseRef.current = undefined;
-    if (session) {
-      // A busy engine is stopped without dispose (closeEngine3dWorkspaceSession), in this same task.
-      void closeEngine3dWorkspaceSession(session).catch(() => undefined);
-    }
-  }, [abandonInteractive3dStart]);
-
-  const runInteractive3dDragUpdate = useCallback((scheduler: Interactive3dDragSchedulerState) => {
-    if (
-      scheduler.updateInFlight ||
-      scheduler.ending ||
-      interactive3dDragSchedulerRef.current !== scheduler ||
-      !scheduler.latestTarget
-    ) {
-      return;
-    }
-
-    const target = scheduler.latestTarget;
-    // Consume the target as it is dispatched. A newer pointer move re-populates it (and re-arms
-    // pendingUpdate); if none arrives, endDrag must not re-send this already-delivered target.
-    scheduler.latestTarget = undefined;
-    scheduler.pendingUpdate = false;
-    scheduler.updateInFlight = true;
-    scheduler.lastSentAt = Date.now();
-    const updatePromise = interactive3dCommandQueueRef.current
-      .catch(() => undefined)
-      .then(async () => {
-        if (interactive3dDragSchedulerRef.current !== scheduler) {
-          return;
-        }
-        const latest = interactive3dWorkspaceRef.current;
-        if (!latest?.session || latest.openId !== scheduler.openId) {
-          return;
-        }
-        const session = await updateEngine3dWorkspaceDrag(scheduler.session, scheduler.atomId, target);
-        // Kept even when a newer pull replaced this one: the newer pull starts from it (held drag included).
-        scheduler.session = session;
-        if (interactive3dDragSchedulerRef.current !== scheduler) {
-          return;
-        }
-        updateInteractive3dWorkspaceSession(scheduler.openId, session, { phase: scheduler.ending ? "settling" : "pulling" });
-      })
-      .catch((error) => {
-        if (interactive3dDragSchedulerRef.current !== scheduler) {
-          return;
-        }
-        setInteractive3dWorkspace((latest) => latest?.openId === scheduler.openId
-          ? {
-              ...latest,
-              status: WEB_DEMO ? WebDemoEngine3dStopped : `Sidecar drag failed: ${String(error)}`
-            }
-          : latest);
-      })
-      .finally(() => {
-        scheduler.updateInFlight = false;
-        scheduler.updatePromise = undefined;
-        if (interactive3dDragSchedulerRef.current !== scheduler || scheduler.ending) {
-          return;
-        }
-        if (scheduler.pendingUpdate) {
-          scheduleInteractive3dDragUpdateRef.current(scheduler);
-        }
-      });
-    scheduler.updatePromise = updatePromise;
-  }, [updateInteractive3dWorkspaceSession]);
-
-  const scheduleInteractive3dDragUpdate = useCallback((scheduler: Interactive3dDragSchedulerState) => {
-    if (
-      scheduler.updateInFlight ||
-      scheduler.ending ||
-      scheduler.timer !== undefined ||
-      interactive3dDragSchedulerRef.current !== scheduler
-    ) {
-      return;
-    }
-    const elapsed = Date.now() - scheduler.lastSentAt;
-    const delay = Math.max(0, INTERACTIVE_3D_DRAG_UPDATE_INTERVAL_MS - elapsed);
-    scheduler.timer = window.setTimeout(() => {
-      scheduler.timer = undefined;
-      runInteractive3dDragUpdate(scheduler);
-    }, delay);
-  }, [runInteractive3dDragUpdate]);
-
-  useEffect(() => {
-    scheduleInteractive3dDragUpdateRef.current = scheduleInteractive3dDragUpdate;
-  }, [scheduleInteractive3dDragUpdate]);
-
-  const pollInteractive3dSessionAfterOpen = useCallback((
-    openId: number,
-    startSession: Engine3dWorkspaceSessionState
-  ) => {
-    if (interactive3dPostOpenPollingComplete(startSession)) {
-      return;
-    }
-    const poll = (session: Engine3dWorkspaceSessionState, remaining: number): void => {
-      if (remaining <= 0 || interactive3dPostOpenPollingComplete(session)) {
-        return;
-      }
-      window.setTimeout(() => {
-        const current = interactive3dWorkspaceRef.current;
-        if (
-          current?.openId !== openId ||
-          current.session?.processSessionId !== session.processSessionId ||
-          interactive3dDragSchedulerRef.current?.openId === openId
-        ) {
-          return;
-        }
-        void pollEngine3dWorkspaceSessionState(session)
-          .then((nextSession) => {
-            if (interactive3dWorkspaceRef.current?.openId !== openId ||
-                interactive3dWorkspaceRef.current.session?.processSessionId !== session.processSessionId ||
-                interactive3dDragSchedulerRef.current?.openId === openId) return;
-            if (interactive3dPostOpenSessionChanged(session, nextSession)) {
-              updateInteractive3dWorkspaceSession(openId, nextSession);
-            }
-            poll(nextSession, remaining - 1);
-          })
-          .catch(() => undefined);
-      }, INTERACTIVE_3D_POST_OPEN_POLL_MS);
-    };
-    poll(startSession, INTERACTIVE_3D_POST_OPEN_POLL_COUNT);
-  }, [updateInteractive3dWorkspaceSession]);
-
-  // Interactive 3D = Spin 3D overlay + a live sidecar tug session. Opening it ensures the
-  // spin overlay is up (which runs a REAL 3D conformer embed — fixing the old flat-2D start)
-  // and ARMS the tug attach; the attach effect below opens the sidecar session seeded from
-  // that conformer and streams eased coordinates back into the same overlay. There is no
-  // separate window or WebGL stage — the molecule the user manipulates IS the drawing.
-  const openInteractive3dWorkspace = useCallback(async () => {
-    const currentDocument = documentRef.current;
-    const selection = singleMoleculeSelection(currentDocument,
-      selectedNativeMoleculePart ? [selectedNativeMoleculePart.objectId] : []);
-    const selectedObjectIds = selection.objectIds;
-
-    if (selectedObjectIds.length === 0) {
-      setStatus("Select a structure before opening Interactive 3D");
-      return;
-    }
-    if (selection.uncarriedMarkIds.length > 0) {
-      setStatus(uncarriedMarksRefusal("Interactive 3D", selection.uncarriedMarkIds.length));
-      return;
-    }
-    if (selectedObjectIds.length !== 1) {
-      setStatus("Select a single structure for Interactive 3D");
-      return;
-    }
-
-    const objectId = selectedObjectIds[0];
-    const object = objectId ? findDocumentObject(currentDocument, objectId) : undefined;
-    if (object?.type !== "molecule" || !isNativeMoleculeGraph(object) || object.atoms.length < 2) {
-      setStatus("Interactive 3D needs an editable native molecule");
-      return;
-    }
-    // Same as Spin 3D: the sidecar optimises with UFF, whose metal geometry is not trustworthy.
-    const unmodeledMetals = nativeMoleculeUnmodeledMetalElements(object);
-    if (unmodeledMetals.length > 0) {
-      setStatus(
-        `Interactive 3D can't model ${formatElementList(unmodeledMetals)}: UFF has no usable ` +
-        "parameters for coordination geometry"
-      );
-      return;
-    }
-    // Same limit as Spin 3D, whose conformer it opens on: the engine molfile is V2000.
-    const tooLarge = engine3dMoleculeSizeLimitReason(object);
-    if (tooLarge) {
-      setStatus(interactive3dSizeLimitStatus(tooLarge));
-      return;
-    }
-
-    const status = await readEngine3dSidecarStatus();
-    // The browser demo has no desktop shell to ask and runs the module built into the page.
-    if (WEB_DEMO ? status?.available === false : !status?.available) {
-      // Unreachable from toolbars and menus once the status is known (they omit the command), but a
-      // click made before it arrived still lands here.
-      setStatus(engine3dSidecarDisabledReason(status) ?? "Interactive 3D unavailable; Tauri bridge not present");
-      return;
-    }
-
-    // Arm the tug attach for this molecule and bump the token so the attach effect fires for
-    // BOTH the fresh-embed path (spin3dState changes when the overlay mounts) and the reuse
-    // path (spin overlay already up — only the token changes). Then ensure the spin overlay
-    // is live: startSpin3d reuses a stored conformer or embeds a real one — never flat 2D.
-    setSpin3dErrorMessage(undefined);
-    interactive3dArmRef.current = { objectId };
-    spinAtomPull.end(); // its tug pulls from here on
-    setInteractive3dArmToken((token) => token + 1);
-    if (spin3dStateRef.current?.objectId !== objectId) {
-      await startSpin3d("Interactive 3D");
-    }
-  }, [selectedNativeMoleculePart, startSpin3d]);
-
-  useEffect(() => () => {
-    cancelInteractive3dDragScheduler();
-    closeInteractive3dSession(interactive3dWorkspaceRef.current?.session);
-  }, [cancelInteractive3dDragScheduler, closeInteractive3dSession]);
-
-  // Open a headless sidecar tug session for the armed molecule, seeded from the LIVE spin
-  // conformer (a real 3D embed, engine frame). The session is invisible; its coordinate
-  // stream flows back into spin3dState so the spin overlay renders the tug. Idempotent: once
-  // a session exists for the armed molecule it no-ops.
-  const attachInteractive3dTug = useCallback(async () => {
-    const arm = interactive3dArmRef.current;
-    const spin = spin3dStateRef.current;
-    if (!arm || !spin || spin.objectId !== arm.objectId) {
-      return;
-    }
-    const existing = interactive3dWorkspaceRef.current;
-    if (existing?.objectId === arm.objectId && (existing.session || existing.status === interactive3dPhaseLabel("attaching"))) {
-      return; // already attaching/attached for this molecule
-    }
-    const molecule = findDocumentObject(documentRef.current, arm.objectId);
-    if (molecule?.type !== "molecule" || !isNativeMoleculeGraph(molecule)) {
-      return;
-    }
-    if (spin.coords3d.length < molecule.atoms.length * 3) {
-      return;
-    }
-
-    // atomId -> coords3d index map, and the seed coordinates from the live conformer.
-    const idByIndex: string[] = [];
-    const seedCoords: Record<string, Engine3DCoordinate> = {};
-    molecule.atoms.forEach((atom, index) => {
-      idByIndex[index] = atom.id;
-      seedCoords[atom.id] = {
-        x: spin.coords3d[index * 3],
-        y: spin.coords3d[index * 3 + 1],
-        z: spin.coords3d[index * 3 + 2]
-      };
-    });
-    interactive3dAtomIdByIndexRef.current = idByIndex;
-
-    const openId = interactive3dOpenSerialRef.current + 1;
-    interactive3dOpenSerialRef.current = openId;
-    const spinGeneration = spin3dSessionGenerationRef.current;
-    const stillOpening = () => interactive3dOpenSerialRef.current === openId &&
-      spin3dSessionGenerationRef.current === spinGeneration;
-    cancelInteractive3dDragScheduler();
-    closeInteractive3dSession(existing?.session);
-    const startAbort = new AbortController();
-    interactive3dStartAbortRef.current = startAbort;
-    const startEnded = () => {
-      if (interactive3dStartAbortRef.current === startAbort) interactive3dStartAbortRef.current = undefined;
-    };
-
-    const status = await readEngine3dSidecarStatus();
-    if (!stillOpening() || startAbort.signal.aborted) {
-      startEnded();
-      return;
-    }
-    logEngine3dDiagnostic(`phase attaching: ${molecule.atoms.length} atoms, sidecar ${status?.source ?? "unknown"}`);
-    setInteractive3dWorkspace({
-      openId,
-      objectId: arm.objectId,
-      source: status?.source ?? "unknown",
-      bridgeAvailable: true,
-      status: interactive3dPhaseLabel("attaching"),
-      selectedAtomIds: [],
-      atoms: interactive3dAtomsForMolecule(molecule),
-      bonds: interactive3dBondsForMolecule(molecule)
-    });
-    try {
-      const warnings: string[] = [];
-      const sessionInput = createEngine3dSessionInputFromMolecule(molecule, { coords3dByAtomId: seedCoords, warnings });
-      const session = await openEngine3dWorkspaceSession({
-        input: sessionInput, warnings, signal: startAbort.signal,
-        checkStereo: (positions) => {
-          const coords = engine3dCoordsInAtomOrder(idByIndex, positions);
-          return coords ? spin.stereoReference?.checkGeometry(coords, true) : "the atom coordinates don't match the drawing";
-        }
-      });
-      // The overlay may end or another attach may start before React publishes the workspace.
-      // Close the freshly opened session if its overlay was replaced during startup.
-      startEnded();
-      if (!stillOpening()) {
-        // The queue now serves whatever replaced this start: stop the session without retiring it.
-        void closeEngine3dWorkspaceSession(session).catch(() => undefined);
-        return;
-      }
-      logEngine3dDiagnostic(`phase ready: ${describeEngine3dWorkspaceSession(session)}`);
-      setInteractive3dWorkspace((current) => current?.openId === openId
-        ? { ...current, session, status: interactive3dPhaseLabel("ready") }
-        : current);
-      pollInteractive3dSessionAfterOpen(openId, session);
-      setStatus("Interactive 3D: drag an atom to tug · drag empty space to rotate · click outside to flatten · Esc to cancel" + (warnings.length ? ` — ${warnings.join(" ")}` : ""));
-    } catch (error) {
-      startEnded();
-      logEngine3dDiagnostic(`phase failed: ${error instanceof Error ? error.message : String(error)}`);
-      // Abandoned by a close: the close already put the window in order.
-      if (startAbort.signal.aborted) return;
-      setInteractive3dWorkspace((current) => current?.openId === openId ? undefined : current);
-      if (stillOpening()) setStatus(WEB_DEMO
-        ? webDemoEngine3dStartFailure(error) ?? `Interactive 3D could not start: ${errorStatusText(error)}`
-        : `Interactive 3D sidecar session failed: ${errorStatusText(error)}`);
-    }
-  }, [cancelInteractive3dDragScheduler, closeInteractive3dSession, pollInteractive3dSessionAfterOpen]);
-
-  // Fire the attach once the spin overlay is live for the armed molecule (covers both the
-  // async fresh-embed path — spin3dState becomes defined — and the reuse path — only the arm
-  // token changes). attachInteractive3dTug itself is idempotent.
-  useEffect(() => {
-    const arm = interactive3dArmRef.current;
-    if (arm && spin3dState?.objectId === arm.objectId) {
-      void attachInteractive3dTug();
-    }
-  }, [spin3dState, interactive3dArmToken, attachInteractive3dTug]);
-
-  // Spin overlay ended (flatten / cancel / Esc / selection change) → tear the tug session
-  // down. Flatten has already committed the tugged geometry via the overlay's coords3d, so
-  // there is nothing to persist here.
-  useEffect(() => {
-    if (spin3dState) {
-      return;
-    }
-    if (!interactive3dWorkspaceRef.current) {
-      // A start whose workspace the window has not rendered yet.
-      abandonInteractive3dStart();
-      return;
-    }
-    interactive3dArmRef.current = undefined;
-    const session = interactive3dWorkspaceRef.current.session;
-    cancelInteractive3dDragScheduler();
-    setInteractive3dWorkspace(undefined);
-    closeInteractive3dSession(session);
-  }, [spin3dState, abandonInteractive3dStart, cancelInteractive3dDragScheduler, closeInteractive3dSession]);
-
-  // Stream sidecar coordinates back into the spin overlay: rebuild the conformer's coords3d
-  // from the latest snapshot (dragged atom pinned to its live cursor target for zero lag) and
-  // hand it to applySpin. Placement/bond-render stay fixed so the molecule deforms in place
-  // rather than re-centering each frame; the overlay recomputes depth cues from the new coords.
-  const interactive3dSession = interactive3dWorkspace?.session;
-  const interactive3dSessionCoords = interactive3dSession?.coords3dByAtomId;
-  const interactive3dDragVisualTarget = interactive3dWorkspace?.dragVisualTarget;
-  useEffect(() => {
-    if (!interactive3dSessionCoords) {
-      return;
-    }
-    const spin = spin3dStateRef.current;
-    const idByIndex = interactive3dAtomIdByIndexRef.current;
-    if (!spin || spin.objectId !== interactive3dWorkspace?.objectId || idByIndex.length * 3 !== spin.coords3d.length) {
-      return;
-    }
-    let previewCoords3d: Float64Array | undefined;
-    if (interactive3dDragVisualTarget && interactive3dSession && !engine3dDragStereoBlocked(interactive3dSession)) {
-      const { atomId, target } = interactive3dDragVisualTarget;
-      const preview = { ...interactive3dSessionCoords, [atomId]: target };
-      if (!interactive3dSession.stereo?.check(preview)) previewCoords3d = engine3dCoordsInAtomOrder(idByIndex, preview);
-    }
-    const next = engine3dCoordsInAtomOrder(idByIndex, interactive3dSessionCoords);
-    const coords3d = next?.some((value, i) => value !== spin.coords3d[i]) ? next : spin.coords3d;
-    if (coords3d !== spin.coords3d || previewCoords3d !== spin.previewCoords3d) {
-      applySpin({ ...spin, coords3d, previewCoords3d });
-    }
-  }, [interactive3dSession, interactive3dSessionCoords, interactive3dDragVisualTarget, interactive3dWorkspace?.objectId, applySpin]);
-
-  const interactive3dStereoWarning = interactive3dSession?.stereo?.warning;
-  useEffect(() => {
-    if (interactive3dStereoWarning) {
-      reportSpin3dError(`Interactive 3D kept the last valid geometry because ${interactive3dStereoWarning.reason}.`);
-    }
-  }, [interactive3dStereoWarning, reportSpin3dError]);
-
-  useEffect(() => {
-    if (!interactive3dWorkspace?.bridgeAvailable || interactive3dWorkspace.session) {
-      return undefined;
-    }
-    if (!interactive3dWorkspace.status.startsWith("Starting sidecar session")) {
-      return undefined;
-    }
-    const openId = interactive3dWorkspace.openId;
-    const timer = window.setTimeout(() => {
-      setInteractive3dWorkspace((current) => current?.openId === openId && !current.session
-        ? {
-            ...current,
-            status: "Sidecar session timed out. Close and reopen 3D Workspace."
-          }
-        : current);
-      setStatus("Interactive 3D sidecar session timed out");
-    }, 15_000);
-    return () => window.clearTimeout(timer);
-  }, [interactive3dWorkspace]);
-
-  const sendInteractive3dDragCommand = useCallback((
-    phase: "beginDrag" | "updateDrag" | "endDrag",
-    atomId: string,
-    target?: Engine3DCoordinate
-  ) => {
-    const current = interactive3dWorkspaceRef.current;
-    if (!current?.session) {
-      return;
-    }
-
-    if (phase === "beginDrag") {
-      const previous = cancelInteractive3dDragScheduler();
-      const generation = interactive3dDragGenerationRef.current + 1;
-      interactive3dDragGenerationRef.current = generation;
-      const scheduler: Interactive3dDragSchedulerState = {
-        generation,
-        openId: current.openId,
-        atomId,
-        session: current.session,
-        beginPending: true,
-        pendingUpdate: false,
-        updateInFlight: false,
-        ending: false,
-        lastSentAt: 0
-      };
-      interactive3dDragSchedulerRef.current = scheduler;
-      const lane = interactive3dSessionLaneRef.current;
-      setInteractive3dWorkspace((workspace) => workspace?.openId === current.openId
-        ? {
-            ...workspace,
-            status: interactive3dPhaseLabel("pulling"),
-            dragVisualTarget: undefined
-          }
-        : workspace);
-      interactive3dCommandQueueRef.current = interactive3dCommandQueueRef.current
-        .catch(() => undefined)
-        .then(async () => {
-          await previous?.updatePromise?.catch(() => undefined);
-          // Every command of the previous pull has run by now: start from its session, so a drag it
-          // began and never ended (its release never ran) is still known here, and ends first.
-          if (previous?.openId === scheduler.openId) scheduler.session = previous.session;
-          if (interactive3dDragSchedulerRef.current !== scheduler) {
-            return;
-          }
-          scheduler.session = await endEngine3dWorkspaceHeldDrag(scheduler.session);
-          if (interactive3dDragSchedulerRef.current !== scheduler) {
-            return;
-          }
-          const session = await beginEngine3dWorkspaceDrag(scheduler.session, atomId, previous !== undefined);
-          scheduler.session = session;
-          if (interactive3dDragSchedulerRef.current !== scheduler) {
-            return;
-          }
-          scheduler.beginPending = false;
-          updateInteractive3dWorkspaceSession(scheduler.openId, session, { phase: scheduler.ending ? "settling" : "pulling" });
-        })
-        .catch((error) => {
-          // The session was closed meanwhile: its failure is not the window's.
-          if (lane !== interactive3dSessionLaneRef.current) return;
-          if (interactive3dDragSchedulerRef.current === scheduler) {
-            interactive3dDragSchedulerRef.current = undefined;
-          }
-          setInteractive3dWorkspace((latest) => latest?.openId === current.openId
-            ? {
-                ...latest,
-                status: WEB_DEMO ? WebDemoEngine3dStopped : `Sidecar drag failed: ${String(error)}`,
-                dragVisualTarget: undefined
-              }
-            : latest);
-        });
-      return;
-    }
-
-    const scheduler = interactive3dDragSchedulerRef.current;
-    if (!scheduler || scheduler.openId !== current.openId || scheduler.atomId !== atomId) {
-      return;
-    }
-
-    if (phase === "updateDrag") {
-      // Until beginDrag resolves, the session still carries the previous tug's rejection budget.
-      if (!target || scheduler.ending || (!scheduler.beginPending && engine3dDragStereoBlocked(scheduler.session))) {
-        return;
-      }
-      const latestTarget = { ...target };
-      scheduler.latestTarget = latestTarget;
-      scheduler.pendingUpdate = true;
-      setInteractive3dWorkspace((workspace) => workspace?.openId === scheduler.openId
-        ? {
-            ...workspace,
-            status: interactive3dPhaseLabel("pulling"),
-            dragVisualTarget: {
-              generation: scheduler.generation,
-              atomId,
-              target: latestTarget
-            }
-          }
-        : workspace);
-      scheduleInteractive3dDragUpdate(scheduler);
-      return;
-    }
-
-    scheduler.ending = true;
-    if (scheduler.timer !== undefined) {
-      window.clearTimeout(scheduler.timer);
-      scheduler.timer = undefined;
-    }
-    setInteractive3dWorkspace((workspace) => workspace?.openId === scheduler.openId
-      ? {
-          ...workspace,
-          status: interactive3dPhaseLabel("settling")
-        }
-      : workspace);
-    const publishRelease = (session: Engine3dWorkspaceSessionState, status?: string) => {
-      if (interactive3dDragSchedulerRef.current !== scheduler) return;
-      interactive3dDragSchedulerRef.current = undefined;
-      updateInteractive3dWorkspaceSession(scheduler.openId, session, { clearDragVisualTarget: true, status });
-      if ((session.closed || session.exited) && session.stereo?.warning) {
-        reportSpin3dError(`Interactive 3D kept the last valid geometry because ${session.stereo.warning.reason}.`);
-      }
-      const spin = spin3dStateRef.current;
-      if (spin && spin.objectId === current.objectId) {
-        const coords3d = session.coords3dByAtomId &&
-          engine3dCoordsInAtomOrder(interactive3dAtomIdByIndexRef.current, session.coords3dByAtomId);
-        applySpin({ ...spin, coords3d: coords3d ?? spin.coords3d, previewCoords3d: undefined });
-      }
-    };
-    const release = interactive3dCommandQueueRef.current
-      .catch(() => undefined)
-      .then(async () => {
-        await scheduler.updatePromise?.catch(() => undefined);
-        if (interactive3dDragSchedulerRef.current !== scheduler) {
-          return;
-        }
-        let session = scheduler.session;
-        if (scheduler.latestTarget) {
-          session = await updateEngine3dWorkspaceDrag(session, atomId, scheduler.latestTarget);
-          scheduler.session = session;
-          if (interactive3dDragSchedulerRef.current !== scheduler) {
-            return;
-          }
-        }
-        // endEngine3dWorkspaceDrag sends endDrag for any drag the session began. The scheduler keeps
-        // the ended session, so a pull that replaced this one before it published starts from it.
-        scheduler.session = await endEngine3dWorkspaceDrag(session, atomId);
-        publishRelease(scheduler.session);
-      })
-      .catch(error => publishRelease(scheduler.session, WEB_DEMO ? WebDemoEngine3dStopped : `Sidecar drag failed: ${String(error)}`))
-      .finally(() => {
-        if (interactive3dReleaseRef.current === release) interactive3dReleaseRef.current = undefined;
-      });
-    interactive3dCommandQueueRef.current = release;
-    interactive3dReleaseRef.current = release;
-  }, [
-    applySpin,
-    cancelInteractive3dDragScheduler,
-    reportSpin3dError,
-    scheduleInteractive3dDragUpdate,
-    updateInteractive3dWorkspaceSession
-  ]);
-  // Keep the forward ref the spin pointer handlers call in sync with the latest dispatcher.
-  sendInteractive3dDragCommandRef.current = sendInteractive3dDragCommand;
 
   const selectAllCanvasObjects = useCallback(() => {
     const currentDocument = documentRef.current;
@@ -11986,7 +11139,7 @@ export function MainWindow({
       setStatus(HELD_GESTURE_EDIT_STATUS);
       return;
     }
-    if (cancelSpin3dSession(openSpin3dViewCanceledStatus())) {
+    if (cancelSpin3dSession("Spin canceled")) {
       return;
     }
     // An open table cell draft is finished first, as a press outside it finishes it (one labelled Undo entry when its
@@ -12095,7 +11248,7 @@ export function MainWindow({
           : "Redid document change"
     );
   }, [assignHoveredNativeDeleteTarget, atomLabelHistorySnapshot, cancelSpin3dSession, endTableCellDraftForGesture, finishActiveNativeTextEdit,
-    installDocumentHistory, openSpin3dViewCanceledStatus, snapshotDragRefs, spin3dRotationHeld]);
+    installDocumentHistory, snapshotDragRefs, spin3dRotationHeld]);
 
   const cancelDocumentTabSessions = useCallback(() => {
     // Paused, not ended: a save question canceled leaves the tab, and its live model comes back as it was. A real
@@ -12137,8 +11290,7 @@ export function MainWindow({
       ref.current = null;
     }
     mechanismHandleBindingsRef.current.clear();
-    // The slots without a pointer (the path draw, the typed entries, the previews, the style prompt, the
-    // Spin tug) go back to the value each family holds while idle.
+    // The slots without a pointer (the path draw, the typed entries, the previews, the style prompt) go back to the value each family holds while idle.
     for (const family of interactionSessions.families()) {
       if (!family.traits.pointer) family.slot.current = family.traits.idle === "undefined" ? undefined : null;
     }
@@ -13818,16 +12970,6 @@ export function MainWindow({
     if (shown !== statusRef.current) setStatus(shown);
   }, [tiltMarks, tiltMarksVersion]);
 
-  // Puts a save's message over the open Interactive 3D workspace's text, as that text reads now.
-  const showSaveStatusOverWorkspace = useCallback(() => {
-    const workspace = interactive3dWorkspaceRef.current;
-    setSaveStatusOverWorkspace(workspace ? {
-      openId: workspace.openId,
-      workspaceText: interactive3dWorkspaceStatusText({
-        status: workspace.status, energyLabel: workspace.energyLabel, warnings: workspace.session?.warnings ?? []
-      })
-    } : undefined);
-  }, []);
   const saveDocumentTabById = useCallback(async (savingTabId: string, forceSaveAs: boolean): Promise<boolean> => {
     const active = savingTabId === activeDocumentTabIdRef.current;
     const snapshot = documentTabSnapshotsRef.current.get(savingTabId);
@@ -13872,7 +13014,6 @@ export function MainWindow({
         const saveStatus = WEB_DEMO ? webDemoSaveStatus(displayName, formatSaveStatus(displayName, payload.warnings)) : formatSaveStatus(displayName, payload.warnings);
         if (objectDragRef.current) objectDragSaveStatusRef.current = { drag: objectDragRef.current, status: saveStatus };
         followTiltStatus(saveStatus, "saved", documentMolecules(savedDocument));
-        showSaveStatusOverWorkspace();
       } else {
         const snapshot = documentTabSnapshotsRef.current.get(savingTabId);
         if (snapshot) documentTabSnapshotsRef.current.set(savingTabId, {
@@ -13908,10 +13049,7 @@ export function MainWindow({
       }
       if (!path) {
         const canceled = `${restoreNotice ? `${restoreNotice} ` : ""}Save canceled. The tab is still open.`;
-        if (savingTabId === activeDocumentTabIdRef.current) {
-          setStatus(restoreNotice ? canceled : "Save canceled");
-          showSaveStatusOverWorkspace();
-        }
+        if (savingTabId === activeDocumentTabIdRef.current) setStatus(restoreNotice ? canceled : "Save canceled");
         if (closeTabPromptRef.current === savingTabId) setCloseTabSaveMessage(canceled);
         return false;
       }
@@ -13925,15 +13063,14 @@ export function MainWindow({
       return true;
     } catch (error) {
       const message = `Save failed: ${error instanceof Error ? error.message : String(error)}`;
-      // As the success path: the failure belongs to the saving tab. In front, it goes to the status row (over the
-      // Interactive 3D text); parked, into that tab's snapshot status (`setTabStatus`), shown when the user
-      // returns to it, never into the tab in front.
+      // As the success path: the failure belongs to the saving tab. In front, it goes to the status row; parked,
+      // into that tab's snapshot status (`setTabStatus`), shown when the user returns to it, never into the tab
+      // in front.
       setTabStatus(savingTabId, message);
-      if (savingTabId === activeDocumentTabIdRef.current) showSaveStatusOverWorkspace();
       if (closeTabPromptRef.current === savingTabId) setCloseTabSaveMessage(message);
       return false;
     }
-  }, [documentForFlush, setTabStatus, shortcutPlatform, showSaveStatusOverWorkspace]);
+  }, [documentForFlush, setTabStatus, shortcutPlatform]);
 
   // The dirty rule around previews, checked after every render: when a preview begins or ends (a gesture's
   // release, Escape or cancel, a typed entry's Keep or Cancel, a hover's commit or cancel), and on every
@@ -15324,22 +14461,12 @@ export function MainWindow({
 
         if (tool.id === structureSpin3dCommandId) {
           workshop3dEndRef.current();
-          // A plain Spin 3D never inherits an Interactive 3D request that did not open (its conformer was
-          // refused, or it was abandoned): with no overlay and no workspace up for the armed molecule, the
-          // arm is stale and would attach a session the user did not ask for.
-          const arm = interactive3dArmRef.current;
-          if (arm && spin3dStateRef.current?.objectId !== arm.objectId &&
-            interactive3dWorkspaceRef.current?.objectId !== arm.objectId) {
-            interactive3dArmRef.current = undefined;
-          }
           void startSpin3d();
           return;
         }
 
         if (tool.id === structureInteractive3dCommandId) {
-          // The old window and a live model are never on the page together.
-          if (shouldUseLegacyInteractive3dWorkspace()) { workshop3dEndRef.current(); void openInteractive3dWorkspace(); }
-          else workshop3dPanelCommand();
+          workshop3dPanelCommand();
           return;
         }
 
@@ -15615,7 +14742,6 @@ export function MainWindow({
     openTemplatesDialog,
     insertTemplateToTab,
     inspectorSubject,
-    openInteractive3dWorkspace,
     workshop3d,
     workshop3dUnsettled,
     workshop3dPanelCommand,
@@ -18327,7 +17453,7 @@ export function MainWindow({
   // ends it, with no Undo step (Q:undo-guard-stale-ref-after-capture-loss). Not a loss: an owner that
   // left the document (the event goes to the document), and a capture the app moved to the page, the
   // canvas region or another owner, which still holds or is about to hold the pointer. A Spin 3D rotation
-  // ends, a tug settles as a release does, and the last queued Spin press is recorded as released. A normal release
+  // ends, and an atom pull settles as a release does. A normal release
   // nulls each ref in its pointerup before the browser's own lostpointercapture, which then finds
   // nothing to end.
   useEffect(() => {
@@ -18359,35 +17485,25 @@ export function MainWindow({
       const rotatePointerId = spinRotatePointerIdRef.current;
       // The rotation's own pointer lost its capture: end the rotation (keeping the orientation reached)
       // before the held-elsewhere check, so it ends even while another pointer is held and the Undo guard
-      // does not stay engaged; the checks below still leave that other pointer's tug or queued press alone.
+      // does not stay engaged; the checks below still leave that other pointer's pull alone.
       // A rotation changes no document, so there is no preview to clash. No return: a rotation left armed
-      // by an earlier capture failure can share its pointer id with a live tug or queued press of that same
-      // pointer, which must still settle below.
+      // by an earlier capture failure can share its pointer id with a live pull of that same pointer, which
+      // must still settle below.
       const ownSpin = spin3dStateRef.current;
       if (ownSpin?.dragging && rotatePointerId === pointerId) {
         logEngine3dDiagnostic(`lost capture ${pointerId}: rotate ended after ${spinRotateMovesRef.current} moves`);
         applySpin({ ...ownSpin, dragging: false, lastClient: undefined });
       }
-      const lastQueuedPress = deferredSpinGesturesRef.current.at(-1);
       if (heldElsewhere || (spin3dStateRef.current?.dragging && rotatePointerId !== undefined &&
-        rotatePointerId !== pointerId && stillCaptured(rotatePointerId)) ||
-        (lastQueuedPress && !lastQueuedPress.up && lastQueuedPress.down.pointerId !== pointerId &&
-          stillCaptured(lastQueuedPress.down.pointerId))) return;
+        rotatePointerId !== pointerId && stillCaptured(rotatePointerId))) return;
 
-      // A held Spin 3D tug settles as its release does; a queued press that loses its capture is
-      // recorded as released at its last recorded position, and the ordinary replay decides what it does.
-      if (settleSpin3dTug(pointerId, "lost capture") || spinAtomPull.release(pointerId)) return;
-      const queuedPress = deferredSpinGesturesRef.current.at(-1);
-      if (queuedPress && queuedPress.down.pointerId === pointerId && !queuedPress.up) {
-        queuedPress.up = queuedPress.move ?? queuedPress.down;
-        logEngine3dDiagnostic(`lost capture ${pointerId}: queued press released`);
-        return;
-      }
+      // A held Spin 3D pull settles as its release does.
+      if (spinAtomPull.release(pointerId)) return;
       cancelPointerGesture(pointerId);
     };
     window.addEventListener("lostpointercapture", endGestureOnLostCapture, true);
     return () => window.removeEventListener("lostpointercapture", endGestureOnLostCapture, true);
-  }, [applySpin, cancelPointerGesture, cancelTextDragOut, settleSpin3dTug, snapshotDragRefs]);
+  }, [applySpin, cancelPointerGesture, cancelTextDragOut, snapshotDragRefs]);
 
   useEffect(() => installPopoverEscapeRouting(() => Boolean(
     activeAtomLabelEditRef.current || activeTextEditObjectIdRef.current || tableCellEditRef.current
@@ -18710,7 +17826,7 @@ export function MainWindow({
         return;
       }
       // Owner decision 2: an arrow key during any held gesture (a marquee, lasso, tape measure, Spin 3D
-      // tug or column drag included, not only the snapshot drags) is refused and nudges nothing.
+      // pull or column drag included, not only the snapshot drags) is refused and nudges nothing.
       // A tool key (a letter, Space) too: the palette's and the menu's tool choices still run.
       if ((isSelectionNudgeCommand(commandId) || commandId.startsWith("tool.")) && heldGestureRefusesEdits()) {
         event.preventDefault();
@@ -18952,7 +18068,7 @@ export function MainWindow({
     if (spin3dStateRef.current) {
       event.preventDefault();
       event.stopPropagation();
-      if (!spinAtomPull.cancel()) cancelSpin3dSession(openSpin3dViewCanceledStatus());
+      if (!spinAtomPull.cancel()) cancelSpin3dSession("Spin canceled");
       return;
     }
     const pendingSpin = spin3dPendingRef.current;
@@ -18964,11 +18080,7 @@ export function MainWindow({
   };
   window.addEventListener("keydown", handleSpinEscape, { capture: true });
   return () => window.removeEventListener("keydown", handleSpinEscape, { capture: true });
-  }, [cancelSpin3dSession, openSpin3dViewCanceledStatus]);
-
-  // Interactive 3D tug rides the Spin 3D overlay, so Esc is handled by the spin Esc handler
-  // above (cancelSpin3dSession) and the detach effect tears the sidecar session down when the
-  // overlay ends. No separate Esc listener is needed.
+  }, [cancelSpin3dSession]);
 
   // Native mode: JS is the sole initiator. On startup it opens the toolsets that should be
   // visible as floating NSPanels (reusing any the OS already restored), then tracks the real
@@ -22865,9 +21977,8 @@ export function MainWindow({
     }
 
     // The button of a drag an undo stopped is still down: no hover until it is released. Nor over Spin 3D's
-    // overlay: the atoms under it are hidden, and lighting them rendered the window. Interactive 3D is as before.
-    const overSpinOverlay = !interactive3dArmRef.current && !interactive3dWorkspaceRef.current &&
-      event.target instanceof Element && event.target.closest("[data-spin3d-overlay]") !== null;
+    // overlay: the atoms under it are hidden, and lighting them rendered the window.
+    const overSpinOverlay = event.target instanceof Element && event.target.closest("[data-spin3d-overlay]") !== null;
     updateNativeCanvasHover(document, disarmedGesturePointerIdsRef.current.has(event.pointerId) || overSpinOverlay
       ? undefined : pagePointFromPointerEvent(event), event.target);
   }, [
@@ -27973,13 +27084,10 @@ export function MainWindow({
           style={rulersVisible ? { paddingLeft: RULER_THICKNESS } : undefined}>
           <div className="status-row-main">
             <span data-status-message role="status" aria-live="polite" className="status-message"
-              title={spin3dStatusMessage ?? (workspaceStatus ? workspaceStatusText : !hoveredNativeWarning && handoffStatusLines
+              title={spin3dErrorMessage ?? (!hoveredNativeWarning && handoffStatusLines
                 ? status : statusMessageTitle(hoveredNativeWarning ?? status, fileWarningsTooltip(warningReports)))}>
-              {spin3dStatusMessage ?? (workspaceStatus
-                ? <Interactive3dWorkspaceStatus status={workspaceStatus.status}
-                    energyLabel={workspaceStatus.energyLabel} warnings={workspaceStatus.session?.warnings ?? []} />
-                : hoveredNativeWarning ?? (handoffStatusLines ? handoffStatusLines.map((line, index) =>
-                  <span key={index} className="status-message-line">{line}</span>) : status))}
+              {spin3dErrorMessage ?? hoveredNativeWarning ?? (handoffStatusLines ? handoffStatusLines.map((line, index) =>
+                <span key={index} className="status-message-line">{line}</span>) : status)}
             </span>
             {openWarnings ? (
               <button

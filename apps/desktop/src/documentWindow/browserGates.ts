@@ -40,20 +40,6 @@ export function shouldEnableArtStyleQaLayer(): boolean {
   }
 }
 
-/**
- * The old window is for tests and development builds only: the build replaces `DEV`, so neither a released
- * app nor the browser demo has a way to it.
- */
-export function shouldUseLegacyInteractive3dWorkspace(): boolean {
-  if (!import.meta.env.DEV || typeof window === "undefined") return false;
-  try {
-    return new URLSearchParams(window.location.search).get("legacyInteractive3d") === "1" ||
-      window.localStorage.getItem("chemdraft.legacyInteractive3d") === "enabled";
-  } catch {
-    return false;
-  }
-}
-
 export function openBrowserUtilityWindow(windowKind: string, section = ""): boolean {
   if (typeof window === "undefined") {
     return false;

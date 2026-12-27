@@ -1,11 +1,9 @@
 import { Engine3DProtocolVersion } from "@chemdraft/engine3d-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  reduceEngine3dSidecarOutput,
   type Engine3dSessionHandle,
   type Engine3dSidecarSessionOutput,
-  type Engine3dTransport,
-  type Engine3dWorkspaceSessionState
+  type Engine3dTransport
 } from "../engine3dSidecar";
 import {
   ENGINE3D_TOO_MANY_HELD_LINES,
@@ -184,7 +182,7 @@ describe("the Interactive 3D module host", () => {
     });
   });
 
-  it("numbers outputs so the reducer drops an older one fed after a newer one", async () => {
+  it("numbers outputs in dispatch order, so an older one read before a newer send carries the lower number", async () => {
     const h = harness();
     const { handle, worker } = await started(h);
     const missed = h.transport.send(handle, [ping(1)]);
@@ -197,39 +195,10 @@ describe("the Interactive 3D module host", () => {
     const newer = await newerPending;
     expect(older.seq).toBe(2);
     expect(newer.seq).toBe(3);
-
-    const state: Engine3dWorkspaceSessionState = {
-      processSessionId: handle.processSessionId,
-      handle,
-      requestSerial: 0,
-      coordinateRevision: 0,
-      closed: false,
-      exited: false,
-      selectedAtomIds: [],
-      warnings: [],
-      errors: []
-    };
-    const afterNewer = reduceEngine3dSidecarOutput(state, newer);
-    expect(afterNewer.lastSeq).toBe(3);
-    expect(reduceEngine3dSidecarOutput(afterNewer, older)).toBe(afterNewer);
-    // In order, the older reply would have been applied (its line is not JSON: an error).
-    expect(reduceEngine3dSidecarOutput(state, older).errors).toHaveLength(1);
   });
 
   describe("terminal outputs", () => {
-    const openState = (handle: Engine3dSessionHandle): Engine3dWorkspaceSessionState => ({
-      processSessionId: handle.processSessionId,
-      handle,
-      requestSerial: 0,
-      coordinateRevision: 0,
-      closed: false,
-      exited: false,
-      selectedAtomIds: [],
-      warnings: [],
-      errors: []
-    });
-
-    it("cannot be undone by an older reply applied after a stop", async () => {
+    it("numbers a stop above every earlier output", async () => {
       const h = harness();
       const { handle, output: startOutput, worker } = await started(h);
       const missed = h.transport.send(handle, [ping(1)]);
@@ -246,19 +215,10 @@ describe("the Interactive 3D module host", () => {
       const after = await h.transport.poll(handle);
       expect(after).toMatchObject({ exited: true, seq: stopped.seq });
 
-      const state = reduceEngine3dSidecarOutput(openState(handle), startOutput);
-      const ended = reduceEngine3dSidecarOutput(state, stopped);
-      expect(ended.exited).toBe(true);
-      for (const late of [older, empty, startOutput]) {
-        expect(reduceEngine3dSidecarOutput(ended, late)).toBe(ended);
-      }
-      // In order, every one of them applies and the session ends exited.
-      let inOrder = openState(handle);
-      for (const output of [startOutput, empty, older, stopped, after]) inOrder = reduceEngine3dSidecarOutput(inOrder, output);
-      expect(inOrder.exited).toBe(true);
+      for (const earlier of [startOutput, empty]) expect(earlier.seq!).toBeLessThan(stopped.seq!);
     });
 
-    it("cannot be undone by an older empty poll applied after a fatal, even before any reply", async () => {
+    it("never numbers a fatal below an earlier empty poll, even before any reply", async () => {
       const h = harness();
       const pending = h.transport.start([createSession], {});
       await vi.advanceTimersByTimeAsync(250);
@@ -270,10 +230,7 @@ describe("the Interactive 3D module host", () => {
       const fatal = await h.transport.poll(handle);
       expect(fatal).toMatchObject({ exited: true, stderr: "Interactive 3D engine failed to load: no wasm\n" });
 
-      const ended = reduceEngine3dSidecarOutput(openState(handle), fatal);
-      expect(ended.exited).toBe(true);
-      expect(reduceEngine3dSidecarOutput(ended, emptyPoll)).toBe(ended);
-      expect(reduceEngine3dSidecarOutput(ended, startOutput)).toBe(ended);
+      expect(fatal.seq!).toBeGreaterThanOrEqual(emptyPoll.seq!);
     });
 
     it("numbers a fatal that drains queued replies above them", async () => {
@@ -287,8 +244,7 @@ describe("the Interactive 3D module host", () => {
       worker.fatal("Interactive 3D engine crashed: boom");
       const fatal = await h.transport.poll(handle);
       expect(fatal).toMatchObject({ exited: true, stdoutLines: ["queued"], seq: 3 });
-      const ended = reduceEngine3dSidecarOutput(openState(handle), fatal);
-      expect(reduceEngine3dSidecarOutput(ended, empty)).toBe(ended);
+      expect(empty.seq!).toBeLessThan(fatal.seq!);
     });
   });
 

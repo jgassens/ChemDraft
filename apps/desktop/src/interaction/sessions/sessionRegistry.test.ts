@@ -114,7 +114,7 @@ function fixture(binding?: InteractionSessionBinding) {
   const activate = (id: SessionFamilyId, options: { startDocument?: ChemDraftDocument; dragging?: boolean; previewing?: boolean } = {}) => {
     const traits = SESSION_FAMILY_TRAITS[id];
     const value = {
-      ...(traits.pointer || id === "spin-tug" ? { pointerId: 1 } : {}),
+      ...(traits.pointer ? { pointerId: 1 } : {}),
       ...(traits.snapshotDrag || TAB_ROLLBACK_ORDER.includes(id) || FLUSH_BASE_ORDER.includes(id) ||
         QUIT_UNSAVED_BASELINE_ORDER.includes(id) || id === "path-art"
         ? { startDocument: options.startDocument ?? stubDocument(id) } : {}),
@@ -193,11 +193,11 @@ const LIST_METHODS: [string, (registry: InteractionSessionRegistry) => readonly 
 describe("interaction session registry", () => {
   it("describes every family once, in the canonical order, with every trait field", () => {
     const { registry, slots, machines } = fixture();
-    expect(SESSION_FAMILY_ORDER).toHaveLength(28);
+    expect(SESSION_FAMILY_ORDER).toHaveLength(27);
     const sortedIds = asSet(SESSION_FAMILY_ORDER);
     expect(asSet(Object.keys(SESSION_FAMILY_REFS))).toEqual(sortedIds);
     expect(asSet(Object.keys(SESSION_FAMILY_TRAITS))).toEqual(sortedIds);
-    expect(asSet(Object.values(SESSION_FAMILY_REFS))).toHaveLength(28);
+    expect(asSet(Object.values(SESSION_FAMILY_REFS))).toHaveLength(27);
     const fields = Object.keys(SESSION_FAMILY_TRAITS["bond-draw"]).sort();
     expect(fields).toHaveLength(14);
     for (const id of SESSION_FAMILY_ORDER) expect(Object.keys(SESSION_FAMILY_TRAITS[id]).sort(), id).toEqual(fields);
@@ -294,9 +294,9 @@ describe("interaction session registry", () => {
     for (const term of EXPECTED_WRITE_BLOCKING_OTHER_TERMS) expect(familyRefs.has(term.split(".")[0]!), term).toBe(false);
   });
 
-  it("reproduces the hover-only slots as the four family terms of the hover guards", () => {
+  it("reproduces the hover-only slots as the three family terms of the hover guards", () => {
     const { registry, refNames } = fixture();
-    expect(hoverOnlyTerms).toHaveLength(4);
+    expect(hoverOnlyTerms).toHaveLength(3);
     const terms = refNames(registry.hoverOnlySlots()).map(name => `${name}.current`);
     expect(asSet(terms)).toEqual(asSet(hoverOnlyTerms));
     // The two editors, the disarmed-pointer set, and the write predicate stay call-site terms.
@@ -523,7 +523,7 @@ describe("interaction session registry", () => {
     }
     for (const id of SESSION_FAMILY_ORDER) activate(id, id === "path-art" ? {} : { dragging: true });
     for (const [index, [name, read]] of LIST_METHODS.entries()) expect(read(registry), name).toBe(first[index]);
-    expect(registry.active()).toHaveLength(28);
+    expect(registry.active()).toHaveLength(27);
     idleAll();
     for (const [index, [name, read]] of LIST_METHODS.entries()) expect(read(registry), name).toBe(first[index]);
     expect(registry.active()).toEqual([]);
@@ -593,12 +593,11 @@ describe("interaction session registry", () => {
   it("keeps the preview and idle values the plan names", () => {
     const valueOf = (field: "preview" | "idle", value: SessionTraits["preview"] | SessionTraits["idle"]) =>
       SESSION_FAMILY_ORDER.filter(id => SESSION_FAMILY_TRAITS[id][field] === value);
-    expect(valueOf("idle", "undefined")).toEqual(["rotation-entry", "resize-entry", "style-override-prompt", "spin-tug"]);
+    expect(valueOf("idle", "undefined")).toEqual(["rotation-entry", "resize-entry", "style-override-prompt"]);
     expect(valueOf("preview", "css")).toEqual(["object-drag"]);
     expect(valueOf("preview", "dom")).toEqual(["freehand"]);
     expect(valueOf("preview", "none")).toEqual(["style-override-prompt"]);
     expect(valueOf("preview", "page")).toEqual([]);
-    expect(SESSION_FAMILY_TRAITS["spin-tug"].preview).toBe("state");
     expect(SESSION_FAMILY_TRAITS["path-art"].preview).toBe("state");
   });
 });

@@ -28,8 +28,8 @@ export function spinGrabMinRadius(pointerType: string, pxPerUnit: number): numbe
 
 /**
  * The atom at a page point: within half a median bond (6 page units at least, `minRadius` if that is larger)
- * of its projection, the nearest, and on a tie the one nearest the viewer. Without `minRadius` it is the rule
- * of Interactive 3D's tug.
+ * of its projection, the nearest, and on a tie the one nearest the viewer. `minRadius` is the grab
+ * area a small or zoomed-out drawing keeps.
  */
 export function spinOverlayAtomAt(
   view: SpinPickView, pageX: number, pageY: number, coords: ArrayLike<number> = view.coords3d, minRadius = 0

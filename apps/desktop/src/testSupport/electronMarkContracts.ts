@@ -2,7 +2,7 @@
 // marks-one-ownership-rule contract covers is named here once, with its harness, its commit boundary,
 // the checks its rows run and its driver. The model suite (electronMarkProducerContracts.test.ts)
 // runs the 25 model rows; the payload suite runs the 18 delegated rows through its own callbacks; the
-// mounted suites run the 19 mounted rows through theirs. A suite supplies only its own callbacks.
+// mounted suites run the 18 mounted rows through theirs. A suite supplies only its own callbacks.
 //
 // Stage 4 handoff (no production signature changes now): `prepareDocumentCommit` and the commit
 // wrappers will take a required `ElectronMarkProducerId`, and this table stays an exhaustive
@@ -98,9 +98,9 @@ export const ELECTRON_MARK_PAYLOAD_IDS = [
   "label-edit", "label-clear", "bond", "chain", "template", "merge", "editor-save", "mol-import", "cdxml-import"
 ] as const;
 
-/** The 19 entries M-01c2 (Spin and Spin preview in its extended Spin suite), M-01c4 and M-01c5 drive mounted. */
+/** The 18 entries M-01c2 (Spin and Spin preview in its extended Spin suite), M-01c4 and M-01c5 drive mounted. */
 export const ELECTRON_MARK_MOUNTED_IDS = [
-  "retained-preview", "spin", "spin-preview", "rotate-model", "clean-3d", "interactive-3d", "plugin-write",
+  "retained-preview", "spin", "spin-preview", "rotate-model", "clean-3d", "plugin-write",
   "assistant-write", "save-open", "first-commit", "cancel", "live-preview", "undo", "redo", "export",
   "initial-document", "tab-restore", "session-restore", "refused-restore"
 ] as const;
@@ -192,7 +192,7 @@ export interface ElectronMarkCallbackInput {
   readonly fixture: ChemDraftDocument;
 }
 export type ElectronMarkCallback = (input: ElectronMarkCallbackInput) => Promise<ElectronMarkProducerResult>;
-/** Keyed by the 19 mounted ids; each mounted suite (M-01c2, M-01c4, M-01c5) supplies only the ids it runs. */
+/** Keyed by the 18 mounted ids; each mounted suite (M-01c2, M-01c4, M-01c5) supplies only the ids it runs. */
 export type ElectronMarkMountedCallbacks = Partial<Readonly<Record<ElectronMarkMountedProducerId, ElectronMarkCallback>>>;
 /** Keyed by the 18 delegated payload ids; M-01c3 supplies them. */
 export type ElectronMarkPayloadCallbacks = Partial<Readonly<Record<ElectronMarkPayloadProducerId, ElectronMarkCallback>>>;
@@ -1441,8 +1441,6 @@ export const ELECTRON_MARK_PRODUCERS: ElectronMarkProducerTable = Object.freeze(
   "rotate-model": mountedEntry("rotate-model", policy("3D model rotation commit"), ["edit", "preview", "refusal"],
     [...MOUNTED_COMMIT_CHECKS, "painted-frames", "refusal-message", "unchanged-history"]),
   "clean-3d": mountedEntry("clean-3d", policy("3D Clean Up commit"), ["edit", "refusal"], [...MOUNTED_COMMIT_CHECKS, "refusal-message", "unchanged-history"]),
-  "interactive-3d": mountedEntry("interactive-3d", policy("Interactive 3D commit"), ["admission", "refusal"],
-    ["session-admission", "refusal-message", "unchanged-history"]),
   "plugin-write": mountedEntry("plugin-write", policy("PLUGIN_WRITE"), ["edit", "refusal"], [...MOUNTED_COMMIT_CHECKS, "refusal-message", "unchanged-history"]),
   "assistant-write": mountedEntry("assistant-write", policy("PLUGIN_WRITE: assistant transaction"), ["edit", "refusal"],
     [...MOUNTED_COMMIT_CHECKS, "refusal-message", "unchanged-history"]),

@@ -5,20 +5,16 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createAvogadro3dSession,
   type Avogadro3dModule,
   type Avogadro3dModuleFactory,
   type Avogadro3dModuleFactoryOptions
 } from "@chemdraft/avogadro3d-adapter";
-import { Engine3DProtocolVersion } from "@chemdraft/engine3d-api";
-import {
-  createDefaultEngine3dTransport,
-  createEngine3dSessionInputFromMolecule,
-  openEngine3dWorkspaceSession,
-  setEngine3dTransportForTesting
-} from "../engine3dSidecar";
+import { Engine3DProtocolVersion, createEngine3DBondSignature, createEngine3DGraphSignature } from "@chemdraft/engine3d-api";
+import { EngineLink } from "../atomPull/engineLink";
+import { createDefaultEngine3dTransport, serializeEngine3dMolfile } from "../engine3dSidecar";
 import { loadAvogadro3dModule, type Avogadro3dLoadHooks } from "./avogadro3dModuleLoad";
 import { createEngine3dNodeWorkerFactory } from "./engine3dNodeWorker";
 
@@ -77,17 +73,13 @@ async function unhandledRejectionsDuring(run: () => Promise<void>): Promise<unkn
   return seen;
 }
 
-afterEach(() => {
-  setEngine3dTransportForTesting();
-});
-
 describe("loading the Interactive 3D module in the engine3d worker", () => {
   it("loads the vendored module through the hooks, and a session answers createSession", async () => {
     const session = await createAvogadro3dSession(factoryFor(vendoredWasm));
     try {
       const lines = session.handle(JSON.stringify({
         protocolVersion: Engine3DProtocolVersion, requestId: "r1", sessionId: "s1", type: "createSession",
-        input: createEngine3dSessionInputFromMolecule(ethanol)
+        input: sessionInput()
       })).map(line => JSON.parse(line) as { type: string; ok?: boolean; eventType?: string });
       expect(lines.some(line => line.type === "response" && line.ok === true)).toBe(true);
       expect(lines.some(line => line.type === "event" && line.eventType === "ready")).toBe(true);
@@ -108,7 +100,7 @@ describe("loading the Interactive 3D module in the engine3d worker", () => {
   it.each(BAD_MODULES)("ends a session on %s with the ordinary start failure, with no unhandled rejection", async (_name, wasm) => {
     const terminated: number[] = [];
     const nodeWorker = createEngine3dNodeWorkerFactory({ createSession: env => createAvogadro3dSession(factoryFor(wasm), env) });
-    setEngine3dTransportForTesting(createDefaultEngine3dTransport(() => {
+    const transport = createDefaultEngine3dTransport(() => {
       const worker = nodeWorker();
       const terminate = worker.terminate.bind(worker);
       worker.terminate = () => {
@@ -116,13 +108,14 @@ describe("loading the Interactive 3D module in the engine3d worker", () => {
         terminate();
       };
       return worker;
-    }));
+    });
     let failure: unknown;
     const unhandled = await unhandledRejectionsDuring(async () => {
-      failure = await openEngine3dWorkspaceSession({ input: createEngine3dSessionInputFromMolecule(ethanol), checkStereo: () => undefined })
+      // As atom pulling and the 3D Workshop open a session.
+      failure = await EngineLink.start(transport, sessionInput(), new AbortController().signal, 30_000)
         .then(() => undefined, (error: unknown) => error);
     });
-    expect((failure as Error).message).toBe("Interactive 3D sidecar failed to start: the sidecar process exited before sending coordinates");
+    expect((failure as Error).message).toContain("failed to load");
     expect(terminated).toHaveLength(1);
     expect(unhandled).toEqual([]);
   });
@@ -143,3 +136,12 @@ const ethanol = {
   superatoms: [],
   rGroups: []
 };
+
+function sessionInput() {
+  return {
+    molfile: serializeEngine3dMolfile(ethanol), format: "molfile-v2000" as const,
+    atomIdByMolfileIndex: ethanol.atoms.map(atom => atom.id),
+    graphSignature: createEngine3DGraphSignature({ atoms: ethanol.atoms, bonds: ethanol.bonds }),
+    bondSignature: createEngine3DBondSignature(ethanol.bonds)
+  };
+}

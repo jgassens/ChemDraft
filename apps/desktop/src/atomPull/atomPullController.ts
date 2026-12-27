@@ -1,6 +1,6 @@
 /**
- * One atom-pulling session on a 3D shape: the atom follows the pointer and UFF (the Interactive 3D
- * engine, with `keepSeed`) moves the rest of the molecule with it, every hydrogen included. No user
+ * One atom-pulling session on a 3D shape: the atom follows the pointer and UFF (the 3D engine,
+ * with `keepSeed`) moves the rest of the molecule with it, every hydrogen included. No user
  * interface: the caller turns pointer input into grab, aim, release and cancel, and draws what
  * `subscribe` reports. It knows no React, window, SVG or page.
  *
@@ -278,7 +278,7 @@ async function openSession(options: AtomPullOptions, lifetime: AbortController):
   const status = await within((options.engineStatus ?? readEngine3dSidecarStatus)(), timeouts.startMs,
     "start-timeout", "the 3D engine's status didn't come");
   const disabled = engine3dSidecarDisabledReason(status);
-  if (disabled) throw new AtomPullUnavailable("no-engine", disabled.replace("Interactive 3D", "Pulling atoms"));
+  if (disabled) throw new AtomPullUnavailable("no-engine", disabled);
 
   const hydrogensStarted = performance.now();
   const place = async () => {

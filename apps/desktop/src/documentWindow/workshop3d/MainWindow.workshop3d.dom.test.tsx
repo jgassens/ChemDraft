@@ -23,10 +23,8 @@ import { saveAskToSaveBeforeQuit } from "../../quitSettings";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dOptions } from "../../model3d";
 import { FakeSession, fakeFirstShape, fakeOpenPull, fakeShape, manualTime, settle } from "../../model3d/liveModelTestKit";
 import { commitUserEditForTests } from "../../testing/userEditCommit";
-import { MemoryStorage } from "../../testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT, PALETTE_COMMAND_PREVIEW_EVENT } from "../../window-manager";
 import { moleculeStructureBondColorCommandId } from "../../commands";
-import { shouldUseLegacyInteractive3dWorkspace } from "../browserGates";
 import { OUTDATED_STATUS, Workshop3dController } from "./useWorkshop3d";
 import { Workshop3dPanelWindow } from "./Workshop3dPanelWindow";
 import {
@@ -1928,17 +1926,6 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect(host.sessions.at(-1)?.closed).toBe(true);
   });
 
-  it("ends the live model before the old 3D window of a development build opens", async () => {
-    await mount();
-    await openWorkshop();
-    expect(liveLayer()).not.toBeNull();
-    // Node 26 leaves jsdom without localStorage; afterEach undoes the stub.
-    vi.stubGlobal("localStorage", new MemoryStorage());
-    window.localStorage.setItem("chemdraft.legacyInteractive3d", "enabled");
-    await command("structure.openInteractive3d");
-    expect(liveLayer()).toBeNull();
-  });
-
   it("offers 2D, 3D, Both and renewal in the molecule context menu", async () => {
     await mount();
     await openWorkshop();
@@ -2203,22 +2190,5 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect(host.times.every(time => time.waiting() === 0)).toBe(true);
     expect(liveLayer()!.innerHTML).toBe(drawn);
     vi.restoreAllMocks();
-  });
-});
-
-describe("the old 3D window", () => {
-  beforeEach(() => vi.stubGlobal("localStorage", new MemoryStorage()));
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
-    window.history.replaceState(null, "", "/");
-  });
-
-  it("can be switched on only in tests and development builds", () => {
-    window.history.replaceState(null, "", "/?legacyInteractive3d=1");
-    window.localStorage.setItem("chemdraft.legacyInteractive3d", "enabled");
-    expect(shouldUseLegacyInteractive3dWorkspace()).toBe(true);
-    vi.stubEnv("DEV", false);
-    expect(shouldUseLegacyInteractive3dWorkspace()).toBe(false);
   });
 });

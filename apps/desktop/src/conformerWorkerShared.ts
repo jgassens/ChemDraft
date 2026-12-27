@@ -8,7 +8,7 @@ import { qualityRefineIterationsFor } from "./spin3dRefineCaps";
 import type { HydrogenPlacement } from "./chemistry3d/hydrogens";
 
 export interface ConformerWorkRequest {
-  kind: "generate" | "refine-workspace-seed" | "prefetch" | "warmup" | "cancel" | "place-hydrogens";
+  kind: "generate" | "prefetch" | "warmup" | "cancel" | "place-hydrogens";
   id: number;
   molfile?: string;
   originalAtomCount?: number;
@@ -19,21 +19,18 @@ export interface ConformerWorkRequest {
   options?: RdkitGenerate3DConformerOptions;
   /** Which embed engine to use (Spin 3D Engine setting). Default "auto". */
   enginePreference?: Spin3dEnginePreference;
-  /** A Workspace seed is eligible for refinement only if it matches the cached embed. */
-  workspaceSeed?: Float64Array;
   /** `place-hydrogens`: x, y, z of every atom of `molfile`, in Angstrom. They are read, never moved. */
   shape?: Float64Array;
 }
 
 export interface ConformerWorkResponse {
   id: number;
-  /** `started`: a `generate` or `refine-workspace-seed` left the queue and its engine work
-   *  (a generate's embed, then the refinement of that same request; or the seed's
-   *  minimisation) is now running. That work is synchronous and uninterruptible, so a client
+  /** `started`: a `generate` left the queue and its engine work (the embed, then the refinement of
+   *  that same request) is now running. That work is synchronous and uninterruptible, so a client
    *  cancelling it must terminate the worker; before `started`, a `cancel` request drops the
    *  job from the queue (answered with `complete`). A `prefetch` never posts `started`. Every
    *  generate ends with one terminal stage: `refined`, `error`, `complete`, or `embedded`
-   *  with a non-ok status; a seed refinement ends with `refined`, `error`, or `complete`. */
+   *  with a non-ok status. */
   stage: "started" | "embedded" | "refined" | "error" | "warmed" | "trace" | "complete" | "hydrogens";
   result?: Generate3DConformerResult;
   /** `hydrogens`: the answer to `place-hydrogens`; a failed one answers `error` with its message. */

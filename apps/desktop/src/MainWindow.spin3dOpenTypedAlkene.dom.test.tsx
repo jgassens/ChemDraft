@@ -1,27 +1,22 @@
 // @vitest-environment jsdom
 // R4 in a mounted window: the Mac mini's drawing (__fixtures__/r4-typed-ch3-et-cis-alkene.chemdraft: a C=C
 // with typed CH3 and Et on the left carbon and a typed CH3 on the right, Copy As SMILES C/C=C(\C)CC), opened
-// with the app's File > Open reader, opens in Spin 3D and in Interactive 3D and flattens to the same molecule,
-// whatever conformer seed the engine starts from.
+// with the app's File > Open reader, opens in Spin 3D and flattens to the same molecule, whatever conformer
+// seed the engine starts from.
 //
 // The conformer worker is replaced by one that runs the real RDKit ETKDG engine as the worker does (best of
 // SPIN3D_EMBED_CANDIDATES from the seed, then the default Quality MMFF94s refinement, delivered while the
 // overlay is up) on the exact molfile the window sends, with the seed under test in place of the window's 42.
-// The Interactive 3D engine is the test transport, which embeds where the window seeds it, so the session's
-// stereo gate (RDKit-confirmed) judges Spin 3D's conformer; the last block runs the real committed engine
-// module instead. At 5d193436 the window sent every typed label as "*" and this drawing was refused for 8 of
-// these 20 seeds (42 among them); spin3dOpenStereoLabels.test.ts covers the same seeds and every way of
-// drawing it without a window.
+// At 5d193436 the window sent every typed label as "*" and this drawing was refused for 8 of these 20 seeds
+// (42 among them); spin3dOpenStereoLabels.test.ts covers the same seeds and every way of drawing it without
+// a window.
 //
 // The Linux file (__fixtures__/r4-pasted-et-right-cis-alkene.chemdraft: the same molecule pasted as SMILES,
 // then Et and CH3 typed on the RIGHT alkene carbon, its first bond running from the left methyl inward) runs
-// through the same checks. In this window at 5d193436 it was refused for 11 of the 20 seeds (42, 1–5, 10–14),
-// in Spin 3D and, with the same words, in Interactive 3D.
+// through the same checks. In this window at 5d193436 it was refused for 11 of the 20 seeds (42, 1–5, 10–14).
 import { readFileSync } from "node:fs";
-import { invoke } from "@tauri-apps/api/core";
 import { admitParsedDocument, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import type { Generate3DConformerResult } from "@chemdraft/chemistry-adapter";
-import { Engine3DProtocolVersion, type Engine3DCreateSessionRequest, type Engine3DRequest } from "@chemdraft/engine3d-api";
 import { ensureRdkit, resetRdkitForTesting, setRdkitModuleLoader } from "@chemdraft/rdkit-adapter";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -32,11 +27,6 @@ import {
   analysisFacingStructure, applyNativeAtomLabelDraft, createPhase4Document, insertNativeSingleBondMolecule, nativeSingleBondToolAtPoint,
   normalizeCommittedDocument, openNativeDocument, selectDocumentObject
 } from "./documentWorkflow";
-import { createEngine3dModuleTransport } from "./engine3dWasm/engine3dModuleHost";
-import { createEngine3dNodeWorkerFactory } from "./engine3dWasm/engine3dNodeWorker";
-import { setEngine3dTransportForTesting } from "./engine3dSidecar";
-import { createEngine3dTestTransport, type Engine3dTestReply } from "./engine3dTestTransport";
-import { interactive3dPhaseLabel } from "./interactive3dStatus";
 import { MainWindow } from "./MainWindow";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { DOM_COMMAND_EVENT } from "./window-manager";
@@ -70,49 +60,12 @@ vi.mock("./conformerClient", async original => {
       return () => undefined;
     },
     prefetch: () => undefined,
-    warmup: () => undefined,
-    refineWorkspaceSeed: async () => ({ status: "skipped" as const })
+    warmup: () => undefined
   };
   return { ...actual, getConformerWorkerClient: () => client };
 });
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
-// jsdom rewrites import.meta.url to HTTP, so the adapter's Node loader cannot find its vendored files: the same
-// glue and wasm bytes, read by filesystem path, as MainWindow.interactive3dFlatten.dom.test.tsx reads them.
-vi.mock("@chemdraft/avogadro3d-adapter/node", async () => {
-  const { readFileSync } = await import("node:fs");
-  const { createRequire } = await import("node:module");
-  const { resolve } = await import("node:path");
-  const adapter = await import("@chemdraft/avogadro3d-adapter");
-  type Factory = Parameters<typeof adapter.createAvogadro3dSession>[0];
-  let cached: Factory | undefined;
-  const nodeAvogadro3dModuleFactory = (): Factory => {
-    if (cached) return cached;
-    const vendor = resolve("packages/avogadro3d-adapter/vendor");
-    const glue = resolve(vendor, "avogadro3d.js");
-    const wasm = resolve(vendor, "avogadro3d.wasm");
-    const wasmBinary = new Uint8Array(readFileSync(wasm));
-    const factory = new Function("require", "__dirname", `${readFileSync(glue, "utf8")}\n;return initAvogadro3dModule;`)(
-      createRequire(glue), vendor
-    ) as (options?: Record<string, unknown>) => ReturnType<Factory>;
-    cached = ((options = {}) => factory({ ...options, locateFile: () => wasm, wasmBinary })) as Factory;
-    return cached;
-  };
-  return {
-    nodeAvogadro3dModuleFactory,
-    createNodeAvogadro3dSession: (switches: Parameters<typeof adapter.createAvogadro3dSession>[1] = {}) =>
-      adapter.createAvogadro3dSession(nodeAvogadro3dModuleFactory(), switches)
-  };
-});
 vi.mock("@scena/react-ruler", () => ({ default: () => null }));
-vi.mock("@tauri-apps/api/core", async original => {
-  const actual = await original<typeof import("@tauri-apps/api/core")>();
-  return { ...actual, invoke: vi.fn(actual.invoke) };
-});
-// Keep Interactive 3D as the desktop build does; jsdom alone looks like the browser build.
-vi.mock("./sessionUnavailableCommands", async original => ({
-  ...await original<typeof import("./sessionUnavailableCommands")>(),
-  useSessionUnavailableCommandIds: () => new Set<string>()
-}));
 
 type ActGlobal = typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
@@ -134,7 +87,7 @@ beforeAll(async () => {
 afterAll(() => resetRdkitForTesting());
 
 /** File > Open: the app's reader, installed as MainWindow's history install does, the molecule selected. */
-function openFixture(file: string = FIXTURE): ChemDraftDocument {
+function openFixture(file: string): ChemDraftDocument {
   const opened = openNativeDocument(readFileSync(file, "utf8"));
   expect(opened.conflict).toBeUndefined();
   expect(opened.warnings).toEqual([]);
@@ -203,7 +156,7 @@ async function canonical(structure: string): Promise<string> {
   try { return mol.get_smiles!(); } finally { mol.delete(); }
 }
 
-describe("the R4 file in a mounted window", () => {
+describe("typed-label alkenes through Spin 3D in a mounted window", () => {
   let container: HTMLDivElement;
   let root: Root;
   let actEnvironment: { had: boolean; value?: boolean };
@@ -214,7 +167,7 @@ describe("the R4 file in a mounted window", () => {
     (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = true;
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
     vi.stubGlobal("CSS", { escape: (value: string) => value });
-    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
+    window.history.replaceState(null, "", "/?agentBridge=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -224,8 +177,6 @@ describe("the R4 file in a mounted window", () => {
     container.remove();
     window.history.replaceState(null, "", "/");
     delete window.__CHEMDRAFT_AGENT__;
-    setEngine3dTransportForTesting();
-    vi.mocked(invoke).mockReset();
     vi.unstubAllGlobals();
     if (actEnvironment.had) (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = actEnvironment.value;
     else delete (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT;
@@ -250,29 +201,6 @@ describe("the R4 file in a mounted window", () => {
     page().getBoundingClientRect = () => rectFor(document);
   }
 
-  /** The desktop shell with an engine that embeds where the window seeds it; every request recorded. */
-  function interactiveEngine(ids: readonly string[]) {
-    const requests: Engine3DRequest[] = [];
-    let revision = 0;
-    vi.mocked(invoke).mockImplementation(async name => name === "engine3d_status" ? { available: true, source: "bundled" } : undefined);
-    setEngine3dTransportForTesting(createEngine3dTestTransport((request?: Engine3DRequest): Engine3dTestReply => {
-      const output = { stdoutLines: [] as string[] };
-      if (!request) return output;
-      requests.push(request);
-      const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
-      output.stdoutLines.push(JSON.stringify({ ...envelope, type: "response", ok: true, result: { sessionId: "session" } }));
-      if (request.type === "createSession") {
-        expect(Object.keys(request.input.coords3dByAtomId!).sort()).toEqual([...ids].sort());
-        output.stdoutLines.push(JSON.stringify({
-          ...envelope, type: "event", eventType: "coordinatesChanged", reason: "embed", coordinateRevision: ++revision,
-          coords3dByAtomId: request.input.coords3dByAtomId
-        }));
-      }
-      return output;
-    }));
-    return requests;
-  }
-
   /** A press and release outside the molecule: the click that commits the flatten. */
   async function flatten(document: ChemDraftDocument) {
     const svg = overlay()!;
@@ -289,23 +217,8 @@ describe("the R4 file in a mounted window", () => {
     expect(status()).not.toMatch(/refus|couldn't|can't|cannot/i);
   }
 
-  async function expectFlattenedR4(before: MoleculeObject) {
-    await expectFlattenedTo(before, R4_SMILES);
-  }
-
-  async function expectFlattenedTo(before: MoleculeObject, smiles: string) {
-    const after = moleculeOf(snapshot());
-    const expected = await canonical(smiles);
-    expect(await canonical(analysisFacingStructure(before).structure)).toBe(expected);
-    expect(await canonical(analysisFacingStructure(after).structure)).toBe(expected);
-    expect(after.atoms.map(atom => [atom.id, atom.element])).toEqual(before.atoms.map(atom => [atom.id, atom.element]));
-    expect(after.bonds.map(bond => [bond.id, bond.order])).toEqual(before.bonds.map(bond => [bond.id, bond.order]));
-  }
-
-  it.each(R4_FILES.flatMap(([name, file]) => SEEDS.map(seed => [name, seed, file] as const)))(
-    "Spin 3D opens on %s (conformer seed %i), keeps the refinement, and flattens to C/C=C(\\C)CC", async (_name, seed, file) => {
-    worker.seed = seed;
-    const document = openFixture(file);
+  /** Opens Spin 3D on the mounted `document`, takes the refinement, flattens, and compares the chemistry. */
+  async function openRefineAndFlatten(document: ChemDraftDocument, smiles: string) {
     const before = moleculeOf(document);
     await mount(document);
     await command("structure.spin3d");
@@ -320,84 +233,28 @@ describe("the R4 file in a mounted window", () => {
     await act(async () => worker.refine!());
     expect(status()).not.toMatch(/kept the previous geometry/);
     await flatten(document);
-    await expectFlattenedR4(before);
-  }, 30_000);
+    const after = moleculeOf(snapshot());
+    const expected = await canonical(smiles);
+    expect(await canonical(analysisFacingStructure(before).structure)).toBe(expected);
+    expect(await canonical(analysisFacingStructure(after).structure)).toBe(expected);
+    expect(after.atoms.map(atom => [atom.id, atom.element])).toEqual(before.atoms.map(atom => [atom.id, atom.element]));
+    expect(after.bonds.map(bond => [bond.id, bond.order])).toEqual(before.bonds.map(bond => [bond.id, bond.order]));
+  }
 
   it.each(R4_FILES.flatMap(([name, file]) => SEEDS.map(seed => [name, seed, file] as const)))(
-    "Interactive 3D opens on %s (conformer seed %i) and flattens to C/C=C(\\C)CC", async (_name, seed, file) => {
+    "Spin 3D opens on %s (conformer seed %i), keeps the refinement, and flattens to C/C=C(\\C)CC", async (_name, seed, file) => {
     worker.seed = seed;
-    const document = openFixture(file);
-    const before = moleculeOf(document);
-    const requests = interactiveEngine(before.atoms.map(atom => atom.id));
-    await mount(document);
-    await command("structure.openInteractive3d");
-    await vi.waitFor(() => expect(status()).toContain(interactive3dPhaseLabel("ready")), { timeout: 10_000 });
-    expect(status()).not.toMatch(/couldn't|refus|failed/i);
-    expect(overlay()).toBeTruthy();
-    const create = requests.find((request): request is Engine3DCreateSessionRequest => request.type === "createSession")!;
-    expect(create.input.atomIdByMolfileIndex).toEqual(before.atoms.map(atom => atom.id));
-    // The session gets Spin 3D's molfile, character for character.
-    expect(worker.requested).toHaveLength(1);
-    expect(create.input.molfile).toBe(worker.requested[0]!.molfile);
-    await flatten(document);
-    await expectFlattenedR4(before);
+    await openRefineAndFlatten(openFixture(file), R4_SMILES);
   }, 30_000);
 
-  // -------------------------------------------------------------------------------------------
-  // The real Interactive 3D engine (the committed WebAssembly module, in a Node worker)
-  // -------------------------------------------------------------------------------------------
-
-  /** Interactive 3D on the committed engine module: it reads the molfile the window sends and relaxes the seed itself. */
-  function realEngine() {
-    vi.mocked(invoke).mockImplementation(async name =>
-      name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined);
-    setEngine3dTransportForTesting(createEngine3dModuleTransport({ workerFactory: createEngine3dNodeWorkerFactory(), log: () => {} }));
-  }
-
-  /** Opens Interactive 3D, waits for the engine's session, and flattens; returns the opening status. */
-  async function openOnRealEngineAndFlatten(document: ChemDraftDocument) {
-    realEngine();
-    await mount(document);
-    await command("structure.openInteractive3d");
-    await vi.waitFor(() => expect(status()).toContain(`${interactive3dPhaseLabel("ready")} · `), { timeout: 20_000 });
-    const opened = status();
-    expect(opened).not.toMatch(/couldn't|refus|failed|kept the last valid geometry/i);
-    expect(worker.requested).toHaveLength(1);
-    await flatten(document);
-    return opened;
-  }
-
-  // The app's seed and the seven others the 5d193436 molfile refused.
-  it.each([42, 4, 5, 9, 10, 14, 15, 19])("the real engine opens the R4 file in Interactive 3D (conformer seed %i) and flattens to C/C=C(\\C)CC", async seed => {
+  it.each([42, 4, 5, 9])("Et and OMe on one alkene carbon are labelled apart: the drawn E/Z survives the flatten (conformer seed %i)", async seed => {
     worker.seed = seed;
-    const document = openFixture();
-    await openOnRealEngineAndFlatten(document);
-    await expectFlattenedR4(moleculeOf(document));
-  }, 40_000);
-
-  // The Linux file's eleven seeds the 5d193436 molfile refused, the app's 42 among them.
-  it.each([42, 1, 2, 3, 4, 5, 10, 11, 12, 13, 14])("the real engine opens the Linux R4 file in Interactive 3D (conformer seed %i) and flattens to C/C=C(\\C)CC", async seed => {
-    worker.seed = seed;
-    const document = openFixture(LINUX_FIXTURE);
-    await openOnRealEngineAndFlatten(document);
-    await expectFlattenedR4(moleculeOf(document));
-  }, 40_000);
-
-  it("the real engine reads the molfile with Et and OMe labelled apart: it opens, and the drawn E/Z survives the flatten", async () => {
     const document = etOmeAlkene();
-    const before = moleculeOf(document);
-    const drawn = await canonical(analysisFacingStructure(before).structure);
+    const drawn = await canonical(analysisFacingStructure(moleculeOf(document)).structure);
     // A specified double bond: Et and OMe on one carbon, the CH3 on the other.
     expect([await canonical(String.raw`C/C=C(\CC)OC`), await canonical(String.raw`C/C=C(/CC)OC`)]).toContain(drawn);
-    for (const seed of [42, 4, 5, 9]) {
-      worker.seed = seed;
-      worker.requested.length = 0;
-      await openOnRealEngineAndFlatten(document);
-      await expectFlattenedTo(before, drawn);
-      await act(async () => root.unmount());
-      root = createRoot(container);
-    }
-    // The session's molfile names the two groups apart and the engine still read it: two numbered dummies.
+    await openRefineAndFlatten(document, drawn);
+    // The molfile names the two groups apart: two numbered dummies.
     expect(worker.requested[0]!.molfile).toMatch(/^M {2}ISO {2}2/m);
-  }, 120_000);
+  }, 30_000);
 });

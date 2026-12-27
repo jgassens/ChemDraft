@@ -685,7 +685,7 @@ molecule, not the mark). The moment the overlay opens, before any drag, the mark
 carboxylate O, never beside the ester O or on a bond, and stays beside it, with its selection box
 when it is selected, through a long drag in several directions; no box is left behind at the old
 spot. Click outside: it is committed where the overlay drew it. Then check it is still beside that O
-after typed X, Y and Z rotations of the stored model, after 3D Workshop (tug the O and release),
+after typed X, Y and Z rotations of the stored model, after 3D Workshop (pull the O and release),
   after 3D Clean Up, in a transparent PNG/TIFF and an SVG export, and after Save As, close
 and reopen. Throughout, each variant's chemistry stays its own: Copy As SMILES and the formula stay
 exactly what they were right after its mark was placed (for the `-` charge, `...C(=O)[O-]`; the
@@ -2853,7 +2853,7 @@ status, no empty chip shows. Check on Windows and both macOS builds, at 100% and
 Long status (macOS and Windows, 1.2.5): a long plugin refusal in the status bar (Mark Connection Points on a carboxylic-acid carbon; Crystal Builder's allene stereo refusal) is readable in full up to three lines, wrapping upward without moving the canvas, then ends in an ellipsis with the full text in its tooltip; a short status is still one line.
 With a long refusal showing, at inner widths 1187, 1387 and 1652 px, the warnings button stays still on hover and on press and opens the list above the whole message; then move the pointer off the button, and the message stays fully visible below the open list.
 
-Long status with a panel open (macOS and Windows, 1.2.5): with that long status showing, open the warnings list (open a file with warnings, click the count): in the web build the status stays one line, ending in an ellipsis, and nothing overlaps — the list does not cover the status, and the warnings count, the modifier hint and the build stamp stay in the row, not under the list. On desktop the list is its own window above the message. The same with the proposals badge, an analyzer notice or the recognition progress card showing. Close the list: in the web build the status wraps again. In a wide window a medium status that fits the row is one line, and the 3D workspace status is one line.
+Long status with a panel open (macOS and Windows, 1.2.5): with that long status showing, open the warnings list (open a file with warnings, click the count): in the web build the status stays one line, ending in an ellipsis, and nothing overlaps — the list does not cover the status, and the warnings count, the modifier hint and the build stamp stay in the row, not under the list. On desktop the list is its own window above the message. The same with the proposals badge, an analyzer notice or the recognition progress card showing. Close the list: in the web build the status wraps again. In a wide window a medium status that fits the row is one line.
 
 ## Large structures and the chemistry engine (macOS and Windows, 1.2.5)
 
@@ -2875,7 +2875,7 @@ restarted. Nothing was changed."
    copies, or says in one plain sentence why it cannot.
 7. Open the Molecular Inspector on the sheet, then select caffeine: the Inspector shows caffeine
    (C8H10N4O2).
-8. Select caffeine, open 3D Workshop, tug an atom and release: it keeps the settled record. Then
+8. Select caffeine, open 3D Workshop, pull an atom and release: it keeps the settled record. Then
    Clean Up a drawn chiral molecule (L-alanine with its wedge): the wedge and its stereocenter stay.
 9. If a Validate does fail with an engine message, the Validation Result window says "Not checked"
    with that sentence, shows no formula or masses, the tab is not marked changed, and Edit > Undo has

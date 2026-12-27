@@ -16,7 +16,7 @@ export interface MacosVersion { major: number; minor: number }
 export const MACOS14_NOTICE_PROMPT: NativePromptOptions = {
   title: "Some ChemDraft 1.3 Features Will Need macOS 14",
   message: "ChemDraft 1.3 and later will need macOS 14 (Sonoma) or newer for some features, "
-    + "Interactive 3D included. This Mac has an earlier version of macOS. "
+    + "3D features included. This Mac has an earlier version of macOS. "
     + "This version of ChemDraft keeps working on this Mac.",
   kind: "info",
   choices: [{ id: "ok", label: "OK", cancel: true }],

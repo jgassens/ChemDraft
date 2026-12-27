@@ -22,7 +22,8 @@ import {
   refreshNativeSingleBondGraph, serializeSelectionClipboardPayload, type NativeBondOrderTarget
 } from "./documentWorkflow";
 import { selectedBondStatusLabel, selectionStatusLabel } from "./documentWindow/selection/selectionStatusText";
-import { createEngine3dSessionInputFromMolecule } from "./engine3dSidecar";
+import { atomPullEngineInput } from "./atomPull/engineInput";
+import { serializeEngine3dMolfile } from "./engine3dSidecar";
 import { doubleBondStereoState } from "./interaction/doubleBondStereo";
 import { pluginFacingStructure } from "./plugins/selectionSnapshot";
 import { MemoryStorage } from "./testSupport/memoryStorage";
@@ -147,13 +148,15 @@ describe.each(hydrogenBondCases.map(testCase => [testCase.name, testCase] as con
     expect(moleculeHasFusedRingSystem(onPage(hydrogen))).toBe(moleculeHasFusedRingSystem(onPage(plain)));
   });
 
-  it("the plugin molfile, the analysis input and the Interactive 3D input leave hydrogen bonds out", () => {
+  it("the plugin molfile, the analysis input and the 3D engines' molfile leave hydrogen bonds out", () => {
     const placed = onPage(hydrogen), placedPlain = onPage(plain);
     expect(pluginFacingStructure(placed)).toEqual(pluginFacingStructure(placedPlain));
     expect(analysisFacingStructure(placed)).toEqual(analysisFacingStructure(placedPlain));
-    const input = createEngine3dSessionInputFromMolecule(placed);
-    const inputPlain = createEngine3dSessionInputFromMolecule(placedPlain);
-    expect([input.molfile, input.graphSignature, input.bondSignature]).toEqual([inputPlain.molfile, inputPlain.graphSignature, inputPlain.bondSignature]);
+    expect(serializeEngine3dMolfile(placed)).toBe(serializeEngine3dMolfile(placedPlain));
+    // What atom pulling gives the engine, its graph and bond signatures included.
+    const pulled = (molecule: MoleculeObject) =>
+      atomPullEngineInput(molecule, serializeEngine3dMolfile(molecule), { coords: new Float64Array(0), parents: [] }).input;
+    expect(pulled(placed)).toEqual(pulled(placedPlain));
   });
 });
 

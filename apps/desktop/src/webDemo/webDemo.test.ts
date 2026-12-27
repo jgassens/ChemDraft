@@ -13,7 +13,6 @@ import {
 } from "../commands";
 import { VIBE_CODE_SAVE_COMMAND_ID } from "../commands/vibeCodeStarter";
 import { createPhase4Document } from "../documentWorkflow";
-import { shouldUseLegacyInteractive3dWorkspace } from "../documentWindow/browserGates";
 import { createDefaultToolsetPositions, defaultToolsetPosition } from "../documentWindow/toolsetPositions";
 import { buildPluginMenuItems, PLUGIN_DIAGNOSTICS_COMMAND_ID } from "../plugins/pluginMenuModel";
 import { NAME_TO_STRUCTURE_COMMAND_ID } from "../plugins/officialPluginMenus";
@@ -227,17 +226,6 @@ describe("the demo menu bar", () => {
 });
 
 describe("the 3D Workshop's command in the demo", () => {
-  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
-
-  it("has no way to the old window in a released build, demo or not", () => {
-    vi.stubEnv("DEV", false);
-    vi.stubGlobal("localStorage", { getItem: () => "enabled" });
-    for (const on of [true, false]) {
-      demo.on = on;
-      expect(shouldUseLegacyInteractive3dWorkspace(), String(on)).toBe(false);
-    }
-  });
-
   it.each([true, false])("is named in the menu, palette, toolbars and tooltips, with its picture (demo %s)", on => {
     demo.on = on;
     const name = "3D Workshop";
