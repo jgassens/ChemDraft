@@ -2,11 +2,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { interactive3dEnergyLabel } from "../apps/desktop/src/documentWindow/interactive3dWorkspaceModel";
 import type { Engine3dWorkspaceSessionState } from "../apps/desktop/src/engine3dSidecar";
+import { Engine3DProtocolVersion } from "../packages/engine3d-api/src/index";
 import {
   BOUNDS_PATH,
   INPUTS,
   PLATFORMS,
   RELEASE_NATIVES,
+  RECORDED_PROTOCOL_VERSION,
   STEREO_PULL_REACH,
   TRANSCRIPTS,
   compareTranscripts,
@@ -14,6 +16,7 @@ import {
   inputPath,
   largestDifferences,
   measureBounds,
+  moduleProtocolVersions,
   readGolden,
   readGoldensByPlatform,
   readInputLines,
@@ -23,7 +26,7 @@ import {
   stereoLinesWithReach,
   stereoScanFrames
 } from "./engine3d-conformance-lib.mjs";
-import { readModuleBounds } from "./engine3d-smoke-lib.mjs";
+import { hydrogenSeedFixture, hydrogenSeedNames, protocolVersion as smokeProtocolVersion, readModuleBounds } from "./engine3d-smoke-lib.mjs";
 
 type Message = Record<string, unknown>;
 type Coordinate = { x: number; y: number; z: number };
@@ -87,6 +90,18 @@ describe("transcript comparison", () => {
     expect(problems[0]).toMatchObject({ line: 2, path: "coords3dByAtomId.atom_1" });
     expect(problems[0].message).toContain("line 2");
     expect(problems[0].message).toContain("atom_1");
+  });
+
+  it("takes each side's own protocol version when it is told them, and only on the line itself", () => {
+    const newer = edited(m => { for (const message of m) message.protocolVersion = 3; });
+    const protocolVersion = { reference: 2, candidate: 3 };
+    expect(compareTranscripts(crafted(), newer, { b, be }).map(problem => problem.path)).toEqual(newer.map(() => "protocolVersion"));
+    expect(compareTranscripts(crafted(), newer, { b, be, protocolVersion })).toEqual([]);
+    expect(compareTranscripts(crafted(), crafted(), { b, be, protocolVersion })[0])
+      .toMatchObject({ line: 1, path: "protocolVersion", message: expect.stringContaining("candidate protocolVersion 2 is not 3") });
+    expect(compareTranscripts(newer, newer, { b, be, protocolVersion })[0].message).toContain("reference protocolVersion 3 is not 2");
+    const nested = (value: number) => edited(m => { for (const message of m) message.protocolVersion = value; at(m, 1).result.protocolVersion = value; });
+    expect(compareTranscripts(nested(2), nested(3), { b, be, protocolVersion }).map(problem => problem.path)).toEqual(["result.protocolVersion"]);
   });
 
   it("applies b to the commit result's coordinates too", () => {
@@ -245,12 +260,17 @@ describe("transcript inputs", () => {
     for (const name of ["handshake", "reseed", "refusals", "stereo"]) expect(switchesOf(name)).toEqual({});
   });
 
-  it("has an input file for every transcript, each line a protocol-version-2 request", () => {
+  it("compares the recorded protocol version with the app's, which the smokes send", async () => {
+    expect(await moduleProtocolVersions()).toEqual({ reference: RECORDED_PROTOCOL_VERSION, candidate: Engine3DProtocolVersion });
+    expect(smokeProtocolVersion).toBe(Engine3DProtocolVersion);
+  });
+
+  it("has an input file for every transcript, each line a request of the recorded protocol version", () => {
     for (const { input } of TRANSCRIPTS) expect(existsSync(inputPath(input)), input).toBe(true);
     for (const input of INPUTS) {
       const text = readFileSync(inputPath(input), "utf8");
       expect(text.endsWith("\n"), input).toBe(true);
-      for (const line of readInputLines(input)) expect((JSON.parse(line) as { protocolVersion: number }).protocolVersion, input).toBe(2);
+      for (const line of readInputLines(input)) expect((JSON.parse(line) as { protocolVersion: number }).protocolVersion, input).toBe(RECORDED_PROTOCOL_VERSION);
     }
   });
 
@@ -302,6 +322,27 @@ describe("transcript inputs", () => {
     expect(stereo[reseed].requestId).toBe("req_reseed");
     expect(stereo.slice(reseed).filter(request => request.type === "updateDrag")).toHaveLength(1);
     expect(new Set(stereo.filter(request => request.atomId).map(request => request.atomId))).toEqual(new Set(["atom_3"]));
+  });
+
+  it("reads the all-hydrogen seeds: every hydrogen, coordinates of more than four decimals, and their stereo", () => {
+    expect(hydrogenSeedNames()).toEqual(["isopropanol", "(Z)-2-butene", "L-alanine", "glucose"]);
+    const counts = { isopropanol: [12, 8], "(Z)-2-butene": [12, 8], "L-alanine": [13, 7], glucose: [24, 12] } as Record<string, number[]>;
+    for (const name of hydrogenSeedNames()) {
+      const fixture = hydrogenSeedFixture(name);
+      const seed = fixture.coords3dByAtomId as Record<string, Coordinate>;
+      expect([fixture.atomIds.length, fixture.atoms.filter((atom: { element: string }) => atom.element === "H").length], name).toEqual(counts[name]);
+      expect(Object.values(seed).some(point => Number(point.x.toFixed(4)) !== point.x), name).toBe(true);
+      expect(fixture.stereoProblem(seed), name).toBeUndefined();
+      const mirrored = Object.fromEntries(Object.entries(seed).map(([id, point]) => [id, { ...point, z: -point.z }]));
+      const inverted = ["L-alanine", "glucose"].includes(name);
+      expect(fixture.stereoProblem(mirrored), name).toEqual(inverted ? expect.stringContaining("is inverted") : undefined);
+    }
+    // (Z)-2-butene with C4 and its neighbor hydrogen exchanged is (E).
+    const butene = hydrogenSeedFixture("(Z)-2-butene");
+    const hydrogen = butene.bonds.map((bond: { fromAtomId: string; toAtomId: string }) => [bond.fromAtomId, bond.toAtomId])
+      .find(([from, to]: string[]) => from === "atom_3" && butene.atoms.find((atom: { id: string }) => atom.id === to).element === "H")[1];
+    const { atom_4: carbon, [hydrogen]: other } = butene.coords3dByAtomId;
+    expect(butene.stereoProblem({ ...butene.coords3dByAtomId, atom_4: other, [hydrogen]: carbon })).toBe("the double bond atom_2-atom_3 is flipped");
   });
 
   it("decides a stereocenter is inverted from the sign of its neighbors' signed volume", () => {

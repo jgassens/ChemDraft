@@ -362,7 +362,7 @@ async function mountWindow(document: ChemDraftDocument, embed?: EmbedCoordinates
   const requests: Engine3DRequest[] = [];
   const invokes: string[] = [];
   const transport = installSessionTransport(requests, invokes, embed);
-  window.history.replaceState(null, "", "/?agentBridge=1");
+  window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
   await act(async () => root.render(createElement(MainWindow, {
     initialDocument: document, initialActiveToolCommandId: "tool.select", initialPaletteMode: "hidden",
     initialRulersVisible: false, initialCrosshairsVisible: false, nativePalette: true

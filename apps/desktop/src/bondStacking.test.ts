@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
+import { STORED_MODEL_HIT_SCREEN_PX } from "@chemdraft/document-workflow-core";
 import { applyPatch, applyPatches, nativeDrawingStyleFromObjectStyle, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { atomLabelAtPoint, distanceToSegment, nativeAtomLabelPressBoxes, transformPointForObject } from "@chemdraft/layout-engine";
 import { plannedBondStrokes } from "@chemdraft/layout-engine/testing";
@@ -411,7 +412,7 @@ describe("an unbonded atom by a hydrogen bond, or none", () => {
     /** What the bond tool presses at `point`, as the canvas resolves it: the hover's target, then the drawn letter under it. */
     const pressed = (document: ReturnType<typeof dimer>["document"], point: { x: number; y: number }) => {
       const target = nativeMoleculeCanvasHoverTarget(document, point);
-      return nativeLabelPressTarget(document.pages[0]!, point, target) ?? (target?.kind === "bond" ? target : undefined);
+      return nativeLabelPressTarget(document.pages[0]!, point, target, STORED_MODEL_HIT_SCREEN_PX) ?? (target?.kind === "bond" ? target : undefined);
     };
     const middleOf = (molecule: MoleculeObject, bondId: string) => {
       const bond = molecule.bonds.find(({ id }) => id === bondId)!;

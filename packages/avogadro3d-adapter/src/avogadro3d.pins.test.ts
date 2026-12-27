@@ -30,7 +30,7 @@ describe("vendored Avogadro 3D module pins", () => {
       PINNED_EMSCRIPTEN_VERSION,
       PINNED_EIGEN_VERSION,
       PINNED_EIGEN_TARBALL_SHA256,
-      "50523113613"
+      "51684825261"
     ]) {
       expect(buildDoc).toContain(value);
     }

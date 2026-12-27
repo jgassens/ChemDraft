@@ -92,8 +92,8 @@ export interface ShellCommandOptions {
   /** The uncustomized command catalog. The live registry still supplies toolbar launchers. */
   paletteCommands?: readonly CommandSpec[];
   /**
-   * Commands this build cannot run for the whole session (`sessionUnavailableCommandIds`, e.g.
-   * Interactive 3D without a runnable 3D sidecar). They are left out, never listed disabled.
+   * Commands this build cannot run for the whole session (`sessionUnavailableCommandIds`).
+   * They are left out, never listed disabled.
    */
   unavailableCommandIds?: ReadonlySet<string>;
 }
@@ -106,6 +106,8 @@ export interface CommandSpec extends CommandDefinition {
   shortcut?: string;
   shortcutLabel?: string;
   disabledReason?: string;
+  /** Context-menu checkmark, for mutually exclusive display choices. */
+  checked?: boolean;
 }
 
 export type SelectionNudgeDirection = "left" | "right" | "up" | "down";
@@ -214,6 +216,8 @@ export const structureCleanupCommandId = "structure.cleanup2d";
 export const convertTextToAtomLabelCommandId = "text.convertToAtomLabel";
 export const structureSpin3dCommandId = "structure.spin3d";
 export const structureInteractive3dCommandId = "structure.openInteractive3d";
+/** Draw 3D View: a new drawing from the angle the selected molecule's stored 3D model stands at now. */
+export const structureDrawModel3dViewCommandId = "structure.model3d.drawView";
 export const structureCleanup3dCommandId = "structure.cleanup3d";
 export const structureRotate3dCommandId = "structure.rotate3d";
 export const ringInspectorToolsetId = "core.ringInspector";

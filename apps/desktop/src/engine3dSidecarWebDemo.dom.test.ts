@@ -179,13 +179,13 @@ describe("Interactive 3D in the browser demo", () => {
       expect(worker!.requests()).toEqual(["createSession"]);
     }, 30_000);
 
-  it("is on neither the toolbar nor the menu of the ordinary browser build, and starts nothing there", async () => {
+  it("is the 3D Workshop on the toolbar and menu of the ordinary browser build, and opens no old window there", async () => {
     demo.on = false;
     await mount();
     expect(container.querySelector('[data-floating-palette] [data-command-id="structure.spin3d"]')).not.toBeNull();
-    expect(toolbarButton()).toBeNull();
+    expect(toolbarButton()).not.toBeNull();
     await openStructureMenu();
-    expect(offered()).toEqual([]);
+    expect(menuItem()?.textContent).toContain("3D Workshop");
     await act(async () => {
       window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: structureInteractive3dCommandId } }));
       await vi.dynamicImportSettled();

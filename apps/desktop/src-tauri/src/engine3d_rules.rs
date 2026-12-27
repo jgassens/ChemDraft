@@ -1,6 +1,6 @@
-//! The pure rules behind `engine3d_status`: which build targets offer Interactive 3D, and which
-//! engine switches the shell hands to each WebAssembly worker. The shell holds the one copy of the
-//! availability rule; the Structure menu and the webview both read it from here.
+//! The pure rules behind `engine3d_status`: which build targets can pull atoms with the engine, and
+//! which switches the shell hands to each WebAssembly worker. The 3D Workshop itself is available on
+//! every target because its models also turn without the engine.
 
 use std::collections::BTreeMap;
 
@@ -14,8 +14,8 @@ pub(crate) const ENGINE3D_SWITCH_ENV_VARS: [&str; 4] = [
     "CHEMDRAFT_ENGINE3D_ANNEAL_SETTLE",
 ];
 
-/// Interactive 3D runs on the built-in module on every build target except aarch64 Linux, which
-/// keeps it hidden (owner's answer, 2026-12-09).
+/// Atom pulling runs on the built-in module on every build target except aarch64 Linux. Turning a
+/// Workshop model does not use the module and remains available there.
 pub(crate) fn interactive3d_available_for_target(target_triple: &str) -> bool {
     target_triple != "aarch64-unknown-linux-gnu"
 }
@@ -36,7 +36,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interactive3d_is_hidden_only_on_aarch64_linux() {
+    fn atom_pull_engine_is_unavailable_only_on_aarch64_linux() {
         assert!(!interactive3d_available_for_target(
             "aarch64-unknown-linux-gnu"
         ));

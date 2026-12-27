@@ -174,7 +174,7 @@ describe("Spin 3D flatten status explains an omitted dashed bond", () => {
 
     const message = `V2000 has no coordination bond type: the dashed bond between "NH3" and ${partnerName} is left out of the stored copy, ` +
       "which lists them as separate fragments so both keep their hydrogens. The drawing keeps the bond.";
-    expect(status()).toBe(`Flattened perspective with 1 warning(s): stored-structure-lossy — ${message}`);
+    expect(status()).toBe(`Flattened to a 2D perspective — ${message}`);
   });
 
   it("does not append an omitted-bond note when only an atom label contains its wording", async () => {
@@ -184,7 +184,10 @@ describe("Spin 3D flatten status explains an omitted dashed bond", () => {
     expect(moleculeOf(document).bonds.some(bond => bond.display?.bondStyle === "dashed")).toBe(false);
 
     await openAndFlatten(document);
-    expect(status()).toBe("Flattened perspective with 1 warning(s): stored-structure-lossy");
+    // The label's own warning, with one end mark; no note about a dashed bond.
+    expect(status()).toBe("Flattened to a 2D perspective — Atom label \"dashed bond left out of the stored copy\" is not an element " +
+      "symbol; written as a dummy atom (*) — the label's group is not represented in the molfile.");
+    expect(status()).not.toContain("V2000 has no coordination bond type");
   });
 
   it("leaves a plain molecule's successful flatten status unchanged", async () => {

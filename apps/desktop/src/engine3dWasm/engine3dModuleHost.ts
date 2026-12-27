@@ -11,13 +11,16 @@
  * One batch is in the worker at a time; the rest wait here, in order. Because the engine relaxes a
  * little on every drag update, a skipped frame can change the settled shape: a held updateDrag
  * batch is replaced by a newer one only while a reply has been outstanding for over 250 ms, and
- * each replacement is counted and logged.
+ * each replacement is counted and logged. An optimizeStep is never replaced: each is answered, so a
+ * caller that asks for the next only once the last is answered has at most one waiting here.
  *
  * Every output carries a `seq`, so the reducer can tell an older one from a newer one whatever order
  * the caller applies them in: a reply's is its batch's number; an output with no reply repeats the
  * newest number already handed out (the reducer drops it as not newer, which loses nothing); and an
  * output of the ended session is numbered above every batch the session ever posted, so no older
  * output, empty or not, can reopen it.
+ *
+ * An output whose replies all say how long the engine worked on them carries the sum as `engineMs`.
  *
  * Times come from a monotonic clock. The deadline is checked whenever the session is touched (a
  * reply, a send, a poll), not only when its timer runs, so a reply that arrives overdue is never
@@ -104,7 +107,7 @@ interface ModuleSession {
   readonly worker: Worker;
   readonly write?: (text: string) => void;
   /** Replies not yet handed to a caller, in `seq` order. */
-  replies: { seq: number; lines: string[] }[];
+  replies: { seq: number; lines: string[]; engineMs?: number }[];
   /** The newest reply `seq` handed to a caller; 0 before the first. */
   delivered: number;
   unreadLines: number;
@@ -176,9 +179,11 @@ export function createEngine3dModuleTransport({
 
   const drain = (session: ModuleSession): Engine3dSidecarSessionOutput => {
     const stdoutLines: string[] = [];
+    let engineMs: number | undefined = session.replies.length ? 0 : undefined;
     for (const reply of session.replies) {
       stdoutLines.push(...reply.lines);
       session.delivered = reply.seq;
+      engineMs = engineMs === undefined || reply.engineMs === undefined ? undefined : engineMs + reply.engineMs;
     }
     // Ended: above every batch posted, so no output of the open session can follow it.
     const seq = session.ended ? session.posted + 1 : session.delivered;
@@ -193,6 +198,7 @@ export function createEngine3dModuleTransport({
       stderr,
       exited: session.ended !== undefined,
       seq,
+      ...(engineMs === undefined ? {} : { engineMs }),
       ...(session.ended?.timedOut ? { timedOut: true } : {})
     };
   };
@@ -284,6 +290,7 @@ export function createEngine3dModuleTransport({
     }
     const lines = Array.isArray(data.lines) ? data.lines.map(String) : [];
     const diagnostics = typeof data.diagnostics === "string" ? data.diagnostics.slice(0, ENGINE3D_MAX_DIAGNOSTIC_CHARS) : "";
+    const engineMs = typeof data.engineMs === "number" && Number.isFinite(data.engineMs) && data.engineMs >= 0 ? data.engineMs : undefined;
     session.write?.(`reply ${batch.seq} after ${Math.round(now() - (batch.postedAt ?? now()))} ms`);
     if (session.unreadLines + lines.length > ENGINE3D_MAX_UNREAD_LINES) {
       end(session, ENGINE3D_TOO_MANY_UNREAD_LINES);
@@ -301,7 +308,7 @@ export function createEngine3dModuleTransport({
         if (line) session.write(`stderr: ${engine3dLogText(line)}`);
       }
     }
-    session.replies.push({ seq: batch.seq, lines });
+    session.replies.push({ seq: batch.seq, lines, ...(engineMs === undefined ? {} : { engineMs }) });
     session.unreadLines += lines.length;
     session.unreadBytes += bytes;
     session.stderr = appendText(session.stderr, diagnostics);

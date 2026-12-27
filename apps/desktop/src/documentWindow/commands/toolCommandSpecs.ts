@@ -1,5 +1,6 @@
 import type { ChemDraftDocument, MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
 import { atomDrawnHydrogenCount, nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
+import { storedModelHiddenMarkIds } from "@chemdraft/document-workflow-core";
 import type { MechanismArrowEndpoint, NativeElectronMarkSpec } from "../../documentWorkflow";
 import type { ClientPoint } from "../types/canvasTypes";
 
@@ -19,8 +20,11 @@ export function chargeMarkEndpointAtPoint(
   point: ClientPoint
 ): MechanismArrowEndpoint | undefined {
   const hitPaddingPx = 4;
-  const mark = document.pages[0]?.objects.find((object) =>
-    object.type === "electron-mark" &&
+  const objects = document.pages[0]?.objects ?? [];
+  // A mark left out with a drawing shown as its 3D model alone is not drawn, so not a target.
+  const hidden = storedModelHiddenMarkIds(objects);
+  const mark = objects.find((object) =>
+    object.type === "electron-mark" && !hidden.has(object.id) &&
     point.x >= object.x - hitPaddingPx && point.x <= object.x + object.width + hitPaddingPx &&
     point.y >= object.y - hitPaddingPx && point.y <= object.y + object.height + hitPaddingPx
   );

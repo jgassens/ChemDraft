@@ -85,6 +85,7 @@ export const toolbarAssetNames = [
   "Custom_Shape",
   "Custom_Shape2",
   "Custom_Spin_3D",
+  "Custom_3D_Workshop",
   "Custom_Square_Bracket",
   "Custom_Structure_Cleanup",
   "Custom_Structure_Cleanup_3D",

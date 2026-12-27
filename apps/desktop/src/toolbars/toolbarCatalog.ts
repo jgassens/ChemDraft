@@ -3,9 +3,30 @@ import {
   isValidToolsetCommandId
 } from "@chemdraft/toolset-registry";
 import type { CommandDefinition } from "@chemdraft/plugin-host";
-import { allPaletteCommands, type CommandSpec } from "../commands";
+import { interactive3dName } from "../appMenu";
+import { allPaletteCommands, structureInteractive3dCommandId, type CommandSpec } from "../commands";
 import { createDesktopToolsetRegistry, desktopToolsets, desktopToolsetRegistry, PLUGIN_COMMAND_WITHOUT_HANDLER, type DesktopToolsetDefinition, type DesktopToolsetRegistry } from "../toolsets";
 import { SHELL_COMMAND_IDS } from "../shellCommandIds";
+import { WEB_DEMO } from "../webDemo/flag";
+
+// The old window had no toolbar picture of its own, so the demo drops the Workshop's too.
+function demoCommands(commands: CommandSpec[]): CommandSpec[] {
+  return commands.map(command => command.id === structureInteractive3dCommandId
+    ? { ...command, title: interactive3dName(), assetName: undefined } : command);
+}
+
+/** The demo's toolbars, including buttons a saved layout added, under the old window's name. */
+function demoRegistry(registry: DesktopToolsetRegistry): DesktopToolsetRegistry {
+  const title = interactive3dName();
+  return new ToolsetRegistry(registry.listToolsets().map((toolset): DesktopToolsetDefinition => ({
+    ...toolset,
+    groups: toolset.groups.map(group => ({
+      ...group,
+      items: group.items.map(item => item.commandId === structureInteractive3dCommandId
+        ? { ...item, title, label: title, assetName: undefined, tooltip: { ...item.tooltip, title } } : item)
+    }))
+  })));
+}
 
 /**
  * The data brain for toolbars: it composes the effective toolset set from three inputs —
@@ -32,6 +53,7 @@ export interface ToolbarCatalog {
 export function createToolbarCatalog(): ToolbarCatalog {
   let pluginToolsets: readonly DesktopToolsetDefinition[] = [];
   let baseCommands = allPaletteCommands(desktopToolsetRegistry);
+  if (WEB_DEMO) baseCommands = demoCommands(baseCommands);
   let additionalCommandIds = SHELL_COMMAND_IDS;
   let layoutState: unknown;
   let warningList: readonly string[] = [];
@@ -44,7 +66,7 @@ export function createToolbarCatalog(): ToolbarCatalog {
       console.warn(warning);
     });
     warningList = warnings;
-    return registry;
+    return WEB_DEMO ? demoRegistry(registry) : registry;
   };
 
   let snapshot = build(layoutState);
@@ -81,6 +103,7 @@ export function createToolbarCatalog(): ToolbarCatalog {
         });
       }
       baseCommands = [...commandsById.values()];
+      if (WEB_DEMO) baseCommands = demoCommands(baseCommands);
       additionalCommandIds = new Set([...SHELL_COMMAND_IDS, ...pluginCommandIds]);
       rebuild(layoutState);
     },

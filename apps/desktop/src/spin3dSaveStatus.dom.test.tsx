@@ -80,7 +80,7 @@ describe.each(["macos", "windows"] as const)("Save with the Spin 3D view open (%
     vi.mocked(invoke).mockReset();
     saved.writeFile.mockReset().mockResolvedValue();
     saved.saveDialog.mockReset().mockResolvedValue("/tmp/spin-save.chemdraft");
-    window.history.replaceState(null, "", "/?agentBridge=1");
+    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);

@@ -5,9 +5,10 @@ import type { RdkitGenerate3DConformerOptions } from "@chemdraft/rdkit-adapter";
 import type { Spin3dEnginePreference } from "./spin3dSettings";
 import type { Spin3dTraceEvent } from "./conformerDebug";
 import { qualityRefineIterationsFor } from "./spin3dRefineCaps";
+import type { HydrogenPlacement } from "./chemistry3d/hydrogens";
 
 export interface ConformerWorkRequest {
-  kind: "generate" | "refine-workspace-seed" | "prefetch" | "warmup" | "cancel";
+  kind: "generate" | "refine-workspace-seed" | "prefetch" | "warmup" | "cancel" | "place-hydrogens";
   id: number;
   molfile?: string;
   originalAtomCount?: number;
@@ -20,6 +21,8 @@ export interface ConformerWorkRequest {
   enginePreference?: Spin3dEnginePreference;
   /** A Workspace seed is eligible for refinement only if it matches the cached embed. */
   workspaceSeed?: Float64Array;
+  /** `place-hydrogens`: x, y, z of every atom of `molfile`, in Angstrom. They are read, never moved. */
+  shape?: Float64Array;
 }
 
 export interface ConformerWorkResponse {
@@ -31,8 +34,10 @@ export interface ConformerWorkResponse {
    *  job from the queue (answered with `complete`). A `prefetch` never posts `started`. Every
    *  generate ends with one terminal stage: `refined`, `error`, `complete`, or `embedded`
    *  with a non-ok status; a seed refinement ends with `refined`, `error`, or `complete`. */
-  stage: "started" | "embedded" | "refined" | "error" | "warmed" | "trace" | "complete";
+  stage: "started" | "embedded" | "refined" | "error" | "warmed" | "trace" | "complete" | "hydrogens";
   result?: Generate3DConformerResult;
+  /** `hydrogens`: the answer to `place-hydrogens`; a failed one answers `error` with its message. */
+  hydrogens?: HydrogenPlacement;
   message?: string;
   trace?: Spin3dTraceEvent;
 }

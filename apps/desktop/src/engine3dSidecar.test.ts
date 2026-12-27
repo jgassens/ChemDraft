@@ -16,6 +16,7 @@ import {
 } from "@chemdraft/engine3d-api";
 import * as conformerClient from "./conformerClient";
 import type { ConformerWorkRequest, ConformerWorkResponse } from "./conformerWorkerShared";
+import { createEngine3dReplayTransport, readEngine3dGolden } from "./engine3dReplayTransport";
 import { Spin3dStereoReference } from "./interaction/spin3dStereo";
 import {
   createDefaultEngine3dTransport,
@@ -312,7 +313,7 @@ describe("engine3d sidecar client", () => {
 describe("engine3d sidecar disabled reason", () => {
   const status = (targetTriple: string, patch: Partial<Engine3dSidecarStatus> = {}): Engine3dSidecarStatus => ({
     available: false,
-    protocolVersion: 2,
+    protocolVersion: 3,
     source: "missing",
     bundledBinaryName: "avogadro3d.wasm",
     targetTriple,
@@ -343,7 +344,7 @@ describe("engine3d sidecar disabled reason", () => {
 describe("Interactive 3D status from engine3d_status", () => {
   const shellReply = (targetTriple: string, patch: Record<string, unknown> = {}) => ({
     available: true,
-    protocolVersion: 2,
+    protocolVersion: 3,
     targetTriple,
     logEnabled: false,
     switches: {},
@@ -368,7 +369,7 @@ describe("Interactive 3D status from engine3d_status", () => {
     const status = await statusFor(shellReply("aarch64-unknown-linux-gnu", { available: false }));
     expect(status).toEqual({
       available: false,
-      protocolVersion: 2,
+      protocolVersion: 3,
       source: "missing",
       bundledBinaryName: "avogadro3d.wasm",
       targetTriple: "aarch64-unknown-linux-gnu",
@@ -380,7 +381,7 @@ describe("Interactive 3D status from engine3d_status", () => {
   it("takes availability from the shell: the built-in module", async () => {
     expect(await statusFor(shellReply("x86_64-pc-windows-msvc", { logEnabled: true }))).toEqual({
       available: true,
-      protocolVersion: 2,
+      protocolVersion: 3,
       source: "bundled",
       bundledBinaryName: "avogadro3d.wasm",
       targetTriple: "x86_64-pc-windows-msvc",
@@ -631,3 +632,50 @@ function bestFitPlaneRms(coords: Float64Array): number {
   }
   return Math.sqrt(Math.max(0, Math.min(...covariance.map((row, index) => row[index]))));
 }
+
+describe("the golden replay transport", () => {
+  it("answers no createSession that keeps its seed: the goldens' sessions relaxed theirs", async () => {
+    const golden = readEngine3dGolden("aarch64-apple-darwin", "stereo");
+    const [{ request }] = golden.requests;
+    if (request.type !== "createSession") throw new Error("The golden does not begin with a createSession.");
+    const replay = createEngine3dReplayTransport(golden);
+    const create = (keepSeed?: boolean) => [JSON.stringify({ ...request, input: { ...request.input, keepSeed } })];
+    await expect(replay.start(create(true), {})).rejects.toThrow(/no golden answer for a createSession with keepSeed/);
+    expect(replay.answered("createSession")).toBe(0);
+    await replay.start(create(false), {});
+    expect(replay.answered("createSession")).toBe(1);
+  });
+
+  it("answers a request after dispose with the engine's error, not with the golden's lines", async () => {
+    const golden = readEngine3dGolden("aarch64-apple-darwin", "handshake");
+    const replay = createEngine3dReplayTransport(golden);
+    const lineOf = (type: string) => [JSON.stringify(golden.requests.find(({ request }) => request.type === type)!.request)];
+    const { handle } = await replay.start(lineOf("createSession"), {});
+    await replay.send(handle, lineOf("dispose"));
+    for (const type of ["ping", "commit"]) {
+      const { stdoutLines } = await replay.send(handle, lineOf(type));
+      expect(stdoutLines.map(line => JSON.parse(line)), type).toEqual([
+        expect.objectContaining({ type: "response", ok: false, error: expect.stringContaining("no open session") })
+      ]);
+      expect(replay.answered(type as "ping" | "commit")).toBe(0);
+    }
+  });
+
+  it("leaves the session open after a dispose that names another session", async () => {
+    const golden = readEngine3dGolden("aarch64-apple-darwin", "handshake");
+    const replay = createEngine3dReplayTransport(golden);
+    const requestOf = (type: string) => golden.requests.find(({ request }) => request.type === type)!.request;
+    const { handle } = await replay.start([JSON.stringify(requestOf("createSession"))], {});
+    const stale = await replay.send(handle, [JSON.stringify({ ...requestOf("dispose"), sessionId: "old" })]);
+    expect(stale.stdoutLines.map(line => JSON.parse(line))).toEqual([
+      expect.objectContaining({ type: "response", ok: false, error: expect.stringContaining("no open session") })
+    ]);
+    expect(replay.answered("dispose")).toBe(0);
+    const { stdoutLines } = await replay.send(handle, [JSON.stringify(requestOf("ping"))]);
+    expect(stdoutLines.map(line => JSON.parse(line))).toEqual([
+      expect.objectContaining({ type: "response", ok: true }), expect.objectContaining({ type: "event", eventType: "heartbeat" })
+    ]);
+    const disposed = await replay.send(handle, [JSON.stringify(requestOf("dispose"))]);
+    expect(disposed.stdoutLines.map(line => JSON.parse(line))[0]).toMatchObject({ type: "response", ok: true });
+  });
+});

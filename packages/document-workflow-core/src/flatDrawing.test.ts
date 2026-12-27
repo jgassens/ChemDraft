@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createEmptyDocument, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { createEmptyDocument, mapMoleculesWithFlatDrawings, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   FLAT_DRAWING_DROPPED_CODE, WRITTEN_BEFORE_TILT_CODE, flatDrawingKey, isTilted, moleculeBeforeTilt, openedFlatDrawings,
   withCommittedFlatDrawings, withFlatDrawingMoved, withFlatDrawingOfTilt, withJoinedFlatDrawings, withSettledFlatDrawing, moleculeGraphText, writtenBeforeTiltWarnings
@@ -30,6 +30,17 @@ const pageOf = (...objects: MoleculeObject[]): ChemDraftDocument => {
   return { ...empty, pages: [{ ...empty.pages[0]!, objects }] };
 };
 const only = (document: ChemDraftDocument) => document.pages[0]!.objects[0] as MoleculeObject;
+
+it("the mapper visits only molecules with a flat drawing, including one without an unknown bag", () => {
+  const visited: string[] = [];
+  const plain = { ...chiral("plain"), compatibility: { warnings: [] } } as unknown as MoleculeObject;
+  const document = mapMoleculesWithFlatDrawings(pageOf(plain, tilted("tilted")), molecule => {
+    visited.push(molecule.id);
+    return molecule;
+  });
+  expect(visited).toEqual(["tilted"]);
+  expect(document.pages[0]!.objects[0]).toBe(plain);
+});
 
 describe("the drawing from before the tilt", () => {
   it("is stored with the first tilt, kept by a later one, and dropped by a tilt back onto it", () => {

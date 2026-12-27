@@ -133,7 +133,7 @@ const workerOrigin = "https://app.example";
 const workerUrl = `${workerOrigin}/worker.js`;
 const defaultWasmUrl = `${workerOrigin}/assets/avogadro3d-a05f1250.wasm`;
 const requiredHandshakeTypes = ["createSession", "ping", "commit", "dispose"];
-const expectedProtocolVersion = 2;
+const expectedProtocolVersion = 3;
 // A-06's Vite wrapper appends an export after the glue and depends on this declaration.
 const requiredGlueFirstLinePrefix = "var initAvogadro3dModule = ";
 

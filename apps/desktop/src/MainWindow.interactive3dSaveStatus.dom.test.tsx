@@ -87,7 +87,7 @@ describe.each(["macos", "windows", "linux"] as const)("Save messages with Intera
     saved.writeFile.mockReset().mockResolvedValue();
     saved.saveDialog.mockReset().mockResolvedValue("/tmp/interactive-save.chemdraft");
     heldPoll = undefined;
-    window.history.replaceState(null, "", "/?agentBridge=1");
+    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);

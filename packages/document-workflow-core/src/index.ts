@@ -30,6 +30,7 @@ export * from "./molecule";
 export * from "./liveStereoPerception";
 export * from "./pageConstraint";
 export * from "./pageGrowth";
+export * from "./storedModelPicks";
 export * from "./moleculeSmiles";
 export * from "./drawnStereo";
 export * from "./flatDrawing";

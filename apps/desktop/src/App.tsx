@@ -9,8 +9,11 @@ import {
 } from "./window-manager";
 import { installSecondaryWindowEditHistory } from "./editHistoryRouting";
 import { installBrowserReloadGuard } from "./browserReloadGuard";
+import { parsePluginPanelWindowId } from "./plugins/panelBridge";
+import { forwardPluginPanelEditHistoryCommand } from "./plugins/panelShortcutForward";
 import { acknowledgeFirstPaintOnce } from "./paletteFirstPaint";
 import { runShortcutDefaultMigration } from "./shortcutDefaultMigration";
+import { WEB_DEMO } from "./webDemo/flag";
 
 // The document window mounts only after the one-time shortcut-default migration has resolved the
 // scheme and put it in the webview cache (or, where it must not persist, in memory for this launch),
@@ -22,6 +25,7 @@ const PaletteWindow = lazy(() => import("./PaletteWindow").then(m => ({ default:
 const PalettePopoverWindow = lazy(() => import("./PalettePopoverWindow").then(m => ({ default: m.PalettePopoverWindow })));
 const PaletteTooltipWindow = lazy(() => import("./PaletteTooltipWindow").then(m => ({ default: m.PaletteTooltipWindow })));
 const PluginPanelWindow = lazy(() => import("./plugins/PluginPanelWindow").then(m => ({ default: m.PluginPanelWindow })));
+const Workshop3dPanelWindow = lazy(() => import("./documentWindow/workshop3d/Workshop3dPanelWindow").then(m => ({ default: m.Workshop3dPanelWindow })));
 const Spin3dDebuggerWindow = lazy(() => import("./Spin3dDebuggerWindow").then(m => ({ default: m.Spin3dDebuggerWindow })));
 const PreferencesWindow = lazy(() => import("./PreferencesWindow").then(m => ({ default: m.PreferencesWindow })));
 const BrowserAboutWindow = lazy(() => import("./about/AboutWindow").then(m => ({ default: m.BrowserAboutWindow })));
@@ -56,7 +60,9 @@ export function App({ listenForAppHandoff }: { listenForAppHandoff?: ListenForAp
   if (secondaryWindow) {
     return (
       <Suspense fallback={null}>
-        <SecondaryWindowEditHistory />
+        <SecondaryWindowEditHistory
+          forwardToMain={isWorkshop3dPanelRoute() ? forwardPluginPanelEditHistoryCommand : routeToolsetCommand}
+          controlsKeepSelectAll={isWorkshop3dPanelRoute()} />
         {secondaryWindow}
       </Suspense>
     );
@@ -67,11 +73,17 @@ export function App({ listenForAppHandoff }: { listenForAppHandoff?: ListenForAp
 
 /**
  * Edit ▸ Undo / Redo reach whichever window is key. Here that is a secondary window: undo its own
- * focused text field, or hand the command to the main window's document history.
+ * focused text field, or hand the command to the main window's document history. Panel windows may
+ * not route toolset commands: the 3D Workshop's window forwards over its panel shortcut event instead
+ * (its sliders, lists and check boxes keep Select All); other plugin panels call the toolset route, which
+ * refuses a panel window, so there the command does nothing.
  */
-function SecondaryWindowEditHistory({ dialog = false }: { dialog?: boolean }): null {
+function SecondaryWindowEditHistory({ dialog = false, forwardToMain = routeToolsetCommand, controlsKeepSelectAll = false }: {
+  dialog?: boolean; forwardToMain?: (commandId: string) => Promise<void>; controlsKeepSelectAll?: boolean;
+}): null {
   useEffect(() => installBrowserReloadGuard(), []);
-  useEffect(() => installSecondaryWindowEditHistory({ forwardToMain: dialog ? () => {} : routeToolsetCommand }), [dialog]);
+  useEffect(() => installSecondaryWindowEditHistory({ forwardToMain: dialog ? () => {} : forwardToMain, controlsKeepSelectAll }),
+    [dialog, forwardToMain, controlsKeepSelectAll]);
   return null;
 }
 
@@ -124,10 +136,18 @@ function secondaryWindowContent(): ReactElement | undefined {
 
   const pluginPanelId = pluginPanelRouteId();
   if (pluginPanelId) {
+    if (isWorkshop3dPanelRoute()) return <Workshop3dPanelWindow />;
     return <PluginPanelWindow panelId={pluginPanelId} />;
   }
 
   return undefined;
+}
+
+/** The 3D Workshop's settings window: a core panel in a plugin-panel window, with that window's capability. */
+function isWorkshop3dPanelRoute(): boolean {
+  const pluginPanelId = pluginPanelRouteId();
+  const identity = pluginPanelId ? parsePluginPanelWindowId(pluginPanelId) : undefined;
+  return !WEB_DEMO && identity?.pluginId === "core.workshop3d" && identity.panelId === "settings";
 }
 
 function pluginPanelRouteId(): string | undefined {

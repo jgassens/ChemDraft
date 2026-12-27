@@ -3,10 +3,11 @@ import { listenCurrentWindowEvent } from "../window-manager/tauriEvents";
 import { isScrollOwnerPress } from "../window-manager/scrollOwnerPress";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { createDesktopShortcutRegistry, detectDesktopShortcutPlatform } from "../keyboardShortcuts";
-import { isTextEditingElement } from "../editHistoryRouting";
+import { isNoTextControl, isTextEditingElement } from "../editHistoryRouting";
 import { isDocumentWindowCommandId } from "../windowCommands";
 import { isDisabledPaletteTypingKey, isPendingPaletteEditingKey, listenPaletteClickPending } from "../palettePendingKeys";
 import { keepsSelectMenuOpen, opensDropdownMenu } from "./selectMenuFocus";
+import { forwardPluginPanelShortcut } from "./panelShortcutForward";
 
 /** Form controls borrow the keyboard; command buttons never do. Labels count as their control. */
 export function panelEditableControl(target: EventTarget | null, includeDisabled = false): HTMLElement | undefined {
@@ -598,6 +599,34 @@ function panelTabStops(shell: HTMLElement): (HTMLElement | SVGElement)[] {
     });
 }
 
+export interface PluginPanelInputFocusOptions {
+  /**
+   * Undo, Redo and Save pressed on a slider, single drop-down list, check box or radio button go to the
+   * drawing; every other key stays with the control. Only the 3D Workshop's window sets this: in a plugin
+   * panel, a selection in the report owns the keys on purpose, and those panels keep their behavior.
+   */
+  nonTextControlShortcuts?: boolean;
+}
+
+const MODIFIER_KEYS = ["Shift", "Control", "Alt", "Meta", "AltGraph", "OS"];
+/** What a control that holds no text hands to the drawing. Cut, Copy, Paste and Select All mean the control. */
+const BESIDE_CONTROL_COMMANDS = new Set(["edit.undo", "edit.redo", "document.save"]);
+
+/** A Ctrl or Cmd chord on a control that holds no text, so that no chord edits it. */
+function isShortcutBesideControl(control: HTMLElement, event: KeyboardEvent): boolean {
+  // AltGr reports Ctrl+Alt on Windows; it types a character and is never a shortcut.
+  return isNoTextControl(control) && (event.ctrlKey || event.metaKey) && !event.getModifierState?.("AltGraph") &&
+    !MODIFIER_KEYS.includes(event.key) && !["Escape", "Enter", "Tab"].includes(event.key);
+}
+
+/** The registry ignores form-control targets. A copy of the key with no target reads as pressed beside it. */
+function besideControlEvent(event: KeyboardEvent): KeyboardEvent {
+  return new KeyboardEvent("keydown", {
+    key: event.key, code: event.code, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
+    altKey: event.altKey, shiftKey: event.shiftKey, repeat: event.repeat
+  });
+}
+
 /** WebKitGTK reports Shift+Tab as an unidentified key with the Tab code. */
 function isWrapTabKey(event: KeyboardEvent, platform: ShortcutPlatform): boolean {
   return event.key === "Tab" ||
@@ -612,7 +641,8 @@ export function installPluginPanelInputFocus(
   subscribeFocus: (listener: (event: NativePanelFocusEvent) => void) => Promise<() => void> = listenNativePanelFocus,
   shortcuts?: PanelShortcutHandler,
   /** Where true, Tab from the last stop goes to the first and Shift+Tab from the first to the last. */
-  wrapTab: () => boolean = () => false
+  wrapTab: () => boolean = () => false,
+  options: PluginPanelInputFocusOptions = {}
 ): () => void {
   if (requestFocus === requestNativeInputFocus && isDesktopRuntime()) {
     void registerNativeInputFocus().catch((error: unknown) =>
@@ -677,11 +707,8 @@ export function installPluginPanelInputFocus(
   const shortcutHandler = shortcuts ?? {
     resolve: (event: KeyboardEvent) => registry?.resolve(event),
     forward: (commandId: string, event?: KeyboardEvent) => {
-      void import("@tauri-apps/api/core").then(({ invoke }) =>
-        invoke("plugin_panel_event_forward", {
-          event: "chemdraft://plugin-panel-shortcut", payload: { commandId,
-            key: event?.key, metaKey: event?.metaKey ?? false, ctrlKey: event?.ctrlKey ?? false, altKey: event?.altKey ?? false }
-        })).catch((error: unknown) => console.error("Could not forward panel shortcut:", error));
+      void forwardPluginPanelShortcut(commandId, event)
+        .catch((error: unknown) => console.error("Could not forward panel shortcut:", error));
     }
   };
   let unsubscribeCommands: (() => void) | undefined;
@@ -753,7 +780,11 @@ export function installPluginPanelInputFocus(
     const menu = shell.querySelector('[role="menu"][data-plugin-panel-input-menu="true"]');
     const reload = event.key === "F5" || event.key === "BrowserRefresh" ||
       (!event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r");
-    if (reload && (control || menu || hasReportSelection())) {
+    // Undo, Redo or Save goes on below like a key pressed beside the control, and is forwarded at most once there.
+    const besideCommand = control && options.nonTextControlShortcuts && isShortcutBesideControl(control, event)
+      ? shortcutHandler.resolve(besideControlEvent(event)) : undefined;
+    const besideControl = besideCommand !== undefined && BESIDE_CONTROL_COMMANDS.has(besideCommand);
+    if (reload && ((control && !besideControl) || menu || hasReportSelection())) {
       event.preventDefault();
       return;
     }
@@ -761,7 +792,7 @@ export function installPluginPanelInputFocus(
     if ((platform === "macos" && event.metaKey && event.key.toLowerCase() === "w") ||
       (platform === "windows" && event.altKey && event.key === "F4")) return;
     if (menu) return;
-    if (control) {
+    if (control && !besideControl) {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -824,7 +855,7 @@ export function installPluginPanelInputFocus(
       if (reload) event.preventDefault();
       return;
     }
-    const commandId = shortcutHandler.resolve(event);
+    const commandId = besideControl ? besideCommand : shortcutHandler.resolve(event);
     if (commandId && commandId !== "document.closeTab" && !commandId.startsWith("document.closeTab.")) {
       event.preventDefault();
       if (shortcuts) shortcuts.forward(commandId);

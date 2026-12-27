@@ -20,6 +20,8 @@ const KILL_GRACE_MS = 3_000;
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const ENGINE_NAME = "avogadro3d-wasm";
 const ENGINE_VERSION = "engine3d-module-1";
+/** Engine3DProtocolVersion in packages/engine3d-api. */
+export const MODULE_PROTOCOL_VERSION = 3;
 
 /** The session the handshake creates; every message the module writes back must carry it. */
 export const MODULE_HANDSHAKE_SESSION = "module-check";
@@ -36,7 +38,7 @@ const ETHANOL_MOLFILE = [
 /** The four requests, one protocol line each. */
 export function moduleHandshakeRequests() {
   const request = (requestId, type, extra = {}) =>
-    JSON.stringify({ protocolVersion: 2, requestId, sessionId: MODULE_HANDSHAKE_SESSION, type, ...extra });
+    JSON.stringify({ protocolVersion: MODULE_PROTOCOL_VERSION, requestId, sessionId: MODULE_HANDSHAKE_SESSION, type, ...extra });
   return [
     request("check-create", "createSession", {
       input: {
@@ -64,7 +66,7 @@ const coordinatesFor = (atomIds) => (value) => isRecord(value) &&
 
 /**
  * The module's stdout as the app reads it (packages/engine3d-api parseEngine3DMessageLine): one
- * protocol-version-2 JSON object per newline-terminated line, each a response or an event for this
+ * JSON object of the current protocol version per newline-terminated line, each a response or an event for this
  * session. Returns the messages, or the first problem.
  */
 function parseModuleMessages(stdout) {
@@ -77,7 +79,9 @@ function parseModuleMessages(stdout) {
     let message;
     try { message = JSON.parse(line); } catch { return bad("is not JSON"); }
     if (!isRecord(message)) return bad("is not a JSON object");
-    if (message.protocolVersion !== 2) return bad(`has protocolVersion ${JSON.stringify(message.protocolVersion)}, not 2`);
+    if (message.protocolVersion !== MODULE_PROTOCOL_VERSION) {
+      return bad(`has protocolVersion ${JSON.stringify(message.protocolVersion)}, not ${MODULE_PROTOCOL_VERSION}`);
+    }
     if (message.type !== "response" && message.type !== "event") return bad(`has type ${JSON.stringify(message.type)}, not response or event`);
     if (typeof message.requestId !== "string" || message.requestId === "") return bad("has no requestId");
     if (message.sessionId !== MODULE_HANDSHAKE_SESSION) {
