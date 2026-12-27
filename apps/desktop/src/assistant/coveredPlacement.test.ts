@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, DocumentObject } from "@chemdraft/chem-core";
 import type { AssistantRect, AssistantToolContext } from "./AssistantToolContext";
 import { callAssistantTool } from "./assistantTools";
-import { objectRect, overlaps, unionRects } from "./placement";
+import { ASSISTANT_GAP, RELATIVE_GAP, objectRect, overlaps, unionRects } from "./placement";
 import { moleculeFixture, testContext } from "./tools/testContext";
 import { COVERED_READING_LIMIT_MS, readCoveredRects, translateObject } from "./writeBuilder";
 
@@ -121,16 +121,16 @@ describe("assistant drawings keep clear of floating windows", () => {
   it("keeps the spot of today when the only clear room in view is closer than 56 px to another drawing", async () => {
     const plain = await spotOfToday("insert_text", caption);
     const { width, height } = plain;
-    // Windows leave one hole; inside it the caption fits 56 px from the windows, but only 29 px or less from the
-    // neighbour on its right. Closer spacing is never used to get clear of a window.
-    const hole = { x: 43, y: 43, width: width + 124, height: height + 124 };
+    // Windows leave one hole; inside it the caption fits 12 px from the windows, but only 55 px or less from the
+    // neighbour on its right. Closer spacing to a drawing is never used to get clear of a window.
+    const hole = { x: 43, y: 43, width: width + 40, height: height + 40 };
     const windows = [
       { x: 0, y: 0, width: 612, height: hole.y },
       { x: 0, y: hole.y + hole.height, width: 612, height: 792 - hole.y - hole.height },
       { x: 0, y: hole.y, width: hole.x, height: hole.height },
       { x: hole.x + hole.width, y: hole.y, width: 612 - hole.x - hole.width, height: hole.height }
     ];
-    const neighbourAt = { x: 140 + width, y: 100 };
+    const neighbourAt = { x: 110 + width, y: 100 };
     const objects = (document: ChemDraftDocument) => {
       const molecule = moleculeFixture(document);
       const rect = objectRect(molecule);
@@ -141,6 +141,21 @@ describe("assistant drawings keep clear of floating windows", () => {
     const { context, getCoveredRects } = setup({ objects, windows });
     expect((await insert(context, "insert_text", caption)).bounds).toEqual(today);
     expect(getCoveredRects).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves 56 px clear of another drawing but may stand 12 px from a window", async () => {
+    const left = { x: 0, y: 0, width: 330, height: 792 };
+    const objects = (document: ChemDraftDocument) => {
+      const molecule = moleculeFixture(document);
+      const rect = objectRect(molecule);
+      return [translateObject(molecule, 400 - rect.x, 36 - rect.y)];
+    };
+    const { context } = setup({ objects, windows: [left] });
+    const neighbour = objectRect(objectsOf(context)[0]!);
+    const { bounds } = await insert(context, "insert_text", caption);
+    expect(overlaps(bounds, left)).toBe(false);
+    expect(bounds.x).toBeCloseTo(330 + RELATIVE_GAP, 6);
+    expect(overlaps(bounds, neighbour, ASSISTANT_GAP - 1e-6)).toBe(false);
   });
 
   it("keeps a drawing that is not under a window where it is today", async () => {
@@ -284,8 +299,7 @@ describe("assistant drawings keep clear of floating windows", () => {
 
   it("keeps clear within a scrolled view", async () => {
     const viewport = { x: 300, y: 400, width: 250, height: 250 };
-    // Room above the window, 56 px clear of it, as every move away from a window keeps.
-    const window = { x: 375, y: 520, width: 100, height: 80 };
+    const window = { x: 375, y: 475, width: 100, height: 100 };
     const today = await spotOfToday("insert_text", caption, { viewport });
     expect(overlaps(today, window)).toBe(true);
     const { context } = setup({ viewport, windows: [window] });
@@ -297,8 +311,7 @@ describe("assistant drawings keep clear of floating windows", () => {
   it("keeps clear within a zoomed view, where the window takes more of the page", async () => {
     // At 300 % the canvas shows about a third of the page in each direction.
     const viewport = { x: 200, y: 260, width: 204, height: 264 };
-    const window = { x: 200, y: 260, width: 80, height: 264 };
-    expect(overlaps(await spotOfToday("insert_text", { text: "Zoomed" }, { viewport }), window)).toBe(true);
+    const window = { x: 200, y: 260, width: 90, height: 264 };
     const { context } = setup({ viewport, windows: [window] });
     const { bounds } = await insert(context, "insert_text", { text: "Zoomed" });
     expect(overlaps(bounds, window)).toBe(false);

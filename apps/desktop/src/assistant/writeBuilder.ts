@@ -282,11 +282,14 @@ function clearOfWindows(page: ChemDraftDocument["pages"][number], occupied: read
   const onPage = intersectRects(viewport, { x: 0, y: 0, width: page.width, height: page.height });
   if (!visible || !onPage) return today;
   const block = unionRects(today.rects);
-  // Only the visible part of the page's content is offered, so a spot found is in view by construction; always
-  // with the full gap, so a window never squeezes a drawing next to its neighbour.
+  // Only the visible part of the page's content is offered, so a spot found is in view by construction. Other
+  // drawings keep the full ASSISTANT_GAP (their rects are grown by the difference); a window, which the user can
+  // move, needs only RELATIVE_GAP. Window rects are never shrunk, so a narrow window cannot vanish.
+  const grow = ASSISTANT_GAP - RELATIVE_GAP;
+  const drawings = occupied.map(rect => ({ x: rect.x - grow, y: rect.y - grow, width: rect.width + 2 * grow, height: rect.height + 2 * grow }));
   const spot = choosePlacement({ page: { ...page, margin: { left: visible.x, top: visible.y,
     right: page.width - visible.x - visible.width, bottom: page.height - visible.y - visible.height } },
-  size: block, occupied: [...occupied, ...covered], preferred: block, gap: ASSISTANT_GAP });
+  size: block, occupied: [...drawings, ...covered], preferred: block, gap: RELATIVE_GAP });
   if (!spot.fits) return today;
   const dx = spot.rect.x - block.x, dy = spot.rect.y - block.y;
   const moved: PagePlacements = { rects: today.rects.map(rect => ({ ...rect, x: rect.x + dx, y: rect.y + dy })), nonFitting: [] };
