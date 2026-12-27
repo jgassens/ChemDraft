@@ -357,9 +357,9 @@ included: they stay in the document window).
   together keep their decisions. With text beside the list, the copy is files when every listed path's name (or path)
   is a whole line of the text; other lines are tolerated beside a file list type, because macOS leaves a gone or
   renamed file out of the list while its name stays in the text. So "see a.png" beside a.png is text, and text that is
-  a `file:` address is text. With text blank, a picture still wins. If the list cannot be read, or nothing is left of
+  a `file:` address is text, unless a file manager's mark (GNOME's or KDE's list; Dolphin under X11 writes only KDE's) shows the address is the copy's own: with every line a `file:` address, the copy is files only when each address names a listed file, and otherwise (a file on another host left out of the list) it is refused whole, never typed. With text blank, a picture still wins. If the list cannot be read, or nothing is left of
   the copy (a Finder copy whose files are all gone, or a copy whose text is only its file URLs' names), the notice is
-  "Nothing on the clipboard can be pasted here. To add a file, drag it onto this window." and never types the names.
+  "Nothing on the clipboard can be pasted here. To add a file, use + or drag it onto this window." and never types the names.
   The document reads the payload first and the file list after it, so a clipboard that changes between the two reads
   gives the newer file list or none.
 - **Every way to paste.** Cmd/Ctrl+V and Shift+Insert are the web view's own paste. On macOS Edit > Paste goes to

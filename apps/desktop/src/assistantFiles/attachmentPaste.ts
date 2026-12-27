@@ -60,9 +60,9 @@ export interface AttachmentPasteEvent {
 }
 
 const attachmentPastes = new WeakMap<OverlayAttachments, Promise<unknown>>();
-export const PASTE_NOTHING = "Nothing on the clipboard can be pasted here. To add a file, drag it onto this window.";
-export const PASTE_READ_FAILURE = "The clipboard couldn't be read. Drag the file onto this window instead.";
-export const PASTE_READ_TOO_SLOW = "The clipboard couldn't be read in time. Drag the file onto this window instead.";
+export const PASTE_NOTHING = "Nothing on the clipboard can be pasted here. To add a file, use + or drag it onto this window.";
+export const PASTE_READ_FAILURE = "The clipboard couldn't be read. Use + or drag the file onto this window instead.";
+export const PASTE_READ_TOO_SLOW = "The clipboard couldn't be read in time. Use + or drag the file onto this window instead.";
 export const PASTE_PICTURE_FAILURE = "The pasted picture couldn't be added.";
 /** A native clipboard read that has not answered by then is given up, and its late answer dropped. */
 export const PASTE_READ_TIMEOUT_MS = 10_000;
@@ -159,10 +159,31 @@ const fileUrls = (payload: ClipboardReadPayload) => payload.textItems.filter(ite
  * name, and only the system resolves it (Rust leaves one whose file is gone out of the list). */
 const isFileReferenceUrl = (url: string) => /^file:\/\/(localhost)?\/\.file\/id=/i.test(url);
 
+/** The file managers' own marks of a copy: GNOME's, and KDE's, which Dolphin under X11 writes without GNOME's. A bare
+ * `text/uri-list`, `public.file-url` or `CF_HDROP` is not one. */
+const FILE_MANAGER_MARKS: readonly string[] = ["x-special/gnome-copied-files", "application/x-kde4-urilist"];
+
+const hasManagerMark = (payload: ClipboardReadPayload) => payload.types.some(type => FILE_MANAGER_MARKS.includes(type));
+
+/** With a file manager's mark, text that holds a `file:` address among other words ("see file:///a.png", an address
+ * beside a line of words) is text the user copied. */
+const isAddressInText = (payload: ClipboardReadPayload, plainText: string) =>
+  hasManagerMark(payload) && plainText.includes("file:") && !isManagerAddresses(payload, plainText);
+
+/** Plain text that is a file manager's own addresses: a file manager's mark, and every line a `file:` address
+ * (X11 file managers offer a copied file's address also as text). Beside any other line it is text. */
+function isManagerAddresses(payload: ClipboardReadPayload, plainText: string): boolean {
+  const lines = textLines(plainText);
+  return hasManagerMark(payload)
+    && lines.length > 0 && lines.every(line => line.startsWith("file:"));
+}
+
 /** A file copied in the file manager: a file URL, with no plain text but that file's name or path. A copied
- * file's plain text is its name; plain text that is itself a `file:` address is text the user copied. */
+ * file's plain text is its name; plain text that is itself a `file:` address is text the user copied, unless a file
+ * manager's mark shows the address is the copy's own (`isManagerAddresses`): that is a file copy, never typed. */
 function isFileCopy(payload: ClipboardReadPayload, plainText: string): boolean {
-  if (plainText.trim().startsWith("file:")) return false;
+  if (isManagerAddresses(payload, plainText)) return true;
+  if (plainText.trim().startsWith("file:") || isAddressInText(payload, plainText)) return false;
   const names = fileUrlNames(payload);
   return names.length > 0 && plainText.trim().length > 0 && onlyFileNames(plainText, names);
 }
@@ -180,11 +201,12 @@ const hasContent = (payload: ClipboardReadPayload) => payload.types.length > 0 |
 
 /** Whether the system clipboard's file list is worth reading, before it is read: text beside a file list (a copied
  * file's text is its name or path, checked against the list once it is read), or a clipboard that would otherwise be
- * refused. Text that is a `file:` address, text without a file list, and a picture keep today's decisions without
- * asking. */
+ * refused. A file manager's own addresses are wanted too. Other text that is a `file:` address, text without a file
+ * list, and a picture keep today's decisions without asking. */
 function fileListWanted(payload: ClipboardReadPayload, meaning: AttachmentClipboardMeaning, decision: AttachmentPasteDecision): boolean {
+  if (isManagerAddresses(payload, meaning.plainText)) return true;
   const text = meaning.plainText.trim();
-  if (text.startsWith("file:")) return false;
+  if (text.startsWith("file:") || isAddressInText(payload, text)) return false;
   if (text.length > 0) return hasFileListType(payload) || fileUrls(payload).length > 0;
   return decision === "none" && hasContent(payload);
 }
@@ -192,7 +214,8 @@ function fileListWanted(payload: ClipboardReadPayload, meaning: AttachmentClipbo
 /** The system clipboard's file list is what was copied. With text beside it, every listed path's name (or path) is a
  * whole line of that text: "see a.png" beside a.png stays text. Other lines are tolerated beside a file-list type,
  * since macOS leaves a copied file that is gone or renamed out of the list while its name stays in the text; without
- * one, every line must name a listed file or a file URL. */
+ * one, every line must name a listed file or a file URL. A file manager's addresses are the exception: every line
+ * must name a listed file, so a copy the list holds only a part of is refused whole by `isFileCopy`. */
 function isFileList(
   files: ClipboardFileList | undefined, payload: ClipboardReadPayload, meaning: AttachmentClipboardMeaning,
   decision: AttachmentPasteDecision
@@ -203,6 +226,7 @@ function isFileList(
   const named = lines.map(lineNames);
   const names = files.entries.map(entry => pathName(entry.path));
   if (!names.every(name => named.some(given => given.includes(name)))) return false;
+  if (isManagerAddresses(payload, meaning.plainText)) return onlyFileNames(meaning.plainText, names);
   return hasFileListType(payload) || onlyFileNames(meaning.plainText, [...names, ...fileUrlNames(payload)]);
 }
 

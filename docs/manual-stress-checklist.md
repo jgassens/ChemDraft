@@ -1420,9 +1420,9 @@ Files (the Overlay Demo, or an Assistant built for plugin API 0.1.32 or later):
   file on another drive or a network share (Windows), and a file deleted after copying it (it is refused, the
   others are added). On macOS copy two files, delete or rename one, then paste: the other is added and no name is
   typed; with both gone the sentence below is shown. Copy text that is more than a file's name ("see a.png" with
-  the file beside it, from an editor that writes both): the text is typed. When the file list cannot be read, or
-  nothing is left of the copy, the sentence is "Nothing on the clipboard can be pasted here. To add a file, drag it
-  onto this window."
+  the file beside it, from an editor that writes both): the text is typed. On Linux, from Dolphin under X11, one file with a space in its name and two files are added, and Copy Location pastes text. When the file list cannot be read, or
+  nothing is left of the copy, the sentence is "Nothing on the clipboard can be pasted here. To add a file, use + or
+  drag it onto this window."
 - Text from a word processor or spreadsheet with a picture beside it pastes as text; white space alone does not win
   over a picture or a file. A structure copied in ChemDraft attaches its picture; SMILES copied from another
   program with a picture beside it pastes as text.
@@ -1432,8 +1432,8 @@ Files (the Overlay Demo, or an Assistant built for plugin API 0.1.32 or later):
   refused with the dropped folder's sentence and nothing in it becomes readable.
 - Paste a large picture or slow clipboard text and press Send at once: Send waits ("Wait until the clipboard has
   been read.") until the text is in the box or the chip is there, then sends it. A read that never answers frees
-  Send after 10 seconds with "The clipboard couldn't be read in time. Drag the file onto this window instead."; a
-  failed read says "The clipboard couldn't be read. Drag the file onto this window instead.", and a picture that
+  Send after 10 seconds with "The clipboard couldn't be read in time. Use + or drag the file onto this window instead."; a
+  failed read says "The clipboard couldn't be read. Use + or drag the file onto this window instead.", and a picture that
   fails while it is added "The pasted picture couldn't be added." Paste twice quickly, also once by key and once by
   Edit > Paste (macOS): the chips keep that order. Click outside ChemDraft, or into the drawing, during a slow text
   paste: nothing is typed and Send is free again. Only HTML or RTF, a damaged picture, or an oversized one ("This

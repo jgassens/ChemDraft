@@ -846,6 +846,82 @@ describe("a file copied in the file manager", () => {
     expect(added()).not.toContain("a.png");
   });
 
+  /** Dolphin under X11: the addresses as plain text (a real space) beside both URI lists (%20, \r\n). */
+  const x11 = (text: string, uriList: string, marks = ["application/x-kde4-urilist", "text/uri-list"]): ClipboardReadPayload => ({
+    types: [...marks, "text/plain", "text/x-moz-url"],
+    textItems: [{ type: "text/uri-list", text: uriList }, { type: "application/x-kde4-urilist", text: uriList },
+      { type: "text/x-moz-url", text: uriList.split("\r\n")[0]! }, { type: "text/plain", text }]
+  });
+  const one = x11("file:///home/me/my one.png", "file:///home/me/my%20one.png\r\n");
+  const two = x11("file:///home/me/a.png\nfile:///home/me/b.pdf\n", "file:///home/me/a.png\r\nfile:///home/me/b.pdf\r\n");
+
+  it("adds a file manager's own address as the file, not as text: Dolphin under X11, one file with a space", async () => {
+    clipboard.read.mockResolvedValue(one);
+    const list = listOf(["/home/me/my one.png"]);
+    clipboard.files.mockResolvedValue(list);
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "files" });
+    expect(clipboard.grant).toHaveBeenCalledExactlyOnceWith(list.list, [0]);
+    expect(added()).toEqual(["my one.png"]);
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["KDE's mark", two],
+    ["GNOME's mark alone", x11("file:///home/me/a.png\nfile:///home/me/b.pdf\n", "", ["x-special/gnome-copied-files"])]
+  ] as const)("adds two addresses in order, whatever text/x-moz-url names: %s", async (_name, copied) => {
+    clipboard.read.mockResolvedValue(copied);
+    const list = listOf(["/home/me/a.png", "/home/me/b.pdf"]);
+    clipboard.files.mockResolvedValue(list);
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "files" });
+    expect(clipboard.grant).toHaveBeenCalledExactlyOnceWith(list.list, [0, 1]);
+    expect(added()).toEqual(["a.png", "b.pdf"]);
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("adds a real name that holds a percent code", async () => {
+    clipboard.read.mockResolvedValue(x11("file:///home/me/a%2520b.png", "file:///home/me/a%2520b.png\r\n"));
+    clipboard.files.mockResolvedValue(listOf(["/home/me/a%20b.png"]));
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "files" });
+    expect(added()).toEqual(["a%20b.png"]);
+  });
+
+  it.each([
+    ["an empty list", () => Promise.resolve(listOf([]))],
+    ["a failed list", () => Promise.reject(new Error("in use"))],
+    ["a list that names another file", () => Promise.resolve(listOf(["/home/me/other.png"]))],
+    ["a list holding only part of the addresses", () => Promise.resolve(listOf(["/home/me/a.png"]))]
+  ] as const)("refuses the whole copy, and types and adds nothing: %s", async (name, list) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const text = name.includes("part")
+      ? x11("file:///home/me/a.png\nfile://server/share/b.png\n", "file:///home/me/a.png\r\nfile://server/share/b.png\r\n")
+      : one;
+    clipboard.read.mockResolvedValue(text);
+    clipboard.files.mockImplementation(list);
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "refused", message: PASTE_NOTHING });
+    expect(clipboard.grant).not.toHaveBeenCalled();
+    expect(add).not.toHaveBeenCalled();
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("types a file: address beside a bare text/uri-list, and does not ask for the list", async () => {
+    clipboard.read.mockResolvedValue(x11("file:///home/me/a.png", "file:///home/me/a.png\r\n", ["text/uri-list"]));
+    clipboard.files.mockResolvedValue(listOf(["/home/me/a.png"]));
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "text", text: "file:///home/me/a.png" });
+    expect(clipboard.files).not.toHaveBeenCalled();
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["see file:///home/me/a.png", "see file:///home/me/a.png"],
+    ["an address beside a line of words", "file:///home/me/a.png\nsome words"]
+  ] as const)("types text beside the mark when it is not only addresses: %s", async (_name, text) => {
+    clipboard.read.mockResolvedValue(x11(text, "file:///home/me/a.png\r\n"));
+    clipboard.files.mockResolvedValue(listOf(["/home/me/a.png"]));
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "text", text });
+    expect(add).not.toHaveBeenCalled();
+    expect(clipboard.grant).not.toHaveBeenCalled();
+  });
+
   it("keeps the existing sentence when the list cannot be read or is empty", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     for (const files of [() => Promise.reject(new Error("in use")), () => Promise.resolve(listOf([]))]) {

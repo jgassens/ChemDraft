@@ -138,7 +138,7 @@ describe("Edit > Paste in an overlay that takes files", () => {
     const add = vi.spyOn(store, "add");
     textarea().focus();
     await choosePaste();
-    expect(store.getSnapshot().notice).toBe("Nothing on the clipboard can be pasted here. To add a file, drag it onto this window.");
+    expect(store.getSnapshot().notice).toBe("Nothing on the clipboard can be pasted here. To add a file, use + or drag it onto this window.");
     expect(added).not.toHaveBeenCalled();
     expect(add).not.toHaveBeenCalled();
   });
@@ -166,7 +166,7 @@ describe("Edit > Paste in an overlay that takes files", () => {
     read.mockRejectedValue(new Error("clipboard busy"));
     textarea().focus();
     await choosePaste();
-    expect(store.getSnapshot().notice).toBe("The clipboard couldn't be read. Drag the file onto this window instead.");
+    expect(store.getSnapshot().notice).toBe("The clipboard couldn't be read. Use + or drag the file onto this window instead.");
   });
 });
 
