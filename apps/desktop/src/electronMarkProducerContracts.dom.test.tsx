@@ -59,7 +59,6 @@ import {
   sameDrawing,
   turnPoint,
   withSelection,
-  type ElectronMarkAdmissionResult,
   type ElectronMarkAngle,
   type ElectronMarkCallback,
   type ElectronMarkEditResult,
@@ -759,13 +758,6 @@ async function observeSpinCommand(w: MountedWindow): Promise<SpinCommandObservat
 
 function previewOf(result: ElectronMarkProducerResult): ElectronMarkPreviewResult {
   if (result.kind !== "preview") throw new TypeError(`${result.action}: expected a preview, got ${result.kind}`);
-  return result;
-}
-
-function admissionOf(result: ElectronMarkProducerResult): ElectronMarkAdmissionResult {
-  if (result.kind !== "admission") {
-    throw new TypeError(`${result.action}: expected an admission, got ${result.kind}${result.kind === "refusal" ? ` (${result.message})` : ""}`);
-  }
   return result;
 }
 

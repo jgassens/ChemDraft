@@ -1097,10 +1097,9 @@ import {
   quatMultiply,
   quatNormalize,
   quatToViewMatrix,
-  type Quaternion,
-  type Vec3
+  type Quaternion
 } from "./interaction/rotation3d";
-import { bondDepthWeights, drawingFittedViewQuaternion, projectSpin, orientedOverlayScale, overlayScale, spinJoinedBondFragments, spinOverlayRotateBox, spinPageDeltaToModel, type ScreenPlacement } from "./interaction/spinOverlay";
+import { bondDepthWeights, drawingFittedViewQuaternion, projectSpin, orientedOverlayScale, overlayScale, spinJoinedBondFragments, spinOverlayRotateBox, type ScreenPlacement } from "./interaction/spinOverlay";
 import { applySpinFragmentArrangement, computeSpinFragmentArrangement, spinBondPairs, type SpinFragmentArrangement } from "./interaction/spinFragmentPlacement";
 import { getConformerWorkerClient } from "./conformerClient";
 import { buildSpin3dFlattenStereoOptions } from "./spin3dFlattenStereoPolicy";
@@ -1210,7 +1209,7 @@ import { PageSvgSurface, editorPageSvgSurfaceIncludesObject } from "./documentWi
 import { type Spin3dState, type SpinCarriedMark, SpinOverlay } from "./documentWindow/canvas/Spin3dOverlayView";
 import { SpinAtomPullView, useSpinAtomPull } from "./atomPull/SpinAtomPullView";
 import { spinPullPointer } from "./atomPull/spinAtomPull";
-import { spinOverlayAtomAt, spinOverlayInsideRotateArea, spinOverlayPagePointAt } from "./interaction/spinOverlayPick";
+import { spinOverlayInsideRotateArea, spinOverlayPagePointAt } from "./interaction/spinOverlayPick";
 import {
   graphicCornerRadiusReadoutValue, graphicGradientHandleStatusName, graphicObjectHasDirectEditChrome, graphicPathEditStatus,
   graphicPathNodeIndexFromEditHandle, isLinearGradientHandleId, isNativeArtLineFamilyGraphic, isSemanticCircularGraphicArc,
@@ -2683,9 +2682,8 @@ export function MainWindow({
   const compoundLayoutSettings = useCompoundLayoutSettings();
   const compoundLayoutsEnabled = compoundLayoutSettings.enabled;
   const structureSearchEnabled = useStructureSearchEnabled();
-  // Whether this build runs the 3D engine is fixed for the life of the process: its status is read once. A
-  // build that can't leaves the 3D command out of every toolbar, menu and gallery
-  // (AGENTS.md §10) instead of listing it disabled for the whole session.
+  // Commands this build can't offer for the whole session, left out of every toolbar, menu and gallery
+  // (AGENTS.md §10) instead of shown disabled. Only the browser demo has any; the 3D Workshop stays in every build.
   const unavailableCommandIds = useSessionUnavailableCommandIds();
   const structureSearchEnabledRef = useRef(structureSearchEnabled);
   structureSearchEnabledRef.current = structureSearchEnabled;

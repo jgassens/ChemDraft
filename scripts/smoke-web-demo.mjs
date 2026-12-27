@@ -879,7 +879,7 @@ async function main() {
       return /could not|failed|unavailable|error/i.test(status) ? `the status line says "${status.slice(0, 120)}"` : true;
     });
 
-    await check("3D Workshop opens from the Structure menu: its panel and model are on the page, the engine settles the shape, and 2D puts the drawing back", async () => {
+    await check("3D Workshop opens from the Structure menu: its panel and model are on the page, the engine settles the shape, and 2D puts the drawing back from 3D alone and from Both", async () => {
       await page.waitFor("!document.querySelector('[data-spin3d-overlay]')", { timeout: 10_000, what: "the Spin 3D overlay to go" });
       await chooseMenu(page, "Structure", "3D Workshop");
       await page.waitFor(`!!document.querySelector('${WORKSHOP_PANEL}')`, { timeout: 60_000, what: "the 3D Workshop panel" });
@@ -896,8 +896,15 @@ async function main() {
         await page.click(...point);
         await page.sleep(250);
       };
+      // The Workshop opens a new model in 3D alone (useWorkshop3d.ts); Both folds back by another way.
+      await page.waitFor(`document.querySelector('${WORKSHOP_PANEL} [data-mode="3d"]')?.getAttribute('aria-checked') === 'true'`, { timeout: 5000, what: "the panel to show 3D alone" });
       await choose(`${WORKSHOP_PANEL} [data-mode="2d"]`, "2D button");
-      await page.waitFor("!document.querySelector('[data-workshop3d-live]')", { timeout: 15_000, what: "the 3D model to fold back into the drawing" });
+      await page.waitFor("!document.querySelector('[data-workshop3d-live]')", { timeout: 15_000, what: "the 3D model to fold back into the drawing from 3D alone" });
+      await choose(`${WORKSHOP_PANEL} [data-mode="both"]`, "Both button");
+      await page.waitFor(`!!document.querySelector('${WORKSHOP_MODEL}')?.firstElementChild`, { timeout: 120_000, what: "the 3D model beside the drawing (Both)" });
+      await page.waitFor(`document.querySelector('${WORKSHOP_PANEL} [data-mode="both"]')?.getAttribute('aria-checked') === 'true'`, { timeout: 5000, what: "the panel to show Both" });
+      await choose(`${WORKSHOP_PANEL} [data-mode="2d"]`, "2D button");
+      await page.waitFor("!document.querySelector('[data-workshop3d-live]')", { timeout: 15_000, what: "the 3D model to fold back into the drawing from Both" });
       await choose(`${WORKSHOP_PANEL} [aria-label="Close 3D Workshop"]`, "Close button");
       await page.waitFor(`!document.querySelector('${WORKSHOP_PANEL}')`, { timeout: 5000, what: "the 3D Workshop panel to close" });
       return true;

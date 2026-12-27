@@ -42,8 +42,6 @@ const seed = Float64Array.from(Array.from({ length: 8 }, (_, index) => {
   return [1.5 * Math.cos(angle), 1.5 * Math.sin(angle), 0];
 }).flat());
 const orientation = quatFromAxisAngle([1, 0, 0], 0);
-const positionMap = (ids: string[], coords: Float64Array) => Object.fromEntries(ids.map((id, i) =>
-  [id, { x: coords[3 * i], y: coords[3 * i + 1], z: coords[3 * i + 2] }]));
 
 beforeAll(async () => {
   installDomRdkitLoader();

@@ -798,6 +798,24 @@ describe("pulling an atom in Spin 3D", () => {
     expect(snapshot()).toEqual(before);
   }, 120_000);
 
+  // useSpinAtomPull ends the pull when the window goes; without it the engine's worker would outlive the window.
+  it("ends the pull's session when the window is unmounted in the middle of a pull", async () => {
+    const { fake } = await fakePullEngine();
+    const document = modeled(PENTANE, PENTANE_SEED);
+    await mount(document);
+    const svg = await openSpin();
+    const grab = onPage(document, PENTANE_SEED).atoms[0]!;
+    await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
+    await eventually(() => expect(fake.types()).toContain("createSession"));
+    await act(async () => pointer(svg, "pointermove", grab.sx + 20, grab.sy));
+    await eventually(() => expect(fake.types()).toContain("updateDrag"));
+    expect(fake.stopped).toBe(false);
+    await act(async () => root.unmount());
+    // afterEach unmounts a root of its own.
+    root = createRoot(container);
+    await eventually(() => expect(fake.stopped).toBe(true));
+  }, 120_000);
+
   it.each([1, 0.25])("lights the atom a press would pull, with the cursor for it, at zoom %s, rendering the window for neither", async scale => {
     const { fake } = await fakePullEngine();
     const document = modeled(PENTANE, PENTANE_SEED);

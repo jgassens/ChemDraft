@@ -10,7 +10,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MainWindow } from "../../MainWindow";
 import {
-  applyChargeToolAtNativeAtom, attachSpin3dModelFromConformer, exportPhase4Svg, openNativeDocument, selectDocumentObject
+  applyChargeToolAtNativeAtom, attachSpin3dModelFromConformer, exportPhase4Svg, openNativeDocument, selectDocumentObject,
+  singleMoleculeSelection, uncarriedMarksRefusal
 } from "../../documentWorkflow";
 import { quatFromAxisAngle } from "../../interaction/rotation3d";
 import { DialogCoordinator, DIALOG_HOLDS_DOCUMENT } from "../../dialogs/DialogCoordinator";
@@ -483,6 +484,30 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect(host.sessions.length).toBe(sessions);
     await command("edit.undo");
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.view.rotation).toEqual(first.view.rotation);
+  });
+
+  it("refuses a molecule selected with a mark on another molecule's atom before any 3D model or engine session starts", async () => {
+    const other = molecule("n", 300);
+    const renamed: MoleculeObject = {
+      ...other,
+      atoms: other.atoms.map(atom => ({ ...atom, id: `n${atom.id}` })),
+      bonds: other.bonds.map(bond => ({ ...bond, id: `n${bond.id}`, fromAtomId: `n${bond.fromAtomId}`, toAtomId: `n${bond.toAtomId}` }))
+    };
+    const charged = applyChargeToolAtNativeAtom(drawing([molecule(), renamed], []), -1,
+      { kind: "atom", objectId: "n", atomId: "nc", distanceToPointer: 0 });
+    const markId = charged.pages[0]!.objects.find(item => item.type === "electron-mark")!.id;
+    const initial: ChemDraftDocument = { ...charged, selection: { pageId: "p", objectIds: ["m", markId] } };
+    expect(singleMoleculeSelection(initial)).toStrictEqual({ objectIds: ["m", markId], uncarriedMarkIds: [markId] });
+    await mount(initial);
+    const before = snapshot();
+    await command("structure.openInteractive3d");
+    await act(async () => { await settled(); });
+    expect(status()).toBe(uncarriedMarksRefusal("3D Workshop", 1));
+    expect(host.options).toHaveLength(0);
+    expect(host.sessions).toHaveLength(0);
+    expect(liveLayer()).toBeNull();
+    expect(record().status).toBe("none");
+    expect(snapshot()).toStrictEqual(before);
   });
 
   it("uses the panel for live settings, one slider Undo step, close/reopen, and selection loss", async () => {
