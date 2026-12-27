@@ -51,7 +51,7 @@ describe("(c2) two different typed groups on one alkene carbon: both views open 
     for (const seed of SEEDS) {
       await yieldToEventLoop();
       const conformer = await embedAsTheWorker(molfile, source.atoms.length, seed, "openchemlib");
-      // Spin 3D opens, and Interactive 3D's session accepts the seed it is given.
+      // Spin 3D opens, and the confirmed check (atom pulling's) accepts the shape too.
       expect(reference.checkGeometry(conformer.embedded), `seed ${seed}`).toBeUndefined();
       expect(reference.checkGeometry(conformer.embedded, true), `seed ${seed}`).toBeUndefined();
       // The refinement is refused: "Spin 3D kept the previous geometry because … during refinement."

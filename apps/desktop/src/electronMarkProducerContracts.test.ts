@@ -1062,9 +1062,9 @@ describe("marks-one-ownership-rule 1.3: stationary-redraw", () => {
 // =============================================================================================
 
 describe("ELECTRON_MARK_PRODUCERS", () => {
-  it("names every producer id once, keyed by its own id: 25 model, 18 payload and 19 mounted entries", () => {
+  it("names every producer id once, keyed by its own id: 25 model, 18 payload and 18 mounted entries", () => {
     const ids = [...ELECTRON_MARK_MODEL_IDS, ...ELECTRON_MARK_PAYLOAD_IDS, ...ELECTRON_MARK_MOUNTED_IDS];
-    expect([ELECTRON_MARK_MODEL_IDS.length, ELECTRON_MARK_PAYLOAD_IDS.length, ELECTRON_MARK_MOUNTED_IDS.length]).toStrictEqual([25, 18, 19]);
+    expect([ELECTRON_MARK_MODEL_IDS.length, ELECTRON_MARK_PAYLOAD_IDS.length, ELECTRON_MARK_MOUNTED_IDS.length]).toStrictEqual([25, 18, 18]);
     expect(new Set(ids).size).toBe(ids.length);
     expect(Object.keys(ELECTRON_MARK_PRODUCERS).sort()).toStrictEqual([...ids].sort());
     expect(Object.isFrozen(ELECTRON_MARK_PRODUCERS)).toBe(true);

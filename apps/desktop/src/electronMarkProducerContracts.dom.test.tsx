@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The mounted preview and 3D rows of the electron-mark producer contract (1.2.5 stage 1, package
-// M-01c2): retained-preview, rotate-model, clean-3d and interactive-3d, each at 0°, 37°, 90° and 180°,
-// each on a fresh MainWindow mount. This suite supplies only those four mounted callbacks (the Spin
+// M-01c2): retained-preview, rotate-model and clean-3d, each at 0°, 37°, 90° and 180°,
+// each on a fresh MainWindow mount. This suite supplies only those three mounted callbacks (the Spin
 // suite spinCarriedMarks.test.ts supplies spin and spin-preview) and runs them through the shared
 // registry in testSupport/electronMarkContracts.ts. A callback closes over its own mounted window (its
 // starting tab and page); the fixture it receives is the drawing that window was mounted with.
@@ -13,18 +13,16 @@
 // Stage 4 handoff (no production signature change now): the independent paths these rows observe
 // enter at previewObjectDrag (retained-preview, objectIdsForRetainedMovePreview), at
 // rotationInputDocumentFromDraft and commitLiveInputPreview (rotate-model), at
-// cleanUpSelectedStructure3d (clean-3d) and at openInteractive3dWorkspace (interactive-3d). Numeric
+// cleanUpSelectedStructure3d (clean-3d). Numeric
 // X/Y rotation opens today only for a molecule selected alone: the molecule with its own mark, or with
 // another molecule's mark, is a group selection that offers no numeric entry, so those two selections
 // reach no X/Y producer in the window (observed below, not inferred from the selection reader).
-import { invoke } from "@tauri-apps/api/core";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   applyPatch, createEmptyDocument, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { Engine3DProtocolVersion, type Engine3DCoordinate, type Engine3DRequest } from "@chemdraft/engine3d-api";
 import { transformPointForObject } from "@chemdraft/layout-engine";
 import { depictSmiles2D, ensureOclResources } from "@chemdraft/ocl-adapter";
 import { ensureRdkit, rdkitConformerGenerator, resetRdkitForTesting, setRdkitModuleLoader } from "@chemdraft/rdkit-adapter";
@@ -32,14 +30,11 @@ import { legacyOwnerCases } from "../../../packages/document-workflow-core/test/
 // The loader installDomRdkitLoader() sets by default (testSupport/rdkitIdentity.ts), reset with it.
 import { resetRdkitForTesting as resetLinkedRdkitForTesting } from "../../../packages/rdkit-adapter/src/conformer";
 import { MainWindow } from "./MainWindow";
-import { structureInteractive3dCommandId, structureSpin3dCommandId } from "./commands";
+import { structureSpin3dCommandId } from "./commands";
 import * as chemistryGuard from "./commitChemistryGuard";
 import { PRESERVE_CHEMISTRY } from "./commitChemistryGuard";
 import * as workflow from "./documentWorkflow";
 import { rotateSpin3dXY } from "./documentWindow/gestures/transformInputMath";
-import { setEngine3dTransportForTesting } from "./engine3dSidecar";
-import { createEngine3dTestTransport, type Engine3dTestTransport } from "./engine3dTestTransport";
-import { interactive3dPhaseLabel } from "./interactive3dStatus";
 import { quatFromAxisAngle, type Quaternion } from "./interaction/rotation3d";
 import { Spin3dStereoReference } from "./interaction/spin3dStereo";
 import {
@@ -64,7 +59,6 @@ import {
   sameDrawing,
   turnPoint,
   withSelection,
-  type ElectronMarkAdmissionResult,
   type ElectronMarkAngle,
   type ElectronMarkCallback,
   type ElectronMarkEditResult,
@@ -83,21 +77,14 @@ import { DOM_COMMAND_EVENT } from "./window-manager";
 
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async original => ({ ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn() }));
-// The mocked invoke stands in for the desktop shell's status (a test transport stands in for the
-// engine), so keep Interactive 3D as the desktop build does while its status is pending; jsdom alone
-// looks like the browser build, which leaves the command out (sessionUnavailableCommands.ts).
-vi.mock("./sessionUnavailableCommands", async original => ({
-  ...await original<typeof import("./sessionUnavailableCommands")>(),
-  useSessionUnavailableCommandIds: () => new Set<string>()
-}));
 
 type ActGlobal = typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 /** The React act flag as this suite found it; set for the suite in beforeAll and restored in afterAll. */
 let previousActEnvironment: boolean | undefined;
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 
-/** The four mounted rows this suite runs; the Spin suite runs spin and spin-preview. */
-const DOM_ROW_IDS = ["retained-preview", "rotate-model", "clean-3d", "interactive-3d"] as const satisfies readonly ElectronMarkMountedProducerId[];
+/** The three mounted rows this suite runs; the Spin suite runs spin and spin-preview. */
+const DOM_ROW_IDS = ["retained-preview", "rotate-model", "clean-3d"] as const satisfies readonly ElectronMarkMountedProducerId[];
 type DomRowId = typeof DOM_ROW_IDS[number];
 
 const ASPIRIN = "CC(=O)Oc1ccccc1C(=O)O";
@@ -105,8 +92,6 @@ const CIS_BUTENE = String.raw`C/C=C\C`;
 /** MainWindow.spin3d.dom.test.tsx's stored model of cis-2-butene (recreated, not imported). */
 const BUTENE_SEED = Float64Array.of(-0.7, 1, 0, 0, 0, 0, 1.33, 0, 0, 2, 1, 0);
 const IDENTITY_ORIENTATION = quatFromAxisAngle([1, 0, 0], 0);
-const positionMap = (ids: readonly string[], coords: Float64Array) => Object.fromEntries(ids.map((id, i) =>
-  [id, { x: coords[3 * i], y: coords[3 * i + 1], z: coords[3 * i + 2] }]));
 /** Numeric X/Y rotation: X = +31°, Y = 0°. */
 const ROTATION_X_DEGREES = 31;
 /** The edge-on X/Y entry the marked cis-2-butene's identity check refuses (X = 90°, Y = 0°). */
@@ -275,7 +260,7 @@ function retainedFixture(angle: ElectronMarkAngle): RetainedFixture {
 
 // ---------------------------------------------------------------------------------------------
 // The mounted window (the mount, pointer sequence and frame queue of MainWindow.dragTransform.dom.test.ts,
-// and the native-session transport of MainWindow.spin3d.dom.test.tsx, recreated here)
+// recreated here)
 // ---------------------------------------------------------------------------------------------
 
 const frames = new Map<number, FrameRequestCallback>();
@@ -313,10 +298,6 @@ function pointer(target: EventTarget, type: string, point: Point) {
 
 interface MountedWindow {
   readonly container: HTMLDivElement;
-  /** Every Interactive 3D request the session transport received (each start's and send's first line). */
-  readonly requests: Engine3DRequest[];
-  /** Every desktop-shell command the window invoked, by name. */
-  readonly invokes: string[];
   snapshot(): ChemDraftDocument;
   status(): string;
   overlay(): SVGSVGElement | null;
@@ -326,43 +307,11 @@ interface MountedWindow {
   unmount(): Promise<void>;
 }
 
-type EmbedCoordinates = Readonly<Record<string, Engine3DCoordinate>>;
-
-/**
- * The window's Interactive 3D session transport: the engine is available, every request is
- * answered, and createSession's embed answers with the fixture's coordinates (`embed`, keyed by the
- * fixture's atom ids), not with the request's own. The mocked invoke answers only the status read.
- */
-function installSessionTransport(requests: Engine3DRequest[], invokes: string[], embed: EmbedCoordinates | undefined): Engine3dTestTransport {
-  vi.mocked(invoke).mockImplementation(async name => {
-    invokes.push(name);
-    if (name === "engine3d_status") return { available: true, source: "bundled", logEnabled: true };
-    return undefined;
-  });
-  const transport = createEngine3dTestTransport(request => {
-    if (!request) return [];
-    requests.push(request);
-    const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
-    const stdoutLines = [JSON.stringify({ ...envelope, type: "response", ok: true, result: { sessionId: "session" } })];
-    if (request.type === "createSession") {
-      if (!embed) throw new Error("This mount's transport has no embed coordinates for a session");
-      stdoutLines.push(JSON.stringify({ ...envelope, type: "event", eventType: "coordinatesChanged", reason: "embed",
-        coordinateRevision: 1, coords3dByAtomId: embed }));
-    }
-    return stdoutLines;
-  }, { processSessionId: () => "process" });
-  setEngine3dTransportForTesting(transport);
-  return transport;
-}
-
-async function mountWindow(document: ChemDraftDocument, embed?: EmbedCoordinates): Promise<MountedWindow> {
+async function mountWindow(document: ChemDraftDocument): Promise<MountedWindow> {
   const container = window.document.createElement("div");
   window.document.body.append(container);
   const root: Root = createRoot(container);
-  const requests: Engine3DRequest[] = [];
-  const invokes: string[] = [];
-  const transport = installSessionTransport(requests, invokes, embed);
-  window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
+  window.history.replaceState(null, "", "/?agentBridge=1");
   await act(async () => root.render(createElement(MainWindow, {
     initialDocument: document, initialActiveToolCommandId: "tool.select", initialPaletteMode: "hidden",
     initialRulersVisible: false, initialCrosshairsVisible: false, nativePalette: true
@@ -382,7 +331,7 @@ async function mountWindow(document: ChemDraftDocument, embed?: EmbedCoordinates
     return element;
   };
   return {
-    container, requests, invokes,
+    container,
     snapshot: () => agent().snapshot().document,
     status: () => container.querySelector("[data-status-message]")?.textContent ?? "",
     overlay: () => container.querySelector<SVGSVGElement>("[data-spin3d-overlay]"),
@@ -392,26 +341,12 @@ async function mountWindow(document: ChemDraftDocument, embed?: EmbedCoordinates
     }),
     unmount: async () => {
       try {
-        if (requests.some(request => request.type === "createSession")) {
-          // End an opened session as the user does (Escape ends the armed view) and wait until its stop
-          // reaches the transport, before the next mount replaces the transport.
-          await act(async () => {
-            window.document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-          });
-          await act(async () => vi.waitFor(() => {
-            if (!transport.calls.some(call => call.kind === "stop")) throw new Error("The Interactive 3D session was not stopped");
-          }, { timeout: 15000, interval: 20 }));
-        }
+        await act(async () => root.unmount());
       } finally {
-        // Runs even when the stop wait rejects, so a failed session leaves nothing behind for the next row.
-        try {
-          await act(async () => root.unmount());
-        } finally {
-          dropPendingFrames();
-          container.remove();
-          window.history.replaceState(null, "", "/");
-          delete window.__CHEMDRAFT_AGENT__;
-        }
+        dropPendingFrames();
+        container.remove();
+        window.history.replaceState(null, "", "/");
+        delete window.__CHEMDRAFT_AGENT__;
       }
     }
   };
@@ -563,16 +498,10 @@ interface CleanupNotes {
   readonly undone?: ChemDraftDocument;
 }
 
-interface InteractiveNotes {
-  readonly createSessions: readonly Extract<Engine3DRequest, { type: "createSession" }>[];
-  readonly overlayArmed: boolean;
-}
-
 interface RowNotes {
   retained?: RetainedNotes;
   rotation?: RotationNotes;
   cleanup?: CleanupNotes;
-  interactive?: InteractiveNotes;
 }
 
 /** What the callbacks read from the fixture besides the drawing: the host and mark ids. */
@@ -742,44 +671,12 @@ function clean3dCallback(w: MountedWindow, notes: RowNotes): ElectronMarkCallbac
   };
 }
 
-function interactive3dCallback(w: MountedWindow, notes: RowNotes): ElectronMarkCallback {
-  return async () => {
-    const before = w.snapshot();
-    const historyBefore = w.history();
-    const statusBefore = w.status();
-    w.requests.length = 0;
-    await w.command(structureInteractive3dCommandId);
-    const ready = `${interactive3dPhaseLabel("ready")} · `;
-    // Admitted: the overlay is armed and the session is ready. Refused: the status changed with no overlay.
-    await act(async () => vi.waitFor(() => {
-      if (w.overlay() && w.status().includes(ready)) return;
-      if (!w.overlay() && w.status() !== statusBefore) return;
-      throw new Error(`Interactive 3D is still opening: ${w.status()}`);
-    }, { timeout: 15000, interval: 20 }));
-    const createSessions = w.requests.filter((request): request is Extract<Engine3DRequest, { type: "createSession" }> =>
-      request.type === "createSession");
-    const overlayArmed = w.overlay() !== null;
-    notes.interactive = { createSessions, overlayArmed };
-    const after = w.snapshot();
-    if (!overlayArmed) {
-      const historyAfter = w.history();
-      const refusal: ElectronMarkRefusalResult = { kind: "refusal", harness: "mounted", action: "Interactive 3D", before, after,
-        message: w.status(), historyUnchanged: after === before && historyAfter[0] === historyBefore[0] && historyAfter[1] === historyBefore[1] };
-      return refusal;
-    }
-    const admission: ElectronMarkAdmissionResult = { kind: "admission", harness: "mounted", action: "Interactive 3D",
-      sessionCalls: createSessions.length, sessionState: `overlay armed · ${w.status()}`, drawingBefore: before, drawingAfter: after };
-    return admission;
-  };
-}
-
-/** This package's partial callback record for one mounted window: exactly its four rows. */
+/** This package's partial callback record for one mounted window: exactly its three rows. */
 function domCallbacks(w: MountedWindow, ids: RowIds, notes: RowNotes): ElectronMarkMountedCallbacks {
   return {
     "retained-preview": retainedPreviewCallback(w, ids, notes),
     "rotate-model": rotateModelCallback(w, ids, notes),
-    "clean-3d": clean3dCallback(w, notes),
-    "interactive-3d": interactive3dCallback(w, notes)
+    "clean-3d": clean3dCallback(w, notes)
   };
 }
 
@@ -790,10 +687,10 @@ interface RowRun<Fixture> {
   readonly callbackIds: readonly string[];
 }
 
-/** Mount `document` fresh (with `embed` as its session transport's embed), observe it with `observe`, unmount. */
-async function withMountedWindow<T>(document: ChemDraftDocument, embed: EmbedCoordinates | undefined,
+/** Mount `document` fresh, observe it with `observe`, unmount. */
+async function withMountedWindow<T>(document: ChemDraftDocument,
   observe: (w: MountedWindow) => Promise<T>): Promise<T> {
-  const w = await mountWindow(document, embed);
+  const w = await mountWindow(document);
   try {
     return await observe(w);
   } finally {
@@ -803,9 +700,9 @@ async function withMountedWindow<T>(document: ChemDraftDocument, embed: EmbedCoo
 
 /** Mount `fixture` fresh, run row `id` through the shared runner with this package's callbacks closing over that window, unmount. */
 async function runMounted<Fixture extends { readonly document: ChemDraftDocument } & RowIds>(
-  id: DomRowId, angle: ElectronMarkAngle, fixture: Fixture, embed?: EmbedCoordinates
+  id: DomRowId, angle: ElectronMarkAngle, fixture: Fixture
 ): Promise<RowRun<Fixture>> {
-  return withMountedWindow(fixture.document, embed, async w => {
+  return withMountedWindow(fixture.document, async w => {
     const notes: RowNotes = {};
     const mounted = domCallbacks(w, fixture, notes);
     const result = await runElectronMarkProducer(id, { angle, fixture: fixture.document, mounted });
@@ -864,13 +761,6 @@ function previewOf(result: ElectronMarkProducerResult): ElectronMarkPreviewResul
   return result;
 }
 
-function admissionOf(result: ElectronMarkProducerResult): ElectronMarkAdmissionResult {
-  if (result.kind !== "admission") {
-    throw new TypeError(`${result.action}: expected an admission, got ${result.kind}${result.kind === "refusal" ? ` (${result.message})` : ""}`);
-  }
-  return result;
-}
-
 function required<T>(value: T | undefined, what: string): T {
   if (value === undefined) throw new Error(`${what} was not observed`);
   return value;
@@ -894,7 +784,7 @@ function expectOwnerIsLink(document: ChemDraftDocument, markId: string) {
 
 const atomPositions = (document: ChemDraftDocument, moleculeId: string) => moleculeOf(document, moleculeId).atoms.map(atom => [atom.x, atom.y]);
 
-/** The refusal Spin 3D, 3D cleanup and Interactive 3D give a selection holding one mark of another molecule (literal). */
+/** The refusal Spin 3D and 3D cleanup give a selection holding one mark of another molecule (literal). */
 const FOREIGN_MARK_REFUSAL = (command: string) =>
   `${command} cannot keep the selected mark on an atom of this molecule. Deselect the mark, or move it onto one of the molecule's atoms.`;
 
@@ -961,8 +851,6 @@ afterAll(() => {
   Element.prototype.hasPointerCapture = captureMethods.has;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  vi.mocked(invoke).mockReset();
-  setEngine3dTransportForTesting();
   // Both loaders installDomRdkitLoader installed: the bare package's and the linked source module's.
   resetRdkitForTesting();
   resetLinkedRdkitForTesting();
@@ -1224,7 +1112,7 @@ describe.each(ELECTRON_MARK_ANGLES)("rotate-model at %d°: what the mounted wind
   beforeAll(async () => {
     for (const selection of SELECTIONS) {
       const fixture = await aspirinFixture(angle, selection, { model: true, bent: false });
-      offered.set(selection, { fixture, entry: await withMountedWindow(fixture.document, undefined, observeOfferedXyEntry) });
+      offered.set(selection, { fixture, entry: await withMountedWindow(fixture.document, observeOfferedXyEntry) });
     }
   }, ROW_TIMEOUT);
 
@@ -1301,55 +1189,6 @@ describe.each(ELECTRON_MARK_ANGLES)("clean-3d at %d°: structure.cleanup3d on th
 });
 
 // ---------------------------------------------------------------------------------------------
-// interactive-3d: session admission through the native-session transport
-// ---------------------------------------------------------------------------------------------
-
-describe.each(ELECTRON_MARK_ANGLES)("interactive-3d at %d°: structure.openInteractive3d on the marked cis-2-butene's stored model", angle => {
-  const runs = new Map<Selection, RowRun<MarkedHostFixture>>();
-  const runOf = (selection: Selection) => required(runs.get(selection), `interactive-3d with ${selection}`);
-
-  beforeAll(async () => {
-    for (const selection of SELECTIONS) {
-      const fixture = buteneFixture(angle, selection);
-      // The embed answers with the stored seed, keyed by the fixture's own atom ids.
-      const embed = positionMap(moleculeOf(fixture.document, fixture.hostId).atoms.map(atom => atom.id), BUTENE_SEED);
-      runs.set(selection, await runMounted("interactive-3d", angle, fixture, embed));
-    }
-  }, ROW_TIMEOUT);
-
-  it.each(["the molecule", "the molecule and its own mark"] as const)(
-    "%s: admitted with one createSession from the fixture's atom ids, the overlay and session armed, no drawing edit", selection => {
-      const run = runOf(selection);
-      const admission = admissionOf(run.result);
-      const notes = required(run.notes.interactive, "the session");
-      expectOwnerIsLink(admission.drawingBefore, run.fixture.hostMarkId);
-      expect(admission.sessionCalls).toBe(1);
-      expect(notes.overlayArmed).toBe(true);
-      expect(admission.sessionState).toContain(interactive3dPhaseLabel("ready"));
-      const ids = moleculeOf(admission.drawingBefore, run.fixture.hostId).atoms.map(atom => atom.id);
-      expect(required(notes.createSessions[0], "the createSession").input.coords3dByAtomId).toStrictEqual(positionMap(ids, BUTENE_SEED));
-      expect(admission.drawingAfter).toStrictEqual(admission.drawingBefore);
-    });
-
-  it("the molecule and its own mark: the selection folds to the molecule", () => {
-    const run = runOf("the molecule and its own mark");
-    expect(workflow.singleMoleculeSelection(run.fixture.document)).toStrictEqual({ objectIds: [run.fixture.hostId], uncarriedMarkIds: [] });
-  });
-
-  it("the molecule and the other molecule's mark: refused by name before any session opens (zero createSession)", () => {
-    const run = runOf("the molecule and the other molecule's mark");
-    expect(workflow.singleMoleculeSelection(run.fixture.document)).toStrictEqual({
-      objectIds: [run.fixture.hostId, run.fixture.otherMarkId], uncarriedMarkIds: [run.fixture.otherMarkId]
-    });
-    const refusal = refusalOfResult(run.result);
-    expect(refusal.message).toBe(FOREIGN_MARK_REFUSAL("Interactive 3D"));
-    expect(required(run.notes.interactive, "the session").createSessions).toHaveLength(0);
-    expect(refusal.historyUnchanged).toBe(true);
-    expect(refusal.after).toStrictEqual(refusal.before);
-  });
-});
-
-// ---------------------------------------------------------------------------------------------
 // spin (the Spin suite's row): the foreign-mark refusal observed at the mounted command boundary
 // ---------------------------------------------------------------------------------------------
 
@@ -1358,7 +1197,7 @@ describe.each(ELECTRON_MARK_ANGLES)("spin at %d°: Spin 3D on the molecule and t
 
   beforeAll(async () => {
     const fixture = await aspirinFixture(angle, "the molecule and the other molecule's mark", { model: false, bent: false });
-    observation = await withMountedWindow(fixture.document, undefined, observeSpinCommand);
+    observation = await withMountedWindow(fixture.document, observeSpinCommand);
   }, ROW_TIMEOUT);
 
   it("refuses by name before opening: the refusal, no overlay, drawing and history unchanged", () => {

@@ -11,7 +11,7 @@
 // The shared rule (layout-engine carryElectronMarksToRedrawnMolecule): a mark keeps its 2D offset
 // from its atom unless that spot lands on another atom or a bond; then it turns about its atom, at
 // the same distance, to the nearest free side. Chemistry never changes. The overlay, flatten,
-// release, reopen, typed rotations, Interactive 3D and 3D clean-up all use that one rule.
+// release, reopen, typed rotations, atom pulls and 3D clean-up all use that one rule.
 //
 // Conformers (seeded RDKit embeds of the plain skeleton): on ca73ce95f the OPENING projection of each
 // put the kept offset of the '-' beside another atom: MMFF seed 23 beside the ester O (the reported
@@ -432,23 +432,23 @@ describe("typed X/Y/Z rotation of a stored 3D model carries the marks", () => {
   });
 });
 
-describe("Interactive 3D carries the marks", () => {
-  it.each(markKinds)("a tug, the live overlay and the flatten keep a %s beside its atom", async (_kind, spec) => {
+describe("a pulled atom carries its marks", () => {
+  it.each(markKinds)("a pull, the live overlay and the flatten keep a %s beside its atom", async (_kind, spec) => {
     for (const conformer of [dragRepro, esterRepro]) {
       const session = await aspirinWithMark(spec, conformer);
-      // A tug moves one atom of the conformer (here the carboxylate O itself, toward the ester).
+      // A pull moves one atom of the conformer (here the carboxylate O itself, toward the ester).
       const pulled = Float64Array.from(session.coords3d);
       const index = session.molecule.atoms.findIndex(atom => atom.id === session.acidOxygen.id);
       pulled[index * 3] += 0.3;
       pulled[index * 3 + 1] += 0.2;
       for (const quat of [session.open, dragged(session, -90, 0)]) {
-        // The overlay paints the tugged preview coordinates; release flattens the same coordinates.
+        // The overlay paints the pulled preview coordinates; release flattens the same coordinates.
         const live = liveOverlay(session, quat, pulled);
-        expectBeside(live.atoms, session.molecule.bonds, live.placement, session.acidOxygen.id, session.drawnDistance, `${label(conformer)} tug overlay`);
+        expectBeside(live.atoms, session.molecule.bonds, live.placement, session.acidOxygen.id, session.drawnDistance, `${label(conformer)} pull overlay`);
         const flattened = flattenAt(session, quat, pulled);
-        expectMarkOnItsAtom(session, flattened, `${label(conformer)} tug flatten`);
-        expectOverlayMatchesCommit(session, live, flattened, `${label(conformer)} tug`);
-        expectChemistryKept(session, flattened, `${label(conformer)} tug`);
+        expectMarkOnItsAtom(session, flattened, `${label(conformer)} pull flatten`);
+        expectOverlayMatchesCommit(session, live, flattened, `${label(conformer)} pull`);
+        expectChemistryKept(session, flattened, `${label(conformer)} pull`);
       }
     }
   });

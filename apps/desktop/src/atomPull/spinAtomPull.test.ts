@@ -92,7 +92,7 @@ class FakeSession implements AtomPullSession {
 }
 
 function setUp(options: {
-  view?: Spin3dState; reference?: Spin3dStereoReference | null; interactive3d?: boolean; preflight?: (molecule: MoleculeObject) => string | undefined;
+  view?: Spin3dState; reference?: Spin3dStereoReference | null; preflight?: (molecule: MoleculeObject) => string | undefined;
   refining?: () => boolean;
 } = {}) {
   let view: Spin3dState | undefined = options.view ?? viewOf();
@@ -107,7 +107,6 @@ function setUp(options: {
   } as unknown as Spin3dStereoReference;
   const host: SpinAtomPullHost = {
     view: () => view,
-    interactive3d: () => options.interactive3d ?? false,
     show: coords3d => { shown.push(coords3d); view = { ...view!, coords3d }; },
     status: message => statuses.push(message),
     turn: pointer => turns.push(pointer),
@@ -153,7 +152,7 @@ function pointer(page: { x: number; y: number }, extra: Partial<SpinPullPointer>
 }
 
 describe("a press", () => {
-  it("on an atom pulls and starts the engine; on empty space, with another button or with Interactive 3D it does nothing new", async () => {
+  it("on an atom pulls and starts the engine; on empty space it does nothing, and another button turns", async () => {
     const t = setUp();
     expect(t.pull.press(pointer({ x: 10, y: 10 }))).toBeUndefined();
     // Another button on an atom turns (as inside the rotate area), so it never flattens.
@@ -168,11 +167,6 @@ describe("a press", () => {
     expect(options.molecule).toBe(t.view.sourceMolecule);
     expect(options.checkStereo(COORDS.slice())).toBeUndefined();
     expect(t.checked.at(-1)?.[1]).toBe(true);
-
-    const interactive = setUp({ interactive3d: true });
-    expect(interactive.pull.press(pointer(atomOnPage(interactive.view, 1)))).toBeUndefined();
-    await flush();
-    expect(interactive.open).not.toHaveBeenCalled();
   });
 
   it("on a turning overlay turns on an atom, never flattens, and leaves empty space to the window", () => {
@@ -182,7 +176,7 @@ describe("a press", () => {
     expect(t.open).not.toHaveBeenCalled();
   });
 
-  it("hits as Interactive 3D's tug does: within half a median bond, the atom nearest the viewer on a tie", () => {
+  it("hits within half a median bond, the atom nearest the viewer on a tie", () => {
     const view = viewOf();
     const at = atomOnPage(view, 2);
     expect(spinOverlayAtomAt(view, at.x, at.y)).toBe(2);
@@ -683,11 +677,9 @@ describe("what lights up", () => {
     expect(hoverAt(t, at)).toEqual({ cursor: "turn" });
   });
 
-  it("is nothing while the overlay turns or Interactive 3D has the molecule; grabbing while held", () => {
+  it("is nothing while the overlay turns; grabbing while held", () => {
     const turning = setUp({ view: { ...viewOf(), dragging: true } });
     expect(hoverAt(turning, atomOnPage(turning.view, 1))).toEqual({ cursor: "turn" });
-    const interactive = setUp({ interactive3d: true });
-    expect(hoverAt(interactive, atomOnPage(interactive.view, 1))).toEqual({ cursor: "grab" });
     const t = setUp();
     t.pull.press(pointer(atomOnPage(t.view, 1)));
     expect(hoverAt(t, { x: 20, y: 20 })).toEqual({ lit: 1, cursor: "grabbing" });

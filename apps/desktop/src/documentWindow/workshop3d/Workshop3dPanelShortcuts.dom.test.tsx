@@ -316,6 +316,41 @@ describe.each(PLATFORMS)("the 3D Workshop's own window on %s", (platform) => {
   });
 });
 
+describe.each(PLATFORMS)("the show row of the 3D Workshop's window on %s", (platform) => {
+  const shows = (actions: Workshop3dPanelAction[]) => actions.flatMap(action => action.kind === "show" ? [action.show] : []);
+  /** A click as the browser gives it: `detail` counts a pointer's clicks, and is 0 for Enter or Space. */
+  async function click(button: Element, detail: number) {
+    await act(async () => { button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail })); });
+    await flush();
+  }
+
+  it("gives the keyboard back after a pointer's choice: the next arrow moves the drawing", async () => {
+    const panel = await mountPanelWindow(platform);
+    const twoD = panel.q<HTMLButtonElement>("[data-mode='2d']");
+    // The press gives the button the keyboard, as every web engine does for a button with a tab index.
+    await panel.point(twoD);
+    expect(document.activeElement).toBe(twoD);
+    await click(twoD, 1);
+    expect(shows(panel.actions)).toEqual(["2d"]);
+    expect(document.activeElement).toBe(document.body);
+    expect((await panel.press(document.activeElement!, "ArrowRight", {})).defaultPrevented).toBe(true);
+    expect(panel.delivered()).toEqual(["selection.nudge.right"]);
+    expect(shows(panel.actions)).toEqual(["2d"]);
+  });
+
+  it.each(["Enter", "Space"])("keeps the keyboard after a choice by %s: the next arrow changes the choice", async () => {
+    const panel = await mountPanelWindow(platform);
+    const twoD = panel.q<HTMLButtonElement>("[data-mode='2d']");
+    twoD.focus();
+    await click(twoD, 0);
+    expect(document.activeElement).toBe(twoD);
+    expect((await panel.press(twoD, "ArrowRight", {})).defaultPrevented).toBe(true);
+    expect(shows(panel.actions)).toEqual(["2d", "3d"]);
+    expect(document.activeElement).toBe(panel.q("[data-mode='3d']"));
+    expect(panel.delivered()).toEqual([]);
+  });
+});
+
 describe.each(PLATFORMS)("a press on a slider of the 3D Workshop's window on %s", (platform) => {
   function pointer(type: string) {
     const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1 });

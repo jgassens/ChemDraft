@@ -23,7 +23,6 @@ const excluded = new Set(["testSupport", "__tests__", "__fixtures__", "fixtures"
 const helpers = new Set([
   "apps/desktop/src/assistant/tools/testContext.ts",
   "apps/desktop/src/plugins/nmr/reportPage.ts",
-  "apps/desktop/src/engine3dTestTransport.ts",
   "apps/desktop/src/plugins/structureNamingTestFixtures.ts"
 ]);
 

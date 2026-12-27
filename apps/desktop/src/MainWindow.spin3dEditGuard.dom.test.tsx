@@ -23,7 +23,7 @@ import { readClipboardPayload, writeClipboardText } from "./clipboard";
 import { moleculeStructureBondColorCommandId, objectCustomColorCommandId } from "./commands";
 import { attachSpin3dModelFromConformer, createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule } from "./documentWorkflow";
 import { quatFromAxisAngle } from "./interaction/rotation3d";
-import { spin3dViewClosedByEditStatus } from "./interactive3dStatus";
+import { spin3dViewClosedByEditStatus } from "./spin3dStatus";
 import { setNativePromptProvider } from "./nativePrompt";
 import { ANALYSIS_WINDOW_ACTION_EVENT } from "./plugins/panelBridge";
 import { commitUserEditForTests } from "./testing/userEditCommit";
@@ -37,8 +37,8 @@ const hoisted = vi.hoisted(() => ({
 }));
 // Records every close message the edit-close hook sets: it is set in the same batch as the action's own
 // status, so the status line itself may never show it.
-vi.mock("./interactive3dStatus", async original => {
-  const actual = await original<typeof import("./interactive3dStatus")>();
+vi.mock("./spin3dStatus", async original => {
+  const actual = await original<typeof import("./spin3dStatus")>();
   return { ...actual, spin3dViewClosedByEditStatus: vi.fn(actual.spin3dViewClosedByEditStatus) };
 });
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));

@@ -3,7 +3,7 @@
 // atom drawn outside the rotate area pulls instead of flattening), empty space turns the molecule, a
 // molecule pulling can't take (a metal) turns and says why once, Esc, a lost capture, a second pointer
 // and a flatten during the settle go as they should, a flatten without a pull is exactly the one before
-// pulling existed, and Interactive 3D's tug goes its own way. Then commit 7cd55d72b's hard pulls on the
+// pulling existed, and the view ending the pull's session. Then commit 7cd55d72b's hard pulls on the
 // real engine module, through this path: the flattened drawing keeps its configuration and nothing drawn
 // is mirrored (the engine now holds those centers itself, so it returns no mirrored frame to refuse), and
 // a pull of Tröger's base that the engine does turn a nitrogen over in, which the window refuses.
@@ -25,9 +25,7 @@ import { attachSpin3dModelFromConformer, createPhase4Document, getSelectedMolecu
   spin3dModelCoordsForMolecule, validSpin3dModelFor } from "./documentWorkflow";
 import { createEngine3dModuleTransport } from "./engine3dWasm/engine3dModuleHost";
 import { createEngine3dNodeWorkerFactory } from "./engine3dWasm/engine3dNodeWorker";
-import { engine3dCoordsInAtomOrder, setEngine3dTransportForTesting, type Engine3dSidecarSessionOutput,
-  type Engine3dTransport } from "./engine3dSidecar";
-import { interactive3dPhaseLabel } from "./interactive3dStatus";
+import { engine3dCoordsInAtomOrder, type Engine3dSidecarSessionOutput, type Engine3dTransport } from "./engine3dSidecar";
 import { quatFromAxisAngle, quatToViewMatrix, rotateVectorByQuat, type Quaternion } from "./interaction/rotation3d";
 import { medianBondLength3d, orientedOverlayScale, projectSpin, spinJoinedBondFragments } from "./interaction/spinOverlay";
 import { serializeSpin3dMolfile } from "./interaction/spin3dStereo";
@@ -43,7 +41,7 @@ vi.mock("./interaction/spinOverlay", async original => {
   // `spinJoinedBondFragments` is called by the overlay's own render only: its count shows the window rendered.
   return { ...actual, projectSpin: vi.fn(actual.projectSpin), spinJoinedBondFragments: vi.fn(actual.spinJoinedBondFragments) };
 });
-// As MainWindow.interactive3dFlatten.dom.test.tsx: jsdom rewrites import.meta.url, so load the same
+// jsdom rewrites import.meta.url, so load the same
 // vendored glue and wasm bytes by filesystem path.
 vi.mock("@chemdraft/avogadro3d-adapter/node", async () => {
   const { readFileSync: read } = await import("node:fs");
@@ -70,10 +68,6 @@ vi.mock("@chemdraft/avogadro3d-adapter/node", async () => {
       adapter.createAvogadro3dSession(nodeAvogadro3dModuleFactory(), switches)
   };
 });
-vi.mock("./sessionUnavailableCommands", async original => ({
-  ...await original<typeof import("./sessionUnavailableCommands")>(),
-  useSessionUnavailableCommandIds: () => new Set<string>()
-}));
 
 type AtomRow = [element: string, x: number, y: number];
 type BondRow = [from: number, to: number, order: number, stereo?: number];
@@ -286,7 +280,7 @@ describe("pulling an atom in Spin 3D", () => {
     vi.mocked(invoke).mockImplementation(async name =>
       name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined);
     vi.mocked(writeClipboardText).mockReset().mockResolvedValue(true);
-    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
+    window.history.replaceState(null, "", "/?agentBridge=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -301,7 +295,6 @@ describe("pulling an atom in Spin 3D", () => {
     Element.prototype.releasePointerCapture = captureMethods.release;
     Element.prototype.hasPointerCapture = captureMethods.has;
     vi.unstubAllGlobals();
-    setEngine3dTransportForTesting();
     setSpinAtomPullOptionsForTesting();
     (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = actEnvironment;
   });
@@ -605,6 +598,13 @@ describe("pulling an atom in Spin 3D", () => {
     expect(drawn().coords[0] - PENTANE_SEED[0]).toBeGreaterThan(0.5);
     expect(overlay()).toBeTruthy();
     expect(snapshot()).toEqual(before);
+    // A release that arrives after the loss ends nothing a second time, and Undo is free again.
+    await act(async () => pointer(svg, "pointerup", grab.sx + 30, grab.sy));
+    await settle(50);
+    expect(fake.types().filter(type => type === "endDrag")).toHaveLength(1);
+    await command("edit.undo");
+    expect(overlay()).toBeNull();
+    expect(status()).toBe("Spin canceled");
   }, 120_000);
 
   it("flattens a pull pressed outside during its settle only once settled, and keeps the settled shape", async () => {
@@ -776,7 +776,30 @@ describe("pulling an atom in Spin 3D", () => {
     await eventually(() => expect(overlay()).toBeNull());
   }, 120_000);
 
-  it("ends the pull's session as soon as Interactive 3D opens for the molecule", async () => {
+  it.each([
+    ["the 3D Workshop opens", "structure.openInteractive3d"],
+    ["another tab comes to the front", "document.new"]
+  ])("ends the pull's session and closes the view when %s, writing nothing", async (_name, commandId) => {
+    const { fake } = await fakePullEngine();
+    const document = modeled(PENTANE, PENTANE_SEED);
+    await mount(document);
+    const svg = await openSpin();
+    const before = snapshot();
+    const grab = onPage(document, PENTANE_SEED).atoms[0]!;
+    await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
+    await eventually(() => expect(fake.types()).toContain("createSession"));
+    await act(async () => pointer(svg, "pointerup", grab.sx, grab.sy));
+    await settle(100);
+    expect(fake.stopped).toBe(false);
+    await command(commandId);
+    await eventually(() => expect(fake.stopped).toBe(true));
+    expect(overlay()).toBeNull();
+    if (commandId === "document.new") await command("document.previousTab");
+    expect(snapshot()).toEqual(before);
+  }, 120_000);
+
+  // useSpinAtomPull ends the pull when the window goes; without it the engine's worker would outlive the window.
+  it("ends the pull's session when the window is unmounted in the middle of a pull", async () => {
     const { fake } = await fakePullEngine();
     const document = modeled(PENTANE, PENTANE_SEED);
     await mount(document);
@@ -784,17 +807,13 @@ describe("pulling an atom in Spin 3D", () => {
     const grab = onPage(document, PENTANE_SEED).atoms[0]!;
     await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
     await eventually(() => expect(fake.types()).toContain("createSession"));
-    await act(async () => pointer(svg, "pointerup", grab.sx, grab.sy));
-    await settle(100);
+    await act(async () => pointer(svg, "pointermove", grab.sx + 20, grab.sy));
+    await eventually(() => expect(fake.types()).toContain("updateDrag"));
     expect(fake.stopped).toBe(false);
-    setEngine3dTransportForTesting(recordingTransport().transport);
-    await command("structure.openInteractive3d");
+    await act(async () => root.unmount());
+    // afterEach unmounts a root of its own.
+    root = createRoot(container);
     await eventually(() => expect(fake.stopped).toBe(true));
-    await eventually(() => expect(status()).toContain(`${interactive3dPhaseLabel("ready")} · `));
-    // Its overlay is as it was: no light, the same cursor.
-    await hover(overlay()!, grab.sx, grab.sy);
-    expect(lit()).toBeUndefined();
-    expect(overlay()!.style.cursor).toBe("grab");
   }, 120_000);
 
   it.each([1, 0.25])("lights the atom a press would pull, with the cursor for it, at zoom %s, rendering the window for neither", async scale => {
@@ -865,28 +884,51 @@ describe("pulling an atom in Spin 3D", () => {
     expect(flattened).toBe((JSON.parse(readFileSync(BASELINE, "utf8")) as { flattened: string }).flattened);
   }, 120_000);
 
-  it("leaves Interactive 3D's tug as it was: its own engine pulls, this path starts nothing", async () => {
+  it("keeps charges, an isotope and a radical through a pull and the flatten", async () => {
     const { fake } = await fakePullEngine();
-    const pull = CASES[1]!;
-    const document = modeled(pull.molfile, pull.seed);
+    // L-alanine as its zwitterion, with a 15N and a radical on the methyl carbon.
+    const alanine = CASES[1]!;
+    const source = alanine.molfile.replace("M  END",
+      "M  CHG  2   2   1   5  -1\nM  ISO  1   2  15\nM  RAD  1   6   2\nM  END");
+    const document = modeled(source, alanine.seed);
     await mount(document);
-    const recorder = recordingTransport();
-    setEngine3dTransportForTesting(recorder.transport);
-    await command("structure.openInteractive3d");
-    await eventually(() => expect(status()).toContain(`${interactive3dPhaseLabel("ready")} · `));
-    const svg = overlay()!;
-    svg.getBoundingClientRect = rect;
-    const grab = onPage(document, pull.seed).atoms[5]!;
+    const identity = () => {
+      const molecule = getSelectedMolecule(snapshot())!;
+      return {
+        atoms: molecule.atoms.map(atom => [atom.id, atom.element, atom.formalCharge ?? 0, atom.isotope, atom.markRadicals ?? 0]),
+        bonds: molecule.bonds.map(bond => [bond.id, bond.order])
+      };
+    };
+    const copySmiles = async () => {
+      vi.mocked(writeClipboardText).mockClear();
+      await command("clipboard.copyAs.smiles");
+      await eventually(() => expect(writeClipboardText).toHaveBeenCalledOnce());
+      return vi.mocked(writeClipboardText).mock.calls[0][0];
+    };
+    const before = identity();
+    expect(before.atoms.map(([, , charge]) => charge)).toEqual([0, 1, 0, 0, -1, 0]);
+    expect(before.atoms[1]![3]).toBe(15);
+    expect(before.atoms[5]![4]).toBe(1);
+    const smilesBefore = await copySmiles();
+    expect(smilesBefore).toContain("15N");
+
+    const svg = await openSpin();
+    const grab = onPage(document, alanine.seed).atoms[5]!;
     await act(async () => pointer(svg, "pointerdown", grab.sx, grab.sy));
-    await eventually(() => expect(recorder.count("beginDrag")).toBe(1));
-    await act(async () => pointer(svg, "pointermove", grab.sx + 10, grab.sy));
-    await eventually(() => expect(recorder.count("updateDrag")).toBeGreaterThan(0));
-    await act(async () => pointer(svg, "pointerup", grab.sx + 10, grab.sy));
-    await eventually(() => expect([recorder.holdsADrag(), recorder.idle()]).toEqual([false, true]));
-    expect(fake.requests).toHaveLength(0);
-    // One Esc closes Interactive 3D, as before.
-    await escape();
-    expect(overlay()).toBeNull();
+    await eventually(() => expect(fake.types()).toContain("createSession"));
+    await act(async () => pointer(svg, "pointermove", grab.sx + 12, grab.sy));
+    await eventually(() => expect(fake.types()).toContain("updateDrag"));
+    await act(async () => pointer(svg, "pointerup", grab.sx + 12, grab.sy));
+    await eventually(() => expect(fake.types()).toContain("endDrag"));
+    await settle(100);
+    await act(async () => {
+      pointer(svg, "pointerdown", 20, 20);
+      pointer(svg, "pointerup", 20, 20);
+    });
+    await eventually(() => expect(overlay()).toBeNull());
+    expect(status()).toContain("Flattened");
+    expect(identity()).toEqual(before);
+    expect(await copySmiles()).toBe(smilesBefore);
   }, 120_000);
 
   describe("a hard pull on the real engine (commit 7cd55d72b's cases)", () => {

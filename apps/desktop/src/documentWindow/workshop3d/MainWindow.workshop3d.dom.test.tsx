@@ -10,7 +10,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MainWindow } from "../../MainWindow";
 import {
-  applyChargeToolAtNativeAtom, attachSpin3dModelFromConformer, exportPhase4Svg, openNativeDocument, selectDocumentObject
+  applyChargeToolAtNativeAtom, attachSpin3dModelFromConformer, exportPhase4Svg, openNativeDocument, selectDocumentObject,
+  singleMoleculeSelection, uncarriedMarksRefusal
 } from "../../documentWorkflow";
 import { quatFromAxisAngle } from "../../interaction/rotation3d";
 import { DialogCoordinator, DIALOG_HOLDS_DOCUMENT } from "../../dialogs/DialogCoordinator";
@@ -23,10 +24,8 @@ import { saveAskToSaveBeforeQuit } from "../../quitSettings";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dOptions } from "../../model3d";
 import { FakeSession, fakeFirstShape, fakeOpenPull, fakeShape, manualTime, settle } from "../../model3d/liveModelTestKit";
 import { commitUserEditForTests } from "../../testing/userEditCommit";
-import { MemoryStorage } from "../../testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT, PALETTE_COMMAND_PREVIEW_EVENT } from "../../window-manager";
 import { moleculeStructureBondColorCommandId } from "../../commands";
-import { shouldUseLegacyInteractive3dWorkspace } from "../browserGates";
 import { OUTDATED_STATUS, Workshop3dController } from "./useWorkshop3d";
 import { Workshop3dPanelWindow } from "./Workshop3dPanelWindow";
 import {
@@ -485,6 +484,30 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect(host.sessions.length).toBe(sessions);
     await command("edit.undo");
     expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.view.rotation).toEqual(first.view.rotation);
+  });
+
+  it("refuses a molecule selected with a mark on another molecule's atom before any 3D model or engine session starts", async () => {
+    const other = molecule("n", 300);
+    const renamed: MoleculeObject = {
+      ...other,
+      atoms: other.atoms.map(atom => ({ ...atom, id: `n${atom.id}` })),
+      bonds: other.bonds.map(bond => ({ ...bond, id: `n${bond.id}`, fromAtomId: `n${bond.fromAtomId}`, toAtomId: `n${bond.toAtomId}` }))
+    };
+    const charged = applyChargeToolAtNativeAtom(drawing([molecule(), renamed], []), -1,
+      { kind: "atom", objectId: "n", atomId: "nc", distanceToPointer: 0 });
+    const markId = charged.pages[0]!.objects.find(item => item.type === "electron-mark")!.id;
+    const initial: ChemDraftDocument = { ...charged, selection: { pageId: "p", objectIds: ["m", markId] } };
+    expect(singleMoleculeSelection(initial)).toStrictEqual({ objectIds: ["m", markId], uncarriedMarkIds: [markId] });
+    await mount(initial);
+    const before = snapshot();
+    await command("structure.openInteractive3d");
+    await act(async () => { await settled(); });
+    expect(status()).toBe(uncarriedMarksRefusal("3D Workshop", 1));
+    expect(host.options).toHaveLength(0);
+    expect(host.sessions).toHaveLength(0);
+    expect(liveLayer()).toBeNull();
+    expect(record().status).toBe("none");
+    expect(snapshot()).toStrictEqual(before);
   });
 
   it("uses the panel for live settings, one slider Undo step, close/reopen, and selection loss", async () => {
@@ -1928,17 +1951,6 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect(host.sessions.at(-1)?.closed).toBe(true);
   });
 
-  it("ends the live model before the old 3D window of a development build opens", async () => {
-    await mount();
-    await openWorkshop();
-    expect(liveLayer()).not.toBeNull();
-    // Node 26 leaves jsdom without localStorage; afterEach undoes the stub.
-    vi.stubGlobal("localStorage", new MemoryStorage());
-    window.localStorage.setItem("chemdraft.legacyInteractive3d", "enabled");
-    await command("structure.openInteractive3d");
-    expect(liveLayer()).toBeNull();
-  });
-
   it("offers 2D, 3D, Both and renewal in the molecule context menu", async () => {
     await mount();
     await openWorkshop();
@@ -2203,22 +2215,5 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     expect(host.times.every(time => time.waiting() === 0)).toBe(true);
     expect(liveLayer()!.innerHTML).toBe(drawn);
     vi.restoreAllMocks();
-  });
-});
-
-describe("the old 3D window", () => {
-  beforeEach(() => vi.stubGlobal("localStorage", new MemoryStorage()));
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
-    window.history.replaceState(null, "", "/");
-  });
-
-  it("can be switched on only in tests and development builds", () => {
-    window.history.replaceState(null, "", "/?legacyInteractive3d=1");
-    window.localStorage.setItem("chemdraft.legacyInteractive3d", "enabled");
-    expect(shouldUseLegacyInteractive3dWorkspace()).toBe(true);
-    vi.stubEnv("DEV", false);
-    expect(shouldUseLegacyInteractive3dWorkspace()).toBe(false);
   });
 });

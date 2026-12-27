@@ -1,30 +1,19 @@
-import { invoke } from "@tauri-apps/api/core";
 import { applyPatch, moleculeToMolfileV3000, type MoleculeObject, type ViewMatrix } from "@chemdraft/chem-core";
 import { expandNativeMoleculeLabelGroups } from "@chemdraft/document-workflow-core";
-import { Engine3DProtocolVersion, type Engine3DCoordinate, type Engine3DCoordinateReason, type Engine3DRequest } from "@chemdraft/engine3d-api";
 import { depictSmiles2D, perceiveDoubleBondStereoFromMolfile, perceiveStereoCentersFromMolfile } from "@chemdraft/ocl-adapter";
 import { ensureRdkit, rdkitConformerGenerator, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   assertSpin3dDocumentIdentity, attachSpin3dModelFromConformer, createPhase4Document, flattenSpunMolecule,
   getSelectedMolecule, insertNativeMolfileMolecule, normalizeCommittedDocument
 } from "./documentWorkflow";
-import {
-  beginEngine3dWorkspaceDrag, createEngine3dSessionInputFromMolecule, endEngine3dWorkspaceDrag, endEngine3dWorkspaceHeldDrag,
-  engine3dCoordsInAtomOrder, engine3dDragStereoBlocked, openEngine3dWorkspaceSession, setEngine3dTransportForTesting,
-  updateEngine3dWorkspaceDrag
-} from "./engine3dSidecar";
-import { createEngine3dTestTransport } from "./engine3dTestTransport";
 import { quatFromAxisAngle, quatToViewMatrix, rotateVectorByQuat, type Vec3 } from "./interaction/rotation3d";
 import { hasSpin3dStereoCandidates, serializeSpin3dMolfile, Spin3dStereoReference } from "./interaction/spin3dStereo";
 import { modelMolblock } from "./chemistry3d/model";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-
 beforeAll(() => installRealRdkitModuleLoader());
 afterAll(() => resetRdkitForTesting());
-afterEach(() => setEngine3dTransportForTesting());
 
 const cis = String.raw`C/C=C\C`;
 const trans = "C/C=C/C";
@@ -38,45 +27,6 @@ async function drawing(smiles: string) {
   const rdkit = await ensureRdkit();
   return { document, molecule, ids, stereo: new Spin3dStereoReference(rdkit, molecule) };
 }
-type Drawing = Awaited<ReturnType<typeof drawing>>;
-
-function positions(ids: readonly string[], coords: ArrayLike<number>): Record<string, Engine3DCoordinate> {
-  return Object.fromEntries(ids.map((id, index) => [id, { x: coords[index * 3], y: coords[index * 3 + 1], z: coords[index * 3 + 2] }]));
-}
-
-function mockSidecar(
-  responses: (request?: Engine3DRequest) => [Engine3DCoordinateReason, Readonly<Record<string, Engine3DCoordinate>>][]
-) {
-  const requests: Engine3DRequest[] = [];
-  let revision = 0;
-  // Status and diagnostics are not session commands: they stay on the mocked invoke.
-  vi.mocked(invoke).mockImplementation(async name => {
-    if (name === "engine3d_status") return { available: true, source: "bundled", logEnabled: false };
-    throw new Error(`${name} is a session command: the test transport answers it`);
-  });
-  setEngine3dTransportForTesting(createEngine3dTestTransport(request => {
-    if (request) requests.push(request);
-    const envelope = { protocolVersion: Engine3DProtocolVersion, requestId: requests.at(-1)?.requestId ?? "poll", sessionId: "stereo" };
-    return [
-      { ...envelope, type: "response", ok: true, result: { sessionId: "stereo" } },
-      ...responses(request).map(([reason, coords3dByAtomId]) => ({
-        ...envelope, type: "event", eventType: "coordinatesChanged", reason, coords3dByAtomId, coordinateRevision: ++revision
-      }))
-    ].map(line => JSON.stringify(line));
-  }, { processSessionId: () => "stereo-process" }));
-  return requests;
-}
-
-function open({ molecule, ids, stereo }: Drawing, coords: ArrayLike<number>) {
-  return openEngine3dWorkspaceSession({
-    input: createEngine3dSessionInputFromMolecule(molecule, { coords3dByAtomId: positions(ids, coords) }),
-    checkStereo: value => {
-      const ordered = engine3dCoordsInAtomOrder(ids, value);
-      return ordered ? stereo.checkGeometry(ordered) : "missing atom coordinates";
-    }
-  });
-}
-
 function alkene(angle: number) {
   const radians = angle * Math.PI / 180;
   return Float64Array.of(-0.8, 1, 0, 0, 0, 0, 1.3, 0, 0, 2.1, Math.cos(radians), Math.sin(radians));
@@ -312,9 +262,8 @@ describe("Spin 3D stereo read-back", () => {
   });
 
   it.each([cis, trans, ring])(
-    "preserves %s in ordinary and Interactive 3D flatten, including a near-edge-on 125° X view", async (smiles) => {
-      const entry = await drawing(smiles);
-      const { document, molecule, ids, stereo } = entry;
+    "preserves %s in flatten, including a near-edge-on 125° X view", async (smiles) => {
+      const { document, molecule, stereo } = await drawing(smiles);
       const before = await canonical(serializeSpin3dMolfile(molecule));
       expect(before).toMatch(/[/\\]/);
       const embedded = (await rdkitConformerGenerator.generate3DConformer(
@@ -333,18 +282,12 @@ describe("Spin 3D stereo read-back", () => {
       for (const [coords, angle] of views) {
         const view = quatToViewMatrix(quatFromAxisAngle([1, 0, 0], angle * Math.PI / 180));
         const options = { perceiveStereo: perceiveStereoCentersFromMolfile, stereoReference: stereo };
-        mockSidecar(() => [["embed", positions(ids, coords)]]);
-        const session = await open(entry, coords);
-        const interactive = engine3dCoordsInAtomOrder(ids, session.coords3dByAtomId!)!;
-        expect(interactive).toEqual(Float64Array.from(coords));
-        for (const mode of [coords, interactive]) {
-          const outcome = flattenSpunMolecule(document, molecule.id, mode, view, options);
-          if (outcome.status === "refused") {
-            expect(outcome.document).toBe(document);
-            expect(outcome.refusalReasons[0]).toMatch(/double bond.*geometry.*Rotate slightly/);
-          } else {
-            expect(await canonical(getSelectedMolecule(outcome.document)!.structure)).toBe(before);
-          }
+        const outcome = flattenSpunMolecule(document, molecule.id, coords, view, options);
+        if (outcome.status === "refused") {
+          expect(outcome.document).toBe(document);
+          expect(outcome.refusalReasons[0]).toMatch(/double bond.*geometry.*Rotate slightly/);
+        } else {
+          expect(await canonical(getSelectedMolecule(outcome.document)!.structure)).toBe(before);
         }
         if (coords === shallow && smiles !== ring) {
           const unchecked = flattenSpunMolecule(document, molecule.id, coords, view);
@@ -400,12 +343,9 @@ describe("Spin 3D stereo read-back", () => {
     expect(refused.document).toBe(document);
     expect(refused.refusalReasons[0]).toContain("the stereocenter at C2 would invert");
   });
-});
 
-describe("Interactive 3D sidecar stereo rollback", () => {
   it("rejects inverted F[C@](Cl)(Br)I frames when only the center crosses a ligand face", async () => {
-    const entry = await drawing("F[C@](Cl)(Br)I");
-    const { molecule, ids, stereo } = entry;
+    const { molecule, stereo } = await drawing("F[C@](Cl)(Br)I");
     const elementCoords: Record<string, number[]> = {
       C: [0, 0, 0], F: [1, 1, 1], Cl: [1, -1, -1], Br: [-1, 1, -1], I: [-1, -1, 1]
     };
@@ -415,7 +355,7 @@ describe("Interactive 3D sidecar stereo rollback", () => {
     valid = valid.map((value, i) => i % 3 === 0 ? value * reflection : value);
     expect(stereo.checkGeometry(valid)).toBeUndefined();
     const center = molecule.atoms.findIndex(atom => atom.element === "C") * 3;
-    const inverted: number[][] = [];
+    let inversions = 0;
     for (const ligand of ["F", "Cl", "Br", "I"]) {
       const [x, y, z] = elementCoords[ligand];
       for (const distance of [0.45, 0.7, 1.2, 1.6]) {
@@ -424,253 +364,22 @@ describe("Interactive 3D sidecar stereo rollback", () => {
         const actual = await canonical(molfileFrom3d(molecule, moved));
         if (actual.includes("@") && actual !== identity) {
           expect(stereo.checkGeometry(moved)).toMatch(/stereocenter.*invert/);
-          inverted.push(moved);
+          inversions += 1;
         }
       }
     }
-    expect(inverted.length).toBeGreaterThan(1);
-    mockSidecar(request => {
-      if (request?.type === "createSession") return [["embed", positions(ids, valid)]];
-      if (request?.type === "updateDrag") return [["drag", positions(ids, inverted[0])]];
-      if (request?.type === "endDrag") return [["settle", positions(ids, inverted[1])]];
-      return [];
-    });
-    let session = await open(entry, valid);
-    session = await beginEngine3dWorkspaceDrag(session, ids[center / 3]);
-    session = await updateEngine3dWorkspaceDrag(session, ids[center / 3], { x: 0, y: 0, z: 0 });
-    expect(session.stereo?.needsReseed).toBe(true);
-    expect(session.coords3dByAtomId).toEqual(positions(ids, valid));
-    session = await endEngine3dWorkspaceDrag(session, ids[center / 3]);
-    expect(session.stereo?.warning?.reason).toMatch(/stereocenter.*invert/);
-    expect(session.coords3dByAtomId).toEqual(positions(ids, valid));
+    expect(inversions).toBeGreaterThan(1);
   });
 
-  it.each(["unavailable", "works", "fails"])("bounds reseeding from the same 80.1° UFF seed (fallback %s)", async fallback => {
-    const entry = await drawing(cis);
-    const { ids, stereo } = entry;
-    const radians = 80.10590858410458 * Math.PI / 180;
-    const seed = [-1.0958333261668738, 1.1455119767597788, 0, 0, 0, 0, 1.4668317457451856, 0, 0,
-      1.4668317457451856 + 0.8460737396179355, 0.89446939430637 * Math.cos(radians), 0.89446939430637 * Math.sin(radians)];
-    const initial = positions(ids, seed);
-    const prior = positions(ids, alkene(60));
-    const flipped = positions(ids, alkene(100));
-    const requests = mockSidecar(request => {
-      if (request?.type !== "createSession") return [];
-      const requested = request.input.coords3dByAtomId!;
-      if (request.requestId === "engine3d-1" && fallback !== "unavailable") {
-        return [["embed", prior], ["embed", initial], ["initial-relax", flipped]];
-      }
-      const valid = fallback === "works" && requested[ids[0]].x === prior[ids[0]].x;
-      return [["embed", requested], ["initial-relax", valid ? prior : flipped]];
-    });
-    expect(stereo.checkGeometry(seed)).toBeUndefined();
-    let session = await open(entry, seed);
-    const attempts = fallback === "works" ? 1 : 3;
-    for (let i = 0; i < attempts; i++) {
-      session = await beginEngine3dWorkspaceDrag(session, ids[0]);
-      session = await updateEngine3dWorkspaceDrag(session, ids[0], { ...initial[ids[0]], y: 1.25 });
-    }
-    if (fallback === "works") {
-      expect(session.coords3dByAtomId).toEqual(prior);
-      expect(requests.map(request => request.type)).toEqual(["createSession", "createSession", "createSession", "beginDrag", "updateDrag"]);
-      expect(requests[2]).toMatchObject({ input: { coords3dByAtomId: prior } });
-    } else {
-      expect(session.coords3dByAtomId).toEqual(initial);
-      expect(engine3dDragStereoBlocked(session)).toBe(true);
-      expect(session.stereo?.warning?.reason).toContain("could not restart the tug without changing stereochemistry");
-      expect(requests.map(request => request.type)).toEqual(Array(fallback === "fails" ? 3 : 2).fill("createSession"));
-    }
+  it.each(["C[C@H](F)Cl", "F[C@@](Cl)(Br)I", "[H][C@](F)(Cl)Br"])("refuses a mirrored tetrahedral center for %s", async smiles => {
+    const { molecule, stereo } = await drawing(smiles);
+    const coords = (await rdkitConformerGenerator.generate3DConformer(
+      { molfile: serializeSpin3dMolfile(molecule) }, { optimize: "none", seed: 42 }
+    )).mapping.coords3dByOriginalAtom;
+    expect(stereo.checkGeometry(coords)).toBeUndefined();
+    expect(stereo.checkGeometry(coords.map((value, i) => i % 3 === 0 ? -value : value)))
+      .toBe("the stereocenter at C2 would invert");
   });
-
-  it("rolls back a plain release across 90° and seeds the next gesture from the last valid frame", async () => {
-    const entry = await drawing(cis);
-    const { ids } = entry;
-    const frames = [0, 20, 40, 60, 80, 100].map(angle => positions(ids, alkene(angle)));
-    let release = 0;
-    const requests = mockSidecar(request => {
-      if (request?.type === "createSession") return [["embed", request.input.coords3dByAtomId!]];
-      if (request?.type === "endDrag") return [["settle", frames[release++]]];
-      return [];
-    });
-    let session = await open(entry, alkene(0));
-    for (const [i, frame] of frames.entries()) {
-      session = await beginEngine3dWorkspaceDrag(session, ids[0]);
-      session = await endEngine3dWorkspaceDrag(session, ids[0]);
-      expect(session.coords3dByAtomId).toEqual(i < 5 ? frame : frames[4]);
-    }
-    expect(session.stereo?.warning?.reason).toBe("the C2=C3 double bond would change its Z geometry");
-    await beginEngine3dWorkspaceDrag(session, ids[0]);
-    expect(requests.at(-2)).toMatchObject({ type: "createSession", input: { coords3dByAtomId: frames[4] } });
-  });
-
-  it("rejects a 0.35 Å tug, stops accepting repeated flips in one gesture, and reports once", async () => {
-    const entry = await drawing(cis);
-    const { ids } = entry;
-    const initial = positions(ids, alkene(82));
-    const flipped = positions(ids, alkene(102));
-    const target = flipped[ids[3]];
-    expect(Math.hypot(target.y - initial[ids[3]].y, target.z - initial[ids[3]].z)).toBeCloseTo(0.35, 2);
-    const requests = mockSidecar(request => {
-      if (request?.type === "createSession") return [["embed", request.input.coords3dByAtomId!]];
-      if (request?.type === "updateDrag") return [["drag", flipped], ["drag", flipped], ["drag", initial]];
-      if (request?.type === "endDrag") return [["settle", initial]];
-      return [];
-    });
-    let session = await open(entry, alkene(82));
-    session = await beginEngine3dWorkspaceDrag(session, ids[3]);
-    session = await updateEngine3dWorkspaceDrag(session, ids[3], target);
-    expect(session.coords3dByAtomId).toEqual(initial);
-    expect(engine3dDragStereoBlocked(session)).toBe(true);
-    const warning = session.stereo?.warning;
-    expect(warning?.reason).toContain("would change its Z geometry");
-    // Releasing the blocked pull restarts from the last valid frame and ends the drag there.
-    session = await endEngine3dWorkspaceDrag(session, ids[3]);
-    expect(session.stereo?.warning).toBe(warning);
-    expect(session.coords3dByAtomId).toEqual(initial);
-    expect(requests.map(request => request.type)).toEqual(["createSession", "beginDrag", "updateDrag", "createSession", "beginDrag", "endDrag"]);
-    expect(requests[3]).toMatchObject({ input: { coords3dByAtomId: initial } });
-  });
-
-  // Review of round 3: when the guard rejected the frame the release restart's beginDrag answered,
-  // the release returned before its endDrag and the engine kept holding the drag.
-  it.each([
-    ["accepts", 75],
-    ["rejects", 104]
-  ])("ends the drag when the guard rejects the release restart's beginDrag (the guard %s the settle)", async (_, settleAngle) => {
-    const entry = await drawing(cis);
-    const { ids, stereo } = entry;
-    const initial = positions(ids, alkene(82));
-    const flipped = positions(ids, alkene(102));
-    const settled = positions(ids, alkene(settleAngle));
-    let begins = 0;
-    const requests = mockSidecar(request => {
-      if (request?.type === "createSession") return [["embed", request.input.coords3dByAtomId!]];
-      if (request?.type === "beginDrag") return (begins += 1) === 2 ? [["drag", flipped]] : [];
-      if (request?.type === "updateDrag") return [["drag", flipped], ["drag", flipped]];
-      if (request?.type === "endDrag") return [["settle", settled]];
-      return [];
-    });
-    let session = await open(entry, alkene(82));
-    session = await beginEngine3dWorkspaceDrag(session, ids[3]);
-    session = await updateEngine3dWorkspaceDrag(session, ids[3], flipped[ids[3]]);
-    expect(engine3dDragStereoBlocked(session)).toBe(true);
-    session = await endEngine3dWorkspaceDrag(session, ids[3]);
-    // The restart's beginDrag came back rejected, and the drag still ended.
-    expect(requests.map(request => request.type)).toEqual(["createSession", "beginDrag", "updateDrag", "createSession", "beginDrag", "endDrag"]);
-    expect(requests[5]).toMatchObject({ type: "endDrag", atomId: ids[3], cancelled: false });
-    expect(session.heldDragAtomId).toBeUndefined();
-    expect(session.closed).toBe(false);
-    // The settle went through the guard: kept when valid, the last valid frame when it would flip.
-    expect(session.coords3dByAtomId).toEqual(settleAngle < 90 ? settled : initial);
-    expect(stereo.checkGeometry(engine3dCoordsInAtomOrder(ids, session.coords3dByAtomId!)!)).toBeUndefined();
-    // A later pull starts cleanly: no endDrag owed, and it begins on the live session.
-    session = await beginEngine3dWorkspaceDrag(session, ids[3]);
-    expect(requests.slice(6).map(request => request.type)).toEqual(settleAngle < 90 ? ["beginDrag"] : ["createSession", "beginDrag"]);
-    expect(session.heldDragAtomId).toBe(ids[3]);
-  });
-
-  it("ends a drag the previous pull began and never released before the next pull begins", async () => {
-    const entry = await drawing(cis);
-    const { ids } = entry;
-    const initial = positions(ids, alkene(70));
-    const requests = mockSidecar(request => {
-      if (request?.type === "createSession") return [["embed", request.input.coords3dByAtomId!]];
-      if (request?.type === "updateDrag" || request?.type === "endDrag") return [[request.type === "endDrag" ? "settle" : "drag", initial]];
-      return [];
-    });
-    let session = await open(entry, alkene(70));
-    session = await beginEngine3dWorkspaceDrag(session, ids[0]);
-    session = await updateEngine3dWorkspaceDrag(session, ids[0], initial[ids[0]]);
-    expect(session.heldDragAtomId).toBe(ids[0]);
-    session = await endEngine3dWorkspaceHeldDrag(session);
-    expect(session.heldDragAtomId).toBeUndefined();
-    // Nothing more is owed: a second call sends nothing.
-    session = await endEngine3dWorkspaceHeldDrag(session);
-    session = await beginEngine3dWorkspaceDrag(session, ids[3]);
-    expect(requests.map(request => request.type)).toEqual(["createSession", "beginDrag", "updateDrag", "endDrag", "beginDrag"]);
-    expect(requests[3]).toMatchObject({ type: "endDrag", atomId: ids[0], cancelled: true });
-    expect(session.heldDragAtomId).toBe(ids[3]);
-    session = await endEngine3dWorkspaceDrag(session, ids[3]);
-    expect(requests.at(-1)).toMatchObject({ type: "endDrag", atomId: ids[3] });
-    expect(session.heldDragAtomId).toBeUndefined();
-  });
-
-  it("resumes the same gesture from the last valid frame after a single rejected tug", async () => {
-    const entry = await drawing(cis);
-    const { ids } = entry;
-    const initial = positions(ids, alkene(70));
-    const flipped = positions(ids, alkene(100));
-    const recovered = positions(ids, alkene(60));
-    let updates = 0;
-    const requests = mockSidecar(request => {
-      if (request?.type === "createSession") return [["embed", request.input.coords3dByAtomId!]];
-      if (request?.type === "updateDrag") return [["drag", updates++ === 0 ? flipped : recovered]];
-      return [];
-    });
-    let session = await open(entry, alkene(70));
-    session = await beginEngine3dWorkspaceDrag(session, ids[3]);
-    session = await updateEngine3dWorkspaceDrag(session, ids[3], flipped[ids[3]]);
-    expect(session.coords3dByAtomId).toEqual(initial);
-    session = await updateEngine3dWorkspaceDrag(session, ids[3], recovered[ids[3]]);
-    expect(requests.slice(3).map(request => request.type)).toEqual(["createSession", "beginDrag", "updateDrag"]);
-    expect(requests[3]).toMatchObject({ input: { coords3dByAtomId: initial } });
-    expect(session.coords3dByAtomId).toEqual(recovered);
-    expect(session.stereo?.warning).toBeUndefined();
-  });
-
-  it("preserves valid E frames and rolls back an invalid initial relaxation", async () => {
-    const entry = await drawing(trans);
-    const { ids } = entry;
-    const initial = positions(ids, alkene(180));
-    const flipped = positions(ids, alkene(80));
-    const settled = positions(ids, alkene(150));
-    mockSidecar(request => {
-      if (request?.type === "createSession") return request.requestId === "engine3d-1"
-        ? [["embed", initial], ["initial-relax", flipped]] : [["embed", request.input.coords3dByAtomId!]];
-      if (request?.type === "endDrag") return [["settle", settled]];
-      return [];
-    });
-    let session = await open(entry, alkene(180));
-    expect(session.coords3dByAtomId).toEqual(initial);
-    expect(session.stereo?.warning?.reason).toContain("would change its E geometry");
-    session = await beginEngine3dWorkspaceDrag(session, ids[0]);
-    session = await endEngine3dWorkspaceDrag(session, ids[0]);
-    expect(session.coords3dByAtomId).toEqual(settled);
-    expect(session.stereo?.warning).toBeUndefined();
-  });
-
-  it("guards a late settle even when the release response has already returned", async () => {
-    const entry = await drawing(cis);
-    const { ids } = entry;
-    const initial = positions(ids, alkene(70));
-    const flipped = positions(ids, alkene(100));
-    mockSidecar(request => request?.type === "createSession" ? [["embed", initial]]
-      : request === undefined ? [["settle", flipped]] : []);
-    let session = await open(entry, alkene(70));
-    session = await beginEngine3dWorkspaceDrag(session, ids[0]);
-    session = await endEngine3dWorkspaceDrag(session, ids[0]);
-    expect(session.coords3dByAtomId).toEqual(initial);
-    expect(session.stereo?.warning?.reason).toContain("would change its Z geometry");
-  });
-
-  it.each(["C[C@H](F)Cl", "F[C@@](Cl)(Br)I", "[H][C@](F)(Cl)Br"])(
-    "rolls back a mirrored tetrahedral center for %s", async smiles => {
-      const entry = await drawing(smiles);
-      const { ids, molecule, stereo } = entry;
-      const coords = (await rdkitConformerGenerator.generate3DConformer(
-        { molfile: serializeSpin3dMolfile(molecule) }, { optimize: "none", seed: 42 }
-      )).mapping.coords3dByOriginalAtom;
-      expect(stereo.checkGeometry(coords)).toBeUndefined();
-      const original = positions(ids, coords);
-      const mirrored = positions(ids, coords.map((value, i) => i % 3 === 0 ? -value : value));
-      mockSidecar(request => request?.type === "createSession" ? [["embed", original]]
-        : request?.type === "endDrag" ? [["settle", mirrored]] : []);
-      let session = await open(entry, coords);
-      session = await beginEngine3dWorkspaceDrag(session, ids[1]);
-      session = await endEngine3dWorkspaceDrag(session, ids[1]);
-      expect(session.coords3dByAtomId).toEqual(original);
-      expect(session.stereo?.warning?.reason).toBe("the stereocenter at C2 would invert");
-    });
 
   it("keeps stereocenters guarded when two different abbreviated ligands both serialize as dummies", async () => {
     const { molecule } = await drawing("F[C@](Cl)(Br)I");

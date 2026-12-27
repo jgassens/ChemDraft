@@ -3,9 +3,9 @@
  * the main thread so the canvas never freezes, and streams results in two stages:
  *
  *   request          → { kind: "generate" | "prefetch", id, molfile, originalAtomCount }
- *   stage "started"  → a generate (or Workspace seed refinement) left the queue and its
- *                      synchronous, uninterruptible engine work is running; a client
- *                      that cancels it from here on must terminate the worker.
+ *   stage "started"  → a generate left the queue and its synchronous, uninterruptible
+ *                      engine work is running; a client that cancels it from here on
+ *                      must terminate the worker.
  *   stage "embedded" → usable conformer (collision-free, parities correct): the UI
  *                      shows the spin overlay NOW.
  *   stage "refined"  → capped MMFF94-minimised coordinates for the same conformer:
@@ -160,7 +160,7 @@ function postOclTrace(request: ConformerWorkRequest, event: Parameters<typeof cr
 // are synchronous and uninterruptible once started, so inside the worker the lever is
 // ordering: the work the user is actively waiting on (`generate`) must run before any
 // speculative work, and speculative work must never pile up behind a click. (From outside,
-// the client can still stop a running generate or Workspace seed refinement it no longer
+// the client can still stop a running generate it no longer
 // wants, by terminating this worker after the job's "started"; speculative jobs post no
 // "started" and are never stopped that way.)
 //
@@ -318,8 +318,6 @@ async function drain(): Promise<void> {
           }
         } else if (item.request.kind === "warmup") {
           await runWarmup(item.request);
-        } else if (item.request.kind === "refine-workspace-seed") {
-          await runRefineWorkspaceSeed(item.request);
         } else if (item.request.kind === "place-hydrogens") {
           await runPlaceHydrogens(item.request);
         } else {
@@ -384,8 +382,6 @@ function submit(request: ConformerWorkRequest): void {
       }
     }
     pendingGenerates.push(request);
-  } else if (request.kind === "refine-workspace-seed") {
-    pendingGenerates.push(request);
   } else if (request.kind === "place-hydrogens") {
     pendingHydrogens.push(request);
   } else if (request.kind === "prefetch") {
@@ -421,33 +417,6 @@ function submit(request: ConformerWorkRequest): void {
     queueDepth: queueDepth()
   });
   void drain();
-}
-
-async function runRefineWorkspaceSeed(request: ConformerWorkRequest): Promise<void> {
-  // A seed refinement is a full minimisation of any size and is never preempted. Tell the
-  // client it is running, so a timed-out one terminates the worker instead of leaving a
-  // core busy (as for a cancelled generate, see runGenerate).
-  post({ id: request.id, stage: "started" });
-  const entry = cache.get(request.molfile ?? "");
-  const embedded = entry?.embedded.mapping.coords3dByOriginalAtom;
-  const seed = request.workspaceSeed;
-  if (!entry || !embedded || seed?.length !== embedded.length || !seed.every((value, index) => value === embedded[index])) {
-    post({ id: request.id, stage: "complete" });
-    return;
-  }
-
-  // Opening Workspace always runs native UFF. Seed it from the same quality
-  // refinement as default Spin 3D, including when Spin's preview was set to Fast.
-  const refined = await runRefine(entry, {
-    ...request,
-    options: { optimize: "mmff94s", ignoreInterfragInteractions: entry.ignoreInterfragInteractions }
-  }, { preemptible: false, stage: "worker.refine-workspace-seed" });
-  const status = refined?.forceField?.status;
-  if (status === "converged" || status === "not-converged") {
-    post({ id: request.id, stage: "refined", result: refined });
-  } else {
-    post({ id: request.id, stage: "error" });
-  }
 }
 
 /** RDKit's hydrogens on the given shape (`placeHydrogensOnShape`); it never falls back to another engine. */

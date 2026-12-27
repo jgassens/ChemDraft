@@ -591,6 +591,25 @@ describe("the browser 3D Workshop panel", () => {
   });
 });
 
+describe("the browser 3D Workshop panel's show row", () => {
+  it.each([[1, "gives back"], [0, "keeps"]] as const)("sends a choice once and, for a click of detail %s, %s the keyboard", async (detail, way) => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onAction = vi.fn();
+    await act(async () => {
+      root.render(createElement(Workshop3dBrowserPanel, { state: state(), onAction, onClose: () => undefined }));
+    });
+    const twoD = container.querySelector<HTMLButtonElement>("[data-mode='2d']")!;
+    twoD.focus();
+    await act(async () => { twoD.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail })); });
+    expect(onAction.mock.calls.filter(([action]) => action.kind === "show")).toEqual([[expect.objectContaining({ show: "2d" })]]);
+    expect(document.activeElement).toBe(way === "keeps" ? twoD : document.body);
+    await act(async () => root.unmount());
+    container.remove();
+  });
+});
+
 describe("the document side's request for the 3D Workshop's window", () => {
   /** Opens the panel from a document window whose canvas starts `canvasTop` pixels down its page. */
   async function requested(canvasTop: number | undefined) {

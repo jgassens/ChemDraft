@@ -10,10 +10,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MainWindow } from "./MainWindow";
 import { attachSpin3dModelFromConformer, createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule } from "./documentWorkflow";
-import { Engine3DProtocolVersion, type Engine3DRequest } from "@chemdraft/engine3d-api";
-import { setEngine3dTransportForTesting } from "./engine3dSidecar";
-import { createEngine3dTestTransport } from "./engine3dTestTransport";
-import { INTERACTIVE_3D_WORKSPACE_HINT } from "./Interactive3dWorkspaceStatus";
 import { quatFromAxisAngle } from "./interaction/rotation3d";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { DOM_COMMAND_EVENT } from "./window-manager";
@@ -21,14 +17,10 @@ import { DOM_COMMAND_EVENT } from "./window-manager";
 const saved = vi.hoisted(() => ({
   writes: [] as string[],
   writeFile: vi.fn<(path: string, contents: string) => Promise<void>>(),
-  saveDialog: vi.fn<() => Promise<string>>()
+  saveDialog: vi.fn<() => Promise<string | null>>()
 }));
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async original => ({ ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn() }));
-vi.mock("./sessionUnavailableCommands", async original => ({
-  ...await original<typeof import("./sessionUnavailableCommands")>(),
-  useSessionUnavailableCommandIds: () => new Set<string>()
-}));
 // The desktop runtime (where the Windows report came from): the save dialog and the file write are native.
 vi.mock("./window-manager", async original => ({
   ...await original<typeof import("./window-manager")>(),
@@ -80,7 +72,7 @@ describe.each(["macos", "windows"] as const)("Save with the Spin 3D view open (%
     vi.mocked(invoke).mockReset();
     saved.writeFile.mockReset().mockResolvedValue();
     saved.saveDialog.mockReset().mockResolvedValue("/tmp/spin-save.chemdraft");
-    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
+    window.history.replaceState(null, "", "/?agentBridge=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -91,7 +83,6 @@ describe.each(["macos", "windows"] as const)("Save with the Spin 3D view open (%
     window.history.replaceState(null, "", "/");
     delete window.__CHEMDRAFT_AGENT__;
     vi.unstubAllGlobals();
-    setEngine3dTransportForTesting();
     if (actEnvironment.had) (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = actEnvironment.value;
     else delete (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT;
   });
@@ -137,43 +128,57 @@ describe.each(["macos", "windows"] as const)("Save with the Spin 3D view open (%
     expect(status()).toBe(plain.status);
   });
 
-  it("shows the save's own status with Interactive 3D open, until the next overlay press", async () => {
-    const drawing = modeledDrawing();
-    const plain = await plainSave(drawing);
-    const molecule = getSelectedMolecule(drawing)!;
-    const ids = molecule.atoms.map(atom => atom.id);
-    const positions = Object.fromEntries(ids.map((id, i) =>
-      [id, { x: seed[3 * i], y: seed[3 * i + 1], z: seed[3 * i + 2] }]));
-    vi.mocked(invoke).mockImplementation(async name =>
-      name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined);
-    setEngine3dTransportForTesting(createEngine3dTestTransport(async (request?: Engine3DRequest) => {
-      const output = { stdoutLines: [] as string[] };
-      if (request?.type !== "createSession") return output;
-      const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
-      output.stdoutLines.push(
-        JSON.stringify({ ...envelope, type: "response", ok: true, result: { sessionId: "session" } }),
-        JSON.stringify({ ...envelope, type: "event", eventType: "coordinatesChanged", reason: "embed",
-          coordinateRevision: 1, coords3dByAtomId: positions }));
-      return output;
-    }));
-    await mount(drawing);
-    await command("structure.openInteractive3d");
-    await vi.waitFor(() => expect(status()).toContain(INTERACTIVE_3D_WORKSPACE_HINT));
-    await save();
-    await vi.waitFor(() => expect(saved.writeFile).toHaveBeenCalledTimes(2));
-    expect(saved.writeFile.mock.calls.at(-1)![1]).toBe(plain.contents);
-    expect(overlay()).toBeTruthy();
-    await vi.waitFor(() => expect(status()).toBe(plain.status));
-    expect(container.querySelector("[data-status-message]")!.getAttribute("title")).toContain(plain.status);
+  /** The drawing's own file writes. */
+  const drawingWrites = () => saved.writeFile.mock.calls.filter(([path]) => path.endsWith(".chemdraft"));
+  const openSpin = async () => {
+    await command("structure.spin3d");
+    await vi.waitFor(() => expect(overlay()).toBeTruthy());
+  };
+  /** Lets every continuation of a settled save run. */
+  const settle = async () => {
+    for (let round = 0; round < 5; round += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  };
 
-    // The hint returns on the user's next overlay action.
-    const svg = overlay()!;
-    svg.getBoundingClientRect = () => rectFor(drawing);
-    await act(async () => {
-      svg.dispatchEvent(Object.defineProperties(new MouseEvent("pointerdown", { bubbles: true, cancelable: true,
-        button: 0, buttons: 1, clientX: molecule.x - 8, clientY: molecule.y - 8 }),
-      { pointerId: { value: 1 }, isPrimary: { value: true }, pointerType: { value: "mouse" } }));
+  it("shows a canceled save's message with the Spin 3D view open, and writes nothing", async () => {
+    await mount(modeledDrawing());
+    await openSpin();
+    saved.saveDialog.mockResolvedValue(null);
+    await save();
+    await vi.waitFor(() => expect(status()).toBe("Save canceled"));
+    expect(drawingWrites()).toHaveLength(0);
+    expect(overlay()).toBeTruthy();
+  });
+
+  it("shows a failed save's message with the Spin 3D view open", async () => {
+    await mount(modeledDrawing());
+    await openSpin();
+    saved.writeFile.mockImplementation(async path => {
+      if (path.endsWith(".chemdraft")) throw new Error("The disk is full.");
     });
-    expect(status()).toContain(INTERACTIVE_3D_WORKSPACE_HINT);
+    await save();
+    await vi.waitFor(() => expect(status()).toMatch(/^Save failed: .*The disk is full\./));
+    expect(overlay()).toBeTruthy();
+  });
+
+  // The failure belongs to the tab that was saving, never to the status row of the tab in front.
+  it("keeps a parked tab's save failure in that tab, and shows it on return", async () => {
+    await mount(modeledDrawing());
+    await openSpin();
+    await command("document.new");
+    await vi.waitFor(() => expect(overlay()).toBeNull());
+    let failWrite: (error: Error) => void = () => undefined;
+    saved.writeFile.mockImplementation(path => path.endsWith(".chemdraft")
+      ? new Promise<void>((_resolve, reject) => { failWrite = reject; }) : Promise.resolve());
+    await save();
+    await vi.waitFor(() => expect(drawingWrites()).toHaveLength(1));
+    await command("document.previousTab");
+    await openSpin();
+    const frontStatus = status();
+    await act(async () => failWrite(new Error("The disk is full.")));
+    await settle();
+    expect(status(), "the tab in front keeps its own status").toBe(frontStatus);
+    expect(status()).not.toMatch(/Save failed/);
+    await command("document.nextTab");
+    await vi.waitFor(() => expect(status()).toMatch(/^Save failed: .*The disk is full\./));
   });
 });

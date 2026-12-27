@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { invoke } from "@tauri-apps/api/core";
 import type { ChemDraftDocument } from "@chemdraft/chem-core";
-import { Engine3DProtocolVersion } from "@chemdraft/engine3d-api";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { ensureRdkit, resetRdkitForTesting, setRdkitModuleLoader } from "@chemdraft/rdkit-adapter";
 import { act, createElement } from "react";
@@ -11,9 +10,6 @@ import { MainWindow } from "./MainWindow";
 import {
   attachSpin3dModelFromConformer, createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule
 } from "./documentWorkflow";
-import { setEngine3dTransportForTesting } from "./engine3dSidecar";
-import { createEngine3dTestTransport } from "./engine3dTestTransport";
-import { interactive3dPhaseLabel } from "./interactive3dStatus";
 import { quatFromAxisAngle, quatToViewMatrix, type Quaternion } from "./interaction/rotation3d";
 import { orientedOverlayScale, projectSpin } from "./interaction/spinOverlay";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
@@ -41,8 +37,6 @@ const seed = Float64Array.from(Array.from({ length: 8 }, (_, index) => {
   return [1.5 * Math.cos(angle), 1.5 * Math.sin(angle), 0];
 }).flat());
 const orientation = quatFromAxisAngle([1, 0, 0], 0);
-const positionMap = (ids: string[], coords: Float64Array) => Object.fromEntries(ids.map((id, i) =>
-  [id, { x: coords[3 * i], y: coords[3 * i + 1], z: coords[3 * i + 2] }]));
 
 beforeAll(async () => {
   installDomRdkitLoader();
@@ -98,7 +92,7 @@ describe("Spin 3D rotate area is sized in screen pixels", () => {
     Element.prototype.hasPointerCapture = () => false;
     vi.mocked(invoke).mockReset();
     vi.mocked(projectSpin).mockClear();
-    window.history.replaceState(null, "", "/?agentBridge=1&legacyInteractive3d=1");
+    window.history.replaceState(null, "", "/?agentBridge=1");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -114,7 +108,6 @@ describe("Spin 3D rotate area is sized in screen pixels", () => {
     Element.prototype.releasePointerCapture = captureMethods.release;
     Element.prototype.hasPointerCapture = captureMethods.has;
     vi.unstubAllGlobals();
-    setEngine3dTransportForTesting();
     if (actEnvironment.had) (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = actEnvironment.value;
     else delete (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT;
   });
@@ -311,41 +304,5 @@ describe("Spin 3D rotate area is sized in screen pixels", () => {
     await act(async () => pointer(svg, "pointerdown", far.x, far.y));
     await vi.waitFor(() => expect(overlay()).toBeNull());
     expect(status()).toContain("Flattened");
-  });
-
-  it("a press on an atom in Interactive 3D still starts a pull", async () => {
-    const drawing = modeledDrawing();
-    const atoms = projectedAtoms(drawing);
-    const ids = getSelectedMolecule(drawing)!.atoms.map(atom => atom.id);
-    const transport = createEngine3dTestTransport(async request => {
-      const output = { stdoutLines: [] as string[] };
-      if (!request) return output;
-      const envelope = { protocolVersion: Engine3DProtocolVersion, sessionId: "session", requestId: request.requestId };
-      output.stdoutLines.push(JSON.stringify({ ...envelope, type: "response", ok: true, result: { sessionId: "session" } }));
-      if (request.type === "createSession") {
-        output.stdoutLines.push(JSON.stringify({ ...envelope, type: "event", eventType: "coordinatesChanged", reason: "embed",
-          coordinateRevision: 1, coords3dByAtomId: positionMap(ids, seed) }));
-      }
-      return output;
-    });
-    setEngine3dTransportForTesting(transport);
-    vi.mocked(invoke).mockImplementation(async name =>
-      name === "engine3d_status" ? { available: true, source: "bundled", logEnabled: false } : undefined);
-    await mount(drawing);
-    await command("structure.openInteractive3d");
-    await vi.waitFor(() => expect(status()).toContain(`${interactive3dPhaseLabel("ready")} · `));
-    const svg = overlay()!;
-    svg.getBoundingClientRect = rect;
-    const atom = atoms[0]!;
-
-    vi.mocked(projectSpin).mockClear();
-    await act(async () => pointer(svg, "pointerdown", atom.sx, atom.sy));
-    await vi.waitFor(() => expect(transport.requests().map(request => request.type)).toEqual(["createSession", "beginDrag"]));
-    await act(async () => pointer(svg, "pointerup", atom.sx, atom.sy));
-    await vi.waitFor(() => expect(transport.requests().map(request => request.type)).toEqual([
-      "createSession", "beginDrag", "endDrag"
-    ]));
-    expect(overlay()).not.toBeNull();
-    await escape();
   });
 });

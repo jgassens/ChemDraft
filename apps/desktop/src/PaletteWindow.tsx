@@ -419,8 +419,8 @@ export function PaletteWindow({
   const compoundLayoutSettings = useCompoundLayoutSettings();
   const compoundLayoutsEnabled = compoundLayoutSettings.enabled;
   const [unfilteredToolsetRegistry, setToolsetRegistry] = useState(() => initialRegistry ?? desktopToolsetRegistry);
-  // Same session rule as the document window: a build without a runnable 3D sidecar omits
-  // Interactive 3D from this palette rather than showing it disabled.
+  // Same session rule as the document window: a command this build cannot provide is left out of
+  // this palette rather than shown disabled.
   const unavailableCommandIds = useSessionUnavailableCommandIds();
   const toolsetRegistry = useMemo(() => sessionAvailableRegistry(
     compoundLayoutRegistry(unfilteredToolsetRegistry, compoundLayoutsEnabled, compoundLayoutSettings),

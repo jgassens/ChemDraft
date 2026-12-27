@@ -41,8 +41,7 @@ export const SESSION_FAMILY_ORDER: readonly SessionFamilyId[] = Object.freeze([
   "resize-entry",
   "art-style-preview",
   "inspector-preview",
-  "style-override-prompt",
-  "spin-tug"
+  "style-override-prompt"
 ]);
 
 /** The main window ref that holds each family's slot. */
@@ -73,8 +72,7 @@ export const SESSION_FAMILY_REFS: Readonly<Record<SessionFamilyId, string>> = Ob
   "resize-entry": "objectResizeInputRef",
   "art-style-preview": "artStylePreviewRef",
   "inspector-preview": "moleculeInspectorPreviewRef",
-  "style-override-prompt": "moleculeStyleOverridePromptRef",
-  "spin-tug": "spin3dTugDragRef"
+  "style-override-prompt": "moleculeStyleOverridePromptRef"
 });
 
 /** The interaction machine ref each family resets. Object and part drags share one machine. */
@@ -171,8 +169,7 @@ export const HISTORY_NAVIGATION_ORDER: readonly SessionFamilyId[] = Object.freez
   "bond-draw",
   "tape-measure",
   "mechanism-arrow",
-  "bezier-node",
-  "spin-tug"
+  "bezier-node"
 ]);
 
 /**
@@ -517,15 +514,5 @@ export const SESSION_FAMILY_TRAITS: Readonly<Record<SessionFamilyId, SessionTrai
     flushStartWhilePreviewing: false, quitUnsavedBaseline: false,
     keepsObjectHover: false,
     idle: "undefined", preview: "none"
-  },
-  // spin-tug: state, because it drives the rendered Spin overlay.
-  "spin-tug": {
-    snapshotDrag: false, rollbackOnTabSwitch: false, pointer: false,
-    blocksForeignWrites: false, holdsHover: true,
-    blocksHistoryNavigation: true, historyNavigationWhenDragging: false,
-    resetMachineOnTabCleanup: false, resetMachineOnDisarm: false,
-    flushStartWhilePreviewing: false, quitUnsavedBaseline: false,
-    keepsObjectHover: false,
-    idle: "undefined", preview: "state"
   }
 } satisfies { readonly [K in SessionFamilyId]: TraitsForFamily<K> });

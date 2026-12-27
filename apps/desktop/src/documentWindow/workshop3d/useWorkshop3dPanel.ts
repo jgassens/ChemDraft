@@ -4,7 +4,6 @@ import {
   hidePluginPanelWindow, listenForNativePanelWindowCloses, listenForPluginPanelCloses, openPluginPanelWindow,
   pluginPanelWindowLabel
 } from "../../plugins/panelBridge";
-import { WEB_DEMO } from "../../webDemo/flag";
 import {
   listenForWorkshop3dPanelActions, listenForWorkshop3dPanelRequests, publishWorkshop3dPanelSnapshot,
   WORKSHOP3D_PANEL_IDENTITY, type Workshop3dPanelAction, type Workshop3dPanelTargetState
@@ -120,7 +119,7 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
 
   // Attached once: listeners attached anew at a tab change lose what arrives in between. They read the Workshop now shown.
   useEffect(() => {
-    if (WEB_DEMO || !isDesktopRuntime()) return;
+    if (!isDesktopRuntime()) return;
     const actions = listenForWorkshop3dPanelActions((next, source) => actionRef.current(next, source));
     const requests = listenForWorkshop3dPanelRequests(request => {
       if (!openRef.current) {
@@ -155,7 +154,7 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
 
   // Only the subscription follows the Workshop of the tab shown.
   useEffect(() => {
-    if (WEB_DEMO || !isDesktopRuntime()) return;
+    if (!isDesktopRuntime()) return;
     return options.workshop.subscribe(queue);
   }, [options.workshop, queue]);
 
@@ -165,7 +164,7 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
   }, [options.workshop, options.tabId]);
 
   useEffect(() => {
-    if (!open || !isDesktopRuntime() || WEB_DEMO) return;
+    if (!open || !isDesktopRuntime()) return;
     const generation = ++opening.current;
     sent.current = undefined;
     // Not over the model it changes: beside the document window, or where the floating palettes leave its title clear.
@@ -183,7 +182,6 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
   }, [open]);
 
   const command = useCallback(() => {
-    if (WEB_DEMO) return;
     const workshop = latest.current.workshop;
     const state = workshop.panel.snapshot();
     if (openRef.current && state.live.phase !== "2d") {
@@ -202,7 +200,7 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
     setOpen(true);
   }, [close]);
 
-  const browserPanel = open && !isDesktopRuntime() && !WEB_DEMO
+  const browserPanel = open && !isDesktopRuntime()
     ? createElement(BrowserPanel, { workshop: options.workshop, tabId: options.tabId, action, close })
     : null;
   return { browserPanel, command, close };

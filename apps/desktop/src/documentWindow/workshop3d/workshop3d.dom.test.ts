@@ -274,7 +274,7 @@ describe("3D Workshop controller", () => {
     expect(t.controller.layerModels().map(model => model.id)).toEqual(["first"]);
   });
 
-  it("refuses empty and multiple selections, nonstructures, metals and oversized structures", () => {
+  it("refuses empty and multiple selections, nonstructures, metals and oversized structures", async () => {
     const empty = setup([molecule()], []);
     empty.controller.open();
     expect(empty.statuses.at(-1)).toBe("Select a structure before opening 3D Workshop");
@@ -313,6 +313,16 @@ describe("3D Workshop controller", () => {
     uncarried.controller.open();
     expect(uncarried.statuses.at(-1)).toContain("3D Workshop cannot keep the selected mark");
     expect(uncarried.controller.models()).toHaveLength(0);
+    // A mark on one of the molecule's own atoms goes with it: that selection opens its model.
+    const ownMark: DocumentObject = { ...mark, x: 143, y: 82, anchor: { kind: "atom", objectId: "m", atomId: "c" } };
+    const own = setup([molecule(), ownMark], ["m", "mark"]);
+    const before = own.document();
+    own.controller.open();
+    attach(own);
+    await settle();
+    expect(own.statuses.join(" ")).not.toContain("cannot keep the selected mark");
+    expect(own.controller.models()).toHaveLength(1);
+    expect(own.document().pages).toEqual(before.pages);
   });
 });
 

@@ -24617,7 +24617,7 @@ export function carriedElectronMarkPatches(
   }));
 }
 
-/** The selection as single-molecule commands (Spin 3D, 3D cleanup, Interactive 3D) read it. */
+/** The selection as single-molecule commands (Spin 3D, 3D cleanup, the 3D Workshop) read it. */
 export interface SingleMoleculeSelection {
   /**
    * The selected object ids, plus each host of a selected molecule part. When the selection is one

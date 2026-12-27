@@ -13,8 +13,6 @@
  * - Not available (a metal, no force field, too large, no stereo reference, the engine did not start):
  *   that press turns the molecule instead, the reason is said once, and later presses on this molecule
  *   turn without trying again.
- * - Only while no Interactive 3D session is open or opening for the molecule; with one, `press` answers
- *   undefined and everything goes as before.
  * - What lights up under the pointer (`look`) is the atom a press there takes.
  * - Nothing it starts outlives `end()`: the opening is aborted, the session closed, every waiter resolved.
  */
@@ -64,8 +62,6 @@ export type SpinPullPress = "pull" | "turn" | "ignored" | undefined;
 export interface SpinAtomPullHost {
   /** The overlay as it is now. */
   view(): Spin3dState | undefined;
-  /** An Interactive 3D session is open or opening for this molecule. */
-  interactive3d(objectId: string): boolean;
   /** Shows a shape (drawn atoms, the overlay's frame) on the overlay; the same array becomes its `coords3d`. */
   show(coords3d: Float64Array): void;
   /** One status line. */
@@ -182,11 +178,6 @@ export class SpinAtomPull {
       // A pointer can't press twice without a release: one that does lost its release somewhere.
       if (this.gesture.pointerId !== pointer.pointerId) return "ignored";
       this.release(pointer.pointerId);
-    }
-    if (host.interactive3d(view.objectId)) {
-      // Interactive 3D took the molecule over: its tug pulls now, and this session steps aside.
-      this.end();
-      return undefined;
     }
     const atom = this.atomUnder(view, pointer);
     if (atom === undefined) return undefined;
@@ -312,7 +303,7 @@ export class SpinAtomPull {
     return this.pulled.has(coords3d);
   }
 
-  /** The overlay ended or shows another molecule, or Interactive 3D takes over. */
+  /** The overlay ended or shows another molecule. */
   end(): void {
     this.opening?.abort();
     this.opening = undefined;
@@ -349,7 +340,6 @@ export class SpinAtomPull {
 
   /** What lights up and which cursor shows, for the overlay as `view` draws it. */
   look(view: Spin3dState): SpinPullLook {
-    if (this.host?.interactive3d(view.objectId)) return { cursor: "grab" };
     const gesture = this.gesture;
     if (gesture && !gesture.cancelled) return { lit: gesture.atom, cursor: "grabbing" };
     if (view.dragging) return { cursor: "turn" };
@@ -454,7 +444,6 @@ export class SpinAtomPull {
       return;
     }
     const view = this.host?.view();
-    if (view && this.host!.interactive3d(view.objectId)) return this.end();
     if (view && view.sourceMolecule === this.molecule && !sameValues(view.coords3d, state.drawn)) {
       this.shown = state.drawn;
       this.pulled.add(state.drawn);

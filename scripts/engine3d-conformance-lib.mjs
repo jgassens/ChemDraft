@@ -634,9 +634,9 @@ export function stereoScanFrames(stdout, centerId, neighborIds) {
 //
 // Nothing above changes for it. The gate is built on compareTranscripts and adds what a module run
 // needs on top: the module's own engine values, the energy label rule (which needs all three natives
-// at once) and a problem list naming transcript, reference, line and field. Its TypeScript pieces
-// (the adapter's pinned commit, the app's energy label) are imported lazily, so the bounds mode
-// still needs only `node:` modules; the gate itself runs under `--import tsx`.
+// at once) and a problem list naming transcript, reference, line and field. Its TypeScript piece
+// (the adapter's pinned commit) is imported lazily, so the bounds mode still needs only `node:`
+// modules; the gate itself runs under `--import tsx`.
 
 export const MODULE_ENGINE_NAME = "avogadro3d-wasm";
 export const MODULE_ENGINE_VERSION = "engine3d-module-1";
@@ -653,10 +653,26 @@ export async function moduleProtocolVersions() {
   return { reference: RECORDED_PROTOCOL_VERSION, candidate: Engine3DProtocolVersion };
 }
 
-/** The app's own energy label (interactive3dEnergyLabel), loaded lazily. */
-export async function appEnergyLabel() {
-  const { interactive3dEnergyLabel } = await import("../apps/desktop/src/documentWindow/interactive3dWorkspaceModel.ts");
-  return interactive3dEnergyLabel;
+function formatEnergy(value) {
+  if (!Number.isFinite(value)) return "n/a";
+  return Math.abs(value) >= 10000 ? value.toExponential(3) : value.toFixed(3);
+}
+
+/**
+ * The readout the gate compares energies by: the force field's name, status and energy to the digits a
+ * person reads. A step the engine's geometry guard refused ("guarded") carries the refused step's energy,
+ * not the energy of the shape it kept, so it shows none.
+ */
+export function energyReadout(state) {
+  const forceField = state.forceField;
+  if (forceField) {
+    if (forceField.status === "guarded") return `${forceField.name} step refused · energy not shown for this shape`;
+    const energy = typeof forceField.energy === "number" && Number.isFinite(forceField.energy)
+      ? ` · ${formatEnergy(forceField.energy)} ${forceField.energyUnits ?? "kJ/mol"}`
+      : "";
+    return `${forceField.name} ${forceField.status}${energy}`;
+  }
+  return state.energy !== undefined ? `Energy ${formatEnergy(state.energy)}` : undefined;
 }
 
 /** A transcript's engine values as it recorded them: those of its first response that carries any. */
@@ -669,9 +685,8 @@ function recordedEngine(lines) {
 
 /**
  * The session state the energy label is drawn from after each line, keyed by 0-based line index,
- * for every energyChanged event. The window's reducer keeps the last energy and force field when an
- * event omits one (reduceEngine3dMessage in engine3dSidecar.ts), and a reseed's createSession clears
- * the force field before it is sent (restartEngine3dWorkspace), so both are carried the same way here.
+ * for every energyChanged event. An event that omits the energy or the force field keeps the last
+ * one, and a reseed's createSession clears the force field, so a label always describes a whole state.
  */
 function energyStates(lines) {
   const states = new Map();
@@ -693,8 +708,8 @@ function withEnergiesOf(state, source) {
   return next;
 }
 
-// A number as the app's label prints it: toFixed (`7842.455`, `-0.001`) or toExponential
-// (`1.234e+4`), as formatInteractive3dEnergy writes them.
+// A number as the readout prints it: toFixed (`7842.455`, `-0.001`) or toExponential
+// (`1.234e+4`), as formatEnergy writes them.
 const LABEL_NUMBER = /-?\d+(?:\.\d+)?(?:e[+-]\d+)?/g;
 
 /** A label split into its numbers (as printed) and the text around them. */
@@ -726,14 +741,14 @@ function oneDisplayedStep(left, right) {
  * or undefined when it is one. A straddle needs all of:
  * - every energy the label state carries (`energy`, `forceField.energy`) within `be` of each
  *   native's at that checkpoint;
- * - the app's own label (`appLabel`, never a hand-written format) giving the module's text for the
+ * - the gate's own readout (`readout`, never a hand-written format) giving the module's text for the
  *   module's state and the natives' text for each native's, and swapping only the energies between
  *   the two states swapping the texts, so the energy is the only thing the texts differ by;
  * - every part of the two texts other than their numbers identical (force field, status, units),
- *   and the one number that differs exactly one step of the last displayed digit apart as the app
- *   prints it (`7842.454` against `7842.455`). Two steps or more fail, even inside `be`.
+ *   and the one number that differs exactly one step of the last displayed digit apart as the
+ *   readout prints it (`7842.454` against `7842.455`). Two steps or more fail, even inside `be`.
  */
-function notRoundingStraddle(moduleState, moduleText, nativeStates, nativeText, be, appLabel) {
+function notRoundingStraddle(moduleState, moduleText, nativeStates, nativeText, be, readout) {
   for (const nativeState of nativeStates) {
     for (const [name, pick] of [["energy", (state) => state.energy], ["forceField.energy", (state) => state.forceField?.energy]]) {
       const [mine, theirs] = [pick(moduleState), pick(nativeState)];
@@ -741,10 +756,10 @@ function notRoundingStraddle(moduleState, moduleText, nativeStates, nativeText, 
       if (typeof mine !== "number" || typeof theirs !== "number") return `${name} is ${show(mine)} where a native has ${show(theirs)}`;
       if (!(Math.abs(mine - theirs) <= be)) return `${name} ${mine} is more than be ${be} from a native's ${theirs}`;
     }
-    if (appLabel(moduleState) !== moduleText) return `the app's label for the module's own energy is ${show(appLabel(moduleState))}`;
-    if (appLabel(nativeState) !== nativeText) return `the app's label for a native's energy is ${show(appLabel(nativeState))}`;
-    if (appLabel(withEnergiesOf(moduleState, nativeState)) !== nativeText ||
-      appLabel(withEnergiesOf(nativeState, moduleState)) !== moduleText) {
+    if (readout(moduleState) !== moduleText) return `the gate's readout of the module's own energy is ${show(readout(moduleState))}`;
+    if (readout(nativeState) !== nativeText) return `the gate's readout of a native's energy is ${show(readout(nativeState))}`;
+    if (readout(withEnergiesOf(moduleState, nativeState)) !== nativeText ||
+      readout(withEnergiesOf(nativeState, moduleState)) !== moduleText) {
       return "the labels differ in more than the rounding of the energy";
     }
   }
@@ -784,11 +799,11 @@ export function timingMarkers(diagnostics) {
  *   module's (`avogadro3d-wasm`, `engine3d-module-1`, the adapter's pinned commit).
  * - Every atom of every coordinate frame (embed, initial-relax, drag, settle, ready) and of the
  *   commit within `b` of each native; every energy within `be`.
- * - The app's energy label equal to the natives' wherever all three natives' labels are equal,
+ * - The energy readout equal to the natives' wherever all three natives' labels are equal,
  *   except a rounding straddle: the module's energy within `be` of every native's, its displayed
  *   number exactly one step of the last displayed digit from theirs and every other part of the
- *   label equal (notRoundingStraddle). `energyLabel` (default: the app's) computes the labels
- *   shown; the straddle is always judged with the app's own label code.
+ *   label equal (notRoundingStraddle). `energyLabel` (default: `energyReadout`) computes the labels
+ *   shown; the straddle is always judged with `energyReadout`.
  * - The switches the module was run with honoured, where the goldens show it: the timing markers
  *   in the module's diagnostics (each `[engine3d-timing]` line's phase and atom count, never its
  *   time) equal each native's, so they are present exactly when CHEMDRAFT_ENGINE3D_TIMING is on.
@@ -816,7 +831,7 @@ export async function gateModuleTranscript(transcript, moduleLines, {
   if (typeof moduleDiagnostics !== "string") throw new Error(`gateModuleTranscript needs the module's diagnostics for ${transcript}.`);
   const engine = moduleEngine ?? await moduleEngineValues();
   const protocolVersion = await moduleProtocolVersions();
-  const label = energyLabel ?? await appEnergyLabel();
+  const label = energyLabel ?? energyReadout;
   const candidateText = Array.isArray(moduleLines) ? moduleLines.map((line) => `${line}\n`).join("") : moduleLines;
   const candidate = parsedLines(candidateText);
   const problems = [];
@@ -850,7 +865,6 @@ export async function gateModuleTranscript(transcript, moduleLines, {
   }
 
   // The energy label, wherever all three natives show the same text.
-  const appLabel = await appEnergyLabel();
   const nativeStates = RELEASE_NATIVES.map((triple) => energyStates(nativeLines[triple]));
   const moduleStates = energyStates(candidate);
   for (const [index, firstState] of nativeStates[0]) {
@@ -860,7 +874,7 @@ export async function gateModuleTranscript(transcript, moduleLines, {
     const moduleState = moduleStates.get(index);
     const shown = moduleState === undefined ? undefined : label(moduleState);
     if (shown === text) continue;
-    const why = shown === undefined ? undefined : notRoundingStraddle(moduleState, shown, states, text, be, appLabel);
+    const why = shown === undefined ? undefined : notRoundingStraddle(moduleState, shown, states, text, be, energyReadout);
     if (shown !== undefined && why === undefined) continue;
     add(undefined, index + 1, "energyLabel",
       `energy label ${shown === undefined ? "missing" : show(shown)}, where all three release natives show ${show(text)}` +

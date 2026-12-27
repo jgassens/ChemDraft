@@ -1,7 +1,7 @@
 /**
  * Loads the vendored Avogadro 3D glue as an ES module, so the app never evaluates code from a
  * string (no `new Function`, no `eval`): a later Content-Security-Policy without `unsafe-eval`
- * keeps Interactive 3D working.
+ * keeps the 3D engine working.
  *
  * The glue (packages/avogadro3d-adapter/vendor/avogadro3d.js) is Emscripten's UMD output: it
  * declares `var initAvogadro3dModule` and exports it only through CommonJS or AMD. An import of

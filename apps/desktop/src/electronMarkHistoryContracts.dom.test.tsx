@@ -1416,7 +1416,7 @@ describe("the file, history and restore entries of ELECTRON_MARK_PRODUCERS", () 
     expect(Object.keys(callbacks).sort()).toStrictEqual([...HISTORY_IDS].sort());
     // The other mounted ids belong to other packages: none has a callback here, and none is run here.
     const others = ELECTRON_MARK_MOUNTED_IDS.filter(id => !HISTORY_IDS.some(own => own === id));
-    expect(others).toHaveLength(8);
+    expect(others).toHaveLength(7);
     for (const id of others) expect(Object.hasOwn(callbacks, id), id).toBe(false);
     // The registry's missing-callback failure, shown on this suite's own ids: each one, run with a record
     // that lacks it, fails before anything mounts.

@@ -268,14 +268,6 @@ function buildPageSetupSubmenu(): AppMenuSubmenu {
 }
 
 /**
- * What `structure.openInteractive3d` is called: the browser demo still opens the old window, so it keeps
- * that name. The static toolbar manifest spells the other one; `toolbarCatalog` renames it for the demo.
- */
-export function interactive3dName(): string {
-  return WEB_DEMO ? "Interactive 3D Workspace" : "3D Workshop";
-}
-
-/**
  * Build the full web menu model for the current app state. Pure and side-effect free so it can be
  * memoised in the component and asserted directly in tests.
  */
@@ -389,7 +381,7 @@ export function buildAppMenuModel(context: AppMenuContext): AppMenuSection[] {
         ]),
         ...(context.unavailableCommandIds?.has(structureInteractive3dCommandId) ? [] : [
           separator(),
-          command(structureInteractive3dCommandId, `${interactive3dName()}…`),
+          command(structureInteractive3dCommandId, "3D Workshop…"),
           // DRAW_MODEL3D_VIEW_LABEL (model3d/drawView.ts), spelled here so the menu loads no chemistry; appMenu.test.ts holds them equal.
           command(structureDrawModel3dViewCommandId, "Draw 3D View", { enabled: context.canDrawModel3dView === true })
         ])

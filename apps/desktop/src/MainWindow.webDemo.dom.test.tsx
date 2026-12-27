@@ -10,6 +10,8 @@ import { MainWindow } from "./MainWindow";
 import { atomProblemCommandId, atomProblemSnapshot } from "./atomProblemCommands";
 import { createToolsetToggleCommandId } from "@chemdraft/toolset-registry";
 import { molecularInspectorToolsetId } from "./commands";
+import { DRAW_MODEL3D_VIEW_SETTLING } from "./documentWindow/workshop3d/drawModel3dView";
+import { MODEL_ONLY_EDIT_STATUS, NOT_FINISHED_STATUS, OUTDATED_STATUS } from "./documentWindow/workshop3d/useWorkshop3d";
 import { attachModel3d, defaultModel3dSettings, MODEL3D_KEY, model3dGraphSignature } from "@chemdraft/chem-core";
 import {
   createPhase4Document, getSelectedMolecule, insertNativeSingleBondMolecule,
@@ -1015,62 +1017,83 @@ describe("the 3D Workshop in the demo", () => {
       new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 300, clientY: 300 })); });
   }
 
-  it("goes live for a selected stored model outside the demo, so the tests below can tell", async () => {
-    demo.on = false;
-    window.history.replaceState(null, "", "/");
-    localStorage.removeItem("chemdraft.agentBridge");
+  const toolbarEntry = () => container.querySelector<HTMLElement>('[data-floating-palette] [data-command-id="structure.openInteractive3d"]');
+  const menuBarEntry = (commandId: string) => container.querySelector<HTMLElement>(`[data-command-id="${commandId}"]:not([data-floating-palette] *)`);
+  async function openStructureMenu() {
+    const section = [...container.querySelectorAll<HTMLButtonElement>(".menu-section-button")].find(entry => entry.textContent === "Structure")!;
+    await act(async () => section.click());
+  }
+  const entry = (name: string) => menu()!.querySelector<HTMLButtonElement>(`[data-command-id="structure.model3d.${name}"]`)!;
+  const click = (element: HTMLElement) => act(async () => element.click());
+  const drawingHidden = () => (container.querySelector("style[data-workshop3d-hidden]")?.textContent ?? "") !== "";
+
+  it("goes live for a selected stored model, with the browser build's settings panel", async () => {
+    await mount(modeled());
+    expect(live()).not.toBeNull();
+    await command("structure.openInteractive3d");
+    expect(container.querySelector("[data-workshop3d-panel='browser']")!.textContent).toContain("3D Workshop");
+    expect(container.querySelector("[data-spin3d-overlay]")).toBeNull();
+  });
+
+  it.each(["the right-click menu", "the settings panel"])("shows a stored model that stands alone in 2D again from %s", async from => {
     const source = modeled();
     await mount(source);
-    expect(live()).not.toBeNull();
-    await rightClick(source);
-    expect(menu()!.textContent).toContain("3D Workshop");
-  });
-
-  it("starts no live model for a selected stored model, and still draws its picture", async () => {
-    await mount(modeled());
-    expect(storedPicture()).not.toBeNull();
-    expect(live()).toBeNull();
-    await command("edit.selectAll");
-    expect(live()).toBeNull();
-    expect(container.querySelector("[data-workshop3d-hidden]")).toBeNull();
-  });
-
-  it.each([["a plain molecule", molecule], ["a stored model", modeled]] as const)(
-    "has no entry or title in the right-click menu of %s", async (_name, make) => {
-      const source = make();
-      await mount(source);
+    await act(async () => { await vi.waitFor(() => expect(drawingHidden()).toBe(true)); });
+    if (from === "the right-click menu") {
       await rightClick(source);
-      expect(menu()).not.toBeNull();
-      expect(menu()!.textContent).not.toContain("3D Workshop");
-      expect(menu()!.textContent).not.toContain("Make a new 3D model");
-      expect(menu()!.querySelector('[data-command-id^="structure.model3d."]')).toBeNull();
-    });
-
-  it("does nothing for the Workshop's own commands", async () => {
-    await mount(modeled());
-    await afterScrubFrame();
-    const before = container.innerHTML;
-    for (const name of ["show2d", "show3d", "showBoth", "makeNew"]) await command(`structure.model3d.${name}`);
-    await afterScrubFrame();
-    expect(container.innerHTML).toBe(before);
+      expect(entry("show3d").getAttribute("aria-checked")).toBe("true");
+      await click(entry("show2d"));
+    } else {
+      await command("structure.openInteractive3d");
+      await click(container.querySelector<HTMLElement>("[data-workshop3d-panel='browser'] [data-mode='2d']")!);
+    }
+    await act(async () => { await vi.waitFor(() => expect(live()).toBeNull()); });
+    expect(drawingHidden()).toBe(false);
+    expect(storedPicture()).toBeNull();
+    await rightClick(source);
+    expect(entry("show2d").getAttribute("aria-checked")).toBe("true");
   });
 
-  it("opens only the old window on the command", async () => {
-    await mount(modeled());
-    await command("structure.openInteractive3d");
-    await act(async () => { await vi.waitFor(() => expect(container.querySelector("[data-spin3d-overlay]")).not.toBeNull()); });
-    expect(live()).toBeNull();
-    expect(container.textContent).not.toContain("3D Workshop");
+  it("has every entry that a status line names, in the menu, on the toolbar or in the right-click menu", async () => {
+    // "3D Workshop": a model left unfinished.
+    expect(NOT_FINISHED_STATUS).toContain("3D Workshop");
+    const source = modeled();
+    await mount(source, "macos", "floating");
+    expect(toolbarEntry()!.getAttribute("aria-label")).toContain("3D Workshop");
+    await openStructureMenu();
+    expect(menuBarEntry("structure.openInteractive3d")!.textContent).toContain("3D Workshop");
+    // "2D": a drawing tool pressed on a molecule shown as its model.
+    expect(MODEL_ONLY_EDIT_STATUS).toContain("choose 2D");
+    await rightClick(source);
+    expect(entry("show2d").textContent).toContain("2D");
+    // "Draw 3D View": chosen while the shape settles.
+    expect(DRAW_MODEL3D_VIEW_SETTLING).toContain("Draw 3D View");
+    expect(entry("drawView").textContent).toContain("Draw 3D View");
+    expect(entry("drawView").disabled).toBe(false);
+    await openStructureMenu();
+    expect(menuBarEntry("structure.model3d.drawView")!.textContent).toContain("Draw 3D View");
   });
 
-  it("is not named in the very first render", async () => {
+  it("offers \u201cMake a new 3D model\u201d where the status line of an out-of-date model says it is", async () => {
+    const source = structuredClone(modeled());
+    getSelectedMolecule(source)!.atoms[0]!.element = "N";
+    await mount(source);
+    await rightClick(source);
+    await click(entry("show3d"));
+    expect(status()).toContain("Choose \u201cMake a new 3D model\u201d to update it.");
+    expect(OUTDATED_STATUS).toContain("right-click the molecule and choose \u201cMake a new 3D model\u201d");
+    await rightClick(source);
+    expect(entry("makeNew").textContent).toContain("Make a new 3D model");
+  });
+
+  it("is named in the very first render", async () => {
     let first: string | undefined;
     await act(async () => root.render(<Profiler id="main" onRender={() => { first ??= container.innerHTML; }}>
       <MainWindow initialDocument={modeled()} initialActiveToolCommandId="tool.select" initialPaletteMode="floating"
         initialCrosshairsVisible={false} initialRulersVisible={false} nativePalette={false} shortcutPlatform="macos" />
     </Profiler>));
-    expect(first).toContain("Interactive 3D Workspace");
-    expect(first).not.toContain("3D Workshop");
+    expect(first).toContain("3D Workshop");
+    expect(first).not.toContain("Interactive 3D");
   });
 });
 

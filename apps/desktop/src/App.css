@@ -6552,9 +6552,6 @@ textarea:focus-visible,
   white-space: nowrap;
 }
 
-/* Interactive 3D tug renders through the Spin 3D overlay (SVG in the page frame), so it
-   needs no dedicated surface CSS — the molecule IS the drawing. */
-
 @media (max-width: 860px) {
   .app-shell {
     grid-template-rows: minmax(0, 1fr);

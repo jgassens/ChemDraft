@@ -13,7 +13,6 @@ import {
 } from "../commands";
 import { VIBE_CODE_SAVE_COMMAND_ID } from "../commands/vibeCodeStarter";
 import { createPhase4Document } from "../documentWorkflow";
-import { shouldUseLegacyInteractive3dWorkspace } from "../documentWindow/browserGates";
 import { createDefaultToolsetPositions, defaultToolsetPosition } from "../documentWindow/toolsetPositions";
 import { buildPluginMenuItems, PLUGIN_DIAGNOSTICS_COMMAND_ID } from "../plugins/pluginMenuModel";
 import { NAME_TO_STRUCTURE_COMMAND_ID } from "../plugins/officialPluginMenus";
@@ -127,13 +126,13 @@ describe("the hidden command list", () => {
   it("covers what the demo cannot offer", () => {
     expect(hiddenIds).toEqual(expect.arrayContaining([
       SHOW_TOUR_COMMAND, TOUR_SAMPLE_COMMAND, PLUGIN_MANAGER_COMMAND_ID, PLUGIN_UPDATES_COMMAND_ID,
-      PLUGIN_DIAGNOSTICS_COMMAND_ID, KEYBOARD_PREFERENCES_COMMAND_ID,
-      // The demo opens the old 3D window, which stores no model for Draw 3D View to draw.
-      "structure.model3d.drawView"
+      PLUGIN_DIAGNOSTICS_COMMAND_ID, KEYBOARD_PREFERENCES_COMMAND_ID
     ]));
+    // The demo has the 3D Workshop, so it has Draw 3D View too.
+    expect(hiddenIds.filter(id => id.includes("model3d") || id === structureInteractive3dCommandId)).toEqual([]);
   });
 
-  it("is all the demo leaves out, with Interactive 3D kept, and stays the same set", () => {
+  it("is all the demo leaves out, with the 3D Workshop kept, and stays the same set", () => {
     const ids = sessionUnavailableCommandIds(undefined, false);
     expect(ids).toEqual(new Set(hiddenIds));
     expect(sessionUnavailableCommandIds(undefined, false)).toBe(ids);
@@ -175,7 +174,7 @@ describe("each surface without the hidden commands", () => {
     expect(shown).toEqual(expect.arrayContaining(["tool.select", "tool.bond"]));
   });
 
-  it("offers Interactive 3D on the Main toolbar and in the Structure menu, with no desktop shell", () => {
+  it("offers the 3D Workshop on the Main toolbar and in the Structure menu, with no desktop shell", () => {
     const unavailable = sessionUnavailableCommandIds(undefined, false);
     const registry = sessionAvailableRegistry(desktopToolsetRegistry, unavailable);
     const main = new ToolsetRegistry(registry.listToolsets().filter(toolset => toolset.id === "core.main")) as DesktopToolsetRegistry;
@@ -226,21 +225,10 @@ describe("the demo menu bar", () => {
   });
 });
 
-describe("the old Interactive 3D window in the demo", () => {
-  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
-
-  it("is what the command opens, in a released build too", () => {
-    vi.stubEnv("DEV", false);
-    expect(shouldUseLegacyInteractive3dWorkspace()).toBe(true);
-    demo.on = false;
-    expect(shouldUseLegacyInteractive3dWorkspace()).toBe(false);
-  });
-
-  it.each([
-    [true, "Interactive 3D Workspace", undefined],
-    [false, "3D Workshop", "Custom_3D_Workshop"]
-  ])("names the command in the menu, palette, toolbars and tooltips (demo %s)", (on, name, assetName) => {
+describe("the 3D Workshop's command in the demo", () => {
+  it.each([true, false])("is named in the menu, palette, toolbars and tooltips, with its picture (demo %s)", on => {
     demo.on = on;
+    const name = "3D Workshop";
     for (const platform of platforms) {
       expect(flattenAppMenuCommands(buildAppMenuModel(fullContext(platform)))
         .find(item => item.commandId === structureInteractive3dCommandId)!.label, platform).toBe(`${name}…`);
@@ -258,7 +246,7 @@ describe("the old Interactive 3D window in the demo", () => {
         .filter(item => item.primary.type === "command" && item.primary.command.id === structureInteractive3dCommandId);
       expect(buttons.length).toBeGreaterThan(0);
       for (const button of buttons) {
-        expect([button.label, button.tooltip.title, button.assetName]).toEqual([name, name, assetName]);
+        expect([button.label, button.tooltip.title, button.assetName]).toEqual([name, name, "Custom_3D_Workshop"]);
       }
     };
     check();

@@ -54,7 +54,7 @@ The workflow:
    `ChemDraft_<version>_amd64.AppImage`, and checks that the `.deb`'s control `Version` is
    `<version>`. Then it checks the bundle identity and that the `.deb` carries `chemdraft`, the
    OPSIN runtime and the bundled licences, is the `chem-draft` package with a `control.tar.gz`
-   control member, and names the app ChemDraft in its desktop entry. Interactive 3D's engine is the
+   control member, and names the app ChemDraft in its desktop entry. The 3D engine is the
    WebAssembly module inside the app's web assets, so there is no separate 3D binary to check. The
    `.deb` is final as Tauri wrote it, so the workflow signs it for the updater here.
 4. Repacks the AppImage after Tauri bundles it, then re-extracts the repacked AppImage to check it.
@@ -447,11 +447,10 @@ them, as the Windows job does after Authenticode: `node apps/desktop/node_module
 - Menus: on the document window, as on Windows (`install_app_menu`). Edit ▸ Cut / Copy / Paste
   invoke WebKitGTK's native editing commands in the focused window. The webview receives
   Ctrl+X / C / V directly and uses the same clipboard events for menu clicks and shortcuts.
-- 3D: Interactive 3D runs on the WebAssembly module built into the app (`packages/avogadro3d-adapter`),
+- 3D: atom pulling runs on the WebAssembly module built into the app (`packages/avogadro3d-adapter`),
   in a worker per session, as on macOS and Windows; nothing native ships for it. The x86_64 build
-  offers it. An aarch64 Linux build leaves Interactive 3D out of the toolbars, menus, palettes and
-  Customize gallery for the whole session (AGENTS.md §10) rather than showing it disabled; the
-  shell's `engine3d_status` holds that rule. Spin 3D does not use the 3D engine and always stays.
+  offers it. An aarch64 Linux build declines pulling, a rule the shell's `engine3d_status` holds;
+  Spin 3D and the 3D Workshop stay, and their models still turn.
 - Clipboard: `linux_clipboard.rs`, GTK's clipboard (X11 and Wayland). Targets are MIME types, so
   the editor's payload types are written unchanged; plain text is also offered as `UTF8_STRING`,
   `STRING` and `TEXT` for older X11 applications. When reading, the plain-text entry is read
