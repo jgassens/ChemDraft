@@ -73,10 +73,23 @@ it("reads each explicit double bond in an alternating six-ring", () => {
   expect(sides(ring(true), shape).size).toBe(0);
 });
 
-it("allows flat ring nitrogen but refuses a readable inversion", () => {
-  const g = graph(["N", "C", "C", "C", "C", "C"], [[0, 1], [0, 2], [0, 3], [1, 4], [4, 2], [2, 5], [5, 3]]);
-  const read = (z: number) => sides(g, [0, 0, z, 1, 0, 0, -0.5, 0.866, 0, -0.5, -0.866, 0, 2, 1, 0, -2, 0, 0]);
-  expect(ledgerChange(read(-0.18), read(0.18))).toMatch(/nitrogen N1/);
-  expect(ledgerChange(read(0), read(0.18))).toBeUndefined();
-  expect(ledgerChange(read(0.18), read(0))).toBeUndefined();
+it("requires a readable side at the fused four- and five-membered rings of penam", () => {
+  const g = graph(["N", "C", "C", "C", "C", "S", "C"],
+    [[0, 1], [0, 2], [0, 3], [1, 4], [4, 2], [2, 5], [5, 6], [6, 3]]);
+  const read = (z: number) => sides(g, [0, 0, z, -1.4, 0, 0, 0, 1.5, 0, 1.4, -0.5, 0,
+    -1.5, 1.5, 0, 1.7, 2, 0, 2.4, 0.4, 0]);
+  expect(ledgerChange(read(-0.18), read(0.18))).toBe("the side of center N1 would change");
+  expect(ledgerChange(read(-0.18), read(0))).toBe("can't tell the side of center N1");
+  expect(ledgerChange(read(0), read(0.18))).toBe("can't tell the side of center N1");
+});
+
+it("allows julolidine to flatten but refuses a readable inversion", () => {
+  const g = graph(["N", ...Array<string>(9).fill("C")], [
+    [0, 1], [0, 2], [0, 3], [1, 4], [4, 5], [5, 6], [6, 2], [2, 7], [7, 8], [8, 9], [9, 3]
+  ]);
+  const read = (z: number) => sides(g, [0, 0, z, 1.3, -0.75, 0, 0, 1.5, 0, -1.3, -0.75, 0,
+    2.6, 0, 0, 2.6, 1.5, 0, 1.3, 2.25, 0, -1.3, 2.25, 0, -2.6, 1.5, 0, -2.6, 0, 0]);
+  expect(ledgerChange(read(-0.1), read(0.1))).toMatch(/nitrogen N1/);
+  expect(ledgerChange(read(0), read(0.1))).toBeUndefined();
+  expect(ledgerChange(read(0.1), read(0))).toBeUndefined();
 });

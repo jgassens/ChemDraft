@@ -17,6 +17,19 @@ function projection(shape: ArrayLike<number>, a: number, b: number, p: number, q
   return twist ? dot(axis, cross(unit(u), unit(v))) : dot(unit(u), unit(v));
 }
 
+function centerKind(graph: EditGraph, i: number): "center" | "nitrogen" | undefined {
+  const neighbors = graph.neighbors[i]!;
+  if (neighbors.length === 4) return "center";
+  if (neighbors.length !== 3) return;
+  const element = graph.elements[i]!;
+  if (element !== "N") return ["S", "Se", "P", "As", "Sb"].includes(element) ? "center" : undefined;
+
+  // A flat intermediate must not hide a small-ring inversion across two edits.
+  const sizes = neighbors.map(n => ringThrough(graph, i, n).length);
+  if (sizes.includes(3) || sizes.includes(4)) return "center";
+  return sizes.every(size => size > 0) ? "nitrogen" : undefined;
+}
+
 /** Every reading uses engine indices, including the hydrogens on a single parent. */
 export function sides(graph: EditGraph, shape: ArrayLike<number>): Ledger {
   const result = new Map<string, Side>();
@@ -25,13 +38,11 @@ export function sides(graph: EditGraph, shape: ArrayLike<number>): Ledger {
   const others = (a: number, b: number) => near[a]!.filter(i => i !== b);
 
   for (const [i, list] of near.entries()) {
-    const e = graph.elements[i]!;
-    if (list.length === 3) {
-      if (e === "N" ? !(list.every(n => ringThrough(graph, i, n).length > 0) || list.some(n => ringThrough(graph, i, n).length === 3)) : !["S", "Se", "P", "As", "Sb"].includes(e)) continue;
-    } else if (list.length !== 4) continue;
+    const kind = centerKind(graph, i);
+    if (!kind) continue;
     const origin = at(shape, list[3] ?? i);
     const [a, b, c] = list.map(n => unit(sub(at(shape, n), origin)));
-    result.set(`${e === "N" && list.length === 3 ? "nitrogen" : "center"} ${name(i)}`, sign(dot(cross(a!, b!), c!), 0.06));
+    result.set(`${kind} ${name(i)}`, sign(dot(cross(a!, b!), c!), 0.06));
   }
 
   const read = (kind: "axis" | "double bond" | "amide", a: number, b: number, left: number[], right: number[]) => {

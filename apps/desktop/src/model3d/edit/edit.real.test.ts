@@ -12,7 +12,7 @@ import * as engine from "./editEngine";
 import { nearestHydrogens, closeRing } from "./closeRing";
 import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, ringConformation, stretched, workshopModel } from "./editTestKit";
-import { amideSides, angleFloor, at, bondsAway, dist, dot, norm, sideOf, soundShape, sub, turned, unit, VDW, type Vec3 } from "./geometry";
+import { amideSides, angleFloor, at, bondsAway, dihedral, dist, dot, norm, sideOf, soundShape, sub, turned, unit, VDW, type Vec3 } from "./geometry";
 import { sides, ledgerChange } from "./ledger";
 import { growCarbon } from "./growCarbon";
 import { moveAtom, REST_LIMIT_ANGSTROM } from "./moveAtom";
@@ -409,8 +409,32 @@ it("refuses closing a ring that would give an old wedge a meaning", async () => 
   expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/wedge/) });
 });
 
-it("grows the methyl of 1-methylnaphthalene", LIMIT, async () => {
-  const { molecule, shape } = await workshopModel(tools, rdkit, "Cc1cccc2ccccc12");
-  const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[0]!.id, tools, settle: true, timeLimitMs: SLOW });
-  expect(result.status).toBe("grown");
+it.each([
+  ["1-methylnaphthalene", "CC1=CC=CC2=CC=CC=C12", false],
+  ["1-methylnaphthalene with aromatic bonds", "Cc1cccc2ccccc12", true],
+  ["1-methylpyrene", "Cc1cc2cccc3ccc4cccc1c2c34", false],
+  ["1-methylazulene", "CC1=CC=C2C=CC=CC=C12", false]
+] as const)("grows the methyl of %s", LIMIT, async (_name, smiles, aromatic) => {
+  const { molecule: drawn, shape } = await workshopModel(tools, rdkit, smiles);
+  const methyl = drawn.atoms[0]!.id;
+  const molecule: MoleculeObject = aromatic ? { ...drawn, bonds: drawn.bonds.map(bond =>
+    [bond.fromAtomId, bond.toAtomId].includes(methyl) ? bond : { ...bond, order: "aromatic" }) } : drawn;
+  if (drawn.atoms.length === 11 && !aromatic) {
+    expect(molecule.bonds.filter(b => b.order === "double")).toHaveLength(5);
+  }
+  const result = await growCarbon({ molecule, shape, atomId: methyl, tools, settle: true, timeLimitMs: SLOW });
+  if (result.status !== "grown") throw new Error(result.reason);
+  expect(result.settled).toBeDefined();
+});
+
+it.each(["C1/C=C/CCCCC1", "C1/C=C/CC2CCCCC2CC1"])("refuses trans-cyclooctene %s", LIMIT, async smiles => {
+  // The flat drawing can lose the trans geometry. Seed opposite sides before UFF settles the ring.
+  const { molecule, shape } = await workshopModel(tools, rdkit, smiles, m => Float64Array.from([
+    -1.4, 1.2, 0, -0.67, 0, 0, 0.67, 0, 0, 1.4, -1.2, 0, 1.8, -1, 1.45,
+    ...(m.atoms.length === 12 ? [2.5, -2.3, 1.8, 2, -2.9, 3.1, 0.5, -3, 3.2, 0, -1.6, 3.5] : []),
+    0.7, -0.6, 2.45, -0.7, 0.1, 2.45, -1.8, 1, 1.45
+  ]));
+  expect(Math.abs(dihedral(shape.drawn, 0, 1, 2, 3))).toBeGreaterThan(Math.PI / 2);
+  const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[0]!.id, tools, timeLimitMs: SLOW });
+  expect(result).toMatchObject({ status: "refused", reason: "a trans double bond in a small ring can't be edited in 3D" });
 });

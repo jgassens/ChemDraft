@@ -8,7 +8,7 @@ import { nearestHydrogens, closeRing, ringPartnerRefusal } from "./closeRing";
 import { declaredChange } from "./declaredChange";
 import { budget, engineMolecule, engineShape, whole } from "./editEngine";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
-import { at, bondLength, dist, editGraph, soundShape, turnSearch, sub, turnableBonds, unit } from "./geometry";
+import { at, bondLength, dihedral, dist, dot, editGraph, soundShape, turnSearch, sub, turnableBonds, unit } from "./geometry";
 import { defaultGrowPlace, flatGrowth, growCarbon } from "./growCarbon";
 import { farHalf, moveAtom } from "./moveAtom";
 import { snap, type SnapAtom } from "./snap";
@@ -148,6 +148,29 @@ describe("growCarbon on a fake engine", () => {
     expect(fakes.every(fake => fake.requests.length > 0 && fake.stopped)).toBe(true);
   });
 
+  it("refuses a settled inversion at the nitrogen of propyl-substituted penam", async () => {
+    const molecule = drawn([
+      ["N", 0, 0], ["C", -20, 0], ["C", -20, 20], ["C", 0, 20], ["S", 22, 28],
+      ["C", 35, 10], ["C", 20, -7], ["O", -34, -14], ["C", 55, 20], ["C", 72, 10], ["C", 89, 20]
+    ], [[1, 2], [2, 3], [3, 4], [4, 1], [4, 5], [5, 6], [6, 7], [7, 1], [2, 8, 2], [6, 9], [9, 10], [10, 11]]);
+    const shape = await coneShape(molecule, [
+      0, 0, -0.18, -1.4, 0, 0, -1.5, 1.5, 0, 0, 1.5, 0, 1.4, 2.25, -0.95,
+      2.43, 0.85, -0.33, 1.4, -0.5, 0, -2.25, -0.88, 0, 3.65, 0.9, 0.58, 4.9, 0, 0.58, 6.15, 0.9, 0.58
+    ]);
+    // Place the bridgehead hydrogen outside both rings.
+    shape.hydrogens.set([0.35, 2.05, 0.87], 3 * shape.hydrogenParents.indexOf(3));
+    const { tools } = fakeTools();
+    tools.transport = () => fakeEngineTransport({ change(request, messages) {
+      if (request.type !== "optimizeStep") return;
+      const frame = messages[1]!;
+      if (frame.type === "event" && frame.coords3dByAtomId) {
+        frame.coords3dByAtomId = { ...frame.coords3dByAtomId, [molecule.atoms[0]!.id]: { x: 0, y: 0, z: 0.18 } };
+      }
+    } }).transport;
+    const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[10]!.id, tools, settle: true });
+    expect(result).toMatchObject({ status: "refused", reason: "the settled shape is not sound: the side of center N1 would change" });
+  });
+
   it("refuses a full atom, a wedge, a charge, a metal, a hydrogen of another atom, an abort and no time", async () => {
     const { tools, fakes } = fakeTools();
     const grow = async (molecule: MoleculeObject, coords: number[], extra: Partial<Parameters<typeof growCarbon>[0]> = {}) => {
@@ -177,6 +200,35 @@ describe("growCarbon on a fake engine", () => {
 });
 
 describe("closeRing and moveAtom on a fake engine", () => {
+  it("turns the propyl end and points the ring hydrogen away in the first cyclohexane start", async () => {
+    const molecule = drawn([
+      ["C", 70, 18], ["C", 60, 0], ["C", 40, 0], ["C", 30, 18], ["C", 10, 18],
+      ["C", 0, 36], ["C", 10, 54], ["C", 30, 54], ["C", 40, 36]
+    ], [[1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8], [8, 9], [9, 4]]);
+    const shape = await coneShape(molecule, [
+      5.29, 0.89, 0, 4.03, 0, 0, 2.77, 0.89, 0, 1.51, 0, 0, 0.75, 1.3, 0,
+      -0.75, 1.3, 0, -1.51, 0, 0, -0.75, -1.3, 0, 0.75, -1.3, 0
+    ]);
+    const { tools, fakes } = fakeTools();
+    const hydrogens = nearestHydrogens(shape, 0, 4)!;
+    await closeRing({ molecule, shape, hydrogens, fromAtomId: ids(molecule)[0]!, toAtomId: ids(molecule)[4]!, tools });
+    const start = fakes[0]!.requests[0]!;
+    if (start.type !== "createSession") throw new Error("missing start");
+    const points = start.input.atomIdByMolfileIndex.flatMap(id => {
+      const { x, y, z } = start.input.coords3dByAtomId![id]!;
+      return [x, y, z];
+    });
+    const kept = shape.hydrogenParents.filter((_, h) => !hydrogens.includes(h));
+    const ringH = molecule.atoms.length + kept.indexOf(4);
+    const ringEnd = at(points, 4);
+    expect(dot(sub(at(points, ringH), ringEnd), sub(at(points, 0), ringEnd))).toBeLessThan(0);
+    expect(dist(points, 0, 4)).toBeLessThan(dist(shape.drawn, 0, 4));
+    // The two remaining methyl hydrogens flank the direction of the new bond.
+    for (const [i, parent] of kept.entries()) {
+      if (parent === 0) expect(Math.abs(dihedral(points, molecule.atoms.length + i, 1, 0, 4))).toBeCloseTo(2 * Math.PI / 3);
+    }
+  });
+
   it("refuses what it can't bond, and never a stretched bond the engine calls settled", async () => {
     const molecule = butane();
     const shape = await coneShape(molecule, zigzag(4));
