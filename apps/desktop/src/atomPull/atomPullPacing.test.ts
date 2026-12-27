@@ -1,16 +1,19 @@
 // How an optimization is paced, on the fake engine with a clock and display frames the test runs: each chunk is
-// sized by the engine's own time toward 14 ms; only an answer the page kept waiting gives the engine more, never the
-// page's work after an answer; a run past the animation's limit goes on without frames and is drawn once at its end,
-// every chunk checked. The real engine on slow pages: atomPullSettling.real.test.ts.
+// sized by the engine's own time toward 14 ms; only the page's own busy time, measured without the answer, gives the
+// engine more, never what an answer carries nor the page's work after it; a run past the animation's limit goes on
+// without frames and is drawn once at its end, every chunk checked. The real engine on slow pages:
+// atomPullSettling.real.test.ts.
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import type { Engine3DRequest } from "@chemdraft/engine3d-api";
 import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   OPTIMIZE_ANIMATION_LIMIT_MS, openAtomPull, type AtomPullOptions, type AtomPullSession, type AtomPullState, type AtomPullTrace
 } from "./atomPullController";
-import { directHydrogenPlacer, drawSmiles, fakeEngineTransport, spin3dShape, strictStereoCheck, virtualPage } from "./atomPullTestKit";
+import {
+  directHydrogenPlacer, drawSmiles, fakeEngineTransport, manualFrames, slowPage, spin3dShape, strictStereoCheck, virtualPage
+} from "./atomPullTestKit";
 
 const LIMIT = { timeout: 60_000 };
 const whole = (state: AtomPullState) => Float64Array.from([...state.drawn, ...state.hydrogens]);
@@ -120,7 +123,7 @@ type Page = ReturnType<typeof virtualPage>;
 /** `open` on a virtual page: its transport, clock and frames, and its work after each answer in the stereo check. */
 async function openOnPage(fake: Fake, page: Page, extra: Partial<AtomPullOptions> = {}) {
   return open(fake, { schedule: page.schedule, clock: page.clock } as unknown as ReturnType<typeof clockedFrames>, {
-    transport: page.transport,
+    transport: page.transport, postTask: page.postTask,
     checkStereo: drawn => { page.work(); return checkStereo(drawn); },
     ...extra
   });
@@ -152,7 +155,7 @@ describe("a chunk is sized by the engine's own time", () => {
     session.close();
   });
 
-  it("gives the engine the time the page keeps the answer waiting while it draws", LIMIT, async () => {
+  it("gives the engine the time the page is busy drawing", LIMIT, async () => {
     const { fake } = longRun(16);
     const page = virtualPage(fake.transport, { engineMs: iterations => 0.5 * iterations, drawMs: 30 });
     const { session } = await openOnPage(fake, page);
@@ -196,25 +199,9 @@ describe("a chunk is sized by the engine's own time", () => {
     session.close();
   });
 
-  it("does not grow the next chunk for one answer that waited", LIMIT, async () => {
-    const { fake } = longRun(12);
-    const page = virtualPage(fake.transport, { engineMs: iterations => 0.5 * iterations });
-    const { session } = await openOnPage(fake, page);
-    session.optimize();
-    for (let frame = 0; frame < 12; frame++) {
-      await session.whenQuiet();
-      page.setDrawMs(frame === 4 ? 33 : 0);
-      page.frame();
-      await session.whenQuiet();
-    }
-    expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
-    expect(asked(fake).slice(3)).toEqual(Array<number>(9).fill(28));
-    session.close();
-  });
-
-  it("goes back to 14 ms of engine time within a few chunks when the waiting ends, and stays there", LIMIT, async () => {
+  it("is back at 14 ms within a few answers once the page is fast, whatever each answer carries, and stays there", LIMIT, async () => {
     const { fake } = longRun(30);
-    const page = virtualPage(fake.transport, { engineMs: iterations => iterations, drawMs: 60 });
+    const page = virtualPage(fake.transport, { engineMs: iterations => iterations, answerMs: 5, drawMs: 60 });
     const { session, traces } = await openOnPage(fake, page);
     session.optimize();
     for (let frame = 0; frame < 30 && session.state.phase === "optimizing"; frame++) {
@@ -226,7 +213,7 @@ describe("a chunk is sized by the engine's own time", () => {
     expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
     const spent = chunks(traces).map(chunk => chunk.engineMs!);
     expect(spent.slice(5, 10)).toEqual(Array<number>(5).fill(50));
-    // The chunk under way at the change was sized while waiting; then at most two halvings, then 14 for good.
+    // The chunk under way at the change was sized on the slow page; then at most two halvings, then 14 for good.
     expect(spent.slice(13)).toEqual(Array<number>(spent.length - 13).fill(14));
     session.close();
   });
@@ -239,6 +226,175 @@ describe("a chunk is sized by the engine's own time", () => {
     await framesUntilDone(session, frames, 1000 / 60);
     expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
     expect(asked(fake)).toEqual([10, 20, 28, 28, 7, 14, 28, 28, 28, 28]);
+    session.close();
+  });
+});
+
+describe("only the page's own busy time gives the engine more", () => {
+  const half = (iterations: number) => 0.5 * iterations;
+
+  it.each([0, 1, 3, 5, 10])("stays at 14 ms on a fast page whose answers each carry %i ms, one slow picture among them", LIMIT, async answerMs => {
+    const { fake } = longRun(30);
+    const page = virtualPage(fake.transport, { engineMs: half, answerMs });
+    const { session, traces } = await openOnPage(fake, page);
+    session.optimize();
+    for (let frame = 0; frame < 30 && session.state.phase === "optimizing"; frame++) {
+      await session.whenQuiet();
+      page.setDrawMs(frame === 4 ? 80 : 0);
+      page.frame();
+      await session.whenQuiet();
+    }
+    expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
+    expect(asked(fake)).toEqual([10, 20, ...Array<number>(28).fill(28)]);
+    expect(chunks(traces).slice(2).every(chunk => chunk.engineMs === 14)).toBe(true);
+    session.close();
+  });
+
+  it.each([0, 1, 3, 5, 10])("is back at 14 ms a few answers after a slow first picture, %i ms on each answer", LIMIT, async answerMs => {
+    const { fake } = longRun(20);
+    const page = virtualPage(fake.transport, { engineMs: half, answerMs, drawMs: 80 });
+    const { session } = await openOnPage(fake, page);
+    session.optimize();
+    for (let frame = 0; frame < 20 && session.state.phase === "optimizing"; frame++) {
+      await session.whenQuiet();
+      if (frame === 1) page.setDrawMs(0);
+      page.frame();
+      await session.whenQuiet();
+    }
+    expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
+    expect(asked(fake).slice(3)).toEqual(Array<number>(17).fill(28));
+    session.close();
+  });
+
+  // A webview may paint inside the frame's own task, or in a task of its own after it.
+  it.each([false, true])("fills 80 ms pictures (painting in a task of its own: %s)", LIMIT, async paintsLater => {
+    const { fake } = longRun(16);
+    const page = virtualPage(fake.transport, { engineMs: iterations => 2 * iterations, answerMs: 3, drawMs: 80, paintsLater });
+    const { session, traces } = await openOnPage(fake, page);
+    session.optimize();
+    await pageUntilDone(session, page);
+    expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
+    expect(asked(fake).slice(2)).toEqual(Array<number>(14).fill(39));
+    expect(chunks(traces).slice(2).every(chunk => chunk.engineMs === 78)).toBe(true);
+    session.close();
+  });
+
+  it("keeps the last measure on a slow page when an answer is read before the measuring task runs", LIMIT, async () => {
+    const { fake } = longRun(16);
+    const page = virtualPage(fake.transport, { engineMs: half, drawMs: 80 });
+    let overtaken = false;
+    const { session } = await openOnPage(fake, page, { postTask: task => overtaken ? () => undefined : page.postTask(task) });
+    session.optimize();
+    for (let frame = 0; frame < 16 && session.state.phase === "optimizing"; frame++) {
+      await session.whenQuiet();
+      overtaken = frame >= 6;
+      page.frame();
+      await session.whenQuiet();
+    }
+    expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
+    expect(asked(fake).slice(3)).toEqual(Array<number>(13).fill(50));
+    session.close();
+  });
+
+  it("sees an idle page from a request sent outside a display frame", LIMIT, async () => {
+    const { fake } = longRun(16);
+    const page = virtualPage(fake.transport, { engineMs: half, answerMs: 5, drawMs: 80 });
+    const frames = manualFrames();
+    const { session } = await openOnPage(fake, page, { scheduleFrame: frames.schedule });
+    session.optimize();
+    while (session.state.phase === "optimizing") {
+      await session.whenQuiet();
+      if (!frames.flush()) break;
+      await session.whenQuiet();
+    }
+    expect(asked(fake)).toEqual([10, 20, ...Array<number>(14).fill(28)]);
+    session.close();
+  });
+
+  // A suspended window comes back with a measure as long as it was away.
+  it("asks for no more than 100 ms after a window was away while a measure was out", LIMIT, async () => {
+    const { fake } = longRun(6);
+    const page = virtualPage(fake.transport, { engineMs: iterations => 8 * iterations, drawMs: 60_000 });
+    const { session } = await openOnPage(fake, page, { timeouts: { optimizeAnimationMs: 1e9 } });
+    session.optimize();
+    for (let frame = 0; frame < 6 && session.state.phase === "optimizing"; frame++) {
+      await session.whenQuiet();
+      if (frame === 1) page.setDrawMs(0);
+      page.frame();
+      await session.whenQuiet();
+    }
+    // 100 ms of 8 ms iterations is 13, then halving toward 14 ms.
+    expect(asked(fake).slice(0, 4)).toEqual([10, 13, 7, 4]);
+    session.close();
+  });
+
+  it.each(["closed", "grabbed"] as const)("leaves no measuring task behind when the session is %s while one is out", LIMIT, async how => {
+    const { fake } = longRun(6);
+    const page = virtualPage(fake.transport, { engineMs: half, drawMs: 80 });
+    const { session } = await openOnPage(fake, page);
+    fake.hold("optimizeStep");
+    session.optimize();
+    page.frame();
+    expect(page.tasks()).toBe(1);
+    if (how === "closed") session.close();
+    else session.grab(0);
+    expect(page.tasks()).toBe(0);
+    fake.releaseHeld();
+    session.close();
+    await session.whenIdle();
+    expect(page.tasks()).toBe(0);
+  });
+
+  it("closes every message channel it opens, those still out when the session closes too", LIMIT, async () => {
+    const Channel = globalThis.MessageChannel;
+    let unclosed = 0;
+    let made = 0;
+    vi.stubGlobal("MessageChannel", class extends Channel {
+      constructor() {
+        super();
+        made += 1;
+        unclosed += 1;
+        const close = this.port1.close.bind(this.port1);
+        let closed = false;
+        this.port1.close = () => {
+          if (!closed) unclosed -= 1;
+          closed = true;
+          close();
+        };
+      }
+    });
+    try {
+      const { fake } = longRun(3);
+      const frames = clockedFrames();
+      const { session } = await open(fake, frames);
+      session.optimize();
+      await framesUntilDone(session, frames, 1000 / 60);
+      await session.whenIdle();
+      await vi.waitFor(() => expect(unclosed).toBe(0));
+      expect(made).toBeGreaterThan(0);
+      fake.hold("optimizeStep");
+      session.optimize();
+      frames.frame(1000 / 60);
+      expect(unclosed).toBe(1);
+      session.close();
+      expect(unclosed).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // Real time and the default task: the answer comes 200 ms after the request, the drawing takes 80.
+  it.each([[80, 30, 49], [0, 7, 7]] as const)("measures a page that draws %i ms, not the round trip", LIMIT, async (drawMs, least, most) => {
+    const { fake } = longRun(8, { engineMs: request => 2 * ((request as { iterations?: number }).iterations ?? 10), answerDelayMs: 200 });
+    const page = slowPage(drawMs);
+    const { session } = await open(fake, { schedule: page.schedule } as unknown as ReturnType<typeof clockedFrames>,
+      { clock: () => performance.now(), timeouts: { optimizeAnimationMs: 1e9 } });
+    session.optimize();
+    await session.whenIdle();
+    for (const size of asked(fake).slice(3)) {
+      expect(size).toBeGreaterThanOrEqual(least);
+      expect(size).toBeLessThanOrEqual(most);
+    }
     session.close();
   });
 });
