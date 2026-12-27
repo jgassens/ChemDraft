@@ -15,6 +15,6 @@
  * Nothing else belongs here, so a merge conflict in this file is only ever two stamps: resolve it
  * by writing a new one.
  */
-const CURRENT_BUILD_STAMP = "12.26.22.30-modelshop";
+const CURRENT_BUILD_STAMP = "12.27.07.31-modelshop";
 
 export { CURRENT_BUILD_STAMP };
