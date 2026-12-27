@@ -423,12 +423,13 @@ export function blockingFrames(drawMs: number) {
  * `optimizeStep` is `engineMs(iterations)`, never measured, and replaces the transport's own; `answerMs` is what every
  * answer carries on top of it (transport and parsing), in the round trip and never in the engine's time. After a frame's
  * callbacks the page draws for `drawMs`; `work()` is the page's work after an answer (call it from the stereo check).
- * `postTask` is the page's task queue, first in first out: a task runs once the page is free, and before an answer only
- * if it was queued before the answer arrived. With `paintsLater` the drawing is a task of its own, queued after the
- * frame's callbacks. `frame()` runs the callbacks at the first refresh after all of it.
+ * `postTask` is the page's task queue: a task runs once the page is free, and before an answer only if it was queued
+ * before the answer arrived. With `answersFirst` the page does as WebKit: an answer that arrives while it draws is read
+ * before the tasks queued earlier. With `paintsLater` the drawing is a task of its own, queued after the frame's
+ * callbacks (not combined with `answersFirst`). `frame()` runs the callbacks at the first refresh after all of it.
  */
 export function virtualPage(inner: Engine3dTransport, options: {
-  engineMs: (iterations: number) => number; drawMs?: number; workMs?: number; answerMs?: number; paintsLater?: boolean;
+  engineMs: (iterations: number) => number; drawMs?: number; workMs?: number; answerMs?: number; paintsLater?: boolean; answersFirst?: boolean;
 }) {
   const vsync = 1000 / 60;
   let now = 0;
@@ -467,7 +468,7 @@ export function virtualPage(inner: Engine3dTransport, options: {
       if (!request) continue;
       pending.delete(message.requestId!);
       const arrives = request.sentAt + request.spent + (options.answerMs ?? 0);
-      runTasks(arrives);
+      if (!(options.answersFirst && arrives <= busyUntil)) runTasks(arrives);
       now = Math.max(now, arrives, busyUntil);
       output.engineMs = request.spent;
     }

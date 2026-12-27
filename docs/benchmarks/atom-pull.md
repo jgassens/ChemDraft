@@ -290,16 +290,25 @@ iterations in 68 s, a median 24 ms apart. How many iterations a settle needs dep
 1,300 to 2,540 were seen.
 
 - **Budget.** A chunk may take 14 ms of engine time. More is free only while the page itself is busy drawing, and
-  that is measured without the answer: as the request goes out from the display frame's callback, a task is queued
+  that is measured apart from the engine's time: as the request goes out from the display frame's callback, a task is queued
   (a `MessageChannel` message, which no timer throttling holds back), and it runs once the page is free. It queues a
   second one, which also waits for a webview that paints in a task of its own after the frame. The engine works in
   a worker, so neither task ever waits for it. The budget is the busy time less 3 ms, at least 14 ms and at most
   100 ms (a press waits for a chunk, and a suspended window can come back with a measure of any length), and the
-  least of the last three measures, so one slow frame does not grow a chunk. When drawing gets fast it is 14 ms
-  again at once; the size then halves at most per chunk. A measure whose tasks had not run when the answer was read
-  is dropped and the earlier ones stand, so the page's work on an answer (the stereo check, the report, the drawing
-  it starts) never counts. With nothing measured it is 14 ms. A request that went out apart from a drawing sees an
+  least of the last three measures, so one slow frame does not grow a chunk; one measure alone does not either, so
+  the budget is 14 ms until there are two. When drawing gets fast it is 14 ms again at once; the size then halves at
+  most per chunk. The measure ends when the answer is read, before the page's work on it (the stereo check, the
+  report, the drawing it starts), so that work never counts. A request that went out apart from a drawing sees an
   idle page.
+- **Answers that overtake.** Tasks and worker messages do not always run in the order they were queued: WebKit
+  (measured in WKWebView) reads an answer that arrived while the page drew before the message task queued earlier.
+  If the first task has not run when the answer is read, the page was busy the whole time, and the time since the
+  request is the busy time; an idle page runs the task within about 1 ms, long before an answer, so the engine's
+  time does not enter. If the first has run and only the second is out, what the first measured counts. Before,
+  such a measure was dropped, and at 80 ms a picture 12 of 12 steps in WKWebView went unmeasured and stayed at
+  14 ms.
+- **Not seen: drawing off the page's main thread.** Slow drawing outside it (Chromium without graphics
+  acceleration) leaves the page free, so steps stay at 14 ms and the 5 s limit ends the animation.
 - **Why not the round trip.** Until 2026-12-26 the wait was the round trip less the engine's time. Every answer also
   carries 1 to 5 ms of parsing and transport, which counted as waiting, so on a fast computer the budget followed
   the last chunk's own length and the chunks stayed large or crept up to 50 iterations. From 0b870c248 the budget
@@ -321,14 +330,15 @@ iterations in 68 s, a median 24 ms apart. How many iterations a settle needs dep
 runs. On a fast page (0.5 ms an iteration) whose answers each carry 0, 1, 3, 5 or 10 ms, with one 80 ms picture,
 every chunk from the third on asks for 28 iterations; sized by the round trip, the same page went up to 50 with 5 or
 10 ms an answer. A page that draws 80 ms is given 77 ms (39 iterations of 2 ms), whether it paints in the frame's task
-or after it, and is back at 14 ms within a few answers once it is fast. It also covers an answer read before the
-measure, a request sent outside a frame, a window that was away, a session closed or grabbed while a measure is out,
+or after it, and is back at 14 ms within a few answers once it is fast. With every answer read before the measuring
+task, pages drawing 80 and 40 ms get 50 and 37 iterations of 1 ms, and the fast page still stays at 14 ms. It also
+covers a second task still out, a request sent outside a frame, a window that was away, a session closed or grabbed while a measure is out,
 page work after an answer, a transport with no engine time, an undone step and the time limit. Two cases run the real
 message task in real time.
 
 `atomPullSettling.real.test.ts` settles testosterone and paclitaxel from RDKit's embedded shape (seed 42) on the
 real engine, on a virtual 60 Hz page whose every frame draws for 0, 20, 60 or 80 ms; an answer that comes meanwhile
-waits for the drawing. The engine's time is virtual too (0.5 ms an iteration, about twice paclitaxel's on the
+waits for the drawing (at 20 and 80 ms also read before the measuring task, as in WebKit). The engine's time is virtual too (0.5 ms an iteration, about twice paclitaxel's on the
 machine below, and 3 ms of transport on every answer), so frames, chunk sizes and the 5 s limit do not depend on
 the computer's speed; the real engine gives the shapes, the iterations they need and its own end. Run 2026-12-26 on macOS, Intel Core i7-10700K,
 Node 24:
@@ -337,7 +347,7 @@ Node 24:
 |---|---|---|---|---|---|---|---|
 | testosterone | 0 / 20 / 60 / 80 ms | 14 / 12 / 9 / 9 | 14 / 12 / 9 / 9 | 366 / 370 / 370 / 370 | 28 / 34 / 50 / 50 | converged | 284.44 |
 | paclitaxel | 0 / 20 / 60 / 80 ms | 58 / 52 / 36 / 36 | 58 / 52 / 36 / 36 | 1,598 / 1,730 / 1,720 / 1,720 | 28 / 34 / 50 / 50 | converged | 1,241.02 |
-| paclitaxel, 4 ms an iteration | 60 ms | 75 (the 5 s limit), then 39 chunks past it | 114 | 1,553 | 14 | converged | 1,241.02 |
+| paclitaxel, 4 ms an iteration | 60 ms | 75 (the 5 s limit), then 27 chunks past it | 102 | 1,384 | 14 | converged | 1,241.02 |
 
 Before 0b870c248 the size followed the round trip, and the same run on real time took 120 frames for 136 to 140
 iterations at 20 and 60 ms (the test's guard closed it there), never converged. The test allows up to 120
@@ -346,8 +356,8 @@ different chunk sizes can end in a nearby minimum), and does not cap iterations,
 of testosterone, (E)-cinnamic acid and a hindered biphenyl out and back on pages drawing 20 and 60 ms: the atom
 reaches the pointer and comes home, and no stereocenter, double bond or axis changes. Windows, Linux and the
 app's webviews were not measured. In particular the busy-time measure has not been run on Linux without a graphics
-chip, where paclitaxel took about 55 chunks and 5 s under the round-trip wait: whether WebKitGTK runs the queued
-tasks only after it has painted is what decides that there.
+chip, where paclitaxel took about 55 chunks and 5 s under the round-trip wait: whether WebKitGTK paints on the
+page's main thread is what decides that there.
 
 Run with `ATOM_PULL_OPTIMIZE_BENCHMARK=1 node node_modules/vitest/vitest.mjs run
 apps/desktop/src/atomPull/atomPullOptimize.benchmark.real.test.ts --maxWorkers=4 --configLoader runner`.

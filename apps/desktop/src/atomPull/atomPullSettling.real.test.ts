@@ -1,5 +1,6 @@
 // Settling a new model on the real engine module (in a Node stand-in for its worker), on a virtual 60 Hz page whose
-// every frame draws for 0, 20, 60 or 80 ms, an answer that comes meanwhile waiting for the drawing. The engine's time is
+// every frame draws for 0, 20, 60 or 80 ms, an answer that comes meanwhile waiting for the drawing and read after the
+// measuring task or, as in WebKit, before it. The engine's time is
 // virtual too (`PER_ITERATION_MS`), so frames, chunk sizes and the 5 s limit do not depend on this computer's speed;
 // the real engine gives the shapes, the iterations they need and its own end. Pulls on such pages follow the pointer
 // as before: they use fixed steps per frame, not the chunk rule.
@@ -68,14 +69,16 @@ interface Settled {
   states: AtomPullState[];
 }
 
-async function settle(molecule: MoleculeObject, coords: Float64Array, drawMs: number, perIterationMs = PER_ITERATION_MS): Promise<Settled> {
+async function settle(
+  molecule: MoleculeObject, coords: Float64Array, drawMs: number, perIterationMs = PER_ITERATION_MS, answersFirst = false
+): Promise<Settled> {
   const strict = await strictStereoCheck(molecule);
   let energy: number | undefined;
   const recorder = recordingTransport(moduleTransport(), message => {
     const { eventType, energy: reported } = message as typeof message & { eventType?: string; energy?: number | null };
     if (message.requestType === "optimizeStep" && eventType === "energyChanged" && typeof reported === "number") energy = reported;
   });
-  const page = virtualPage(recorder.transport, { engineMs: iterations => perIterationMs * iterations, drawMs, answerMs: ANSWER_MS });
+  const page = virtualPage(recorder.transport, { engineMs: iterations => perIterationMs * iterations, drawMs, answerMs: ANSWER_MS, answersFirst });
   const traces: AtomPullTrace[] = [];
   let checked = 0;
   const opening = await openAtomPull({
@@ -127,8 +130,10 @@ describe.each([["testosterone", TESTOSTERONE], ["paclitaxel", PACLITAXEL]] as co
     coords = await embeddedShape(molecule);
   }, 60_000);
 
-  it.each([0, 20, 60, 80])("ends converged on a page that draws %i ms a frame, in few frames, every chunk checked", LIMIT, async drawMs => {
-    const run = await settle(molecule, coords, drawMs);
+  it.each([[0, false], [20, false], [60, false], [80, false], [20, true], [80, true]] as const)(
+    "ends converged on a page that draws %i ms a frame (answers first: %s), in few frames, every chunk checked",
+    LIMIT, async (drawMs, answersFirst) => {
+    const run = await settle(molecule, coords, drawMs, PER_ITERATION_MS, answersFirst);
     console.log(describeRun(name, drawMs, run));
     expect(run.after.closedReason).toBeUndefined();
     expect(run.after.phase).toBe("ready");
