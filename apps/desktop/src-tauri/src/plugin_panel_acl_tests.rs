@@ -180,7 +180,9 @@ fn only_the_document_window_can_open_overlay_windows() {
 
 #[test]
 fn only_the_document_window_can_read_the_clipboard_file_list() {
-    let command = ["read_clipboard_file_paths"];
+    // Listing and allowing the listed files: the document's only, each command also checking the
+    // caller's label (clipboard_files.rs `authorize`).
+    let command = ["read_clipboard_file_paths", "grant_clipboard_files"];
     assert_shipped_access("main", &command, true);
     for label in [
         "plugin-panel-x",
@@ -200,9 +202,12 @@ fn only_the_document_window_can_read_the_clipboard_file_list() {
     assert_eq!(capability["windows"], serde_json::json!(["main"]));
     assert_eq!(
         capability["permissions"],
-        serde_json::json!(["allow-read-clipboard-file-paths"])
+        serde_json::json!([
+            "allow-read-clipboard-file-paths",
+            "allow-grant-clipboard-files"
+        ])
     );
-    // No other capability grants it.
+    // No other capability grants either.
     for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities")).unwrap() {
         let path = file.unwrap().path();
         if path.file_name().unwrap() != "clipboard-file-paste.json"
@@ -210,10 +215,10 @@ fn only_the_document_window_can_read_the_clipboard_file_list() {
                 .extension()
                 .is_some_and(|extension| extension == "json")
         {
+            let text = std::fs::read_to_string(&path).unwrap();
             assert!(
-                !std::fs::read_to_string(&path)
-                    .unwrap()
-                    .contains("read-clipboard-file-paths"),
+                !text.contains("read-clipboard-file-paths")
+                    && !text.contains("grant-clipboard-files"),
                 "{path:?}"
             );
         }
@@ -249,6 +254,7 @@ fn an_overlay_window_keeps_the_panel_grants_and_adds_only_its_first_paint() {
             "hide_plugin_panel_from_main",
             "read_clipboard_payload",
             "read_clipboard_file_paths",
+            "grant_clipboard_files",
             "plugin:window|set_focus",
             "plugin:window|show",
             "plugin:window|set_position",

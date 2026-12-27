@@ -1147,9 +1147,17 @@ build keeps it in the page. With the Assistant or the Overlay Demo, on each plat
     file deleted after copying it (it is refused, the others are added). Copy a file, then text that is more than
     its name ("see a.png" with a file URL beside it, from a text editor that writes both): the text is typed. With the
     file list unreadable the old sentence stays: "Nothing on the clipboard can be pasted here. To add a file, drag it
-    onto this window." Bind Paste to another shortcut in Preferences and use it in the text box: it pastes the
-    same way, files included, and never into the drawing. Copy, Cut and
-    Select All by their keys, the menu (macOS) and a rebound shortcut act on the text box only.
+    onto this window." On macOS copy two files in Finder, delete or rename one, then paste: the other is added and no
+    name is typed; with both gone the sentence above is shown. Bind Paste to another shortcut in Preferences and use it
+    in the text box: it pastes the same way, files included, and never into the drawing. Copy, Cut and
+    Select All by their keys, the menu (macOS) and a rebound shortcut act on the text box only. Bind Copy, Cut, Paste
+    or Select All to a plain letter, Shift and a letter, or Enter: typing them in the text box types (or sends), as
+    before. On Windows and Linux type `@`, `€` or `{` with AltGr on a German or French layout while Paste is bound to
+    Ctrl+Alt and that key: the character is typed.
+  - Paste files from a network share that has stopped answering (unplug the network after copying, or a stalled SMB
+    or NFS mount): no ChemDraft window freezes, the palettes still move and Quit still quits; after 10 s the notice
+    says the clipboard could not be read in time. Paste a copied folder, a copied home folder and a copied disk: each is
+    refused with the dropped folder's sentence and nothing in it becomes readable.
   - Paste a large picture or slow clipboard text and press Send at once: Send waits ("Wait until the clipboard
     has been read.") until the text is in the box or the picture's chip is there, then sends it. Paste twice
     quickly: both land in order. Click outside ChemDraft, or into the drawing, during a slow text paste: nothing
@@ -1204,11 +1212,13 @@ Files in a request, with the same Overlay Demo, on macOS, Windows at 150% scalin
   and drop there: it does not add them.
 - Drop a folder, a .zip and 12 files at once: each refusal is a sentence below the text box, gone when you type.
 - Paste a screenshot, a picture copied from a browser or PDF, and a file copied in the file manager, each by
-  Cmd/Ctrl+V and by Edit > Paste: one action adds one chip, never two, and the draft, caret and page stay unchanged.
-  A file copied in Finder, Explorer or a Linux file manager is added by every route on the desktop, Edit > Paste and a
-  custom Paste shortcut included: the document reads the system clipboard's file list (several files at once, in
-  order). Only when that list cannot be read does Edit > Paste show "Nothing on the clipboard can be pasted here. To
-  add a file, drag it onto this window." instead of pasting the file's name. Two unnamed pictures
+  Cmd/Ctrl+V and, on macOS, by Edit > Paste: one action adds one chip, never two, and the draft, caret and page stay
+  unchanged. On Windows and Linux the menu bar belongs to the document window only, so Edit > Paste is not a way to
+  paste into the chat window there. A file copied in Finder, Explorer or a Linux file manager is added by every way to
+  paste into the chat: Cmd/Ctrl+V, Shift+Insert, a custom Paste shortcut, and on macOS Edit > Paste. The document reads
+  the system clipboard's file list (several files at once, in order). Only when that list cannot be read, or nothing
+  is left of the copy, is "Nothing on the clipboard can be pasted here. To add a file, drag it onto this window."
+  shown instead of the file's name being pasted. Two unnamed pictures
   are "Pasted picture.png", "Pasted picture 2.png" and so on; generic `image.jpg`, `image.jpeg`, `image.gif`,
   `image.tif`, `image.tiff`, `image.bmp` and `image.webp` names keep their own extensions too. A copied file keeps its
   name even though the clipboard also carries that name or path as text, also when the real name holds a percent

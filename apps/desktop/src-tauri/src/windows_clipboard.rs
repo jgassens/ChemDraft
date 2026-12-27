@@ -30,6 +30,11 @@ const CF_OEMTEXT: u32 = 7;
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 const CF_ENHMETAFILE: u32 = 14;
+/// The file list of a file copy (`DROPFILES`), read by `clipboard_files.rs`.
+pub(crate) const CF_HDROP: u32 = 15;
+/// How `CF_HDROP` is named among the payload's types: a file list beside the text, as macOS
+/// `public.file-url` and Linux `text/uri-list` are. It is never read as text.
+pub(crate) const CF_HDROP_TYPE: &str = "CF_HDROP";
 const CF_LOCALE: u32 = 16;
 const CF_DIBV5: u32 = 17;
 
@@ -121,6 +126,7 @@ pub(crate) fn payload_type_for_format(id: u32, name: Option<&str>) -> Option<Str
             CF_UNICODETEXT => Some("text/plain".to_string()),
             CF_DIB | CF_DIBV5 => Some("image/bmp".to_string()),
             CF_ENHMETAFILE => Some("image/emf".to_string()),
+            CF_HDROP => Some(CF_HDROP_TYPE.to_string()),
             // CF_TEXT/CF_OEMTEXT/CF_LOCALE are synthesized from CF_UNICODETEXT; others are not text.
             CF_TEXT | CF_OEMTEXT | CF_LOCALE => None,
             _ => None,
@@ -718,7 +724,6 @@ pub(crate) mod native {
         use crate::clipboard_files::{drop_files, DropFiles, MAX_CLIPBOARD_FILES};
         use std::os::windows::ffi::OsStringExt;
         use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
-        const CF_HDROP: u32 = 15;
 
         let _clipboard = OpenedClipboard::open(std::ptr::null_mut())?;
         // SAFETY: the clipboard is open on this thread.
@@ -796,6 +801,10 @@ pub(crate) mod native {
                 continue;
             }
             types.push(payload_type.clone());
+            if id == CF_HDROP {
+                // Reported only: its paths are read by `clipboard_files.rs`, never as text.
+                continue;
+            }
 
             let priority = text_read_priority(id, &payload_type, name.as_deref());
             formats.push((id, name, payload_type, priority));
@@ -1437,6 +1446,12 @@ mod tests {
         );
         assert_eq!(payload_type_for_format(CF_TEXT, None), None);
         assert_eq!(payload_type_for_format(CF_LOCALE, None), None);
+        // A file copy's list is reported among the types, so text beside it is decided as on
+        // macOS and Linux.
+        assert_eq!(
+            payload_type_for_format(CF_HDROP, None).as_deref(),
+            Some(CF_HDROP_TYPE)
+        );
         assert_eq!(
             payload_type_for_format(CF_DIBV5, None).as_deref(),
             Some("image/bmp")

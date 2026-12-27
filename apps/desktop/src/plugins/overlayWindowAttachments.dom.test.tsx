@@ -13,11 +13,11 @@ import { deferred } from "../testSupport/deferred";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { overlayBridgeHarness, testOverlay, type Published } from "../testSupport/overlayWindowHarness";
 import {
-  OVERLAY_ACTION_EVENT, OVERLAY_ANSWER_TIMEOUT_MS, OVERLAY_FILE_DRAG_EVENT, OVERLAY_FILE_DROP_EVENT, OVERLAY_RESULT_EVENT,
-  OVERLAY_STATE_EVENT, overlayWindowId, overlayWindowLabel, type OverlayStateMessage
+  OVERLAY_ACTION_EVENT, OVERLAY_ANSWER_TIMEOUT_MS, OVERLAY_FILE_DRAG_EVENT, OVERLAY_FILE_DROP_EVENT, OVERLAY_PASTE_CLOSED,
+  OVERLAY_RESULT_EVENT, OVERLAY_STATE_EVENT, overlayWindowId, overlayWindowLabel, type OverlayStateMessage
 } from "./overlayWindowBridge";
 import { PLUGIN_PANEL_WINDOW_CLOSED_EVENT } from "./panelBridge";
-import { overlayControlCommand, PluginOverlayWindow } from "./PluginOverlayWindow";
+import { isChatControlChord, overlayControlCommand, PluginOverlayWindow } from "./PluginOverlayWindow";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -302,6 +302,34 @@ describe("drops", () => {
 });
 
 describe("paste", () => {
+  it("reads the clipboard only for a chat whose window is open", async () => {
+    const { open, context, toHost, host, published, stopHost } = setup();
+    await open();
+    act(() => toHost(PLUGIN_PANEL_WINDOW_CLOSED_EVENT, LABEL_A));
+    await wait();
+    context.pasteAttachments = vi.fn(async () => ({ kind: "files" as const }));
+    context.pasteText = vi.fn(async () => "text");
+    const paste = { kind: "files", request: { op: "paste" } };
+    // The chat that takes files, and one that does not (its paste would read the clipboard's text).
+    act(() => toHost(OVERLAY_ACTION_EVENT, { ...A, id: "p1", epoch: host.epoch, sentAt: Date.now(), action: paste, sourceLabel: LABEL_A }));
+    act(() => toHost(OVERLAY_ACTION_EVENT, { ...B, id: "p2", epoch: host.epoch, sentAt: Date.now(), action: paste,
+      sourceLabel: overlayWindowLabel(B) }));
+    await wait();
+    expect(context.pasteAttachments).not.toHaveBeenCalled();
+    expect(context.pasteText).not.toHaveBeenCalled();
+    const results = published.filter(entry => entry.event === OVERLAY_RESULT_EVENT && /^p\d$/.test(String(entry.payload.id)));
+    expect(results.map(entry => [entry.payload.id, entry.payload.result])).toEqual([
+      ["p1", { ok: false, message: OVERLAY_PASTE_CLOSED }], ["p2", { ok: false, message: OVERLAY_PASTE_CLOSED }]
+    ]);
+    // Open again, the same request is carried out.
+    await act(async () => host.openFromIcon(A.pluginId, A.overlayId));
+    await wait();
+    act(() => toHost(OVERLAY_ACTION_EVENT, { ...A, id: "p3", epoch: host.epoch, sentAt: Date.now(), action: paste, sourceLabel: LABEL_A }));
+    await wait();
+    expect(context.pasteAttachments).toHaveBeenCalledOnce();
+    stopHost();
+  });
+
   it("leaves ordinary text to the system's own paste", async () => {
     const { open, filesActions, stopHost } = setup();
     await open();
@@ -450,5 +478,71 @@ describe("a user's own Paste, Copy, Cut and Select All in the chat's text box", 
     expect([field.selectionStart, field.selectionEnd]).toEqual([0, 5]);
     // Anything else keeps the field's own handling.
     expect(command(chord("g", { ctrlKey: true }), "layout.group", field)).toBe(false);
+  });
+
+  type Chord = { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean; getModifierState?: (key: string) => boolean };
+  const key = (name: string, extra: Partial<Chord> = {}): Chord =>
+    ({ key: name, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...extra });
+  const altGraph = (name: string): Chord => key(name, { getModifierState: modifier => modifier === "AltGraph" });
+
+  it.each([
+    ["a plain letter", key("p")],
+    ["Shift and a letter", key("P", { shiftKey: true })],
+    ["Alt and a letter", key("p", { altKey: true })],
+    ["Enter", key("Enter")],
+    ["Shift+Enter", key("Enter", { shiftKey: true })],
+    ["Cmd/Ctrl+Enter", key("Enter", { ctrlKey: true, metaKey: true })],
+    ["Ctrl+Backspace", key("Backspace", { ctrlKey: true })],
+    ["Ctrl+Delete", key("Delete", { ctrlKey: true })],
+    ["Ctrl+Left", key("ArrowLeft", { ctrlKey: true })],
+    ["Cmd+Up", key("ArrowUp", { metaKey: true })],
+    ["Ctrl+Tab", key("Tab", { ctrlKey: true })],
+    ["Ctrl+Escape", key("Escape", { ctrlKey: true })]
+  ] as const)("leaves typing to the text box on every platform: %s", (_name, chord) => {
+    const field = document.createElement("textarea");
+    field.value = "Hello";
+    document.body.append(field);
+    for (const platform of ["macos", "windows", "linux"] as const) {
+      expect(isChatControlChord(chord, platform)).toBe(false);
+      const pasted = vi.fn();
+      const command = overlayControlCommand(pasted, document, platform);
+      for (const commandId of ["clipboard.paste", "clipboard.copy", "clipboard.cut", "edit.selectAll"]) {
+        expect(command(chord, commandId, field)).toBe(false);
+      }
+      expect(pasted).not.toHaveBeenCalled();
+    }
+    expect(execCommand).not.toHaveBeenCalled();
+    expect([field.selectionStart, field.selectionEnd]).not.toEqual([0, 5]);
+  });
+
+  it.each([
+    ["Ctrl and Alt together", key("q", { ctrlKey: true, altKey: true })],
+    ["the AltGraph modifier", altGraph("@")],
+    ["AltGraph reported with Ctrl", { ...altGraph("€"), ctrlKey: true }]
+  ] as const)("leaves AltGr on Windows and Linux to the text box: %s", (_name, chord) => {
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    const chordWithCtrl = { ...chord, ctrlKey: true };
+    for (const platform of ["windows", "linux"] as const) {
+      const pasted = vi.fn();
+      expect(isChatControlChord(chordWithCtrl, platform)).toBe(false);
+      expect(overlayControlCommand(pasted, document, platform)(chordWithCtrl, "clipboard.paste", field)).toBe(false);
+      expect(pasted).not.toHaveBeenCalled();
+    }
+    // On macOS Ctrl and Option together are a shortcut like any other.
+    const pasted = vi.fn();
+    expect(isChatControlChord(key("q", { ctrlKey: true, altKey: true }), "macos")).toBe(true);
+    expect(overlayControlCommand(pasted, document, "macos")(key("q", { ctrlKey: true, altKey: true }), "clipboard.paste", field)).toBe(true);
+    expect(pasted).toHaveBeenCalledWith(field);
+  });
+
+  it.each(["macos", "windows", "linux"] as const)("carries out a user's own Cmd/Ctrl shortcut on %s", platform => {
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    const pasted = vi.fn();
+    const main = platform === "macos" ? { metaKey: true } : { ctrlKey: true };
+    expect(isChatControlChord(key("b", main), platform)).toBe(true);
+    expect(overlayControlCommand(pasted, document, platform)(key("b", main), "clipboard.paste", field)).toBe(true);
+    expect(pasted).toHaveBeenCalledWith(field);
   });
 });

@@ -2131,6 +2131,7 @@ pub fn run() {
             sync_plugin_menu_items,
             read_clipboard_payload,
             clipboard_files::read_clipboard_file_paths,
+            clipboard_files::grant_clipboard_files,
             write_clipboard_items,
             replace_clipboard_copy,
             write_clipboard_text_items,

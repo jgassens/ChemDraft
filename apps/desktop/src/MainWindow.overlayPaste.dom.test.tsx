@@ -144,13 +144,16 @@ describe("Edit > Paste in an overlay that takes files", () => {
   });
 
   it("adds a file manager's copy as dropped files, in order, through the same route", async () => {
-    read.mockResolvedValue({ types: ["Shell IDList Array", "FileNameW", "Preferred DropEffect"], textItems: [] });
-    const files = vi.spyOn(clipboard, "readClipboardFilePaths").mockResolvedValue(["C:\\in\\a.png", "C:\\in\\b.pdf"]);
+    read.mockResolvedValue({ types: ["CF_HDROP", "Shell IDList Array", "FileNameW", "Preferred DropEffect"], textItems: [] });
+    const files = vi.spyOn(clipboard, "readClipboardFileList").mockResolvedValue({ list: 3, entries: [
+      { path: "C:\\in\\a.png", kind: "file" }, { path: "C:\\in\\b.pdf", kind: "file" }] });
+    const grant = vi.spyOn(clipboard, "grantClipboardFiles").mockResolvedValue([0, 1]);
     const add = vi.spyOn(store, "add").mockImplementation(() => undefined);
     const before = drawing();
     textarea().focus();
     await choosePaste();
     expect(files).toHaveBeenCalledOnce();
+    expect(grant).toHaveBeenCalledExactlyOnceWith(3, [0, 1]);
     expect(add).toHaveBeenCalledOnce();
     expect(add.mock.calls[0]![0].map(source => source.name)).toEqual(["a.png", "b.pdf"]);
     expect(added).not.toHaveBeenCalled();

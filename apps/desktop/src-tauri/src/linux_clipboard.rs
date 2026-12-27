@@ -531,15 +531,11 @@ pub(crate) fn read_payload() -> Result<ClipboardReadPayload, String> {
 }
 
 /// The paths of a file manager's copy of files (`clipboard_files.rs`); empty when the clipboard
-/// holds no file list. Main thread, as `read_payload`.
+/// holds no file list. Main thread, as `read_payload`; it never asks the disk. The target names are
+/// read through `target_names`, as a foreign owner's atoms may have no UTF-8 name.
 pub(crate) fn read_file_list() -> Vec<std::path::PathBuf> {
     let clipboard = clipboard();
-    let advertised = clipboard
-        .wait_for_targets()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|atom| atom.name().to_string())
-        .collect::<Vec<_>>();
+    let advertised = target_names(clipboard.wait_for_targets().unwrap_or_default());
     crate::clipboard_files::linux_file_list(&advertised, |target| read_bytes(&clipboard, target))
 }
 

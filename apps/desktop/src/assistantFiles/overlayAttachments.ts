@@ -137,6 +137,11 @@ export class OverlayAttachments {
     return new Set([...this.#entries, ...this.#submitted?.entries ?? []].flatMap(entry => entry.file ?? [])).size;
   }
 
+  /** How many more files the draft takes now, by the count limit: those added past it are refused. */
+  get room(): number {
+    return this.#disposed ? 0 : Math.max(0, MAX_ASSISTANT_FILES - this.#entries.length - this.#waiting.length);
+  }
+
   /** Adds or refuses each file by itself, in order. */
   add(sources: readonly AttachmentSource[]): void {
     if (this.#disposed || sources.length === 0) return;

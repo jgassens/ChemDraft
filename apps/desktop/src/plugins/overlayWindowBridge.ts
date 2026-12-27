@@ -61,6 +61,8 @@ export const OVERLAY_RELOADED = "The drawing window reloaded before it answered;
 export const OVERLAY_GONE = "This overlay is no longer available.";
 export const OVERLAY_TOO_LATE = "This message reached ChemDraft after the chat had stopped waiting, so it was not sent. Send it again.";
 export const OVERLAY_NO_FILES = "This chat does not take files.";
+/** A paste asked for by a chat whose window is not open: the clipboard is not read for it. */
+export const OVERLAY_PASTE_CLOSED = "The chat window is closed, so the clipboard was not read.";
 
 const PANEL_LABEL_PREFIX = "plugin-panel-";
 const MAX_ACTION_ID = 200;
@@ -938,6 +940,8 @@ export class OverlayWindowHost {
   private async files(window: HostWindow, request: OverlayAttachmentsRequest): Promise<PluginPanelActionResult | { ok: true; text: string }> {
     const store = this.watchFiles(window);
     const context = this.context();
+    // The clipboard is read only for a chat whose window is open: a hidden page's request reads nothing.
+    if (request.op === "paste" && !window.open) return { ok: false, message: OVERLAY_PASTE_CLOSED };
     // A chat that takes no files may still paste text through a user's own Paste shortcut, as a field of the page does.
     if (!store && request.op === "paste") {
       const text = await context.pasteText();

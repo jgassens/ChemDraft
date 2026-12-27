@@ -2,28 +2,39 @@
 //! Linux file manager and pasted into a plugin's chat window (docs/architecture/plugin-overlay-window.md,
 //! "Files").
 //!
-//! [`read_clipboard_file_paths`] is for the document window only (its capability,
-//! `capabilities/clipboard-file-paste.json`, and [`authorize`]). It takes no path from any page: it
-//! reads the list from the system clipboard itself, allows exactly those files in
-//! tauri-plugin-fs's scope the way the plugin allows dropped files (a file by itself, a folder with
-//! everything in it), and returns the paths to the document window, which reads them as dropped
-//! files. A path that no longer exists is allowed as a file only (a drop would allow it as a folder),
-//! so a folder made there later is not readable through it.
+//! Two commands, both for the document window only (their capability,
+//! `capabilities/clipboard-file-paste.json`, and [`authorize`]); neither takes a path from any page.
+//!
+//! - [`read_clipboard_file_paths`] reads the list from the system clipboard itself, only while the
+//!   document window or a plugin's chat window has the focus, and allows nothing. It says for each
+//!   path whether it is a file, a folder or gone, keeps the paths under a number ([`FileLists`]) and
+//!   returns the number with the entries. A new read drops the list kept before.
+//! - [`grant_clipboard_files`] takes that number and positions in the list, and allows exactly the
+//!   files there for the document's file reading, each by itself as tauri-plugin-fs allows a dropped
+//!   file, and only if it is a file at that moment. A folder is never allowed. The list is dropped.
+//!   An old or unknown number is refused.
+//!
+//! Both are asynchronous on every platform. Only taking the list off the clipboard runs on the main
+//! thread, where the system needs it; every question to the disk (what a path is, resolving a file
+//! reference URL, the fs scope's own lookup when it allows a path) runs on a detached thread of its
+//! own, so a network volume that does not answer freezes no window and quitting never waits for it.
 //!
 //! Where each platform's list comes from:
 //!
-//! - macOS: the `public.file-url` of every pasteboard item (Finder writes one item per file). A file
-//!   reference URL (`file:///.file/id=…`) is resolved to its path by `NSURL.filePathURL`; one whose
-//!   file is gone is left out. Main thread, as every other pasteboard read here.
-//! - Windows: `CF_HDROP`, the `DROPFILES` list Explorer and other programs put on the clipboard. On a
-//!   worker thread, as the other Windows clipboard commands (the Win32 clipboard is per thread).
+//! - macOS: the `public.file-url` of every pasteboard item (Finder writes one item per file), read on
+//!   the main thread. A file reference URL (`file:///.file/id=…`) is resolved to its path by
+//!   `NSURL.filePathURL` off the main thread; one whose file is gone is left out.
+//! - Windows: `CF_HDROP`, the `DROPFILES` list Explorer and other programs put on the clipboard, read
+//!   on the thread of its own (the Win32 clipboard is opened per thread and needs no main thread).
 //! - Linux: `text/uri-list`, else GNOME's `x-special/gnome-copied-files` (`copy` or `cut`, then
 //!   URIs; Nautilus, Nemo, Caja, Thunar, PCManFM), else KDE's `application/x-kde4-urilist`, through
-//!   GTK's clipboard on X11 and Wayland alike. Main thread, as GTK requires.
+//!   GTK's clipboard on X11 and Wayland alike, on the main thread as GTK requires.
 //!
-//! Only local `file:` URLs count: another scheme, another host, a fragment or a broken percent code
-//! is left out, as GLib's `g_filename_from_uri` leaves them out. Paths that are not UTF-8 are left
-//! out too, since the page could not name them.
+//! Only local `file:` URLs count: another scheme, a fragment, a broken percent code or an encoded
+//! NUL is left out. This is not GLib's `g_filename_from_uri` in two ways: a host other than none or
+//! `localhost` is left out (GLib returns it beside the path), and an encoded slash (`%2F`) is
+//! decoded into a slash, so it separates parts of the path (GLib refuses such a URL). Paths that are
+//! not UTF-8 are left out too, since the page could not name them.
 
 use std::path::{Path, PathBuf};
 
@@ -231,126 +242,355 @@ pub(crate) fn drop_files(bytes: &[u8]) -> Option<DropFiles> {
     Some(DropFiles::Wide(paths))
 }
 
-/// How a listed path is allowed: as tauri-plugin-fs allows a dropped one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScopeKind {
+/// What a listed path is when the list is read. Only a file can ever be allowed; a folder is
+/// refused by the document with a dropped folder's sentence, without any access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum EntryKind {
     File,
-    /// The folder and everything in it (`allow_directory(path, true)`).
-    Directory,
+    Folder,
+    /// Gone, or the system would not say what it is: its read fails with the reader's sentence.
+    Missing,
 }
 
-pub(crate) fn scope_kind(path: &Path) -> ScopeKind {
-    if path.is_dir() {
-        ScopeKind::Directory
-    } else {
-        ScopeKind::File
+/// One path of the list, as the document sees it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ListedFile {
+    pub(crate) path: String,
+    pub(crate) kind: EntryKind,
+}
+
+/// The answer of [`read_clipboard_file_paths`]: the list's number, for [`grant_clipboard_files`],
+/// and its entries in order.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ClipboardFileList {
+    pub(crate) list: u64,
+    pub(crate) entries: Vec<ListedFile>,
+}
+
+/// What a path is, asked of the disk (off the main thread: a network volume may not answer). A
+/// symbolic link is what it points to, as a read through it would find.
+pub(crate) fn entry_kind(path: &Path) -> EntryKind {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => EntryKind::Folder,
+        Ok(_) => EntryKind::File,
+        Err(_) => EntryKind::Missing,
     }
 }
 
-/// The whole command without Tauri: refuse any caller but the document window before reading
-/// anything, read the list, allow each absolute path, and return those allowed, in order.
-pub(crate) fn answer(
-    caller: &str,
-    read: impl FnOnce() -> Result<Vec<PathBuf>, String>,
-    mut allow: impl FnMut(&Path, ScopeKind) -> Result<(), String>,
-) -> Result<Vec<String>, String> {
-    authorize(caller)?;
-    Ok(read()?
+/// The paths the page may be told about, with what each is: absolute UTF-8 paths only, in order,
+/// at most [`MAX_CLIPBOARD_FILES`]. The kept paths and the entries have the same positions.
+pub(crate) fn listed(
+    paths: Vec<PathBuf>,
+    mut kind_of: impl FnMut(&Path) -> EntryKind,
+) -> (Vec<PathBuf>, Vec<ListedFile>) {
+    paths
         .into_iter()
+        .filter(|path| path.is_absolute() && path.to_str().is_some())
         .take(MAX_CLIPBOARD_FILES)
-        .filter_map(|path| {
-            let text = path.to_str()?.to_owned();
-            if !path.is_absolute() {
+        .map(|path| {
+            let entry = ListedFile {
+                path: path.to_str().unwrap_or_default().to_owned(),
+                kind: kind_of(&path),
+            };
+            (path, entry)
+        })
+        .unzip()
+}
+
+/// The list read last, kept in Rust under its number until the document asks for some of its files
+/// to be allowed, or a new read begins. The page never sends a path back: only the number and
+/// positions in the list.
+pub(crate) struct FileLists {
+    state: std::sync::Mutex<ListState>,
+}
+
+struct ListState {
+    /// The number of the read begun last.
+    started: u64,
+    kept: Option<(u64, Vec<PathBuf>)>,
+}
+
+/// Said when the number is not the one of the list kept now.
+pub(crate) const STALE_LIST: &str =
+    "The copied files are no longer the ones on the clipboard. Paste them again.";
+
+impl FileLists {
+    pub(crate) const fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(ListState {
+                started: 0,
+                kept: None,
+            }),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, ListState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A new read: its number. The list kept until now is dropped.
+    pub(crate) fn begin(&self) -> u64 {
+        let mut state = self.state();
+        state.started += 1;
+        state.kept = None;
+        state.started
+    }
+
+    /// Keeps `paths` under `number` only while no newer read has begun: a read the page gave up on,
+    /// and that a later paste overtook, leaves nothing behind. False when the paths are let go.
+    pub(crate) fn finish(&self, number: u64, paths: Vec<PathBuf>) -> bool {
+        let mut state = self.state();
+        if state.started != number {
+            return false;
+        }
+        state.kept = Some((number, paths));
+        true
+    }
+
+    /// The paths at `positions` of the list kept under `number`, which is dropped: one use only.
+    /// An old or unknown number is refused and leaves the kept list alone; positions out of the list,
+    /// repeated, or none at all are refused too.
+    pub(crate) fn take(
+        &self,
+        number: u64,
+        positions: &[usize],
+    ) -> Result<Vec<(usize, PathBuf)>, String> {
+        let paths = {
+            let mut state = self.state();
+            match &state.kept {
+                Some((kept, _)) if *kept == number => {}
+                _ => return Err(STALE_LIST.into()),
+            }
+            state
+                .kept
+                .take()
+                .map(|(_, paths)| paths)
+                .unwrap_or_default()
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        if positions.is_empty()
+            || positions
+                .iter()
+                .any(|&position| position >= paths.len() || !seen.insert(position))
+        {
+            return Err("Invalid positions in the list of copied files.".into());
+        }
+        Ok(positions
+            .iter()
+            .map(|&position| (position, paths[position].clone()))
+            .collect())
+    }
+}
+
+/// The list the commands share.
+static LISTS: FileLists = FileLists::new();
+
+/// Allows each selected path that is a regular file now, as a dropped file is allowed (that file by
+/// itself), and returns the positions allowed. A path that became a folder or went away is not.
+pub(crate) fn allow_selected(
+    selected: Vec<(usize, PathBuf)>,
+    mut is_file: impl FnMut(&Path) -> bool,
+    mut allow: impl FnMut(&Path) -> Result<(), String>,
+) -> Vec<usize> {
+    selected
+        .into_iter()
+        .filter_map(|(position, path)| {
+            if !is_file(&path) {
                 return None;
             }
-            match allow(&path, scope_kind(&path)) {
-                Ok(()) => Some(text),
+            match allow(&path) {
+                Ok(()) => Some(position),
                 Err(error) => {
                     eprintln!("Could not allow a pasted file for reading: {error}");
                     None
                 }
             }
         })
-        .collect())
+        .collect()
 }
 
+/// The list is read only while the user is pasting into the document window or a plugin's chat
+/// window: one of the two must be the focused window.
+pub(crate) fn focus_allows(focused: Option<&str>) -> Result<(), String> {
+    match focused {
+        Some(label)
+            if label == crate::MAIN_WINDOW_LABEL || crate::is_plugin_overlay_window_label(label) =>
+        {
+            Ok(())
+        }
+        _ => Err("The clipboard's files are read only for a paste into ChemDraft's document window or a plugin's chat window.".into()),
+    }
+}
+
+/// The focused window's label. `is_focused` answers on every platform (macOS `isKeyWindow`, Windows
+/// the activation tao records from the window's messages, GTK `is-active`); the menu's command
+/// routing and a plugin's `overlays.open` rely on it the same way.
+fn focused_window_label<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<String> {
+    use tauri::Manager;
+    app.webview_windows()
+        .into_iter()
+        .find(|(_, window)| window.is_focused().unwrap_or(false))
+        .map(|(label, _)| label)
+}
+
+/// `work` on the main thread, which AppKit's pasteboard and GTK's clipboard want; the answer comes
+/// back through a channel. If the main thread stops (quitting), the closure is dropped unrun and the
+/// read ends with an error: nothing waits for it.
+#[cfg(not(windows))]
+async fn on_main_thread<R: tauri::Runtime, T: Send + 'static>(
+    app: &tauri::AppHandle<R>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let _ = sender.send(work());
+    })
+    .map_err(|error| error.to_string())?;
+    receiver
+        .await
+        .map_err(|_| "The clipboard was not read: the main thread stopped.".to_string())
+}
+
+/// `work` on a thread of its own, for every question to the disk: a path on a network volume that
+/// does not answer holds only that thread. The thread is detached, so quitting never waits for it.
+async fn off_main_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("chemdraft-clipboard-files".into())
+        .spawn(move || {
+            let _ = sender.send(work());
+        })
+        .map_err(|error| error.to_string())?;
+    receiver
+        .await
+        .map_err(|_| "The copied files could not be examined.".to_string())
+}
+
+/// Main thread: the `public.file-url` strings of the pasteboard's items, and nothing else. Resolving
+/// a file reference URL (`NSURL.filePathURL`) asks the file system for the path of a file id, so it
+/// is not done here: NSURL is a thread-safe Foundation class and needs no main thread, so the
+/// reference URLs are resolved with the other disk questions in [`paths_of_urls`].
 #[cfg(target_os = "macos")]
-fn read_native() -> Result<Vec<PathBuf>, String> {
+fn pasteboard_file_urls() -> Vec<String> {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL};
-    use objc2_foundation::{NSString, NSURL};
 
     let pasteboard = NSPasteboard::generalPasteboard();
     let Some(items) = pasteboard.pasteboardItems() else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     // SAFETY: an immutable AppKit constant.
     let file_url_type = unsafe { NSPasteboardTypeFileURL };
-    let urls = items
+    items
         .iter()
         .filter_map(|item| item.stringForType(file_url_type))
         .map(|url| url.to_string())
-        .collect::<Vec<_>>();
-    Ok(file_paths(urls.iter().map(String::as_str), |url| {
-        let url = NSURL::URLWithString(&NSString::from_str(url))?;
-        let path = url.filePathURL()?.path()?;
-        Some(PathBuf::from(path.to_string()))
-    }))
+        .take(MAX_CLIPBOARD_FILES)
+        .collect()
 }
 
-#[cfg(windows)]
-fn read_native() -> Result<Vec<PathBuf>, String> {
-    crate::windows_clipboard::native::read_file_drop_list()
-}
-
-#[cfg(target_os = "linux")]
-fn read_native() -> Result<Vec<PathBuf>, String> {
-    Ok(crate::linux_clipboard::read_file_list())
-}
-
-#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-fn read_native() -> Result<Vec<PathBuf>, String> {
-    Ok(Vec::new())
-}
-
-fn read_and_allow<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    caller: &str,
-) -> Result<Vec<String>, String> {
-    use tauri_plugin_fs::FsExt;
-    authorize(caller)?;
-    let scope = app
-        .try_fs_scope()
-        .ok_or("File access scope is unavailable")?;
-    answer(caller, read_native, |path, kind| {
-        match kind {
-            ScopeKind::File => scope.allow_file(path),
-            ScopeKind::Directory => scope.allow_directory(path, true),
-        }
-        .map_err(|error| error.to_string())
+/// Off the main thread: the paths of the pasteboard's file URLs, a reference whose file is gone
+/// left out.
+#[cfg(target_os = "macos")]
+fn paths_of_urls(urls: Vec<String>) -> Vec<PathBuf> {
+    use objc2_foundation::{NSString, NSURL};
+    objc2::rc::autoreleasepool(|_| {
+        file_paths(urls.iter().map(String::as_str), |url| {
+            let url = NSURL::URLWithString(&NSString::from_str(url))?;
+            let path = url.filePathURL()?.path()?;
+            Some(PathBuf::from(path.to_string()))
+        })
     })
 }
 
-/// The files of a file copy on the system clipboard, allowed for the document window's file
-/// reading and returned to it only; empty when the clipboard holds no file list.
+/// The list and the kept paths: the clipboard on the main thread where the system needs it, every
+/// question to the disk off it.
+#[cfg(target_os = "macos")]
+async fn read_list<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<(Vec<PathBuf>, Vec<ListedFile>), String> {
+    let urls = on_main_thread(app, pasteboard_file_urls).await?;
+    off_main_thread(move || listed(paths_of_urls(urls), entry_kind)).await
+}
+
+#[cfg(target_os = "linux")]
+async fn read_list<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<(Vec<PathBuf>, Vec<ListedFile>), String> {
+    // GTK's clipboard waits run a nested main loop for the owner's answer; they never ask the disk.
+    let paths = on_main_thread(app, crate::linux_clipboard::read_file_list).await?;
+    off_main_thread(move || listed(paths, entry_kind)).await
+}
+
+/// The Win32 clipboard is opened by the calling thread and needs no main thread: all of it runs on
+/// the thread of its own.
 #[cfg(windows)]
+async fn read_list<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+) -> Result<(Vec<PathBuf>, Vec<ListedFile>), String> {
+    off_main_thread(|| {
+        crate::windows_clipboard::native::read_file_drop_list()
+            .map(|paths| listed(paths, entry_kind))
+    })
+    .await?
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+async fn read_list<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+) -> Result<(Vec<PathBuf>, Vec<ListedFile>), String> {
+    Ok((Vec::new(), Vec::new()))
+}
+
+/// The file list of a file copy on the system clipboard, for the document window only, while it
+/// or a plugin's chat window has the focus. It allows nothing: Rust keeps the paths under the
+/// returned number, for [`grant_clipboard_files`]. Empty when the clipboard holds no file list.
 #[tauri::command]
 pub(crate) async fn read_clipboard_file_paths(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
-) -> Result<Vec<String>, String> {
-    read_and_allow(&app, window.label())
+) -> Result<ClipboardFileList, String> {
+    authorize(window.label())?;
+    focus_allows(focused_window_label(&app).as_deref())?;
+    let number = LISTS.begin();
+    let (paths, entries) = read_list(&app).await?;
+    if !LISTS.finish(number, paths) {
+        return Err(STALE_LIST.into());
+    }
+    Ok(ClipboardFileList {
+        list: number,
+        entries,
+    })
 }
 
-/// The files of a file copy on the system clipboard, allowed for the document window's file
-/// reading and returned to it only; empty when the clipboard holds no file list. Synchronous, so
-/// it runs on the main thread, which AppKit's pasteboard and GTK's clipboard want.
-#[cfg(not(windows))]
+/// Allows for reading exactly the files at `positions` of the list read last (`list` is its
+/// number), each by itself, and only those that are files now; returns the positions allowed. The
+/// list is dropped. For the document window only, which asks for the files it is about to add.
 #[tauri::command]
-pub(crate) fn read_clipboard_file_paths(
+pub(crate) async fn grant_clipboard_files(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
-) -> Result<Vec<String>, String> {
-    read_and_allow(&app, window.label())
+    list: u64,
+    positions: Vec<usize>,
+) -> Result<Vec<usize>, String> {
+    authorize(window.label())?;
+    let selected = LISTS.take(list, &positions)?;
+    // The fs scope's own lookup (it resolves the path) asks the disk too.
+    off_main_thread(move || {
+        use tauri_plugin_fs::FsExt;
+        let Some(scope) = app.try_fs_scope() else {
+            eprintln!("Could not allow pasted files: file access scope is unavailable");
+            return Vec::new();
+        };
+        allow_selected(selected, Path::is_file, |path| {
+            scope.allow_file(path).map_err(|error| error.to_string())
+        })
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -614,17 +854,24 @@ mod tests {
             "dialog-main-engineInstall-1",
             "",
         ] {
-            let mut read = false;
-            let result = answer(
-                label,
-                || {
-                    read = true;
-                    Ok(Vec::new())
-                },
-                |_, _| unreachable!(),
-            );
-            assert!(result.is_err(), "{label}");
-            assert!(!read, "{label} must not reach the clipboard");
+            assert!(authorize(label).is_err(), "{label}");
+        }
+    }
+
+    #[test]
+    fn clipboard_files_are_read_only_while_the_document_or_a_chat_window_has_the_focus() {
+        assert!(focus_allows(Some("main")).is_ok());
+        assert!(focus_allows(Some("plugin-panel-v1o61x62")).is_ok());
+        for focused in [
+            None,
+            Some("plugin-panel-x"),
+            Some("plugin-panel-v1x61x62"),
+            Some("preferences"),
+            Some("toolset-core-main"),
+            Some("dialog-main-engineInstall-1"),
+            Some(""),
+        ] {
+            assert!(focus_allows(focused).is_err(), "{focused:?}");
         }
     }
 
@@ -649,74 +896,205 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_files_are_allowed_as_a_drop_allows_them() {
-        let dir = TempDir::new("scope");
+    fn clipboard_files_say_what_each_path_is_and_keep_only_absolute_ones() {
+        let dir = TempDir::new("kinds");
         let first = dir.0.join("a.png");
-        let second = dir.0.join("b.pdf");
         let folder = dir.0.join("Folder");
         let gone = dir.0.join("gone.png");
         std::fs::write(&first, b"a").unwrap();
-        std::fs::write(&second, b"b").unwrap();
         std::fs::create_dir(&folder).unwrap();
-        let mut allowed = Vec::new();
-        let paths = answer(
-            "main",
-            || {
-                Ok(vec![
-                    first.clone(),
-                    PathBuf::from("relative.png"),
-                    second.clone(),
-                    folder.clone(),
-                    gone.clone(),
-                ])
-            },
-            |path, kind| {
-                allowed.push((path.to_path_buf(), kind));
-                Ok(())
-            },
-        )
-        .unwrap();
-        // Several files in order, a folder with its contents, a gone file as a file only; a
-        // relative path is never allowed.
-        assert_eq!(
-            allowed,
-            [
-                (first.clone(), ScopeKind::File),
-                (second.clone(), ScopeKind::File),
-                (folder.clone(), ScopeKind::Directory),
-                (gone.clone(), ScopeKind::File),
-            ]
+        assert_eq!(entry_kind(&first), EntryKind::File);
+        assert_eq!(entry_kind(&folder), EntryKind::Folder);
+        assert_eq!(entry_kind(&gone), EntryKind::Missing);
+
+        let (kept, entries) = listed(
+            vec![
+                first.clone(),
+                PathBuf::from("relative.png"),
+                folder.clone(),
+                gone.clone(),
+            ],
+            entry_kind,
         );
+        // The kept paths and the entries share their positions; a relative path is in neither.
+        assert_eq!(kept, [first.clone(), folder.clone(), gone.clone()]);
         let text = |path: &PathBuf| path.to_str().unwrap().to_owned();
         assert_eq!(
-            paths,
-            [text(&first), text(&second), text(&folder), text(&gone)]
+            entries,
+            [
+                ListedFile {
+                    path: text(&first),
+                    kind: EntryKind::File
+                },
+                ListedFile {
+                    path: text(&folder),
+                    kind: EntryKind::Folder
+                },
+                ListedFile {
+                    path: text(&gone),
+                    kind: EntryKind::Missing
+                },
+            ]
+        );
+        let many = (0..MAX_CLIPBOARD_FILES + 3)
+            .map(|index| dir.0.join(format!("f{index}")))
+            .collect::<Vec<_>>();
+        let (kept, entries) = listed(many, |_| EntryKind::File);
+        assert_eq!(
+            (kept.len(), entries.len()),
+            (MAX_CLIPBOARD_FILES, MAX_CLIPBOARD_FILES)
         );
     }
 
     #[test]
-    fn clipboard_files_left_out_of_the_scope_are_not_returned() {
-        let dir = TempDir::new("refused");
-        let kept = dir.0.join("kept.png");
-        let refused = dir.0.join("refused.png");
-        let paths = answer(
-            "main",
-            || Ok(vec![refused.clone(), kept.clone()]),
-            |path, _| {
-                if path == refused {
+    fn clipboard_file_lists_are_numbered_and_used_once() {
+        let lists = FileLists::new();
+        let paths = vec![
+            PathBuf::from("/in/a.png"),
+            PathBuf::from("/in/Folder"),
+            PathBuf::from("/in/b.pdf"),
+        ];
+        let one = lists.begin();
+        assert!(lists.finish(one, paths.clone()));
+        // An unknown number is refused and leaves the list alone.
+        assert_eq!(lists.take(one + 7, &[0]), Err(STALE_LIST.to_owned()));
+        assert_eq!(lists.take(0, &[0]), Err(STALE_LIST.to_owned()));
+        assert_eq!(
+            lists.take(one, &[2, 0]),
+            Ok(vec![
+                (2, PathBuf::from("/in/b.pdf")),
+                (0, PathBuf::from("/in/a.png"))
+            ])
+        );
+        // Dropped after use.
+        assert_eq!(lists.take(one, &[0]), Err(STALE_LIST.to_owned()));
+
+        // A new read drops the list kept before; the old number is refused.
+        let two = lists.begin();
+        assert!(two > one);
+        assert!(lists.finish(two, paths.clone()));
+        let three = lists.begin();
+        assert_eq!(lists.take(two, &[0]), Err(STALE_LIST.to_owned()));
+        assert!(lists.finish(three, paths.clone()));
+        assert!(lists.take(three, &[1]).is_ok());
+    }
+
+    #[test]
+    fn clipboard_file_lists_given_up_leave_nothing_behind() {
+        let lists = FileLists::new();
+        // The page gave up on the first read; a later paste began a second one before it ended.
+        let given_up = lists.begin();
+        let later = lists.begin();
+        assert!(lists.finish(later, vec![PathBuf::from("/in/new.png")]));
+        assert!(!lists.finish(given_up, vec![PathBuf::from("/in/old.png")]));
+        assert_eq!(lists.take(given_up, &[0]), Err(STALE_LIST.to_owned()));
+        assert_eq!(
+            lists.take(later, &[0]),
+            Ok(vec![(0, PathBuf::from("/in/new.png"))])
+        );
+        // Ending in the other order: the later read is kept, the earlier one let go.
+        let early = lists.begin();
+        let late = lists.begin();
+        assert!(!lists.finish(early, vec![PathBuf::from("/in/old.png")]));
+        assert!(lists.finish(late, vec![PathBuf::from("/in/new.png")]));
+        assert!(lists.take(late, &[0]).is_ok());
+    }
+
+    #[test]
+    fn clipboard_file_positions_must_be_in_the_list_and_named_once() {
+        let lists = FileLists::new();
+        for positions in [&[][..], &[3], &[0, 0], &[1, 2, 1]] {
+            let number = lists.begin();
+            assert!(lists.finish(
+                number,
+                vec![
+                    PathBuf::from("/a"),
+                    PathBuf::from("/b"),
+                    PathBuf::from("/c")
+                ]
+            ));
+            assert!(lists.take(number, positions).is_err(), "{positions:?}");
+            // A refused call used the list up too.
+            assert_eq!(lists.take(number, &[0]), Err(STALE_LIST.to_owned()));
+        }
+    }
+
+    #[test]
+    fn clipboard_files_allow_exactly_the_files_asked_for_and_never_a_folder() {
+        let dir = TempDir::new("scope");
+        let first = dir.0.join("a.png");
+        let second = dir.0.join("b.pdf");
+        let not_asked = dir.0.join("c.txt");
+        let folder = dir.0.join("Folder");
+        let gone = dir.0.join("gone.png");
+        for file in [&first, &second, &not_asked] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        std::fs::create_dir(&folder).unwrap();
+        let lists = FileLists::new();
+        let number = lists.begin();
+        assert!(lists.finish(
+            number,
+            vec![
+                first.clone(),
+                not_asked.clone(),
+                folder.clone(),
+                second.clone(),
+                gone.clone()
+            ]
+        ));
+        let selected = lists.take(number, &[0, 2, 3, 4]).unwrap();
+        let mut allowed = Vec::new();
+        let positions = allow_selected(selected, Path::is_file, |path| {
+            allowed.push(path.to_path_buf());
+            Ok(())
+        });
+        // Only the files asked for, each by itself: the folder and the gone file are not allowed,
+        // the file not asked for is never touched.
+        assert_eq!(positions, [0, 3]);
+        assert_eq!(allowed, [first.clone(), second.clone()]);
+
+        // A file the scope refuses is not reported allowed.
+        let positions = allow_selected(
+            vec![(0, first.clone()), (1, second.clone())],
+            |_| true,
+            |path| {
+                if path == first {
                     Err("no".into())
                 } else {
                     Ok(())
                 }
             },
-        )
-        .unwrap();
-        assert_eq!(paths, [kept.to_str().unwrap().to_owned()]);
-        // A clipboard that cannot be read says so; an empty one answers an empty list.
-        assert_eq!(
-            answer("main", || Err("in use".into()), |_, _| Ok(())),
-            Err("in use".to_owned())
         );
-        assert_eq!(answer("main", || Ok(Vec::new()), |_, _| Ok(())), Ok(vec![]));
+        assert_eq!(positions, [1]);
+    }
+
+    #[test]
+    fn clipboard_file_lists_serialize_for_the_page() {
+        let list = ClipboardFileList {
+            list: 4,
+            entries: vec![
+                ListedFile {
+                    path: "/in/a.png".into(),
+                    kind: EntryKind::File,
+                },
+                ListedFile {
+                    path: "/in/F".into(),
+                    kind: EntryKind::Folder,
+                },
+                ListedFile {
+                    path: "/in/g".into(),
+                    kind: EntryKind::Missing,
+                },
+            ],
+        };
+        assert_eq!(
+            serde_json::to_value(&list).unwrap(),
+            serde_json::json!({ "list": 4, "entries": [
+                { "path": "/in/a.png", "kind": "file" },
+                { "path": "/in/F", "kind": "folder" },
+                { "path": "/in/g", "kind": "missing" }
+            ] })
+        );
     }
 }

@@ -289,28 +289,63 @@ included: they stay in the document window).
   way; a late answer is dropped and the notice says the clipboard could not be read in time. Pastes land in order.
 - **A file copy.** Files copied in Finder, Explorer or a Linux file manager are added as dropped files: the paste
   event in the chat window carries no files a page there could read, so the document asks Rust for the system
-  clipboard's file list (`read_clipboard_file_paths`, `src-tauri/src/clipboard_files.rs`) inside the same read and
-  the same 10 s limit, and adds the paths through `nativeAttachmentSource`, several at once and in order, with the
-  store's every limit, name rule and refusal. The command is the document window's only: its capability
-  (`capabilities/clipboard-file-paste.json`) is for `main`, and Rust also checks the caller's label before it reads
-  anything. It takes no path from any page. It reads the list itself, on the main thread on macOS and Linux and on
-  a worker thread on Windows, as the other clipboard reads:
-  - macOS: the `public.file-url` of every pasteboard item, with a file reference URL resolved by
-    `NSURL.filePathURL`. A reference whose file is gone is left out.
-  - Windows: `CF_HDROP`, the UTF-16 `DROPFILES` list (an ANSI one through `DragQueryFileW`).
-  - Linux: through GTK's clipboard on X11 and Wayland, `text/uri-list`, else `x-special/gnome-copied-files`, else
-    `application/x-kde4-urilist`. Only local `file:` URLs count, as GLib counts them.
+  clipboard's file list inside the same read and the same 10 s limit, and adds the files through the store, several
+  at once and in order, with its every limit, name rule and refusal. Two commands in
+  `src-tauri/src/clipboard_files.rs`, both the document window's only: their capability
+  (`capabilities/clipboard-file-paste.json`) is for `main`, and Rust also checks the caller's label before anything
+  else. Neither takes a path from any page.
+  - `read_clipboard_file_paths` reads the list, only while the document window or a plugin's chat window is the
+    focused window (`is_focused`, which macOS, Windows and GTK all answer; the chat's host also refuses a paste
+    request from a chat whose window is not open). It allows nothing. It answers `{ list, entries }`: a number, and
+    for each path whether it is a `file`, a `folder` or `missing` (gone, or the system would not say). Rust keeps
+    the paths under that number; a new read drops the list kept before, and a read that a newer one overtook keeps
+    nothing, so a read the page gave up on leaves nothing a later paste could mix up.
+  - `grant_clipboard_files(list, positions)` takes that number and positions in the list, never a path, and allows
+    exactly the files there that are still regular files, each by itself (`allow_file`), as tauri-plugin-fs allows a
+    dropped file. A folder is never allowed. The list is used up by the call, refused or not; an old or unknown number
+    is refused.
 
-  Rust allows exactly those files for the document's file reading the way tauri-plugin-fs allows dropped files
-  (a file by itself, a folder with everything in it, so a folder gets the dropped folder's refusal). A path that no
-  longer exists is allowed as a file only. Rust then returns the paths to the document, and nothing reaches the chat
-  page, the plugin or another window but `{ kind: "files" }`. The list is read only when the payload may be a file
-  copy: text beside a file list type (`public.file-url`, `text/uri-list`, GNOME's or KDE's list), or a clipboard that
-  would otherwise be refused, as an Explorer copy is (its shell formats are left out of the payload). Text, pictures
-  and both together keep their decisions. A copy whose text is more than the files' names or paths ("see a.png") is
-  text, and text that is a `file:` address is text. With text blank, a picture still wins. If the list cannot be
-  read or is empty, a file copy still gets "Nothing on the clipboard can be pasted here. To add a file, drag it onto
-  this window."
+  The document asks for the grant only after it has decided that the paste is files (not text or a picture), and only
+  for the entries it is about to add (`filesToAllow`): files, never a folder or a missing path, of a kind the store
+  takes, in order, no more than the count limit leaves room for. Every entry still goes to the store in order: a folder
+  is refused with the dropped folder's sentence without being examined (Rust said what it is), a kind the store does
+  not take and the files past the count limit with their sentences, a missing file with the reader's. A file Rust did
+  not allow is still added; its read then works only where the document window's own file permissions reach. The list
+  is read in the paste's queued step, after the earlier pastes are applied, so each paste grants from the list it read.
+
+  The grant goes into tauri-plugin-fs's app-wide scope until the app quits, as a dropped or opened file does (that
+  scope is shared by every window with file permissions and every file command). There is no simpler way in this code
+  for the document to read a file outside its own permissions: dropped files reach the same scope through
+  tauri-plugin-fs, and an opened document through `allow_opened_document_in_scope`, so the grant is narrowed to the
+  files being added instead.
+
+  Both commands are asynchronous on every platform. Only taking the list off the clipboard runs on the main thread,
+  where the system needs it (`run_on_main_thread` and a channel); every question to the disk (what each path is,
+  resolving a file reference URL, and the fs scope's own lookup when it allows a path) runs on a detached thread, so a
+  network volume that does not answer freezes no window and quitting never waits for it.
+  - macOS: the `public.file-url` of every pasteboard item, on the main thread. A file reference URL
+    (`file:///.file/id=…`) asks the file system for the path of a file id, so `NSURL.filePathURL`, a thread-safe
+    Foundation call, resolves it off the main thread. A reference whose file is gone is left out.
+  - Windows: `CF_HDROP`, the UTF-16 `DROPFILES` list (an ANSI one through `DragQueryFileW`), all of it off the main
+    thread (the Win32 clipboard is opened per thread). The payload reader reports `CF_HDROP` among the types, so text
+    beside a file list is decided as on macOS and Linux.
+  - Linux: through GTK's clipboard on X11 and Wayland, `text/uri-list`, else `x-special/gnome-copied-files`, else
+    `application/x-kde4-urilist`, on the main thread. Target names are read with `target_names`, which survives a
+    foreign owner's atoms.
+
+  Only local `file:` URLs count. Another scheme, a fragment, a broken percent code or an encoded NUL is left out. Unlike
+  GLib's `g_filename_from_uri`, a host other than none or `localhost` is left out (GLib returns it beside the path),
+  and an encoded slash (`%2F`) is decoded into a slash, so it separates parts of the path (GLib refuses that URL).
+
+  Nothing reaches the chat page, the plugin or another window but `{ kind: "files" }`. The list is read only when the
+  payload may be a file copy: text beside a file list type (`public.file-url`, `CF_HDROP`, `text/uri-list`, GNOME's
+  or KDE's list) or a `file:` URL item, or a clipboard that would otherwise be refused. Text, pictures and both
+  together keep their decisions. With text beside the list, the copy is files when every listed path's name (or path)
+  is a whole line of the text; other lines are tolerated beside a file list type, because macOS leaves a gone or
+  renamed file out of the list while its name stays in the text. So "see a.png" beside a.png is text, and text that is
+  a `file:` address is text. With text blank, a picture still wins. If the list cannot be read, or nothing is left of
+  the copy (a Finder copy whose files are all gone, or a copy whose text is only its file URLs' names), the notice is
+  "Nothing on the clipboard can be pasted here. To add a file, drag it onto this window." and never types the names.
   The document reads the payload first and the file list after it, so a clipboard that changes between the two reads
   gives the newer file list or none.
 - **Every way to paste.** Cmd/Ctrl+V and Shift+Insert are the web view's own paste. On macOS Edit > Paste goes to
@@ -321,13 +356,16 @@ included: they stay in the document window).
   is carried out by the chat (`overlayControlCommand`, through the panels' shortcut bridge's `controlCommand`, which
   plugin panels do not pass; the bridge resolves the chord alone, since the shortcut engine ignores keys typed in a
   field): Paste asks the document as above, a file copy included (a chat without files gets
-  the clipboard's text), Copy and Cut use the web view's own commands, Select All selects the text box. None of
+  the clipboard's text), Copy and Cut use the web view's own commands, Select All selects the text box. Typing stays the
+  text box's (`isChatControlChord`): a shortcut without Cmd or Ctrl (a plain letter, Shift and a letter, Enter), one on
+  the text box's own keys (arrows, Enter, Tab, Delete, Backspace, Escape), and on Windows and Linux AltGr (Ctrl and Alt
+  together, or the AltGraph modifier) is never carried out as one of these commands. None of
   these reaches the document window: the chat keeps its clipboard commands from the shortcut bridge, and
   MainWindow's paste command only runs for a command of its own window, whose focused field it reads.
   That command, for an overlay text box in the document page, is the same route (`pasteNativeAttachment`, which calls
   `readNativeAttachmentPaste`), so Edit > Paste and a custom Paste shortcut there add a file copy too, and keep every
-  other decision. The web build has no file list (`readClipboardFilePaths` answers an empty list without asking
-  anything), so it keeps the existing sentence.
+  other decision. The web build has no file list (`readClipboardFileList` answers nothing without asking anything),
+  so it keeps the existing sentence.
 - **Closing and reloading.** Closing the chat window loses nothing: the store lives in the document, and files
   still being read are there when the window opens again. A reload of the chat page asks for everything and gets
   the snapshot again; a reload of the document window behaves as before (its files go with its page).

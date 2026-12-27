@@ -12,6 +12,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
+import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import type { AssistantFileKind } from "../assistantFiles/assistantFileTypes";
 import { insertPastedText } from "../assistantFiles/attachmentPaste";
 import type { OverlayAttachmentsSnapshot } from "../assistantFiles/overlayAttachments";
@@ -20,6 +21,7 @@ import { installBrowserReloadGuard } from "../browserReloadGuard";
 import { installSecondaryWindowEditHistory, stripForcedDocumentHistorySuffix } from "../editHistoryRouting";
 import { ackFirstPaint, type FirstPaintEnvironment } from "../firstPaint";
 import { setOverlayWindowTakesFiles } from "../imageDrop/windowDropOptions";
+import { detectDesktopShortcutPlatform } from "../keyboardShortcuts";
 import { startPaletteWindowDrag } from "../window-manager";
 import { forwardOverlayShortcut, OverlayWindowClient, parseOverlayWindowId, tauriOverlayChatTransport, type OverlayChatTransport } from "./overlayWindowBridge";
 import { hideCurrentPanelWindow } from "./panelWindowControls";
@@ -78,14 +80,33 @@ export function isSystemEditChord(event: Pick<KeyboardEvent, "key" | "ctrlKey" |
   return (key === "insert" && (event.ctrlKey || event.metaKey || event.shiftKey)) || (key === "delete" && event.shiftKey);
 }
 
+type ControlChord = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey"> &
+  Partial<Pick<KeyboardEvent, "getModifierState">>;
+
+/**
+ * Whether a key pressed in a field of the chat may be a user's own shortcut there at all. Typing stays the field's:
+ * a key without Cmd or Ctrl (a plain letter, Shift and a letter, Enter), the text box's own keys (arrows, Enter, Tab,
+ * Delete, Backspace, Escape) with any modifier, and on Windows and Linux AltGr, which arrives as Ctrl and Alt together
+ * or as the AltGraph modifier and types a character on many layouts.
+ */
+export function isChatControlChord(event: ControlChord, platform: ShortcutPlatform): boolean {
+  if (!event.ctrlKey && !event.metaKey) return false;
+  if (CHAT_KEYS.has(event.key)) return false;
+  return platform === "macos" || !((event.ctrlKey && event.altKey) || event.getModifierState?.("AltGraph") === true);
+}
+
 /**
  * A user's own shortcut for Paste, Copy, Cut or Select All, pressed in the chat's text box (or another field): the
- * chat carries it out, as the document window does for its own fields; the system chords stay the web view's own.
- * Paste asks the document to read the clipboard natively, through the files' port when the overlay takes files.
+ * chat carries it out, as the document window does for its own fields; the system chords stay the web view's own,
+ * and so does typing (`isChatControlChord`). Paste asks the document to read the clipboard natively, through the
+ * files' port when the overlay takes files.
  */
-export function overlayControlCommand(paste: (field: HTMLTextAreaElement) => void, doc: Document = document) {
-  return (event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">, commandId: string, control: HTMLElement): boolean => {
-    if (!CHAT_COMMANDS.has(commandId) || isSystemEditChord(event)) return false;
+export function overlayControlCommand(
+  paste: (field: HTMLTextAreaElement) => void, doc: Document = document,
+  platform: ShortcutPlatform = detectDesktopShortcutPlatform()
+) {
+  return (event: ControlChord, commandId: string, control: HTMLElement): boolean => {
+    if (!CHAT_COMMANDS.has(commandId) || isSystemEditChord(event) || !isChatControlChord(event, platform)) return false;
     if (commandId === "clipboard.paste") {
       if (!(control instanceof HTMLTextAreaElement)) return false;
       paste(control);
