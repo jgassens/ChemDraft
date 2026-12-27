@@ -168,6 +168,22 @@
     "returnType": "Result<CanvasOcclusion, String>"
   },
   {
+    "file": "clipboard_files.rs",
+    "name": "read_clipboard_file_paths",
+    "async": true,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, window: tauri::WebviewWindow,",
+    "returnType": "Result<ClipboardFileList, String>"
+  },
+  {
+    "file": "clipboard_files.rs",
+    "name": "grant_clipboard_files",
+    "async": true,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, window: tauri::WebviewWindow, list: u64, positions: Vec<usize>,",
+    "returnType": "Result<Vec<usize>, String>"
+  },
+  {
     "file": "dialog_windows.rs",
     "name": "dialog_open",
     "async": true,

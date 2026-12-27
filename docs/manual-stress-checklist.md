@@ -1161,6 +1161,8 @@ The rotate and stretch number boxes and the system's questions:
   the chat window and the palettes hide while the box is open and come back when it closes; typing, pasting and
   Undo in the box work. With the chat window elsewhere it stays. Do the same with the stretch box (double-click a
   resize handle).
+- With a rotate or stretch number box open, let the plugin open its box, or click the icon: the chat window
+  appears, already drawn, only when that box closes.
 - Start Save As (or Open), then click the icon behind the system's window: nothing shows while it is up. Cancel it:
   the chat window shows, already drawn, and the keyboard stays where it was. Close the chat window while the
   question is up: it does not come back when the question ends. Click the icon, start the question before the

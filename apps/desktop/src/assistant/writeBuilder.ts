@@ -21,7 +21,7 @@ import {
   type AssistantToolContext, type AssistantPageGrowth, type AssistantRect
 } from "./AssistantToolContext";
 import {
-  ASSISTANT_MARGIN, RELATIVE_GAP, choosePagePlacements, objectRect, overlaps, pageContentRect, relativeRect, unionRects,
+  ASSISTANT_GAP, ASSISTANT_MARGIN, RELATIVE_GAP, choosePagePlacements, choosePlacement, objectRect, overlaps, pageContentRect, relativeRect, unionRects,
   type RelativeSide, type PagePlacements
 } from "./placement";
 import { toolSchemas, type ToolInput } from "./tools/schemas";
@@ -282,17 +282,13 @@ function clearOfWindows(page: ChemDraftDocument["pages"][number], occupied: read
   const onPage = intersectRects(viewport, { x: 0, y: 0, width: page.width, height: page.height });
   if (!visible || !onPage) return today;
   const block = unionRects(today.rects);
-  let spot: PagePlacements;
-  try {
-    // Only the visible part of the page's content is offered, so a spot found is in view by construction.
-    spot = choosePagePlacements({ page: { ...page, margin: { left: visible.x, top: visible.y,
-      right: page.width - visible.x - visible.width, bottom: page.height - visible.y - visible.height } },
-    sizes: [block], occupied: [...occupied, ...covered], viewport, preferred: block });
-  } catch {
-    return today;
-  }
-  if (spot.nonFitting.length || spot.requiredSize) return today;
-  const dx = spot.rects[0]!.x - block.x, dy = spot.rects[0]!.y - block.y;
+  // Only the visible part of the page's content is offered, so a spot found is in view by construction; always
+  // with the full gap, so a window never squeezes a drawing next to its neighbour.
+  const spot = choosePlacement({ page: { ...page, margin: { left: visible.x, top: visible.y,
+    right: page.width - visible.x - visible.width, bottom: page.height - visible.y - visible.height } },
+  size: block, occupied: [...occupied, ...covered], preferred: block, gap: ASSISTANT_GAP });
+  if (!spot.fits) return today;
+  const dx = spot.rect.x - block.x, dy = spot.rect.y - block.y;
   const moved: PagePlacements = { rects: today.rects.map(rect => ({ ...rect, x: rect.x + dx, y: rect.y + dy })), nonFitting: [] };
   const objects = objectsAt(moved);
   const ids = new Set(objects.map(object => object.id));

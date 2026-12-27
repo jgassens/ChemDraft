@@ -33,7 +33,7 @@ import {
   PICK_FAILURE, type OverlayAttachmentItem, type OverlayAttachments, type OverlayAttachmentsSnapshot
 } from "../assistantFiles/overlayAttachments";
 import type { OverlayAttachmentsAnswer, OverlayAttachmentsRequest } from "../assistantFiles/overlayAttachmentsPort";
-import { safeTauriListen } from "../window-manager/tauriEvents";
+import { listenTauriEvent } from "../window-manager/tauriEvents";
 import { PLUGIN_PANEL_WINDOW_CLOSED_EVENT } from "./panelBridge";
 import { OVERLAY_INITIALIZATION_ERROR, type CanvasOverlayContentSection, type CanvasOverlayDraftRestore } from "./pluginCanvasOverlayControls";
 import type { PluginPanelActionRequest, PluginPanelActionResult } from "./pluginPanelActionTypes";
@@ -512,7 +512,7 @@ export interface OverlayHostContext {
 
 export interface OverlayHostTransport {
   publish(targetLabel: string, event: string, payload: unknown): Promise<void>;
-  /** Events for the document window, through `safeTauriListen`. */
+  /** Events for the document window, through `listenTauriEvent`. */
   onEvent(event: string, handler: (payload: unknown) => void): () => void;
   /** `fromPlugin`: the plugin's `overlays.open`, which Rust lets take the keyboard only from the document window
    * or this chat window (the icon's click is not). */
@@ -1002,15 +1002,10 @@ const invoke = async (command: string, args: Record<string, unknown>) => {
   return (await coreApi).invoke(command, args);
 };
 
-/** Tauri's `listen`, loaded once and shared by the host's listeners, which all attach through `safeTauriListen`. */
-let tauriListen: Promise<typeof import("@tauri-apps/api/event")["listen"]> | undefined;
-
 function listenNative(event: string, handler: (payload: unknown) => void): () => void {
   let stopped = false;
   let stop: (() => void) | undefined;
-  tauriListen ??= import("@tauri-apps/api/event").then(api => api.listen);
-  void tauriListen
-    .then(listen => safeTauriListen<unknown>(event, wrapped => listen(event, wrapped), ({ payload }) => { if (!stopped) handler(payload); }).attached)
+  void listenTauriEvent<unknown>(event, ({ payload }) => { if (!stopped) handler(payload); })
     .then(unlisten => { if (stopped) unlisten(); else stop = unlisten; })
     .catch(() => undefined);
   return () => { stopped = true; stop?.(); };

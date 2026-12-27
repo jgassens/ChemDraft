@@ -406,7 +406,7 @@ are in it with the dialogs and panels (toolbars are not: an insert may go under 
 - **Softly** (`clearOfWindows`). The spot of today is chosen first, exactly as without windows. If it lies under
   none of the windows, it stays. Otherwise the whole result, every cell of the call in its arrangement, is moved as
   one block to the spot nearest to it that the drawings and the windows leave clear inside the visible part of the
-  page's content. That spot is used only when there is one and every moved object's ink (`pageFitObjectVisualBounds`)
+  page's content, always 56 px clear of both (`choosePlacement` with `ASSISTANT_GAP`, never the closer fallbacks). That spot is used only when there is one and every moved object's ink (`pageFitObjectVisualBounds`)
   lies inside the visible page; otherwise the spot of today is used. A spot of today that already needs a larger
   page is kept as it is. So a window never sends a drawing out of view, never grows the page, never brings the
   page-size question and never makes a write fail.
