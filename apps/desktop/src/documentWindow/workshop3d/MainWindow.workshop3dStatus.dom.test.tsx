@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
 // What the main window's status line says about the 3D Workshop: that a shape is being made and settles (and nothing
 // once it is done, refused or given up, never over a newer message), no Spin 3D help once the Workshop took over, and
-// how to bring back a drawing that lies past the page's edge when 2D or Both is chosen.
+// how to bring back a drawing that lies past the page's edge when 2D or Both is chosen, and no words about a shape in
+// a tab where none is made.
 import { invoke } from "@tauri-apps/api/core";
 import {
-  createEmptyDocument, readModel3d, type ChemDraftDocument, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
+  createEmptyDocument, readModel3d, serializeDocument, type ChemDraftDocument, type Model3dReadonly, type Model3dRecordV1,
+  type MoleculeObject
 } from "@chemdraft/chem-core";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MainWindow } from "../../MainWindow";
-import { attachSpin3dModelFromConformer } from "../../documentWorkflow";
+import { attachSpin3dModelFromConformer, createPhase4Document } from "../../documentWorkflow";
 import { quatFromAxisAngle } from "../../interaction/rotation3d";
 import { LIVE_OPEN_MS, type LiveModel3dOptions } from "../../model3d";
 import { FakeSession, fakeFirstShape, fakeOpenPull, fakeShape, manualTime, settle } from "../../model3d/liveModelTestKit";
@@ -237,6 +239,52 @@ describe("3D Workshop on the main window's status line", () => {
       await act(async () => { await settle(); });
       expect(status()).toBe(said);
       expect(said).not.toContain(MAKING_SHAPE_STATUS);
+    });
+  });
+
+  describe("a tab left while a shape is made", () => {
+    const quiet = () => {
+      expect(status()).not.toContain(MAKING_SHAPE_STATUS);
+      expect(status()).not.toContain(SETTLING_SHAPE_STATUS);
+    };
+    /** A document file dropped on the page: it opens in a tab of its own, the first one holding a drawing. */
+    const dropDocument = async () => {
+      const bytes = new TextEncoder().encode(serializeDocument(createPhase4Document("Dropped")));
+      const file = { name: "Dropped.chemdraft", size: bytes.length, arrayBuffer: async () => bytes.slice().buffer as ArrayBuffer };
+      const event = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", { value: { files: [file], types: ["Files"] } });
+      await act(async () => { container.querySelector(".canvas-region")!.dispatchEvent(event); });
+      await act(async () => { await settle(); });
+    };
+    const tabCount = () => container.querySelectorAll("[data-document-tab-id]").length;
+
+    it.each([
+      ["a new tab", "making", () => command("document.new")],
+      ["a new tab", "settling", () => command("document.new")],
+      ["a file opened into a new tab", "making", dropDocument]
+    ] as const)("leaves neither tab saying it, through %s, while the shape is %s", async (_how, when, leave) => {
+      await mount();
+      const release = holdShape();
+      await command("structure.openInteractive3d");
+      expect(status()).toBe(MAKING_SHAPE_STATUS);
+      if (when === "settling") {
+        await release();
+        await frames();
+        expect(status()).toBe(SETTLING_SHAPE_STATUS);
+      }
+      await leave();
+      await vi.waitFor(() => expect(tabCount()).toBe(2));
+      quiet();
+      // The shape held back comes now, for a tab no longer shown.
+      if (when === "making") await release();
+      await frames();
+      await converge();
+      quiet();
+      await command("document.previousTab");
+      await act(async () => { await settle(); });
+      quiet();
+      await command("document.nextTab");
+      quiet();
     });
   });
 

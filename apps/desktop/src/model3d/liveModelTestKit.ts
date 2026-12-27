@@ -9,7 +9,7 @@ import { ensureRdkit } from "@chemdraft/rdkit-adapter";
 import type {
   AtomPullHydrogenPlacer, AtomPullOpening, AtomPullOptions, AtomPullSession, AtomPullState, AtomPullVec3
 } from "../atomPull/atomPullController";
-import { atomPullStandIns } from "../atomPull/engineInput";
+import { atomPullStandIns, type AtomPullUnavailableCode } from "../atomPull/engineInput";
 import { placeHydrogensOnShape } from "../chemistry3d/hydrogens";
 import { serializeEngine3dMolfile } from "../engine3dSidecar";
 import { quatFromAxisAngle } from "../interaction/rotation3d";
@@ -442,11 +442,13 @@ export function fakeFirstShape(options: { calls?: FirstModel3dShapeOptions[]; wa
 export function fakeOpenPull(sessions: FakeSession[], options: {
   refuse?: string | (() => string | undefined); wait?: Promise<void> | (() => Promise<void> | undefined);
   observe?: (state: AtomPullState, atRest: boolean) => void;
+  /** The code a refusal comes with; "no-engine" when left out. */
+  refuseCode?: AtomPullUnavailableCode;
 } = {}) {
   return async (asked: AtomPullOptions): Promise<AtomPullOpening> => {
     await (typeof options.wait === "function" ? options.wait() : options.wait);
     const refuse = typeof options.refuse === "function" ? options.refuse() : options.refuse;
-    if (refuse) return { status: "unavailable", code: "no-engine", reason: refuse };
+    if (refuse) return { status: "unavailable", code: options.refuseCode ?? "no-engine", reason: refuse };
     const drawn = Float64Array.from(asked.coords);
     const standIns = atomPullStandIns(asked.molecule, serializeEngine3dMolfile(asked.molecule, [])).atoms;
     const given = asked.givenHydrogens ?? fakeHydrogens(drawn);

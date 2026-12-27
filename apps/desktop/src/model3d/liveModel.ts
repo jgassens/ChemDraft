@@ -24,7 +24,7 @@ import {
   type AtomPullVec3
 } from "../atomPull/atomPullController";
 import { assertDrawnHydrogenCounts, assertPullableAtoms, atomPullStandIns } from "../atomPull/engineInput";
-import { bareReason, pullReasonWords, putBackStatus, withReason } from "../atomPull/pullReasons";
+import { bareReason, pullReasonWords, putBackStatus, refusalLastsForShape, withReason } from "../atomPull/pullReasons";
 import { spinPullPreflight } from "../atomPull/spinAtomPull";
 import type { HydrogenPlacement } from "../chemistry3d/hydrogens";
 import {
@@ -908,7 +908,9 @@ export class LiveModel3d {
         shape: liveShape, topology: liveTopology(molecule, liveShape, place), place, settings, show: "2d", extra,
         ...(engine ? { engine } : {})
       };
-      if (opening.status !== "ready" && this.pullRefused !== undefined) this.refusedFor = { shape: liveShape, drawing: drawingKey(molecule) };
+      if (opening.status !== "ready" && this.pullRefused !== undefined && refusalLastsForShape(opening.code, opening.reason)) {
+        this.refusedFor = { shape: liveShape, drawing: drawingKey(molecule) };
+      }
       this.displayOnly = undefined;
       this.previewed = {};
       // The shape was placed on the drawing as it was when this began; it may have been turned, scaled or moved since.
@@ -1497,7 +1499,7 @@ export class LiveModel3d {
     this.letGoAnswered = false;
     this.freshSettings = {};
     // A new shape or drawing is judged anew, and a session that stopped refused only its own shape; the very shape
-    // refused when it was tried (an Undo and Redo back to it) stays refused, without a word.
+    // refused for a cause of its own when it was tried (an Undo and Redo back to it) stays refused, without a word.
     const refused = this.refusedFor;
     if (!model || !refused || refused.drawing !== drawingKey(this.molecule) || !sameHeldShape(refused.shape, model.shape)) {
       this.pullRefused = this.refusedFor = undefined;
@@ -1617,7 +1619,8 @@ export class LiveModel3d {
     }
     if (opening.status === "unavailable") {
       if (abort.signal.aborted) return;
-      this.refusePull(opening.reason, shape);
+      // Only a refusal the shape itself causes is kept for it; a passing one is tried again after Undo or Redo.
+      this.refusePull(opening.reason, refusalLastsForShape(opening.code, opening.reason) ? shape : undefined);
       const gesture = this.gesture;
       // That press turns the model instead, from where the pointer is now.
       if (gesture?.kind === "pull" && !gesture.cancelled && this.model) {

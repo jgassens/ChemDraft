@@ -1,8 +1,8 @@
-// Settling a new model on a page that draws slowly, on the real engine module (in a Node stand-in for its worker):
-// display frames are a 60 Hz screen whose every frame draws for 0, 20 or 60 ms, blocking this thread as a slow
-// page blocks the window's, so an answer is read only after the drawing. Judged by frames, iterations per chunk,
-// the engine's own end and the end energy, never by wall time alone. Pulls on such pages follow the pointer as
-// before: they use fixed steps per frame, not the chunk rule.
+// Settling a new model on the real engine module (in a Node stand-in for its worker), on a virtual 60 Hz page whose
+// every frame draws for 0, 20 or 60 ms, an answer that comes meanwhile waiting for the drawing. The engine's time is
+// virtual too (`PER_ITERATION_MS`), so frames, chunk sizes and the 5 s limit do not depend on this computer's speed;
+// the real engine gives the shapes, the iterations they need and its own end. Pulls on such pages follow the pointer
+// as before: they use fixed steps per frame, not the chunk rule.
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { ensureRdkit, generate3DConformerProgressive, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
@@ -11,15 +11,21 @@ import { serializeEngine3dMolfile } from "../engine3dSidecar";
 import { openAtomPull, type AtomPullSession, type AtomPullState, type AtomPullTrace, type AtomPullVec3 } from "./atomPullController";
 import { changedElements, judgeMolfile, stereoJudge } from "./atomPullStereoJudge";
 import {
-  blockFor, blockingFrames, directHydrogenPlacer, drawSmiles, moduleTransport, recordingTransport, slowPage, spin3dShape,
-  straightPath, strictStereoCheck
+  blockFor, blockingFrames, directHydrogenPlacer, drawSmiles, moduleTransport, recordingTransport, spin3dShape,
+  straightPath, strictStereoCheck, virtualPage
 } from "./atomPullTestKit";
 
 const LIMIT = { timeout: 120_000 };
+/** Deadlines no slower computer reaches: the test judges frames and iterations, never wall time. */
+const UNHURRIED = { startMs: 600_000, hydrogensMs: 600_000, frameMs: 600_000, settleMs: 600_000 };
 const TESTOSTERONE = "C[C@]12CC[C@H]3[C@@H](CCC4=CC(=O)CC[C@]34C)[C@@H]1CC[C@@H]2O";
 const PACLITAXEL = "CC1=C2[C@H](C(=O)[C@@]3([C@H](C[C@@H]4[C@]([C@H]3[C@@H]([C@@](C2(C)C)(C[C@@H]1OC(=O)[C@@H]([C@H](c5ccccc5)NC(=O)c6ccccc6)O)O)OC(=O)c7ccccc7)(CO4)OC(=O)C)O)C)OC(=O)C";
 /** The most display frames a settle may take: past them the run is closed and fails. */
 const MOST_FRAMES = 120;
+/** Virtual engine time per iteration: about twice paclitaxel's on a 2020 desktop (docs/benchmarks/atom-pull.md). */
+const PER_ITERATION_MS = 0.5;
+/** Iterations a steady chunk asks for, by the page's drawing: 14 ms of engine time, or the drawing less 3 ms, to 50. */
+const STEADY_ASKED: Record<number, number> = { 0: 28, 20: 34, 60: 50 };
 /**
  * How far the end energy on a slow page may be from the fast page's, in kJ/mol and as a share of it. The chunks
  * differ in size, so the engine takes a different path to its own convergence and can come to rest in a nearby
@@ -60,25 +66,23 @@ interface Settled {
   states: AtomPullState[];
 }
 
-async function settle(molecule: MoleculeObject, coords: Float64Array, drawMs: number, animationMs?: number): Promise<Settled> {
+async function settle(molecule: MoleculeObject, coords: Float64Array, drawMs: number, perIterationMs = PER_ITERATION_MS): Promise<Settled> {
   const strict = await strictStereoCheck(molecule);
-  let session: AtomPullSession | undefined;
-  const page = slowPage(drawMs, MOST_FRAMES, () => session?.close());
   let energy: number | undefined;
   const recorder = recordingTransport(moduleTransport(), message => {
     const { eventType, energy: reported } = message as typeof message & { eventType?: string; energy?: number | null };
     if (message.requestType === "optimizeStep" && eventType === "energyChanged" && typeof reported === "number") energy = reported;
   });
+  const page = virtualPage(recorder.transport, { engineMs: iterations => perIterationMs * iterations, drawMs });
   const traces: AtomPullTrace[] = [];
   let checked = 0;
   const opening = await openAtomPull({
-    molecule, coords, placeHydrogens, transport: recorder.transport, engineStatus: async () => undefined,
+    molecule, coords, placeHydrogens, transport: page.transport, engineStatus: async () => undefined,
     checkStereo: drawn => { checked += 1; return strict(drawn); },
-    scheduleFrame: page.schedule, trace: event => traces.push(event),
-    timeouts: { startMs: 60_000, frameMs: 60_000, ...(animationMs === undefined ? {} : { optimizeAnimationMs: animationMs }) }
+    scheduleFrame: page.schedule, clock: page.clock, trace: event => traces.push(event), timeouts: UNHURRIED
   });
   if (opening.status !== "ready") throw new Error(opening.reason);
-  session = opening.session;
+  const session: AtomPullSession = opening.session;
   checked = 0;
   const states: AtomPullState[] = [];
   const reportsPerFrame: number[] = [];
@@ -92,6 +96,12 @@ async function settle(molecule: MoleculeObject, coords: Float64Array, drawMs: nu
   });
   const shapesBefore = recorder.answers.length;
   session.optimize();
+  while (session.state.phase === "optimizing") {
+    await session.whenQuiet();
+    if (page.frames() >= MOST_FRAMES) session.close();
+    if (!page.frame()) break;
+    await session.whenQuiet();
+  }
   const after = await session.whenIdle();
   const shapesReturned = recorder.answers.slice(shapesBefore).filter(answer => answer.type === "optimizeStep").length;
   session.close();
@@ -123,26 +133,20 @@ describe.each([["testosterone", TESTOSTERONE], ["paclitaxel", PACLITAXEL]] as co
     expect(run.after.optimizationStopReason).toBe("converged");
     expect(run.after.optimizationReason).toBeUndefined();
     expect(run.frames).toBeLessThanOrEqual(MOST_FRAMES);
-    // One chunk per display frame while animated, and at most one drawing (a report of a new shape) per frame.
-    const animated = run.chunks.filter(chunk => !chunk.late);
-    expect(animated.length).toBeLessThanOrEqual(run.frames);
+    // Animated to the end: the run is far inside the 5 s limit.
+    expect(run.chunks.every(chunk => !chunk.late)).toBe(true);
+    // One chunk per display frame, and at most one drawing (a report of a new shape) per frame.
+    expect(run.chunks.length).toBeLessThanOrEqual(run.frames);
     expect(run.reportsPerFrame.every(count => count === undefined || count <= 1)).toBe(true);
     // Every shape the engine returned was checked, and every one reported passes the drawing's check.
     expect(run.checked).toBe(run.shapesReturned);
     const strict = await strictStereoCheck(molecule);
     expect(run.states.every(state => strict(state.drawn) === undefined)).toBe(true);
-    // The size does not collapse to an iteration a frame: after the first few chunks the engine's own time fills
-    // about 14 ms on a fast page and the frame on a slow one.
+    // After the first few chunks the engine's time fills 14 ms, or the drawing the answer waited for less 3 ms.
     // A chunk right after one the engine undid is a quarter of it, by design.
-    const steady = animated.flatMap((chunk, i) => i >= 4 && animated[i - 1]!.shown ? [chunk.asked!] : []);
-    if (steady.length) {
-      expect(median(steady)).toBeGreaterThanOrEqual(drawMs === 0 ? 3 : 10);
-      expect(Math.min(...steady)).toBeGreaterThan(1);
-    }
-    if (drawMs === 0) {
-      const busy = animated.filter(chunk => chunk.asked! < 50).map(chunk => chunk.engineMs!);
-      if (busy.length > 4) expect(median(busy)).toBeLessThanOrEqual(25);
-    }
+    const steady = run.chunks.flatMap((chunk, i) => i >= 4 && run.chunks[i - 1]!.shown ? [chunk.asked!] : []);
+    if (steady.length) expect(median(steady)).toBe(STEADY_ASKED[drawMs]);
+    expect(Math.max(...run.chunks.map(chunk => chunk.engineMs!))).toBeLessThanOrEqual(Math.max(14, drawMs - 3, 5));
     expect(run.energy).toBeDefined();
     ends[drawMs] = run.energy!;
     if (drawMs > 0 && ends[0] !== undefined) {
@@ -152,16 +156,17 @@ describe.each([["testosterone", TESTOSTERONE], ["paclitaxel", PACLITAXEL]] as co
 });
 
 describe("the animation's limit on the real engine", () => {
-  it("settles paclitaxel to the engine's own end past the limit, every chunk checked and the end reported once", LIMIT, async () => {
+  it("settles paclitaxel to the engine's own end past the 5 s limit, every chunk checked and the end reported once", LIMIT, async () => {
     const molecule = drawSmiles(rdkit, PACLITAXEL);
     const coords = await embeddedShape(molecule);
-    // A short limit, so that most of the run is past it.
-    const run = await settle(molecule, coords, 60, 1_000);
-    console.log(describeRun("paclitaxel, limit 1 s", 60, run));
+    // A slow engine on a slow page: 14 iterations a 66.7 ms frame, about 1,000 in the 5 virtual seconds (75 frames),
+    // do not end a settle that needs 1,300 or more.
+    const run = await settle(molecule, coords, 60, 4);
+    console.log(describeRun("paclitaxel, 4 ms an iteration", 60, run));
     expect(run.after.optimizationStopReason).toBe("converged");
     const late = run.chunks.filter(chunk => chunk.late);
     expect(late.length).toBeGreaterThan(0);
-    expect(run.frames).toBeLessThan(40);
+    expect(run.frames).toBe(75);
     expect(run.checked).toBe(run.shapesReturned);
     // Past the limit only the end is reported.
     const reported = run.states.filter(state => state.phase === "optimizing");
@@ -184,7 +189,7 @@ describe.each([20, 60])("a pull on a page that draws %i ms a frame", drawMs => {
     const recorder = recordingTransport(moduleTransport());
     const opening = await openAtomPull({
       molecule, coords, checkStereo: strict, placeHydrogens, transport: recorder.transport, engineStatus: async () => undefined,
-      scheduleFrame: frames.schedule
+      scheduleFrame: frames.schedule, timeouts: UNHURRIED
     });
     if (opening.status !== "ready") throw new Error(opening.reason);
     const { session } = opening;

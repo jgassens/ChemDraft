@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The browser panel's first place: wholly in the window where it fits, beside the work.
+// The browser panel's first place: wholly in the window where it fits, beside the work, never over the menu or toolbar.
 import { afterEach, describe, expect, it } from "vitest";
 import {
   draggedWorkshop3dPanelPlace, firstWorkshop3dPanelPlace, WORKSHOP3D_PANEL_HEIGHT, WORKSHOP3D_PANEL_WIDTH
@@ -38,9 +38,21 @@ describe("the browser 3D Workshop panel's first place", () => {
     expect(place.x).toBeGreaterThan(width / 2);
   });
 
-  it("goes to the top of a window too low for it, where its body scrolls", () => {
-    windowOf(1215, 500, { left: 52, top: 96, right: 1215, bottom: 480 });
-    expect(firstWorkshop3dPanelPlace().y).toBe(8);
+  it.each([500, 600, 300])("opens below the menu and toolbar of a window %i px high, too low for it, where its body scrolls", height => {
+    windowOf(1215, height, { left: 52, top: 96, right: 1215, bottom: height - 20 });
+    const place = firstWorkshop3dPanelPlace();
+    // Never over the menu or the toolbar, whatever the height; the body is held to the window below (App.css).
+    expect(place.y).toBe(96);
+    // At the right edge, wholly in the window's width, as where it fits.
+    expect(place.x).toBe(1215 - WORKSHOP3D_PANEL_WIDTH - 24);
+  });
+
+  it("goes only as high as the canvas's top to fit wholly", () => {
+    windowOf(1215, 740, { left: 52, top: 96, right: 1215, bottom: 720 });
+    const place = firstWorkshop3dPanelPlace();
+    expect(place.y).toBe(740 - WORKSHOP3D_PANEL_HEIGHT - 8);
+    expect(place.y).toBeGreaterThanOrEqual(96);
+    expect(wholly(place)).toBe(true);
   });
 
   it("keeps the title reachable once dragged, as before", () => {

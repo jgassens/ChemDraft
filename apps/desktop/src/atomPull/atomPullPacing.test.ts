@@ -1,6 +1,6 @@
 // How an optimization is paced, on the fake engine with a clock and display frames the test runs: each chunk is
-// sized by the engine's own time, never by a round trip that holds the page's drawing; a slow page gives the
-// engine its longer frame; a run past the animation's limit goes on without frames and is drawn once at its end,
+// sized by the engine's own time toward 14 ms; only an answer the page kept waiting gives the engine more, never the
+// page's work after an answer; a run past the animation's limit goes on without frames and is drawn once at its end,
 // every chunk checked. The real engine on slow pages: atomPullSettling.real.test.ts.
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import type { Engine3DRequest } from "@chemdraft/engine3d-api";
@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   OPTIMIZE_ANIMATION_LIMIT_MS, openAtomPull, type AtomPullOptions, type AtomPullSession, type AtomPullState, type AtomPullTrace
 } from "./atomPullController";
-import { directHydrogenPlacer, drawSmiles, fakeEngineTransport, spin3dShape, strictStereoCheck } from "./atomPullTestKit";
+import { directHydrogenPlacer, drawSmiles, fakeEngineTransport, spin3dShape, strictStereoCheck, virtualPage } from "./atomPullTestKit";
 
 const LIMIT = { timeout: 60_000 };
 const whole = (state: AtomPullState) => Float64Array.from([...state.drawn, ...state.hydrogens]);
@@ -116,6 +116,25 @@ async function framesUntilDone(session: AtomPullSession, frames: ReturnType<type
   return count;
 }
 
+type Page = ReturnType<typeof virtualPage>;
+/** `open` on a virtual page: its transport, clock and frames, and its work after each answer in the stereo check. */
+async function openOnPage(fake: Fake, page: Page, extra: Partial<AtomPullOptions> = {}) {
+  return open(fake, { schedule: page.schedule, clock: page.clock } as unknown as ReturnType<typeof clockedFrames>, {
+    transport: page.transport,
+    checkStereo: drawn => { page.work(); return checkStereo(drawn); },
+    ...extra
+  });
+}
+
+/** The page's frames until the run ends or stops waiting for frames. */
+async function pageUntilDone(session: AtomPullSession, page: Page, most = 200) {
+  for (let count = 0; session.state.phase === "optimizing" && count < most; count++) {
+    await session.whenQuiet();
+    if (!page.frame()) break;
+    await session.whenQuiet();
+  }
+}
+
 describe("a chunk is sized by the engine's own time", () => {
   it("keeps one chunk per frame at about 14 ms of engine time on a fast page", LIMIT, async () => {
     const { fake } = longRun(20, { engineMs: request => 0.5 * ((request as { iterations?: number }).iterations ?? 10) });
@@ -133,23 +152,28 @@ describe("a chunk is sized by the engine's own time", () => {
     session.close();
   });
 
-  it("does not shrink a chunk because the answer waited for the page to draw", LIMIT, async () => {
-    const { fake } = longRun(16, { engineMs: request => 0.5 * ((request as { iterations?: number }).iterations ?? 10), answerDelayMs: 30 });
-    const frames = clockedFrames();
-    const { session } = await open(fake, frames);
+  it("gives the engine the time the page keeps the answer waiting while it draws", LIMIT, async () => {
+    const { fake } = longRun(16);
+    const page = virtualPage(fake.transport, { engineMs: iterations => 0.5 * iterations, drawMs: 30 });
+    const { session } = await openOnPage(fake, page);
     session.optimize();
-    await framesUntilDone(session, frames, 1000 / 60);
+    await pageUntilDone(session, page);
     expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
-    expect(asked(fake)).toEqual([10, 20, 28, ...Array<number>(13).fill(28)]);
+    // 30 ms of drawing less 3 for the answer: 54 iterations, held to the engine's 50.
+    expect(asked(fake)).toEqual([10, 20, 40, ...Array<number>(13).fill(50)]);
     session.close();
   });
 
   it("never shrinks a chunk for the round trip when the transport gives no engine time", LIMIT, async () => {
-    const { fake } = longRun(12, { answerDelayMs: 30 });
-    const frames = clockedFrames();
-    const { session } = await open(fake, frames);
+    const { fake } = longRun(12);
+    const page = virtualPage(fake.transport, { engineMs: iterations => 0.5 * iterations, drawMs: 30 });
+    const transport = { ...page.transport, send: async (...args: Parameters<typeof page.transport.send>) => {
+      const { engineMs: _dropped, ...output } = await page.transport.send(...args);
+      return output;
+    } };
+    const { session } = await openOnPage(fake, page, { transport });
     session.optimize();
-    await framesUntilDone(session, frames, 1000 / 60);
+    await pageUntilDone(session, page);
     expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
     const sizes = asked(fake);
     expect(sizes).toHaveLength(12);
@@ -161,29 +185,49 @@ describe("a chunk is sized by the engine's own time", () => {
     [40, 1, 37],
     [60, 0.5, 50],
     [100, 3, 32]
-  ] as const)("gives the engine the display frame of a slow page (%i ms frames, %f ms per iteration)", LIMIT, async (frameMs, perIteration, settlesAt) => {
-    const { fake } = longRun(14, { engineMs: request => perIteration * ((request as { iterations?: number }).iterations ?? 10) });
-    const frames = clockedFrames();
-    const { session } = await open(fake, frames);
+  ] as const)("gives the engine a slow page's drawing (%i ms a frame, %f ms per iteration)", LIMIT, async (drawMs, perIteration, settlesAt) => {
+    const { fake } = longRun(14);
+    const page = virtualPage(fake.transport, { engineMs: iterations => perIteration * iterations, drawMs });
+    const { session } = await openOnPage(fake, page);
     session.optimize();
-    await framesUntilDone(session, frames, frameMs);
+    await pageUntilDone(session, page);
     expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
     expect(asked(fake).slice(-4)).toEqual([settlesAt, settlesAt, settlesAt, settlesAt]);
     session.close();
   });
 
-  it("keeps the shortest of the last frames, so a frame the run overran does not grow the next chunk", LIMIT, async () => {
-    const { fake } = longRun(12, { engineMs: request => 0.5 * ((request as { iterations?: number }).iterations ?? 10) });
-    const frames = clockedFrames();
-    const { session } = await open(fake, frames);
+  it("does not grow the next chunk for one answer that waited", LIMIT, async () => {
+    const { fake } = longRun(12);
+    const page = virtualPage(fake.transport, { engineMs: iterations => 0.5 * iterations });
+    const { session } = await openOnPage(fake, page);
     session.optimize();
-    for (const ms of [16.7, 16.7, 16.7, 16.7, 33.3, 16.7, 16.7, 16.7, 16.7, 16.7, 16.7, 16.7]) {
+    for (let frame = 0; frame < 12; frame++) {
       await session.whenQuiet();
-      frames.frame(ms);
+      page.setDrawMs(frame === 4 ? 33 : 0);
+      page.frame();
       await session.whenQuiet();
     }
     expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
     expect(asked(fake).slice(3)).toEqual(Array<number>(9).fill(28));
+    session.close();
+  });
+
+  it("goes back to 14 ms of engine time within a few chunks when the waiting ends, and stays there", LIMIT, async () => {
+    const { fake } = longRun(30);
+    const page = virtualPage(fake.transport, { engineMs: iterations => iterations, drawMs: 60 });
+    const { session, traces } = await openOnPage(fake, page);
+    session.optimize();
+    for (let frame = 0; frame < 30 && session.state.phase === "optimizing"; frame++) {
+      await session.whenQuiet();
+      if (frame === 10) page.setDrawMs(0);
+      page.frame();
+      await session.whenQuiet();
+    }
+    expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
+    const spent = chunks(traces).map(chunk => chunk.engineMs!);
+    expect(spent.slice(5, 10)).toEqual(Array<number>(5).fill(50));
+    // The chunk under way at the change was sized while waiting; then at most two halvings, then 14 for good.
+    expect(spent.slice(13)).toEqual(Array<number>(spent.length - 13).fill(14));
     session.close();
   });
 
@@ -196,6 +240,60 @@ describe("a chunk is sized by the engine's own time", () => {
     expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
     expect(asked(fake)).toEqual([10, 20, 28, 28, 7, 14, 28, 28, 28, 28]);
     session.close();
+  });
+});
+
+describe("the page's work after an answer", () => {
+  /** The rule before the engine's own time sized a chunk: by the whole round trip, toward 14 ms. */
+  const previousRule = (previous: number, roundTripMs: number) =>
+    Math.max(1, Math.min(50, previous * 2, Math.max(Math.ceil(previous / 2), Math.round(previous * 14 / Math.max(1, roundTripMs)))));
+
+  /** That rule's drawings per second on the same page, where an answer never waits: its round trip is the engine's time. */
+  function previousDrawingsPerSecond(perIteration: number, workMs: number, chunkCount: number): number {
+    const vsync = 1000 / 60;
+    const first = vsync;
+    let now = first;
+    let iterations = 10;
+    for (let chunk = 1; chunk < chunkCount; chunk++) {
+      const engineMs = perIteration * iterations;
+      iterations = previousRule(iterations, engineMs);
+      now = (Math.floor((now + engineMs + workMs) / vsync + 1e-9) + 1) * vsync;
+    }
+    return (chunkCount - 1) / ((now - first) / 1000);
+  }
+
+  /** A run where the next frame is the first refresh after the answer and `workMs` of the page's work. */
+  async function run(perIteration: number, workMs: number) {
+    const { fake } = longRun(40);
+    const page = virtualPage(fake.transport, { engineMs: iterations => perIteration * iterations, workMs });
+    const { session, traces } = await openOnPage(fake, page);
+    session.optimize();
+    const frames: number[] = [];
+    while (session.state.phase === "optimizing") {
+      await session.whenQuiet();
+      if (!page.frame()) break;
+      frames.push(page.clock());
+      await session.whenQuiet();
+    }
+    expect((await session.whenIdle()).optimizationStopReason).toBe("converged");
+    session.close();
+    return {
+      asked: asked(fake),
+      spent: chunks(traces).map(chunk => chunk.engineMs!),
+      // One chunk, and one drawing, a frame.
+      drawingsPerSecond: (frames.length - 1) / ((frames.at(-1)! - frames[0]!) / 1000)
+    };
+  }
+
+  it.each([0.5, 1, 1.5])("never makes a chunk larger, and draws as often as before (%f ms per iteration)", LIMIT, async perIteration => {
+    const unhurried = await run(perIteration, 0);
+    expect(Math.max(...unhurried.spent)).toBeLessThanOrEqual(15);
+    for (const workMs of [0, 4, 10]) {
+      const busy = await run(perIteration, workMs);
+      expect(busy.asked).toEqual(unhurried.asked);
+      expect(Math.max(...busy.spent)).toBeLessThanOrEqual(Math.max(...unhurried.spent));
+      expect(busy.drawingsPerSecond).toBeGreaterThanOrEqual(previousDrawingsPerSecond(perIteration, workMs, busy.asked.length) - 1e-9);
+    }
   });
 });
 

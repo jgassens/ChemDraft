@@ -1216,8 +1216,8 @@ import {
 } from "./documentWindow/atomLabelEditSession";
 import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer, shouldUseLegacyInteractive3dWorkspace } from "./documentWindow/browserGates";
 import {
-  MODEL_COVERS_STATUS, MODEL_ONLY_EDIT_STATUS, useWorkshop3d, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID, WORKSHOP3D_SHOW_2D_COMMAND_ID,
-  WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
+  MODEL_COVERS_STATUS, MODEL_ONLY_EDIT_STATUS, statusWriteCounter, useWorkshop3d, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID,
+  WORKSHOP3D_SHOW_2D_COMMAND_ID, WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
 } from "./documentWindow/workshop3d/useWorkshop3d";
 import {
   DRAW_MODEL3D_VIEW_LABEL, Model3dViewDrawer, drawModel3dViewDisabledReason, type Model3dViewDrawerHost
@@ -2950,12 +2950,13 @@ export function MainWindow({
     height: 0
   }));
   const [status, setStatusText] = useState("Blank native document");
-  // Counted, so that a note added after an edit is told apart from one that would follow older words.
-  const statusWritesRef = useRef(0);
+  // Counted, so that a note added after an edit is told apart from one that would follow older words; a write that
+  // changes nothing is not counted.
+  const statusWrites = useMemo(() => statusWriteCounter("Blank native document"), []);
   const setStatus = useCallback((next: Parameters<typeof setStatusText>[0]) => {
-    statusWritesRef.current += 1;
+    statusWrites.write(next);
     setStatusText(next);
-  }, []);
+  }, [statusWrites]);
   const lastAppHandoffStatus = useRef<{ message: string; feedback?: object }>(undefined);
   const handoffStatusLines = lastAppHandoffStatus.current?.message === status && status.includes("\n")
     ? status.split("\n") : undefined;
@@ -6661,9 +6662,12 @@ export function MainWindow({
     pageElement: pageRef, pxPerUnit: viewport.scale,
     commit: (update, label) => commitDocumentChange(update, label),
     setStatus, cancelSpin3d: cancelSpin3dForWorkshop,
+    // Its own tab's, so that its words follow that tab and its snapshot at once (setTabStatus is defined further down).
+    setTabStatus: (tabId, message) => { setTabStatus(tabId, message); },
+    updateTabStatus: (tabId, next) => updateTabStatus(tabId, next),
     appendStatus: message => setStatus(current => !current ? message
       : current.includes(message) ? current : `${current}${/[.!?…]$/.test(current) ? "" : "."} ${message}`),
-    statusSerial: () => statusWritesRef.current,
+    statusSerial: statusWrites.serial,
     gestureHeld: () => pointerGestureHeld() ||
       pointerGestures().some(gesture => downPointersRef.current.has(gesture.pointerId)),
     selectTool: () => selectToolForWorkshopRef.current(),
@@ -13450,7 +13454,8 @@ export function MainWindow({
     if (outcome === "cancelled") {
       quitInteractionRef.current = false;
       quitMutationFrozenRef.current = false;
-      workshop3dResumeRef.current();
+      // Only with no save question left: a tab's own question still open brings the model back when it closes.
+      if (!closeTabPromptRef.current) workshop3dResumeRef.current();
     }
     setQuitPromptOpen(current => current === requestId ? undefined : current);
     return outcome;

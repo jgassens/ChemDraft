@@ -289,10 +289,17 @@ app on Linux (WebKitGTK, no graphics chip) it sent 2,524 steps, sized 10, 5, 3, 
 iterations in 68 s, a median 24 ms apart. How many iterations a settle needs depends on the starting shape:
 1,300 to 2,540 were seen.
 
-- **Budget.** The engine works beside the page, so a chunk may take 14 ms of engine time on a page that draws
-  in time, and on a slow page the display frame less 3 ms: the shortest of the last four frames of the run, so
-  that a frame the run itself overran does not make the next chunk larger. A transport that gives no engine
-  time sizes by the round trip, which may make the next chunk larger but never smaller.
+- **Budget.** A chunk may take 14 ms of engine time. More is free only while the page keeps the answer
+  waiting (it was drawing when the answer came): then the engine may fill the round trip less 3 ms. The wait is
+  the round trip less the engine's own time; a wait under 1 ms is the message's own way and counts as none. The
+  budget is the least of the last three answers', so one late answer does not grow the next chunk, and when the
+  waiting ends it is 14 ms again at once; the size then halves at most per chunk, so a chunk of 50 is back at 14
+  ms of engine time two chunks later, and stays there. The page's work after an answer (the stereo check, the
+  report, the drawing it starts) is not in the round trip and never raises the budget. From 0b870c248 the budget
+  followed the run's own display frames, which hold each chunk and that work: with more than 3 ms of it the
+  chunks climbed to 50 iterations and a fast page drew 14 to 30 instead of 30 to 60 pictures a second. A
+  transport that gives no engine time sizes by the round trip, which may make the next chunk larger but never
+  smaller.
 - **Undone steps** still quarter the size.
 - **One request at a time**, one chunk and at most one drawing per display frame, as before.
 - **Time limit.** A run not finished 5 s after it began (`OPTIMIZE_ANIMATION_LIMIT_MS`) goes on without
@@ -303,30 +310,32 @@ iterations in 68 s, a median 24 ms apart. How many iterations a settle needs dep
   is drawn once. A press on the model ends the run with the last checked shape, as before.
 - **Pulls** are not sized this way: they keep their fixed steps per frame.
 
-`atomPullPacing.test.ts` proves the rule on the fake engine with a clock and frames the test runs: 28
-iterations of a 0.5 ms engine iteration on a fast page, unchanged when every answer waits 30 ms for the page;
-the frame of a slow page (37 iterations of 1 ms on 40 ms frames, 50 of 0.5 ms on 60 ms frames); no shrinking
-without engine time; quartering after an undone step; and past the limit no frames, no reports until the end,
-every chunk checked, a refused chunk and a press handled as before.
+`atomPullPacing.test.ts` proves the rule on the fake engine with a virtual clock and frames the test runs, the
+next frame being the first display refresh after the answer and the page's work: 28 iterations of a 0.5 ms
+engine iteration on a fast page; with 4 or 10 ms of page work after each answer (0.5, 1 and 1.5 ms an
+iteration) the same chunks as with none, and no fewer drawings a second than under the round-trip rule; a page
+that draws 30 ms while the answer waits gives the engine 27 ms (37 iterations of 1 ms at 40 ms, 50 of 0.5 ms at
+60 ms, 32 of 3 ms at 100 ms); one answer that waited does not grow a chunk; back to 14 ms within two chunks once
+the waiting ends; no shrinking without engine time; quartering after an undone step; and past the limit no
+frames, no reports until the end, every chunk checked, a refused chunk and a press handled as before.
 
 `atomPullSettling.real.test.ts` settles testosterone and paclitaxel from RDKit's embedded shape (seed 42) on the
-real engine, on a 60 Hz page whose every frame draws for 0, 20 or 60 ms. The drawing blocks the test's thread
-after the frame callback, so an answer is read only after it, as in the window. Measured 2026-12-26 on macOS,
-Intel Core i7-10700K, Node 24, on a busy machine:
+real engine, on a virtual 60 Hz page whose every frame draws for 0, 20 or 60 ms; an answer that comes meanwhile
+waits for the drawing. The engine's time is virtual too (0.5 ms an iteration, about twice paclitaxel's on the
+machine below), so frames, chunk sizes and the 5 s limit do not depend on the computer's speed; the real engine
+gives the shapes, the iterations they need and its own end. Run 2026-12-26 on macOS, Intel Core i7-10700K,
+Node 24:
 
 | Molecule | Drawing a frame | Frames | Chunks | Iterations | Median iterations asked | End | End energy (kJ/mol) |
 |---|---|---|---|---|---|---|---|
-| testosterone | 0 / 20 / 60 ms | 9 / 9 / 9 | 9 / 9 / 9 | 370 | 50 | converged | 284.44 |
-| paclitaxel | 0 / 20 / 60 ms | 35 / 36 / 36 | 35 / 36 / 36 | 1,632 / 1,720 / 1,720 | 50 | converged | 1,241.02 |
-| paclitaxel, 1 s limit | 60 ms | 12 (24 chunks past the limit) | 36 | 1,720 | 50 | converged | 1,241.02 |
+| testosterone | 0 / 20 / 60 ms | 14 / 12 / 9 | 14 / 12 / 9 | 366 / 370 / 370 | 28 / 34 / 50 | converged | 284.44 |
+| paclitaxel | 0 / 20 / 60 ms | 58 / 52 / 36 | 58 / 52 / 36 | 1,598 / 1,730 / 1,720 | 28 / 34 / 50 | converged | 1,241.02 |
+| paclitaxel, 4 ms an iteration | 60 ms | 75 (the 5 s limit), then 39 chunks past it | 114 | 1,553 | 14 | converged | 1,241.02 |
 
-The path depends on how the chunks fall, so a second run of the whole set gave paclitaxel 36 frames and 1,720
-iterations on every page, with the same end energy. The same run without this change took 120 frames for 136 to 140 iterations at 20 and 60 ms (the test's guard
-closed it there), never converged. In this process the engine shares the thread with the drawing, so a chunk
-also lengthens the frames it is measured by, and chunks reach 50 iterations; in the app the engine has a worker
-of its own and a fast page keeps to 14 ms. The test allows up to 120 frames, compares each slow page's end
-energy with the fast page's (within 5 kJ/mol or 1%, whichever is larger: different chunk sizes can end in a
-nearby minimum), and does not cap iterations, so a settle of 2,600 or more passes. It also pulls a terminal atom
+Before 0b870c248 the size followed the round trip, and the same run on real time took 120 frames for 136 to 140
+iterations at 20 and 60 ms (the test's guard closed it there), never converged. The test allows up to 120
+frames, compares each slow page's end energy with the fast page's (within 5 kJ/mol or 1%, whichever is larger:
+different chunk sizes can end in a nearby minimum), and does not cap iterations, so a settle of 2,600 or more passes. It also pulls a terminal atom
 of testosterone, (E)-cinnamic acid and a hindered biphenyl out and back on pages drawing 20 and 60 ms: the atom
 reaches the pointer and comes home, and no stereocenter, double bond or axis changes. Windows, Linux and the
 app's webviews were not measured.

@@ -1767,10 +1767,11 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await mount();
     await mountNativePanel();
     await openWorkshop();
-    const outline = liveLayer()!.querySelector("[data-live-model3d-outline]")!;
+    // The middle of the corner's square, which lies outside the box.
+    const square = liveLayer()!.querySelector("[data-live-model3d-handle='se']")!;
     const at = {
-      x: Number(outline.getAttribute("x")) + Number(outline.getAttribute("width")) - 2,
-      y: Number(outline.getAttribute("y")) + Number(outline.getAttribute("height")) - 2
+      x: Number(square.getAttribute("x")) + Number(square.getAttribute("width")) / 2,
+      y: Number(square.getAttribute("y")) + Number(square.getAttribute("height")) / 2
     };
     await act(async () => pointer("pointerdown", at));
     await act(async () => {

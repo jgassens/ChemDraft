@@ -102,6 +102,8 @@ export interface Workshop3dSync {
   pxPerUnit: number;
   commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string): boolean;
   setStatus(message: string): void;
+  /** Takes `text` off this tab's status line if the line still says just that. */
+  clearStatus?(text: string): void;
   /** Adds to what the status line says now. */
   appendStatus?(message: string): void;
   /** Changes with every status written, so that an edit's own words are told from older ones. */
@@ -431,6 +433,10 @@ export class Workshop3dController {
   readonly release = (): void => {
     for (const entry of this.entries.values()) this.drop(entry);
     this.publishStandIns();
+    // No shape is made here now: the tab, left or not, must not keep saying one is.
+    const shown = this.progress;
+    this.progress = undefined;
+    if (shown) this.syncState?.clearStatus?.(shown.text);
   };
 
   /** The choices for the molecule that was right-clicked; none with several objects selected. */
@@ -689,11 +695,8 @@ export class Workshop3dController {
       }
       ask = what;
     } else {
-      // Already the drawing alone.
-      if (what === "2d" && !live && !current) {
-        this.sayIfPastPage(molecule);
-        return;
-      }
+      // Already the drawing alone: nothing changes, so nothing is said.
+      if (what === "2d" && !live && !current) return;
       // A new model is already being made: 3D or Both goes with it.
       const entry = this.entries.get(id);
       if (what !== "2d" && entry && (entry.ask === "renew" || live?.state().renewing)) {
@@ -714,11 +717,14 @@ export class Workshop3dController {
     if (!sync.selectToolActive && !sync.selectTool()) return;
     sync.cancelSpin3d();
     this.ended = this.paused = false;
+    // Said only for a choice that changes what is shown and is kept: a refusal stored at once is what shows.
+    const changes = this.showOf(molecule, read) !== ask;
+    const lost = this.lostCount;
     const entry = this.ensure(molecule);
     entry.ask = ask;
     this.carryOut(entry);
     this.bump();
-    if (ask === "2d" || ask === "both") this.sayIfPastPage(molecule);
+    if ((ask === "2d" || ask === "both") && changes && this.lostCount === lost) this.sayIfPastPage(molecule);
   }
 
   /**
@@ -922,6 +928,24 @@ export class Workshop3dController {
   }
 }
 
+/**
+ * Counts the status writes that change the line (`Workshop3dSync.statusSerial`): one that leaves it as it is (the same
+ * text, an empty one on an empty line) is no one speaking, so words about a shape still go when it is done. `next`
+ * must be pure, as React's own updater.
+ */
+export function statusWriteCounter(initial: string): { write(next: string | ((present: string) => string)): void; serial(): number } {
+  let text = initial;
+  let serial = 0;
+  return {
+    write(next) {
+      const value = typeof next === "function" ? next(text) : next;
+      if (value !== text) serial += 1;
+      text = value;
+    },
+    serial: () => serial
+  };
+}
+
 /** What the page shows beside `moleculeId`, where its model may not stand in Both. */
 export function workshop3dSurroundings(
   page: DocumentPage,
@@ -1051,6 +1075,10 @@ function parsePaperRgb(color: string): [number, number, number] | undefined {
 
 export interface UseWorkshop3dOptions extends Workshop3dSync {
   tabId: string;
+  /** Writes a tab's status whether it is shown or not (`setStatus` writes the shown one's). */
+  setTabStatus?(tabId: string, message: string): void;
+  /** As `setTabStatus`, made of the tab's present status. */
+  updateTabStatus?(tabId: string, next: (present: string) => string): void;
   pageElement: RefObject<HTMLDivElement | null>;
   createLive?: Workshop3dLiveFactory;
 }
@@ -1098,10 +1126,18 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
   }, [gestureEnded]);
   useLayoutEffect(() => {
     const { document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
+    // A controller is made for each tab: what it says goes to its own tab, also once another is shown, so that words
+    // about a shape made here never land on the tab shown next.
+    const tab = latest.current.tabId;
     controller.sync({
       document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds,
       commit: (update, label) => latest.current.commit(update, label),
-      setStatus: message => latest.current.setStatus(message),
+      setStatus: message => {
+        const { setTabStatus, setStatus } = latest.current;
+        if (setTabStatus) setTabStatus(tab, message);
+        else setStatus(message);
+      },
+      clearStatus: text => latest.current.updateTabStatus?.(tab, present => present === text ? "" : present),
       appendStatus: message => latest.current.appendStatus?.(message),
       statusSerial: () => latest.current.statusSerial?.() ?? 0,
       gestureHeld: () => latest.current.gestureHeld?.() === true,

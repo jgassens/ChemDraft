@@ -28,7 +28,8 @@
  *   end it: the next, shorter one is asked for, up to `OPTIMIZE_UNDONE_IN_A_ROW` undone in a row. A run
  *   the engine ends by going back to its last acceptable shape (`refused` with coordinates) keeps that
  *   shape when it passes the same checks.
- * - An optimization is shown one chunk per display frame, each sized to the engine's own time (`chunkBudgetMs`).
+ * - An optimization is shown one chunk per display frame, each sized to the engine's own time (`chunkBudgetMs`):
+ *   14 ms, more only while the page keeps the answers waiting, never more for the page's work after an answer.
  *   A run not over `optimizeAnimationMs` after it began goes on without display frames and without reports
  *   until it ends, every chunk checked as before; only its end is reported.
  * - One request at a time. While one runs only the newest pointer position is kept. Every wait on
@@ -189,7 +190,7 @@ export interface AtomPullOptions {
   engineStatus?: () => Promise<Engine3dSidecarStatus | undefined>;
   /** Runs a callback at the next display frame and returns its cancel; requestAnimationFrame by default. */
   scheduleFrame?: (callback: () => void) => () => void;
-  /** Milliseconds on a monotonic clock, for display frame lengths and the animation's limit; `performance.now` by default. */
+  /** Milliseconds on a monotonic clock, for an optimization's round trips and its animation's limit; `performance.now` by default. */
   clock?: () => number;
   timeouts?: Partial<AtomPullTimeouts>;
   trace?: (event: AtomPullTrace) => void;
@@ -472,9 +473,8 @@ class Controller implements AtomPullSession {
   /** When this run began, and whether it is past the animation's limit. */
   private optimizeStarted = 0;
   private optimizeLate = false;
-  /** The newest display frame of this run, and the lengths of the last few between them. */
-  private lastOptimizeFrame?: number;
-  private readonly frameLengths: number[] = [];
+  /** The engine time each of the last few answers of this run allowed the next chunk (`noteAnswerWait`). */
+  private readonly chunkBudgets: number[] = [];
   /** The step under way is a chunk past the animation's limit: unless it ends the run, nothing is reported. */
   private quietStep = false;
   private putBack?: string;
@@ -555,8 +555,7 @@ class Controller implements AtomPullSession {
     this.undoneInARow = 0;
     this.optimizeStarted = this.clock();
     this.optimizeLate = false;
-    this.lastOptimizeFrame = undefined;
-    this.frameLengths.length = 0;
+    this.chunkBudgets.length = 0;
     this.scheduleOptimization();
     this.changed();
   }
@@ -749,7 +748,7 @@ class Controller implements AtomPullSession {
     const late = this.optimizeLate;
     // Past the limit only the run's end is drawn.
     this.quietStep = late;
-    const started = performance.now();
+    const started = this.clock();
     let result: ReturnType<typeof parseEngine3DOptimizeStepResult>;
     let answer: EngineAnswer;
     try {
@@ -765,7 +764,7 @@ class Controller implements AtomPullSession {
       this.failOptimization(messageOf(error), true, started, iterations);
       return;
     }
-    const ms = performance.now() - started;
+    const ms = this.clock() - started;
     // A pull called while the request was out owns the session now; never show this chunk.
     if (!this.optimizing) {
       if (answer.coords) this.engineHoldsShown = false;
@@ -814,6 +813,7 @@ class Controller implements AtomPullSession {
       this.optimizationStopReason = result.stopReason;
       this.optimizationReason = result.settled ? reason : undefined;
       this.optimizing = !result.settled;
+      this.noteAnswerWait(answer.engineMs, ms);
       this.optimizeIterations = adaptedIterations(iterations, answer.engineMs, ms, this.chunkBudgetMs());
       tell(this.init.options, { kind: "optimize", ms, iterations: result.iterationsRun, shown: true, settled: result.settled,
         ...(this.optimizationReason ? { reason: this.optimizationReason } : {}), ...chunkTrace(iterations, answer, late) });
@@ -834,7 +834,7 @@ class Controller implements AtomPullSession {
     this.stopOptimization();
     this.optimizationReason = reason;
     this.engineHoldsShown = !reseed;
-    tell(this.init.options, { kind: "optimize", ms: performance.now() - started, iterations, shown: false, settled: true, reason });
+    tell(this.init.options, { kind: "optimize", ms: this.clock() - started, iterations, shown: false, settled: true, reason });
   }
 
   private scheduleOptimization(): void {
@@ -852,10 +852,7 @@ class Controller implements AtomPullSession {
       this.cancelOptimizeFrame = () => clearTimeout(timer);
       return;
     }
-    this.cancelOptimizeFrame = this.scheduleFrame(() => {
-      this.noteOptimizeFrame();
-      due();
-    });
+    this.cancelOptimizeFrame = this.scheduleFrame(due);
   }
 
   private pastAnimationLimit(): boolean {
@@ -863,23 +860,22 @@ class Controller implements AtomPullSession {
     return this.optimizeLate;
   }
 
-  private noteOptimizeFrame(): void {
-    const now = this.clock();
-    if (this.lastOptimizeFrame !== undefined) {
-      this.frameLengths.push(now - this.lastOptimizeFrame);
-      if (this.frameLengths.length > FRAME_LENGTHS_KEPT) this.frameLengths.shift();
-    }
-    this.lastOptimizeFrame = now;
+  /**
+   * What the answer just read allows the next chunk. The engine's extra time is free only while the page keeps the
+   * answer waiting (round trip less engine time): then the engine may fill the time the page was busy, less a little
+   * for the answer. The page's work after an answer (the stereo check, the report) is not in the round trip, so it
+   * never raises the budget: measuring it fed each chunk's own length back into the next.
+   */
+  private noteAnswerWait(engineMs: number | undefined, roundTripMs: number): void {
+    const waited = engineMs === undefined ? 0 : roundTripMs - engineMs;
+    this.chunkBudgets.push(waited >= ANSWER_WAIT_NOTICED_MS ? Math.max(CHUNK_BUDGET_MS, roundTripMs - ANSWER_SLACK_MS) : CHUNK_BUDGET_MS);
+    if (this.chunkBudgets.length > CHUNK_BUDGETS_KEPT) this.chunkBudgets.shift();
   }
 
-  /**
-   * Engine time for the next chunk. The engine works beside the page, so it may use what a display frame leaves:
-   * the shortest of the last few, so that a frame this run itself overran does not make the next chunk larger.
-   */
+  /** Engine time for the next chunk: the least of the last few answers, so one late answer does not grow it. */
   private chunkBudgetMs(): number {
     if (this.pastAnimationLimit()) return LATE_CHUNK_BUDGET_MS;
-    const frame = this.frameLengths.length ? Math.min(...this.frameLengths) : 0;
-    return Math.max(CHUNK_BUDGET_MS, frame - FRAME_SLACK_MS);
+    return this.chunkBudgets.length ? Math.min(...this.chunkBudgets) : CHUNK_BUDGET_MS;
   }
 
   private stopOptimization(reason?: string): void {
@@ -999,10 +995,12 @@ const OPTIMIZE_UNDONE_IN_A_ROW = 6;
 
 /** Engine time per chunk on a page that draws in time: a 16.7 ms display frame less a little for the answer. */
 const CHUNK_BUDGET_MS = 14;
-/** What a longer display frame keeps back from the engine's budget, for the answer to arrive before the next frame. */
-const FRAME_SLACK_MS = 3;
-/** Display frames whose lengths size the next chunk. */
-const FRAME_LENGTHS_KEPT = 4;
+/** A wait shorter than this is the message's own way, not a busy page. */
+const ANSWER_WAIT_NOTICED_MS = 1;
+/** What a busy page's time keeps back from the engine's budget, for the answer to come before the page is free. */
+const ANSWER_SLACK_MS = 3;
+/** Answers whose waits size the next chunk. */
+const CHUNK_BUDGETS_KEPT = 3;
 /** Engine time per chunk past the animation's limit: a press waits for at most one chunk. */
 const LATE_CHUNK_BUDGET_MS = 50;
 

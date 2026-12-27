@@ -18,6 +18,7 @@ import { FakeSession, fakeFirstShape, fakeOpenPull, fakeShape, manualTime, settl
 import { closeDocumentTabCommandId } from "../../commands";
 import { DOM_COMMAND_EVENT } from "../../window-manager";
 import { pluginPanelWindowLabel } from "../../plugins/panelBridge";
+import { setNativePromptProvider } from "../../nativePrompt";
 import { WORKSHOP3D_PANEL_IDENTITY } from "./panelBridge";
 import { Workshop3dPanelWindow } from "./Workshop3dPanelWindow";
 
@@ -347,6 +348,36 @@ describe("3D Workshop and the save question of a tab or of quitting", () => {
     expect(liveLayer()).toBeNull();
     await command("document.nextTab");
     await vi.waitFor(() => expect(liveLayer()).not.toBeNull());
+  });
+
+  it("keeps the model away while the tab's question stays open through a quit request, and brings it back at Cancel", async () => {
+    host.desktop = true;
+    saveAskToSaveBeforeQuit(true);
+    // The desktop asks in a native message box: no dialog of the page's holds the model back.
+    let choose: ((id: string) => void) | undefined;
+    const restore = setNativePromptProvider(prompt => new Promise(resolve => {
+      if (prompt.title === "Save changes before closing?") choose = resolve;
+      else resolve(prompt.choices.find(choice => choice.cancel)!.id);
+    }));
+    try {
+      await mount();
+      await openWorkshopBesideAnotherTab();
+      const before = seen();
+      await command("document.closeTab");
+      await vi.waitFor(() => expect(choose).toBeTypeOf("function"));
+      await drawFrames();
+      expect(liveLayer()).toBeNull();
+      // Quitting is asked while the tab's own question is open: that one is answered first, and stays open.
+      await vi.waitFor(() => expect(host.quit).toBeTypeOf("function"));
+      await act(async () => { await host.quit?.(1); });
+      await drawFrames();
+      expect(liveLayer()).toBeNull();
+      await act(async () => { choose!("cancel"); await settle(); });
+      await vi.waitFor(() => expect(liveLayer()).not.toBeNull());
+      await expectAsBefore(before);
+    } finally {
+      restore();
+    }
   });
 
   it("brings the live model back as it was when quitting is canceled", async () => {

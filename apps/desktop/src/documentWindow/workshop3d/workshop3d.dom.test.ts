@@ -12,8 +12,8 @@ import type { FirstModel3dShapeOptions } from "../../model3d/firstShape";
 import { FakeSession, fakeFirstShape, fakeOpenPull, manualTime, settle } from "../../model3d/liveModelTestKit";
 import { buildObjectCanvasMenu } from "../../canvasContextMenuModel";
 import {
-  MAKING_SHAPE_STATUS, OUTDATED_STATUS, PAST_PAGE_STATUS, SETTLING_SHAPE_STATUS, Workshop3dController, workshop3dSurroundings,
-  WORKSHOP3D_RENEW_COMMAND_ID, WORKSHOP3D_SHOW_2D_COMMAND_ID, WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
+  MAKING_SHAPE_STATUS, OUTDATED_STATUS, PAST_PAGE_STATUS, SETTLING_SHAPE_STATUS, Workshop3dController, statusWriteCounter,
+  workshop3dSurroundings, WORKSHOP3D_RENEW_COMMAND_ID, WORKSHOP3D_SHOW_2D_COMMAND_ID, WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
 } from "./useWorkshop3d";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -32,7 +32,7 @@ const molecule = (id = "m", x = 100): MoleculeObject => ({
   superatoms: [], rGroups: []
 });
 
-function setup(objects: DocumentObject[] = [molecule()], selected = ["m"]) {
+function setup(objects: DocumentObject[] = [molecule()], selected = ["m"], counter?: ReturnType<typeof statusWriteCounter>) {
   const empty = createEmptyDocument({ now: "2026-12-25T08:00:00.000Z", pageId: "p" });
   let document: ChemDraftDocument = {
     ...empty, pages: [{ ...empty.pages[0]!, objects }], selection: { pageId: "p", objectIds: selected }
@@ -77,7 +77,8 @@ function setup(objects: DocumentObject[] = [molecule()], selected = ["m"]) {
       sync();
       return true;
     },
-    setStatus: message => statuses.push(message), statusSerial: () => statuses.length, cancelSpin3d: () => { cancelledSpin += 1; }
+    setStatus: message => { counter?.write(message); statuses.push(message); },
+    statusSerial: counter ? counter.serial : () => statuses.length, cancelSpin3d: () => { cancelledSpin += 1; }
   });
   sync();
   return {
@@ -709,6 +710,33 @@ describe("3D Workshop on the status line", () => {
     expect(progress(t)).toEqual([MAKING_SHAPE_STATUS]);
   });
 
+  it("takes its words off though a write that changed nothing came between", async () => {
+    const counter = statusWriteCounter("");
+    const t = setup([molecule()], ["m"], counter);
+    t.controller.open();
+    attach(t);
+    expect(t.statuses.at(-1)).toBe(MAKING_SHAPE_STATUS);
+    // The same text again, and an update that keeps what the line says: no one spoke.
+    counter.write(MAKING_SHAPE_STATUS);
+    counter.write(present => present === "Editing text" ? "" : present);
+    await finish(t);
+    expect(progress(t)).toEqual([MAKING_SHAPE_STATUS, SETTLING_SHAPE_STATUS, ""]);
+    expect(t.statuses.at(-1)).toBe("");
+  });
+
+  it("counts only status writes that change the line", () => {
+    const counter = statusWriteCounter("");
+    counter.write("");
+    counter.write(present => present);
+    expect(counter.serial()).toBe(0);
+    counter.write("Nothing to redo");
+    counter.write("Nothing to redo");
+    expect(counter.serial()).toBe(1);
+    counter.write(present => `${present}.`);
+    counter.write("");
+    expect(counter.serial()).toBe(3);
+  });
+
   it("takes its words off when the making is given up", () => {
     const t = setup();
     t.controller.open();
@@ -732,6 +760,46 @@ describe("3D Workshop on the status line", () => {
     expect(first(t)).toMatchObject({ x: before.x, y: before.y, atoms: before.atoms });
     t.controller.setShow("m", "both");
     expect(t.statuses.at(-1)).toBe(PAST_PAGE_STATUS);
+  });
+
+  it("says nothing of the page's edge when the choice changes nothing", async () => {
+    const t = setup([molecule("m", 2000)]);
+    await opened(t);
+    t.controller.invoke(WORKSHOP3D_SHOW_2D_COMMAND_ID, "m");
+    await finish(t);
+    t.statuses.push("Something else");
+    t.controller.invoke(WORKSHOP3D_SHOW_2D_COMMAND_ID, "m");
+    expect(t.statuses.at(-1)).toBe("Something else");
+    t.controller.setShow("m", "both");
+    attach(t);
+    await finish(t);
+    for (let frame = 0; frame < 3; frame += 1) t.times.forEach(time => time.frame(5_000 * (frame + 1)));
+    expect(stored(t).show).toBe("both");
+    t.statuses.push("Something else");
+    t.controller.setShow("m", "both");
+    expect(t.statuses.at(-1)).toBe("Something else");
+    expect(t.statuses.filter(status => status === PAST_PAGE_STATUS)).toHaveLength(2);
+  });
+
+  it("says nothing of the page's edge when the choice was not kept: the refusal shows", async () => {
+    const t = setup([molecule("m", 2000)]);
+    await opened(t);
+    // A record shown but not changed here goes to 2D at once, so its refusal comes before the call returns.
+    const record = stored(t);
+    const odd = {
+      ...structuredClone(record), atoms: [...record.atoms, { element: "C", parent: 0 }],
+      bonds: [...record.bonds, [0, record.atoms.length, "single"]], coords3d: [...record.coords3d, 1, 1, 1]
+    } as typeof record;
+    t.select([]);
+    t.replace({ ...t.document(), pages: [{ ...t.document().pages[0]!, objects: [withModel3d(first(t), odd)] }] });
+    t.select(["m"]);
+    attach(t);
+    t.times.forEach(time => time.frame());
+    expect(t.controller.model("m")?.state().displayOnly).toBe(true);
+    t.window.commit = "refuse";
+    t.controller.invoke(WORKSHOP3D_SHOW_2D_COMMAND_ID, "m");
+    expect(t.statuses.at(-1)).toBe("Show in 2D was not kept: the drawing couldn\u2019t be changed.");
+    expect(t.statuses).not.toContain(PAST_PAGE_STATUS);
   });
 
   it("says nothing of the page's edge for a drawing on the page", async () => {

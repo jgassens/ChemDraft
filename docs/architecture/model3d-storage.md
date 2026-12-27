@@ -286,9 +286,19 @@ made with. It disappears when any of those changes and does not return on its ow
 stays until the context changes. A selected molecule whose record is removed also publishes a new panel snapshot.
 A reason is put into a sentence with exactly one end mark, and the 3D engine's own sentences ("Rejected UFF step
 because ...") are said in plain words (`atomPull/pullReasons.ts`, checked against the engine's source); traces and
-errors keep the engine's sentence. Pulling refused when it was tried on a shape stays refused, without a new message,
-after Undo and Redo back to that shape and drawing; another shape or drawing, or a session that had worked and then
-stopped, is judged anew.
+errors keep the engine's sentence. A fault of the engine or the build (a part not linked, a request it could not take)
+never blames the shape: it reads "the 3D engine stopped working" after a pull and "the 3D engine can't be used here"
+where pulling is refused. Pulling refused when it was tried on a shape stays refused, without a new message, after
+Undo and Redo back to that shape and drawing, when the cause lies in the shape or the drawing (stereo, an element, a
+metal, the size, hydrogens the drawing does not match). A passing cause (the engine slow to start or failing to, no
+worker, hydrogens that could not be placed) is forgotten there, so the next press tries again; another shape or
+drawing, or a session that had worked and then stopped, is judged anew.
+
+The words that a shape is being made or settles belong to the tab where it is made: they are written to that tab, and
+taken off it when it is left, so neither tab keeps them once no shape is made there. A status write that changes
+nothing is not taken for newer words. The message about a drawing past the page's edge is said only for a 2D or Both
+choice that changes what is shown and is kept. A quit request while a tab's save question is open leaves the live
+model stopped until no save question is left.
 
 Two waits remain in 1.2.6, both for a 3D change only; the drawing is never held back. While the Rotate or stretch
 box is open (or a drawing's handle is held) a record waits for it to close. While a pull settles, a change waits in

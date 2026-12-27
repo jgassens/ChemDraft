@@ -418,6 +418,71 @@ export function blockingFrames(drawMs: number) {
   };
 }
 
+/**
+ * A 60 Hz page on a virtual clock, so that pacing is judged without the computer's speed. The engine's time on an
+ * `optimizeStep` is `engineMs(iterations)`, never measured, and replaces the transport's own. After a frame's
+ * callbacks the page draws for `drawMs`, and an answer that comes meanwhile waits for it; `work()` is the page's
+ * work after an answer (call it from the stereo check). `frame()` runs the callbacks at the first refresh after both.
+ */
+export function virtualPage(inner: Engine3dTransport, options: { engineMs: (iterations: number) => number; drawMs?: number; workMs?: number }) {
+  const vsync = 1000 / 60;
+  let now = 0;
+  let busyUntil = 0;
+  let frames = 0;
+  let drawMs = options.drawMs ?? 0;
+  let due: (() => void)[] = [];
+  const pending = new Map<string, { sentAt: number; spent: number }>();
+  const sent = (lines: readonly string[]) => {
+    for (const line of lines) {
+      const request = JSON.parse(line) as { type?: string; requestId?: string; iterations?: number };
+      if (request.type === "optimizeStep" && request.requestId) {
+        pending.set(request.requestId, { sentAt: now, spent: options.engineMs(request.iterations ?? 10) });
+      }
+    }
+  };
+  /** An answer is read when the engine is done and the page is free, and carries the engine's virtual time. */
+  const received = <T extends { stdoutLines: string[]; engineMs?: number }>(output: T): T => {
+    for (const line of output.stdoutLines) {
+      const message = JSON.parse(line) as { type?: string; requestId?: string };
+      const request = message.type === "response" ? pending.get(message.requestId ?? "") : undefined;
+      if (!request) continue;
+      pending.delete(message.requestId!);
+      now = Math.max(now, request.sentAt + request.spent, busyUntil);
+      output.engineMs = request.spent;
+    }
+    return output;
+  };
+  const transport: Engine3dTransport = {
+    start: (lines, startOptions) => inner.start(lines, startOptions),
+    send: async (handle, lines) => { sent(lines); return received(await inner.send(handle, lines)); },
+    poll: async handle => received(await inner.poll(handle)),
+    stop: handle => inner.stop(handle),
+    busy: handle => inner.busy(handle)
+  };
+  return {
+    transport,
+    clock: () => now,
+    frames: () => frames,
+    setDrawMs(ms: number) { drawMs = ms; },
+    work() { now += options.workMs ?? 0; },
+    schedule(callback: () => void) {
+      due.push(callback);
+      return () => { due = due.filter(entry => entry !== callback); };
+    },
+    /** Runs what waits for a frame; false when nothing did. */
+    frame(): boolean {
+      if (!due.length) return false;
+      now = (Math.floor(Math.max(now, busyUntil) / vsync + 1e-9) + 1) * vsync;
+      const run = due;
+      due = [];
+      frames += 1;
+      run.forEach(callback => callback());
+      busyUntil = now + drawMs;
+      return true;
+    }
+  };
+}
+
 /** RDKit's hydrogens in this thread: the function the worker runs, without the worker. */
 export async function directHydrogenPlacer(): Promise<AtomPullHydrogenPlacer> {
   const rdkit = await ensureRdkit();

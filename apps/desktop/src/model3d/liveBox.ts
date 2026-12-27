@@ -148,6 +148,9 @@ export function rectInside(box: LiveRect, outer: LiveRect): boolean {
 /** Of what is taken, only the nearest this many give lines that every other line crosses: the search stays small. */
 const NEAREST_EDGES = 32;
 
+/** The most grid cells along each side of the page that `nearestFreePlace` searches. */
+const GRID_MOST = 200;
+
 /**
  * The shift that puts `box` at the free place nearest to `drawing` (middle to middle) wholly inside `area`, `gap` away
  * from the drawing, from everything `taken` and from the edges of `area`; undefined when there is none.
@@ -155,9 +158,9 @@ const NEAREST_EDGES = 32;
  * Candidates, each `gap` off what it stands beside: every x with every y of the lines along the edges of the drawing,
  * of the `NEAREST_EDGES` taken rects nearest to it and of `area`, and in line with the drawing's middle (at most 69 of
  * each); and beside each side of every taken rect, flush with its ends, pulled onto `area` (eight each). One pass tries
- * only those nearer than the best free one so far, against a grid of cells the size of the box, so each try meets only
- * what lies in the few cells under it. With 2,000 objects that is about 21,000 candidates, no sort but of the 2,000
- * distances, and on a full page a few hundred thousand rect tests.
+ * only those nearer than the best free one so far, against a grid of cells the size of the box (larger on a page more
+ * than `GRID_MOST` boxes across), so each try meets only what lies in the few cells under it. With 2,000 objects that
+ * is about 21,000 candidates, no sort but of the 2,000 distances, and on a full page a few hundred thousand rect tests.
  */
 export function nearestFreePlace(box: LiveRect, drawing: LiveRect, area: LiveRect, taken: readonly LiveRect[], gap: number): LivePoint | undefined {
   const { width: w, height: h } = box;
@@ -196,8 +199,10 @@ export function nearestFreePlace(box: LiveRect, drawing: LiveRect, area: LiveRec
     add(left - w, top); add(left - w, foot - h); add(end, top); add(end, foot - h);
     add(left, top - h); add(end - w, top - h); add(left, foot); add(end - w, foot);
   }
-  // What is taken, by grid cell over `inner`: each try meets only what lies in the cells under it.
-  const cell = Math.max(w, h), columns = Math.max(1, Math.ceil(inner.width / cell)), rows = Math.max(1, Math.ceil(inner.height / cell));
+  // What is taken, by grid cell over `inner`: each try meets only what lies in the cells under it. Cells are the box's
+  // size, but no more than `GRID_MOST` a side: a tiny model on a large page would otherwise cost time and memory.
+  const cell = Math.max(w, h, inner.width / GRID_MOST, inner.height / GRID_MOST);
+  const columns = Math.max(1, Math.ceil(inner.width / cell)), rows = Math.max(1, Math.ceil(inner.height / cell));
   const column = (x: number) => Math.min(columns - 1, Math.max(0, Math.floor((x - inner.x) / cell)));
   const row = (y: number) => Math.min(rows - 1, Math.max(0, Math.floor((y - inner.y) / cell)));
   const grid: number[][] = Array.from({ length: columns * rows }, () => []);

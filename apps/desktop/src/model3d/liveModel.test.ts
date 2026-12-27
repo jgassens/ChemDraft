@@ -10,7 +10,8 @@ import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drawSmiles, fakeEngineTransport, manualFrames, relabel } from "../atomPull/atomPullTestKit";
-import { openAtomPull, type AtomPullHydrogenPlacer, type AtomPullOptions } from "../atomPull/atomPullController";
+import { openAtomPull, type AtomPullHydrogenPlacer, type AtomPullOptions, type AtomPullSession } from "../atomPull/atomPullController";
+import type { AtomPullUnavailableCode } from "../atomPull/engineInput";
 import type { FirstModel3dShapeOptions } from "./firstShape";
 import { cornerPoint, nearestFreePlace, oppositeCorner, rectInside, rectsMeet, type LiveCorner, type LiveRect } from "./liveBox";
 import { drawingScale, layoutLiveRecord, liveFrameRecord, liveTopology, placeOf, recordCoords } from "./liveFrame";
@@ -18,7 +19,7 @@ import {
   LIVE_CLOSE_MS, LIVE_OPEN_MS, LiveModel3d, type LiveModel3dHold, type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dPointer
 } from "./liveModel";
 import {
-  FakeSession, fakeFirstShape, fakeOpenPull, manualTime, rdkitHydrogens, recordingOwner, recordingSurface, settle
+  FakeSession, fakeFirstShape, fakeOpenPull, fakeShape, manualTime, rdkitHydrogens, recordingOwner, recordingSurface, settle
 } from "./liveModelTestKit";
 import { MODEL3D_ENGINE, model3dSessionSeed } from "./record";
 import { storedModel3dView } from "./view";
@@ -37,6 +38,7 @@ interface Setup {
   molecule?: MoleculeObject;
   reduced?: boolean;
   refuse?: string | (() => string | undefined);
+  refuseCode?: AtomPullUnavailableCode;
   hold?: LiveModel3dHold;
   firstWait?: Promise<void>;
   openWait?: Promise<void>;
@@ -57,7 +59,7 @@ function setup(options: Setup = {}) {
   const sessions: FakeSession[] = [];
   const firstCalls: FirstModel3dShapeOptions[] = [];
   const pulls: AtomPullOptions[] = [];
-  const openPull = fakeOpenPull(sessions, { refuse: options.refuse, wait: options.openWait });
+  const openPull = fakeOpenPull(sessions, { refuse: options.refuse, refuseCode: options.refuseCode, wait: options.openWait });
   const live = new LiveModel3d({
     molecule, owner: owner.owner, surface: drawing.surface, clock: time.clock, scheduleFrame: time.schedule,
     reducedMotion: () => options.reduced ?? false, hold: options.hold, pxPerUnit: () => options.zoom ?? 1,
@@ -1403,7 +1405,7 @@ describe("renewals and openings", () => {
   it("a refusal stays after Undo and Redo back to the shape it was for, and nothing new is said", LIMIT, async () => {
     const refusal = "Rejected UFF step because it would invert or flatten a stereocenter.";
     let refuse: string | undefined = refusal;
-    const t = setup({ refuse: () => refuse });
+    const t = setup({ refuse: () => refuse, refuseCode: "stereo" });
     const first = await opened(t);
     store(t, first);
     // The engine's sentence is never shown: its own plain words are, in the panel's line and the status alike.
@@ -1444,18 +1446,20 @@ describe("renewals and openings", () => {
     t.live.release(1);
     store(t, t.owner.records.at(-1)!.record);
     t.sessions[0]!.fail("the 3D engine stopped: Interactive 3D holds another atom.");
-    expect(t.live.state().pullRefused).toBe("the 3D engine stopped: UFF can't work with this shape");
-    expect(t.owner.statuses.at(-1)).toBe("Atoms can't be pulled. Dragging turns the model. Reason: the 3D engine stopped: UFF can't work with this shape.");
+    // A request the engine could not take is the engine's fault, never the shape's.
+    expect(t.live.state().pullRefused).toBe("the 3D engine can't be used here");
+    expect(t.owner.statuses.at(-1)).toBe("Atoms can't be pulled. Dragging turns the model. Reason: the 3D engine can't be used here.");
     store(t, structuredClone(first));
     expect(t.live.state().pullRefused).toBeUndefined();
   });
 
   it("a refusal is judged anew when the drawing changed, though the shape is the same", LIMIT, async () => {
-    let refuse: string | undefined = "this build has no 3D engine";
-    const t = setup({ refuse: () => refuse });
+    const refusal = "the shape doesn't match the drawing: the stereocenter at C2 would invert";
+    let refuse: string | undefined = refusal;
+    const t = setup({ refuse: () => refuse, refuseCode: "stereo" });
     const first = await opened(t);
     store(t, first);
-    expect(t.live.state().pullRefused).toBe("this build has no 3D engine");
+    expect(t.live.state().pullRefused).toBe(refusal);
     drag(t, emptySpot(t), { x: 30, y: 10 });
     t.live.release(1);
     store(t, t.owner.records.at(-1)!.record);
@@ -1466,6 +1470,43 @@ describe("renewals and openings", () => {
     expect(readModel3d(t.molecule).status).toBe("current");
     t.live.update(t.molecule);
     t.time.frame();
+    expect(t.live.state().pullRefused).toBeUndefined();
+  });
+
+  it.each([
+    ["start-timeout", "the 3D engine didn't start: no answer in time", false],
+    ["start-failed", "the 3D engine didn't start: the worker could not be created", false],
+    ["no-worker", "this window has no worker for hydrogens", false],
+    ["hydrogens", "hydrogens could not be placed: the job was dropped", false],
+    ["hydrogens", "C2 would have 1 hydrogen in 3D where the drawing has 2", true],
+    ["metal", "pulling a molecule with a metal (Mg) isn't supported", true],
+    ["too-large", "the molecule has more than 500 atoms", true]
+  ] as const)("a %s refusal (%s) is kept over Undo and Redo: %s", LIMIT, async (code, reason, kept) => {
+    let refuse: string | undefined = reason;
+    const t = setup({ refuse: () => refuse, refuseCode: code });
+    const first = await opened(t);
+    store(t, first);
+    expect(t.live.state().pullRefused).toBe(reason);
+    drag(t, emptySpot(t), { x: 30, y: 10 });
+    t.live.release(1);
+    const turned = t.owner.records.at(-1)!.record;
+    store(t, turned);
+    refuse = undefined;
+    // Undo, then Redo: the same shape on the same drawing.
+    store(t, structuredClone(first));
+    store(t, structuredClone(turned));
+    const atom = atomSpot(t, 1);
+    if (kept) {
+      expect(t.live.state().pullRefused).toBe(reason);
+      expect(t.live.hitTest(pointer(atom.x, atom.y))).toBe("space");
+      return;
+    }
+    // A passing one is forgotten: the next press on an atom tries the engine again.
+    expect(t.live.state().pullRefused).toBeUndefined();
+    expect(t.live.hitTest(pointer(atom.x, atom.y))).toBe("atom");
+    expect(t.live.press(pointer(atom.x, atom.y))).toBe("held");
+    await settle();
+    expect(t.pulls).toHaveLength(2);
     expect(t.live.state().pullRefused).toBeUndefined();
   });
 
@@ -1625,6 +1666,28 @@ describe("Both finds the free place nearest to the drawing", () => {
     const remembered = { x: 40, y: -30 };
     memory.beside = { offset: remembered, molecule: t.molecule };
     expect(showAndStore(t, "both").record.view.offset).toEqual(remembered);
+  });
+
+  it("a tiny model on a large, deeply zoomed page: a bounded grid, and the place found is free", () => {
+    // A page of a million units a side, a box of a tenth of a unit: a grid of cells the box's size would have 1e14.
+    const area = { x: 0, y: 0, width: 1e6, height: 1e6 };
+    const drawing = { x: 500_000, y: 500_000, width: 0.2, height: 0.1 };
+    const box = { ...drawing, width: 0.1, height: 0.1 };
+    const gap = 0.02;
+    for (const taken of [[], frameAround(drawing, 0.01, 0.5), [...frameAround(drawing, 0.01, 0.5), { x: 0, y: 0, width: 400_000, height: 1e6 }]]) {
+      const found = nearestFreePlace(box, drawing, area, taken, gap);
+      expect(found).toBeDefined();
+      const at = { ...box, x: box.x + found!.x, y: box.y + found!.y };
+      expect(rectInside(at, area)).toBe(true);
+      // Free of everything grown by the gap, as the search has it: touching is free.
+      for (const other of [drawing, ...taken]) {
+        const grown = { x: other.x - gap, y: other.y - gap, width: other.width + 2 * gap, height: other.height + 2 * gap };
+        expect(at.x < grown.x + grown.width - 1e-9 && at.x + at.width > grown.x + 1e-9 &&
+          at.y < grown.y + grown.height - 1e-9 && at.y + at.height > grown.y + 1e-9).toBe(false);
+      }
+      // Still beside the drawing, not somewhere far off on the page.
+      expect(Math.hypot(at.x - drawing.x, at.y - drawing.y)).toBeLessThan(2);
+    }
   });
 
   it("2,000 objects: found in a few milliseconds, full or with room far away", () => {
@@ -1914,6 +1977,66 @@ describe("Esc is the model's only when it puts something back", () => {
 });
 
 const keyOf = (values: ArrayLike<number>) => Array.from(values, value => Math.round(value * 10_000) / 10_000 || 0).join(",");
+
+describe("a settle past the animation's limit, through a real session on the fake engine", () => {
+  it("ends in one stored record, which holds the end shape", LIMIT, async () => {
+    const STEPS = 60;
+    let asked = 0;
+    // Each chunk moves every atom 0.001 Å along x from the engine's own shape; the last one converges.
+    const engine = fakeEngineTransport({
+      change(request, messages) {
+        if (request.type !== "optimizeStep") return;
+        asked += 1;
+        const settled = asked >= STEPS;
+        messages.find(message => message.type === "response")!.result = {
+          iterationsRun: request.iterations ?? 10, energy: 1, maxForce: settled ? 0 : 1, maxAtomMove: 0.001, settled,
+          ...(settled ? { stopReason: "converged" } : {})
+        };
+        for (const message of messages) {
+          const moved = message.coords3dByAtomId as Record<string, { x: number }> | undefined;
+          if (moved) for (const [id, point] of Object.entries(moved)) moved[id] = { ...point, x: point.x + 0.001 * asked };
+        }
+      }
+    });
+    const time = manualTime();
+    const owner = recordingOwner();
+    const placeHydrogens = await rdkitHydrogens();
+    let session: AtomPullSession | undefined;
+    let late = 0;
+    const live = new LiveModel3d({
+      molecule: alanine, owner: owner.owner, surface: recordingSurface().surface, clock: time.clock, scheduleFrame: time.schedule,
+      firstShape: fakeFirstShape(), stereoCheck: async () => () => undefined, pullOptions: { placeHydrogens },
+      openPull: async asked => {
+        const opening = await openAtomPull({
+          ...asked, transport: engine.transport, engineStatus: async () => undefined, clock: time.clock,
+          trace: event => { if (event.kind === "optimize" && event.late) late += 1; }
+        });
+        if (opening.status === "ready") session = opening.session;
+        return opening;
+      }
+    });
+    live.setShow("3d");
+    // A second a frame: the run is past its 5 s within a few frames, and goes on without them to its end.
+    for (let frame = 0; frame < 400 && session?.state.phase !== "ready"; frame += 1) {
+      await settle();
+      time.frame(1000);
+    }
+    expect(session!.state.optimizationStopReason).toBe("converged");
+    for (let frame = 0; frame < 5; frame += 1) {
+      await settle();
+      time.frame();
+    }
+    expect(asked).toBe(STEPS);
+    expect(late).toBeGreaterThan(STEPS / 2);
+    expect(live.state().phase).toBe("rest");
+    expect(owner.records.map(entry => entry.label)).toEqual(["Show in 3D"]);
+    const { record } = owner.records[0]!;
+    const end = session!.state.drawn;
+    expect(end[0]).toBeCloseTo(fakeShape(alanine)[0]! + 0.001 * STEPS, 9);
+    expect(record.coords3d.slice(0, end.length)).toEqual(Array.from(end, value => Math.round(value * 1e4) / 1e4));
+    live.dispose();
+  });
+});
 
 describe("the fake session answers as the real one does", () => {
   /** The phases a session reports from now on, and whether its shape is the one it had now. */

@@ -734,8 +734,14 @@ describe("a stored model on the page, the review's faults", () => {
     await mount(pageOf([model], ["model"]));
     await frames();
     const box = outlineOf("model");
+    // The middle of the corner's square, which lies outside the box.
+    const square = liveLayer("model")!.querySelector("[data-live-model3d-handle='se']")!;
+    const corner = {
+      x: Number(square.getAttribute("x")) + Number(square.getAttribute("width")) / 2,
+      y: Number(square.getAttribute("y")) + Number(square.getAttribute("height")) / 2
+    };
     for (const [what, at] of [
-      ["resize", { x: box.x + box.width - 2, y: box.y + box.height - 2 }],
+      ["resize", corner],
       ["move", { x: box.x, y: box.y + box.height / 2 }]
     ] as const) {
       const front = over === "a drawing" ? drawingAt(at, "front")

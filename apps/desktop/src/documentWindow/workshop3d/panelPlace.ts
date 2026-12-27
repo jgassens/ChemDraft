@@ -6,14 +6,16 @@ export const WORKSHOP3D_PANEL_HEIGHT = 610;
 const MARGIN = 8;
 
 /**
- * First opens beside the work, then stays where the user left it. Wholly in the window where it fits: a window too low
- * for it puts it at the top, and its body scrolls (App.css holds it to the window's height).
+ * First opens beside the work, then stays where the user left it. Wholly in the window where it fits, going no higher
+ * than the canvas's top: a window too low for it keeps it below the menu and toolbar, and its body scrolls (App.css
+ * holds it to the window's height).
  */
 export function firstWorkshop3dPanelPlace(): Workshop3dPanelPoint {
   const view = document.querySelector(".canvas-region")?.getBoundingClientRect();
   const right = Math.min((view?.right ?? window.innerWidth) - WORKSHOP3D_PANEL_WIDTH - 24,
     window.innerWidth - WORKSHOP3D_PANEL_WIDTH - MARGIN);
-  const top = Math.min((view?.top ?? 0) + 40, window.innerHeight - WORKSHOP3D_PANEL_HEIGHT - MARGIN);
+  const canvasTop = view?.top ?? 0;
+  const top = Math.max(canvasTop, Math.min(canvasTop + 40, window.innerHeight - WORKSHOP3D_PANEL_HEIGHT - MARGIN));
   return draggedWorkshop3dPanelPlace({ x: right, y: top }, 0, 0);
 }
 
