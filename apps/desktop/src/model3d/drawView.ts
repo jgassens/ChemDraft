@@ -1,6 +1,6 @@
 import {
   UnknownBondOrderError, attachModel3d, buildModel3dRecord, model3dDrawingCenter, readModel3d, withModel3d,
-  type ChemDraftDocument, type FlattenWarning, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
+  type ChemDraftDocument, type FlattenWarning, type FlattenWarningCode, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { moleculeBeforeTilt, moleculeGeometryFromAtoms, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { inverseTransformPointForObject, layoutStoredModel3d, storedModel3dOnPage, transformPointForObject } from "@chemdraft/layout-engine";
@@ -88,17 +88,40 @@ export function prepareSpin3dFlatten(shown: MoleculeObject, ocl: Spin3dFlattenOc
   return prepared;
 }
 
-/** One entry per warning code with a count, so 23 alike centers read as one caveat; undefined with none. */
-export function spin3dFlattenWarningSummary(warnings: readonly FlattenWarning[]): { count: number; codes: string } | undefined {
-  // Every flatten is a perspective drawing; that note is baseline, not a warning.
-  const meaningful = warnings.filter(warning => warning.code !== "perspective-cleanup");
+/** Plain words for a flatten warning that leaves something about the new drawing hard to read, by how many there are. */
+const FLATTEN_WARNING_WORDS: Readonly<Record<Exclude<FlattenWarningCode, Unsaid | "stored-structure-lossy">, (count: number) => string>> = {
+  "ez-edge-on": count => count > 1
+    ? `${count} double bonds are seen almost edge-on, so their E/Z is hard to read`
+    : "a double bond is seen almost edge-on, so its E/Z is hard to read",
+  "ambiguous-crossing-depth": count => count > 1
+    ? `at ${count} crossings it is unclear which bond is in front`
+    : "it is unclear which of two crossing bonds is in front",
+  "cyclic-depth": () => "the crossing bonds can't all be layered front to back from this angle; a slight turn may help"
+};
+
+/**
+ * Codes that tell the user nothing about the new drawing: every flatten is a perspective drawing, and a degenerate
+ * drawn parity means only that the OLD drawing was too flat at a center for an extra cross-check against the 3D shape
+ * (the new drawing is still read back with every center by the identity checks).
+ */
+type Unsaid = "perspective-cleanup" | "degenerate-drawn-parity";
+const UNSAID: ReadonlySet<FlattenWarningCode> = new Set<Unsaid>(["perspective-cleanup", "degenerate-drawn-parity"]);
+
+/**
+ * What a flatten's warnings mean for the user, in plain words: one entry per kind with its count, so 23 alike crossings
+ * read as one caveat, and each thing the stored copy can't keep in the writer's own sentence. Undefined with none.
+ */
+export function spin3dFlattenWarningSummary(warnings: readonly FlattenWarning[]): { count: number; words: string[] } | undefined {
+  const meaningful = warnings.filter(warning => !UNSAID.has(warning.code));
   if (meaningful.length === 0) return undefined;
-  const counts = new Map<string, number>();
-  for (const warning of meaningful) counts.set(warning.code, (counts.get(warning.code) ?? 0) + 1);
-  return {
-    count: meaningful.length,
-    codes: [...counts].map(([code, count]) => count > 1 ? `${code} ×${count}` : code).join(", ")
-  };
+  const counts = new Map<FlattenWarningCode, number>();
+  const lossy = new Set<string>();
+  for (const warning of meaningful) {
+    if (warning.code === "stored-structure-lossy") lossy.add(warning.message);
+    else counts.set(warning.code, (counts.get(warning.code) ?? 0) + 1);
+  }
+  const plain = [...counts].map(([code, count]) => FLATTEN_WARNING_WORDS[code as keyof typeof FLATTEN_WARNING_WORDS](count));
+  return { count: meaningful.length, words: [...(plain.length ? [`note: ${plain.join("; ")}`] : []), ...lossy] };
 }
 
 /** The note for axial stereo the flat drawing can't show; undefined when there is none. */
@@ -114,19 +137,16 @@ export function omittedDashedBondNote(molecule: MoleculeObject, reference: Pick<
 }
 
 /**
- * The status line after a flatten, Spin 3D's words by default. `notes` are joined with " — " as there.
- * `done` and `withWarnings` let another command name what it did.
+ * The status line after a flatten, Spin 3D's words by default: what was done, then what the warnings mean for the user
+ * and `notes`, joined with " — " as there; a note a warning already says is not said twice. `done` lets another command
+ * name what it did.
  */
 export function spin3dFlattenStatus(
-  warnings: readonly FlattenWarning[], notes: readonly (string | undefined)[],
-  words: { done: string; withWarnings: (count: number, codes: string) => string } = {
-    done: "Flattened to a 2D perspective",
-    withWarnings: (count, codes) => `Flattened perspective with ${count} warning(s): ${codes}`
-  }
+  warnings: readonly FlattenWarning[], notes: readonly (string | undefined)[], words: { done: string } = { done: "Flattened to a 2D perspective" }
 ): string {
-  const summary = spin3dFlattenWarningSummary(warnings);
-  const base = summary ? words.withWarnings(summary.count, summary.codes) : words.done;
-  return [base, ...notes.filter((note): note is string => note !== undefined && note !== "")].join(" — ");
+  const said = spin3dFlattenWarningSummary(warnings)?.words ?? [];
+  const more = notes.filter((note): note is string => note !== undefined && note !== "" && !said.includes(note));
+  return [words.done, ...said, ...more].join(" — ");
 }
 
 // ── Drawing the stored view ───────────────────────────────────────────────────────────────────
@@ -373,10 +393,7 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
     document: next,
     verify,
     label: DRAW_MODEL3D_VIEW_LABEL,
-    statusLine: spin3dFlattenStatus(outcome.warnings, notes, {
-      done: "Drew the 3D view as a new drawing",
-      withWarnings: (count, codes) => `Drew the 3D view with ${count} warning(s): ${codes}`
-    }),
+    statusLine: spin3dFlattenStatus(outcome.warnings, notes, { done: "Drew the 3D view as a new drawing" }),
     notes,
     warnings: outcome.warnings
   };

@@ -284,6 +284,11 @@ beside the drawing and does not appear a second time on the model.
 A Workshop status message belongs to the molecule object, the 2D / 3D / Both choice and the Select-tool state it was
 made with. It disappears when any of those changes and does not return on its own; there is no timer. A refusal thus
 stays until the context changes. A selected molecule whose record is removed also publishes a new panel snapshot.
+A reason is put into a sentence with exactly one end mark, and the 3D engine's own sentences ("Rejected UFF step
+because ...") are said in plain words (`atomPull/pullReasons.ts`, checked against the engine's source); traces and
+errors keep the engine's sentence. Pulling refused when it was tried on a shape stays refused, without a new message,
+after Undo and Redo back to that shape and drawing; another shape or drawing, or a session that had worked and then
+stopped, is judged anew.
 
 Two waits remain in 1.2.6, both for a 3D change only; the drawing is never held back. While the Rotate or stretch
 box is open (or a drawing's handle is held) a record waits for it to close. While a pull settles, a change waits in
@@ -341,7 +346,10 @@ or a refusal with a plain reason and the document untouched. It never throws for
   moved since). With the same shape at the same angle, the drawing is Spin 3D's to the last digit. The preparation
   (stereocenters, axial stereo a flat drawing can't show, the dashed-bond note, the warning summary) is
   exported there and MainWindow's Spin 3D flatten uses it too: `prepareSpin3dFlatten`, `unrepresentableStereoNote`,
-  `omittedDashedBondNote` and `spin3dFlattenStatus`.
+  `omittedDashedBondNote` and `spin3dFlattenStatus`. The status line says each warning in plain words, never its
+  code, and leaves out `perspective-cleanup` and `degenerate-drawn-parity`: the latter means only that the old
+  drawing was too flat at a center for an extra check against the 3D shape, and the new drawing still reads back
+  with every center in both readers (`drawView.parity.test.ts`, glucose and testosterone).
 - **Checks.** The result passes what the commit will run: `assertSpin3dDocumentIdentity` and the commit
   chemistry guard (`policyChemistryRefusals` with the OpenChemLib engine handed in). Spin 3D's own
   read-back uses RDKit only. The guard also refuses a view that OpenChemLib reads differently, such as an

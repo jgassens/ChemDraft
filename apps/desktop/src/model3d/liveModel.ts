@@ -24,6 +24,7 @@ import {
   type AtomPullVec3
 } from "../atomPull/atomPullController";
 import { assertDrawnHydrogenCounts, assertPullableAtoms, atomPullStandIns } from "../atomPull/engineInput";
+import { bareReason, pullReasonWords, putBackStatus, withReason } from "../atomPull/pullReasons";
 import { spinPullPreflight } from "../atomPull/spinAtomPull";
 import type { HydrogenPlacement } from "../chemistry3d/hydrogens";
 import {
@@ -35,8 +36,8 @@ import {
   firstModel3dShape, type FirstModel3dShapeOptions, type FirstModel3dShapeResult, type Model3dEmbed
 } from "./firstShape";
 import {
-  LIVE_CORNERS, LIVE_LARGEST, LIVE_SMALLEST, boxAtScale, centerKeeping, cornerPoint, cornerSide, handleSize, keptReachable,
-  liveBoxPartAt, liveModelBox, oppositeCorner, reachableBox, rectInside, rectsMeet, resizedFrom,
+  LIVE_CORNERS, LIVE_LARGEST, LIVE_SMALLEST, boxAtScale, centerKeeping, keptReachable, liveBoxPartAt, liveHandles, liveModelBox,
+  nearestFreePlace, oppositeCorner, reachableBox, rectInside, rectsMeet, resizedFrom,
   type LiveCorner, type LiveRect, type LiveResizeStart
 } from "./liveBox";
 import {
@@ -287,6 +288,11 @@ export class LiveModel3d {
   private gesture?: Gesture;
   private lastPutBack?: string;
   private pullRefused?: string;
+  /**
+   * The shape and drawing pulling was refused for when it was tried (not a session that worked and then stopped): an
+   * Undo or Redo back to that very shape keeps the refusal, and says nothing new.
+   */
+  private refusedFor?: { shape: LiveShape; drawing: string };
   private engineMissing = false;
   private hover?: LiveModel3dPointer;
   private selected = false;
@@ -332,7 +338,7 @@ export class LiveModel3d {
         : this.model?.show ?? this.displayOnly?.show ?? "2d";
     return {
       phase: this.phase, show, hidesDrawing: this.drawsModel() && show === "3d", held: this.gesture !== undefined,
-      ...(this.pullRefused ? { pullRefused: this.pullRefused } : {}),
+      ...(this.pullRefused ? { pullRefused: bareReason(pullReasonWords(this.pullRefused, "refused")) } : {}),
       ...(!this.model && this.displayOnly ? { displayOnly: true as const } : {}),
       ...(this.renewing ? { renewing: true as const } : {})
     };
@@ -609,7 +615,7 @@ export class LiveModel3d {
     const box = this.box();
     if (!box) return undefined;
     const atRest = this.phase !== "opening";
-    const part = liveBoxPartAt(box, pointer, px, atRest && this.selected);
+    const part = liveBoxPartAt(box, pointer, px, atRest && this.selected, this.options.reachable?.());
     if (!part) return undefined;
     if (pointer.altKey) return "space";
     if (part !== "inside") return part;
@@ -848,7 +854,7 @@ export class LiveModel3d {
     this.opensFresh = true;
     this.placeBeforeOpening = undefined;
     // A new shape is judged anew.
-    this.pullRefused = undefined;
+    this.pullRefused = this.refusedFor = undefined;
     const molecule = this.molecule;
     const meant = moleculeBeforeTilt(molecule);
     this.openingSignature = model3dGraphSignature(molecule);
@@ -865,14 +871,14 @@ export class LiveModel3d {
       let first = await live(ask(fresh));
       if (first.status === "unavailable" && first.storedUnusable) first = await live(ask(true));
       if (first.status !== "ready") {
-        this.sayStatus(`No 3D model: ${first.reason}.`);
+        this.sayStatus(withReason("No 3D model: ", first.reason));
         this.openingFailed();
         this.report();
         return;
       }
       const shape = first.shape;
       if (shape.storedNotUsed && shape.source === "embedded" && read.status !== "none") {
-        this.sayStatus(`A new 3D shape was made: ${shape.storedNotUsed}.`);
+        this.sayStatus(withReason("A new 3D shape was made: ", shape.storedNotUsed));
       }
       const opening = await live(ownedOpening(this.openPull({
         ...this.options.pullOptions, molecule: meant, coords: shape.coords, checkStereo, signal,
@@ -902,6 +908,7 @@ export class LiveModel3d {
         shape: liveShape, topology: liveTopology(molecule, liveShape, place), place, settings, show: "2d", extra,
         ...(engine ? { engine } : {})
       };
+      if (opening.status !== "ready" && this.pullRefused !== undefined) this.refusedFor = { shape: liveShape, drawing: drawingKey(molecule) };
       this.displayOnly = undefined;
       this.previewed = {};
       // The shape was placed on the drawing as it was when this began; it may have been turned, scaled or moved since.
@@ -926,7 +933,7 @@ export class LiveModel3d {
       }
     } catch (error) {
       if (signal.aborted || this.disposed) return;
-      this.sayStatus(`No 3D model: ${messageOf(error)}.`);
+      this.sayStatus(withReason("No 3D model: ", messageOf(error)));
       this.openingFailed();
     }
     this.requestDraw();
@@ -1219,7 +1226,8 @@ export class LiveModel3d {
   /**
    * Where the user had the model in Both; else where it is, if that leaves the drawing free; else right of the drawing,
    * below, left or above, at the first place that is wholly on the reachable page and covers no other object and no other
-   * model; else the first such place over other things; else right of it, pulled onto the reachable page.
+   * model; else the free place on the reachable page nearest to the drawing (`nearestFreePlace`); else the first of the
+   * four over other things; else right of it, pulled onto the reachable page.
    */
   private standBeside(model: ModelState): void {
     const remembered = this.rememberedBeside(model);
@@ -1244,7 +1252,8 @@ export class LiveModel3d {
     ];
     const at = (shift: LivePoint): LiveRect => ({ ...box, x: box.x + shift.x, y: box.y + shift.y });
     const inside = area ? shifts.filter(shift => rectInside(at(shift), area)) : shifts;
-    const free = inside.find(candidate => (around?.taken ?? []).every(other => !rectsMeet(at(candidate), other)));
+    const free = inside.find(candidate => (around?.taken ?? []).every(other => !rectsMeet(at(candidate), other))) ??
+      (area ? nearestFreePlace(box, drawing, area, around?.taken ?? [], BESIDE_GAP) : undefined);
     // Infinite keep: wholly inside where it fits, else covering all of it, never out of reach.
     const shift = free ?? inside[0] ?? (area ? keptReachable(box, shifts[0]!, area, Infinity) : shifts[0]!);
     const by = pageVectorInMoleculeFrame(this.molecule, shift);
@@ -1341,7 +1350,7 @@ export class LiveModel3d {
       this.backToStored();
       this.requestDraw();
       this.report();
-      this.sayStatus(`The 3D model could not be stored: ${messageOf(error)}.`);
+      this.sayStatus(withReason("The 3D model could not be stored: ", messageOf(error)));
       return;
     }
     const before = this.committed?.record;
@@ -1402,7 +1411,7 @@ export class LiveModel3d {
       }
     }
     const labels = [...new Set([...lost, ...alsoLost])];
-    if (labels.length) this.sayStatus(`${joinLabels(labels)} was not kept: ${why}.`);
+    if (labels.length) this.sayStatus(withReason(`${joinLabels(labels)} was not kept: `, why));
   }
 
   /** The draw shows the committed record itself only when nothing moves and it is what is shown. */
@@ -1472,7 +1481,7 @@ export class LiveModel3d {
       };
     } catch (error) {
       // Drawn as stored, but this session can't take it up (a record another program made, say).
-      this.sayStatus(`This 3D model can be shown but not changed here: ${messageOf(error)}.`);
+      this.sayStatus(withReason("This 3D model can be shown but not changed here: ", messageOf(error)));
     }
     const session = this.session;
     if (session && model && this.pull === "none" && session.state.phase === "ready" &&
@@ -1487,8 +1496,12 @@ export class LiveModel3d {
     this.letGo = [];
     this.letGoAnswered = false;
     this.freshSettings = {};
-    // A new shape is judged anew; a session that stopped refused only its own shape.
-    this.pullRefused = undefined;
+    // A new shape or drawing is judged anew, and a session that stopped refused only its own shape; the very shape
+    // refused when it was tried (an Undo and Redo back to it) stays refused, without a word.
+    const refused = this.refusedFor;
+    if (!model || !refused || refused.drawing !== drawingKey(this.molecule) || !sameHeldShape(refused.shape, model.shape)) {
+      this.pullRefused = this.refusedFor = undefined;
+    }
     this.model = model;
     // The slider keeps its preview unless this setting's stored value changed (it drops its own on the same rule).
     this.previewed = previewsKept(this.previewed, settingsBefore, model?.settings);
@@ -1604,7 +1617,7 @@ export class LiveModel3d {
     }
     if (opening.status === "unavailable") {
       if (abort.signal.aborted) return;
-      this.refusePull(opening.reason);
+      this.refusePull(opening.reason, shape);
       const gesture = this.gesture;
       // That press turns the model instead, from where the pointer is now.
       if (gesture?.kind === "pull" && !gesture.cancelled && this.model) {
@@ -1687,10 +1700,10 @@ export class LiveModel3d {
       if (ended > 0 && state.putBack) {
         if (last === "held") this.heldPutBack = true;
         // A pull Esc put back goes back anyway: the engine failing on its settle is not news, nor the held pull's.
-        if (last === "held" || (last && !last.cancelled)) this.sayStatus(`The pull was put back: ${state.putBack}.`);
+        if (last === "held" || (last && !last.cancelled)) this.sayStatus(putBackStatus(state.putBack));
       }
     } else if (state.putBack && state.putBack !== this.lastPutBack) {
-      this.sayStatus(`The pull was put back: ${state.putBack}.`);
+      this.sayStatus(putBackStatus(state.putBack));
       // A cancel is never reported as put back: pulls cancelled before the first kept one were answered too.
       const first = this.letGo.findIndex(entry => !entry.cancelled);
       if (first >= 0) this.letGo.splice(0, first + 1);
@@ -1749,10 +1762,12 @@ export class LiveModel3d {
     this.heldPutBack = false;
   }
 
-  private refusePull(reason: string): void {
+  /** `shape`: pulling was tried on it and refused, rather than a session that worked having stopped. */
+  private refusePull(reason: string, shape?: LiveShape): void {
     if (this.pullRefused !== undefined) return;
     this.pullRefused = reason;
-    this.sayStatus(`Pulling atoms isn't available for this model: ${reason}. Dragging it turns it.`);
+    this.refusedFor = shape && { shape, drawing: drawingKey(this.molecule) };
+    this.sayStatus(withReason("Atoms can't be pulled. Dragging turns the model. Reason: ", pullReasonWords(reason, "refused")));
   }
 
   private async checkBuild(): Promise<void> {
@@ -1847,17 +1862,10 @@ export class LiveModel3d {
     const picture: LiveModel3dPicture = { model: layout.fragments, atoms: layout.atoms };
     const atRest = this.phase === "rest" || this.phase === "settling";
     if (atRest && !this.morph && (this.selected || gesture || (this.hover && this.hitTest(this.hover)))) {
-      const rect = reachableBox(liveModelBox(layout.bounds, px), this.options.reachable?.());
-      const size = handleSize(rect, px);
-      picture.box = {
-        rect, busy: gesture !== undefined,
-        ...(this.selected ? {
-          handles: LIVE_CORNERS.map(corner => {
-            const at = cornerPoint(rect, corner), side = cornerSide(corner);
-            return { corner, rect: { x: side.x < 0 ? at.x : at.x - size, y: side.y < 0 ? at.y : at.y - size, width: size, height: size } };
-          })
-        } : {})
-      };
+      const reachable = this.options.reachable?.();
+      const rect = reachableBox(liveModelBox(layout.bounds, px), reachable);
+      // The very squares `hitTest` takes a press on.
+      picture.box = { rect, busy: gesture !== undefined, ...(this.selected ? { handles: liveHandles(rect, px, reachable) } : {}) };
     }
     const lit = gesture?.kind === "pull" && !gesture.cancelled ? gesture.atom
       : !gesture && this.hover && atRest ? this.atomAt(this.hover) : undefined;
@@ -2027,6 +2035,12 @@ function sameHeldShape(a: LiveShape, b: LiveShape): boolean {
     return out;
   };
   return sameNumbers(held(a), held(b));
+}
+
+/** The drawing as the engine is given it (`moleculeBeforeTilt`): any change to it is judged anew. */
+function drawingKey(molecule: MoleculeObject): string {
+  const { atoms, bonds } = moleculeBeforeTilt(molecule);
+  return JSON.stringify([atoms, bonds]);
 }
 
 function sameNumbers(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
