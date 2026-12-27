@@ -474,6 +474,12 @@ its painted, rotated bounds.
 - With a charge or lone-pair mark on the molecule, open the model: no mark floats alone while it
   grows. With a faded molecule, the live model is as faded as the still picture.
 - Both beside other objects covers none of them where there is room on any side.
+- Public browser demo, built (`node scripts/build-web-demo.mjs`): open 3D Workshop from the Main toolbar and from
+  the Structure menu. Its settings panel is the browser one, and a right-click on the molecule has 2D, 3D, Both and
+  Draw 3D View. Turn, move, resize and pull an atom with mouse, trackpad, pen and touch, then show the model in 2D
+  again from the right-click menu and from the panel. On Windows and Linux, Alt-drag turns the model and letting Alt
+  go must not move focus to the browser's menu bar (try Chrome, Edge and Firefox); Alt pressed by itself still does
+  what the browser does, and a window manager that moves windows on Alt-drag takes the drag first.
 - Make a model of E-but-2-ene, a wedged center with a typed label and charge mark, and two disconnected
   fragments. Tilt each by X and Y 20, 60, 88, 120 and 180 degrees, then back to 0 and 0. The model stays
   current and its picture does not turn, flip, shrink or jump; the live opening and closing animations end at
@@ -610,7 +616,8 @@ its painted, rotated bounds.
   the window itself: note where it lands, nothing more. In a browser, the panel's first place is wholly visible.
 - Again with no remembered place and the document window maximized (Windows, Linux, macOS; on Linux and Windows also
   at 150% scaling): the panel opens below the menu bar and document tabs, covering neither. On a screen too low for
-  that it stays wholly on the screen, as low as it can. There, park a small floating palette where the panel's title
+  that it stays wholly on the screen, as low as it can. A wide floating toolbar lying across the panel's lower edge
+  can still make it open over the menu bar (known). There, park a small floating palette where the panel's title
   would land (and, separately, a full-width toolbar just below the document tabs on a taller screen): the title and
   2D / 3D / Both row open clear of them wherever a place allows.
 - Move the native window to another monitor, close and reopen it, and check its remembered position
@@ -622,6 +629,9 @@ its painted, rotated bounds.
   **Making the 3D shape…** while it is prepared and **The 3D shape is settling…** while it settles, and the words go
   when the model is ready, refused or given up (click away mid-making). A message written meanwhile by something else
   (Redo with nothing to redo, say) is never replaced by them.
+- Leave a model that is still being made: click empty paper, choose another tool, or switch to another tab. The
+  status line of the model's own tab says **The 3D model was not finished, so the drawing was kept. Choose 3D
+  Workshop again.** once, and nothing is stored. Quitting mid-making says nothing and stores nothing.
 - With no engine (atoms can't be pulled), read the panel's message at its normal size, 256 x 650: it begins
   **Atoms can't be pulled. Dragging turns the model.** and the reason follows; after a turn, an Undo and with
   **Draw 3D View** shown it can still be read whole, scrolling the panel with the wheel where needed.
@@ -675,7 +685,7 @@ molecule, not the mark). The moment the overlay opens, before any drag, the mark
 carboxylate O, never beside the ester O or on a bond, and stays beside it, with its selection box
 when it is selected, through a long drag in several directions; no box is left behind at the old
 spot. Click outside: it is committed where the overlay drew it. Then check it is still beside that O
-after typed X, Y and Z rotations of the stored model, after 3D Workshop (tug the O and release),
+after typed X, Y and Z rotations of the stored model, after 3D Workshop (pull the O and release),
   after 3D Clean Up, in a transparent PNG/TIFF and an SVG export, and after Save As, close
 and reopen. Throughout, each variant's chemistry stays its own: Copy As SMILES and the formula stay
 exactly what they were right after its mark was placed (for the `-` charge, `...C(=O)[O-]`; the
@@ -2843,7 +2853,7 @@ status, no empty chip shows. Check on Windows and both macOS builds, at 100% and
 Long status (macOS and Windows, 1.2.5): a long plugin refusal in the status bar (Mark Connection Points on a carboxylic-acid carbon; Crystal Builder's allene stereo refusal) is readable in full up to three lines, wrapping upward without moving the canvas, then ends in an ellipsis with the full text in its tooltip; a short status is still one line.
 With a long refusal showing, at inner widths 1187, 1387 and 1652 px, the warnings button stays still on hover and on press and opens the list above the whole message; then move the pointer off the button, and the message stays fully visible below the open list.
 
-Long status with a panel open (macOS and Windows, 1.2.5): with that long status showing, open the warnings list (open a file with warnings, click the count): in the web build the status stays one line, ending in an ellipsis, and nothing overlaps — the list does not cover the status, and the warnings count, the modifier hint and the build stamp stay in the row, not under the list. On desktop the list is its own window above the message. The same with the proposals badge, an analyzer notice or the recognition progress card showing. Close the list: in the web build the status wraps again. In a wide window a medium status that fits the row is one line, and the 3D workspace status is one line.
+Long status with a panel open (macOS and Windows, 1.2.5): with that long status showing, open the warnings list (open a file with warnings, click the count): in the web build the status stays one line, ending in an ellipsis, and nothing overlaps — the list does not cover the status, and the warnings count, the modifier hint and the build stamp stay in the row, not under the list. On desktop the list is its own window above the message. The same with the proposals badge, an analyzer notice or the recognition progress card showing. Close the list: in the web build the status wraps again. In a wide window a medium status that fits the row is one line.
 
 ## Large structures and the chemistry engine (macOS and Windows, 1.2.5)
 
@@ -2865,7 +2875,7 @@ restarted. Nothing was changed."
    copies, or says in one plain sentence why it cannot.
 7. Open the Molecular Inspector on the sheet, then select caffeine: the Inspector shows caffeine
    (C8H10N4O2).
-8. Select caffeine, open 3D Workshop, tug an atom and release: it keeps the settled record. Then
+8. Select caffeine, open 3D Workshop, pull an atom and release: it keeps the settled record. Then
    Clean Up a drawn chiral molecule (L-alanine with its wedge): the wedge and its stereocenter stay.
 9. If a Validate does fail with an engine message, the Validation Result window says "Not checked"
    with that sentence, shows no formula or masses, the tab is not marked changed, and Edit > Undo has
@@ -3525,7 +3535,7 @@ Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl
   panel then shows the new selection.
 - Drag Depth fade, let go and at once press the panel's button, or right-click and choose Draw 3D View: the new
   value is kept as its own Undo step before the drawing.
-- The browser demo has no Draw 3D View anywhere.
+- The browser demo has Draw 3D View in the Structure menu, the right-click menu and the panel, as the browser build.
 
 ## Art toolbar on a selected group (macOS, Windows and Linux)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Headless regression for a hard pull in Interactive 3D: after an atom is pulled far out and let go,
+// Headless regression for a hard atom pull: after an atom is pulled far out and let go,
 // the molecule must relax back to its own shape, and a pull that folds the molecule must stay refused.
 //
 // The engine's geometry guard refuses an optimizer step that looks unsafe (geometryChangeIsUnsafe in

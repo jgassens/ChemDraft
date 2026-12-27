@@ -58,7 +58,7 @@ checks `<JAVA_HOME>/bin/server/jvm.dll` and host-supplied jars before requiring 
 (`apps/desktop/src-tauri/resources/naming/orthonym_sidecar.py:96`–`164`). The host requests no copying
 or writing of the JVM. DLL loading from Program Files still needs a Windows pass.
 
-Interactive 3D installs nothing beside the executable: its engine is the WebAssembly module inside
+The 3D engine installs nothing beside the executable: it is the WebAssembly module inside
 the app's web assets, run in a worker per session (`packages/avogadro3d-adapter`), with no process
 of its own and no file write.
 

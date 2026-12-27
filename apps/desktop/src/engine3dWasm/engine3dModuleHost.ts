@@ -1,12 +1,12 @@
 /**
- * Interactive 3D on the WebAssembly module: an `Engine3dTransport` that runs each session in a
- * worker of its own (`engine3dWorker.ts`), in place of the shell's native helper.
+ * The 3D engine on its WebAssembly module: the `Engine3dTransport` that atom pulling uses (Spin 3D and
+ * the 3D Workshop's model on the page, through `atomPull/engineLink.ts`), each session in a worker of
+ * its own (`engine3dWorker.ts`).
  *
- * It keeps the Tauri transport's contract: `start` and `send` resolve when their own answer is in
- * or after 250 ms, whichever is first, with every reply queued so far (oldest first), and `poll`
- * returns the queue at once. On top of that it does what the shell did for the helper: it bounds
- * what may wait unread, stops a session that does not answer within the deadline, and logs each
- * line as a summary without payloads.
+ * `start` and `send` resolve when their own answer is in or after 250 ms, whichever is first, with
+ * every reply queued so far (oldest first), and `poll` returns the queue at once. It also bounds what
+ * may wait unread, stops a session that does not answer within the deadline, and logs each line as a
+ * summary without payloads.
  *
  * One batch is in the worker at a time; the rest wait here, in order. Because the engine relaxes a
  * little on every drag update, a skipped frame can change the settled shape: a held updateDrag
@@ -14,11 +14,11 @@
  * each replacement is counted and logged. An optimizeStep is never replaced: each is answered, so a
  * caller that asks for the next only once the last is answered has at most one waiting here.
  *
- * Every output carries a `seq`, so the reducer can tell an older one from a newer one whatever order
- * the caller applies them in: a reply's is its batch's number; an output with no reply repeats the
- * newest number already handed out (the reducer drops it as not newer, which loses nothing); and an
- * output of the ended session is numbered above every batch the session ever posted, so no older
- * output, empty or not, can reopen it.
+ * Every output carries a `seq`, so an older one can be told from a newer one in any order (atom
+ * pulling matches answers by request id instead): a reply's is its batch's number; an output with no
+ * reply repeats the newest number already handed out, so it is never newer; and an output of the
+ * ended session is numbered above every batch the session ever posted, so no older output, empty or
+ * not, can reopen it.
  *
  * An output whose replies all say how long the engine worked on them carries the sum as `engineMs`.
  *

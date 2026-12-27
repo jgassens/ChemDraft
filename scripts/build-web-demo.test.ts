@@ -1216,10 +1216,22 @@ describe("the scripts' own wiring", () => {
   it("gives the browser check names and words that the app and the plugin still have", () => {
     const smoke = readFileSync(path.join(here, "smoke-web-demo.mjs"), "utf8");
     const app = (...parts: string[]) => readFileSync(path.join(REPO_ROOT, "apps", "desktop", "src", ...parts), "utf8");
-    const ready = /INTERACTIVE_3D_READY = "([^"]+)"/.exec(smoke)![1]!;
-    expect(app("interactive3dStatus.ts")).toContain(`ready: "${ready}`);
     expect(app("documentWindow", "canvas", "Spin3dOverlayView.tsx")).toContain("data-spin3d-overlay");
-    expect(app("appMenu.ts")).toContain('"Interactive 3D');
+    expect(app("appMenu.ts")).toContain('"3D Workshop…"');
+    const panel = app("documentWindow", "workshop3d", "Workshop3dPanel.tsx");
+    for (const name of ['data-workshop3d-panel="browser"', "data-mode={show}", "aria-checked={value === show}", 'className="workshop3d-draw-view"',
+      'aria-label="Close 3D Workshop"']) {
+      expect(panel).toContain(name);
+    }
+    // Each mode the script chooses, and the 3D alone it expects a new model to open in.
+    for (const mode of [...smoke.matchAll(/\[data-mode="([^"]+)"\]/g)].map(match => match[1]!)) expect(panel).toContain(`["${mode}", "`);
+    expect(smoke).toContain('[data-mode="both"]');
+    expect(app("documentWindow", "workshop3d", "useWorkshop3d.ts")).toContain('ask = current ?? "3d";');
+    expect(app("documentWindow", "workshop3d", "Workshop3dLayer.tsx")).toContain("data-workshop3d-live={model.id}");
+    expect(app("model3d", "livePaint.ts")).toContain('{ "data-live-model3d": "model"');
+    const refused = /WORKSHOP_CANT_PULL = "([^"]+)"/.exec(smoke)![1]!;
+    expect(panel).toContain(refused);
+    expect(app("model3d", "liveModel.ts")).toContain(refused);
     const loading = /PLUGIN_LOADING = "\.([^"]+)"/.exec(smoke)![1]!;
     expect(app("webDemo", "demoPluginLoading.tsx")).toContain(`className="${loading}">Loading the NMR predictor…`);
     // The NMR panel's spectrum is drawn by NmrSpectrumBody, which LinkedFigureSpectrum renders for the NMR look.

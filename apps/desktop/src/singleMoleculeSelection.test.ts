@@ -1,5 +1,5 @@
 // The shared "is a single molecule selected?" check that Spin 3D, its conformer prefetch, 3D cleanup
-// and Interactive 3D read. A molecule selected with only its own marks counts as that molecule (a
+// and the 3D Workshop read. A molecule selected with only its own marks counts as that molecule (a
 // marquee around a charged molecule selects both); a selected mark the molecule cannot carry is named.
 import { describe, expect, it } from "vitest";
 import { applyPatch, applyPatches, type ChemDraftDocument } from "@chemdraft/chem-core";

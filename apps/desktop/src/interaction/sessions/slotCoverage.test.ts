@@ -441,7 +441,7 @@ describe("session slot coverage", () => {
   });
 
   it("every session family's ref is a gesture-shaped ref of the main window", () => {
-    expect(FAMILY_REFS).toHaveLength(28);
+    expect(FAMILY_REFS).toHaveLength(27);
     expect(missingFrom(corpus, FAMILY_REFS)).toEqual([]);
   });
 

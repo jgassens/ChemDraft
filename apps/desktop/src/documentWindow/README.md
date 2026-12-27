@@ -61,8 +61,8 @@ Each shipped split source appears once below; consult the manifests for individu
   [nativeFiles](files/nativeFiles.ts), [documentOpenStatus](files/documentOpenStatus.ts),
   [exportDialogResult](export/exportDialogResult.ts).
 - **Bridge, browser gates and 3D:** [agentBridgeHost](agentBridgeHost.ts),
-  [browserGates](browserGates.ts), [interactive3dWorkspaceModel](interactive3dWorkspaceModel.ts) (the
-  opt-in legacy window), [workshop3d](workshop3d/useWorkshop3d.ts) (the live 3D Workshop on the page).
+  [browserGates](browserGates.ts), [workshop3d](workshop3d/useWorkshop3d.ts) (the live 3D Workshop
+  on the page).
 
 ## Extension rules
 

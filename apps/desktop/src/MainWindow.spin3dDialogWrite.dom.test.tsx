@@ -17,7 +17,7 @@ import { dialogEnvelope, type DialogMessage, type DialogSnapshot } from "./dialo
 import { arrangeSelectedDocumentObjects, attachSpin3dModelFromConformer, createNativeSingleBondMolecule, createPhase4Document,
   selectDocumentObjects } from "./documentWorkflow";
 import { quatFromAxisAngle } from "./interaction/rotation3d";
-import { spin3dViewClosedByEditStatus } from "./interactive3dStatus";
+import { spin3dViewClosedByEditStatus } from "./spin3dStatus";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { MemoryStorage } from "./testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT } from "./window-manager";
@@ -25,8 +25,8 @@ import { DOM_COMMAND_EVENT } from "./window-manager";
 const native = vi.hoisted(() => ({ receive: undefined as ((delivery: DialogDelivery) => void) | undefined,
   snapshot: undefined as DialogSnapshot | undefined, publish: vi.fn(), close: vi.fn() }));
 // Records every close message the edit-close hook sets (it is batched with the action's own status).
-vi.mock("./interactive3dStatus", async original => {
-  const actual = await original<typeof import("./interactive3dStatus")>();
+vi.mock("./spin3dStatus", async original => {
+  const actual = await original<typeof import("./spin3dStatus")>();
   return { ...actual, spin3dViewClosedByEditStatus: vi.fn(actual.spin3dViewClosedByEditStatus) };
 });
 vi.mock("./dialogs/dialogTransport", () => ({ nativeDialogTransport: {

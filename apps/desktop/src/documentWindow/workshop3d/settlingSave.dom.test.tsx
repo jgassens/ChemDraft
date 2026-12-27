@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// A Save while a new 3D model settles writes the drawing without the new model; the model that finishes afterwards
+// A Save while a new 3D model settles writes the drawing without the new model; the model that finishes afterward
 // marks the document as changed, so closing asks, and the next Save writes it. Set up as
 // MainWindow.workshop3d.dom.test.tsx: the window itself, with the live model's engine and frames the test runs.
 import { invoke } from "@tauri-apps/api/core";

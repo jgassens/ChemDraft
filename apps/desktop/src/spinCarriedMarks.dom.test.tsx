@@ -28,7 +28,7 @@ vi.mock("./clipboard", async original => ({ ...await original<typeof import("./c
 // The desktop build embeds in a worker; stand in for it with the same seeded RDKit embed, so the
 // spun geometry (and so the drag that crowds the mark) is the same on every run.
 const conformerWorker = vi.hoisted(() => ({
-  generate: vi.fn(), prefetch: vi.fn(), warmup: vi.fn(), refineWorkspaceSeed: vi.fn(async () => ({ status: "skipped" as const }))
+  generate: vi.fn(), prefetch: vi.fn(), warmup: vi.fn()
 }));
 vi.mock("./conformerClient", async original => ({
   ...await original<typeof import("./conformerClient")>(), getConformerWorkerClient: () => conformerWorker

@@ -10,8 +10,8 @@
 // every transcript through the vendored WebAssembly module and gates it against all three release
 // natives' goldens at once with gateModuleTranscript: message order and every exact field; each
 // engine's own engine values; every atom of every coordinate frame and commit within the `module`
-// entry's b of bounds.json, and every energy within its be; the app's energy label equal wherever
-// the three natives' labels are, unless the module's energy is within be of theirs and its
+// entry's b of bounds.json, and every energy within its be; the energy readout equal wherever
+// the three natives' readouts are, unless the module's energy is within be of theirs and its
 // displayed number one step of the last displayed digit from theirs; and the timing markers in its
 // diagnostics equal to each native's (so the timing switch is honoured). It exits 1 on any problem.
 // For tests only: --candidate <dir> gates <dir>/<transcript>.jsonl (recorded module stdout) and
@@ -40,7 +40,6 @@ import {
   RELEASE_NATIVES,
   SWITCHES,
   TRANSCRIPTS,
-  appEnergyLabel,
   gateModuleTranscript,
   largestDifferences,
   measureBounds,
@@ -82,7 +81,6 @@ async function replayModule() {
   const uncovered = TRANSCRIPTS.map(({ name }) => name).filter((name) => !measured.includes(name));
   if (uncovered.length > 0) fail(`${boundsFile}: the natives' bounds were not measured over ${uncovered.join(", ")}.`);
   const moduleEngine = await moduleEngineValues();
-  const energyLabel = await appEnergyLabel();
   let failed = 0;
   let problemCount = 0;
   for (const entry of TRANSCRIPTS) {
@@ -122,7 +120,7 @@ async function replayModule() {
       diagnostics = result.stderr;
     }
     const problems = await gateModuleTranscript(entry.name, stdout, {
-      references, referenceDiagnostics, moduleDiagnostics: diagnostics, b, be, moduleEngine, energyLabel
+      references, referenceDiagnostics, moduleDiagnostics: diagnostics, b, be, moduleEngine
     });
     if (problems.length > 0) {
       for (const problem of problems) console.log(`::error::module ${problem.message}`);

@@ -1,4 +1,4 @@
-// A Spin 3D / Interactive 3D flatten stores the molecule's molfile (MoleculeObject.structure, saved in
+// A Spin 3D flatten stores the molecule's molfile (MoleculeObject.structure, saved in
 // the .chemdraft file) in the storage spelling: a typed "OH" or "NH2" is written as O or N with its
 // hydrogens, exactly as the hotkey atom is, so the stored copy and the live atoms name the same
 // molecule; so is a group the live atoms write out as one atom ("Me", a methyl carbon). The stereo

@@ -38,8 +38,7 @@ export type SessionFamilyId =
   | "resize-entry"
   | "art-style-preview"
   | "inspector-preview"
-  | "style-override-prompt"
-  | "spin-tug";
+  | "style-override-prompt";
 
 /** The fields of a slot value the registry reads. Every other field belongs to the gesture. */
 export interface SessionSlotValue {
@@ -109,8 +108,7 @@ export type PointerSessionFamilyId =
   | "mechanism-arrow"
   | "bezier-node"
   | "marquee"
-  | "lasso"
-  | "spin-tug";
+  | "lasso";
 
 /**
  * What a family takes part in. Membership lives here; the order of each ordered list lives only in

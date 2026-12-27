@@ -106,7 +106,12 @@ function ShowSwitch({ value, onChange }: { value: Model3dShow; onChange(show: Mo
       {MODES.map(([show, label], index) => (
         <button key={show} type="button" role="radio" aria-checked={value === show} data-mode={show}
           tabIndex={value === show || (!MODES.some(([mode]) => mode === value) && index === 0) ? 0 : -1}
-          className={value === show ? "active" : undefined} onKeyDown={event => arrows(event, index)} onClick={() => onChange(show)}>{label}</button>
+          className={value === show ? "active" : undefined} onKeyDown={event => arrows(event, index)}
+          onClick={event => {
+            onChange(show);
+            // A pointer's choice gives the keyboard back, so the next arrow moves the drawing (Enter and Space give 0).
+            if (event.detail > 0) event.currentTarget.blur();
+          }}>{label}</button>
       ))}
     </div>
   );

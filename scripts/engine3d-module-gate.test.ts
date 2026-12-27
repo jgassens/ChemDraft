@@ -13,14 +13,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { interactive3dEnergyLabel } from "../apps/desktop/src/documentWindow/interactive3dWorkspaceModel";
-import type { Engine3dWorkspaceSessionState } from "../apps/desktop/src/engine3dSidecar";
 import { Engine3DProtocolVersion } from "../packages/engine3d-api/src/index";
 import {
   BOUNDS_PATH,
   RELEASE_NATIVES,
   ROOT_DIR,
   TRANSCRIPTS,
+  energyReadout,
   gateModuleTranscript,
   moduleEngineValues,
   readGolden,
@@ -89,7 +88,7 @@ function gate(candidateDir: string, boundsFile?: string) {
 }
 
 const label = (message: Message) =>
-  interactive3dEnergyLabel({ energy: message.energy, forceField: message.forceField } as Engine3dWorkspaceSessionState);
+  energyReadout({ energy: message.energy, forceField: message.forceField });
 
 describe("the module parity gate CLI on a recorded candidate", () => {
   it("passes the Apple-silicon goldens with the module's engine values", { timeout: 120_000 }, () => {
@@ -216,8 +215,8 @@ describe("the energy label's rounding straddle", () => {
     messages[index] = nudged;
     const shownByHand = label(event)!.replace(/(\d)( kJ\/mol)$/, (_, digit, units) => `${(Number(digit) + 1) % 10}${units}`);
     expect(shownByHand).not.toBe(label(event));
-    const handLabel = (state: Engine3dWorkspaceSessionState) =>
-      state.forceField?.energy === nudged.forceField.energy ? shownByHand : interactive3dEnergyLabel(state);
+    const handLabel = (state: { energy?: number; forceField?: { energy?: number } }) =>
+      state.forceField?.energy === nudged.forceField.energy ? shownByHand : energyReadout(state);
 
     const inputs = gateInputs("structure43");
     const problems = await gateModuleTranscript("structure43", messages.map(message => JSON.stringify(message)), {
@@ -226,10 +225,10 @@ describe("the energy label's rounding straddle", () => {
     expect(problems.map((problem: { message: string }) => problem.message)).toEqual([
       `structure43 line ${index + 1} energyLabel: energy label ${JSON.stringify(shownByHand)}, ` +
       `where all three release natives show ${JSON.stringify(label(event))}; not a rounding straddle: ` +
-      `the app's label for the module's own energy is ${JSON.stringify(label(nudged))}`
+      `the gate's readout of the module's own energy is ${JSON.stringify(label(nudged))}`
     ]);
 
-    // The same candidate with the app's own label passes: the hand-changed label is the only problem.
+    // The same candidate with the gate's own readout passes: the hand-changed label is the only problem.
     expect(await gateModuleTranscript("structure43", messages.map(message => JSON.stringify(message)), {
       ...inputs, moduleDiagnostics: "", b: moduleBounds.b, be: moduleBounds.be, moduleEngine
     })).toEqual([]);

@@ -13,8 +13,7 @@
 // __fixtures__/r4-typed-ch3-et-cis-alkene.chemdraft) is a C=C whose left carbon carries a typed "CH3"
 // (upper) and a typed "Et" (lower) and whose right carbon carries a typed "CH3"; Copy As SMILES gives
 // C/C=C(\C)CC. Opening Spin 3D on it said, for 8 of 20 conformer seeds, "Couldn't open Spin 3D: the
-// C1=C2 double bond would change its E geometry in the generated conformer", and Interactive 3D (which
-// opens Spin 3D's conformer first) did not open either.
+// C1=C2 double bond would change its E geometry in the generated conformer".
 //
 // Why: at 5d193436 the conformer molfile wrote every typed label as the dummy "*", so the left alkene
 // carbon carried two "*" atoms. RDKit saw two identical ligands there, no E/Z, and ETKDG placed the
@@ -28,7 +27,7 @@
 // The second failing file, from Linux (__fixtures__/r4-pasted-et-right-cis-alkene.chemdraft, section (a2)),
 // is the same molecule pasted as SMILES and then typed, with Et and CH3 on the RIGHT alkene carbon and its
 // first bond running from the left methyl inward. The 5d193436 molfile refused it for 11 of the 20 seeds (42,
-// 1–5, 10–14), in Spin 3D and so in Interactive 3D. Section (b2) draws Et and CH3 on either alkene carbon
+// 1–5, 10–14). Section (b2) draws Et and CH3 on either alkene carbon
 // with aimed drags (every first bond, every stored direction, three typing orders, cis and trans) and (a3)
 // pastes cis and trans R4 in two spellings and types the labels in all six orders: on the 5d193436 molfile
 // every one of those 288 drawings was refused for some seeds (2880 of 5760 seed runs), and none is now.
@@ -45,8 +44,8 @@
 // conformer must pass every check the window runs before and while a 3D view is open:
 //   - Spin 3D open (`handleEmbedded`): `checkGeometry(embedded)`, else "Couldn't open Spin 3D: …";
 //   - Spin 3D refinement (`handleRefined`): `checkGeometry(refined)`, else it keeps the old geometry;
-//   - Interactive 3D: Spin 3D's open first, then the session's stereo gate (`checkGeometry(…, true)`,
-//     RDKit confirmation forced) on the workspace seed refinement and on the seed the engine embeds.
+//   - atom pulling, the 3D Workshop and Draw 3D View: the same shapes with RDKit confirmation forced
+//     (`checkGeometry(…, true)`).
 // One fragment throughout, so `computeSpinFragmentArrangement` leaves the coordinates as embedded.
 // Flatten runs what the window's release runs (flattenSpunMolecule with the RDKit reference, the
 // persisted model, the commit chemistry guard, assertSpin3dDocumentIdentity) at the overlay's opening
@@ -226,11 +225,11 @@ export function openRefusals(reference: Spin3dStereoReference, conformer: Confor
   if (spinOpen) refusals.push(`Couldn't open Spin 3D: ${spinOpen} in the generated conformer.`);
   const spinRefined = reference.checkGeometry(conformer.refined);
   if (spinRefined) refusals.push(`Spin 3D kept the previous geometry because ${spinRefined} during refinement.`);
-  // Interactive 3D seeds its session from Spin 3D's conformer; its stereo gate confirms with RDKit.
-  const workspaceSeed = reference.checkGeometry(conformer.refined, true);
-  if (workspaceSeed) refusals.push(`Interactive 3D: the refined workspace seed was rejected: ${workspaceSeed}`);
-  const sessionEmbed = reference.checkGeometry(conformer.embedded, true);
-  if (sessionEmbed) refusals.push(`Interactive 3D: the session's first coordinates were rejected: ${sessionEmbed}`);
+  // Atom pulling and Draw 3D View hold a shape to the confirmed check.
+  const confirmedRefined = reference.checkGeometry(conformer.refined, true);
+  if (confirmedRefined) refusals.push(`The confirmed check rejected the refined shape: ${confirmedRefined}`);
+  const confirmedEmbed = reference.checkGeometry(conformer.embedded, true);
+  if (confirmedEmbed) refusals.push(`The confirmed check rejected the embedded shape: ${confirmedEmbed}`);
   return refusals;
 }
 

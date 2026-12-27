@@ -403,7 +403,7 @@ describe("conformer worker client cancel", () => {
       client.generate("other", 2, OPTS, "auto", { ...noopHandlers(), onEmbedded: retried }, { sessionId: "spin:retry" });
     });
     client.generate("other", 2, OPTS, "auto", noopHandlers(onError), { sessionId: "spin:other" });
-    const seed = client.refineWorkspaceSeed("seed-mol", new Float64Array([0, 0, 0]));
+    const hydrogens = client.placeHydrogens("shape-mol", new Float64Array([0, 0, 0]));
     workers[0].emit({ id: 1, stage: "started" });
 
     cancel();
@@ -411,7 +411,7 @@ describe("conformer worker client cancel", () => {
 
     expect(onError).toHaveBeenCalledOnce();
     expect(onError).toHaveBeenCalledWith(expect.any(String), { workerCrashed: true });
-    await expect(seed).resolves.toEqual({ status: "failed" });
+    await expect(hydrogens).resolves.toEqual({ status: "failed", message: "conformer worker restarted to cancel another request" });
     expect(crashTraces).toEqual([]);
     expect(workers).toHaveLength(2);
     const retry = workers[1].posted.find((message) => message.kind === "generate");
@@ -681,98 +681,6 @@ describe("conformer worker client cancel", () => {
     vi.runAllTimers();
     expect(workers[0].terminated).toBe(false);
     expect(workers).toHaveLength(1);
-  });
-});
-
-describe("conformer worker client Workspace seed refinement timeout", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  function pool() {
-    const workers: FakeWorker[] = [];
-    const client = createConformerWorkerClient(() => {
-      const next = new FakeWorker();
-      workers.push(next);
-      return next as unknown as Worker;
-    })!;
-    return { client, workers };
-  }
-
-  it("terminates and replaces the worker when a started seed refinement times out", async () => {
-    const { client, workers } = pool();
-    client.warmup("auto");
-    const seed = client.refineWorkspaceSeed("seed-mol", new Float64Array([0, 0, 0]));
-    const id = workers[0].posted.at(-1)!.id;
-    workers[0].emit({ id, stage: "started" });
-
-    vi.advanceTimersByTime(3_000);
-    await expect(seed).resolves.toEqual({ status: "failed" });
-    expect(workers[0].posted.some((message) => message.kind === "cancel")).toBe(false);
-    expect(workers[0].terminated).toBe(false); // grace period, as for a generate cancel
-    vi.advanceTimersByTime(CONFORMER_CANCEL_GRACE_MS);
-
-    expect(workers[0].terminateCalls).toBe(1);
-    expect(workers).toHaveLength(2);
-    vi.runOnlyPendingTimers();
-    expect(workers[1].posted).toEqual([expect.objectContaining({ kind: "warmup", enginePreference: "auto" })]);
-    // A late reply from the old worker reaches nothing.
-    workers[0].emit({ id, stage: "refined", result: conformerResult("converged") });
-  });
-
-  it("keeps the worker when a started seed refinement ends within the grace period", async () => {
-    const { client, workers } = pool();
-    const seed = client.refineWorkspaceSeed("seed-mol", new Float64Array([0, 0, 0]));
-    const id = workers[0].posted.at(-1)!.id;
-    workers[0].emit({ id, stage: "started" });
-    vi.advanceTimersByTime(3_000);
-    await expect(seed).resolves.toEqual({ status: "failed" });
-    workers[0].emit({ id, stage: "refined", result: conformerResult("converged") });
-    vi.runAllTimers();
-    expect(workers[0].terminated).toBe(false);
-    expect(workers).toHaveLength(1);
-  });
-
-  it("only cancels a seed refinement that timed out before it started", async () => {
-    const { client, workers } = pool();
-    const seed = client.refineWorkspaceSeed("seed-mol", new Float64Array([0, 0, 0]));
-    const id = workers[0].posted.at(-1)!.id;
-
-    vi.advanceTimersByTime(3_000);
-    await expect(seed).resolves.toEqual({ status: "failed" });
-    expect(workers[0].posted.at(-1)).toEqual({ kind: "cancel", id });
-    workers[0].emit({ id, stage: "complete" }); // dropped from the worker's queue
-    vi.runAllTimers();
-    expect(workers[0].terminated).toBe(false);
-    expect(workers).toHaveLength(1);
-  });
-
-  it("terminates when a timed-out seed refinement's started crosses its cancel", async () => {
-    const { client, workers } = pool();
-    const seed = client.refineWorkspaceSeed("seed-mol", new Float64Array([0, 0, 0]));
-    const id = workers[0].posted.at(-1)!.id;
-    vi.advanceTimersByTime(3_000);
-    await expect(seed).resolves.toEqual({ status: "failed" });
-    workers[0].emit({ id, stage: "started" });
-    vi.advanceTimersByTime(CONFORMER_CANCEL_GRACE_MS);
-    expect(workers[0].terminateCalls).toBe(1);
-    expect(workers).toHaveLength(2);
-  });
-
-  it("does not stop a seed refinement that finished before the timeout", async () => {
-    const { client, workers } = pool();
-    const seed = client.refineWorkspaceSeed("seed-mol", new Float64Array([0, 0, 0]));
-    const id = workers[0].posted.at(-1)!.id;
-    workers[0].emit({ id, stage: "started" });
-    workers[0].emit({ id, stage: "refined", result: conformerResult("converged") });
-    await expect(seed).resolves.toEqual({ status: "refined", coords: expect.any(Float64Array) });
-    vi.runAllTimers();
-    expect(workers[0].terminated).toBe(false);
-    expect(workers[0].posted.some((message) => message.kind === "cancel")).toBe(false);
   });
 });
 

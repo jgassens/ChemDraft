@@ -81,7 +81,7 @@ describe("maybeShowMacos14Notice", () => {
     expect(prompts[0]).toBe(MACOS14_NOTICE_PROMPT);
     expect(prompts[0]).toMatchObject({ kind: "info", owner: "document", choices: [{ label: "OK", cancel: true }] });
     expect(prompts[0]!.message).toContain("macOS 14");
-    expect(prompts[0]!.message).toContain("Interactive 3D");
+    expect(prompts[0]!.message).toContain("3D features included");
     expect(prompts[0]!.message).toContain("This version of ChemDraft keeps working");
   });
 

@@ -1,13 +1,13 @@
-// The Interactive 3D request builder spells a condensed label that names one heavy element and its
-// hydrogens ("OH", "NH2") as that element, exactly as every other molfile reader in the app does, and
-// leaves every other label as the dummy "*" with the writer's warning. Spelling never adds an atom:
-// molfile index i is still molecule.atoms[i], so atomIdByMolfileIndex stays one-to-one.
+// The 3D engines' molfile (`serializeEngine3dMolfile`) spells a condensed label that names one heavy
+// element and its hydrogens ("OH", "NH2") as that element, exactly as every other molfile reader in the
+// app does, and leaves every other label as the dummy "*" with the writer's warning. Spelling never adds
+// an atom: molfile line i is still molecule.atoms[i], so an engine's coordinates map straight back.
 import { UnknownBondOrderError, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { ensureOclResources, generate3DConformerProgressive as oclGenerate } from "@chemdraft/ocl-adapter";
 import { ensureRdkit, generate3DConformerProgressive as rdkitGenerate, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createEngine3dSessionInputFromMolecule, serializeEngine3dMolfile } from "./engine3dSidecar";
+import { serializeEngine3dMolfile } from "./engine3dSidecar";
 import { serializeSpin3dStoredMolfile } from "./interaction/spin3dStereo";
 
 function atom(id: string, element: string, x: number, y: number): MoleculeAtom {
@@ -32,7 +32,7 @@ export function molfileAtomRows(molfile: string): { symbol: string; valence: num
   return lines.slice(4, 4 + count).map(line => ({ symbol: line.slice(31, 34).trim(), valence: Number(line.slice(48, 51)) }));
 }
 
-describe("createEngine3dSessionInputFromMolecule spells condensed labels", () => {
+describe("serializeEngine3dMolfile spells condensed labels", () => {
   // HO-C-C(-NH2)-C-C(-Xyz)-C-CO2H, the labels interleaved with carbons in atom order, so a shifted
   // index would put the wrong symbol at every later position.
   const atoms = [
@@ -52,14 +52,11 @@ describe("createEngine3dSessionInputFromMolecule spells condensed labels", () =>
     bond("b7", "a-c4", "a-c5"), bond("b8", "a-c5", "a-co2h")
   ];
 
-  it("writes OH as O and NH2 as N with their hydrogens, keeps one molfile atom per drawn atom, and maps each back", () => {
+  it("writes OH as O and NH2 as N with their hydrogens, and keeps one molfile atom per drawn atom, in drawn order", () => {
     const warnings: string[] = [];
-    const input = createEngine3dSessionInputFromMolecule(molecule(atoms, bonds), { warnings });
-    const rows = molfileAtomRows(input.molfile);
+    const rows = molfileAtomRows(serializeEngine3dMolfile(molecule(atoms, bonds), warnings));
     // One molfile atom per drawn atom: spelling adds no explicit hydrogen atom and no heavy atom.
     expect(rows).toHaveLength(atoms.length);
-    expect(input.atomIdByMolfileIndex).toEqual(atoms.map(a => a.id));
-    expect(new Set(input.atomIdByMolfileIndex).size).toBe(atoms.length);
     // Each index carries its own atom's symbol, so no later atom shifted.
     expect(rows.map(row => row.symbol)).toEqual(["O", "C", "C", "N", "C", "C", "*", "C", "*"]);
     // The hydrogens ride on the explicit valence: bond orders plus the stated hydrogens.
@@ -72,8 +69,6 @@ describe("createEngine3dSessionInputFromMolecule spells condensed labels", () =>
     expect(warnings.filter(message => /"OH"|"NH2"/.test(message))).toEqual([]);
     expect(warnings).toContainEqual(expect.stringMatching(/^Atom label "Xyz" is not an element symbol; written as a dummy atom \(\*\)/));
     expect(warnings).toContainEqual(expect.stringMatching(/^Atom label "CO2H" is not an element symbol; written as a dummy atom \(\*\)/));
-    // The graph signature still reads the drawn labels, so the session's identity is unchanged.
-    expect(input.graphSignature).toContain("OH");
   });
 
   it("writes a typed OH just as an 'o'-hotkey O is read: O with one hydrogen", () => {
@@ -81,8 +76,8 @@ describe("createEngine3dSessionInputFromMolecule spells condensed labels", () =>
       [atom("c1", "C", 0, 0), atom("c2", "C", 40, 0), atom("o", oxygen, 80, 0)],
       [bond("b1", "c1", "c2"), bond("b2", "c2", "o")]
     );
-    const typed = molfileAtomRows(createEngine3dSessionInputFromMolecule(ethanol("OH")).molfile);
-    const hotkey = molfileAtomRows(createEngine3dSessionInputFromMolecule(ethanol("O")).molfile);
+    const typed = molfileAtomRows(serializeEngine3dMolfile(ethanol("OH")));
+    const hotkey = molfileAtomRows(serializeEngine3dMolfile(ethanol("O")));
     expect(typed[2].symbol).toBe("O");
     expect(hotkey[2].symbol).toBe("O");
     // The hotkey O has no valence field, so a reader gives it its default valence of 2: one bond and
@@ -107,15 +102,12 @@ describe("createEngine3dSessionInputFromMolecule spells condensed labels", () =>
         [atom("c1", "C", 0, 0), atom("c2", "C", 40, 0), atom("x", endAtom, 80, 0)],
         [bond("b1", "c1", "c2"), bond("b2", "c2", "x")]
       );
-      const typed = createEngine3dSessionInputFromMolecule(ethanolLike(label));
-      const hotkey = createEngine3dSessionInputFromMolecule(ethanolLike(element));
-      const t = blocks(typed.molfile);
-      const h = blocks(hotkey.molfile);
+      const t = blocks(serializeEngine3dMolfile(ethanolLike(label)));
+      const h = blocks(serializeEngine3dMolfile(ethanolLike(element)));
       expect(t.atoms.map(line => line.slice(31, 34).trim())).toEqual(["C", "C", element]);
       expect(t.atoms).toEqual(h.atoms);
       expect(t.bonds).toEqual(h.bonds);
       expect(t.bonds).toHaveLength(2);
-      expect(typed.atomIdByMolfileIndex).toEqual(hotkey.atomIdByMolfileIndex);
     }
   });
 });
@@ -124,7 +116,7 @@ describe("createEngine3dSessionInputFromMolecule spells condensed labels", () =>
 // Both 3D views send the storage spelling a flatten keeps (`serializeEngine3dMolfile`)
 // ---------------------------------------------------------------------------------------------
 
-describe("Interactive 3D sends the molfile Spin 3D sends", () => {
+describe("the 3D engines are sent the spelling a flatten keeps", () => {
   beforeAll(async () => {
     installNodeRdkitModuleLoader();
     await ensureRdkit();
@@ -150,21 +142,18 @@ describe("Interactive 3D sends the molfile Spin 3D sends", () => {
   it("writes a typed Me as its carbon (not the dummy) and names no label, like Spin 3D", () => {
     const methyl = ethaneWith("Me");
     const warnings: string[] = [];
-    const input = createEngine3dSessionInputFromMolecule(methyl, { warnings });
-    expect(molfileAtomRows(input.molfile).map(row => row.symbol)).toEqual(["C", "C", "C"]);
-    expect(input.atomIdByMolfileIndex).toEqual(["c1", "c2", "x"]);
+    const molfile = serializeEngine3dMolfile(methyl, warnings);
+    expect(molfileAtomRows(molfile).map(row => row.symbol)).toEqual(["C", "C", "C"]);
     expect(warnings).toEqual([]);
-    expect(input.molfile).toBe(serializeEngine3dMolfile(methyl));
-    expect(input.molfile).toBe(serializeSpin3dStoredMolfile(methyl));
-    expect(input.format).toBe("molfile-v2000");
+    expect(molfile).toBe(serializeSpin3dStoredMolfile(methyl));
+    expect(molfile.split("\n")[3]).toContain("V2000");
   });
 
   it.each([["Ac", "acetyl"], ["Pr", "n-propyl"], ["Ts", "p-toluenesulfonyl (tosyl)"]])(
     "writes a bonded typed %s as the dummy atom (%s), never the element, and names it", (label, group) => {
       const warnings: string[] = [];
-      const input = createEngine3dSessionInputFromMolecule(ethaneWith(label), { warnings });
-      expect(molfileAtomRows(input.molfile).map(row => row.symbol)).toEqual(["C", "C", "*"]);
-      expect(input.atomIdByMolfileIndex).toEqual(["c1", "c2", "x"]);
+      const molfile = serializeEngine3dMolfile(ethaneWith(label), warnings);
+      expect(molfileAtomRows(molfile).map(row => row.symbol)).toEqual(["C", "C", "*"]);
       expect(warnings).toEqual([expect.stringContaining(
         `Atom label "${label}" stands for a group here (the live structure reads it as the ${group} group, not the element ${label})`)]);
     });
@@ -172,7 +161,7 @@ describe("Interactive 3D sends the molfile Spin 3D sends", () => {
   it("still writes an Ac from a structure file (no labelLiteral) as actinium", () => {
     const fromFile = molecule([atom("c1", "C", 0, 0), atom("c2", "C", 40, 0), atom("x", "Ac", 80, 0)],
       [bond("b1", "c1", "c2"), bond("b2", "c2", "x")]);
-    expect(molfileAtomRows(createEngine3dSessionInputFromMolecule(fromFile).molfile).map(row => row.symbol)).toEqual(["C", "C", "Ac"]);
+    expect(molfileAtomRows(serializeEngine3dMolfile(fromFile)).map(row => row.symbol)).toEqual(["C", "C", "Ac"]);
   });
 
   // Each overfills its one heavy element. Spelled, the explicit valence would be one RDKit refuses (so RDKit's
@@ -186,23 +175,22 @@ describe("Interactive 3D sends the molfile Spin 3D sends", () => {
 
   it.each(overfilled)("sends an overfilled typed label (%s) as the dummy atom with an honest warning", async (_name, drawn, message) => {
     const warnings: string[] = [];
-    const input = createEngine3dSessionInputFromMolecule(drawn, { warnings });
-    const rows = molfileAtomRows(input.molfile);
+    const molfile = serializeEngine3dMolfile(drawn, warnings);
+    const rows = molfileAtomRows(molfile);
     // One molfile atom per drawn atom, in drawn order; the label is the dummy, its neighbours unchanged.
     expect(rows.map(row => row.symbol)).toEqual(["C", "C", "*"]);
-    expect(input.atomIdByMolfileIndex).toEqual(drawn.atoms.map(a => a.id));
     expect(warnings).toEqual([expect.stringContaining(message)]);
     expect(warnings[0]).toContain("written as a dummy atom (*)");
     expect(warnings[0]).toContain("Flatten remains blocked until the label is fixed.");
     expect(warnings.join(" ")).not.toMatch(/RDKit|unavailable|OpenChemLib/i);
-    // Spin 3D writes the very same text.
-    expect(serializeEngine3dMolfile(drawn)).toBe(input.molfile);
+    // The same text whether or not warnings are asked for.
+    expect(serializeEngine3dMolfile(drawn)).toBe(molfile);
     // RDKit reads it (no fallback), and RDKit and the OpenChemLib fallback the conformer worker uses both embed it.
-    expect(await rdkitReads(input.molfile)).toBe(true);
-    const rdkit = await rdkitGenerate({ molfile: input.molfile, originalAtomCount: drawn.atoms.length }, { seed: 42, optimize: "none" });
+    expect(await rdkitReads(molfile)).toBe(true);
+    const rdkit = await rdkitGenerate({ molfile, originalAtomCount: drawn.atoms.length }, { seed: 42, optimize: "none" });
     expect(rdkit.embedded.embed.status).toBe("ok");
     expect(rdkit.embedded.mapping.coords3dByOriginalAtom).toHaveLength(3 * drawn.atoms.length);
-    const ocl = await oclGenerate({ molfile: input.molfile, originalAtomCount: drawn.atoms.length }, { seed: 42, optimize: "none" });
+    const ocl = await oclGenerate({ molfile, originalAtomCount: drawn.atoms.length }, { seed: 42, optimize: "none" });
     expect(ocl.embedded.embed.status).toBe("ok");
     expect(ocl.embedded.mapping.coords3dByOriginalAtom).toHaveLength(3 * drawn.atoms.length);
   });
@@ -291,7 +279,6 @@ describe("Interactive 3D sends the molfile Spin 3D sends", () => {
     // The canvas does not flag a dative NH3, so the warning gives no "fix the label" advice; the writer's dative note stays.
     expect(warnings.join(" ")).not.toContain("Fix the label");
     expect(warnings).toContainEqual(expect.stringContaining("V2000 has no coordination bond type"));
-    expect(createEngine3dSessionInputFromMolecule(drawn).molfile).toBe(molfile);
     await rdkitEmbeds(molfile, drawn.atoms.length);
   });
 
@@ -305,7 +292,6 @@ describe("Interactive 3D sends the molfile Spin 3D sends", () => {
       "3D engine's molfile writes its dative bond as single; written as a dummy atom (*), so the 3D engine places it without its hydrogens.");
     // Spin 3D can flatten this drawing (`supportedDativeContact`), so nothing says it is blocked.
     expect(warnings.join(" ")).not.toContain("Flatten remains blocked");
-    expect(createEngine3dSessionInputFromMolecule(drawn).molfile).toBe(molfile);
     await rdkitEmbeds(molfile, drawn.atoms.length);
   });
 
@@ -416,16 +402,15 @@ describe("Interactive 3D sends the molfile Spin 3D sends", () => {
         donor ? dashed("b4", "x", "p") : dashed("b4", "p", "x"), ...(second ? [dashed("b5", "y", "c1")] : [])]
     );
     const warnings: string[] = [];
-    const input = createEngine3dSessionInputFromMolecule(drawn, { warnings });
-    expect(input.molfile).toBe(golden.join("\n"));
-    expect(input.format).toBe("molfile-v2000");
-    expect(molfileAtomRows(input.molfile).filter(row => row.symbol === "*")).toHaveLength(second ? 2 : 1);
+    const molfile = serializeEngine3dMolfile(drawn, warnings);
+    expect(molfile).toBe(golden.join("\n"));
+    expect(molfileAtomRows(molfile).filter(row => row.symbol === "*")).toHaveLength(second ? 2 : 1);
     // Only a drawing Spin 3D can flatten drops the "blocked" sentence.
     expect(warnings.join(" ").includes("Flatten remains blocked until the label is fixed.")).toBe(second);
   });
 
   it("refuses an unknown-order bond, as before", () => {
     const unknown = molecule([atom("c1", "C", 0, 0), atom("c2", "C", 40, 0)], [bond("b1", "c1", "c2", "unknown")]);
-    expect(() => createEngine3dSessionInputFromMolecule(unknown)).toThrow(UnknownBondOrderError);
+    expect(() => serializeEngine3dMolfile(unknown)).toThrow(UnknownBondOrderError);
   });
 });

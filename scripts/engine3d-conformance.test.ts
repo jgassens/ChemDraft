@@ -1,7 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { interactive3dEnergyLabel } from "../apps/desktop/src/documentWindow/interactive3dWorkspaceModel";
-import type { Engine3dWorkspaceSessionState } from "../apps/desktop/src/engine3dSidecar";
 import { Engine3DProtocolVersion } from "../packages/engine3d-api/src/index";
 import {
   BOUNDS_PATH,
@@ -12,6 +10,7 @@ import {
   STEREO_PULL_REACH,
   TRANSCRIPTS,
   compareTranscripts,
+  energyReadout,
   goldenPath,
   inputPath,
   largestDifferences,
@@ -70,13 +69,7 @@ function edited(edit: (messages: Message[]) => void): Message[] {
 
 const at = (messages: Message[], line: number) => messages[line - 1] as Record<string, any>;
 
-function session(energy: number): Engine3dWorkspaceSessionState {
-  return {
-    processSessionId: "conformance", requestSerial: 0, coordinateRevision: 0, closed: false, exited: false,
-    selectedAtomIds: [], warnings: [], errors: [],
-    forceField: { name: "UFF", status: "running", energy, energyUnits: "kJ/mol" }
-  };
-}
+const reading = (energy: number) => ({ forceField: { name: "UFF", status: "running", energy, energyUnits: "kJ/mol" } });
 
 describe("transcript comparison", () => {
   it("finds no problems in identical transcripts", () => {
@@ -195,9 +188,20 @@ describe("transcript comparison", () => {
       .toEqual(["energy"]);
   });
 
-  it("formats energies through the app's own label: 3 decimals", () => {
-    expect(interactive3dEnergyLabel(session(12.3451))).toBe(interactive3dEnergyLabel(session(12.3454)));
-    expect(interactive3dEnergyLabel(session(12.3451))).not.toBe(interactive3dEnergyLabel(session(12.3461)));
+  it("compares energies as a readout: 3 decimals, exponential from 10000", () => {
+    expect(energyReadout(reading(12.3451))).toBe(energyReadout(reading(12.3454)));
+    expect(energyReadout(reading(12.3451))).not.toBe(energyReadout(reading(12.3461)));
+    expect(energyReadout(reading(12345.6789))).toBe("UFF running · 1.235e+4 kJ/mol");
+    expect(energyReadout({ forceField: { name: "UFF", status: "failed", energy: Number.NaN } })).toBe("UFF failed");
+    expect(energyReadout({ energy: 4.25 })).toBe("Energy 4.250");
+    expect(energyReadout({})).toBeUndefined();
+  });
+
+  it("reads no number from a refused step: its energy is not the kept shape's", () => {
+    for (const energy of [-12.5, 0, 280.742, undefined]) {
+      expect(energyReadout({ energy: 99, forceField: { name: "UFF", status: "guarded", energy, energyUnits: "kJ/mol" } }))
+        .toBe("UFF step refused · energy not shown for this shape");
+    }
   });
 
   it("measures the largest per-atom distance and energy difference", () => {

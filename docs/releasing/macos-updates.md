@@ -256,7 +256,7 @@ instructions open. The owner installs Rosetta on Apple silicon. Install an arm64
 with deployment compatibility for the declared minimum macOS 11.0). Intel builds
 obtain the pinned JDK automatically unless `JAVA_HOME` explicitly supplies one.
 
-1. Run the Interactive 3D module smokes. The 3D engine is the WebAssembly module committed in
+1. Run the 3D engine module smokes. The 3D engine is the WebAssembly module committed in
    `packages/avogadro3d-adapter` (the same bytes on every platform), so there is nothing native to
    build for it:
 
@@ -388,7 +388,7 @@ before notarization/stapling has finalized the DMG bytes.
 `.github/workflows/macos-intel-smoke.yml` is an advisory, unsigned job on
 `macos-15-intel`, dispatched manually or for relevant PRs. It asserts x86_64,
 uses the pinned Rust toolchain and x64 Temurin 21, builds/smokes OPSIN, runs the
-three Interactive 3D module smokes and the module handshake check, builds an app without a DMG,
+three 3D engine module smokes and the module handshake check, builds an app without a DMG,
 and runs the release gate.
 The job is not a required check;
 branch protection is managed separately. It has no signing/notarization secrets.

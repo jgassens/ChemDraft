@@ -13,7 +13,6 @@ import { parsePluginPanelWindowId } from "./plugins/panelBridge";
 import { forwardPluginPanelEditHistoryCommand } from "./plugins/panelShortcutForward";
 import { acknowledgeFirstPaintOnce } from "./paletteFirstPaint";
 import { runShortcutDefaultMigration } from "./shortcutDefaultMigration";
-import { WEB_DEMO } from "./webDemo/flag";
 
 // The document window mounts only after the one-time shortcut-default migration has resolved the
 // scheme and put it in the webview cache (or, where it must not persist, in memory for this launch),
@@ -147,7 +146,7 @@ function secondaryWindowContent(): ReactElement | undefined {
 function isWorkshop3dPanelRoute(): boolean {
   const pluginPanelId = pluginPanelRouteId();
   const identity = pluginPanelId ? parsePluginPanelWindowId(pluginPanelId) : undefined;
-  return !WEB_DEMO && identity?.pluginId === "core.workshop3d" && identity.panelId === "settings";
+  return identity?.pluginId === "core.workshop3d" && identity.panelId === "settings";
 }
 
 function pluginPanelRouteId(): string | undefined {

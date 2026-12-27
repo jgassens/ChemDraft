@@ -15,7 +15,7 @@ import { analysisFacingStructure, copyAsMolfile, applyNativeMoleculeEngineRelayo
 import { MainWindow, spin3dPrefetchMolfile } from "./MainWindow";
 import { AGENT_BRIDGE_GLOBAL_NAME, type ChemDraftAgentBridge } from "./agentBridge";
 import * as flattenStereoPolicy from "./spin3dFlattenStereoPolicy";
-import { createEngine3dSessionInputFromMolecule } from "./engine3dSidecar";
+import { serializeEngine3dMolfile } from "./engine3dSidecar";
 import { pluginFacingStructure } from "./plugins/selectionSnapshot";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 
@@ -49,11 +49,11 @@ function selectedDocument(molecule: MoleculeObject) {
 }
 
 describe("unknown-order bonds at app boundaries", () => {
-  it("skips speculative Spin work and refuses sidecar input with the bond ids", () => {
+  it("skips speculative Spin work and refuses the engine molfile with the bond ids", () => {
     const molecule = unknownMolecule();
     expect(spin3dPrefetchMolfile(molecule)).toBeUndefined();
-    expect(() => createEngine3dSessionInputFromMolecule(molecule)).toThrow(UnknownBondOrderError);
-    expect(() => createEngine3dSessionInputFromMolecule(molecule)).toThrow("Bonds b3, b7 have an unknown bond order.");
+    expect(() => serializeEngine3dMolfile(molecule)).toThrow(UnknownBondOrderError);
+    expect(() => serializeEngine3dMolfile(molecule)).toThrow("Bonds b3, b7 have an unknown bond order.");
   });
 
   it("returns an analysis refusal instead of an engine input, even with a stored known-order SMILES", () => {

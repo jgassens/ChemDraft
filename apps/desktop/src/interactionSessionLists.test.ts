@@ -1015,21 +1015,20 @@ const extract = {
 
   /**
    * What lets a lost capture proceed: the top-level `&&` terms of the `.some(ref => ...)` body, and the
-   * two `||` terms after `heldElsewhere` in its `if`, trimmed, collapsed, outer parentheses removed.
+   * `||` term after `heldElsewhere` in its `if`, trimmed, collapsed, outer parentheses removed.
    * Scaffolding, kept: this code stays handwritten in the stage 2 design. c00UndoLabels.dom.test.ts and
    * graphicPathEdit.dom.test.ts cover the other-pointer and still-captured conditions;
-   * MainWindow.spin3d.dom.test.tsx covers the two Spin conditions. Kept when the 20-slot comparison moves
+   * MainWindow.spin3d.dom.test.tsx covers the Spin condition. Kept when the 20-slot comparison moves
    * to the registry.
    */
-  lostCaptureConditions(text: string): { heldElsewhereConjuncts: string[]; spinRotation: string; queuedSpinPress: string } {
+  lostCaptureConditions(text: string): { heldElsewhereConjuncts: string[]; spinRotation: string } {
     const label = "EXPECTED_LOST_CAPTURE_CONDITIONS";
     const { guard, conjuncts } = lostCaptureEffect(text, label);
-    const [, spin, press, ...extra] = chain(guard.expression, ts.SyntaxKind.BarBarToken);
-    if (!spin || !press || extra.length || !ts.isParenthesizedExpression(spin) || !ts.isParenthesizedExpression(press)) trailing(label);
+    const [, spin, ...extra] = chain(guard.expression, ts.SyntaxKind.BarBarToken);
+    if (!spin || extra.length || !ts.isParenthesizedExpression(spin)) trailing(label);
     return {
       heldElsewhereConjuncts: conjuncts.map(nodeText),
-      spinRotation: nodeText(spin.expression),
-      queuedSpinPress: nodeText(press.expression)
+      spinRotation: nodeText(spin.expression)
     };
   }
 };
@@ -1126,7 +1125,7 @@ describe("interaction session lists", () => {
     expect(extract.modifierHintChain(corpus)).toEqual(EXPECTED_MODIFIER_HINT_CHAIN);
   });
 
-  it("Undo and Redo refuse while any of twenty gestures is held", () => {
+  it("Undo and Redo refuse while any of nineteen gestures is held", () => {
     expect(extract.historyHeldGestures(corpus)).toEqual([...EXPECTED_HISTORY_HELD_GESTURES]);
   });
 
@@ -1135,7 +1134,7 @@ describe("interaction session lists", () => {
     expect(extract.historyRegionTerms(corpus)).toEqual([...HISTORY_GUARD_REGION_TERMS]);
   });
 
-  it("a lost capture defers to any of twenty gestures held on another pointer, and to the two Spin holds", () => {
+  it("a lost capture defers to any of nineteen gestures held on another pointer, and to a Spin rotation", () => {
     expect(extract.lostCaptureHeldGestures(corpus)).toEqual([...EXPECTED_LOST_CAPTURE_HELD_GESTURES]);
     // Lost capture states its own pointer and capture tests; it does not reuse the Undo / Redo predicate.
     expect(extract.lostCaptureConditions(corpus)).toEqual(EXPECTED_LOST_CAPTURE_CONDITIONS);
@@ -1320,7 +1319,7 @@ describe("interaction session list extractors on mutated source", () => {
   });
 
   it("rejects a hover guard without the registry hover term", () => {
-    const mutated = replaceOnce(corpus, REDERIVE, "interactionSessions.holdsHover()) return;", "spin3dTugDragRef.current) return;");
+    const mutated = replaceOnce(corpus, REDERIVE, "interactionSessions.holdsHover()) return;", "tapeMeasureDragRef.current) return;");
     expect(rejection(() => extract.hoverRehitBlockers(mutated))).toBe("EXPECTED_HOVER_REHIT_BLOCKERS: registry term");
   });
 

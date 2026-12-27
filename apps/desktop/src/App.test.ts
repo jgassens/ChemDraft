@@ -2078,11 +2078,11 @@ describe("ChemDraft desktop shell", () => {
     expect(effect).toContain('hot?.off?.("vite:afterUpdate", onHotUpdate)');
   });
 
-  it("stops Spin 3D and Interactive 3D on a metal instead of returning a made-up shape", () => {
+  it("stops Spin 3D on a metal instead of returning a made-up shape", () => {
     // MMFF has no parameters outside the organic set and refuses outright; UFF runs on anything and
     // returns coordination geometry that is not worth having (a gold thiolate "converged" with its
-    // two Au–S bonds 1.4 and 3.7 Å long). Both commands check before they start, and the check
-    // comes BEFORE any conformer work — including reopening a model stored by an earlier build.
+    // two Au–S bonds 1.4 and 3.7 Å long). The check comes BEFORE any conformer work — including
+    // reopening a model stored by an earlier build.
     const spinStart = mainWindowSource.indexOf("stage: \"spin.command\"");
     const spinGuard = mainWindowSource.indexOf("nativeMoleculeUnmodeledMetalElements(molecule)", spinStart);
     const spinConformer = mainWindowSource.indexOf("Generating 3D conformer…", spinStart);
@@ -2090,12 +2090,6 @@ describe("ChemDraft desktop shell", () => {
     expect(spinGuard).toBeGreaterThan(-1);
     expect(spinGuard).toBeLessThan(spinReopen);
     expect(spinGuard).toBeLessThan(spinConformer);
-
-    const interactiveStart = mainWindowSource.indexOf("const openInteractive3dWorkspace");
-    const interactiveGuard = mainWindowSource.indexOf("nativeMoleculeUnmodeledMetalElements(object)", interactiveStart);
-    const interactiveSidecar = mainWindowSource.indexOf("readEngine3dSidecarStatus()", interactiveStart);
-    expect(interactiveGuard).toBeGreaterThan(-1);
-    expect(interactiveGuard).toBeLessThan(interactiveSidecar);
   });
 
   it("routes desktop copy and cut through the native pasteboard, not the WebKit DataTransfer", () => {

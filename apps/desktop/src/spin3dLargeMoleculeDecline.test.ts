@@ -1,15 +1,15 @@
-// Both 3D views send their engines one V2000 molfile (`serializeEngine3dMolfile`), and V2000 holds at most 999
+// The 3D views send their engines one V2000 molfile (`serializeEngine3dMolfile`), and V2000 holds at most 999
 // atoms and 999 bonds. Up to 5d193436 the V2000 writer refused a larger molecule, so Spin 3D said
 // "3D spin unavailable: V2000 supports at most 999 atoms and 999 bonds (got N atoms, M bonds)." before any embed.
 // The engine molfile then switched to V3000 past 999, which let such a molecule through to a slow embed whose
 // typed-label dummies cannot be numbered apart (RDKit's V3000 reader drops `MASS=` on a "*"), so the conformer
 // engine could again place two different typed groups either way round. The limit is back: the engine molfile
-// refuses it with the writer's own wording, and both views decline it up front (MainWindow; the window-level
-// wording is pinned in MainWindow.interactive3dRefusal.dom.test.tsx).
+// refuses it with the writer's own wording, and the views decline it up front (MainWindow; the window-level
+// wording is pinned in MainWindow.spin3dRefusal.dom.test.tsx).
 import type { MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it } from "vitest";
 import {
-  createEngine3dSessionInputFromMolecule, ENGINE3D_MOLFILE_MAX_COUNT, engine3dMoleculeSizeLimitReason, serializeEngine3dMolfile
+  ENGINE3D_MOLFILE_MAX_COUNT, engine3dMoleculeSizeLimitReason, serializeEngine3dMolfile
 } from "./engine3dSidecar";
 import { serializeSpin3dStoredMolfile } from "./interaction/spin3dStereo";
 import { spin3dPrefetchMolfile } from "./MainWindow";
@@ -57,7 +57,6 @@ describe("the 3D views' size limit", () => {
       expect(counts.endsWith(" V2000")).toBe(true);
       expect(Number(counts.slice(0, 3))).toBe(999);
       expect(Number(counts.slice(3, 6))).toBe(fits.bonds.length);
-      expect(createEngine3dSessionInputFromMolecule(fits).format).toBe("molfile-v2000");
     }
   });
 
@@ -75,11 +74,10 @@ describe("the 3D views' size limit", () => {
     expect(engine3dMoleculeSizeLimitReason(dangling)).toBeUndefined();
   });
 
-  it("refuses the engine molfile past the limit, for Spin 3D's request and prefetch and Interactive 3D's session, never writing V3000", () => {
+  it("refuses the engine molfile past the limit, for Spin 3D's request and prefetch, never writing V3000", () => {
     const large = chain(1001);
     const reason = limit(1001, 1000);
     expect(() => serializeEngine3dMolfile(large)).toThrow(reason);
-    expect(() => createEngine3dSessionInputFromMolecule(large)).toThrow(reason);
     // The speculative prefetch throws the same; the window's prefetch timer catches it and sends nothing.
     expect(() => spin3dPrefetchMolfile(large)).toThrow(reason);
     // The warnings a caller passes stay empty: nothing was written.

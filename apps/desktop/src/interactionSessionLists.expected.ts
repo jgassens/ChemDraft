@@ -88,8 +88,8 @@ export const EXPECTED_TAB_DIRECT_CLEARS = [
 /**
  * The slots without a pointer: the tab cleanup sends each back to its idle value in one loop over the
  * registry's families (S2-06). Before that, `pathArtDrawRef` and `moleculeStyleOverridePromptRef` were
- * reset by a statement of their own; the other five were already left idle by the typed-entry, preview
- * and Spin cancels that run earlier in the cleanup. In registry order.
+ * reset by a statement of their own; the other four were already left idle by the typed-entry and preview
+ * cancels that run earlier in the cleanup. In registry order.
  */
 export const EXPECTED_TAB_NON_POINTER_RESETS = [
   "pathArtDrawRef",
@@ -97,8 +97,7 @@ export const EXPECTED_TAB_NON_POINTER_RESETS = [
   "objectResizeInputRef",
   "artStylePreviewRef",
   "moleculeInspectorPreviewRef",
-  "moleculeStyleOverridePromptRef",
-  "spin3dTugDragRef"
+  "moleculeStyleOverridePromptRef"
 ] as const;
 
 /**
@@ -198,8 +197,7 @@ export const EXPECTED_HOVER_REHIT_BLOCKERS = [
   "disarmedGesturePointerIdsRef.current.size > 0",
   "selectionMarqueeRef.current",
   "selectionLassoRef.current",
-  "tapeMeasureDragRef.current",
-  "spin3dTugDragRef.current"
+  "tapeMeasureDragRef.current"
 ] as const;
 
 // ── Escape and lost capture rollback (`cancelSelectionPointerGesture`) ─────────────────────────────
@@ -409,8 +407,7 @@ export const EXPECTED_HISTORY_HELD_GESTURES = [
   "nativeBondDragRef",
   "tapeMeasureDragRef",
   "mechanismArrowDragRef",
-  "bezierArtNodeDragRef",
-  "spin3dTugDragRef"
+  "bezierArtNodeDragRef"
 ] as const;
 
 /** The family-owned region terms; sessionRegistry.test.ts maps these back to their two families. */
@@ -448,14 +445,13 @@ export const EXPECTED_LOST_CAPTURE_HELD_GESTURES = [
   "nativeBondDragRef",
   "tapeMeasureDragRef",
   "mechanismArrowDragRef",
-  "bezierArtNodeDragRef",
-  "spin3dTugDragRef"
+  "bezierArtNodeDragRef"
 ] as const;
 
 /**
- * What lets a lost capture proceed: another pointer's held gesture, another pointer's Spin rotation,
- * and another pointer's queued Spin press each stop it only while that other pointer still holds its
- * capture. Lost capture must not inherit the Undo / Redo predicate.
+ * What lets a lost capture proceed: another pointer's held gesture and another pointer's Spin rotation
+ * each stop it only while that other pointer still holds its capture. Lost capture must not inherit
+ * the Undo / Redo predicate.
  */
 export const EXPECTED_LOST_CAPTURE_CONDITIONS = {
   heldElsewhereConjuncts: [
@@ -464,7 +460,5 @@ export const EXPECTED_LOST_CAPTURE_CONDITIONS = {
     "stillCaptured(ref.current.pointerId)"
   ],
   spinRotation:
-    "spin3dStateRef.current?.dragging && rotatePointerId !== undefined && rotatePointerId !== pointerId && stillCaptured(rotatePointerId)",
-  queuedSpinPress:
-    "lastQueuedPress && !lastQueuedPress.up && lastQueuedPress.down.pointerId !== pointerId && stillCaptured(lastQueuedPress.down.pointerId)"
+    "spin3dStateRef.current?.dragging && rotatePointerId !== undefined && rotatePointerId !== pointerId && stillCaptured(rotatePointerId)"
 } as const;

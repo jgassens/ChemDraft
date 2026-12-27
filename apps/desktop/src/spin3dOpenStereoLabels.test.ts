@@ -7,7 +7,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { MoleculeAtom, MoleculeBond, MoleculeObject, ViewMatrix } from "@chemdraft/chem-core";
 import { ensureRdkit } from "@chemdraft/rdkit-adapter";
-import { createEngine3dSessionInputFromMolecule, serializeEngine3dMolfile } from "./engine3dSidecar";
+import { serializeEngine3dMolfile } from "./engine3dSidecar";
 import { quatToViewMatrix } from "./interaction/rotation3d";
 import { serializeSpin3dStoredMolfile, Spin3dStereoReference } from "./interaction/spin3dStereo";
 import { initialViewQuaternion } from "./interaction/spinOverlay";
@@ -38,16 +38,16 @@ describe("(a) the R4 drawing opened from its file", () => {
     expect(await liveFormula(molecule)).toBe("C6H12");
   });
 
-  it("the conformer molfile names the two left ligands apart (CH3 as carbon, Et as the dummy), the same text Interactive 3D sends", () => {
+  it("the conformer molfile names the two left ligands apart (CH3 as carbon, Et as the dummy), the engine writer's own text", () => {
     const molecule = moleculeOf(openFixture().document);
     const molfile = conformerMolfile(molecule);
     const lines = molfile.split("\n");
     const symbols = lines.slice(4, 4 + molecule.atoms.length).map(line => line.slice(31, 34).trim());
     expect(symbols).toEqual(["C", "C", "C", "C", "*"]);
-    expect(createEngine3dSessionInputFromMolecule(molecule).molfile).toBe(molfile);
+    expect(serializeEngine3dMolfile(molecule)).toBe(molfile);
   });
 
-  it("Spin 3D and Interactive 3D open on it for all 20 seeds", async () => {
+  it("Spin 3D opens on it for all 20 seeds, and the confirmed check agrees", async () => {
     const molecule = moleculeOf(openFixture().document);
     expect(await refusedSeeds(molecule)).toEqual([]);
   }, 60_000);
@@ -98,15 +98,15 @@ describe("(a2) the Linux R4 drawing opened from its file", () => {
     expect(molecule.compatibility?.unknown).toEqual({ smiles: R4_SMILES });
   });
 
-  it("the conformer molfile names the right carbon's ligands apart (CH3 as carbon, Et as the dummy), the same text Interactive 3D sends", () => {
+  it("the conformer molfile names the right carbon's ligands apart (CH3 as carbon, Et as the dummy), the engine writer's own text", () => {
     const molecule = moleculeOf(openFixture(LINUX_FIXTURE).document);
     const molfile = conformerMolfile(molecule);
     const symbols = molfile.split("\n").slice(4, 4 + molecule.atoms.length).map(line => line.slice(31, 34).trim());
     expect(symbols).toEqual(["C", "C", "C", "C", "*"]);
-    expect(createEngine3dSessionInputFromMolecule(molecule).molfile).toBe(molfile);
+    expect(serializeEngine3dMolfile(molecule)).toBe(molfile);
   });
 
-  it("Spin 3D and Interactive 3D open on it for all 20 seeds", async () => {
+  it("Spin 3D opens on it for all 20 seeds, and the confirmed check agrees", async () => {
     expect(await refusedSeeds(moleculeOf(openFixture(LINUX_FIXTURE).document))).toEqual([]);
   }, 60_000);
 
@@ -220,8 +220,6 @@ describe("the engine molfile numbers the dummies typed labels are sent as", () =
     // The same molecule always gives the same text (the conformer worker caches by it).
     expect(serializeEngine3dMolfile(drawn)).toBe(molfile);
     expect(await canonical(molfile)).toBe(await canonical("[13CH3]C([2*])([3*])C([2*])[1*]"));
-    // The Interactive 3D session sends the same text.
-    expect(createEngine3dSessionInputFromMolecule(drawn).molfile).toBe(molfile);
   });
 
   it("numbers nothing when every dummy is one kind: one label, however many times, and no drawn \"*\"", () => {
@@ -246,7 +244,6 @@ describe("the engine molfile numbers the dummies typed labels are sent as", () =
     ]);
     const limit = "V2000 supports at most 999 atoms and 999 bonds (got 1002 atoms, 1001 bonds).";
     expect(() => serializeEngine3dMolfile(drawn)).toThrow(limit);
-    expect(() => createEngine3dSessionInputFromMolecule(drawn)).toThrow(limit);
     // What a flatten stores is unaffected: the storage spelling still writes V3000 past 999.
     expect(serializeSpin3dStoredMolfile(drawn).split("\n")[3]).toContain("V3000");
   });

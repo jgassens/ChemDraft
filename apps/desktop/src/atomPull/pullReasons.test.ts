@@ -104,6 +104,28 @@ describe("pullReasonWords", () => {
       .toBe("the 3D engine stopped: UFF can't work with this shape");
   });
 
+  // The module host's own sentences reach the status line only through these words: the controller wraps a failed start
+  // ("the 3D engine didn't start: "), a lost session ("the 3D engine stopped: ") and puts a failed pull back with the
+  // sentence alone, and the Workshop and Spin 3D show all three through pullReasonWords.
+  it("says the module host's own sentences about a stopped engine in the general words", () => {
+    const host = ["engine3dModuleHost.ts", "engine3dWorkerCore.ts", "engine3dProtocolLimits.ts", "avogadro3dWasmLoader.ts"]
+      .flatMap(file => [...readFileSync(new URL(`../engine3dWasm/${file}`, import.meta.url), "utf8")
+        .matchAll(/["`]([^"`\n]*Interactive 3D[^"`\n]*)["`]/g)]
+        .map(match => match[1]!.replace(/\$\{[^}]*(?:\}|$)/g, "12")));
+    expect(host.length).toBeGreaterThan(10);
+    // A module that can't be fetched fails in the worker, which says so in its own words before it.
+    const sentences = host.map(sentence => sentence.startsWith("Could not fetch") ? `Interactive 3D engine failed to load: ${sentence}` : sentence);
+    for (const sentence of sentences) {
+      for (const [reason, when, words] of [
+        [`the 3D engine didn't start: ${sentence}`, "refused", "the 3D engine can't be used here"],
+        [`the 3D engine stopped: ${sentence}`, "refused", "the 3D engine can't be used here"],
+        [sentence, "put-back", "the 3D engine stopped working"]
+      ] as const) {
+        expect(pullReasonWords(reason, when), reason).toBe(words);
+      }
+    }
+  });
+
   it("leaves our own reasons as they are", () => {
     for (const reason of ["the stereocenter at C2 would invert", "the ring junction at N9 would turn over", "this build has no 3D engine"]) {
       expect(pullReasonWords(reason, "put-back")).toBe(reason);

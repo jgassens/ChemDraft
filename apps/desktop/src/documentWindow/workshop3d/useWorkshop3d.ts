@@ -25,7 +25,6 @@ import {
 import { canvasPointCoveredAbove, hitToleranceForScale } from "../../interaction/hitTest";
 import { structureDrawModel3dViewCommandId, type CommandSpec } from "../../commands";
 import { isNativeMoleculeGraph } from "../documentLookup";
-import { WEB_DEMO } from "../../webDemo/flag";
 import {
   DRAW_MODEL3D_VIEW_LABEL, DRAW_MODEL3D_VIEW_SETTLING, drawModel3dViewDisabledReason, model3dDrawViewReason
 } from "./drawModel3dView";
@@ -145,8 +144,6 @@ const WHITE: Model3dPaper = { color: "#ffffff", dark: false };
  * resource until a `<g>` is attached, and can be used again after `release`.
  */
 export class Workshop3dController {
-  /** Temporary, gone with the old window: the browser demo keeps that one, so the Workshop never hears of its page. */
-  get off(): boolean { return WEB_DEMO; }
   private syncState?: Workshop3dSync;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
@@ -214,7 +211,7 @@ export class Workshop3dController {
   /** Called when the document, selection, tool, dialogs, page, paper or zoom changed. */
   sync(next: Workshop3dSync): void {
     // Asking about dialogs can report a change back here before this call has finished.
-    if (this.off || this.syncing) return;
+    if (this.syncing) return;
     this.syncing = true;
     try {
       this.apply(next);
@@ -1141,7 +1138,7 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
   useEffect(() => {
     // A gesture whose end path releases no capture (a lost one) still ends with its pointer.
     const view = latest.current.pageElement.current?.ownerDocument.defaultView;
-    if (!view || waiting.current.off) return;
+    if (!view) return;
     let timer: number | undefined;
     const ended = () => {
       view.clearTimeout(timer);
