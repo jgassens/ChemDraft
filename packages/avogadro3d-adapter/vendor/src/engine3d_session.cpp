@@ -1774,25 +1774,16 @@ constexpr double kHeldMinLigandSine = 0.1;
 
 constexpr const char* kHydrogenContactRefusal = "Rejected UFF step because it left a hydrogen on another atom.";
 
-// The table of what no step may change about a molecule: the handedness of its stereocenters and of its
-// twisted axes, the side each double bond holds its ligands on, and which ligands of a metal or of a five-
-// or six-coordinate center lie opposite each other. Which elements there are depends on the bonds alone;
-// their signs are read from a reference shape. An element whose turning over gives the same molecule is
-// not in it: two alike ligands that carry no stereo of their own make it so.
-// An element is held only from a shape that shows it clearly, every row past its limit. One the seed shows
-// badly (a center outside its ligands, a double bond turned by 81 degrees) is not held until a settled shape
-// shows it clearly, as if the seed did not show it at all.
-class HeldStereo {
-public:
-  HeldStereo() = default;
+// Both the stereo checks and the force field need the same neighbours and ring sizes.
+struct BondTable {
+  struct Ligand {
+    std::size_t atom;
+    int order;
+    bool aromatic;
+  };
 
-  HeldStereo(
-      const std::vector<std::string>& elements,
-      const std::vector<int>& formalCharges,
-      const std::vector<int>& isotopes,
-      const std::vector<Bond>& bonds)
-      : symbols_(elements), charges_(formalCharges), ligands_(elements.size()) {
-    const std::size_t atomCount = elements.size();
+  BondTable() = default;
+  BondTable(std::size_t atomCount, const std::vector<Bond>& bonds) : ligands_(atomCount) {
     for (const Bond& bond : bonds) {
       if (bond.from < 0 || bond.to < 0 || bond.from == bond.to ||
           static_cast<std::size_t>(bond.from) >= atomCount ||
@@ -1805,6 +1796,66 @@ public:
       ligands_[static_cast<std::size_t>(bond.to)].push_back(
           {static_cast<std::size_t>(bond.from), bond.order, bond.aromatic});
     }
+  }
+
+  bool hasPiBond(std::size_t atom) const {
+    return std::any_of(ligands_[atom].begin(), ligands_[atom].end(), [](const Ligand& ligand) {
+      return ligand.order == 2 || ligand.aromatic;
+    });
+  }
+
+  bool isInRing(std::size_t from, std::size_t to) const {
+    const std::vector<int> reached = reachableExcludingBond(
+        ligands_.size(), bonds_, static_cast<int>(to), static_cast<int>(from), static_cast<int>(to));
+    return std::find(reached.begin(), reached.end(), static_cast<int>(from)) != reached.end();
+  }
+
+  bool isInSmallRing(std::size_t from, std::size_t to, std::size_t limit = kSmallRingAtoms) const {
+    std::vector<std::size_t> shell = {from};
+    std::vector<bool> seen(ligands_.size(), false);
+    seen[from] = true;
+    for (std::size_t atoms = 2; atoms <= limit; ++atoms) {
+      std::vector<std::size_t> next;
+      for (const std::size_t atom : shell) {
+        for (const Ligand& ligand : ligands_[atom]) {
+          if (seen[ligand.atom] || (atom == from && ligand.atom == to)) {
+            continue;
+          }
+          if (ligand.atom == to) {
+            return true;
+          }
+          seen[ligand.atom] = true;
+          next.push_back(ligand.atom);
+        }
+      }
+      shell = next;
+    }
+    return false;
+  }
+
+  std::vector<std::vector<Ligand>> ligands_;
+  std::vector<Bond> bonds_;
+};
+
+// The table of what no step may change about a molecule: the handedness of its stereocenters and of its
+// twisted axes, the side each double bond holds its ligands on, and which ligands of a metal or of a five-
+// or six-coordinate center lie opposite each other. Which elements there are depends on the bonds alone;
+// their signs are read from a reference shape. An element whose turning over gives the same molecule is
+// not in it: two alike ligands that carry no stereo of their own make it so.
+// An element is held only from a shape that shows it clearly, every row past its limit. One the seed shows
+// badly (a center outside its ligands, a double bond turned by 81 degrees) is not held until a settled shape
+// shows it clearly, as if the seed did not show it at all.
+class HeldStereo : private BondTable {
+public:
+  HeldStereo() = default;
+
+  HeldStereo(
+      const std::vector<std::string>& elements,
+      const std::vector<int>& formalCharges,
+      const std::vector<int>& isotopes,
+      const std::vector<Bond>& bonds)
+      : BondTable(elements.size(), bonds), symbols_(elements), charges_(formalCharges) {
+    const std::size_t atomCount = elements.size();
     classes_ = atomClasses(isotopes);
     canBeCenter_.assign(atomCount, false);
     for (std::size_t atom = 0; atom < atomCount; ++atom) {
@@ -1930,12 +1981,6 @@ public:
   }
 
 private:
-  struct Ligand {
-    std::size_t atom;
-    int order;
-    bool aromatic;
-  };
-
   // kJ/(mol*rad^2), from the 1/2 V (1 - cos 2x) of a double bond in UFF, V = 163 kJ/mol.
   static constexpr double kCumuleneStiffness = 163.0;
   // Two hydrogens on one carbon are about 1.8 A apart, and those of water 1.5 A.
@@ -2158,12 +2203,6 @@ private:
     return own.size() == 2 && own[0].order == 2 && own[1].order == 2;
   }
 
-  bool hasPiBond(std::size_t atom) const {
-    return std::any_of(ligands_[atom].begin(), ligands_[atom].end(), [](const Ligand& ligand) {
-      return ligand.order == 2 || ligand.aromatic;
-    });
-  }
-
   // A flat ring atom bonded to `other` outside the ring: one with a double bond in the ring, or a nitrogen
   // between two such atoms.
   bool isArylEnd(std::size_t atom, std::size_t other) const {
@@ -2172,35 +2211,6 @@ private:
       return false;
     }
     return hasPiBond(atom) || (symbols_[atom] == "N" && hasPiBond(places[0].atom) && hasPiBond(places[1].atom));
-  }
-
-  bool isInRing(std::size_t from, std::size_t to) const {
-    const std::vector<int> reached = reachableExcludingBond(
-        symbols_.size(), bonds_, static_cast<int>(to), static_cast<int>(from), static_cast<int>(to));
-    return std::find(reached.begin(), reached.end(), static_cast<int>(from)) != reached.end();
-  }
-
-  bool isInSmallRing(std::size_t from, std::size_t to) const {
-    std::vector<std::size_t> shell = {from};
-    std::vector<bool> seen(symbols_.size(), false);
-    seen[from] = true;
-    for (std::size_t atoms = 2; atoms <= kSmallRingAtoms; ++atoms) {
-      std::vector<std::size_t> next;
-      for (const std::size_t atom : shell) {
-        for (const Ligand& ligand : ligands_[atom]) {
-          if (seen[ligand.atom] || (atom == from && ligand.atom == to)) {
-            continue;
-          }
-          if (ligand.atom == to) {
-            return true;
-          }
-          seen[ligand.atom] = true;
-          next.push_back(ligand.atom);
-        }
-      }
-      shell = next;
-    }
-    return false;
   }
 
   static bool isMetal(const std::string& symbol) {
@@ -2445,8 +2455,6 @@ private:
 
   std::vector<std::string> symbols_;
   std::vector<int> charges_;
-  std::vector<std::vector<Ligand>> ligands_;
-  std::vector<Bond> bonds_;
   std::vector<int> classes_;
   std::vector<bool> canBeCenter_;
   std::vector<HeldElement> table_;
@@ -2606,6 +2614,121 @@ void emitEngine3dTiming(
   diagnostics << out.str() << std::endl;
 }
 
+// UFF's 120 degree angles favour bending a substituent out of a three- or four-membered
+// ring. It also types a carbon with three single bonds as tetrahedral even when positive.
+// These terms depend only on the graph, so they count in every step and every energy report.
+class SessionUFF final : public Avogadro::Calc::UFF {
+public:
+  SessionUFF(
+      const std::vector<std::string>& elements,
+      const std::vector<Bond>& bonds,
+      const std::vector<int>& charges) {
+    const BondTable table(elements.size(), bonds);
+    for (std::size_t atom = 0; atom < elements.size(); ++atom) {
+      const auto& own = table.ligands_[atom];
+      const int charge = atom < charges.size() ? charges[atom] : 0;
+      const bool carbon = elements[atom] == "C" && charge >= 0;
+      if (own.size() != 3 || !(carbon || (elements[atom] == "N" && charge > 0))) {
+        continue;
+      }
+      if (table.hasPiBond(atom)) {
+        if (std::none_of(own.begin(), own.end(), [&](const auto& ligand) {
+              return table.isInSmallRing(atom, ligand.atom, 4);
+            })) {
+          continue;
+        }
+      } else {
+        if (!carbon || charge <= 0 || std::any_of(own.begin(), own.end(), [](const auto& ligand) {
+              return ligand.order == 3;
+            })) {
+          continue;
+        }
+        for (const auto& ligand : own) {
+          const auto k = ligand.atom;
+          if ((elements[k] == "C" || elements[k] == "N") && table.ligands_[k].size() <= 3 &&
+              table.hasPiBond(k) && table.isInRing(atom, k)) {
+            addRingTwist(table, atom, k);
+          }
+        }
+      }
+      terms_.push_back({{{atom, own[0].atom}, {atom, own[1].atom}, {atom, own[2].atom}}, kInversion});
+    }
+  }
+
+  double value(const Eigen::VectorXd& x) override {
+    return evaluate(x, nullptr);
+  }
+
+  double evaluate(const Eigen::VectorXd& x, Eigen::VectorXd* gradient) override {
+    double energy = UFF::evaluate(x, gradient);
+    if (terms_.empty() || !m_molecule || x.size() != static_cast<Eigen::Index>(3 * m_molecule->atomCount())) {
+      return energy;
+    }
+    for (const Term& term : terms_) {
+      Avogadro::Vector3 u[3];
+      double length[3];
+      for (int i = 0; i < 3; ++i) {
+        const auto& bond = term.bonds[i];
+        u[i] = x.segment<3>(3 * bond.to) - x.segment<3>(3 * bond.from);
+        length[i] = u[i].norm();
+      }
+      if (length[0] < 1e-3 || length[1] < 1e-3 || length[2] < 1e-3) {
+        continue;
+      }
+      for (int i = 0; i < 3; ++i) {
+        u[i] /= length[i];
+      }
+      // Squaring the triple product treats the three ligands alike. Along a chain
+      // it gives sin²(phi) times both sin²(bond angle), fading smoothly at a straight bond.
+      const double t = u[0].dot(u[1].cross(u[2]));
+      energy += term.scale * t * t;
+      if (gradient) {
+        for (int i = 0; i < 3; ++i) {
+          // Project dt/du perpendicular to the bond. Its component along u is t.
+          const auto cross = u[(i + 1) % 3].cross(u[(i + 2) % 3]);
+          const Avogadro::Vector3 g = (2 * term.scale * t / length[i]) * (cross - t * u[i]);
+          gradient->segment<3>(3 * term.bonds[i].from) -= g;
+          gradient->segment<3>(3 * term.bonds[i].to) += g;
+        }
+      }
+    }
+    if (gradient) {
+      // Apply the session's zero/one mask again. Frozen atoms still count in the energy.
+      cleanGradients(*gradient);
+    }
+    return energy;
+  }
+
+private:
+  // Near the plane, the estimated coefficients needed in kJ/mol are about 125 for
+  // squarate, 680 for a three-ring and 530 for tert-butyl cation. At 1000 the
+  // model keeps even the dihydroxy squaraine oxygens within 0.02 A of the plane.
+  static constexpr double kInversion = 1000.0;
+  struct Term {
+    struct { std::size_t from, to; } bonds[3];
+    double scale;
+  };
+  std::vector<Term> terms_;
+
+  // Inversion alone leaves tropylium in a boat. Share UFF's twofold sp2 barrier
+  // (Uj = 2 for C and N, bond order 1.5) among the torsions of this ring bond.
+  // At 120 degrees the two squared sines contribute 9/16, so compensate by 16/9.
+  void addRingTwist(const BondTable& table, std::size_t j, std::size_t k) {
+    const double barrier = 5 * 2 * (1 + 4.18 * std::log(1.5)) * Avogadro::KCAL_TO_KJ;
+    const std::size_t start = terms_.size();
+    for (const auto& i : table.ligands_[j]) {
+      for (const auto& l : table.ligands_[k]) {
+        if (i.atom != k && l.atom != j && i.atom != l.atom) {
+          terms_.push_back({{{i.atom, j}, {j, k}, {k, l.atom}}, 0.0});
+        }
+      }
+    }
+    for (std::size_t index = start; index < terms_.size(); ++index) {
+      terms_[index].scale = barrier * (16.0 / 9.0) / (terms_.size() - start);
+    }
+  }
+};
+
 class AvogadroMechanics {
 public:
   bool usesAvogadro() const {
@@ -2633,7 +2756,7 @@ public:
   }
 
   // Torsion restraints for the calls to come (HeldStereo::cumuleneRestraints). They act on a step that
-  // may move all four of their atoms, and the energies reported are UFF's, without them.
+  // may move all four of their atoms. Reports include the flat terms and omit these cumulene restraints.
   void setRestraints(std::vector<Avogadro::Core::Constraint> restraints) {
     m_restraints = std::move(restraints);
   }
@@ -2903,7 +3026,7 @@ private:
           static_cast<unsigned char>(std::max(1, std::min(3, bond.order))));
     }
 
-    auto uff = std::make_unique<Avogadro::Calc::UFF>();
+    auto uff = std::make_unique<SessionUFF>(elements, bonds, formalCharges);
     // setMolecule stores a raw pointer to the molecule; moving the unique_ptr afterwards keeps
     // the same heap object (and therefore that pointer) valid.
     uff->setMolecule(molecule.get());
