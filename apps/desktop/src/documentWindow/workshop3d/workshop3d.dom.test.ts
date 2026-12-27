@@ -12,7 +12,7 @@ import type { FirstModel3dShapeOptions } from "../../model3d/firstShape";
 import { FakeSession, fakeFirstShape, fakeOpenPull, manualTime, settle } from "../../model3d/liveModelTestKit";
 import { buildObjectCanvasMenu } from "../../canvasContextMenuModel";
 import {
-  MAKING_SHAPE_STATUS, OUTDATED_STATUS, PAST_PAGE_STATUS, SETTLING_SHAPE_STATUS, Workshop3dController, statusWriteCounter,
+  MAKING_SHAPE_STATUS, NOT_FINISHED_STATUS, OUTDATED_STATUS, PAST_PAGE_STATUS, SETTLING_SHAPE_STATUS, Workshop3dController, statusWriteCounter,
   workshop3dSurroundings, WORKSHOP3D_RENEW_COMMAND_ID, WORKSHOP3D_SHOW_2D_COMMAND_ID, WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
 } from "./useWorkshop3d";
 
@@ -742,7 +742,7 @@ describe("3D Workshop on the status line", () => {
     t.controller.open();
     attach(t);
     t.select([]);
-    expect(t.statuses.slice(-2)).toEqual([MAKING_SHAPE_STATUS, ""]);
+    expect(t.statuses.slice(-2)).toEqual([MAKING_SHAPE_STATUS, NOT_FINISHED_STATUS]);
   });
 
   it.each([

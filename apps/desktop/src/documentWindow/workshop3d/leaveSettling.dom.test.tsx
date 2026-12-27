@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
-// A new 3D model that is still made when the user leaves it. Settling (the opening animation over, the engine still
-// optimizing): the last checked shape is kept, as a press on the model keeps it. Before that: the drawing is kept, and
-// the status line says so. A change of the document that ends the model (Undo, Redo, delete, paste, a plugin's edit)
-// stores nothing, so Redo stays. The window itself, with the live model's engine and frames the test runs.
+// A new 3D model that is still made when the user leaves it: nothing of it is stored, the document is as the user's own
+// action left it (Redo too), and the status line says once that the model was not finished. The window itself, with the
+// live model's engine and frames the test runs.
 import { invoke } from "@tauri-apps/api/core";
 import {
   applyPatch, createEmptyDocument, readModel3d, type ChemDraftDocument, type Model3dReadonly, type Model3dRecordV1,
@@ -12,10 +11,8 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MainWindow } from "../../MainWindow";
-import { openNativeDocument } from "../../documentWorkflow";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dOptions } from "../../model3d";
 import { FakeSession, fakeFirstShape, fakeOpenPull, manualTime, settle } from "../../model3d/liveModelTestKit";
-import { MODEL3D_ENGINE } from "../../model3d/record";
 import { commitUserEditForTests } from "../../testing/userEditCommit";
 import { DOM_COMMAND_EVENT } from "../../window-manager";
 
@@ -195,6 +192,18 @@ describe("leaving a 3D model that is still made", () => {
   });
   const activeTabId = () => container.querySelector("[data-document-tab-id][data-active='true']")!.getAttribute("data-document-tab-id")!;
   const tabCount = () => container.querySelectorAll("[data-document-tab-id]").length;
+  /** The sentence is on the line, and nothing else about the model not finished. */
+  const saidOnce = (sentence: string) => {
+    expect(status()).toContain(sentence);
+    expect(status().split(NOT_FINISHED)).toHaveLength(2);
+    expect(status()).not.toContain("3D shape");
+    expect(status()).not.toContain("was not kept");
+  };
+  /** The very objects the user's own action left, not copies of them. */
+  const untouched = (before: readonly unknown[]) => {
+    expect(objects()).toHaveLength(before.length);
+    objects().forEach((object, index) => expect(object).toBe(before[index]));
+  };
   const answer = async (label: string) => {
     const button = [...question()!.querySelectorAll("button")].find(candidate => candidate.textContent === label)!;
     await act(async () => { button.click(); await settle(); });
@@ -253,7 +262,7 @@ describe("leaving a 3D model that is still made", () => {
     });
   }
 
-  /** One accepted chunk, and another still out: what is stored is the accepted one. */
+  /** One accepted chunk, and another still out. */
   async function oneChunk() {
     const session = host.sessions.at(-1)!;
     await act(async () => {
@@ -262,206 +271,7 @@ describe("leaving a 3D model that is still made", () => {
       host.times.forEach(time => time.frame());
       await settle();
     });
-    return Array.from(session.state.drawn);
   }
-
-  const held = (coords: readonly number[], drawn: readonly number[]) => {
-    drawn.forEach((value, index) => expect(Math.abs(coords[index]! - value)).toBeLessThan(1e-4));
-  };
-
-  /** The record is there as one step named as a press on the model names it, and Undo and Redo take and give it. */
-  async function keptAsOneStep() {
-    expect(record().status).toBe("current");
-    expect(model().show).toBe("3d");
-    const kept = model();
-    await command("edit.undo");
-    expect(status()).toContain("Undid Show in 3D");
-    expect(record().status).toBe("none");
-    await command("edit.redo");
-    expect(model()).toEqual(kept);
-  }
-
-  describe("settling: the last checked shape is kept", () => {
-    const ways: [string, () => Promise<void>][] = [
-      ["a click on empty paper", () => click(EMPTY_PAPER)],
-      ["a click on another molecule", () => click(ON_N)],
-      ["another tool", () => command("tool.bond")],
-      ["a dialog", () => command("export.open")]
-    ];
-    it.each(ways)("%s", async (_name, leave) => {
-      await mount();
-      await openTo("settling");
-      const drawn = await oneChunk();
-      const other = object("n");
-      await leave();
-      expect(liveLayer()).toBeNull();
-      expect(host.sessions.every(session => session.closed)).toBe(true);
-      expect(record().status).toBe("current");
-      held(model().coords3d, drawn);
-      expect(model().engine?.name).toBe(MODEL3D_ENGINE.name);
-      expect(object("n")).toEqual(other);
-      expect(unsaved()).toBe(true);
-      expect(status()).not.toContain(NOT_FINISHED);
-      const stored = model();
-      await engineGoesOn();
-      expect(model()).toEqual(stored);
-      if (question()) await answer("Cancel");
-      await keptAsOneStep();
-    });
-
-    it("a press on another molecule that goes on to drag it: the move, then the model", async () => {
-      await mount();
-      await openTo("settling");
-      const before = object("n");
-      // By its end atom: the press that leaves the model goes on to edit what it took.
-      await press({ x: 300, y: 300 });
-      expect(record().status).toBe("none");
-      for (const step of [1, 2]) {
-        await act(async () => {
-          pointer("pointermove", { x: 300 + 20 * step, y: 300 + 15 * step });
-          await new Promise(resolve => setTimeout(resolve, 40));
-        });
-      }
-      await lift({ x: 340, y: 330 });
-      await vi.waitFor(() => expect(record().status).toBe("current"));
-      const moved = object("n");
-      expect(moved.atoms).not.toEqual(before.atoms);
-      expect(status()).not.toContain(NOT_FINISHED);
-      await command("edit.undo");
-      expect(record().status).toBe("none");
-      expect(object("n")).toEqual(moved);
-    });
-
-    it("a record still waiting for the pointer's release is dropped when the drawing changes meanwhile", async () => {
-      await mount();
-      await openTo("settling");
-      // A press on the other molecule ends the model at once; its record waits for the release.
-      await press(ON_N);
-      expect(liveLayer()).toBeNull();
-      expect(record().status).toBe("none");
-      await act(async () => {
-        expect(commitUserEditForTests(applyPatch(snapshot(), { op: "moveObject", objectId: "m", x: 60, y: 160 }), "Move")).toBe(true);
-        await settle();
-      });
-      const edited = objects();
-      await lift(ON_N);
-      await engineGoesOn();
-      expect(objects()).toEqual(edited);
-      expect(record().status).toBe("none");
-      expect(status()).toContain("was not kept");
-    });
-
-    it("another tab and back: the model is in its own document, and nothing reaches the other", async () => {
-      await mount();
-      const tab = activeTabId();
-      await openTo("settling");
-      const drawn = await oneChunk();
-      await command("document.new");
-      expect(activeTabId()).not.toBe(tab);
-      expect(objects()).toHaveLength(0);
-      expect(unsaved()).toBe(false);
-      await engineGoesOn();
-      expect(objects()).toHaveLength(0);
-      expect(unsaved()).toBe(false);
-      await command("document.nextTab");
-      expect(activeTabId()).toBe(tab);
-      expect(record().status).toBe("current");
-      expect(unsaved()).toBe(true);
-      held(model().coords3d, drawn);
-      await vi.waitFor(() => expect(liveLayer()).not.toBeNull());
-      await keptAsOneStep();
-    });
-
-    async function closeSettlingTab() {
-      await mount();
-      await command("document.new");
-      await command("document.nextTab");
-      const tab = activeTabId();
-      expect(unsaved()).toBe(false);
-      await openTo("settling");
-      const drawn = await oneChunk();
-      await command("document.closeTab");
-      await vi.waitFor(() => expect(question()).not.toBeNull());
-      return { tab, drawn };
-    }
-
-    it("closing the tab asks about an unchanged document, and Save writes the model", async () => {
-      host.desktop = true;
-      const { drawn } = await closeSettlingTab();
-      await answer("Save");
-      await vi.waitFor(() => expect(tabCount()).toBe(1));
-      const writes = host.writeFile.mock.calls.filter(([path]) => path === PATH);
-      expect(writes).toHaveLength(1);
-      const saved = readModel3d(openNativeDocument(writes[0]![1]).document!.pages[0]!.objects[0] as MoleculeObject);
-      expect(saved.status).toBe("current");
-      held((saved as { model: Model3dReadonly<Model3dRecordV1> }).model.coords3d, drawn);
-      expect(objects()).toHaveLength(0);
-      expect(status()).not.toContain(NOT_FINISHED);
-    });
-
-    it("closing the tab, Don't Save: the tab goes and nothing is written or put elsewhere", async () => {
-      await closeSettlingTab();
-      await answer("Don't Save");
-      expect(tabCount()).toBe(1);
-      expect(objects()).toHaveLength(0);
-      expect(unsaved()).toBe(false);
-      expect(host.writeFile).not.toHaveBeenCalled();
-      expect(status()).not.toContain(NOT_FINISHED);
-    });
-
-    it("closing the tab, Cancel: the same model again, stored once", async () => {
-      const { tab, drawn } = await closeSettlingTab();
-      const shapes = host.shapes;
-      const stored = model();
-      await answer("Cancel");
-      expect(activeTabId()).toBe(tab);
-      await vi.waitFor(() => expect(liveLayer()).not.toBeNull());
-      expect(phase()).toBe("rest");
-      expect(host.shapes).toBe(shapes);
-      expect(model()).toEqual(stored);
-      held(model().coords3d, drawn);
-      expect(unsaved()).toBe(true);
-      await keptAsOneStep();
-    });
-
-    it("quitting asks about an unchanged document with the model in it, and Cancel shows the same model", async () => {
-      host.desktop = true;
-      await mount();
-      await vi.waitFor(() => expect(host.quit).toBeDefined());
-      expect(unsaved()).toBe(false);
-      await openTo("settling");
-      const drawn = await oneChunk();
-      await act(async () => { await host.quit!(1); await settle(); });
-      await vi.waitFor(() => expect(question()).not.toBeNull());
-      expect(record().status).toBe("current");
-      held(model().coords3d, drawn);
-      await answer("Cancel");
-      await vi.waitFor(() => expect(question()).toBeNull());
-      await vi.waitFor(() => expect(liveLayer()).not.toBeNull());
-      expect(phase()).toBe("rest");
-      expect(unsaved()).toBe(true);
-      await keptAsOneStep();
-    });
-
-    it("a new model in place of an outdated one is kept as an update", async () => {
-      await mount();
-      await openTo("settling");
-      await act(async () => { host.sessions.at(-1)!.converge(); host.times.forEach(time => time.frame()); await settle(); });
-      await act(async () => {
-        expect(commitUserEditForTests(applyPatch(snapshot(), {
-          op: "updateObject", objectId: "m", changes: longer(object())
-        }), "Add atom")).toBe(true);
-        await settle();
-      });
-      expect(record().status).toBe("outdated");
-      await openTo("settling", "structure.model3d.makeNew");
-      await click(EMPTY_PAPER);
-      expect(record().status).toBe("current");
-      await command("edit.undo");
-      expect(status()).toContain("Undid Update 3D model");
-      expect(record().status).toBe("outdated");
-    });
-  });
 
   describe("before it settles: the drawing is kept, and said so", () => {
     const ways: [string, () => Promise<void>][] = [
@@ -470,18 +280,20 @@ describe("leaving a 3D model that is still made", () => {
       ["another tool", () => command("tool.bond")],
       ["a dialog", () => command("export.open")]
     ];
-    for (const stage of ["preparing", "opening"] as const) {
+    for (const stage of STAGES) {
       it.each(ways)(`%s while ${stage}`, async (_name, leave) => {
         await mount();
         const before = objects();
         const { letShapeGo } = await openTo(stage);
+        if (stage === "settling") await oneChunk();
         await leave();
         expect(liveLayer()).toBeNull();
-        expect(status()).toContain(DRAWING_KEPT);
-        expect(status().split(NOT_FINISHED)).toHaveLength(2);
+        saidOnce(DRAWING_KEPT);
         await letShapeGo();
         await engineGoesOn();
-        expect(objects()).toEqual(before);
+        expect(host.sessions.every(session => session.closed)).toBe(true);
+        untouched(before);
+        expect(record().status).toBe("none");
         expect(unsaved()).toBe(false);
       });
 
@@ -493,9 +305,23 @@ describe("leaving a 3D model that is still made", () => {
         expect(objects()).toHaveLength(0);
         expect(status()).not.toContain(NOT_FINISHED);
         await command("document.nextTab");
-        expect(status()).toContain(DRAWING_KEPT);
-        expect(objects()).toEqual(before);
+        saidOnce(DRAWING_KEPT);
+        untouched(before);
         expect(unsaved()).toBe(false);
+      });
+
+      it(`closing the tab while ${stage}: no question for an unchanged document, and nothing reaches the other`, async () => {
+        await mount();
+        await command("document.new");
+        await command("document.nextTab");
+        await openTo(stage);
+        await command("document.closeTab");
+        expect(question()).toBeNull();
+        expect(tabCount()).toBe(1);
+        await engineGoesOn();
+        expect(objects()).toHaveLength(0);
+        expect(unsaved()).toBe(false);
+        expect(status()).not.toContain(NOT_FINISHED);
       });
 
       it(`quitting while ${stage} stores nothing`, async () => {
@@ -505,10 +331,32 @@ describe("leaving a 3D model that is still made", () => {
         const before = objects();
         await openTo(stage);
         await act(async () => { await host.quit!(1); await settle(); });
-        expect(objects()).toEqual(before);
+        await engineGoesOn();
+        untouched(before);
         expect(unsaved()).toBe(false);
       });
     }
+  });
+
+  it("a save question with Cancel: the drawing is as it was, no model comes back, and it is said once", async () => {
+    host.desktop = true;
+    await mount();
+    await command("document.new");
+    await command("document.nextTab");
+    await act(async () => {
+      expect(commitUserEditForTests(applyPatch(snapshot(), { op: "moveObject", objectId: "n", x: 360, y: 330 }), "Move")).toBe(true);
+      await settle();
+    });
+    const before = objects();
+    await openTo("settling");
+    await command("document.closeTab");
+    await vi.waitFor(() => expect(question()).not.toBeNull());
+    await answer("Cancel");
+    await engineGoesOn();
+    expect(liveLayer()).toBeNull();
+    saidOnce(DRAWING_KEPT);
+    untouched(before);
+    expect(host.writeFile.mock.calls.filter(([path]) => path === PATH)).toHaveLength(0);
   });
 
   it("a stored model opened again is not a new one: left while it opens, it stays as stored and nothing is said", async () => {
@@ -561,7 +409,10 @@ describe("leaving a 3D model that is still made", () => {
       applyPatch(document, { op: "updateObject", objectId: "m", changes: longer(object()) });
 
     async function nothingLeftOfTheModel(expected: ChemDraftDocument["pages"][number]["objects"]) {
+      const before = objects();
       await engineGoesOn();
+      // The engine going on changes nothing, and what is there is what the edit and Undo alone give.
+      untouched(before);
       expect(objects()).toEqual(expected);
       expect(record().status).toBe("none");
     }
@@ -575,9 +426,9 @@ describe("leaving a 3D model that is still made", () => {
         const { letShapeGo } = await openTo(stage);
         await command("edit.undo");
         await letShapeGo();
-        expect(status()).toContain("Undid Grow");
+        expect(status().indexOf("Undid Grow")).toBeGreaterThanOrEqual(0);
         expect(status().indexOf("Undid Grow")).toBeLessThan(status().indexOf(NOT_FINISHED));
-        expect(status().split(NOT_FINISHED)).toHaveLength(2);
+        saidOnce(DRAWING_KEPT);
         await nothingLeftOfTheModel(first);
         await command("edit.redo");
         expect(status()).not.toContain(NOT_FINISHED);
@@ -680,6 +531,22 @@ describe("leaving a 3D model that is still made", () => {
       });
     }
 
+    it("a new model for an outdated one, left by a click: the drawing stays, the old record with it", async () => {
+      await mount();
+      await openTo("settling");
+      await act(async () => { host.sessions.at(-1)!.converge(); host.times.forEach(time => time.frame()); await settle(); });
+      await edit(growM, "Grow");
+      const before = objects();
+      await openTo("settling", "structure.model3d.makeNew");
+      await click(EMPTY_PAPER);
+      saidOnce(DRAWING_KEPT);
+      await engineGoesOn();
+      untouched(before);
+      expect(record().status).toBe("outdated");
+      await command("edit.undo");
+      expect(status()).toContain("Undid Grow");
+    });
+
     it("Undo during a new model for an outdated one says the earlier model was kept", async () => {
       await mount();
       await openTo("settling");
@@ -689,11 +556,10 @@ describe("leaving a 3D model that is still made", () => {
       await openTo("settling", "structure.model3d.makeNew");
       await command("edit.undo");
       expect(status()).toContain("Undid Grow");
-      expect(status()).toContain(EARLIER_KEPT);
+      saidOnce(EARLIER_KEPT);
       expect(model()).toEqual(stored);
       await command("edit.redo");
       expect(record().status).toBe("outdated");
     });
   });
-
 });
