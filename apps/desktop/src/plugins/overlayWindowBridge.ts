@@ -34,6 +34,7 @@ import {
 } from "../assistantFiles/overlayAttachments";
 import type { OverlayAttachmentsAnswer, OverlayAttachmentsRequest } from "../assistantFiles/overlayAttachmentsPort";
 import { listenTauriEvent } from "../window-manager/tauriEvents";
+import { endTransformEntriesBeforeWindowOpens } from "../transformEntryHold";
 import { PLUGIN_PANEL_WINDOW_CLOSED_EVENT } from "./panelBridge";
 import { OVERLAY_INITIALIZATION_ERROR, type CanvasOverlayContentSection, type CanvasOverlayDraftRestore } from "./pluginCanvasOverlayControls";
 import type { PluginPanelActionRequest, PluginPanelActionResult } from "./pluginPanelActionTypes";
@@ -1016,7 +1017,14 @@ export function tauriOverlayHostTransport(): OverlayHostTransport {
     // Rust evaluates it in the target window only: other windows never see a chat's messages.
     publish: async (targetLabel, event, payload) => { await invoke("open_plugin_panel_window", { publication: { targetLabel, event, payload } }); },
     onEvent: listenNative,
-    open: ({ pluginId, overlayId }, title, focus, fromPlugin) => invoke("open_plugin_overlay_window", { pluginId, overlayId, title, focus, fromPlugin }),
+    open: ({ pluginId, overlayId }, title, focus, fromPlugin) => {
+      // Like every window that opens: an open number box ends first and the windows it hid are back,
+      // or the chat opens over the box and takes the typing meant for it. Waits only when there is
+      // something to wait for, so an open with no box involved is sent as before.
+      const settled = endTransformEntriesBeforeWindowOpens();
+      const send = () => invoke("open_plugin_overlay_window", { pluginId, overlayId, title, focus, fromPlugin });
+      return settled ? settled.then(send) : send();
+    },
     hide: label => invoke("hide_plugin_panel_from_main", { label }),
     // Rust evaluates these in this page only, as a DOM event: no other window can hear them.
     listenPage: (event, handler) => {
