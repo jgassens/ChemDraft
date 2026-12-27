@@ -29,7 +29,7 @@
  *   the engine ends by going back to its last acceptable shape (`refused` with coordinates) keeps that
  *   shape when it passes the same checks.
  * - An optimization is shown one chunk per display frame, each sized to the engine's own time (`chunkBudgetMs`):
- *   14 ms, more only while the page itself is busy drawing, measured without the answer (`measurePageBusy`).
+ *   14 ms, more only while the page itself is busy drawing, the engine's time aside (`measurePageBusy`).
  *   A run not over `optimizeAnimationMs` after it began goes on without display frames and without reports
  *   until it ends, every chunk checked as before; only its end is reported.
  * - One request at a time. While one runs only the newest pointer position is kept. Every wait on
@@ -479,7 +479,7 @@ class Controller implements AtomPullSession {
   /** The engine time the page allowed at each of the last few chunks of this run (`notePageBusy`). */
   private readonly chunkBudgets: number[] = [];
   /** Ends the measure of the chunk that is out, and returns what it saw (`measurePageBusy`). */
-  private endPageMeasure?: () => number | undefined;
+  private endPageMeasure?: () => number;
   /** The step under way is a chunk past the animation's limit: unless it ends the run, nothing is reported. */
   private quietStep = false;
   private putBack?: string;
@@ -872,8 +872,8 @@ class Controller implements AtomPullSession {
 
   /**
    * What the page's busy time while the chunk was out allows the next one: the engine may fill it, less a little for
-   * the answer. It never holds the engine's own time or the answer's transport: sizing by the round trip fed each
-   * chunk's length back into the next. A measure that saw nothing leaves the last ones standing.
+   * the answer. On a page that is free it holds neither the engine's time nor the answer's transport: sizing by the
+   * round trip fed each chunk's length back into the next.
    */
   private notePageBusy(): void {
     const busy = this.endPageMeasure?.();
@@ -883,10 +883,10 @@ class Controller implements AtomPullSession {
     if (this.chunkBudgets.length > CHUNK_BUDGETS_KEPT) this.chunkBudgets.shift();
   }
 
-  /** Engine time for the next chunk: the least of the last few measures, so one slow frame does not grow it. */
+  /** Engine time for the next chunk: the least of the last few measures, and of two or more, so one slow frame does not grow it. */
   private chunkBudgetMs(): number {
     if (this.pastAnimationLimit()) return LATE_CHUNK_BUDGET_MS;
-    return this.chunkBudgets.length ? Math.min(...this.chunkBudgets) : CHUNK_BUDGET_MS;
+    return this.chunkBudgets.length > 1 ? Math.min(...this.chunkBudgets) : CHUNK_BUDGET_MS;
   }
 
   private stopOptimization(reason?: string): void {
@@ -993,7 +993,7 @@ function defaultScheduleFrame(callback: () => void): () => void {
   return () => clearTimeout(id);
 }
 
-/** A message, not a timer: a timer can be held back, a message only waits for those ahead of it. */
+/** A message, not a timer: a timer can be held back, a message only waits for the page to be free. */
 function defaultPostTask(callback: () => void): () => void {
   const { port1, port2 } = new MessageChannel();
   const close = () => {
@@ -1013,9 +1013,11 @@ function defaultPostTask(callback: () => void): () => void {
  * How long the page stays busy from now, the engine aside: a task queued now runs once the page is free, after the
  * drawing of the display frame the request went out from. A second one, queued by the first, also waits for a webview
  * that paints in a task of its own after that frame. The engine works in a worker, so neither ever waits for it.
- * Returns the end of the measure, which gives what was seen: nothing when the answer was read before the first task ran.
+ * Returns the end of the measure, to be called as the answer is read. WebKit reads an answer that came while the page
+ * drew before a task queued earlier: with the first task still out, the page was busy all along, and the time since
+ * the request is its busy time. A free page runs that task long before any answer.
  */
-function measurePageBusy(clock: () => number, postTask: (callback: () => void) => () => void): () => number | undefined {
+function measurePageBusy(clock: () => number, postTask: (callback: () => void) => () => void): () => number {
   const started = clock();
   let busy: number | undefined;
   let cancel = postTask(() => {
@@ -1024,7 +1026,7 @@ function measurePageBusy(clock: () => number, postTask: (callback: () => void) =
   });
   return () => {
     cancel();
-    return busy;
+    return busy ?? clock() - started;
   };
 }
 
