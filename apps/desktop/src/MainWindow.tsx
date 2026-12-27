@@ -271,6 +271,9 @@ import {
   unrestoredTabContents,
   unrestoredTabDisplayName,
   unrestoredTabsNotice,
+  restoredAfterUpdateStatus,
+  sessionIsFromOtherVersion,
+  sessionTabIsUntouchedBlank,
   type DocumentSessionEnvelope
 } from "./documentSession";
 import { createPersistentPluginStorage } from "./plugins/pluginStorage";
@@ -1115,6 +1118,7 @@ import {
   writeRuntimeBuildStatus
 } from "./runtimeBuildStatus";
 import { CURRENT_BUILD_STAMP } from "./buildStamp";
+import { runningAppVersion } from "./appVersion";
 import { attachSpin3dTraceConsole } from "./conformerTraceConsole";
 import {
   conformerOptionsForSpin3d,
@@ -12240,6 +12244,17 @@ export function MainWindow({
   // Restore every tab before processing startup file opens (see documentSession.ts). If a user
   // already started editing while the read was pending, keep that work active and append the restored
   // tabs. Unreadable tabs stay in the envelope; an unreadable envelope keeps autosave closed.
+  //
+  // "Start with a fresh document" opens one blank tab and leaves the old session on disk, with two
+  // exceptions that bring the saved tabs back this once: an app update's restart wrote `updateRestart`, or
+  // another ChemDraft wrote the session (`sessionIsFromOtherVersion`: 1.2.5 and older name no version, and
+  // Sparkle and hand installs write no mark). For another version, tabs that are blank, have no file and no
+  // unsaved changes, and were never edited stay out, and if none is left the start is fresh as before.
+  // "Once" holds in every order: the old file is only replaced by a write made after its tabs are
+  // installed. That write is made at once (the `finally` below), so the file then carries the running
+  // version and the next start is fresh again; if it fails or the process dies first, the old file is
+  // untouched and the next start brings the tabs back again. Unreadable tabs stay in `unrestoredTabs`.
+  // Preference off, an unreadable session and a session of this version behave as they always did.
   useEffect(() => {
     if (documentSessionHydratedRef.current) {
       return undefined;
@@ -12252,6 +12267,8 @@ export function MainWindow({
 
     let active = true;
     let startFresh = startWithFreshDocument;
+    // The saved tabs came back because another version wrote them (with or without the mark).
+    let restoredForOtherVersion = false;
     void loadDocumentSession()
       .then(async (raw) => {
         if (!active) {
@@ -12265,10 +12282,26 @@ export function MainWindow({
             if (raw !== undefined && raw !== null) throw new Error("Unreadable session envelope");
             return;
           }
+          // Tabs of this session that a bring-back of another version's session leaves out, by candidate index.
+          const leftOut = new Set<number>();
+          if (startFresh && sessionIsFromOtherVersion(envelope.savedByVersion, runningAppVersion())) {
+            // The envelope's tabs, or the old single-document form as its own tab.
+            const sessionTabs = envelope.tabs ?? ("contents" in envelope ? [envelope] : []);
+            sessionTabs.forEach((tab, index) => { if (sessionTabIsUntouchedBlank(tab)) leftOut.add(index); });
+            if (envelope.updateRestart) {
+              // The mark promises every tab, blank ones too, and keeps the rule it always had for what is worth restoring.
+              leftOut.clear();
+              restoredForOtherVersion = shouldRestoreDocumentSession(envelope);
+            } else {
+              // Something to bring back: a tab that is not left out.
+              restoredForOtherVersion = leftOut.size < sessionTabs.length;
+            }
+            if (restoredForOtherVersion) startFresh = false;
+          }
           // An update that restarted ChemDraft promised to reopen the work: this launch restores it all.
           if (envelope.updateRestart) startFresh = false;
           skippedSessionRestoreRef.current = startFresh;
-          if (!shouldRestoreDocumentSession(envelope)) return;
+          if (!restoredForOtherVersion && !shouldRestoreDocumentSession(envelope)) return;
           const shellOpenFailure = shellOpenFailureRef.current;
           shellOpenFailureRef.current = undefined;
           const skipped: unknown[] = [];
@@ -12280,6 +12313,7 @@ export function MainWindow({
               skipped.push(rawTab);
               continue;
             }
+            if (leftOut.has(candidateIndex)) continue;
             try {
               const session = parseDocumentSessionEnvelope(rawTab, true);
               if (!session) throw new Error("Unreadable tab envelope");
@@ -12362,7 +12396,9 @@ export function MainWindow({
               ...(session.view ? restingView(session.view) : { viewport: createViewportState(), scrollLeft: 0, scrollTop: 0 }), parts: [],
               warnings: reports.warnings,
               saveWarnings: reports.saveWarnings,
-              status: `${shellOpenFailure ? `${shellOpenFailure} — ` : ""}Restored last session — ${session.displayName}${session.dirty ? " (unsaved changes)" : ""}${restoreNotice}${savePathNotice ? `. ${savePathNotice}` : ""}`
+              status: `${shellOpenFailure ? `${shellOpenFailure} — ` : ""}${restoredForOtherVersion
+                ? restoredAfterUpdateStatus(restoreNotice, savePathNotice)
+                : `Restored last session — ${session.displayName}${session.dirty ? " (unsaved changes)" : ""}${restoreNotice}${savePathNotice ? `. ${savePathNotice}` : ""}`}`
             });
           }
           documentTabsRef.current = tabs;
@@ -12370,7 +12406,8 @@ export function MainWindow({
           if (pristine) {
             const selected = restored.find(({ candidateIndex }) => candidateIndex === (envelope.activeTabIndex ?? 0)) ?? restored[0]!;
             installDocumentTab(selected.id);
-          } else if (restoreNotice) setStatus((current) => current + restoreNotice);
+          } else if (restoredForOtherVersion) setStatus(restoredAfterUpdateStatus(restoreNotice));
+          else if (restoreNotice) setStatus((current) => current + restoreNotice);
           for (const { opened, resolved } of restored) {
             if (!active) break;
             await notifyInstalledDocumentCompatibility(opened, resolved.document);
@@ -12389,6 +12426,10 @@ export function MainWindow({
       .finally(async () => {
         if (active) {
           documentSessionHydratedRef.current = true;
+          // The old tabs are installed and autosave is open: write now, not at the debounce, so the file
+          // carries this version (and no mark) and the next start is an ordinary one. Not awaited; a failed
+          // write leaves the old file in place, and the next start brings the tabs back again.
+          if (restoredForOtherVersion && documentSessionSaveEnabledRef.current) void writeDocumentSessionNowRef.current();
           if (startFresh) setSessionStartupCompleted(true);
           perfHook(() => perfCanvasReady());
           if (unrestoredSessionTabsRef.current.length && !startFresh) {
@@ -12428,6 +12469,7 @@ export function MainWindow({
     setStatus(AUTOSAVE_SKIPPED_TABLE_DRAFT_STATUS);
   }, []);
 
+  const writeDocumentSessionNowRef = useRef<() => Promise<void>>(async () => {});
   const writeDocumentSessionNow = useCallback(async (options?: {
     strict?: boolean; save?: (session: DocumentSessionEnvelope, options: { strict?: boolean }) => Promise<void>;
   }) => {
@@ -12513,6 +12555,8 @@ export function MainWindow({
       // Background autosave leaves the previous session in place if a write fails.
     }
   }, [documentForFlush, interactionSessions, reportAutosaveDroppedDraft, snapshotDocumentTab]);
+
+  writeDocumentSessionNowRef.current = () => writeDocumentSessionNow();
 
   // Autosave (debounced) so a relaunch — or a crash — resumes the last edited state with no
   // explicit save.

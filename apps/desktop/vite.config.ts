@@ -69,6 +69,19 @@ function worktreeLabel(): string {
   }
 }
 
+/**
+ * The app's plain version, from the one file the installers take it from (`src-tauri/tauri.conf.json`).
+ * Every session file names it (`documentSession.ts`, `appVersion.ts`). A missing version fails the build:
+ * the session rule that brings an older session back once after an update would otherwise run blind.
+ */
+function appVersion(): string {
+  const config = JSON.parse(readFileSync(workspacePackage("./src-tauri/tauri.conf.json"), "utf8")) as { version?: unknown };
+  if (typeof config.version !== "string" || !config.version.trim()) {
+    throw new Error("src-tauri/tauri.conf.json has no \"version\" string");
+  }
+  return config.version.trim();
+}
+
 // Computed once per `vite build` / `vite dev` start, so the on-screen stamp always reflects
 // the actual source that was bundled. Format: "<worktree [branch]> · YYYY-MM-DD HH:MM:SS <shortSha>[+dirty]".
 function buildStamp(): string {
@@ -194,6 +207,7 @@ export default defineConfig({
     __ABOUT_PROVENANCE__: JSON.stringify({ components, licenseTexts }),
     "import.meta.env.CHEMDRAFT_WKPROFILE": JSON.stringify(process.env.CHEMDRAFT_WKPROFILE === "1" ? "1" : ""),
     __BUILD_STAMP__: JSON.stringify(buildStamp()),
+    __APP_VERSION__: JSON.stringify(appVersion()),
     __WORKTREE_LABEL__: JSON.stringify(worktreeLabel())
   },
   resolve: {

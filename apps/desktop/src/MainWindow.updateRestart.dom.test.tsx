@@ -3,7 +3,8 @@
 // session it writes comes back in full whatever "Start with a fresh document" says, holds what was open
 // when the installer or the restart took over, and editing goes on throughout, also after a failure. Only
 // the native edges are faked: the updater, the relaunch, the dialog window, and the session file, which is
-// kept as the JSON text it is on disk.
+// kept as the JSON text it is on disk. The second half (a session written by another version) needs none of
+// the update flow: it starts ChemDraft on the session files older versions wrote.
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -14,7 +15,7 @@ import { createNativeSavePayload, createPhase4Document, insertNativeTemplateMole
 import type { DialogCloseReason, DialogMessage } from "./dialogs/dialogProtocol";
 import type { DialogDelivery } from "./dialogs/dialogTransport";
 import { buildDocumentSessionEnvelope, buildDocumentTabsSession, createDocumentSessionSource, DOCUMENT_SESSION_SAVE_DEBOUNCE_MS,
-  type DocumentSessionEnvelope } from "./documentSession";
+  RESTORED_AFTER_UPDATE_STATUS, type DocumentSessionEnvelope } from "./documentSession";
 import { setNativePromptProvider, type NativePromptOptions } from "./nativePrompt";
 import type { AvailableUpdate, UpdateFlowDeps } from "./appUpdates";
 import type { QuitFlushPhase } from "./window-manager";
@@ -28,6 +29,8 @@ const native = vi.hoisted(() => ({
   freshStart: false,
   /** `document-session.json`. */
   sessionFile: undefined as string | undefined,
+  /** Holds the read of the session file, as a slow disk would, until it settles. */
+  readGate: undefined as Promise<void> | undefined,
   saveSession: vi.fn<(value: unknown, options?: { strict?: boolean }) => Promise<void>>(),
   sessionWrites: Promise.resolve(),
   download: vi.fn<() => Promise<void>>(),
@@ -64,7 +67,7 @@ vi.mock("./appUpdates", async original => {
 vi.mock("./window-manager", async original => ({
   ...await original<typeof import("./window-manager")>(),
   isDesktopRuntime: () => true,
-  loadDocumentSession: async () => native.sessionFile === undefined ? undefined : JSON.parse(native.sessionFile) as unknown,
+  loadDocumentSession: async () => { await native.readGate; return native.sessionFile === undefined ? undefined : JSON.parse(native.sessionFile) as unknown; },
   // One write at a time, in order, as the real one.
   saveDocumentSession: (value: unknown, options?: { strict?: boolean }) => {
     const write = native.sessionWrites.then(() => native.saveSession(value, options));
@@ -209,6 +212,7 @@ beforeEach(() => {
   vi.spyOn(window, "focus").mockImplementation(() => {});
   native.freshStart = false;
   native.sessionFile = undefined;
+  native.readGate = undefined;
   native.saveSession.mockReset().mockImplementation(writeSessionFile);
   native.sessionWrites = Promise.resolve();
   dialogs.publish.mockReset().mockResolvedValue(undefined);
@@ -591,6 +595,441 @@ describe.each<[Platform, string]>([["windows", "Win32"], ["linux", "Linux x86_64
       expect(native.quit).not.toHaveBeenCalled();
       await steps.fail();
       await expectUsable();
+    });
+  });
+});
+
+// A session written by another version. ChemDraft 1.2.5 writes no `savedByVersion` and no `updateRestart`
+// (what `v1.2.5`'s code writes: `old()` below drops the new field from what this code writes), so after an
+// update the preference "Start with a fresh document" would show one blank tab over the saved drawings and
+// the first edit would destroy them. The running version is 1.2.6 here; every launch reads the file as it
+// is on disk.
+describe("a session written by another version", () => {
+  beforeEach(() => {
+    native.platform = "windows";
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
+    vi.stubGlobal("__APP_VERSION__", "1.2.6");
+  });
+
+  const STATUS = RESTORED_AFTER_UPDATE_STATUS;
+  const drawing = (name: string) => insertNativeTextObject(createPhase4Document(name), { x: 100, y: 100 }, name);
+  /** One tab of a session, as the app writes it: a real drawing, never edited blank, or any field changed. */
+  const tab = (name: string, over: Partial<DocumentSessionEnvelope> = {}): DocumentSessionEnvelope => ({
+    ...buildDocumentSessionEnvelope(createDocumentSessionSource(drawing(name)), { dirty: false }, name, false),
+    pristine: false, ...over
+  });
+  const blankTab = (over: Partial<DocumentSessionEnvelope> = {}): DocumentSessionEnvelope => ({
+    ...buildDocumentSessionEnvelope(createDocumentSessionSource(createPhase4Document("Untitled")), { dirty: false }, "Untitled", true),
+    pristine: true, ...over
+  });
+  /** The session file as the running app writes it. */
+  const written = (tabs: DocumentSessionEnvelope[], active = 0) => JSON.parse(JSON.stringify(buildDocumentTabsSession(tabs, active))) as Record<string, unknown>;
+  /** The same as ChemDraft 1.2.5 writes it: no version, no mark. */
+  const old = (tabs: DocumentSessionEnvelope[], active = 0) => {
+    const { savedByVersion: _version, updateRestart: _mark, ...file } = written(tabs, active);
+    return file;
+  };
+  const put = (file: unknown) => { native.sessionFile = JSON.stringify(file); return native.sessionFile; };
+  const titles = () => tabs().map(element => element.getAttribute("title"));
+  const selected = () => titles()[tabs().findIndex(element => element.getAttribute("aria-selected") === "true")];
+  const outer = () => sessionOnDisk() as unknown as Record<string, unknown>;
+  const settle0 = () => settle(0);
+  /** Types "Drawn" into a new text box of the tab shown. */
+  async function edit() {
+    await host!.command("tool.text");
+    await host!.pointer(host!.page(), "pointerdown", { x: 300, y: 700 }, 8);
+    await host!.pointerToOwner("pointerup", { x: 300, y: 700 }, 8);
+    await settle(100);
+    await type("Drawn");
+    await host!.key("Escape");
+  }
+  /** Quits the way an ordinary quit does and leaves the file as it is then. */
+  const quit = () => act(async () => { await native.quitFlush!("committed", 3); });
+  /** The three-tab session of an app that was updated with unsaved drawings, the middle one in front. */
+  const threeTabs = () => [tab("Alpha"), tab("Beta", { dirty: true }), tab("Gamma", { dirty: true })];
+
+  /** The next start is an ordinary fresh one and leaves the file alone until an edit. */
+  async function expectFreshNextStart() {
+    const before = native.sessionFile;
+    native.saveSession.mockClear();
+    await launch();
+    expect(titles()).toEqual(["Untitled"]);
+    expect(texts(host!.document())).toEqual([]);
+    expect(host!.status()).not.toContain(STATUS);
+    await autosave();
+    await quit();
+    expect(native.saveSession, "no write of a blank fresh start").not.toHaveBeenCalled();
+    expect(native.sessionFile).toBe(before);
+    // A quit locks the window; the edit is made in the launch after it.
+    await launch();
+    await edit();
+    await autosave();
+    expect(native.saveSession).toHaveBeenCalled();
+    expect(sessionOnDisk().tabs, "the first edit writes the session of this launch").toHaveLength(1);
+  }
+
+  describe("with the preference on", () => {
+    beforeEach(() => { native.freshStart = true; });
+
+    it.each([
+      ["of ChemDraft 1.2.5 (no version)", old, undefined],
+      ["of an older version", old, "1.2.5"],
+      ["of a newer version", old, "1.3.0"]
+    ])("brings back every tab once: a session %s", async (_what, build, version) => {
+      const file: Record<string, unknown> = build(threeTabs(), 1);
+      if (version) file.savedByVersion = version;
+      const before = put(file);
+      expect(JSON.parse(before)).not.toHaveProperty("updateRestart");
+      await launch();
+      expect(titles()).toEqual(["Alpha", "Beta", "Gamma"]);
+      expect(selected(), "the tab that was in front").toBe("Beta");
+      expect(texts(host!.document())).toEqual(["Beta"]);
+      expect(host!.status()).toBe(STATUS);
+      expect(tabs().map(element => element.querySelector('[aria-label="Unsaved changes"]') !== null)).toEqual([false, true, true]);
+      for (const [index, name] of ["Alpha", "Beta", "Gamma"].entries()) {
+        await act(async () => { (tabs()[index] as HTMLElement).click(); });
+        expect(texts(host!.document())).toEqual([name]);
+      }
+
+      // Written at once, with nothing waited for: this version, no mark, the same three tabs.
+      expect(native.saveSession).toHaveBeenCalledOnce();
+      expect(outer().savedByVersion).toBe("1.2.6");
+      expect(outer()).not.toHaveProperty("updateRestart");
+      expect(sessionOnDisk().tabs!.map(each => each.displayName)).toEqual(["Alpha", "Beta", "Gamma"]);
+      expect(sessionOnDisk().activeTabIndex).toBe(1);
+      expect(sessionDocuments().map(texts)).toEqual([["Alpha"], ["Beta"], ["Gamma"]]);
+      // Every later write is this version's too.
+      await autosave();
+      expect(outer().savedByVersion).toBe("1.2.6");
+      expect(sessionOnDisk().tabs).toHaveLength(3);
+      await expectFreshNextStart();
+    });
+
+    it("leaves the session of this version alone: one fresh tab, and the file untouched until an edit", async () => {
+      const before = put({ ...old(threeTabs(), 1), savedByVersion: "1.2.6" });
+      await launch();
+      expect(titles()).toEqual(["Untitled"]);
+      expect(host!.status()).not.toContain(STATUS);
+      await autosave();
+      await quit();
+      expect(native.saveSession).not.toHaveBeenCalled();
+      expect(native.sessionFile).toBe(before);
+      await launch();
+      await edit();
+      await autosave();
+      expect(sessionOnDisk().tabs).toHaveLength(1);
+    });
+
+    it("takes the written session of this very app as its own: fresh on the next start", async () => {
+      await launch(drawing("Alpha"));
+      await host!.command("document.new");
+      await autosave();
+      expect(outer().savedByVersion).toBe("1.2.6");
+      expect(sessionOnDisk().tabs).toHaveLength(2);
+      await expectFreshNextStart();
+    });
+
+    it.each([
+      ["a different version", "1.2.5"],
+      ["the version missing", undefined]
+    ])("restores no tab when none is worth it: only an untouched blank tab, %s", async (_what, version) => {
+      for (const tabs of [[blankTab()], [blankTab(), blankTab()], [blankTab({ pristine: undefined })]]) {
+        const file: Record<string, unknown> = old(tabs);
+        if (version) file.savedByVersion = version;
+        const before = put(file);
+        native.saveSession.mockClear();
+        await launch();
+        expect(titles()).toEqual(["Untitled"]);
+        expect(host!.status()).not.toContain(STATUS);
+        expect(host!.status()).not.toContain("Restored");
+        await autosave();
+        await quit();
+        expect(native.saveSession).not.toHaveBeenCalled();
+        expect(native.sessionFile, "the file stays as it was").toBe(before);
+      }
+    });
+
+    it("leaves out a blank tab that was never touched, among real ones, and keeps the tab in front", async () => {
+      put(old([tab("Alpha"), blankTab(), tab("Gamma", { dirty: true })], 2));
+      await launch();
+      expect(titles()).toEqual(["Alpha", "Gamma"]);
+      expect(selected()).toBe("Gamma");
+      expect(texts(host!.document())).toEqual(["Gamma"]);
+      expect(host!.status()).toBe(STATUS);
+      expect(sessionOnDisk().tabs!.map(each => each.displayName)).toEqual(["Alpha", "Gamma"]);
+      expect(sessionOnDisk().activeTabIndex).toBe(1);
+    });
+
+    it("brings back a blank tab that was edited, has a file, or has unsaved changes, and leaves out the rest", async () => {
+      const file = tab("File", { blank: true });
+      for (const [what, kept] of [
+        ["edited, then erased", blankTab({ pristine: false })],
+        ["with a file", blankTab({ path: "/tmp/empty.chemdraft" })],
+        ["with unsaved changes", blankTab({ dirty: true })]
+      ] as const) {
+        put(old([tab("Alpha"), blankTab({ displayName: "Left out" }), kept], 0));
+        await launch();
+        expect(titles().length, what).toBe(3 - 1);
+        expect(titles()[0]).toBe("Alpha");
+        expect(titles(), what).not.toContain("Left out");
+        expect(host!.status(), what).toBe(STATUS);
+      }
+      // Nothing but such a tab is something to bring back too.
+      put(old([blankTab({ pristine: false }), blankTab()], 0));
+      await launch();
+      expect(titles()).toHaveLength(1);
+      expect(host!.status()).toBe(STATUS);
+      expect(sessionOnDisk().tabs).toHaveLength(1);
+      expect(sessionOnDisk().tabs![0]).toMatchObject({ pristine: false, blank: true });
+      void file;
+    });
+
+    it("keeps drawings that cannot be read in the session, among good ones, and never loses them", async () => {
+      const damaged = tab("Damaged", { contents: "not a document", payloadHash: "x" });
+      const invalid = { version: 99, displayName: "Invalid envelope", contents: "kept verbatim" };
+      const raw = old([tab("Alpha"), damaged, tab("Gamma", { dirty: true }), invalid as never], 2);
+      put(raw);
+      await launch();
+      expect(titles()).toEqual(["Alpha", "Gamma"]);
+      expect(host!.status(), "the notice about kept drawings follows").toBe(`${STATUS} 2 drawings are kept for later.`);
+      expect(prompts[0].title).toBe("2 drawings didn't open");
+      expect(outer().savedByVersion).toBe("1.2.6");
+      const kept = sessionOnDisk().unrestoredTabs!;
+      expect(kept).toHaveLength(2);
+      expect(kept).toEqual(expect.arrayContaining([(raw.tabs as unknown[])[1], invalid]));
+      // The start after is fresh, and neither it nor its first edit drops them.
+      native.saveSession.mockClear();
+      await launch();
+      expect(titles()).toEqual(["Untitled"]);
+      await autosave();
+      expect(native.saveSession).not.toHaveBeenCalled();
+      expect(sessionOnDisk().unrestoredTabs).toHaveLength(2);
+      await edit();
+      await autosave();
+      expect(sessionOnDisk().tabs).toHaveLength(1);
+      expect(sessionOnDisk().unrestoredTabs).toEqual(kept);
+    });
+
+    it("starts fresh, as before, when only unreadable drawings are saved", async () => {
+      const invalid = { version: 99, displayName: "Invalid envelope", contents: "kept verbatim" };
+      const before = put({ ...old([blankTab()]), tabs: [invalid], activeTabIndex: 0 });
+      await launch();
+      expect(titles()).toEqual(["Untitled"]);
+      expect(host!.status()).not.toContain(STATUS);
+      await autosave();
+      await quit();
+      expect(native.saveSession).not.toHaveBeenCalled();
+      expect(native.sessionFile).toBe(before);
+      await launch();
+      await edit();
+      await autosave();
+      expect(sessionOnDisk().unrestoredTabs).toEqual([invalid]);
+    });
+
+    it("leaves an unreadable session alone and autosave closed", async () => {
+      for (const damaged of [{ version: 1, tabs: "not a list" }, { version: 1, tabs: [], activeTabIndex: 0 }, { version: 7, tabs: [tab("A")] }, "text", 7]) {
+        const before = put(damaged);
+        native.saveSession.mockClear();
+        await launch();
+        expect(host!.status(), JSON.stringify(damaged)).toBe("Could not read the last session; this session will not be autosaved");
+        expect(titles()).toEqual(["Untitled"]);
+        await edit();
+        await autosave();
+        await quit();
+        expect(native.saveSession).not.toHaveBeenCalled();
+        expect(native.sessionFile).toBe(before);
+      }
+    });
+
+    it("brings the tabs back again when the first write fails, and the file is untouched until then", async () => {
+      const before = put(old(threeTabs(), 1));
+      native.saveSession.mockRejectedValueOnce(new Error("disk full"));
+      await launch();
+      expect(titles()).toEqual(["Alpha", "Beta", "Gamma"]);
+      expect(native.saveSession).toHaveBeenCalledOnce();
+      expect(native.sessionFile, "a failed write leaves the old file").toBe(before);
+      expect(errors).toEqual([]);
+
+      await launch();
+      expect(titles(), "the next start brings them back again").toEqual(["Alpha", "Beta", "Gamma"]);
+      expect(host!.status()).toBe(STATUS);
+      expect(outer().savedByVersion).toBe("1.2.6");
+      await expectFreshNextStart();
+    });
+
+    it("brings the tabs back again after a crash before the write", async () => {
+      const before = put(old(threeTabs(), 1));
+      const hold = deferred<void>();
+      native.saveSession.mockImplementationOnce(() => hold.promise);
+      await launch();
+      expect(titles()).toEqual(["Alpha", "Beta", "Gamma"]);
+      expect(native.saveSession).toHaveBeenCalledOnce();
+      expect(native.sessionFile).toBe(before);
+      // The process dies: the window is gone with no quit and no flush, and the write never finished.
+      await host!.dispose(); host = undefined;
+      native.sessionWrites = Promise.resolve();
+      expect(native.sessionFile).toBe(before);
+
+      await launch();
+      expect(titles()).toEqual(["Alpha", "Beta", "Gamma"]);
+      expect(selected()).toBe("Beta");
+      expect(host!.status()).toBe(STATUS);
+      expect(outer().savedByVersion).toBe("1.2.6");
+      hold.resolve();
+      await expectFreshNextStart();
+    });
+
+    it("writes the session with the version when ChemDraft is quit right after the start", async () => {
+      const before = put(old(threeTabs(), 1));
+      native.saveSession.mockRejectedValueOnce(new Error("disk full"));
+      await launch();
+      expect(native.sessionFile).toBe(before);
+      await quit();
+      expect(native.quit).toHaveBeenCalledOnce();
+      expect(outer().savedByVersion).toBe("1.2.6");
+      expect(sessionOnDisk().tabs!.map(each => each.displayName)).toEqual(["Alpha", "Beta", "Gamma"]);
+      expect(sessionOnDisk().activeTabIndex).toBe(1);
+      await expectFreshNextStart();
+    });
+
+    it("brings the tabs back beside a file that was opened at startup, once", async () => {
+      const file = insertNativeTextObject(createPhase4Document("Arrived"), { x: 100, y: 100 }, "Arrived");
+      native.pendingOpen.push({ path: "/tmp/arrived.chemdraft", displayName: "arrived.chemdraft", contents: createNativeSavePayload(file).contents });
+      put(old(threeTabs(), 1));
+      await launch();
+      await settle(100);
+      expect(titles().sort()).toEqual(["Alpha", "Beta", "Gamma", "arrived.chemdraft"].sort());
+      await autosave();
+      expect(outer().savedByVersion).toBe("1.2.6");
+      expect(sessionOnDisk().tabs!.map(each => each.displayName).sort()).toEqual(["Alpha", "Beta", "Gamma", "arrived.chemdraft"].sort());
+      expect(sessionDocuments().flatMap(texts).sort()).toEqual(["Alpha", "Arrived", "Beta", "Gamma"]);
+      native.pendingOpen.length = 0;
+      await launch();
+      expect(titles(), "once: the next start is fresh").toEqual(["Untitled"]);
+    });
+
+    it("appends the old tabs to work begun before the session was read, and says so", async () => {
+      const read = deferred<void>();
+      native.readGate = read.promise;
+      put(old([tab("Alpha"), tab("Beta", { dirty: true })], 1));
+      await launch(drawing("Began"));
+      expect(texts(host!.document())).toEqual(["Began"]);
+      await edit();
+      read.resolve();
+      await settle();
+      expect(titles()).toEqual(["Began", "Alpha", "Beta"]);
+      expect(selected(), "the work in hand stays in front").toBe("Began");
+      expect(texts(host!.document())).toEqual(["Began", "Drawn"]);
+      expect(host!.status()).toBe(STATUS);
+      expect(outer().savedByVersion).toBe("1.2.6");
+      expect(sessionOnDisk().tabs).toHaveLength(3);
+      expect(sessionDocuments().flatMap(texts).sort()).toEqual(["Alpha", "Beta", "Began", "Drawn"].sort());
+    });
+
+    it.each([
+      ["a drawing", () => ({ ...tab("Single", { dirty: true }), tabs: undefined }), ["Single"]],
+      ["a blank saved file", () => ({ ...blankTab({ pristine: undefined, path: "/tmp/single.chemdraft", displayName: "single.chemdraft" }) }), ["single.chemdraft"]],
+      ["an untouched blank canvas", () => ({ ...blankTab({ pristine: undefined }) }), undefined]
+    ])("reads the old single-document form: %s", async (_what, build, expected) => {
+      const { tabs: _tabs, ...single } = build();
+      const before = put(single);
+      expect(JSON.parse(before)).not.toHaveProperty("tabs");
+      await launch();
+      if (!expected) {
+        expect(titles()).toEqual(["Untitled"]);
+        expect(host!.status()).not.toContain(STATUS);
+        await autosave();
+        expect(native.sessionFile).toBe(before);
+        return;
+      }
+      expect(titles()).toEqual(expected);
+      expect(host!.status()).toBe(STATUS);
+      expect(outer().savedByVersion).toBe("1.2.6");
+      expect(sessionOnDisk().tabs).toHaveLength(1);
+      await expectFreshNextStart();
+    });
+  });
+
+  describe("the preference's own value", () => {
+    it.each(["missing", "older", "newer", "same"])("changes nothing with the preference off: %s version", async version => {
+      native.freshStart = false;
+      const file: Record<string, unknown> = old(threeTabs(), 1);
+      if (version !== "missing") file.savedByVersion = { older: "1.2.5", newer: "1.3.0", same: "1.2.6" }[version];
+      put(file);
+      await launch();
+      expect(titles()).toEqual(["Alpha", "Beta", "Gamma"]);
+      expect(selected()).toBe("Beta");
+      expect(host!.status()).toBe("Restored last session — Beta (unsaved changes)");
+      expect(native.saveSession, "no write at once: the ordinary autosave does it").not.toHaveBeenCalled();
+      await autosave();
+      expect(outer().savedByVersion).toBe("1.2.6");
+      expect(sessionOnDisk().tabs).toHaveLength(3);
+      // With the preference off the next start brings them back too.
+      await launch();
+      expect(titles()).toEqual(["Alpha", "Beta", "Gamma"]);
+    });
+
+    it("keeps its value: nothing here saves the preference", async () => {
+      native.freshStart = true;
+      put(old(threeTabs(), 1));
+      await launch();
+      expect(native.freshStart).toBe(true);
+    });
+  });
+
+  describe("with the update's mark", () => {
+    beforeEach(() => { native.freshStart = true; });
+
+    it.each([
+      ["missing", undefined, true],
+      ["a different version", "1.2.5", true],
+      ["the same version", "1.2.6", false]
+    ])("brings the tabs back once, version %s", async (_what, version, newStatus) => {
+      const file: Record<string, unknown> = { ...old(threeTabs(), 1), updateRestart: true };
+      if (version) file.savedByVersion = version;
+      put(file);
+      await launch();
+      expect(titles(), "one restore, not two").toEqual(["Alpha", "Beta", "Gamma"]);
+      expect(selected()).toBe("Beta");
+      expect(host!.status()).toBe(newStatus ? STATUS : "Restored last session — Beta (unsaved changes)");
+      if (newStatus) {
+        // Written at once: this version, and the mark gone.
+        expect(native.saveSession).toHaveBeenCalledOnce();
+        expect(outer().savedByVersion).toBe("1.2.6");
+        expect(outer()).not.toHaveProperty("updateRestart");
+      } else {
+        // As before: the mark alone, until the first ordinary write.
+        expect(native.saveSession).not.toHaveBeenCalled();
+        expect(outer().updateRestart).toBe(true);
+        await autosave();
+      }
+      expect(sessionOnDisk().tabs).toHaveLength(3);
+      expect(outer().savedByVersion).toBe("1.2.6");
+      expect(outer()).not.toHaveProperty("updateRestart");
+      await expectFreshNextStart();
+    });
+
+    it("keeps every tab the mark promised, blank ones too, when another version also wrote it", async () => {
+      put({ ...old([tab("Alpha"), blankTab({ displayName: "Blank" })], 0), updateRestart: true });
+      await launch();
+      expect(titles()).toEqual(["Alpha", "Blank"]);
+      expect(host!.status()).toBe(STATUS);
+    });
+
+    it("restores what the mark restored, as before, when the session holds nothing but a blank tab", async () => {
+      const before = put({ ...old([blankTab()]), updateRestart: true });
+      await launch();
+      expect(titles()).toEqual(["Untitled"]);
+      expect(host!.status()).not.toContain(STATUS);
+      expect(native.sessionFile).toBe(before);
+    });
+
+    it("is read as it always was with the preference off, whatever the version", async () => {
+      native.freshStart = false;
+      put({ ...old(threeTabs(), 1), updateRestart: true });
+      await launch();
+      expect(titles()).toEqual(["Alpha", "Beta", "Gamma"]);
+      expect(host!.status()).toBe("Restored last session — Beta (unsaved changes)");
     });
   });
 });

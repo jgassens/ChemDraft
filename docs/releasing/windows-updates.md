@@ -16,6 +16,23 @@ the open document** and runs the installer in passive mode, which shows only a p
 installer closes ChemDraft and reopens it on the new version, with the document restored from the
 session.
 
+**What comes back.** Every open tab, unsaved ones included, whatever the preference "Start with a fresh
+document" says. Two marks in the session file (`document-session.json`) make that so, and both are
+outer fields that ChemDraft 1.2.5 and older ignore, so the file keeps `version: 1`:
+
+- `updateRestart` (1.2.6 and later): written only by the save that precedes the update's restart, and
+  gone from the next ordinary write.
+- `savedByVersion`: the plain app version ("1.2.6", from `src-tauri/tauri.conf.json` at build time) in
+  **every** session ChemDraft writes. With the preference on, a session whose version is missing (1.2.5
+  and older never wrote it), is not a string, or is not the running version brings its tabs back **once**,
+  and the status line says "Your drawings from before the update are back." This is what covers an update
+  *from* 1.2.5 (which wrote no `updateRestart`), a Sparkle update on macOS, a hand install, and a
+  downgrade, with one rule and no platform branch. Blank tabs that were never touched are left out, and
+  when nothing else is left the start is fresh as before. The session is written again as soon as the
+  tabs are installed, so it then carries the running version and the next start is fresh again. If that
+  write fails or ChemDraft dies first, the old file is untouched and the tabs come back again. Drawings
+  that cannot be read stay in `unrestoredTabs`. With the preference off nothing changes.
+
 The save must come first, because on Windows the updater ends the process itself (`exit(0)`) and
 skips the normal quit path. If the save fails, the update stops and the app stays open. See
 `apps/desktop/src/appUpdates.ts`.
@@ -312,7 +329,11 @@ other.
    - choosing "Install and Restart" downloads the update, saves the session, and shows the passive
      installer;
    - ChemDraft reopens on the newer version;
-   - the drawing made before the update is restored.
+   - the drawing made before the update is restored;
+   - for the release after 1.2.5, also update **from 1.2.5** with "Start with a fresh document" on and
+     two or three unsaved tabs open (one not the first in front): ChemDraft 1.2.5 writes no
+     `updateRestart`, so every tab must still come back, with the one in front in front, and the status
+     line saying "Your drawings from before the update are back." Quit and start again: one blank tab.
 6. Uninstall that scope before testing the other.
 
 For the all-users scope, also check these (they have not been verified; the historical run below
