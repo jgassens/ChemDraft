@@ -889,11 +889,12 @@ mod busy_tests {
             );
             if cancelled {
                 assert_eq!(started.unwrap_err().kind(), ErrorKind::Interrupted);
-                drop(writer.stdin.take());
-                writer.wait().unwrap();
             } else {
                 started.unwrap().wait().unwrap();
             }
+            // Every pass reaps the writer; in the closure above a second wait only returns the stored status.
+            drop(writer.stdin.take());
+            writer.wait().unwrap();
         }
         fs::remove_dir_all(dir).unwrap();
     }

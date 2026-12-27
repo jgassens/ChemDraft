@@ -285,6 +285,11 @@ pub(crate) fn end_held_loss<R: tauri::Runtime>(
 /// Hiding is terminal even when a select popup already resigned key status.
 /// Invalidate native acquisition and notify the still-mounted page before hiding.
 pub(crate) fn end_for_hide<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &str) {
+    // A chat window holds no lease to end, and the "hide" below would make it unfocusable until a
+    // reopen: nothing gives a chat window its key eligibility back (plugin_overlay_window.rs).
+    if super::is_plugin_overlay_window_label(label) {
+        return;
+    }
     end_held_loss(app, label, "deactivated", false);
     key_guard::end(app, label, PointerGuardEnd::Hide, None, 0);
     if let Some(window) = app.get_webview_window(label) {
@@ -1354,6 +1359,34 @@ unsafe fn panel_resize_hit(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hiding_leaves_a_chat_window_without_a_lease_and_ends_a_panels() {
+        use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+        let app = tauri::test::mock_app();
+        app.manage(super::PanelFocusState::default());
+        let chat = crate::plugin_overlay_window::window_label("org.example.chat", "chat")
+            .expect("a chat label");
+        let panel = crate::plugin_panel_window_label("v1xabc");
+        assert!(crate::is_plugin_overlay_window_label(&chat));
+        assert!(crate::is_plugin_panel_window_label(&panel));
+        assert!(!crate::is_plugin_overlay_window_label(&panel));
+        for label in [&chat, &panel] {
+            let window =
+                WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
+                    .build()
+                    .expect("a mock window");
+            crate::disable_default_context_menus(&window);
+            super::end_for_hide(app.handle(), label);
+        }
+        let leases = app.state::<super::PanelFocusState>();
+        let leases = leases.0.lock().unwrap();
+        // A lease entry is what turns a hide into set_focusable(false): a chat window must get none,
+        // or a click in it never makes it the key window again.
+        assert!(!leases.contains_key(&chat));
+        assert!(leases.contains_key(&panel));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_content_hit_test_yields_all_edges_and_corners_only() {

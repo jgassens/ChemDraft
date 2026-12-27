@@ -370,13 +370,13 @@ the first time and reopen where they were left, and use the shared dialog host
 toolbars stay usable beside them and a dialog can come in front of them. Simple confirmations use native message
 boxes. Existing in-viewport dialogs are being migrated; add no new ones.
 
-**Canvas overlay exception (owner rule, 2026-10-22; changed 2026-12-26).** One declared canvas overlay
-per plugin, permission `ui.canvas`: an icon in the viewport that opens a prompt box with a status line.
-The icon is the only permitted in-viewport plugin surface. It is draggable, remembers its place, hides
-during canvas gestures and in exports, and takes focus only when clicked. On the desktop the open box
-floats as its own native window, like a panel: it can leave the document window, also to another screen,
-and stays open during canvas gestures. The web build has no windows and keeps the open box in the page.
-Dialogs, palettes and panels still float as native windows.
+**Canvas overlay exception (owner rule, 2026-10-22; changed 2026-12-27).** One declared canvas overlay
+per plugin, permission `ui.canvas`: an icon that opens a prompt box with a status line. A plugin may put
+only one icon in the drawing area. On the desktop, clicking it opens the prompt box as its own window,
+which can leave the document window, also to another screen, and stays open while you draw. The web
+version keeps the box in the page. The icon, and in the web version the box, is draggable, remembers its
+place, hides during canvas gestures and in exports, and takes focus only when clicked. Dialogs, palettes
+and panels still float as native windows.
 
 **Number boxes exception (owner rule, 2026-12-23).** The rotate and stretch number boxes stay in the
 page, with their typing in it (a second native window lost keys and pastes). While one is open and a
