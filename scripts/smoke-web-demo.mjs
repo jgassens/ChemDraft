@@ -885,7 +885,8 @@ async function main() {
       await page.waitFor(`!!document.querySelector('${WORKSHOP_PANEL}')`, { timeout: 60_000, what: "the 3D Workshop panel" });
       await page.waitFor(`!!document.querySelector('${WORKSHOP_MODEL}')?.firstElementChild`, { timeout: 120_000, what: "the 3D model on the page" });
       // Draw 3D View is enabled only for a model that is finished, stored and at rest.
-      await page.waitFor(`document.querySelector('${WORKSHOP_PANEL} .workshop3d-draw-view')?.disabled === false`, { timeout: 120_000, what: "the 3D model to be finished (Draw 3D View enabled)" });
+      const modelFinished = `document.querySelector('${WORKSHOP_PANEL} .workshop3d-draw-view')?.disabled === false`;
+      await page.waitFor(modelFinished, { timeout: 120_000, what: "the 3D model to be finished (Draw 3D View enabled)" });
       await shot("workshop-3d");
       const said = `${await statusText(page)} ${await page.evaluate(`document.querySelector('${WORKSHOP_PANEL}').textContent`)}`;
       const refused = said.indexOf(WORKSHOP_CANT_PULL);
@@ -903,6 +904,8 @@ async function main() {
       await choose(`${WORKSHOP_PANEL} [data-mode="both"]`, "Both button");
       await page.waitFor(`!!document.querySelector('${WORKSHOP_MODEL}')?.firstElementChild`, { timeout: 120_000, what: "the 3D model beside the drawing (Both)" });
       await page.waitFor(`document.querySelector('${WORKSHOP_PANEL} [data-mode="both"]')?.getAttribute('aria-checked') === 'true'`, { timeout: 5000, what: "the panel to show Both" });
+      // 2D chosen while the model is still opening leaves an empty live layer until the next update; from a finished model it goes at once.
+      await page.waitFor(modelFinished, { timeout: 120_000, what: "the 3D model beside the drawing to be finished (Draw 3D View enabled)" });
       await choose(`${WORKSHOP_PANEL} [data-mode="2d"]`, "2D button");
       await page.waitFor("!document.querySelector('[data-workshop3d-live]')", { timeout: 15_000, what: "the 3D model to fold back into the drawing from Both" });
       await choose(`${WORKSHOP_PANEL} [aria-label="Close 3D Workshop"]`, "Close button");
