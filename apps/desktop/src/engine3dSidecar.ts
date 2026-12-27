@@ -74,6 +74,11 @@ export interface Engine3dSidecarSessionOutput {
    * closes the session; a start that gets it fails as one that never became ready.
    */
   timedOut?: boolean;
+  /**
+   * How long the engine itself worked on the replies in `stdoutLines`, in milliseconds, measured where it
+   * runs. Left out by a transport that cannot tell (then only the round trip is known).
+   */
+  engineMs?: number;
 }
 
 /** One running session on a transport. It travels in the state the caller owns, never in a module-level map. */

@@ -52,9 +52,12 @@ class ScriptedWorker {
     return this.posted.flatMap(message => message.kind === "lines" ? [message.lines] : []);
   }
 
-  answer(lines: string[], diagnostics = ""): void {
+  /** `engineMs` as the worker sends it; left out of the message when undefined. */
+  answer(lines: string[], diagnostics = "", engineMs?: unknown): void {
     this.answered += 1;
-    this.emit("message", { data: { kind: "output", seq: this.answered, lines, diagnostics } satisfies Engine3dWorkerResponse });
+    this.emit("message", {
+      data: { kind: "output", seq: this.answered, lines, diagnostics, ...(engineMs === undefined ? {} : { engineMs }) }
+    });
   }
 
   fatal(message: string): void {
@@ -779,11 +782,60 @@ describe("the Interactive 3D module host", () => {
   });
 });
 
+describe("the engine's own time", () => {
+  it("passes each reply's engine time through to its output, and leaves out one that is not a time", async () => {
+    const h = harness();
+    const { handle, output } = await (async () => {
+      const pending = h.transport.start([createSession], {});
+      h.workers.at(-1)!.answer(["ready"], "", 41.25);
+      return pending;
+    })();
+    expect(output.engineMs).toBe(41.25);
+    const worker = h.workers.at(-1)!;
+    for (const [given, passed] of [[7.5, 7.5], [0, 0], [-1, undefined], [Number.NaN, undefined], [Infinity, undefined], ["7", undefined], [undefined, undefined]] as const) {
+      const pending = h.transport.send(handle, [ping()]);
+      worker.answer(["pong"], "", given);
+      const answered = await settledNow(pending);
+      expect(answered.stdoutLines).toEqual(["pong"]);
+      expect(answered.engineMs, String(given)).toBe(passed);
+      expect("engineMs" in answered, String(given)).toBe(passed !== undefined);
+    }
+    // An output with no reply in it says nothing of the engine's time.
+    expect("engineMs" in await h.transport.poll(handle)).toBe(false);
+  });
+
+  it("adds up the times of replies handed over together, and gives none when one of them has none", async () => {
+    const h = harness();
+    const { handle, worker } = await started(h);
+    // The third's wait runs out before its reply comes, so the fourth's output hands over both.
+    const third = h.transport.send(handle, [ping(3)]);
+    await vi.advanceTimersByTimeAsync(250);
+    await third;
+    worker.answer(["three"], "", 1);
+    const fourth = h.transport.send(handle, [ping(4)]);
+    worker.answer(["four"], "", 2);
+    const together = await settledNow(fourth);
+    expect(together.stdoutLines).toEqual(["three", "four"]);
+    expect(together.engineMs).toBe(3);
+
+    const fifth = h.transport.send(handle, [ping(5)]);
+    await vi.advanceTimersByTimeAsync(250);
+    await fifth;
+    worker.answer(["five"], "", "slow");
+    const sixth = h.transport.send(handle, [ping(6)]);
+    worker.answer(["six"], "", 2);
+    const mixed = await settledNow(sixth);
+    expect(mixed.stdoutLines).toEqual(["five", "six"]);
+    expect("engineMs" in mixed).toBe(false);
+  });
+});
+
 describe("the Interactive 3D worker core", () => {
-  function core(session: Partial<Engine3dWorkerSession> | Error) {
+  function core(session: Partial<Engine3dWorkerSession> | Error, now: () => number = () => 0) {
     const posted: Engine3dWorkerResponse[] = [];
     const disposed = { count: 0 };
     const instance = createEngine3dWorkerCore({
+      now,
       async createSession() {
         if (session instanceof Error) throw session;
         return {
@@ -814,9 +866,40 @@ describe("the Interactive 3D worker core", () => {
     instance.receive({ kind: "lines", lines: ["c"] });
     await flush();
     expect(posted.map(message => ({ ...message, diagnostics: (message as { diagnostics: string }).diagnostics.length }))).toEqual([
-      { kind: "output", seq: 1, lines: ["echo a", "echo b"], diagnostics: 65_536 },
-      { kind: "output", seq: 2, lines: [], diagnostics: 65_536 },
-      { kind: "output", seq: 3, lines: ["echo c"], diagnostics: 65_536 }
+      { kind: "output", seq: 1, lines: ["echo a", "echo b"], diagnostics: 65_536, engineMs: 0 },
+      { kind: "output", seq: 2, lines: [], diagnostics: 65_536, engineMs: 0 },
+      { kind: "output", seq: 3, lines: ["echo c"], diagnostics: 65_536, engineMs: 0 }
+    ]);
+  });
+
+  it("times the engine's own work on each batch, not the wait for the module or the batch before", async () => {
+    let clock = 1_000;
+    let release: () => void = () => undefined;
+    const loaded = new Promise<void>(resolve => { release = resolve; });
+    const posted: Engine3dWorkerResponse[] = [];
+    const instance = createEngine3dWorkerCore({
+      now: () => clock,
+      async createSession() {
+        await loaded;
+        return {
+          handle: line => { clock += line === "slow" ? 12.5 : 3; return [line]; },
+          takeDiagnostics: () => { clock += 0.5; return ""; },
+          dispose: () => undefined
+        };
+      },
+      post: message => posted.push(message)
+    });
+    instance.receive({ kind: "init", env: {} });
+    instance.receive({ kind: "lines", lines: ["slow", "fast"] });
+    instance.receive({ kind: "lines", lines: [] });
+    await flush();
+    // The module takes 400 ms to load: none of it is the first batch's.
+    clock += 400;
+    release();
+    await flush();
+    expect(posted).toEqual([
+      { kind: "output", seq: 1, lines: ["slow", "fast"], diagnostics: "", engineMs: 16 },
+      { kind: "output", seq: 2, lines: [], diagnostics: "", engineMs: 0.5 }
     ]);
   });
 
@@ -885,7 +968,7 @@ describe("the Interactive 3D worker core", () => {
     crashed.instance.receive({ kind: "lines", lines: ["good"] });
     await flush();
     expect(crashed.posted).toEqual([
-      { kind: "output", seq: 1, lines: ["fine"], diagnostics: "" },
+      { kind: "output", seq: 1, lines: ["fine"], diagnostics: "", engineMs: 0 },
       { kind: "fatal", seq: 2, message: "Interactive 3D engine crashed: memory access out of bounds" }
     ]);
     expect(crashed.disposed.count).toBe(1);

@@ -284,11 +284,27 @@ beside the drawing and does not appear a second time on the model.
 A Workshop status message belongs to the molecule object, the 2D / 3D / Both choice and the Select-tool state it was
 made with. It disappears when any of those changes and does not return on its own; there is no timer. A refusal thus
 stays until the context changes. A selected molecule whose record is removed also publishes a new panel snapshot.
+A reason is put into a sentence with exactly one end mark, and the 3D engine's own sentences ("Rejected UFF step
+because ...") are said in plain words (`atomPull/pullReasons.ts`, checked against the engine's source); traces and
+errors keep the engine's sentence. Pulling refused when it was tried on a shape stays refused, without a new message,
+after Undo and Redo back to that shape and drawing; another shape or drawing, or a session that had worked and then
+stopped, is judged anew.
 
 Two waits remain in 1.2.6, both for a 3D change only; the drawing is never held back. While the Rotate or stretch
 box is open (or a drawing's handle is held) a record waits for it to close. While a pull settles, a change waits in
 the live model for the engine. Save in that moment writes the last stored state of drawing and model. Changing the
 tab loses nothing of the drawing; the waiting 3D change may be lost.
+
+A new model is stored only once the engine has finished it. While it settles (the engine still optimizes the shape
+it opened on, shown or not), Save writes the drawing without the new model, or with the model stored before, if
+there was one. When the engine finishes, the model's record is stored as a step of its own, and the document is
+then changed against its file: closing asks whether to save, and the next Save writes the model
+(`documentWindow/workshop3d/settlingSave.dom.test.tsx`). The settle is animated for at most 5 seconds
+(`OPTIMIZE_ANIMATION_LIMIT_MS` in `atomPull/atomPullController.ts`). After that the engine goes on without display
+frames and without drawing, every chunk checked as before, and the finished shape is drawn once. Its end is still
+the engine's own or one of the existing reasons, so the stored model is settled as far as on a page that draws in
+time; a press on the model still ends the settle with the last checked shape
+([measurement](../benchmarks/atom-pull.md#how-a-chunk-is-sized-and-the-time-limit)).
 
 A size draft belongs to its tab and molecule and is discarded when the selection or tab changes. While it is being
 typed, changes in the model's raw size do not replace it. Blur or Enter commits only typed input that differs from
@@ -330,7 +346,10 @@ or a refusal with a plain reason and the document untouched. It never throws for
   moved since). With the same shape at the same angle, the drawing is Spin 3D's to the last digit. The preparation
   (stereocenters, axial stereo a flat drawing can't show, the dashed-bond note, the warning summary) is
   exported there and MainWindow's Spin 3D flatten uses it too: `prepareSpin3dFlatten`, `unrepresentableStereoNote`,
-  `omittedDashedBondNote` and `spin3dFlattenStatus`.
+  `omittedDashedBondNote` and `spin3dFlattenStatus`. The status line says each warning in plain words, never its
+  code, and leaves out `perspective-cleanup` and `degenerate-drawn-parity`: the latter means only that the old
+  drawing was too flat at a center for an extra check against the 3D shape, and the new drawing still reads back
+  with every center in both readers (`drawView.parity.test.ts`, glucose and testosterone).
 - **Checks.** The result passes what the commit will run: `assertSpin3dDocumentIdentity` and the commit
   chemistry guard (`policyChemistryRefusals` with the OpenChemLib engine handed in). Spin 3D's own
   read-back uses RDKit only. The guard also refuses a view that OpenChemLib reads differently, such as an

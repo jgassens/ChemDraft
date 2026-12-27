@@ -12,10 +12,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drawSmiles, fakeEngineTransport, manualFrames, relabel } from "../atomPull/atomPullTestKit";
 import { openAtomPull, type AtomPullHydrogenPlacer, type AtomPullOptions } from "../atomPull/atomPullController";
 import type { FirstModel3dShapeOptions } from "./firstShape";
-import { cornerPoint, oppositeCorner, rectsMeet, type LiveCorner, type LiveRect } from "./liveBox";
+import { cornerPoint, nearestFreePlace, oppositeCorner, rectInside, rectsMeet, type LiveCorner, type LiveRect } from "./liveBox";
 import { drawingScale, layoutLiveRecord, liveFrameRecord, liveTopology, placeOf, recordCoords } from "./liveFrame";
 import {
-  LIVE_CLOSE_MS, LIVE_OPEN_MS, LiveModel3d, type LiveModel3dHold, type LiveModel3dOptions, type LiveModel3dPointer
+  LIVE_CLOSE_MS, LIVE_OPEN_MS, LiveModel3d, type LiveModel3dHold, type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dPointer
 } from "./liveModel";
 import {
   FakeSession, fakeFirstShape, fakeOpenPull, manualTime, rdkitHydrogens, recordingOwner, recordingSurface, settle
@@ -44,6 +44,9 @@ interface Setup {
   surroundings?: () => { page: LiveRect; taken: readonly LiveRect[] };
   firstShape?: LiveModel3dOptions["firstShape"];
   placeHydrogens?: AtomPullHydrogenPlacer;
+  /** Screen pixels per page unit (the page's zoom); 1 when left out. */
+  zoom?: number;
+  memory?: LiveModel3dMemory;
 }
 
 function setup(options: Setup = {}) {
@@ -57,9 +60,10 @@ function setup(options: Setup = {}) {
   const openPull = fakeOpenPull(sessions, { refuse: options.refuse, wait: options.openWait });
   const live = new LiveModel3d({
     molecule, owner: owner.owner, surface: drawing.surface, clock: time.clock, scheduleFrame: time.schedule,
-    reducedMotion: () => options.reduced ?? false, hold: options.hold, pxPerUnit: () => 1,
+    reducedMotion: () => options.reduced ?? false, hold: options.hold, pxPerUnit: () => options.zoom ?? 1,
     reachable: options.reachable ? () => options.reachable : undefined,
     ...(options.surroundings ? { surroundings: options.surroundings } : {}),
+    ...(options.memory ? { memory: options.memory } : {}),
     firstShape: options.firstShape ?? fakeFirstShape({ calls: firstCalls, wait: options.firstWait }),
     openPull: asked => { pulls.push(asked); return openPull(asked); },
     ...(options.placeHydrogens ? { pullOptions: { placeHydrogens: options.placeHydrogens } } : {}),
@@ -107,6 +111,14 @@ function emptySpot(t: Live): { x: number; y: number } {
 function atomSpot(t: Live, index: number) {
   const atom = t.drawing.last()!.atoms.find(candidate => candidate.id === String(index))!;
   return { x: atom.x, y: atom.y };
+}
+
+/** The middle of a corner's square as the box draws it: where a press takes that corner. */
+function handleSpot(t: Live, corner: LiveCorner) {
+  t.time.frame();
+  const handle = t.drawing.last()!.box?.handles?.find(entry => entry.corner === corner);
+  if (!handle) throw new Error(`no ${corner} square drawn`);
+  return { x: handle.rect.x + handle.rect.width / 2, y: handle.rect.y + handle.rect.height / 2 };
 }
 
 function drag(t: Live, from: { x: number; y: number }, by: { x: number; y: number }, steps = 4, extra: Partial<LiveModel3dPointer> = {}) {
@@ -270,8 +282,7 @@ describe("from the drawing to 3D", () => {
     drag(t, emptySpot(t), { x: 30, y: 12 });
     t.live.release(1);
     store(t, t.owner.records.at(-1)!.record);
-    const box = t.live.box()!;
-    drag(t, { x: box.x + box.width - 2, y: box.y + box.height - 2 }, { x: 25, y: 25 });
+    drag(t, handleSpot(t, "se"), { x: 25, y: 25 });
     t.live.release(1);
     store(t, t.owner.records.at(-1)!.record);
     const before = t.owner.records.at(-1)!.record;
@@ -584,11 +595,12 @@ describe("pointers", () => {
     t.live.release(1);
     t.live.setSelected(true);
     t.time.frame();
-    const box = t.live.box()!;
-    drag(t, { x: box.x + 2, y: box.y + 2 }, { x: -20, y: -20 });
+    drag(t, handleSpot(t, "nw"), { x: -20, y: -20 });
     t.live.release(1);
     expect(t.owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Turn 3D model", "Resize 3D model"]);
-    expect(t.owner.statuses.filter(message => message.startsWith("Pulling atoms isn't available"))).toHaveLength(1);
+    expect(t.owner.statuses.filter(message => message.startsWith("Atoms can't be pulled"))).toEqual([
+      "Atoms can't be pulled. Dragging turns the model. Reason: this build has no 3D engine."
+    ]);
   });
 });
 
@@ -657,9 +669,8 @@ describe("the box", () => {
       t.time.frame();
       const before = t.live.box()!;
       const fixed = cornerPoint(before, oppositeCorner(corner));
-      const at = cornerPoint(before, corner);
       const inward = { x: corner.endsWith("w") ? 2 : -2, y: corner.startsWith("n") ? 2 : -2 };
-      const grip = { x: at.x + inward.x, y: at.y + inward.y };
+      const grip = handleSpot(t, corner);
       expect(t.live.hitTest(pointer(grip.x, grip.y))).toBe(corner);
       drag(t, grip, { x: -inward.x * 12, y: -inward.y * 12 });
       const grown = t.live.box()!;
@@ -669,8 +680,8 @@ describe("the box", () => {
       t.live.release(1);
       expect(t.owner.records.at(-1)!.label).toBe("Resize 3D model");
       const resizedTo = t.live.box()!;
-      const grabAgain = cornerPoint(resizedTo, corner);
-      expect(t.live.doubleClick(pointer(grabAgain.x + inward.x, grabAgain.y + inward.y))).toBe(true);
+      const grabAgain = handleSpot(t, corner);
+      expect(t.live.doubleClick(pointer(grabAgain.x, grabAgain.y))).toBe(true);
       t.time.frame();
       expect(t.live.size()).toBe(1);
       const record = t.owner.records.at(-1)!.record;
@@ -679,7 +690,7 @@ describe("the box", () => {
       const keptCorner = cornerPoint(resizedTo, oppositeCorner(corner));
       expect(Math.hypot(back.x - keptCorner.x, back.y - keptCorner.y)).toBeLessThan(0.05);
       const count = t.owner.records.length;
-      t.live.doubleClick(pointer(grabAgain.x + inward.x, grabAgain.y + inward.y));
+      t.live.doubleClick(pointer(grabAgain.x, grabAgain.y));
       expect(t.owner.records).toHaveLength(count);
     });
 
@@ -704,15 +715,114 @@ describe("the box", () => {
     // Partly off the page: the outline and the handles run along the page's edge.
     const shown = t.live.box()!;
     expect(shown.x + shown.width).toBeCloseTo(page.width, 6);
-    const handle = cornerPoint(shown, "se");
-    expect(t.live.hitTest(pointer(handle.x - 2, handle.y - 2))).toBe("se");
+    const handle = handleSpot(t, "se");
+    expect(handle.x).toBeLessThan(page.width);
+    expect(t.live.hitTest(pointer(handle.x, handle.y))).toBe("se");
     // Never all of it: a move leaves enough on the page to take it back.
     drag(t, { x: shown.x, y: shown.y + shown.height / 2 }, { x: 2000, y: 3000 });
     t.live.release(1);
     const kept = t.live.box()!;
-    expect(kept.x).toBeLessThanOrEqual(page.width - 32 + 1e-6);
-    expect(kept.y).toBeLessThanOrEqual(page.height - 32 + 1e-6);
-    expect(t.live.hitTest(pointer(kept.x + 2, kept.y + 2))).toBe("nw");
+    // To the record's four decimals: at rest the stored record is drawn.
+    expect(kept.x).toBeLessThanOrEqual(page.width - 32 + 1e-3);
+    expect(kept.y).toBeLessThanOrEqual(page.height - 32 + 1e-3);
+    const nw = handleSpot(t, "nw");
+    expect(t.live.hitTest(pointer(nw.x, nw.y))).toBe("nw");
+  });
+});
+
+describe("the corner squares lie outside the box, where they can be taken", () => {
+  type Handles = NonNullable<NonNullable<ReturnType<Live["drawing"]["last"]>>["box"]>["handles"];
+  const shown = (t: Live) => {
+    t.time.frame();
+    const picture = t.drawing.last()!;
+    return { box: picture.box!.rect, handles: picture.box!.handles!, atoms: picture.atoms };
+  };
+  const inside = (r: LiveRect, p: { x: number; y: number }) => p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height;
+
+  /** The drawn squares are exactly where a press takes each corner: their middles and edges, and nothing just past them. */
+  function expectTakenAsDrawn(t: Live, handles: Handles, px: number) {
+    for (const { corner, rect } of handles!) {
+      for (const [fx, fy] of [[0.5, 0.5], [0, 0], [1, 1], [0, 1], [1, 0]]) {
+        expect(t.live.hitTest(pointer(rect.x + fx! * rect.width, rect.y + fy! * rect.height)), corner).toBe(corner);
+      }
+      const away = 1.5 * px;
+      for (const p of [{ x: rect.x - away, y: rect.y - away }, { x: rect.x + rect.width + away, y: rect.y + rect.height + away }]) {
+        if (handles!.some(other => inside(other.rect, p))) continue;
+        expect(t.live.hitTest(pointer(p.x, p.y)), corner).not.toBe(corner);
+      }
+    }
+  }
+
+  /** Each square just outside its corner of the box, touching it, the same size at every size of the model. */
+  function expectOutside(box: LiveRect, handles: Handles, px: number) {
+    expect(handles).toHaveLength(4);
+    for (const { corner, rect } of handles!) {
+      expect(rect.width).toBeCloseTo(10 * px, 9);
+      expect(rect.height).toBeCloseTo(10 * px, 9);
+      expect(rectsMeet(rect, box), corner).toBeUndefined();
+      const at = cornerPoint(box, corner);
+      const touches = (a: number, from: number, size: number) => Math.abs(a - from) < 1e-9 || Math.abs(a - from - size) < 1e-9;
+      expect(touches(at.x, rect.x, rect.width) && touches(at.y, rect.y, rect.height), corner).toBe(true);
+    }
+  }
+
+  it.each([1, 2.5])("on a benzene-sized model at zoom %s no square covers an atom; an atom pulls and beside it turns", LIMIT, async zoom => {
+    const rdkit = await ensureRdkit();
+    const t = setup({ molecule: drawSmiles(rdkit, "c1ccccc1"), zoom });
+    await opened(t);
+    t.live.setSelected(true);
+    const px = 1 / zoom;
+    const { box, handles, atoms } = shown(t);
+    expectOutside(box, handles, px);
+    for (const atom of atoms) {
+      const ring = { x: atom.x - atom.radius, y: atom.y - atom.radius, width: 2 * atom.radius, height: 2 * atom.radius };
+      for (const { rect } of handles!) expect(rectsMeet(ring, rect)).toBeUndefined();
+      expect(t.live.hitTest(pointer(atom.x, atom.y))).toBe("atom");
+    }
+    const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    expect(t.live.hitTest(pointer(middle.x, middle.y))).toBe("space");
+    expectTakenAsDrawn(t, handles, px);
+  });
+
+  it("on a large model they are the same size, and stay at their corners while it is resized", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    t.live.setSelected(true);
+    t.live.setSize(4);
+    let { box, handles } = shown(t);
+    expectOutside(box, handles, 1);
+    expectTakenAsDrawn(t, handles, 1);
+    drag(t, handleSpot(t, "se"), { x: 30, y: 30 }, 6);
+    ({ box, handles } = shown(t));
+    expectOutside(box, handles, 1);
+    t.live.release(1);
+  });
+
+  it.each(["left", "right", "top", "bottom"] as const)("with the box cut off by the page's %s edge, every square is on the page and taken there", LIMIT, async side => {
+    const page = { x: -1000, y: -1000, width: 4000, height: 4000 };
+    const t = setup({ reachable: page });
+    await opened(t);
+    t.live.setSelected(true);
+    const { box: whole } = shown(t);
+    // The page's edge runs through the middle of the box.
+    if (side === "left") Object.assign(page, { x: whole.x + whole.width / 2, width: 3000 });
+    if (side === "right") Object.assign(page, { x: whole.x + whole.width / 2 - 3000, width: 3000 });
+    if (side === "top") Object.assign(page, { y: whole.y + whole.height / 2, height: 3000 });
+    if (side === "bottom") Object.assign(page, { y: whole.y + whole.height / 2 - 3000, height: 3000 });
+    t.live.viewportChanged();
+    const { box, handles } = shown(t);
+    expect(rectInside(box, page)).toBe(true);
+    for (const { corner, rect } of handles!) {
+      expect(rectInside(rect, page), corner).toBe(true);
+      // Pushed into the box across the edge that cuts it, outside it everywhere else.
+      const across = side === "left" || side === "right"
+        ? rect.x >= box.x - 1e-9 && rect.x + rect.width <= box.x + box.width + 1e-9
+        : rect.y >= box.y - 1e-9 && rect.y + rect.height <= box.y + box.height + 1e-9;
+      const cut = side === "left" ? corner.endsWith("w") : side === "right" ? corner.endsWith("e")
+        : side === "top" ? corner.startsWith("n") : corner.startsWith("s");
+      expect(across, corner).toBe(cut);
+    }
+    expectTakenAsDrawn(t, handles, 1);
   });
 });
 
@@ -1102,7 +1212,7 @@ describe("the box stays on the page", () => {
     await inTheCorner(t);
     const box = t.live.box()!;
     // The nw handle shrinks it toward its se corner, which is off the page.
-    drag(t, { x: box.x + 2, y: box.y + 2 }, { x: 300, y: 300 });
+    drag(t, handleSpot(t, "nw"), { x: 300, y: 300 });
     keptOnPage(t.live["lastLayout"] ? t.live.box()! : box);
     t.live.release(1);
     t.time.frame();
@@ -1116,7 +1226,7 @@ describe("the box stays on the page", () => {
     t.time.frame();
     let box = t.live.box()!;
     // Four times the size, then into the far corner.
-    drag(t, { x: box.x + box.width - 2, y: box.y + box.height - 2 }, { x: 3 * box.width, y: 3 * box.height });
+    drag(t, handleSpot(t, "se"), { x: 3 * box.width, y: 3 * box.height });
     t.live.release(1);
     t.time.frame();
     box = t.live.box()!;
@@ -1124,7 +1234,8 @@ describe("the box stays on the page", () => {
     t.live.release(1);
     t.time.frame();
     box = t.live.box()!;
-    expect(t.live.doubleClick(pointer(box.x + 2, box.y + 2))).toBe(true);
+    const nw = handleSpot(t, "nw");
+    expect(t.live.doubleClick(pointer(nw.x, nw.y))).toBe(true);
     t.time.frame();
     expect(t.live.size()).toBe(1);
     keptOnPage(t.live.box()!);
@@ -1190,6 +1301,35 @@ describe("a record shown but not changed", () => {
 });
 
 describe("renewals and openings", () => {
+  it.each(["the conformer worker is busy", "the conformer worker is busy."])("No 3D model, with %j, ends in one full stop", LIMIT, async reason => {
+    const t = setup({ firstShape: async () => ({ status: "unavailable", reason }) });
+    t.live.renew();
+    await settle();
+    expect(t.owner.statuses).toContain("No 3D model: the conformer worker is busy.");
+  });
+
+  it.each(["the drawing changed since", "the drawing changed since."])("A new 3D shape was made, with %j, ends in one full stop", LIMIT, async reason => {
+    let why: string | undefined;
+    const first = fakeFirstShape();
+    const t = setup({ firstShape: async options => {
+      const made = await first(options);
+      return made.status === "ready" && why ? { ...made, shape: { ...made.shape, storedNotUsed: why } } : made;
+    } });
+    store(t, await opened(t));
+    showAndStore(t, "2d");
+    why = reason;
+    t.live.renew();
+    await settle();
+    expect(t.owner.statuses).toContain("A new 3D shape was made: the drawing changed since.");
+  });
+
+  it.each(["no engine in this build", "no engine in this build."])("a refusal, with %j, leads with what matters and ends in one full stop", LIMIT, async reason => {
+    const t = setup({ refuse: reason });
+    await opened(t);
+    expect(t.owner.statuses).toContain("Atoms can't be pulled. Dragging turns the model. Reason: no engine in this build.");
+    expect(t.live.state().pullRefused).toBe("no engine in this build");
+  });
+
   it("a renewal that fails leaves no mark on the next opening's label", LIMIT, async () => {
     let fail = true;
     const firstShape = fakeFirstShape();
@@ -1257,6 +1397,75 @@ describe("renewals and openings", () => {
     refuse = undefined;
     t.live.renew();
     await settle();
+    expect(t.live.state().pullRefused).toBeUndefined();
+  });
+
+  it("a refusal stays after Undo and Redo back to the shape it was for, and nothing new is said", LIMIT, async () => {
+    const refusal = "Rejected UFF step because it would invert or flatten a stereocenter.";
+    let refuse: string | undefined = refusal;
+    const t = setup({ refuse: () => refuse });
+    const first = await opened(t);
+    store(t, first);
+    // The engine's sentence is never shown: its own plain words are, in the panel's line and the status alike.
+    const words = "it would turn over a stereocenter";
+    expect(t.live.state().pullRefused).toBe(words);
+    expect(t.owner.statuses.filter(message => message.startsWith("Atoms can't be pulled"))).toEqual([
+      `Atoms can't be pulled. Dragging turns the model. Reason: ${words}.`
+    ]);
+    const said = t.owner.statuses.length;
+    drag(t, emptySpot(t), { x: 30, y: 10 });
+    t.live.release(1);
+    const turned = t.owner.records.at(-1)!.record;
+    expect(t.owner.records.at(-1)!.label).toBe("Turn 3D model");
+    store(t, turned);
+    // Undo, then Redo: the same shape, the same drawing.
+    store(t, structuredClone(first));
+    expect(t.live.state().pullRefused).toBe(words);
+    const atom = atomSpot(t, 1);
+    expect(t.live.hitTest(pointer(atom.x, atom.y))).toBe("space");
+    store(t, structuredClone(turned));
+    expect(t.live.state().pullRefused).toBe(words);
+    expect(t.owner.statuses.slice(said).filter(message => message !== "")).toEqual([]);
+    expect(t.pulls).toHaveLength(1);
+
+    // Another shape is judged anew: tried at the next press on an atom, and allowed now.
+    refuse = undefined;
+    store(t, { ...structuredClone(turned), coords3d: turned.coords3d.map(value => value + 0.25) });
+    expect(t.live.state().pullRefused).toBeUndefined();
+    const again = atomSpot(t, 1);
+    expect(t.live.hitTest(pointer(again.x, again.y))).toBe("atom");
+  });
+
+  it("a refusal after a session that had worked and then stopped is judged anew after Undo", LIMIT, async () => {
+    const t = setup();
+    const first = await opened(t);
+    store(t, first);
+    drag(t, emptySpot(t), { x: 30, y: 10 });
+    t.live.release(1);
+    store(t, t.owner.records.at(-1)!.record);
+    t.sessions[0]!.fail("the 3D engine stopped: Interactive 3D holds another atom.");
+    expect(t.live.state().pullRefused).toBe("the 3D engine stopped: UFF can't work with this shape");
+    expect(t.owner.statuses.at(-1)).toBe("Atoms can't be pulled. Dragging turns the model. Reason: the 3D engine stopped: UFF can't work with this shape.");
+    store(t, structuredClone(first));
+    expect(t.live.state().pullRefused).toBeUndefined();
+  });
+
+  it("a refusal is judged anew when the drawing changed, though the shape is the same", LIMIT, async () => {
+    let refuse: string | undefined = "this build has no 3D engine";
+    const t = setup({ refuse: () => refuse });
+    const first = await opened(t);
+    store(t, first);
+    expect(t.live.state().pullRefused).toBe("this build has no 3D engine");
+    drag(t, emptySpot(t), { x: 30, y: 10 });
+    t.live.release(1);
+    store(t, t.owner.records.at(-1)!.record);
+    refuse = undefined;
+    // Undo to the first record, on a drawing with an atom moved a little: the same shape, another drawing.
+    const moved = { ...t.molecule, atoms: t.molecule.atoms.map((atom, index) => index === 0 ? { ...atom, x: atom.x + 0.5 } : atom) };
+    t.molecule = withModel3d(moved, structuredClone(first));
+    expect(readModel3d(t.molecule).status).toBe("current");
+    t.live.update(t.molecule);
+    t.time.frame();
     expect(t.live.state().pullRefused).toBeUndefined();
   });
 
@@ -1352,6 +1561,102 @@ describe("Both stands the model beside its drawing", () => {
     t.time.frame(1000);
     expect(t.live.box()).toEqual(placed);
     expect(t.owner.records.at(-1)!.label).toBe("Show 2D and 3D");
+  });
+});
+
+describe("Both finds the free place nearest to the drawing", () => {
+  const page = { x: -1000, y: -1000, width: 4000, height: 4000 };
+  const GAP = 14;
+
+  /** A frame of four rects round the drawing, `inner` from it and `thick` wide: none of the four places beside it fits. */
+  const frameAround = (drawing: LiveRect, inner: number, thick: number): LiveRect[] => {
+    const out = { x: drawing.x - inner - thick, y: drawing.y - inner - thick, width: drawing.width + 2 * (inner + thick), height: drawing.height + 2 * (inner + thick) };
+    return [
+      { x: out.x, y: out.y, width: out.width, height: thick },
+      { x: out.x, y: out.y + out.height - thick, width: out.width, height: thick },
+      { x: out.x, y: out.y + thick, width: thick, height: out.height - 2 * thick },
+      { x: out.x + out.width - thick, y: out.y + thick, width: thick, height: out.height - 2 * thick }
+    ];
+  };
+
+  it("four sides taken, room farther away: it stands just past what is taken, covering nothing", LIMIT, async () => {
+    let taken: LiveRect[] = [];
+    const t = setup({ reachable: page, surroundings: () => ({ page, taken }) });
+    store(t, await opened(t));
+    const alone = wholeBox(t);
+    const drawing = moleculeDrawnBounds(t.molecule)!;
+    const thick = 2 * Math.max(alone.width, alone.height);
+    taken = frameAround(drawing, 2, thick);
+    showAndStore(t, "both");
+    const box = wholeBox(t);
+    for (const other of [drawing, ...taken]) expect(rectsMeet(box, other)).toBeUndefined();
+    expect(rectInside(box, page)).toBe(true);
+    // Nearest: a gap past the frame's outside on one side, and in line with the drawing.
+    const outside = { x: drawing.x - 2 - thick, y: drawing.y - 2 - thick, right: drawing.x + drawing.width + 2 + thick, bottom: drawing.y + drawing.height + 2 + thick };
+    const gaps = [box.x - outside.right, outside.x - box.x - box.width, box.y - outside.bottom, outside.y - box.y - box.height];
+    expect(Math.max(...gaps)).toBeCloseTo(GAP, 6);
+    const middle = { x: box.x + box.width / 2 - drawing.x - drawing.width / 2, y: box.y + box.height / 2 - drawing.y - drawing.height / 2 };
+    expect(Math.min(Math.abs(middle.x), Math.abs(middle.y))).toBeLessThan(1e-6);
+  });
+
+  it("the four places keep their order before it: right of the drawing when that is free", LIMIT, async () => {
+    const t = setup({ reachable: page, surroundings: () => ({ page, taken: [] }) });
+    store(t, await opened(t));
+    showAndStore(t, "both");
+    const drawing = moleculeDrawnBounds(t.molecule)!, box = wholeBox(t);
+    expect(box.x).toBeCloseTo(drawing.x + drawing.width + GAP, 6);
+  });
+
+  it("a full page: as before, right of the drawing over other things", LIMIT, async () => {
+    const t = setup({ reachable: page, surroundings: () => ({ page, taken: [page] }) });
+    store(t, await opened(t));
+    showAndStore(t, "both");
+    const drawing = moleculeDrawnBounds(t.molecule)!, box = wholeBox(t);
+    expect(box.x).toBeCloseTo(drawing.x + drawing.width + GAP, 6);
+  });
+
+  it("a remembered place still wins over a free one", LIMIT, async () => {
+    let taken: LiveRect[] = [];
+    const memory: LiveModel3dMemory = {};
+    const t = setup({ reachable: page, surroundings: () => ({ page, taken }), memory });
+    store(t, await opened(t));
+    const drawing = moleculeDrawnBounds(t.molecule)!;
+    taken = frameAround(drawing, 2, 300);
+    const remembered = { x: 40, y: -30 };
+    memory.beside = { offset: remembered, molecule: t.molecule };
+    expect(showAndStore(t, "both").record.view.offset).toEqual(remembered);
+  });
+
+  it("2,000 objects: found in a few milliseconds, full or with room far away", () => {
+    const drawing = { x: 1000, y: 1000, width: 60, height: 40 };
+    const box = { x: 1000, y: 1000, width: 80, height: 70 };
+    const area = { x: 0, y: 0, width: 2400, height: 2400 };
+    // A 45 × 45 grid of small objects; the full page has them close, the other leaves one cell free at a corner.
+    const grid = (step: number, skip?: (i: number, j: number) => boolean) => {
+      const out: LiveRect[] = [];
+      for (let i = 0; i < 45; i += 1) for (let j = 0; j < 45 && out.length < 2_000; j += 1) {
+        if (!skip?.(i, j)) out.push({ x: i * step, y: j * step, width: step - 5, height: step - 5 });
+      }
+      return out;
+    };
+    const full = grid(54);
+    expect(full).toHaveLength(2_000);
+    const roomy = [...grid(54, (i, j) => i < 3 && j < 3), { x: 0, y: 0, width: 1, height: 1 }];
+    const time = (taken: LiveRect[]) => {
+      nearestFreePlace(box, drawing, area, taken, GAP);
+      const started = performance.now();
+      const found = nearestFreePlace(box, drawing, area, taken, GAP);
+      return { ms: performance.now() - started, found };
+    };
+    const none = time(full);
+    expect(none.found).toBeUndefined();
+    const far = time(roomy);
+    expect(far.found).toBeDefined();
+    const at = { ...box, x: box.x + far.found!.x, y: box.y + far.found!.y };
+    for (const other of [drawing, ...roomy]) expect(rectsMeet(at, other)).toBeUndefined();
+    console.info(`nearestFreePlace with 2,000 objects: ${none.ms.toFixed(2)} ms full, ${far.ms.toFixed(2)} ms with room far away`);
+    // A few milliseconds; the bound leaves room for a busy test machine.
+    expect(Math.max(none.ms, far.ms)).toBeLessThan(40);
   });
 });
 

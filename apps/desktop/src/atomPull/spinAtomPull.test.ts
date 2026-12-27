@@ -364,6 +364,18 @@ describe("a pull", () => {
     expect(statuses).toEqual(["The pull was put back: the stereocenter at C2 would invert."]);
   });
 
+  it.each([
+    ["the stereocenter at C2 would invert.", "The pull was put back: the stereocenter at C2 would invert."],
+    ["Rejected UFF step because it would invert or flatten a stereocenter.", "The pull was put back: it would turn over a stereocenter."],
+    ["Rejected UFF step because a bond stretched too far", "The pull was put back: a bond would stretch too far."],
+    ["UFF energy exceeded the display range during constrained local relaxation.", "The pull was put back: UFF found no usable shape there."]
+  ])("says a put-back for %j in plain words with one full stop", async (putBack, said) => {
+    const { pull, session, statuses } = await pulling();
+    pull.release(1);
+    session.report({ phase: "ready", putBack });
+    expect(statuses).toEqual([said]);
+  });
+
   it("draws a line and a mark only while the held atom can't follow", async () => {
     const { pull, session, at } = await pulling();
     const seen: unknown[] = [];
@@ -472,6 +484,18 @@ describe("not available", () => {
     expect(t.pull.press(pointer({ x: 5, y: 5 }))).toBeUndefined();
     expect(t.open).toHaveBeenCalledOnce();
     expect(t.statuses).toHaveLength(1);
+  });
+
+  it.each([
+    ["pulling a molecule with a metal (Mg) isn't supported.", "pulling a molecule with a metal (Mg) isn't supported"],
+    ["UFF requires at least two atoms.", "UFF can't work with this shape"],
+    ["Rejected UFF step because it would twist a double bond toward its other side", "it would turn a double bond to its other side (E/Z)"]
+  ])("says a refusal for %j in plain words with one full stop", async (reason, words) => {
+    const t = setUp();
+    const at = atomOnPage(t.view, 1);
+    t.pull.press(pointer(at));
+    await t.unavailable(reason);
+    expect(t.statuses).toEqual([`Pulling atoms isn't available for this molecule: ${words}. Dragging it turns it.`]);
   });
 
   it("found out at the press turns that press at once, with all of its drag, and starts nothing", async () => {

@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AtomPullHydrogenPlacer, AtomPullState } from "../atomPull/atomPullController";
 import type { LiveShape } from "./liveFrame";
 import { drawSmiles } from "../atomPull/atomPullTestKit";
+import { liveHandles, type LiveRect } from "./liveBox";
 import { layoutLiveRecord } from "./liveFrame";
 import { LiveModel3d, type LiveModel3dHold, type LiveModel3dPointer } from "./liveModel";
 import {
@@ -162,6 +163,8 @@ async function run(seed: number): Promise<string[]> {
   let down: { id: number; x: number; y: number } | undefined;
   const session = () => sessions.at(-1);
   const pointerAt = (x: number, y: number, id = 1): LiveModel3dPointer => ({ pointerId: id, x, y, pointerType: random.pick(["mouse", "pen", "touch"]) });
+  /** The middles of the corner squares, nw, ne, sw, se: where a press resizes. */
+  const corners = (box: LiveRect) => liveHandles(box, 1, page).map(({ rect }) => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }));
   const spots = (): { x: number; y: number }[] => {
     const box = live.box();
     const atoms = drawing.last()?.atoms ?? [];
@@ -169,7 +172,7 @@ async function run(seed: number): Promise<string[]> {
     return [
       ...atoms.map(atom => ({ x: atom.x, y: atom.y })),
       { x: box.x + random.next() * box.width, y: box.y + random.next() * box.height },
-      { x: box.x + 2, y: box.y + 2 }, { x: box.x + box.width - 2, y: box.y + box.height - 2 },
+      { x: box.x + 2, y: box.y + 2 }, { x: box.x + box.width - 2, y: box.y + box.height - 2 }, ...corners(box),
       { x: box.x, y: box.y + box.height / 2 }, { x: box.x - 50, y: box.y - 50 }
     ];
   };
@@ -209,7 +212,7 @@ async function run(seed: number): Promise<string[]> {
       case "press":
       case "resize": {
         const box = live.box();
-        const at = op === "resize" && box ? { x: box.x + box.width - 2, y: box.y + box.height - 2 } : random.pick(spots());
+        const at = op === "resize" && box ? corners(box)[3]! : random.pick(spots());
         if (op === "resize") live.setSelected(true);
         if (live.press(pointerAt(at.x, at.y)) === "held") down = { id: 1, ...at };
         break;
@@ -295,7 +298,7 @@ async function run(seed: number): Promise<string[]> {
       case "select": live.setSelected(random.next() < 0.5); break;
       case "double": {
         const box = live.box();
-        if (box) live.doubleClick(pointerAt(box.x + 2, box.y + 2));
+        if (box) live.doubleClick(pointerAt(corners(box)[0]!.x, corners(box)[0]!.y));
         break;
       }
       case "settle": await settle(); break;

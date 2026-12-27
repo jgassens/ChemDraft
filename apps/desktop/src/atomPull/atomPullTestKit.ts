@@ -290,6 +290,10 @@ export function fakeEngineTransport(options: {
   change?: (request: import("@chemdraft/engine3d-api").Engine3DRequest, messages: FakeMessage[]) => void;
   startThrows?: boolean;
   startNeverAnswers?: boolean;
+  /** The engine's own time for a request, as the module transport reports it; none when left out. */
+  engineMs?: (request: import("@chemdraft/engine3d-api").Engine3DRequest) => number | undefined;
+  /** Real milliseconds each send waits before it answers: a page drawing while the answer waits. */
+  answerDelayMs?: number;
 } = {}) {
   const requests: import("@chemdraft/engine3d-api").Engine3DRequest[] = [];
   let session: import("@chemdraft/engine3d-api").FakeEngine3DSession | undefined;
@@ -299,22 +303,33 @@ export function fakeEngineTransport(options: {
   let ready: string[] = [];
   let stopped = false;
   let seq = 0;
+  let engineMs: number | undefined;
   const answer = (line: string): string[] => {
     const request = JSON.parse(line) as import("@chemdraft/engine3d-api").Engine3DRequest;
     requests.push(request);
+    const spent = options.engineMs?.(request);
+    engineMs = spent === undefined || engineMs === undefined ? undefined : engineMs + spent;
     if (request.type === holdFrom) held = true;
     if (request.type === "createSession") session = createFakeEngine3DSession(request.input, "fake-session");
     const messages = (session?.send(request) ?? []) as FakeMessage[];
     options.change?.(request, messages);
     return messages.map(message => JSON.stringify(message));
   };
-  const output = (lines: string[]) => ({ processSessionId: "fake", stdoutLines: lines, stderr: "", exited: stopped, seq: ++seq });
-  const deliver = (lines: string[]) => {
+  const output = (lines: string[], spent?: number) => ({
+    processSessionId: "fake", stdoutLines: lines, stderr: "", exited: stopped, seq: ++seq, ...(spent === undefined ? {} : { engineMs: spent })
+  });
+  /** Each batch's answer, with the engine's time over its requests when every one of them had one. */
+  const batch = (lines: string[]) => {
+    engineMs = options.engineMs ? 0 : undefined;
+    const answered = lines.flatMap(answer);
+    return { answered, spent: engineMs };
+  };
+  const deliver = ({ answered, spent }: { answered: string[]; spent?: number }) => {
     if (held) {
-      waiting.push(...lines);
+      waiting.push(...answered);
       return output([]);
     }
-    return output(lines);
+    return output(answered, spent);
   };
   const transport: Engine3dTransport = {
     async start(lines) {
@@ -324,11 +339,12 @@ export function fakeEngineTransport(options: {
         lines.forEach(line => requests.push(JSON.parse(line)));
         return { handle, output: output([]) };
       }
-      return { handle, output: deliver(lines.flatMap(answer)) };
+      return { handle, output: deliver(batch(lines)) };
     },
     async send(_handle, lines) {
       if (stopped) return output([]);
-      return deliver(lines.flatMap(answer));
+      if (options.answerDelayMs) await new Promise(resolve => setTimeout(resolve, options.answerDelayMs));
+      return deliver(batch(lines));
     },
     async poll() {
       const lines = ready;
@@ -358,6 +374,47 @@ export function fakeEngineTransport(options: {
     },
     get stopped() { return stopped; },
     types: () => requests.map(request => request.type)
+  };
+}
+
+/** Keeps this thread busy for `ms`, as a page does that draws for that long. */
+export function blockFor(ms: number): void {
+  const end = performance.now() + ms;
+  while (performance.now() < end) { /* drawing */ }
+}
+
+/**
+ * Display frames on a 60 Hz screen for a page whose every frame draws for `drawMs`, blocking this thread as a slow
+ * page blocks the window's: a callback waits for the next vsync, and the drawing runs right after it, so an answer
+ * that arrives meanwhile is read only after the drawing. After `maxFrames`, `onTooMany` runs instead of a callback.
+ */
+export function slowPage(drawMs: number, maxFrames = Infinity, onTooMany?: () => void) {
+  const vsync = 1000 / 60;
+  let frames = 0;
+  return {
+    frames: () => frames,
+    schedule(callback: () => void) {
+      const timer = setTimeout(() => {
+        frames += 1;
+        if (frames > maxFrames) return onTooMany?.();
+        callback();
+        blockFor(drawMs);
+      }, vsync - (performance.now() % vsync));
+      return () => clearTimeout(timer);
+    }
+  };
+}
+
+/** `manualFrames` for a page whose every frame draws for `drawMs` after its callbacks, blocking this thread. */
+export function blockingFrames(drawMs: number) {
+  const frames = manualFrames();
+  return {
+    schedule: frames.schedule,
+    flush(): boolean {
+      const ran = frames.flush();
+      if (ran) blockFor(drawMs);
+      return ran;
+    }
   };
 }
 

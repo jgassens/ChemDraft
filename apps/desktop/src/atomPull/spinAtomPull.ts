@@ -32,6 +32,7 @@ import {
   openAtomPull, type AtomPullOpening, type AtomPullOptions, type AtomPullSession, type AtomPullState, type AtomPullVec3
 } from "./atomPullController";
 import { assertPullableAtoms, atomPullStandIns } from "./engineInput";
+import { pullReasonWords, putBackStatus, withReason } from "./pullReasons";
 
 export interface SpinPullPointer {
   pointerId: number;
@@ -459,7 +460,7 @@ export class SpinAtomPull {
       this.pulled.add(state.drawn);
       this.host!.show(state.drawn);
     }
-    if (state.putBack && state.putBack !== this.lastPutBack) this.host?.status(`The pull was put back: ${state.putBack}.`);
+    if (state.putBack && state.putBack !== this.lastPutBack) this.host?.status(putBackStatus(state.putBack));
     this.lastPutBack = state.putBack;
     this.changed();
   }
@@ -475,7 +476,7 @@ export class SpinAtomPull {
   private refuse(reason: string): void {
     if (this.refused !== undefined) return;
     this.refused = reason;
-    this.host?.status(`Pulling atoms isn't available for this molecule: ${reason}. Dragging it turns it.`);
+    this.host?.status(withReason("Pulling atoms isn't available for this molecule: ", pullReasonWords(reason, "refused"), " Dragging it turns it."));
   }
 
   private closeSession(): void {

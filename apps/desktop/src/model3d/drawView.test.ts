@@ -139,22 +139,34 @@ describe("the same drawing as Spin 3D", () => {
     }
   });
 
-  it("writes Spin 3D's status line word for word by default", () => {
+  it("writes Spin 3D's status line in plain words, never a warning's code", () => {
+    type Warnings = Parameters<typeof spin3dFlattenStatus>[0];
     const warnings = [
       { code: "perspective-cleanup", message: "" }, { code: "degenerate-drawn-parity", message: "" },
       { code: "degenerate-drawn-parity", message: "" }, { code: "ez-edge-on", message: "" }
-    ] as Parameters<typeof spin3dFlattenStatus>[0];
+    ] as Warnings;
     const kinds = ["allene", "atropisomer"] as const;
     const dashed = "V2000 has no coordination bond type: …";
-    // MainWindow's flattenSpinView, inline.
-    const meaningful = warnings.filter(warning => warning.code !== "perspective-cleanup");
-    const codeCounts = new Map<string, number>();
-    for (const warning of meaningful) codeCounts.set(warning.code, (codeCounts.get(warning.code) ?? 0) + 1);
-    const codeSummary = [...codeCounts.entries()].map(([code, count]) => (count > 1 ? `${code} ×${count}` : code)).join(", ");
-    const baseStatus = `Flattened perspective with ${meaningful.length} warning(s): ${codeSummary}`;
+    const edgeOn = "note: a double bond is seen almost edge-on, so its E/Z is hard to read";
     const stereoNote = ` — note: ${kinds.join(" & ")} stereochemistry isn't captured by the flat drawing (kept in the 3D model; lost on export or a structural edit)`;
-    expect(spin3dFlattenStatus(warnings, [unrepresentableStereoNote(kinds), dashed])).toBe(`${baseStatus}${stereoNote} — ${dashed}`);
-    expect(spin3dFlattenStatus(warnings.slice(0, 1), [unrepresentableStereoNote([]), undefined])).toBe("Flattened to a 2D perspective");
+    expect(spin3dFlattenStatus(warnings, [unrepresentableStereoNote(kinds), dashed]))
+      .toBe(`Flattened to a 2D perspective — ${edgeOn}${stereoNote} — ${dashed}`);
+    // Nothing for the user to know: only what was done. The old drawing's degenerate parity says nothing of the new one.
+    expect(spin3dFlattenStatus(warnings.slice(0, 3), [unrepresentableStereoNote([]), undefined])).toBe("Flattened to a 2D perspective");
+    // Counts where there are several; the stored copy's own sentence, said once even when a note says it too.
+    const several = [
+      { code: "ez-edge-on", message: "" }, { code: "ez-edge-on", message: "" }, { code: "ambiguous-crossing-depth", message: "" },
+      { code: "cyclic-depth", message: "" }, { code: "stored-structure-lossy", message: dashed }
+    ] as Warnings;
+    expect(spin3dFlattenStatus(several, [dashed], { done: "Drew the 3D view as a new drawing" })).toBe(
+      "Drew the 3D view as a new drawing — note: 2 double bonds are seen almost edge-on, so their E/Z is hard to read; " +
+      "it is unclear which of two crossing bonds is in front; the crossing bonds can't all be layered front to back from this " +
+      `angle; a slight turn may help — ${dashed}`);
+    expect(spin3dFlattenStatus([{ code: "ambiguous-crossing-depth", message: "" }, { code: "ambiguous-crossing-depth", message: "" }] as Warnings, []))
+      .toBe("Flattened to a 2D perspective — note: at 2 crossings it is unclear which bond is in front");
+    for (const status of [spin3dFlattenStatus(several, []), spin3dFlattenStatus(warnings, [])]) {
+      expect(status).not.toMatch(/ez-edge-on|crossing-depth|cyclic-depth|stored-structure-lossy|degenerate|warning\(s\)/);
+    }
   });
 
   it("names a dashed bond the stored copy leaves out, as Spin 3D does", LIMIT, async () => {

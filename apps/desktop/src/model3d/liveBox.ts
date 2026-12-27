@@ -10,8 +10,8 @@ export const LIVE_CORNERS: readonly LiveCorner[] = ["nw", "ne", "sw", "se"];
 const PAD = 8, LEAST = 48;
 /** Pixels to either side of the outline that still take it. */
 export const LIVE_EDGE = 4;
-/** Pixels: a handle's side, smaller in a small box so that its middle stays free to turn. */
-const HANDLE = 14, SMALL_HANDLE = 9;
+/** Pixels: a handle's side, the same at every size so that nothing jumps while resizing. */
+const HANDLE = 10;
 /** Sizes, as parts of the drawing's own size. */
 export const LIVE_SMALLEST = 0.25, LIVE_LARGEST = 8;
 
@@ -42,25 +42,42 @@ export function reachableBox(box: LiveRect, reachable: LiveRect | undefined): Li
   return (reachable && rectsMeet(box, reachable)) ?? box;
 }
 
-export function handleSize(box: LiveRect, px: number): number {
-  return (Math.min(box.width, box.height) < 54 * px ? SMALL_HANDLE : HANDLE) * px;
+export interface LiveHandle { corner: LiveCorner; rect: LiveRect }
+
+/**
+ * The resize squares of `box` (as `reachableBox` gives it): each just outside its corner, so that none covers an atom of
+ * a small model. Where that would leave the reachable page (the box runs along its edge), the square is pushed back
+ * onto it, into the box, so that it can be taken; it slides there, never jumps. What is drawn is what takes a press.
+ */
+export function liveHandles(box: LiveRect, px: number, reachable?: LiveRect): LiveHandle[] {
+  const size = HANDLE * px;
+  const within = reachable && rectsMeet(box, reachable) ? reachable : undefined;
+  const onto = (start: number, low: number, span: number) => Math.max(low, Math.min(start, low + span - size));
+  return LIVE_CORNERS.map(corner => {
+    const at = cornerPoint(box, corner), side = cornerSide(corner);
+    let x = side.x < 0 ? at.x - size : at.x, y = side.y < 0 ? at.y - size : at.y;
+    if (within) {
+      x = onto(x, within.x, within.width);
+      y = onto(y, within.y, within.height);
+    }
+    return { corner, rect: { x, y, width: size, height: size } };
+  });
 }
 
 export type LiveBoxPart = LiveCorner | "outline" | "inside";
 
-/** What of the box (as `reachableBox` gives it) is at `p`, or undefined outside; handles only when `handles`. */
-export function liveBoxPartAt(box: LiveRect, p: LivePoint, px: number, handles: boolean): LiveBoxPart | undefined {
-  const edge = LIVE_EDGE * px;
-  if (p.x < box.x - edge || p.x > box.x + box.width + edge || p.y < box.y - edge || p.y > box.y + box.height + edge) return undefined;
+/**
+ * What of the box (as `reachableBox` gives it) is at `p`, or undefined off it; handles (`liveHandles`, outside the
+ * box) only when `handles`.
+ */
+export function liveBoxPartAt(box: LiveRect, p: LivePoint, px: number, handles: boolean, reachable?: LiveRect): LiveBoxPart | undefined {
   if (handles) {
-    const size = handleSize(box, px);
-    for (const corner of LIVE_CORNERS) {
-      const at = cornerPoint(box, corner), side = cornerSide(corner);
-      // A handle reaches into the box from its corner, and an edge's width past it.
-      const dx = (p.x - at.x) * -side.x, dy = (p.y - at.y) * -side.y;
-      if (dx >= -edge && dx <= size && dy >= -edge && dy <= size) return corner;
+    for (const { corner, rect } of liveHandles(box, px, reachable)) {
+      if (p.x >= rect.x && p.x <= rect.x + rect.width && p.y >= rect.y && p.y <= rect.y + rect.height) return corner;
     }
   }
+  const edge = LIVE_EDGE * px;
+  if (p.x < box.x - edge || p.x > box.x + box.width + edge || p.y < box.y - edge || p.y > box.y + box.height + edge) return undefined;
   const away = Math.min(Math.abs(p.x - box.x), Math.abs(box.x + box.width - p.x), Math.abs(p.y - box.y), Math.abs(box.y + box.height - p.y));
   return handles && away <= edge ? "outline" : "inside";
 }
@@ -126,4 +143,91 @@ export function rectInside(box: LiveRect, outer: LiveRect): boolean {
   const slack = 1e-3 * Math.max(box.width, box.height);
   return box.x >= outer.x - slack && box.y >= outer.y - slack &&
     box.x + box.width <= outer.x + outer.width + slack && box.y + box.height <= outer.y + outer.height + slack;
+}
+
+/** Of what is taken, only the nearest this many give lines that every other line crosses: the search stays small. */
+const NEAREST_EDGES = 32;
+
+/**
+ * The shift that puts `box` at the free place nearest to `drawing` (middle to middle) wholly inside `area`, `gap` away
+ * from the drawing, from everything `taken` and from the edges of `area`; undefined when there is none.
+ *
+ * Candidates, each `gap` off what it stands beside: every x with every y of the lines along the edges of the drawing,
+ * of the `NEAREST_EDGES` taken rects nearest to it and of `area`, and in line with the drawing's middle (at most 69 of
+ * each); and beside each side of every taken rect, flush with its ends, pulled onto `area` (eight each). One pass tries
+ * only those nearer than the best free one so far, against a grid of cells the size of the box, so each try meets only
+ * what lies in the few cells under it. With 2,000 objects that is about 21,000 candidates, no sort but of the 2,000
+ * distances, and on a full page a few hundred thousand rect tests.
+ */
+export function nearestFreePlace(box: LiveRect, drawing: LiveRect, area: LiveRect, taken: readonly LiveRect[], gap: number): LivePoint | undefined {
+  const { width: w, height: h } = box;
+  const inner = { x: area.x + gap, y: area.y + gap, width: area.width - 2 * gap, height: area.height - 2 * gap };
+  if (!(w > 0 && h > 0) || inner.width < w || inner.height < h) return undefined;
+  const middle = { x: drawing.x + drawing.width / 2, y: drawing.y + drawing.height / 2 };
+  const count = taken.length + 1;
+  // What is taken, grown by the gap, as [left, top, right, bottom] in a row; the drawing first.
+  const blocked = new Float64Array(4 * count);
+  [drawing, ...taken].forEach((r, index) => blocked.set([r.x - gap, r.y - gap, r.x + r.width + gap, r.y + r.height + gap], 4 * index));
+  const away = (index: number) => {
+    const at = 4 * index;
+    return Math.hypot(Math.max(blocked[at]! - middle.x, 0, middle.x - blocked[at + 2]!), Math.max(blocked[at + 1]! - middle.y, 0, middle.y - blocked[at + 3]!));
+  };
+  const nearest = [...taken.keys()].map(index => ({ index: index + 1, away: away(index + 1) })).sort((a, b) => a.away - b.away)
+    .slice(0, NEAREST_EDGES).map(({ index }) => index);
+  const right = inner.x + inner.width - w, bottom = inner.y + inner.height - h;
+  const lines = (low: number, high: number, size: number, center: number, axis: 0 | 1) => {
+    const out = new Set([low, high, center - size / 2]);
+    for (const index of [0, ...nearest]) out.add(blocked[4 * index + axis]! - size).add(blocked[4 * index + axis + 2]!);
+    return [...out].filter(at => at >= low && at <= high);
+  };
+  const xs = lines(inner.x, right, w, middle.x, 0), ys = lines(inner.y, bottom, h, middle.y, 1);
+
+  // Candidates as [x, y] in a row, and their distances.
+  const places = new Float64Array(2 * (xs.length * ys.length + 8 * count));
+  let total = 0;
+  const add = (x: number, y: number) => {
+    places[2 * total] = Math.min(right, Math.max(inner.x, x));
+    places[2 * total + 1] = Math.min(bottom, Math.max(inner.y, y));
+    total += 1;
+  };
+  for (const x of xs) for (const y of ys) add(x, y);
+  for (let index = 0; index < count; index += 1) {
+    const [left, top, end, foot] = blocked.subarray(4 * index, 4 * index + 4) as unknown as [number, number, number, number];
+    add(left - w, top); add(left - w, foot - h); add(end, top); add(end, foot - h);
+    add(left, top - h); add(end - w, top - h); add(left, foot); add(end - w, foot);
+  }
+  // What is taken, by grid cell over `inner`: each try meets only what lies in the cells under it.
+  const cell = Math.max(w, h), columns = Math.max(1, Math.ceil(inner.width / cell)), rows = Math.max(1, Math.ceil(inner.height / cell));
+  const column = (x: number) => Math.min(columns - 1, Math.max(0, Math.floor((x - inner.x) / cell)));
+  const row = (y: number) => Math.min(rows - 1, Math.max(0, Math.floor((y - inner.y) / cell)));
+  const grid: number[][] = Array.from({ length: columns * rows }, () => []);
+  for (let index = 0; index < count; index += 1) {
+    const at = 4 * index;
+    if (blocked[at + 2]! <= inner.x || blocked[at]! >= inner.x + inner.width || blocked[at + 3]! <= inner.y || blocked[at + 1]! >= inner.y + inner.height) continue;
+    for (let j = row(blocked[at + 1]!); j <= row(blocked[at + 3]!); j += 1) {
+      for (let i = column(blocked[at]!); i <= column(blocked[at + 2]!); i += 1) grid[j * columns + i]!.push(at);
+    }
+  }
+  // Touching is free, as `rectsMeet` has it.
+  const free = (x: number, y: number) => {
+    for (let j = row(y); j <= row(y + h); j += 1) {
+      for (let i = column(x); i <= column(x + w); i += 1) {
+        for (const at of grid[j * columns + i]!) {
+          if (blocked[at]! < x + w && blocked[at + 2]! > x && blocked[at + 1]! < y + h && blocked[at + 3]! > y) return false;
+        }
+      }
+    }
+    return true;
+  };
+  // One pass, no sort: only a place nearer than the best free one so far is tried; the first of equals wins.
+  let best: LivePoint | undefined, bestAway = Infinity;
+  for (let i = 0; i < total; i += 1) {
+    const x = places[2 * i]!, y = places[2 * i + 1]!;
+    const away = Math.hypot(x + w / 2 - middle.x, y + h / 2 - middle.y);
+    if (away < bestAway && free(x, y)) {
+      best = { x: x - box.x, y: y - box.y };
+      bestAway = away;
+    }
+  }
+  return best;
 }

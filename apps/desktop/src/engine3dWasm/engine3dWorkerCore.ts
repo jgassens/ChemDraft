@@ -7,6 +7,9 @@
  * posted, so an oversized reply never crosses to the host: more than 5 lines from one request, a
  * line over 4,194,304 bytes, or one batch's reply over 640 lines or 64 MB ends the session with a
  * `fatal` answer instead. After a `fatal` the core ignores every message.
+ *
+ * Each answer carries `engineMs`, the time the engine spent on its batch, measured here where it runs: the
+ * host's round trip also holds the time the page spent drawing before it read the answer.
  */
 import type { Avogadro3dSwitches } from "@chemdraft/avogadro3d-adapter";
 import {
@@ -23,7 +26,8 @@ export type Engine3dWorkerRequest =
   | { kind: "lines"; lines: string[] };
 
 export type Engine3dWorkerResponse =
-  | { kind: "output"; seq: number; lines: string[]; diagnostics: string }
+  // `engineMs`: this core always sends it; a worker that does not is taken as one that cannot tell.
+  | { kind: "output"; seq: number; lines: string[]; diagnostics: string; engineMs?: number }
   | { kind: "fatal"; seq: number; message: string };
 
 /** The part of an Avogadro 3D session the worker uses. */
@@ -36,6 +40,8 @@ export interface Engine3dWorkerSession {
 export interface Engine3dWorkerCoreOptions {
   createSession(env: Avogadro3dSwitches): Promise<Engine3dWorkerSession>;
   post(message: Engine3dWorkerResponse): void;
+  /** Milliseconds on a monotonic clock; `performance.now` unless a test passes its own. */
+  now?: () => number;
 }
 
 export interface Engine3dWorkerCore {
@@ -54,7 +60,9 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function createEngine3dWorkerCore({ createSession, post }: Engine3dWorkerCoreOptions): Engine3dWorkerCore {
+export function createEngine3dWorkerCore(
+  { createSession, post, now = () => performance.now() }: Engine3dWorkerCoreOptions
+): Engine3dWorkerCore {
   let loading: Promise<Engine3dWorkerSession | undefined> | undefined;
   let session: Engine3dWorkerSession | undefined;
   // Batches run one at a time, in arrival order, each after the module has loaded.
@@ -76,6 +84,7 @@ export function createEngine3dWorkerCore({ createSession, post }: Engine3dWorker
 
   const answer = (lines: string[]) => {
     if (stopped || !session) return;
+    const started = now();
     const output: string[] = [];
     let bytes = 0;
     for (const line of lines) {
@@ -115,8 +124,9 @@ export function createEngine3dWorkerCore({ createSession, post }: Engine3dWorker
       fail(`Interactive 3D engine crashed: ${errorText(error)}`);
       return;
     }
+    const engineMs = Math.max(0, now() - started);
     answered += 1;
-    post({ kind: "output", seq: answered, lines: output, diagnostics });
+    post({ kind: "output", seq: answered, lines: output, diagnostics, engineMs });
   };
 
   const load = (env: Avogadro3dSwitches) => {

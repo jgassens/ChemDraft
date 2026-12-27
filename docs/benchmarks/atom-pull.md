@@ -263,7 +263,8 @@ hydrogens.
 
 `AtomPullSession.optimize()` runs the same engine session as a pull. Nothing is requested and no atom moves
 until it is called; Spin 3D does not call it. One `optimizeStep` goes out per display frame, starting at 10
-iterations and adapting within the engine's 1 to 50 range toward a 14 ms engine chunk. Every shown chunk
+iterations and adapting within the engine's 1 to 50 range, doubling or halving at most each time, so that the
+engine's own time fills the chunk's budget (see "How a chunk is sized" below). Every shown chunk
 passes the pull's stereo and held-center checks and has finite coordinates and energy. A bad chunk is not
 shown, the last good shape is restored in the engine, and the run ends with `optimizationReason`. A step the
 engine undoes (an answer without coordinates that is not `settled`) is not the end: the shape shown stays, and
@@ -274,6 +275,61 @@ engine's own end. When the engine ends a run by going back to its last acceptabl
 coordinates, as when a hydrogen was left on another atom), that shape is shown and kept with the engine's
 reason if it passes the same checks and its energy is finite. A grab ends the run without resuming it after
 release; cancel and close end it too.
+
+### How a chunk is sized, and the time limit
+
+The size follows the engine's own time, measured where it runs: the module worker
+(`engine3dWasm/engine3dWorkerCore.ts`) times its work on each batch and sends it as `engineMs` in its own
+`output` envelope; the host passes it on in the session output, and `EngineLink` puts it on the answer. The
+engine protocol does not change. Until 2026-12 the size followed the whole round trip, and the answer waits
+while the page draws: once a drawing took longer than about 14 ms, every chunk halved down to one iteration a
+frame and stayed there. Paclitaxel (113 atoms) on the real engine, drawing 0, 5, 20 and 30 ms a frame, took
+36, 46, 1,302 and 1,302 frames (1.1, 1.6, 51.7 and 64.6 s), about 1,300 to 1,700 iterations each time. In the
+app on Linux (WebKitGTK, no graphics chip) it sent 2,524 steps, sized 10, 5, 3, 2, then 1 to the end, 2,540
+iterations in 68 s, a median 24 ms apart. How many iterations a settle needs depends on the starting shape:
+1,300 to 2,540 were seen.
+
+- **Budget.** The engine works beside the page, so a chunk may take 14 ms of engine time on a page that draws
+  in time, and on a slow page the display frame less 3 ms: the shortest of the last four frames of the run, so
+  that a frame the run itself overran does not make the next chunk larger. A transport that gives no engine
+  time sizes by the round trip, which may make the next chunk larger but never smaller.
+- **Undone steps** still quarter the size.
+- **One request at a time**, one chunk and at most one drawing per display frame, as before.
+- **Time limit.** A run not finished 5 s after it began (`OPTIMIZE_ANIMATION_LIMIT_MS`) goes on without
+  waiting for display frames and without drawing: each next chunk is its own task (a zero timeout), so the
+  page still takes input, scrolling and a press in between, and each has a 50 ms engine budget, so a press
+  waits for one chunk at most. Every chunk passes the same checks as before, a refused one ends the run as
+  before, and the run ends only by the engine's own end or an existing reason. Only the end is reported, so it
+  is drawn once. A press on the model ends the run with the last checked shape, as before.
+- **Pulls** are not sized this way: they keep their fixed steps per frame.
+
+`atomPullPacing.test.ts` proves the rule on the fake engine with a clock and frames the test runs: 28
+iterations of a 0.5 ms engine iteration on a fast page, unchanged when every answer waits 30 ms for the page;
+the frame of a slow page (37 iterations of 1 ms on 40 ms frames, 50 of 0.5 ms on 60 ms frames); no shrinking
+without engine time; quartering after an undone step; and past the limit no frames, no reports until the end,
+every chunk checked, a refused chunk and a press handled as before.
+
+`atomPullSettling.real.test.ts` settles testosterone and paclitaxel from RDKit's embedded shape (seed 42) on the
+real engine, on a 60 Hz page whose every frame draws for 0, 20 or 60 ms. The drawing blocks the test's thread
+after the frame callback, so an answer is read only after it, as in the window. Measured 2026-12-26 on macOS,
+Intel Core i7-10700K, Node 24, on a busy machine:
+
+| Molecule | Drawing a frame | Frames | Chunks | Iterations | Median iterations asked | End | End energy (kJ/mol) |
+|---|---|---|---|---|---|---|---|
+| testosterone | 0 / 20 / 60 ms | 9 / 9 / 9 | 9 / 9 / 9 | 370 | 50 | converged | 284.44 |
+| paclitaxel | 0 / 20 / 60 ms | 35 / 36 / 36 | 35 / 36 / 36 | 1,632 / 1,720 / 1,720 | 50 | converged | 1,241.02 |
+| paclitaxel, 1 s limit | 60 ms | 12 (24 chunks past the limit) | 36 | 1,720 | 50 | converged | 1,241.02 |
+
+The path depends on how the chunks fall, so a second run of the whole set gave paclitaxel 36 frames and 1,720
+iterations on every page, with the same end energy. The same run without this change took 120 frames for 136 to 140 iterations at 20 and 60 ms (the test's guard
+closed it there), never converged. In this process the engine shares the thread with the drawing, so a chunk
+also lengthens the frames it is measured by, and chunks reach 50 iterations; in the app the engine has a worker
+of its own and a fast page keeps to 14 ms. The test allows up to 120 frames, compares each slow page's end
+energy with the fast page's (within 5 kJ/mol or 1%, whichever is larger: different chunk sizes can end in a
+nearby minimum), and does not cap iterations, so a settle of 2,600 or more passes. It also pulls a terminal atom
+of testosterone, (E)-cinnamic acid and a hindered biphenyl out and back on pages drawing 20 and 60 ms: the atom
+reaches the pointer and comes home, and no stereocenter, double bond or axis changes. Windows, Linux and the
+app's webviews were not measured.
 
 Run with `ATOM_PULL_OPTIMIZE_BENCHMARK=1 node node_modules/vitest/vitest.mjs run
 apps/desktop/src/atomPull/atomPullOptimize.benchmark.real.test.ts --maxWorkers=4 --configLoader runner`.
