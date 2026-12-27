@@ -4857,6 +4857,18 @@ export function MainWindow({
         return { x: (left - pageRect.left) / scale, y: (top - pageRect.top) / scale,
           width: (right - left) / scale, height: (bottom - top) / scale };
       },
+      // The same reading as a template insert (`insertTemplateToTab`), for the active tab only: another tab's
+      // page is not on screen. The page's place and zoom are taken after the native reading, as the spot is
+      // then chosen from the visible page read at the same moment. Unknown positions (native Wayland) read as none.
+      getCoveredRects: async tabId => {
+        if (tabId !== activeDocumentTabIdRef.current || !readHistory(tabId)) return undefined;
+        const reading = await readCanvasOcclusion();
+        if (!reading || reading.positionsKnown === false || !Array.isArray(reading.coveringRects)) return undefined;
+        if (tabId !== activeDocumentTabIdRef.current) return undefined;
+        const pageRect = pageRef.current?.getBoundingClientRect();
+        if (!pageRect || viewportRef.current.scale <= 0) return undefined;
+        return pageOcclusionRects(reading, { x: pageRect.left, y: pageRect.top }, viewportRef.current.scale);
+      },
       push: (tabId, before, after, label, assertFinalDocument) => {
         const base = writeBaseOfGuard(assertFinalDocument);
         refuseStaleWrite(tabId, base, after);

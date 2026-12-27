@@ -24,6 +24,15 @@ and opens a labeled transaction. Tools may change only that selection plus objec
 earlier in the same request. Changing the selection during a run never widens its scope; an empty
 selection permits additions only. Results land directly on the page, with no approval window.
 
+Where a tool chooses the place itself (`insert_structures`, `insert_reaction`, `insert_text` and `insert_table`
+with nothing to sit beside, `edit_structure` with `keepPosition: false`, `move_objects` with `arrange`), the
+desktop host keeps the drawing clear of ChemDraft's floating windows over the visible page (dialogs, panels, a
+plugin's chat window) when the visible page has room for all of it, moving one call's drawings together. Otherwise,
+in the web build, and when window positions are unknown (native Wayland), it uses the spot it would use without
+windows. A window never sends a drawing out of view, enlarges the page, asks about page space or makes a call fail.
+A place beside an object and an exact move (`to.by`) are kept, also under a window: the user can move the window.
+Every result and later read reports the final place. Your plugin does nothing for this.
+
 `listTools()` returns the host's tool schemas. `callTool({ name, input })` executes a tool in the
 plugin's active request. For a command-line provider, call `createToolSession({ requestId })` and
 pass its `sessionId` to `tools.run` as `mcpSessionId`. The server is named `chemdraft`; the returned
@@ -1419,9 +1428,9 @@ at most 80 characters, a base64 PNG or SVG data-URI icon of at most 64 KB, the o
 the same `prompt` declaration, an optional `defaultCorner` (`bottom-right` by default; also
 `bottom-left`, `top-right`, or `top-left`), and optional required permissions. `context.overlays?.setStatus({
 overlayId, text })` updates its status line; text is at most 120 characters (an empty string clears
-it). Per AGENTS.md §12, this icon-plus-prompt widget is the only allowed in-viewport plugin surface:
-one declared overlay per plugin. Panels, palettes, and dialogs remain separate floating native
-windows.
+it). Per AGENTS.md §12, the overlay's icon is the only allowed in-viewport plugin surface: one declared
+overlay per plugin. On the desktop the open box is its own native window; in the web build it is drawn in the
+page. Panels, palettes, and dialogs remain separate floating native windows.
 
 API **0.1.11** adds `context.overlays.setTranscript({ overlayId, entries })`; declare `^0.1.11`
 when using it. This replaces the owned overlay's conversation with at most 50 entries of
@@ -1437,15 +1446,40 @@ part that scrolls, and a composer that stays visible. User entries are bubbles, 
 The conversation follows new replies only when the reader is already at the bottom. The status from
 `setStatus` is a line at its end, with a spinner while a request runs ("Working…" if the status is empty).
 
-The window opens at 390 × 540 px and is 320–640 px wide and at least 320 px high, or smaller only where
-the drawing area is. The user moves it by the header, resizes it by the left, right and top edges and
-the top corners (arrow keys on the top and left edges; Shift for larger steps), and double-clicks the
-header for the default size. Position and size are remembered for each document window; a size reduced
-by a small drawing area is not. Escape collapses it to its icon. The text box starts at two lines
-whatever the declared `rows`, and grows to 190 px. Enter sends and Shift+Enter adds a newline. While a
-request can be stopped, Stop takes Send's place and the text box stays editable. The prompt's `label`
-is the text box's accessible name; its `title` is not drawn. Transcript updates use their own runtime subscription and never synchronize toolsets. The floating
-panel is optional; a plugin can use its canvas overlay as its complete chat UI.
+In both places Enter sends and Shift+Enter adds a newline; the text box starts at two lines whatever the
+declared `rows`, and grows to 190 px. While a request can be stopped, Stop takes Send's place and the text box
+stays editable. The prompt's `label` is the text box's accessible name; its `title` is not drawn. Transcript
+updates use their own runtime subscription and never synchronize toolsets. The floating panel is optional; a
+plugin can use its canvas overlay as its complete chat UI.
+
+**On the desktop the open box is a window.** Clicking the icon opens it as its own native window, like a panel:
+owned by the document window, with no taskbar entry, and free to leave the document window, also for another
+screen. The icon stays in the drawing. The first time, the window opens right of the document window at
+390 × 540 px (left of it, or over its right edge, where the screen has no room). It is at least 320 × 320 px and
+can grow to the size of the screen. The user moves it by its header and resizes it by its edges; its place and
+size are remembered across restarts, and a place no screen shows any more is not used. It stays open during
+canvas gestures and while the user draws; a native prompt, the system's file window or a rotate or stretch
+number box hides it for that moment, as it hides the palettes. Minus and Escape close it to the icon. The draft
+survives closing and reopening. Typing, Copy, Cut, Paste and Select All stay in the chat window; Undo and Redo
+undo its typing, and with an untouched text box they undo the drawing. Other shortcuts reach the drawing as from
+a panel.
+
+**In the web build the box is in the page.** It opens at 390 × 540 px and is 320–640 px wide and at least
+320 px high, or smaller only where the drawing area is. The user moves it by the header, resizes it by the left,
+right and top edges and the top corners (arrow keys on the top and left edges; Shift for larger steps), and
+double-clicks the header for the default size. Position and size are remembered for each document window; a
+size reduced by a small drawing area is not. It hides during canvas gestures. Escape collapses it to its icon.
+
+**Focus.** The icon's click puts the keyboard in the text box. `overlays.open({ overlayId, focus: true })` moves
+the keyboard only while the user is in the document window or this chat window, never out of a dialog or
+another window, and never brings ChemDraft in front of another program; without `focus` the box opens and the
+keyboard stays where it is. Ask for focus only in answer to the user's own action.
+
+**What a plugin cannot find out.** Nothing in the API changes between the two: the same calls, content, limits
+and inputs, and no event says which one the user has. A plugin cannot learn whether its box is a window or in the
+page, where it is, how large it is, on which screen, whether it is open or has the keyboard, or what covers it, and
+it cannot move or resize it. It cannot read a file's contents or path (see the next section). Lay content out for a
+width from 320 px up.
 
 ### Live overlay prompt state (0.1.13–0.1.14)
 
@@ -1622,10 +1656,12 @@ ChemDraft reads them, holds them in memory, shows them and hands them to the AI.
 read and for the files to be prepared, so a pasted picture goes with the request for which it was pasted; a clipboard
 read that has not answered after 10 seconds is given up with a notice, and its late answer is dropped (on macOS and
 Windows a read that hangs in the system can also block later reads).
-On macOS and Linux, the paste key and **Edit > Paste** both use the web view's paste event. On Windows, Ctrl+V uses
-that event and a file copied in Explorer becomes an attachment; **Edit > Paste** reads the clipboard natively and
-shows a notice for that shell file copy instead. On macOS with a custom Paste shortcut, **Edit > Paste** also reads
-the clipboard natively, which takes no files, so a copied file there shows that notice too, never its name. Native clipboard content that cannot be used also shows a notice,
+On the desktop the paste key, Shift+Insert, the user's own Paste shortcut and, on macOS, **Edit > Paste** all paste
+into the chat window's text box; on Windows and Linux the menu bar belongs to the document window, so **Edit > Paste**
+there is not a way to paste into the chat. Files copied in Finder, Explorer or a Linux file manager become attachments, as
+dropped files do, and their names are never typed in. The **+** button opens the system's file window, and the whole
+chat window takes a drop. In the web build only files the browser hands to the page are added; anything else that
+cannot be used shows a notice. Native clipboard content that cannot be used also shows a notice,
 with one sentence for a refused picture (too large, with its size and the limit, or unreadable) or for a clipboard
 too large in total; an empty clipboard stays silent. **The plugin never receives a
 file's contents or path.** Declare `apiVersion: "^0.1.32"`, `ui.canvas`, `assistant.run` and

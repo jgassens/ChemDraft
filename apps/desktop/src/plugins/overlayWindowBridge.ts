@@ -33,7 +33,7 @@ import {
   PICK_FAILURE, type OverlayAttachmentItem, type OverlayAttachments, type OverlayAttachmentsSnapshot
 } from "../assistantFiles/overlayAttachments";
 import type { OverlayAttachmentsAnswer, OverlayAttachmentsRequest } from "../assistantFiles/overlayAttachmentsPort";
-import { safeTauriListen } from "../window-manager/tauriEvents";
+import { listenTauriEvent } from "../window-manager/tauriEvents";
 import { PLUGIN_PANEL_WINDOW_CLOSED_EVENT } from "./panelBridge";
 import { OVERLAY_INITIALIZATION_ERROR, type CanvasOverlayContentSection, type CanvasOverlayDraftRestore } from "./pluginCanvasOverlayControls";
 import type { PluginPanelActionRequest, PluginPanelActionResult } from "./pluginPanelActionTypes";
@@ -316,8 +316,8 @@ export function applyOverlayState(current: OverlayChatState | undefined, message
 export interface OverlayChatTransport {
   /** Through `plugin_panel_event_forward`. */
   forward(event: string, payload: unknown): Promise<void>;
-  /** The document's private publications into this window. */
-  listen(event: string, handler: (payload: unknown) => void): () => void;
+  /** The document's private publications into this window. (Not `listen`: only `tauriEvents.ts` listens to Tauri.) */
+  onEvent(event: string, handler: (payload: unknown) => void): () => void;
 }
 
 type Timers = { setTimeout: (callback: () => void, ms: number) => unknown; clearTimeout: (handle: unknown) => void };
@@ -346,8 +346,8 @@ export class OverlayWindowClient {
     private readonly now: () => number = () => Date.now()) {}
 
   start = (): (() => void) => {
-    const stopState = this.transport.listen(OVERLAY_STATE_EVENT, payload => this.receive(payload));
-    const stopResult = this.transport.listen(OVERLAY_RESULT_EVENT, payload => this.receiveResult(payload));
+    const stopState = this.transport.onEvent(OVERLAY_STATE_EVENT, payload => this.receive(payload));
+    const stopResult = this.transport.onEvent(OVERLAY_RESULT_EVENT, payload => this.receiveResult(payload));
     // On load or reload, as panels do: the document may have published before this page listened.
     this.sync();
     return () => { stopState(); stopResult(); };
@@ -512,7 +512,8 @@ export interface OverlayHostContext {
 
 export interface OverlayHostTransport {
   publish(targetLabel: string, event: string, payload: unknown): Promise<void>;
-  listen(event: string, handler: (payload: unknown) => void): () => void;
+  /** Events for the document window, through `listenTauriEvent`. */
+  onEvent(event: string, handler: (payload: unknown) => void): () => void;
   /** `fromPlugin`: the plugin's `overlays.open`, which Rust lets take the keyboard only from the document window
    * or this chat window (the icon's click is not). */
   open(identity: OverlayIdentity, title: string, focus: boolean, fromPlugin: boolean): Promise<unknown>;
@@ -623,9 +624,9 @@ export class OverlayWindowHost {
       runtime.subscribeCanvasOverlayTranscript(changed),
       runtime.subscribeCanvasOverlayContent(changed),
       runtime.subscribeCanvasOverlayOpen(() => this.openRequested()),
-      this.transport.listen(OVERLAY_ACTION_EVENT, payload => void this.receiveAction(payload)),
-      this.transport.listen(OVERLAY_SYNC_EVENT, payload => this.receiveSync(payload)),
-      this.transport.listen(PLUGIN_PANEL_WINDOW_CLOSED_EVENT, payload => this.nativeClosed(payload)),
+      this.transport.onEvent(OVERLAY_ACTION_EVENT, payload => void this.receiveAction(payload)),
+      this.transport.onEvent(OVERLAY_SYNC_EVENT, payload => this.receiveSync(payload)),
+      this.transport.onEvent(PLUGIN_PANEL_WINDOW_CLOSED_EVENT, payload => this.nativeClosed(payload)),
       this.transport.listenPage(OVERLAY_FILE_DROP_EVENT, payload => this.receiveDrop(payload)),
       this.transport.listenPage(OVERLAY_FILE_DRAG_EVENT, payload => this.receiveDrag(payload))
     ];
@@ -1001,15 +1002,10 @@ const invoke = async (command: string, args: Record<string, unknown>) => {
   return (await coreApi).invoke(command, args);
 };
 
-/** Loaded once and shared by the host's listeners. */
-let eventApi: Promise<typeof import("@tauri-apps/api/event")> | undefined;
-
 function listenNative(event: string, handler: (payload: unknown) => void): () => void {
   let stopped = false;
   let stop: (() => void) | undefined;
-  eventApi ??= import("@tauri-apps/api/event");
-  void eventApi
-    .then(({ listen }) => safeTauriListen<unknown>(event, wrapped => listen(event, wrapped), ({ payload }) => { if (!stopped) handler(payload); }).attached)
+  void listenTauriEvent<unknown>(event, ({ payload }) => { if (!stopped) handler(payload); })
     .then(unlisten => { if (stopped) unlisten(); else stop = unlisten; })
     .catch(() => undefined);
   return () => { stopped = true; stop?.(); };
@@ -1019,7 +1015,7 @@ export function tauriOverlayHostTransport(): OverlayHostTransport {
   return {
     // Rust evaluates it in the target window only: other windows never see a chat's messages.
     publish: async (targetLabel, event, payload) => { await invoke("open_plugin_panel_window", { publication: { targetLabel, event, payload } }); },
-    listen: listenNative,
+    onEvent: listenNative,
     open: ({ pluginId, overlayId }, title, focus, fromPlugin) => invoke("open_plugin_overlay_window", { pluginId, overlayId, title, focus, fromPlugin }),
     hide: label => invoke("hide_plugin_panel_from_main", { label }),
     // Rust evaluates these in this page only, as a DOM event: no other window can hear them.
@@ -1035,7 +1031,7 @@ export function tauriOverlayChatTransport(target: Window = window): OverlayChatT
   return {
     forward: async (event, payload) => { await invoke("plugin_panel_event_forward", { event, payload }); },
     // A publication arrives as a DOM event dispatched in this window.
-    listen: (event, handler) => {
+    onEvent: (event, handler) => {
       const listener = (domEvent: Event) => handler((domEvent as CustomEvent<unknown>).detail);
       target.addEventListener(event, listener);
       return () => target.removeEventListener(event, listener);

@@ -1093,20 +1093,71 @@ mod tests {
         assert_eq!(positions, [1]);
     }
 
+    /// One poll of `off_main_thread`: it takes its place in the shared limit and starts its thread at
+    /// once. The thread keeps the place after the future is dropped, until its work ends.
+    fn start_off_main_thread<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> std::task::Poll<Result<T, String>> {
+        let mut future = std::pin::pin!(off_main_thread(work));
+        std::future::Future::poll(
+            future.as_mut(),
+            &mut std::task::Context::from_waker(std::task::Waker::noop()),
+        )
+    }
+
+    /// The places taken in the limit every command shares. No other test runs `off_main_thread`.
+    fn unfinished_threads() -> usize {
+        THREADS
+            .unfinished
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Waits, up to 10 s, until the shared limit has `count` places taken.
+    fn wait_for_unfinished_threads(count: usize) {
+        let start = std::time::Instant::now();
+        while unfinished_threads() != count {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "{} places are taken, not {count}: a thread that ended did not give its place back",
+                unfinished_threads()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn clipboard_files_leave_at_most_four_background_threads_unfinished() {
-        let slots = ThreadSlots::new();
-        let mut held = (0..MAX_UNFINISHED_THREADS)
-            .map(|_| slots.take().expect("a place"))
-            .collect::<Vec<_>>();
         assert_eq!(MAX_UNFINISHED_THREADS, 4);
-        // A fifth fails at once while the four are stuck.
-        assert!(slots.take().is_none());
-        // A thread that ends gives its place back.
-        drop(held.pop());
-        let again = slots.take();
-        assert!(again.is_some());
-        assert!(slots.take().is_none());
+        assert_eq!(unfinished_threads(), 0);
+        // Four threads that do not answer, as on a volume that stopped: each holds a place in the
+        // shared limit (`THREADS`), not in a count of its own.
+        let mut answers = (0..MAX_UNFINISHED_THREADS)
+            .map(|taken| {
+                let (answer, wait) = std::sync::mpsc::channel::<()>();
+                assert!(start_off_main_thread(move || wait.recv().is_ok()).is_pending());
+                assert_eq!(unfinished_threads(), taken + 1);
+                answer
+            })
+            .collect::<Vec<_>>();
+        assert!(THREADS.take().is_none());
+        // A fifth fails at once while the four are stuck, and starts no thread.
+        match start_off_main_thread(|| ()) {
+            std::task::Poll::Ready(Err(message)) => {
+                assert!(message.contains("still not answering"), "{message}")
+            }
+            _ => panic!("a fifth thread was started while four were unfinished"),
+        }
+        assert_eq!(unfinished_threads(), MAX_UNFINISHED_THREADS);
+        // A thread that ends gives its place back, and the next command runs to its answer.
+        drop(answers.pop());
+        wait_for_unfinished_threads(MAX_UNFINISHED_THREADS - 1);
+        assert_eq!(tauri::async_runtime::block_on(off_main_thread(|| 7)), Ok(7));
+        wait_for_unfinished_threads(MAX_UNFINISHED_THREADS - 1);
+        // The others end too, and every place is free again.
+        for answer in answers {
+            answer.send(()).expect("the thread waits for its answer");
+        }
+        wait_for_unfinished_threads(0);
     }
 
     #[test]

@@ -34,6 +34,19 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
   emit: async () => undefined
 }));
+// Linked dependencies can put tauriEvents' dynamic native import outside Vitest's mock graph (as in
+// plugins/overlayChat.integration.dom.test.tsx): only the native attachment of `listenTauriEvent` is replaced.
+vi.mock("./window-manager/tauriEvents", async importOriginal => {
+  const actual = await importOriginal<typeof import("./window-manager/tauriEvents")>();
+  const listenTauriEvent: typeof actual.listenTauriEvent = (name, handler) => actual.safeTauriListen(name, async wrapped => {
+    const listeners = native.listeners.get(name) ?? new Set();
+    const receive = ({ payload }: { payload: unknown }) => wrapped({ event: name, id: 1, payload: payload as never });
+    listeners.add(receive);
+    native.listeners.set(name, listeners);
+    return () => listeners.delete(receive);
+  }, handler).attached;
+  return { ...actual, listenTauriEvent };
+});
 vi.mock("./window-manager", async importOriginal => ({
   ...await importOriginal<typeof import("./window-manager")>(),
   isDesktopRuntime: () => true
@@ -87,7 +100,7 @@ const chatTransport: OverlayChatTransport = {
     const stamped = { ...copy(payload) as Record<string, unknown>, sourceLabel: label };
     for (const listener of native.listeners.get(event) ?? []) listener({ payload: stamped });
   },
-  listen: (event, handler) => {
+  onEvent: (event, handler) => {
     const set = chatListeners.get(event) ?? new Set();
     set.add(handler);
     chatListeners.set(event, set);

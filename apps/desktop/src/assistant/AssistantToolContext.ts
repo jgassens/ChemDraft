@@ -40,6 +40,11 @@ export interface AssistantToolContext {
   /** Transaction-owned ids, including writes through another session for this run. */
   getInsertedObjectIds?(): readonly string[];
   getViewportRect?(tabId: string): AssistantRect | undefined;
+  /** The parts of the tab's page, in page coordinates, that ChemDraft's floating windows (dialogs, panels, a
+   * plugin's chat window) cover now. A write reads it once, just before it chooses a free spot, through
+   * `readCoveredRects`, which bounds the wait. Undefined when it is not known: the web build, a tab that is not
+   * the active one, a failed reading, or one that cannot tell where windows are (native Wayland). */
+  getCoveredRects?(tabId: string): Promise<readonly AssistantRect[] | undefined>;
   signal?: AbortSignal;
   /** Host-injected shared page-fit planner, including non-insertion writes. */
   planPageGrowth(before: ChemDraftDocument, proposed: ChemDraftDocument): NonNullable<AssistantPageGrowth["pages"]>;

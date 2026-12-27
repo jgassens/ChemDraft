@@ -99,7 +99,7 @@ export function overlayBridgeHarness(overlays: { pluginId: string; overlay: Plug
       if (drop?.(entry)) return;
       for (const handler of chatListeners.get(label)?.get(event) ?? []) handler(copy(payload));
     },
-    listen: (event, handler) => add(hostListeners, event, handler),
+    onEvent: (event, handler) => add(hostListeners, event, handler),
     open: async (identity, title, focus, fromPlugin) => {
       opened.push({ identity, title, focus, fromPlugin });
       const held = openGate?.();
@@ -144,7 +144,7 @@ export function overlayBridgeHarness(overlays: { pluginId: string; overlay: Plug
         forwarded.push({ label, event, payload: stamped });
         for (const handler of hostListeners.get(event) ?? []) handler(stamped);
       },
-      listen: (event, handler) => add(listeners, event, handler)
+      onEvent: (event, handler) => add(listeners, event, handler)
     };
   };
   /** Delivers into the host as the native layer would (a native close, a forged message). */

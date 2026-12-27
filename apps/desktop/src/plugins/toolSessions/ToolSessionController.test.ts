@@ -35,7 +35,7 @@ function deferred<T>() {
 }
 
 function fixture(confirmPageSpace?: (signal: AbortSignal) => Promise<"enlarge" | "keep">,
-  { desktopHistory = false } = {}) {
+  { desktopHistory = false, tabId }: { desktopHistory?: boolean; tabId?: string } = {}) {
   const { context: services } = testContext();
   const channels = new Map<string, (message: McpBridgeRequest) => void>();
   const replies = new Map<string, (response: McpBridgeResponse) => void>();
@@ -61,7 +61,7 @@ function fixture(confirmPageSpace?: (signal: AbortSignal) => Promise<"enlarge" |
     getActiveDocumentKey: () => active, getActiveDocument: () => docs.get(active),
     captureRequestDocument: () => {
       const key = active;
-      return { key, read: () => docs.get(key) };
+      return { key, read: () => docs.get(key), ...(tabId !== undefined && { tabId }) };
     },
     // `desktopHistory` is the desktop's own request history, with its real checks and wiring.
     openRequestHistory: (doc, label) => desktopHistory
@@ -95,7 +95,8 @@ function fixture(confirmPageSpace?: (signal: AbortSignal) => Promise<"enlarge" |
     return { ctx, requestId, openSession, end: () => ctx.requests!.end({ requestId }),
       finish: async () => { finish.resolve(); await invocation; } };
   }
-  return { controller, channels, close, open, start, host, docs, verify, mcp, labelEdit, switchTo: (id: string) => { active = id; } };
+  return { controller, channels, close, open, start, host, docs, verify, mcp, labelEdit, services,
+    switchTo: (id: string) => { active = id; } };
 }
 
 describe("a writing host tool while the user types an atom label", () => {
@@ -122,6 +123,22 @@ describe("a writing host tool while the user types an atom label", () => {
       expect(f.docs.get("a")!.pages[0]!.objects).toHaveLength(1);
     } finally { await request.finish(); }
   });
+});
+
+describe("the floating windows a host tool reads", () => {
+  it.each([["tab-7", ["tab-7"]], [undefined, []]] as const)(
+    "reads them for the request document's tab %s, and without one reads nothing", async (tabId, calls) => {
+      const f = fixture(undefined, { tabId });
+      const getCoveredRects = vi.fn(async () => []);
+      f.services.getCoveredRects = getCoveredRects;
+      const request = await f.start("windows");
+      try {
+        const session = await request.openSession([], ["insert_text"]);
+        const landed = await f.mcp(session.sessionId, "tools/call", { name: "insert_text", arguments: { text: "Note" } });
+        expect("result" in landed && (landed.result as { isError?: boolean }).isError, JSON.stringify(landed)).not.toBe(true);
+        expect(getCoveredRects.mock.calls).toEqual(calls.map(tab => [tab]));
+      } finally { await request.finish(); }
+    });
 });
 
 describe("request tool sessions", () => {

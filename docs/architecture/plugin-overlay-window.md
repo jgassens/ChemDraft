@@ -1,4 +1,4 @@
-# Plugin overlay window (native side)
+# Plugin overlay window
 
 A plugin's canvas overlay is an icon in the drawing that opens into a prompt box. On the desktop the
 open box is its own native window, so the user can drag it anywhere, onto another display too
@@ -6,7 +6,9 @@ open box is its own native window, so the user can drag it anywhere, onto anothe
 covers the Rust side (`apps/desktop/src-tauri/src/plugin_overlay_window.rs`), the page
 (`/?window=pluginOverlay`, `apps/desktop/src/plugins/PluginOverlayWindow.tsx`) and the messages between
 it and the document window (`apps/desktop/src/plugins/overlayWindowBridge.ts`). The request's files stay in the
-document window (see [Files](#files)).
+document window (see [Files](#files)), and drawings the assistant places freely keep clear of the window (see
+[Drawings beside the window](#drawings-beside-the-window)). A plugin sees no difference: the API is the same
+for the window and the box in the page.
 
 ## Opening
 
@@ -134,7 +136,8 @@ minimize never take focus.
 The window is in all of these lists automatically:
 
 - the utility suspension (prompts, number boxes, minimize)
-- canvas occlusion: a shown chat window covers the canvas
+- canvas occlusion: a shown chat window covers the canvas (`document_canvas_occlusion`), so inserts keep clear of
+  it and the rotate and stretch boxes hide it while it lies over them
 - macOS child-window parenting and its re-attachment when the document gets focus
 - native close: hidden, with `chemdraft://plugin-panel-window-closed` sent to the document with the
   label. While quitting, the window is destroyed instead. For a chat window this is also a new
@@ -156,7 +159,7 @@ in it never reaches the drawing. Dragging the header moves the native window, as
 double click does nothing.
 
 - **Draft.** The draft lives in the page, which a hide keeps; a copy in sessionStorage
-  (`chemdraft:overlay-draft:<windowId>`) survives a reload of the page. A quit loses it, as before.
+  (`chemdraft:overlay-draft:<windowId>`) survives a reload of the page. A quit loses it.
 - **Undo and Redo.** The text box undoes its own typing; with an untouched box they go to the drawing
   through the panels' shortcut route (`chemdraft://plugin-panel-shortcut`), because this window has no
   toolset command grant.
@@ -247,7 +250,7 @@ included: they stay in the document window).
   `remoteOverlayAttachmentsPort` (`assistantFiles/overlayAttachmentsPort.ts`), made from the bridge, and
   `PluginOverlayChat` cannot tell the two apart. Every change is an action (`files`): `pick`, `remove`,
   `dismissNotice` (sent only while there is a notice, once per snapshot, though typing calls it on every key),
-  `paste` and `dropEnd`. A draft restore's files follow the token the chat reports (`draftRestored`), as before;
+  `paste` and `dropEnd`. A draft restore's files follow the token the chat reports (`draftRestored`), as in the page;
   the port's own `finishRestore` does nothing. `addFiles` (file contents from the browser's file input) belongs
   to the web build only.
 - **The + button.** The document calls `pickAttachmentSources`, the system's file window, which tauri-plugin-dialog
@@ -275,8 +278,8 @@ included: they stay in the document window).
   document page's acceptance (`linux_file_drop::install_chat`: COPY once wry has the file list, and the keeper).
   For the document page's miss watch it is another window, as `install_elsewhere` treats one: reaching it cancels
   a pending miss, crossing it is remembered, and pointer input on it ends the page's drag. Its file motion opens
-  the native-Wayland pass-through as the page's does; a miss on the chat is logged only. The four palette kinds are
-  treated exactly as before. The chat page's own drop guard (`main.tsx`, `windowDropOptions`) answers a file drag in its DOM as the
+  the native-Wayland pass-through as the page's does; a miss on the chat is logged only. The four palette kinds keep
+  the handling they have without a chat window. The chat page's own drop guard (`main.tsx`, `windowDropOptions`) answers a file drag in its DOM as the
   document page does, "copy", while its overlay takes files (the page reports that from its state), and "none"
   otherwise: on WebKitGTK that answer reaches the drag's source.
 - **Paste.** The decision stays `attachmentPasteDecision`, made in the chat (`takeAttachmentPaste`). Ordinary text
@@ -312,7 +315,7 @@ included: they stay in the document window).
   is refused with the dropped folder's sentence without being examined (Rust said what it is), a kind the store does
   not take with its sentence, a missing file with the reader's. Every entry after the room counted at the grant is used
   up is refused at once with the count limit's sentence and never waits for a place, so no file gets a place freed
-  later without having been allowed (drops and the + button still wait for a place as before). A file Rust did
+  later without having been allowed (drops and the + button wait for a place). A file Rust did
   not allow is still added; its read then works only where the document window's own file permissions reach. The list
   is read in the paste's queued step, after the earlier pastes are applied, so each paste grants from the list it read.
 
@@ -377,13 +380,45 @@ included: they stay in the document window).
   so it keeps the existing sentence.
 - **Closing and reloading.** Closing the chat window loses nothing: the store lives in the document, and files
   still being read are there when the window opens again. A reload of the chat page asks for everything and gets
-  the snapshot again; a reload of the document window behaves as before (its files go with its page).
+  the snapshot again; a reload of the document window drops its files with its page.
+
+## Drawings beside the window
+
+A chat window floats over the page, so a drawing could land under the window of the assistant that made it. Every
+insert that chooses its own spot therefore reads the same occlusion as a template insert, and the shown chat windows
+are in it with the dialogs and panels (toolbars are not: an insert may go under one).
+
+- **Templates and recognised pictures** (`insertTemplateToTab`, the recognition accept path in `MainWindow.tsx`) read
+  `readCanvasOcclusion` once and move the inserted group to free space in the visible page with
+  `placeInsertedObjectsInFreeSpace`, never growing the page; a group anchored to existing content stays.
+- **The assistant's tools.** The tool context has `getCoveredRects(tabId)`
+  (`AssistantToolContext`, given by the history port in `MainWindow.tsx` and passed on by `createPluginRuntime`; the
+  compatibility tool catalog reads it for the tab its request document was captured on). It answers only for the
+  active tab on the desktop: it takes `readCanvasOcclusion`, refuses a reading with `positionsKnown: false` (native
+  Wayland, a running suspension, an unreadable window), and turns the windows into page coordinates with
+  `pageOcclusionRects` from the page element's place and the zoom taken after the reading. `readCoveredRects` in
+  `assistant/writeBuilder.ts` calls it once per write, just before the spot is chosen, and gives up after
+  `COVERED_READING_LIMIT_MS` (300 ms); a failure, a late answer or no answer means no windows.
+- **Where it counts.** Only where the tool chooses the spot freely: `insert_structures`, `insert_reaction`,
+  `insert_text` without `relativeTo`, `insert_table` without `besideObjectId`, `edit_structure` with
+  `keepPosition: false` and `move_objects` with `arrange`. A place beside an object, an exact move (`to.by`) and a
+  kept position are never read for and stay where they are asked for, also under a window.
+- **Softly** (`clearOfWindows`). The spot of today is chosen first, exactly as without windows. If it lies under
+  none of the windows, it stays. Otherwise the whole result, every cell of the call in its arrangement, is moved as
+  one block to the spot nearest to it that the drawings and the windows leave clear inside the visible part of the
+  page's content, always 56 px (`ASSISTANT_GAP`) clear of the other drawings and 12 px (`RELATIVE_GAP`) clear of the windows, which the user can move (`choosePlacement` with `RELATIVE_GAP` and the drawings' rects grown by the difference, never the closer fallbacks). That spot is used only when there is one and every moved object's ink (`pageFitObjectVisualBounds`)
+  lies inside the visible page; otherwise the spot of today is used. A spot of today that already needs a larger
+  page is kept as it is. So a window never sends a drawing out of view, never grows the page, never brings the
+  page-size question and never makes a write fail.
+- **What stays.** The write is built at its final place, so the ids and positions every later call reads are those
+  of the final place, and the next call of the same answer finds the drawing where it is. Undo, the stale-document,
+  scope and page-growth checks, and other plugins' inserts are unchanged. Nothing in the plugin API changes.
 
 ## The document's end
 
 `useOverlayWindows` (MainWindow) loads the bridge on the desktop only and runs one `OverlayWindowHost`.
 The icon stays in the drawing: a click opens the window, or brings an open one to the front, with the
-keyboard in its text box, and runs the plugin's opener while the overlay has no content, as before. The
+keyboard in its text box, and runs the plugin's opener while the overlay has no content, as the box in the page does. The
 plugin's `overlays.open` opens the window, with the keyboard only if it asked for it, no text edit is
 open in the drawing, and the document window or this chat window is focused (Rust checks the last). Collapse and a native close mark it closed and give the keyboard back to the
 drawing; an overlay that goes away (plugin disabled or uninstalled) hides its window. The box in the page
