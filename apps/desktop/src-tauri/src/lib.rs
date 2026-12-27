@@ -6337,6 +6337,20 @@ mod plugin_panel_label_tests {
         ] {
             assert!(validate_plugin_panel_event(&chat, event, &identity).is_err());
         }
+        // Nor the 3D Workshop panel's two events, even with payloads its own window may send.
+        for (event, payload) in [
+            (
+                "chemdraft://workshop3d-panel-action",
+                serde_json::json!({"kind": "size", "size": 1.5, "tabId": "tab", "moleculeId": "m"}),
+            ),
+            (
+                "chemdraft://workshop3d-panel-request",
+                serde_json::json!({"after": 17}),
+            ),
+        ] {
+            assert!(validate_plugin_panel_event(&chat, event, &payload).is_err());
+            assert!(authenticated_plugin_panel_event(&chat, event, payload).is_err());
+        }
         assert!(validate_plugin_panel_event(
             &chat,
             "chemdraft://plugin-panel-shortcut",
@@ -6383,6 +6397,7 @@ mod plugin_panel_label_tests {
             "chemdraft://plugin-panel-report",
             "chemdraft://plugin-panel-action-result",
             "chemdraft://analysis-window-snapshot",
+            "chemdraft://workshop3d-panel-snapshot",
         ] {
             assert!(
                 plugin_panel_publication_script("main", &publication(&chat, event), &state)

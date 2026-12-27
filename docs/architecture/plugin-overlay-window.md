@@ -223,9 +223,11 @@ Both ends are in `overlayWindowBridge.ts`; every message is checked on arrival.
   document accepted just before the limit and that arrives after it clears the draft if it is unchanged,
   and the error with it.
 - **Rust lists.** Only a chat window may forward the two overlay events, and it may not forward the
-  panel events (`plugin-panel-request`, `-rerun`, `-closed`, `analysis-window-action`, nor
-  `plugin_panel_action_forward`); it shares the shortcut bridge and the command catalog request. The
-  document may publish only the two overlay events into a chat window, and never them into a panel.
+  panel events (`plugin-panel-request`, `-rerun`, `-closed`, `analysis-window-action`, the 3D Workshop
+  panel's `workshop3d-panel-action` and `workshop3d-panel-request`, nor `plugin_panel_action_forward`); it
+  shares the shortcut bridge and the command catalog request. The document may publish only the two
+  overlay events into a chat window (so never a panel's report, action result, `analysis-window-snapshot`
+  or `workshop3d-panel-snapshot`), and never them into a panel.
 - **Repair.** A chat that sees a gap in `revision`, or a part of another epoch, asks for everything. On
   load or reload the page asks too. A complete message of a new epoch ends the actions still waiting
   for the old page. There is no other recovery.

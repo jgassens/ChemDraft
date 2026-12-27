@@ -299,6 +299,17 @@ function clearOfWindows(page: ChemDraftDocument["pages"][number], occupied: read
   return objects.every(object => insideRect(pageFitObjectVisualBounds(object, context), onPage)) ? moved : today;
 }
 
+/**
+ * The areas already taken on `page`, without the objects in `exclude`. A molecule counts by what the page draws of
+ * it, as a page fit measures it (`pageFitObjectVisualBounds`), so a stored 3D model moved or resized away from its
+ * drawing keeps new drawings off it too; without a stored model that is its `objectRect`. Every other object keeps
+ * its `objectRect`.
+ */
+function occupiedRects(page: ChemDraftDocument["pages"][number], exclude: readonly string[]): AssistantRect[] {
+  return page.objects.filter(object => !exclude.includes(object.id)).map(object =>
+    object.type === "molecule" ? pageFitObjectVisualBounds(object, page.objects) : objectRect(object));
+}
+
 /** `relative.anchor` is already resolved on `pageId` by findObject; it is never looked up again by id.
  * `covered` (from `readCoveredRects`) is honoured only for a free spot: a relative one stays where it is asked for. */
 function placement(context: AssistantToolContext, objects: readonly DocumentObject[], pageId?: string,
@@ -308,7 +319,7 @@ function placement(context: AssistantToolContext, objects: readonly DocumentObje
   const page = pageId ? document.pages.find(page => page.id === pageId)! : document.pages[0]!;
   const bounds = unionRects(objects.map(objectRect));
   const preferred = relative ? relativeRect(bounds, objectRect(relative.anchor), relative.side) : undefined;
-  const occupied = page.objects.filter(object => !exclude.includes(object.id)).map(objectRect);
+  const occupied = occupiedRects(page, exclude);
   const viewport = context.getViewportRect?.(context.tabId);
   const at = (plan: PagePlacements) => objects.map(object =>
     translateObject(object, plan.rects[0]!.x - bounds.x, plan.rects[0]!.y - bounds.y));
@@ -389,7 +400,7 @@ function arrangeCells(context: AssistantToolContext, cells: DocumentObject[][], 
   exclude: readonly string[] = [], covered?: readonly AssistantRect[]) {
   const page = requireDocument(context).pages.find(page => page.id === pageId)!;
   const bounds = cells.map(cell => unionRects(cell.map(objectRect)));
-  const occupied = page.objects.filter(object => !exclude.includes(object.id)).map(objectRect);
+  const occupied = occupiedRects(page, exclude);
   const viewport = context.getViewportRect?.(context.tabId);
   const at = (plan: PagePlacements) => cells.flatMap((cell, index) => cell.map(object => translateObject(object,
     plan.rects[index]!.x - bounds[index]!.x, plan.rects[index]!.y - bounds[index]!.y)));

@@ -1038,10 +1038,3 @@ export function tauriOverlayChatTransport(target: Window = window): OverlayChatT
     }
   };
 }
-
-/** Forwards a shortcut, Undo and Redo included, as a panel's shortcut bridge does (`plugin-panel-shortcut`). */
-export function forwardOverlayShortcut(commandId: string, event?: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey">): Promise<void> {
-  return invoke("plugin_panel_event_forward", { event: "chemdraft://plugin-panel-shortcut", payload: { commandId,
-    key: event?.key ?? "", metaKey: event?.metaKey ?? false, ctrlKey: event?.ctrlKey ?? false, altKey: event?.altKey ?? false } })
-    .then(() => undefined);
-}

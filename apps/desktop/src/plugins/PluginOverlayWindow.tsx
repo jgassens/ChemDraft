@@ -23,7 +23,8 @@ import { ackFirstPaint, type FirstPaintEnvironment } from "../firstPaint";
 import { setOverlayWindowTakesFiles } from "../imageDrop/windowDropOptions";
 import { detectDesktopShortcutPlatform } from "../keyboardShortcuts";
 import { startPaletteWindowDrag } from "../window-manager";
-import { forwardOverlayShortcut, OverlayWindowClient, parseOverlayWindowId, tauriOverlayChatTransport, type OverlayChatTransport } from "./overlayWindowBridge";
+import { OverlayWindowClient, parseOverlayWindowId, tauriOverlayChatTransport, type OverlayChatTransport } from "./overlayWindowBridge";
+import { forwardPluginPanelShortcut } from "./panelShortcutForward";
 import { hideCurrentPanelWindow } from "./panelWindowControls";
 import { installPluginPanelInputFocus } from "./pluginPanelInputFocus";
 import { PluginOverlayChat } from "./PluginOverlayChat";
@@ -142,11 +143,11 @@ function writeDraft(windowId: string, draft: string) {
 }
 
 export function PluginOverlayWindow({ windowId, transport, acknowledgeFirstPaint = () => void ackFirstPaint(firstPaintEnvironment()),
-  forwardShortcut = forwardOverlayShortcut, hideWindow = hideCurrentPanelWindow }: {
+  forwardShortcut = forwardPluginPanelShortcut, hideWindow = hideCurrentPanelWindow }: {
   windowId: string;
   transport?: OverlayChatTransport;
   acknowledgeFirstPaint?: () => void;
-  forwardShortcut?: typeof forwardOverlayShortcut;
+  forwardShortcut?: typeof forwardPluginPanelShortcut;
   hideWindow?: () => Promise<void>;
 }) {
   const identity = useMemo(() => parseOverlayWindowId(windowId), [windowId]);
