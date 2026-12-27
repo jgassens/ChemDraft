@@ -1498,6 +1498,11 @@ const PICTURE_COPY_SKIPPED_STATUS =
 const pictureCopyFailedStatus = (reason: string) =>
   `The picture could not be copied for other programs: ${/[.!?]$/.test(reason) ? reason : `${reason}.`}`;
 /** Whether copied objects hold a picture, in a group too (a group lists its members by id). */
+/** Words Spin 3D says about its own view (opening, rotating, refining): stale once that view is closed. */
+function isSpin3dOwnStatus(status: string): boolean {
+  return status.startsWith("Spin 3D") || status.startsWith("Generating 3D conformer");
+}
+
 function copyHoldsPicture(objects: readonly DocumentObject[], pageObjects: readonly DocumentObject[]): boolean {
   const byId = new Map([...pageObjects, ...objects].map(object => [object.id, object] as const));
   const seen = new Set<string>();
@@ -2288,6 +2293,9 @@ export function MainWindow({
   // Flatten's own commit is exempt by the exact document it approved (`spinFlattenDocumentsRef`).
   const closeSpin3dForEditRef = useRef<(drawingChanged: boolean) => void>(() => undefined);
   const workshop3dEndRef = useRef<() => void>(() => undefined);
+  // A question about the tab (its save question, quitting) stops the live model; answered without closing the tab, it resumes.
+  const workshop3dPauseRef = useRef<() => void>(() => undefined);
+  const workshop3dResumeRef = useRef<() => void>(() => undefined);
   const workshop3dDialogsChangedRef = useRef<() => void>(() => undefined);
   const spinFlattenDocumentsRef = useRef(new WeakSet<ChemDraftDocument>());
   const palettePreviewSettlingRef = useRef(false);
@@ -6634,8 +6642,9 @@ export function MainWindow({
 
   const cancelSpin3dForWorkshop = useCallback(() => {
     spinAtomPull.end();
-    cancelSpin3dSession();
-  }, [cancelSpin3dSession, spinAtomPull]);
+    // Spin 3D's own words go with its view; any other message stays, and what the Workshop says next is shown.
+    if (cancelSpin3dSession()) setStatus(current => isSpin3dOwnStatus(current) ? "" : current);
+  }, [cancelSpin3dSession, setStatus, spinAtomPull]);
   // Assigned where the tool switch and the drag refs exist, further down.
   const selectToolForWorkshopRef = useRef<() => boolean>(() => false);
   // A move previewed by re-planning the page (text attached to an arrow): the live model gives way to that picture.
@@ -6669,6 +6678,8 @@ export function MainWindow({
   });
   workshop3dGestureEndedRef.current = workshop3dGestureEnded;
   workshop3dEndRef.current = workshop3d.end;
+  workshop3dPauseRef.current = workshop3d.pause;
+  workshop3dResumeRef.current = workshop3d.resume;
   workshop3dDialogsChangedRef.current = workshop3d.dialogsChanged;
   const { browserPanel: workshop3dBrowserPanel, command: workshop3dPanelCommand } = useWorkshop3dPanel({
     workshop: workshop3d, tabId: activeDocumentTabId, setStatus,
@@ -12083,7 +12094,9 @@ export function MainWindow({
     installDocumentHistory, openSpin3dViewCanceledStatus, snapshotDragRefs, spin3dRotationHeld]);
 
   const cancelDocumentTabSessions = useCallback(() => {
-    workshop3dEndRef.current();
+    // Paused, not ended: a save question canceled leaves the tab, and its live model comes back as it was. A real
+    // change of tab ends it (`clearDocumentInteractionState`).
+    workshop3dPauseRef.current();
     // Whether any preview is in the document now: the dirty rule then settles the flag after the rollback.
     const previewing = interactionSessions.flushBaseDocument() !== undefined;
     // Roll back any chooser preview still open (a live drag, a system Colors value not yet committed) first,
@@ -13437,6 +13450,7 @@ export function MainWindow({
     if (outcome === "cancelled") {
       quitInteractionRef.current = false;
       quitMutationFrozenRef.current = false;
+      workshop3dResumeRef.current();
     }
     setQuitPromptOpen(current => current === requestId ? undefined : current);
     return outcome;
@@ -14095,6 +14109,10 @@ export function MainWindow({
       return await saveAndCloseDocumentTab() ? undefined : false;
     }
   }, closeTabPrompt, true);
+  // The save question is gone: if its tab stays (Cancel, a save given up or failed), its live model comes back.
+  useEffect(() => {
+    if (closeTabPrompt === undefined) workshop3dResumeRef.current();
+  }, [closeTabPrompt]);
   // In the demo, a tab with no unsaved changes that was saved with a download asks another question in this dialog.
   const keptWords = WEB_DEMO ? (closeTabPrompt && !fileState.dirty
     ? webDemoKeptDialogWords(webDemoDownloads?.get(closeTabPrompt) ?? documentTabs.find((tab) => tab.id === closeTabPrompt)?.title ?? "this drawing") : undefined) : undefined;

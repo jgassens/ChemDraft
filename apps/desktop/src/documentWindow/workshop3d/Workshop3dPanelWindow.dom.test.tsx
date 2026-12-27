@@ -477,7 +477,7 @@ describe("the native 3D Workshop panel side", () => {
       live: { phase: "rest", show: "3d", hidesDrawing: true, held: false, displayOnly: true, pullRefused: "no engine" },
       size: undefined, status: "This 3D model can be shown but not changed here: detail."
     }));
-    expect(panel().querySelector("[data-workshop3d-status]")?.textContent).toBe("Atoms can't be pulled: no engine");
+    expect(panel().querySelector("[data-workshop3d-status]")?.textContent).toBe("Atoms can't be pulled. Dragging turns the model. No engine.");
     await publish(state({
       live: { phase: "rest", show: "3d", hidesDrawing: true, held: false, displayOnly: true },
       size: undefined, status: "This 3D model can be shown but not changed here: detail."
@@ -505,6 +505,10 @@ describe("the native 3D Workshop panel side", () => {
     await publish(state({ live: { phase: "settling", show: "3d", hidesDrawing: true, held: false } }));
     expect(panel().textContent).toContain("The shape is settling…");
     await publish(state({ live: { phase: "rest", show: "3d", hidesDrawing: true, held: false, pullRefused: "the engine is not running" } }));
-    expect(panel().textContent).toContain("Atoms can't be pulled: the engine is not running");
+    // What matters first; the reason after it, as a sentence of its own with one full stop.
+    expect(panel().textContent).toContain("Atoms can't be pulled. Dragging turns the model. The engine is not running.");
+    await publish(state({ live: { phase: "rest", show: "3d", hidesDrawing: true, held: false, pullRefused: "the 3D engine stopped." } }));
+    expect(panel().querySelector("[data-workshop3d-status]")?.textContent)
+      .toBe("Atoms can't be pulled. Dragging turns the model. The 3D engine stopped.");
   });
 });

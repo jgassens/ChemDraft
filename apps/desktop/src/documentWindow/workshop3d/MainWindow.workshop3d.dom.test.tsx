@@ -995,7 +995,7 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await onSlider("lostpointercapture", undefined, { pointerId: 8, isPrimary: false });
     expect(snapshot()).toBe(before);
     await drag(80);
-    // Released outside the window: the captured slider still hears its own pointer's release there.
+    // Released outside the window: the system still sends a pressed pointer's release, and the slider hears it on the window.
     await onSlider("pointerup");
     expect(model().settings.depthFade).toBe(0.8);
     const after = snapshot();

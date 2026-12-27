@@ -516,8 +516,15 @@ its painted, rotated bounds.
   it; press and release Shift (and on Windows and Linux Alt) in the middle of a pointer drag and keep dragging; drag
   with a finger on a touch screen at a slant, and touch a second finger down and lift it again mid-drag (the page
   never scrolls and the first finger keeps the gesture); with a pen, drag and lift. Check that the thumb follows the
-  pointer during the drag on every system (the slider captures its pointer) and that it does not jump back after
-  letting go.
+  pointer during the drag on every system, WebKitGTK and macOS WebKit included (the slider never captures its pointer:
+  WebKit then moves no thumb), and that it does not jump back after letting go. Drag twelve times on Linux and on a
+  Mac: every drag moves the value, each one Undo step.
+- Click a slider's track (do not drag), then press Right and Left: the slider moves, each key one Undo step, and the
+  molecule does not move. Repeat with the release beside the slider and outside the panel window, and on macOS,
+  Windows and Linux. The panel never scrolls to the slider at the click. Type a Size, then click a slider: the Size is
+  stored once (or refused with its message, for 900), and the arrow keys then move the slider. After the click, Cmd+Z
+  or Ctrl+Z (and Redo) still undo the drawing; Escape takes the keyboard off the slider and a second Escape closes the
+  panel. Click a slider and at once a list: the list keeps the keyboard.
 - Hold a slider and, without letting go: switch to another app (Cmd+Tab, Alt+Tab, a click on another app's window:
   the value so far is stored once; moving on before releasing previews, and the release stores once more); press
   Escape (the slider keeps the key and stores; a second Escape closes the panel); close the panel by its button and
@@ -594,11 +601,41 @@ its painted, rotated bounds.
   covered atom, on a visible atom beside it, and on free paper beside both. Repeat the bond from an existing atom
   at 0, 5, 7 and 22 degrees. The covered landing is refused with the model-cover message at every angle, the
   visible atom is joined, and free paper gets an ordinary new atom at every angle.
+- First opening, with no remembered place (remove `pluginPanels` for the Workshop from the toolbar layout, or use a
+  fresh profile): the panel opens beside the document window where the screen has room, else in a corner of it, never
+  over the middle of the page, and wholly on the screen. On a MacBook with the wide toolbar across the top, its title
+  and 2D / 3D / Both row are clear of the floating toolbars. Repeat with the document window partly off the screen, on
+  a second monitor, and at 125% and 150% scaling (Windows) or a Retina and a non-Retina display (macOS). A remembered
+  place still wins; other plugin panels and the analysis windows open where they always did. Native Wayland places
+  the window itself: note where it lands, nothing more. In a browser, the panel's first place is wholly visible.
 - Move the native window to another monitor, close and reopen it, and check its remembered position
   and clamping to an existing work area. It hides and restores with the other utility windows and
   closes with the document window. On Windows, verify document ownership, no taskbar or Alt-Tab
   entry, and no menu attached. On macOS, check floating-panel stacking. On Linux, repeat under
   GNOME and KDE, X11/XWayland and native Wayland where available.
+- Make a new shape (a molecule with no model, or **Make a new 3D model**): the main window's status line says
+  **Making the 3D shape…** while it is prepared and **The 3D shape is settling…** while it settles, and the words go
+  when the model is ready, refused or given up (click away mid-making). A message written meanwhile by something else
+  (Redo with nothing to redo, say) is never replaced by them.
+- With no engine (atoms can't be pulled), read the panel's message at its normal size, 256 x 650: it begins
+  **Atoms can't be pulled. Dragging turns the model.** and the reason follows; after a turn, an Undo and with
+  **Draw 3D View** shown it can still be read whole, scrolling the panel with the wheel where needed.
+- Make the native panel short (about 380 px) and turn the mouse wheel and a two-finger trackpad scroll over a label,
+  a slider, a list, the Size box and lower down: the panel scrolls, and no value changes. On macOS this already
+  worked and must still; check WebView2 on Windows and WebKitGTK on Linux in particular. The browser panel scrolls by
+  its one box as before.
+- With a live model selected and the document unsaved, close its tab and choose Cancel; quit and choose Cancel;
+  close it, choose Save and give up the file dialog, then Cancel: each time the model, its box, the panel's Size and
+  view are as before, nothing is written, and Undo names the step before the question. **Don't Save** closes the tab.
+  While the question is open the model stands still. With Spin 3D open, close the tab and Cancel: the Workshop's model
+  does not come back by itself. Repeat with a second tab open.
+- Open Spin 3D, then open 3D Workshop on the same molecule: the status line no longer explains Spin 3D; the
+  Workshop's own words show when it makes a shape. A message that is not Spin 3D's stays.
+- Paste a molecule, show it as 3D only, drag the model's box well away, then move the molecule (its hidden drawing
+  stays) until the drawing lies past the page's edge, wholly and partly. Choose 2D, and Both, from the Structure menu,
+  the panel and the right-click menu: the status line says **The 2D drawing lies past the page's edge. Press an arrow
+  key to bring it back.** once, nothing moves and no extra Undo step appears. One arrow key brings the drawing onto
+  the page. A drawing on the page gets no such message.
 - Tab and Shift+Tab through every control; use arrows in the 2D / 3D / Both radio group, selects and
   sliders, Enter in Size, and Escape to close. Undo, Redo, Delete and ordinary drawing shortcuts in
   the panel behave as they do in other tool windows. Repeat in light and dark themes, at 125% and

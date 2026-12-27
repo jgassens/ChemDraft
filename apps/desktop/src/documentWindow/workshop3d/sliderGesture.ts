@@ -12,6 +12,9 @@ export class SliderGesture {
   /** Neither pointer nor key: a change now comes from assistive technology and is stored at once. */
   get idle(): boolean { return this.holder === undefined; }
 
+  /** The pointer that holds the slider, if one does: while it does, its release is listened for on the whole window. */
+  get pointer(): number | undefined { return typeof this.holder === "number" ? this.holder : undefined; }
+
   /**
    * True when the press takes the slider (what was held before is then stored first): any primary press does, since a
    * holder's release may have been lost. A press that is not primary is ignored while a pointer holds (a palm).

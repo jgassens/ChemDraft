@@ -170,6 +170,16 @@ export class Workshop3dController {
   /** Draw 3D View is finishing a live model: its records are stored at once, even under a held pointer. */
   private finishing = false;
   private ended = false;
+  /**
+   * The end was asked only while a question about this tab is open (closing it, quitting): `resume` undoes it once the
+   * question is answered without closing the tab. A real end (`end`) makes it final.
+   */
+  private paused = false;
+  /**
+   * What the status line is to say about a shape being made, the status write that said it (`statusSerial`), and
+   * whether something else has spoken since: its words are then not replaced.
+   */
+  private progress?: { text: string; serial?: number; quiet?: boolean };
   private enabled = false;
   private blocked = false;
   private syncing = false;
@@ -223,7 +233,7 @@ export class Workshop3dController {
     if (selectedChanged) this.panelStatus = undefined;
     this.selectedObject = selected;
     this.selectedId = selected?.id;
-    if (selectedChanged && selected) this.ended = false;
+    if (selectedChanged && selected) this.ended = this.paused = false;
     const had = this.entries.size;
 
     for (const entry of [...this.entries.values()]) {
@@ -280,6 +290,7 @@ export class Workshop3dController {
     // An edit's own warning follows its words; it never replaces them.
     if (afterEdit && sync.appendStatus && sync.statusSerial?.() !== this.statusSeen) sync.appendStatus(message);
     else sync.setStatus(message);
+    this.spoke();
     this.bump();
   }
 
@@ -387,11 +398,34 @@ export class Workshop3dController {
 
   /** Ends every live model until the selection changes or one is asked for. */
   readonly end = (): void => {
+    this.paused = false;
+    this.stop();
+  };
+
+  /**
+   * As `end`, while a question about this tab is open (its save question, quitting): the model stands still. `resume`
+   * brings it back as it was if the tab stays; an end asked before or meanwhile stays an end.
+   */
+  readonly pause = (): void => {
+    if (this.ended) return;
+    this.paused = true;
+    this.stop();
+  };
+
+  /** The question is answered and the tab stays (Cancel, a save given up or failed): the live model is back as it was. */
+  readonly resume = (): void => {
+    if (!this.paused) return;
+    this.paused = this.ended = false;
+    const sync = this.syncState;
+    if (sync) this.sync(sync);
+  };
+
+  private stop(): void {
     this.ended = true;
     if (this.entries.size === 0) return;
     for (const entry of [...this.entries.values()]) this.remove(entry);
     this.bump();
-  };
+  }
 
   /** Lets go of every live model and keeps the requests, for a layer that is taken down. */
   readonly release = (): void => {
@@ -656,7 +690,10 @@ export class Workshop3dController {
       ask = what;
     } else {
       // Already the drawing alone.
-      if (what === "2d" && !live && !current) return;
+      if (what === "2d" && !live && !current) {
+        this.sayIfPastPage(molecule);
+        return;
+      }
       // A new model is already being made: 3D or Both goes with it.
       const entry = this.entries.get(id);
       if (what !== "2d" && entry && (entry.ask === "renew" || live?.state().renewing)) {
@@ -669,18 +706,35 @@ export class Workshop3dController {
       if (what !== "2d" && (read.status === "outdated" || read.status === "unreadable")) {
         this.say(sync, read.status === "outdated"
           ? "The drawing changed since this 3D model was made. Choose \u201cMake a new 3D model\u201d to update it."
-          : `This 3D model can\u2019t be read: ${read.reason}. Choose \u201cMake a new 3D model\u201d to replace it.`, id);
+          : `This 3D model can\u2019t be read: ${withoutFullStop(read.reason)}. Choose \u201cMake a new 3D model\u201d to replace it.`, id);
         return;
       }
       ask = what;
     }
     if (!sync.selectToolActive && !sync.selectTool()) return;
     sync.cancelSpin3d();
-    this.ended = false;
+    this.ended = this.paused = false;
     const entry = this.ensure(molecule);
     entry.ask = ask;
     this.carryOut(entry);
     this.bump();
+    if (ask === "2d" || ask === "both") this.sayIfPastPage(molecule);
+  }
+
+  /**
+   * A drawing left where it was while its model alone was moved (by design) may lie past the page's edge, where nothing
+   * is painted: 2D or Both would seem to lose it. Only said: an arrow key brings it back, since a move is held to the page.
+   */
+  private sayIfPastPage(molecule: MoleculeObject): void {
+    const sync = this.syncState;
+    if (!sync || !drawingPastPage(molecule, sync.page)) return;
+    sync.setStatus(PAST_PAGE_STATUS);
+    this.spoke();
+  }
+
+  /** This controller has said something else: words about a shape being made are not put back over it. */
+  private spoke(): void {
+    if (this.progress) this.progress = { text: this.progress.text, quiet: true };
   }
 
   private carryOut(entry: Entry): void {
@@ -741,7 +795,7 @@ export class Workshop3dController {
     try {
       stored = sync.commit(current => attachModel3d(current, id, record), label);
     } catch (error) {
-      why = error instanceof Error ? error.message.replace(/\.$/, "") : String(error);
+      why = withoutFullStop(error instanceof Error ? error.message : String(error));
     }
     if (stored) return;
     this.lostCount += 1;
@@ -835,7 +889,36 @@ export class Workshop3dController {
   private bump(): void {
     this.publishStandIns();
     this.revision += 1;
+    this.sayProgress();
     for (const listener of [...this.listeners]) listener();
+  }
+
+  /**
+   * Tells the status line, as the panel tells itself, that a shape is being made or settles, and takes those words off
+   * once the model is ready, refused or given up. Words that something else wrote since are never replaced.
+   */
+  private sayProgress(): void {
+    const sync = this.syncState;
+    const live = this.selectedId === undefined ? undefined : this.entries.get(this.selectedId)?.live?.state();
+    const shown = this.progress;
+    // Opening after a shape was made keeps its words; opening a stored model says nothing.
+    const text = live?.phase === "preparing" ? MAKING_SHAPE_STATUS
+      : live?.phase === "settling" || live?.renewing ? SETTLING_SHAPE_STATUS
+        : live?.phase === "opening" ? shown?.text : undefined;
+    if (!sync || text === shown?.text) return;
+    const ours = shown !== undefined && !shown.quiet && shown.serial === sync.statusSerial?.();
+    if (text === undefined) {
+      this.progress = undefined;
+      if (ours) sync.setStatus("");
+      return;
+    }
+    // Something else has spoken since these words: they go on unsaid until this shape is done.
+    if (shown && !ours) {
+      this.progress = { text, quiet: true };
+      return;
+    }
+    sync.setStatus(text);
+    this.progress = { text, serial: sync.statusSerial?.() };
   }
 }
 
@@ -867,6 +950,23 @@ export function workshop3dSizeLimitStatus(reason: string): string {
 }
 
 const NOT_EDITABLE = "3D Workshop needs an editable native molecule";
+/** The status line while a new shape is made, and while it settles. */
+export const MAKING_SHAPE_STATUS = "Making the 3D shape\u2026";
+export const SETTLING_SHAPE_STATUS = "The 3D shape is settling\u2026";
+/** Said when 2D or Both is chosen for a drawing that lies partly or wholly past the page's edge. */
+export const PAST_PAGE_STATUS = "The 2D drawing lies past the page\u2019s edge. Press an arrow key to bring it back.";
+
+/** A reason that may end in a full stop, without it: the sentence it goes into adds exactly one. */
+function withoutFullStop(reason: string): string {
+  return reason.trim().replace(/[.\s]+$/, "");
+}
+
+/** Whether the drawing's own frame (the one a move holds to the page) reaches past the page's edge. */
+function drawingPastPage(molecule: MoleculeObject, page: DocumentPage): boolean {
+  const { x, y, width, height } = molecule;
+  const slack = 1e-6;
+  return x < -slack || y < -slack || x + width > page.width + slack || y + height > page.height + slack;
+}
 /** Said once when an edit leaves a stored model out of date: the drawing shows, and the molecule's menu updates it. */
 export const OUTDATED_STATUS = "The 3D model is out of date: the structure changed, so the drawing is shown. " +
   "To update it, right-click the molecule and choose \u201cMake a new 3D model\u201d.";

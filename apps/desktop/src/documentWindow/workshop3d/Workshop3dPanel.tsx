@@ -115,6 +115,10 @@ function ShowSwitch({ value, onChange }: { value: Model3dShow; onChange(show: Mo
 /**
  * Previews while a gesture holds it and stores once when that gesture ends, so one drag is one Undo step. Its stores
  * are numbered: the document's state names the last one it dealt with, so the slider never guesses from values.
+ *
+ * The range input keeps its own drag: pointer capture on it stops WebKit (macOS and WebKitGTK) from moving the thumb.
+ * While a pointer holds it, the window is listened to instead, so that a release beside it or outside the panel ends
+ * the gesture.
  */
 function PercentSlider({ title, setting, value, handled, opened, disabled, onAction }: {
   title: string; setting: "depthFade" | "perspective"; value: number; handled: number | undefined;
@@ -126,9 +130,13 @@ function PercentSlider({ title, setting, value, handled, opened, disabled, onAct
   /** The last store not answered yet: shown until it is, since the state's value is older. */
   const out = useRef<{ seq: number; value: number } | undefined>(undefined);
   const seen = useRef(opened);
+  /** Takes off the window's listeners of the pointer that holds the slider. */
+  const following = useRef<(() => void) | undefined>(undefined);
+  /** A press that is to give the slider the keyboard once the browser's own handling of it is done. */
+  const keyboard = useRef<{ input: HTMLInputElement; before: Element | null; timer?: ReturnType<typeof setTimeout> } | undefined>(undefined);
   const [, redraw] = useReducer((count: number) => count + 1, 0);
   if (seen.current !== opened) {
-    // Opened anew: nothing of a gesture, draft or store from before is kept.
+    // Opened anew: nothing of a gesture, draft or store from before is kept. Listeners of the old gesture see it gone.
     seen.current = opened;
     gesture.current = new SliderGesture();
     draft.current = out.current = undefined;
@@ -146,8 +154,80 @@ function PercentSlider({ title, setting, value, handled, opened, disabled, onAct
     redraw();
     onAction({ kind: "setting", key: setting, value: moved.value / 100, from: moved.from, seq: out.current.seq });
   }, [onAction, setting]);
-  const drop = useCallback(() => { gesture.current.drop(); store(); }, [store]);
-  const blurred = useCallback(() => { if (gesture.current.blur()) store(); }, [store]);
+  const storeRef = useRef(store);
+  storeRef.current = store;
+  const unfollow = useCallback(() => {
+    following.current?.();
+    following.current = undefined;
+  }, []);
+  const forgetKeyboard = useCallback(() => {
+    clearTimeout(keyboard.current?.timer);
+    keyboard.current = undefined;
+  }, []);
+  /**
+   * WebKit focuses no range input on a press, and the key would go to the page as a shortcut (the molecule moves).
+   * After the browser's own handling of the press or release, which may itself put the focus on `body`, the slider
+   * takes it, unless the panel closed, another control was pressed, or something else has taken the focus since.
+   */
+  const giveKeyboard = useCallback((last: boolean) => {
+    const pending = keyboard.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pending.timer = setTimeout(() => {
+      pending.timer = undefined;
+      if (keyboard.current !== pending) return;
+      if (last) keyboard.current = undefined;
+      const { input, before } = pending;
+      const active = document.activeElement;
+      if (!input.isConnected || input.disabled || document.hidden || active === input) return;
+      if (active && active !== document.body && active !== document.documentElement && active !== before) return;
+      input.focus({ preventScroll: true });
+    }, 0);
+  }, []);
+  /** Whatever ends a gesture: the window's listeners go with the pointer that held it. */
+  const ended = useCallback((end: boolean) => {
+    if (gesture.current.pointer === undefined) unfollow();
+    if (end) storeRef.current();
+  }, [unfollow]);
+  const drop = useCallback(() => {
+    gesture.current.drop();
+    forgetKeyboard();
+    ended(true);
+  }, [ended, forgetKeyboard]);
+  const blurred = useCallback(() => { ended(gesture.current.blur()); }, [ended]);
+  /** Listens on the window, in the capture phase, while a pointer holds the slider: its release may come anywhere. */
+  const follow = useCallback((input: HTMLInputElement) => {
+    if (following.current || gesture.current.pointer === undefined) return;
+    const held = gesture.current;
+    /** False once the panel was opened anew: that gesture is gone, and so are these listeners. */
+    const current = () => {
+      if (gesture.current === held) return true;
+      unfollow();
+      return false;
+    };
+    const move = (event: globalThis.PointerEvent) => { if (current()) ended(held.move(event)); };
+    const up = (event: globalThis.PointerEvent) => {
+      if (!current()) return;
+      const end = held.letGo(event.pointerId);
+      if (end) giveKeyboard(true);
+      ended(end);
+    };
+    // A press elsewhere: another control has the keyboard, and a new primary press means the old release was lost.
+    const press = (event: globalThis.PointerEvent) => {
+      if (!current() || event.target === input) return;
+      forgetKeyboard();
+      if (!event.isPrimary) return;
+      held.drop();
+      ended(true);
+    };
+    const listeners: [string, (event: globalThis.PointerEvent) => void][] = [
+      ["pointermove", move], ["pointerup", up], ["pointercancel", up], ["pointerdown", press]
+    ];
+    for (const [type, listener] of listeners) window.addEventListener(type, listener as EventListener, true);
+    following.current = () => {
+      for (const [type, listener] of listeners) window.removeEventListener(type, listener as EventListener, true);
+    };
+  }, [ended, forgetKeyboard, giveKeyboard, unfollow]);
   useEffect(() => { if (disabled) drop(); }, [disabled, drop]);
   useEffect(() => {
     const hidden = () => { if (document.hidden) drop(); };
@@ -157,7 +237,8 @@ function PercentSlider({ title, setting, value, handled, opened, disabled, onAct
     for (const [target, type, listener] of listeners) target.addEventListener(type, listener);
     return () => { for (const [target, type, listener] of listeners) target.removeEventListener(type, listener); };
   }, [blurred, drop]);
-  const ended = (end: boolean) => { if (end) store(); };
+  // Taken down (the browser palette closed, the panel's page left): nothing listens or waits any more.
+  useEffect(() => () => { unfollow(); forgetKeyboard(); }, [forgetKeyboard, unfollow]);
   const percent = draft.current?.value ?? out.current?.value ?? Math.round(value * 100);
   return (
     <label className="workshop3d-field workshop3d-range">
@@ -178,11 +259,17 @@ function PercentSlider({ title, setting, value, handled, opened, disabled, onAct
           if (!gesture.current.press(event)) return;
           // What a lost release or key-up left behind is its own step.
           store();
-          try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* its release or next movement still ends it */ }
+          unfollow();
+          follow(event.currentTarget);
+          keyboard.current = { input: event.currentTarget, before: document.activeElement };
+          giveKeyboard(false);
         }}
-        onPointerMove={event => ended(gesture.current.move(event))}
-        onPointerUp={event => ended(gesture.current.letGo(event.pointerId))}
-        onPointerCancel={event => ended(gesture.current.letGo(event.pointerId))}
+        // A pointer that moves on with its button down while nothing holds takes the slider (`SliderGesture.move`).
+        onPointerMove={event => {
+          if (following.current) return;
+          ended(gesture.current.move(event));
+          follow(event.currentTarget);
+        }}
         onLostPointerCapture={event => ended(gesture.current.letGo(event.pointerId))}
         onKeyDown={event => {
           if (event.key === "Escape") drop();
@@ -252,11 +339,18 @@ function WorkshopStatus({ state }: { state: Workshop3dPanelState }) {
   const text = state.live.phase === "preparing" ? "Making the 3D shape…" :
     state.live.phase === "opening" ? "The 3D shape is opening…" :
       state.live.phase === "settling" || state.live.renewing ? "The shape is settling…" :
-        state.live.pullRefused ? `Atoms can't be pulled: ${state.live.pullRefused}` :
+        // What matters first: the rest of the message may wrap at the panel's bottom.
+        state.live.pullRefused ? `Atoms can't be pulled. Dragging turns the model. ${asSentence(state.live.pullRefused)}` :
           state.live.displayOnly ? "This model can be shown but not changed here." : state.status ||
             (noLiveModel && !state.selectToolActive && state.show !== "2d" ? "Choose the Select tool to change how the model looks." :
               noLiveModel ? NO_LIVE_MODEL : "");
   return text ? <p className="workshop3d-status" role="status" data-workshop3d-status="true">{text}</p> : null;
+}
+
+/** A reason given as a clause ("the 3D engine stopped"), as a sentence of its own: a capital first, one full stop last. */
+function asSentence(reason: string): string {
+  const text = reason.trim().replace(/[.\s]+$/, "");
+  return text ? `${text[0]!.toUpperCase()}${text.slice(1)}.` : "";
 }
 
 export function Workshop3dBrowserPanel({ state, onAction, onClose }: Workshop3dPanelControlsProps & { onClose(): void }) {

@@ -5255,6 +5255,18 @@ struct OpenPluginPanelRequest {
     /// only a native pointer activation may grant it, independently of report updates.
     #[serde(default, rename = "focus")]
     _focus: bool,
+    /// Where the window opens before it has a saved place (`firstPlacement` in panelBridge.ts).
+    /// Left out: centered over the document window, as every panel opened before.
+    #[serde(default)]
+    first_placement: Option<PanelFirstPlacement>,
+}
+
+/// A panel's first place, asked for by the host (the 3D Workshop's panel), never by a plugin.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PanelFirstPlacement {
+    /// Beside the document window, or in the corner of it the floating palettes cover least.
+    BesideMain,
 }
 
 /// The native window label for a panel id. Must be injective: `panel.a-b.c` and `panel.a.b-c` are
@@ -5814,9 +5826,9 @@ fn utility_window_has_document_parent(label: &str) -> bool {
 #[cfg(test)]
 mod plugin_panel_label_tests {
     use super::{
-        choose_analysis_window_position, is_plugin_panel_window_label, is_valid_plugin_storage_id,
-        plugin_panel_refocuses_webview, plugin_panel_window_label, OpenPluginPanelRequest,
-        ScreenRect,
+        choose_analysis_window_position, choose_panel_first_frame, is_plugin_panel_window_label,
+        is_valid_plugin_storage_id, logical_frame_placement, plugin_panel_refocuses_webview,
+        plugin_panel_window_label, OpenPluginPanelRequest, PanelFirstPlacement, ScreenRect,
     };
 
     #[test]
@@ -6352,6 +6364,150 @@ mod plugin_panel_label_tests {
         );
     }
 
+    /// The 3D Workshop's panel as it asks to open.
+    const PANEL: (f64, f64) = (256.0, 650.0);
+
+    fn assert_within(frame: ScreenRect, area: ScreenRect) {
+        assert!(
+            frame.x >= area.x && frame.y >= area.y,
+            "{frame:?} starts outside {area:?}"
+        );
+        assert!(
+            frame.x + frame.width <= area.x + area.width + 1e-9
+                && frame.y + frame.height <= area.y + area.height + 1e-9,
+            "{frame:?} ends outside {area:?}"
+        );
+    }
+
+    fn title_row(frame: ScreenRect) -> ScreenRect {
+        ScreenRect::new(frame.x, frame.y, frame.width, 90.0)
+    }
+
+    #[test]
+    fn panel_first_placement_is_asked_for_only_by_the_new_field() {
+        let plain: OpenPluginPanelRequest =
+            serde_json::from_value(serde_json::json!({ "panelId": "p", "title": "Report" }))
+                .unwrap();
+        assert_eq!(plain.first_placement, None);
+        let beside: OpenPluginPanelRequest = serde_json::from_value(
+            serde_json::json!({ "panelId": "p", "title": "3D Workshop", "firstPlacement": "besideMain" }),
+        )
+        .unwrap();
+        assert_eq!(
+            beside.first_placement,
+            Some(PanelFirstPlacement::BesideMain)
+        );
+    }
+
+    #[test]
+    fn workshop_panel_first_opens_beside_the_main_window_when_the_screen_has_room() {
+        let monitor = ScreenRect::new(0.0, 0.0, 2560.0, 1440.0);
+        let main = ScreenRect::new(401.0, 134.0, 1280.0, 820.0);
+        let frame = choose_panel_first_frame(main, monitor, PANEL.0, PANEL.1, &[]);
+        assert_eq!(frame, ScreenRect::new(1697.0, 182.0, 256.0, 650.0));
+        // Where an analysis window of its size would open.
+        assert_eq!(
+            choose_analysis_window_position(main, monitor, PANEL.0, PANEL.1, &[]),
+            (frame.x, frame.y)
+        );
+    }
+
+    #[test]
+    fn workshop_panel_first_opens_in_a_corner_of_a_1215x759_screen_not_over_its_middle() {
+        // A small laptop screen with a 25 pt menu bar, the main window filling the work area.
+        let area = ScreenRect::new(0.0, 25.0, 1215.0, 734.0);
+        let main = area;
+        let frame = choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &[]);
+        assert_within(frame, area);
+        assert_eq!(frame, ScreenRect::new(943.0, 73.0, 256.0, 650.0));
+        // Centered over the main window, as before, it stood over the page's middle.
+        assert!(frame.x > main.x + main.width / 2.0);
+    }
+
+    #[test]
+    fn workshop_panel_title_row_clears_a_wide_toolbar_over_the_whole_top() {
+        let area = ScreenRect::new(0.0, 25.0, 1215.0, 734.0);
+        let main = area;
+        // A wide toolbar across the whole top and the drawing tools down the left side.
+        let toolbar = ScreenRect::new(0.0, 52.0, 1215.0, 48.0);
+        let tools = ScreenRect::new(8.0, 108.0, 56.0, 420.0);
+        let palettes = [toolbar, tools];
+        let frame = choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &palettes);
+        assert_within(frame, area);
+        assert!(
+            palettes
+                .iter()
+                .all(|palette| frame.overlap_area(palette) == 0.0),
+            "{frame:?}"
+        );
+
+        // Palettes over every corner as well: the panel's title and first row stay clear even
+        // where that leaves more of the panel covered.
+        let area = ScreenRect::new(0.0, 25.0, 1440.0, 875.0);
+        let thin_strip = ScreenRect::new(0.0, 60.0, 1440.0, 40.0);
+        let palettes = [
+            thin_strip,
+            ScreenRect::new(1000.0, 500.0, 440.0, 300.0),
+            ScreenRect::new(0.0, 500.0, 440.0, 300.0),
+        ];
+        let frame = choose_panel_first_frame(area, area, PANEL.0, PANEL.1, &palettes);
+        assert_within(frame, area);
+        assert!(palettes
+            .iter()
+            .all(|palette| title_row(frame).overlap_area(palette) == 0.0));
+        // The analysis windows keep their own rule: the least covered corner, its title under the strip.
+        let (x, y) = choose_analysis_window_position(area, area, PANEL.0, PANEL.1, &palettes);
+        assert!(title_row(ScreenRect::new(x, y, PANEL.0, PANEL.1)).overlap_area(&thin_strip) > 0.0);
+    }
+
+    #[test]
+    fn workshop_panel_stays_in_the_work_area_of_a_main_window_partly_off_the_screen() {
+        let area = ScreenRect::new(0.0, 25.0, 1440.0, 875.0);
+        for main in [
+            ScreenRect::new(-300.0, 25.0, 1200.0, 800.0),
+            ScreenRect::new(800.0, 100.0, 1200.0, 800.0),
+            ScreenRect::new(100.0, 600.0, 1200.0, 800.0),
+            ScreenRect::new(-2000.0, -2000.0, 1200.0, 800.0),
+        ] {
+            assert_within(
+                choose_panel_first_frame(main, area, PANEL.0, PANEL.1, &[]),
+                area,
+            );
+        }
+    }
+
+    #[test]
+    fn workshop_panel_opens_on_the_second_monitor_its_main_window_is_on() {
+        // A second monitor to the right of a 1440-wide one, with a taskbar along its bottom.
+        let second = ScreenRect::new(1440.0, 0.0, 1920.0, 1040.0);
+        let main = ScreenRect::new(1600.0, 100.0, 1600.0, 900.0);
+        let frame = choose_panel_first_frame(main, second, PANEL.0, PANEL.1, &[]);
+        assert_within(frame, second);
+        assert_eq!((frame.x, frame.y), (2928.0, 148.0));
+    }
+
+    #[test]
+    fn workshop_panel_taller_than_the_work_area_gets_its_height() {
+        let area = ScreenRect::new(0.0, 25.0, 1215.0, 600.0);
+        let frame = choose_panel_first_frame(area, area, PANEL.0, PANEL.1, &[]);
+        assert_eq!((frame.y, frame.height), (25.0, 600.0));
+        assert_within(frame, area);
+    }
+
+    #[test]
+    fn workshop_panel_first_place_is_given_in_physical_pixels_on_a_scaled_display() {
+        let frame = ScreenRect::new(943.0, 73.0, 256.0, 650.0);
+        let retina = logical_frame_placement(frame, 2.0);
+        assert_eq!(
+            (retina.position, retina.size, retina.scale),
+            ((1886, 146), (512, 1300), 2.0)
+        );
+        let windows = logical_frame_placement(frame, 1.5);
+        assert_eq!((windows.position, windows.size), ((1415, 110), (384, 975)));
+        let plain = logical_frame_placement(frame, 1.0);
+        assert_eq!((plain.position, plain.size), ((943, 73), (256, 650)));
+    }
+
     #[test]
     fn close_window_closes_reports_and_hosted_dialogs_through_tauri() {
         use super::{close_window_route, CloseWindowRoute};
@@ -6785,10 +6941,53 @@ fn plugin_panel_initial_geometry<R: Runtime>(
     let (width, height) = panel_window_frame::default_size(request.width, request.height);
     let placement = match saved.as_ref() {
         Some(frame) => plugin_panel_saved_placement(app, frame),
+        None if request.first_placement == Some(PanelFirstPlacement::BesideMain) => {
+            plugin_panel_beside_main_placement(app, width, height)
+        }
         None => plugin_panel_first_placement(app, (width, height)),
     }
     .or_else(|| plugin_panel_default_placement(app, width, height));
     (width, height, placement)
+}
+
+/// `PanelFirstPlacement::BesideMain`: the analysis windows' rule, with the palettes' real frames
+/// ([`choose_panel_first_frame`]). On native Wayland the compositor places a new window itself and
+/// ignores this position; X11, XWayland, macOS and Windows take it.
+fn plugin_panel_beside_main_placement<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    width: f64,
+    height: f64,
+) -> Option<panel_window_frame::Placement> {
+    let main = app.get_webview_window(MAIN_WINDOW_LABEL)?;
+    let monitor = monitor_query::current_monitor(&main).ok().flatten()?;
+    let work_area = monitor_logical_work_area(&monitor);
+    let scale = main.scale_factor().ok()?;
+    let main_position = main.outer_position().ok()?.to_logical::<f64>(scale);
+    let main_size = main.inner_size().ok()?.to_logical::<f64>(scale);
+    let frame = choose_panel_first_frame(
+        ScreenRect::new(
+            main_position.x,
+            main_position.y,
+            main_size.width,
+            main_size.height,
+        ),
+        work_area,
+        width,
+        height,
+        &visible_palette_frames(app),
+    );
+    Some(logical_frame_placement(frame, monitor.scale_factor()))
+}
+
+/// A frame in logical points as the physical position and size a window is placed with.
+fn logical_frame_placement(frame: ScreenRect, scale: f64) -> panel_window_frame::Placement {
+    let position = tauri::LogicalPosition::new(frame.x, frame.y).to_physical::<i32>(scale);
+    let size = tauri::LogicalSize::new(frame.width, frame.height).to_physical::<u32>(scale);
+    panel_window_frame::Placement {
+        position: (position.x, position.y),
+        size: (size.width, size.height),
+        scale,
+    }
 }
 
 fn plugin_panel_first_placement<R: Runtime>(
@@ -6881,10 +7080,27 @@ fn analysis_window_initial_position<R: Runtime>(
     let main_size = main.inner_size().ok()?.to_logical::<f64>(scale);
     // Clamp to the work area, not the full display: a window pushed under the menu bar or the Dock
     // has its title strip -- the only way to drag an undecorated window -- out of reach.
-    // The floating palettes sit at a higher window level than this window, so wherever they are is
-    // somewhere the new window would open underneath them, title bar and all.
-    let palettes: Vec<ScreenRect> = app
-        .webview_windows()
+    let palettes = visible_palette_frames(app);
+    let (x, y) = choose_analysis_window_position(
+        ScreenRect::new(
+            main_position.x,
+            main_position.y,
+            main_size.width,
+            main_size.height,
+        ),
+        work_area,
+        width,
+        height,
+        &palettes,
+    );
+    Some(tauri::LogicalPosition::new(x, y))
+}
+
+/// The frames of the floating palettes on show, in logical points. They sit at a higher window
+/// level than a panel or an analysis window, so wherever they are is somewhere a new window would
+/// open underneath them, title bar and all.
+fn visible_palette_frames<R: Runtime>(app: &tauri::AppHandle<R>) -> Vec<ScreenRect> {
+    app.webview_windows()
         .into_iter()
         .filter(|(label, window)| {
             label.starts_with("toolset-") && window.is_visible().unwrap_or(false)
@@ -6903,20 +7119,7 @@ fn analysis_window_initial_position<R: Runtime>(
                 size.height,
             ))
         })
-        .collect();
-    let (x, y) = choose_analysis_window_position(
-        ScreenRect::new(
-            main_position.x,
-            main_position.y,
-            main_size.width,
-            main_size.height,
-        ),
-        work_area,
-        width,
-        height,
-        &palettes,
-    );
-    Some(tauri::LogicalPosition::new(x, y))
+        .collect()
 }
 
 /// A rectangle in screen coordinates. Comparisons use the same units for both rectangles.
@@ -7120,27 +7323,31 @@ fn wide_palette_min_visible_width(scale: f64) -> f64 {
     WIDE_PALETTE_MIN_VISIBLE_CSS_WIDTH * WIDE_PALETTE_DRAW_HEADROOM * scale
 }
 
-/// Where a new analysis window opens: beside the main window when the screen has room, otherwise
-/// inside the main window's frame — in whichever corner the floating palettes cover least, so the
-/// window (and the title strip it is dragged by) does not open underneath them. Every candidate is
-/// clamped to `monitor` (the work area); among equally clear candidates the earlier one wins.
-fn choose_analysis_window_position(
+/// Space between a new analysis window or panel and the main window's edges.
+const ANALYSIS_WINDOW_GAP: f64 = 16.0;
+/// Below the main window's own title bar.
+const ANALYSIS_WINDOW_TOP_INSET: f64 = 48.0;
+/// About the height of a panel's title and its first row of controls (the 3D Workshop's 2D, 3D
+/// and Both), in points.
+const PANEL_FIRST_ROW_HEIGHT: f64 = 90.0;
+
+/// The places a new analysis window may open, best first: beside the main window where the screen
+/// has room, then inside its frame at the top right, bottom right, bottom left and top left. Each is
+/// clamped to `monitor` (the work area).
+fn analysis_window_candidates(
     main: ScreenRect,
     monitor: ScreenRect,
     width: f64,
     height: f64,
-    palettes: &[ScreenRect],
-) -> (f64, f64) {
-    let gap = 16.0;
-    // Below the main window's own title bar.
-    let top_inset = 48.0;
+) -> Vec<(f64, f64)> {
+    let gap = ANALYSIS_WINDOW_GAP;
     let monitor_right = monitor.x + monitor.width;
     let monitor_bottom = monitor.y + monitor.height;
     let max_x = (monitor_right - width).max(monitor.x);
     let max_y = (monitor_bottom - height).max(monitor.y);
-    let clamp = |x: f64, y: f64| (x.clamp(monitor.x, max_x), y.clamp(monitor.y, max_y));
+    let clamp = |(x, y): (f64, f64)| (x.clamp(monitor.x, max_x), y.clamp(monitor.y, max_y));
 
-    let top = main.y + top_inset;
+    let top = main.y + ANALYSIS_WINDOW_TOP_INSET;
     let bottom = main.y + main.height - height - gap;
     let right_of_main = main.x + main.width + gap;
     let left_of_main = main.x - width - gap;
@@ -7159,28 +7366,104 @@ fn choose_analysis_window_position(
         (inner_left, bottom),
         (inner_left, top),
     ]);
+    candidates.into_iter().map(clamp).collect()
+}
 
-    let covered = |(x, y): (f64, f64)| {
-        let frame = ScreenRect::new(x, y, width, height);
-        palettes
-            .iter()
-            .map(|palette| frame.overlap_area(palette))
-            .sum::<f64>()
-    };
-    let mut best = clamp(candidates[0].0, candidates[0].1);
-    let mut best_covered = covered(best);
-    for &(x, y) in &candidates[1..] {
-        if best_covered == 0.0 {
-            break;
-        }
-        let candidate = clamp(x, y);
-        let candidate_covered = covered(candidate);
-        if candidate_covered < best_covered {
-            best = candidate;
-            best_covered = candidate_covered;
+/// How much of a window at (`x`, `y`) the palettes cover.
+fn palette_coverage(palettes: &[ScreenRect], frame: ScreenRect) -> f64 {
+    palettes
+        .iter()
+        .map(|palette| frame.overlap_area(palette))
+        .sum::<f64>()
+}
+
+/// The least covered of `candidates`; among equally covered ones the earlier one wins.
+fn least_covered(
+    candidates: impl IntoIterator<Item = (f64, f64)>,
+    covered: impl Fn((f64, f64)) -> f64,
+) -> Option<(f64, f64)> {
+    let mut best: Option<((f64, f64), f64)> = None;
+    for candidate in candidates {
+        let area = covered(candidate);
+        if best.is_none_or(|(_, best_area)| area < best_area) {
+            best = Some((candidate, area));
         }
     }
-    best
+    best.map(|(candidate, _)| candidate)
+}
+
+/// Where a new analysis window opens: beside the main window when the screen has room, otherwise
+/// inside the main window's frame — in whichever corner the floating palettes cover least, so the
+/// window (and the title strip it is dragged by) does not open underneath them. Every candidate is
+/// clamped to `monitor` (the work area); among equally clear candidates the earlier one wins.
+fn choose_analysis_window_position(
+    main: ScreenRect,
+    monitor: ScreenRect,
+    width: f64,
+    height: f64,
+    palettes: &[ScreenRect],
+) -> (f64, f64) {
+    let candidates = analysis_window_candidates(main, monitor, width, height);
+    let covered =
+        |(x, y): (f64, f64)| palette_coverage(palettes, ScreenRect::new(x, y, width, height));
+    candidates
+        .iter()
+        .copied()
+        .find(|&candidate| covered(candidate) == 0.0)
+        .or_else(|| least_covered(candidates.iter().copied(), covered))
+        .unwrap_or((monitor.x, monitor.y))
+}
+
+/// Where a panel that asks for it (`PanelFirstPlacement::BesideMain`) first opens, in the work
+/// area's units: where an analysis window would, and at most as tall and wide as the work area.
+/// Where a wide toolbar lies over the top of the main window, the inner columns are also tried just
+/// below it. When every place is partly covered, one that leaves the panel's title and first row
+/// clear comes first: the panel can then be told and dragged.
+fn choose_panel_first_frame(
+    main: ScreenRect,
+    monitor: ScreenRect,
+    width: f64,
+    height: f64,
+    palettes: &[ScreenRect],
+) -> ScreenRect {
+    let width = width.min(monitor.width);
+    let height = height.min(monitor.height);
+    let mut candidates = analysis_window_candidates(main, monitor, width, height);
+    let max_x = (monitor.x + monitor.width - width).max(monitor.x);
+    let max_y = (monitor.y + monitor.height - height).max(monitor.y);
+    let top = (main.y + ANALYSIS_WINDOW_TOP_INSET).clamp(monitor.y, max_y);
+    let title_height = PANEL_FIRST_ROW_HEIGHT.min(height);
+    for x in [
+        main.x + main.width - width - ANALYSIS_WINDOW_GAP,
+        main.x + ANALYSIS_WINDOW_GAP,
+    ] {
+        let x = x.clamp(monitor.x, max_x);
+        let title = ScreenRect::new(x, top, width, title_height);
+        let below = palettes
+            .iter()
+            .filter(|palette| title.overlap_area(palette) > 0.0)
+            .map(|palette| palette.y + palette.height)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if below.is_finite() {
+            candidates.push((
+                x,
+                (below + ANALYSIS_WINDOW_GAP / 2.0).clamp(monitor.y, max_y),
+            ));
+        }
+    }
+    let covered =
+        |(x, y): (f64, f64)| palette_coverage(palettes, ScreenRect::new(x, y, width, height));
+    let title_clear = |&(x, y): &(f64, f64)| {
+        palette_coverage(palettes, ScreenRect::new(x, y, width, title_height)) == 0.0
+    };
+    let (x, y) = candidates
+        .iter()
+        .copied()
+        .find(|&candidate| covered(candidate) == 0.0)
+        .or_else(|| least_covered(candidates.iter().copied().filter(title_clear), covered))
+        .or_else(|| least_covered(candidates.iter().copied(), covered))
+        .unwrap_or((monitor.x, monitor.y));
+    ScreenRect::new(x, y, width, height)
 }
 
 /// Order the panel front without making it key. Called on the UI thread.

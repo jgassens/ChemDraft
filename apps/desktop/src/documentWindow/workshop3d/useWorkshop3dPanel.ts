@@ -168,7 +168,10 @@ export function useWorkshop3dPanel(options: UseWorkshop3dPanelOptions): {
     if (!open || !isDesktopRuntime() || WEB_DEMO) return;
     const generation = ++opening.current;
     sent.current = undefined;
-    void openPluginPanelWindow({ ...WORKSHOP3D_PANEL_IDENTITY, title: "3D Workshop", width: 256, height: 650, focus: false })
+    // Not over the model it changes: beside the document window, or where the floating palettes leave its title clear.
+    void openPluginPanelWindow({
+      ...WORKSHOP3D_PANEL_IDENTITY, title: "3D Workshop", width: 256, height: 650, focus: false, firstPlacement: "besideMain"
+    })
       .then(() => { if (generation === opening.current) publishRef.current(true); })
       .catch((error: unknown) => {
         if (generation !== opening.current) return;

@@ -298,6 +298,12 @@ export interface OpenPluginPanelRequest extends PluginPanelIdentity {
   height?: number;
   /** @deprecated Ignored for legacy callers. Only trusted input/text selection leases take focus. */
   focus?: boolean;
+  /**
+   * Where the window opens the first time, before it has a saved place. Left out, it opens centered over the
+   * document window. "besideMain": beside the document window where there is room, else in the corner of it the
+   * floating palettes cover least, as an analysis window opens. A saved place always wins.
+   */
+  firstPlacement?: "besideMain";
 }
 
 export async function openPluginPanelWindow(request: OpenPluginPanelRequest): Promise<void> {
@@ -317,7 +323,9 @@ export async function openPluginPanelWindow(request: OpenPluginPanelRequest): Pr
       panelId: pluginPanelWindowId(request.pluginId, request.panelId),
       title: request.title,
       width: request.width,
-      height: request.height
+      height: request.height,
+      // Sent only when asked for: every other panel's request stays exactly as it was.
+      ...(request.firstPlacement ? { firstPlacement: request.firstPlacement } : {})
     }
   });
 }

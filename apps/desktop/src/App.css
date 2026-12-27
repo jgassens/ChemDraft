@@ -9858,8 +9858,10 @@ body.file-warnings-window {
   overscroll-behavior: contain;
   color: var(--cd-text-primary);
 }
-.workshop3d-native-content { flex: 1; min-height: 0; overflow: auto; }
-.workshop3d-native-content .workshop3d-body { max-height: none; }
+/* In the native panel the content box alone scrolls. A scroll container inside it (overflow other than visible, or
+   overscroll-behavior) took the wheel with nothing to scroll, in Chromium and WebKitGTK alike. */
+.workshop3d-native-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.workshop3d-native-content .workshop3d-body { max-height: none; overflow: visible; overscroll-behavior: auto; }
 .workshop3d-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 2px; border: 1px solid var(--cd-border-control); border-radius: var(--cd-radius-control); background: var(--cd-bg-control); }
 .workshop3d-switch button { min-height: 24px; padding: 0 6px; border: 1px solid transparent; border-radius: 2px; background: transparent; color: var(--cd-text-secondary); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
 .workshop3d-switch button:hover { background: var(--cd-bg-hover); }

@@ -1,17 +1,19 @@
 // @vitest-environment jsdom
 import {
-  createEmptyDocument, readModel3d, withModel3d, withoutModel3d, type ChemDraftDocument, type DocumentObject, type Model3dShow, type MoleculeObject
+  createEmptyDocument, MODEL3D_KEY, readModel3d, withModel3d, withoutModel3d, type ChemDraftDocument, type DocumentObject, type Model3dShow,
+  type MoleculeObject
 } from "@chemdraft/chem-core";
 import { pageFitObjectVisualBounds } from "@chemdraft/document-workflow-core";
 import { moleculeDrawnBounds, planPageSvgRender, storedModel3dOnPage } from "@chemdraft/layout-engine";
 import { storedModel3dMolecule } from "@chemdraft/layout-engine/testing";
 import { describe, expect, it } from "vitest";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dOptions } from "../../model3d";
+import type { FirstModel3dShapeOptions } from "../../model3d/firstShape";
 import { FakeSession, fakeFirstShape, fakeOpenPull, manualTime, settle } from "../../model3d/liveModelTestKit";
 import { buildObjectCanvasMenu } from "../../canvasContextMenuModel";
 import {
-  OUTDATED_STATUS, Workshop3dController, workshop3dSurroundings, WORKSHOP3D_RENEW_COMMAND_ID, WORKSHOP3D_SHOW_3D_COMMAND_ID,
-  WORKSHOP3D_SHOW_BOTH_COMMAND_ID
+  MAKING_SHAPE_STATUS, OUTDATED_STATUS, PAST_PAGE_STATUS, SETTLING_SHAPE_STATUS, Workshop3dController, workshop3dSurroundings,
+  WORKSHOP3D_RENEW_COMMAND_ID, WORKSHOP3D_SHOW_2D_COMMAND_ID, WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
 } from "./useWorkshop3d";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -38,6 +40,8 @@ function setup(objects: DocumentObject[] = [molecule()], selected = ["m"]) {
   const labels: string[] = [];
   const statuses: string[] = [];
   const sessions: FakeSession[] = [];
+  /** Every shape asked of the engine: a new shape is one more. */
+  const shapes: FirstModel3dShapeOptions[] = [];
   const options: LiveModel3dOptions[] = [];
   const times: ReturnType<typeof manualTime>[] = [];
   let cancelledSpin = 0;
@@ -53,7 +57,7 @@ function setup(objects: DocumentObject[] = [molecule()], selected = ["m"]) {
     times.push(time);
     return new LiveModel3d({
       ...asked, clock: time.clock, scheduleFrame: time.schedule,
-      firstShape: fakeFirstShape(), openPull: fakeOpenPull(sessions), stereoCheck: async () => () => undefined
+      firstShape: fakeFirstShape({ calls: shapes }), openPull: fakeOpenPull(sessions), stereoCheck: async () => () => undefined
     });
   });
   const paper = { color: "#102030", dark: true };
@@ -73,11 +77,11 @@ function setup(objects: DocumentObject[] = [molecule()], selected = ["m"]) {
       sync();
       return true;
     },
-    setStatus: message => statuses.push(message), cancelSpin3d: () => { cancelledSpin += 1; }
+    setStatus: message => statuses.push(message), statusSerial: () => statuses.length, cancelSpin3d: () => { cancelledSpin += 1; }
   });
   sync();
   return {
-    controller, sessions, options, times, labels, statuses, sync, window: window_,
+    controller, sessions, shapes, options, times, labels, statuses, sync, window: window_,
     document: () => document,
     select(ids: string[]) { document = { ...document, selection: { ...document.selection, objectIds: ids } }; sync(); },
     replace(next: ChemDraftDocument) { document = next; sync(); },
@@ -487,6 +491,36 @@ describe("3D Workshop when the drawing refuses a change", () => {
     expect(t.controller.model("m")?.standInRecord()?.settings.style).toBe("ball-stick");
   });
 
+  it.each([["Disk full", "Disk full."], ["Disk full.", "Disk full."], ["Disk full...", "Disk full."], ["Disk full. ", "Disk full."]] as const)(
+    "ends what it says with exactly one full stop, whatever the reason ends in (%j)", async (reason, said) => {
+      const t = setup();
+      await opened(t);
+      // The drawing throws this reason at the next write: `setup`'s commit reads the answer first.
+      const answer = Object.getOwnPropertyDescriptor(t.window, "commit")!;
+      Object.defineProperty(t.window, "commit", { configurable: true, get: () => { throw new Error(reason); } });
+      try {
+        t.controller.setSetting("m", "style", "stick");
+      } finally {
+        Object.defineProperty(t.window, "commit", answer);
+      }
+      expect(t.statuses.at(-1)).toBe(`Change 3D style was not kept: ${said}`);
+    });
+
+  it("says why an unreadable model can't be shown with exactly one full stop before what to do", () => {
+    const unreadable: MoleculeObject = {
+      ...molecule(), compatibility: { unknown: { [MODEL3D_KEY]: { kind: "something else" } }, warnings: [] }
+    };
+    const read = readModel3d(unreadable);
+    expect(read.status).toBe("unreadable");
+    // The reason itself ends in a full stop.
+    expect((read as { reason: string }).reason.endsWith(".")).toBe(true);
+    const t = setup([unreadable]);
+    t.controller.setShow("m", "3d");
+    const said = t.statuses.at(-1)!;
+    expect(said).toMatch(/^This 3D model can\u2019t be read: .+[^.]\. Choose \u201cMake a new 3D model\u201d to replace it\.$/);
+    expect(said).not.toMatch(/\.\s*\./);
+  });
+
   it("returns a refused opening to the drawing", async () => {
     const t = setup();
     t.window.commit = "refuse";
@@ -640,5 +674,117 @@ describe("3D Workshop while the drawing's own handle is held", () => {
     t.sync();
     expect(t.labels).toEqual(["Show in 3D"]);
     expect(t.statuses).toContain("Change 3D style was not kept: the drawing changed.");
+  });
+});
+
+describe("3D Workshop on the status line", () => {
+  const progress = (t: Setup) => t.statuses.filter(status => status === MAKING_SHAPE_STATUS || status === SETTLING_SHAPE_STATUS || status === "");
+
+  it("says a shape is made, then that it settles, and takes those words off once it is ready", async () => {
+    const t = setup();
+    t.controller.open();
+    attach(t);
+    expect(t.statuses.at(-1)).toBe(MAKING_SHAPE_STATUS);
+    await settle();
+    for (const time of t.times) time.frame(0);
+    for (const time of t.times) time.frame(LIVE_OPEN_MS + 1);
+    expect(t.statuses.at(-1)).toBe(SETTLING_SHAPE_STATUS);
+    t.sessions.forEach(session => session.converge());
+    for (const time of t.times) time.frame();
+    expect(progress(t)).toEqual([MAKING_SHAPE_STATUS, SETTLING_SHAPE_STATUS, ""]);
+  });
+
+  it("leaves a newer message alone, and says nothing about a model that only opens", async () => {
+    const t = setup();
+    t.controller.open();
+    attach(t);
+    t.statuses.push("Something else");
+    await finish(t);
+    expect(t.statuses.at(-1)).toBe("Something else");
+    expect(progress(t)).toEqual([MAKING_SHAPE_STATUS]);
+    t.select([]);
+    t.select(["m"]);
+    attach(t);
+    await finish(t);
+    expect(progress(t)).toEqual([MAKING_SHAPE_STATUS]);
+  });
+
+  it("takes its words off when the making is given up", () => {
+    const t = setup();
+    t.controller.open();
+    attach(t);
+    t.select([]);
+    expect(t.statuses.slice(-2)).toEqual([MAKING_SHAPE_STATUS, ""]);
+  });
+
+  it.each([
+    ["wholly", 2000, 100], ["partly", -20, 100], ["above, partly", 100, -10]
+  ] as const)("says once, for 2D or Both, that a drawing %s past the page's edge can be brought back, and moves nothing", async (_how, x, y) => {
+    const t = setup([{ ...molecule("m", x), y, atoms: molecule("m", x).atoms.map(atom => ({ ...atom, y })) }]);
+    await opened(t);
+    const before = first(t);
+    const labels = t.labels.length;
+    t.controller.invoke(WORKSHOP3D_SHOW_2D_COMMAND_ID, "m");
+    expect(t.statuses.at(-1)).toBe(PAST_PAGE_STATUS);
+    expect(t.statuses.filter(status => status === PAST_PAGE_STATUS)).toHaveLength(1);
+    expect(t.labels).toHaveLength(labels);
+    await finish(t);
+    expect(first(t)).toMatchObject({ x: before.x, y: before.y, atoms: before.atoms });
+    t.controller.setShow("m", "both");
+    expect(t.statuses.at(-1)).toBe(PAST_PAGE_STATUS);
+  });
+
+  it("says nothing of the page's edge for a drawing on the page", async () => {
+    const t = setup();
+    await opened(t);
+    t.controller.invoke(WORKSHOP3D_SHOW_BOTH_COMMAND_ID, "m");
+    t.controller.invoke(WORKSHOP3D_SHOW_2D_COMMAND_ID, "m");
+    expect(t.statuses).not.toContain(PAST_PAGE_STATUS);
+  });
+});
+
+describe("3D Workshop paused for a question about its tab", () => {
+  it("stands still while the question is open, and comes back as it was: no new shape, record or step", async () => {
+    const t = setup();
+    await opened(t);
+    const document = t.document();
+    const labels = [...t.labels];
+    const shapes = t.shapes.length;
+    const size = t.controller.panel.snapshot().size;
+    t.controller.pause();
+    expect(t.controller.layerModels()).toHaveLength(0);
+    // A render meanwhile keeps it still.
+    t.sync();
+    expect(t.controller.layerModels()).toHaveLength(0);
+    t.controller.resume();
+    expect(t.controller.layerModels()).toHaveLength(1);
+    attach(t);
+    await finish(t);
+    expect(t.controller.model("m")?.state()).toMatchObject({ phase: "rest", show: "3d" });
+    // The size the panel shows, in whole percent: the reopened model measures it again.
+    expect(Math.round(t.controller.panel.snapshot().size! * 100)).toBe(Math.round(size! * 100));
+    expect(t.document()).toBe(document);
+    expect(t.labels).toEqual(labels);
+    expect(t.shapes).toHaveLength(shapes);
+  });
+
+  it("keeps an end asked before the question or while it is open", async () => {
+    const t = setup();
+    await opened(t);
+    t.controller.end();
+    t.controller.pause();
+    t.controller.resume();
+    expect(t.controller.layerModels()).toHaveLength(0);
+    // Another selection and back, as always.
+    t.select([]);
+    t.select(["m"]);
+    expect(t.controller.layerModels()).toHaveLength(1);
+    t.controller.pause();
+    t.controller.end();
+    t.controller.resume();
+    expect(t.controller.layerModels()).toHaveLength(0);
+    // A resume with no question asked does nothing.
+    t.controller.resume();
+    expect(t.controller.layerModels()).toHaveLength(0);
   });
 });
