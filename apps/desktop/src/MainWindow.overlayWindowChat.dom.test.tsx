@@ -87,7 +87,7 @@ const chatTransport: OverlayChatTransport = {
     const stamped = { ...copy(payload) as Record<string, unknown>, sourceLabel: label };
     for (const listener of native.listeners.get(event) ?? []) listener({ payload: stamped });
   },
-  listen: (event, handler) => {
+  onEvent: (event, handler) => {
     const set = chatListeners.get(event) ?? new Set();
     set.add(handler);
     chatListeners.set(event, set);

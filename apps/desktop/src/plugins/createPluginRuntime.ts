@@ -243,6 +243,8 @@ export interface DesktopPluginRuntimeOptions {
   assistantTransactions?: AssistantToolsControllerOptions["transactions"];
   runAssistantWrite?: AssistantToolsControllerOptions["runWrite"];
   getAssistantViewportRect?: AssistantToolContext["getViewportRect"];
+  /** The active tab's page parts under floating windows; the mounted history port's by default. */
+  getAssistantCoveredRects?: AssistantToolContext["getCoveredRects"];
   getAssistantDocument?: AssistantToolsControllerOptions["readDocument"];
   namingCanonicalizer?: NamingCanonicalizer;
   /** Chemistry validation seam used after recognition and before a proposal is built. */
@@ -420,6 +422,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
   const attachments: OverlayAttachmentRegistry = new OverlayAttachmentRegistry(() => host.listCanvasOverlays(), options.prepareAttachment);
   const createContext: AssistantToolsControllerOptions["createContext"] = options.assistantContext ?? (({ getDocument }) => ({
     getViewportRect: options.getAssistantViewportRect ?? (tabId => getAssistantHistoryPort().getViewportRect?.(tabId)),
+    getCoveredRects: options.getAssistantCoveredRects ?? (async tabId => getAssistantHistoryPort().getCoveredRects?.(tabId)),
     now: options.now ?? (() => new Date()),
     render: (svg, settings) => rasterizeSvgNative(svg, "png", settings),
     chemistry: {

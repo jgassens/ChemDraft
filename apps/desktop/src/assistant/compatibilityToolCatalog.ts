@@ -78,6 +78,9 @@ export function compatibilityTools(createContext: AssistantToolsControllerOption
               getSelectionAtSend: binding.selection, getSelectionPagesAtSend: () => binding.selectionPages?.(),
               getInsertedObjectIds: binding.insertions,
               getViewportRect: () => binding.document.viewport?.(),
+              // The request document's key is not a tab id: read the windows for the tab it was captured on.
+              getCoveredRects: async () => binding.document.tabId === undefined ? undefined
+                : services.getCoveredRects?.(binding.document.tabId),
               chemistry: { ...services.chemistry, reactionProductAligner: async () => {
                 const adapter = await loadRdkitWithAppLoader(() => import("@chemdraft/rdkit-adapter/depiction"));
                 return adapter.createReactionProductAligner();

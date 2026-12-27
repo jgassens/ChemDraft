@@ -118,7 +118,7 @@ export interface AssistantToolsControllerOptions {
   /** Capture the active tab's current document identity; a request never follows its tab into a replacement. */
   captureDocument?(): AssistantDocumentBinding | undefined;
   transactions?(): AssistantTransactions;
-  createContext(request: { plugin: PluginManifest; tabId: string; getDocument(): ChemDraftDocument | undefined }): Pick<AssistantToolContext, "chemistry" | "render" | "getViewportRect" | "now">;
+  createContext(request: { plugin: PluginManifest; tabId: string; getDocument(): ChemDraftDocument | undefined }): Pick<AssistantToolContext, "chemistry" | "render" | "getViewportRect" | "getCoveredRects" | "now">;
 }
 
 /** Owns request lifetimes; plugin code receives only the typed, permission-checked host facade. */

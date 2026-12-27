@@ -18,7 +18,7 @@ export { assertCanonical, inspectMolecule, inspectSmiles } from "../plugins/requ
 import { RESERVED_PLUGIN_OBJECT_IDS } from "../plugins/reservedObjectIds";
 import {
   assistantScope, recordAssistantInsertions, requireDocument, PAGE_GROWTH_UNANSWERED,
-  type AssistantToolContext, type AssistantPageGrowth
+  type AssistantToolContext, type AssistantPageGrowth, type AssistantRect
 } from "./AssistantToolContext";
 import {
   ASSISTANT_MARGIN, RELATIVE_GAP, choosePagePlacements, objectRect, overlaps, pageContentRect, relativeRect, unionRects,
@@ -233,17 +233,89 @@ function assistantText(document: ChemDraftDocument, text: string, style: Partial
   // Text measurement rounds to hundredths; a fractional paper width must remain the ceiling.
   return { ...object, ...size, width: Math.min(size.width, maxWidth) };
 }
-/** `relative.anchor` is already resolved on `pageId` by findObject; it is never looked up again by id. */
+/** How long a write waits for the reading of the floating windows over its page; later is no reading. */
+export const COVERED_READING_LIMIT_MS = 300;
+
+/**
+ * The parts of the visible page that floating windows cover (`AssistantToolContext.getCoveredRects`), read once
+ * for a write that chooses a free spot, just before it does. Undefined, and the spot is chosen as without
+ * windows, when there is no reading, it fails, or it comes after `COVERED_READING_LIMIT_MS`.
+ */
+export async function readCoveredRects(context: AssistantToolContext): Promise<readonly AssistantRect[] | undefined> {
+  const read = context.getCoveredRects;
+  if (!read) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const late = new Promise<undefined>(resolve => { timer = setTimeout(resolve, COVERED_READING_LIMIT_MS, undefined); });
+    // Promise.race also takes over a late failure, so it is never an unhandled rejection.
+    const reading = await Promise.race([Promise.resolve().then(() => read.call(context, context.tabId)), late]);
+    if (!Array.isArray(reading)) return undefined;
+    return reading.filter(rect => [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) && rect.width > 0 && rect.height > 0);
+  } catch {
+    return undefined;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function intersectRects(a: AssistantRect, b: AssistantRect): AssistantRect | undefined {
+  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+  const right = Math.min(a.x + a.width, b.x + b.width), bottom = Math.min(a.y + a.height, b.y + b.height);
+  return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : undefined;
+}
+const insideRect = (inner: AssistantRect, outer: AssistantRect) => inner.x >= outer.x - 1e-6 && inner.y >= outer.y - 1e-6 &&
+  inner.x + inner.width <= outer.x + outer.width + 1e-6 && inner.y + inner.height <= outer.y + outer.height + 1e-6;
+
+/**
+ * Where a free spot lies under a floating window, move the whole result (every cell, in its arrangement) to the
+ * spot nearest to it that the windows and the drawings leave clear in the visible page. Softly: the moved result
+ * is used only when it lies wholly inside the visible page, drawn ink included (as a page fit measures it), so a
+ * window never sends a drawing out of view, never grows the page and never asks about it. Otherwise today's plan
+ * is returned as it is.
+ */
+function clearOfWindows(page: ChemDraftDocument["pages"][number], occupied: readonly AssistantRect[],
+  viewport: AssistantRect | undefined, covered: readonly AssistantRect[] | undefined, today: PagePlacements,
+  objectsAt: (plan: PagePlacements) => DocumentObject[]): PagePlacements {
+  if (!covered?.length || !viewport || today.nonFitting.length || today.requiredSize || !today.rects.length) return today;
+  if (!today.rects.some(rect => covered.some(window => overlaps(rect, window)))) return today;
+  const visible = intersectRects(viewport, pageContentRect(page));
+  const onPage = intersectRects(viewport, { x: 0, y: 0, width: page.width, height: page.height });
+  if (!visible || !onPage) return today;
+  const block = unionRects(today.rects);
+  let spot: PagePlacements;
+  try {
+    // Only the visible part of the page's content is offered, so a spot found is in view by construction.
+    spot = choosePagePlacements({ page: { ...page, margin: { left: visible.x, top: visible.y,
+      right: page.width - visible.x - visible.width, bottom: page.height - visible.y - visible.height } },
+    sizes: [block], occupied: [...occupied, ...covered], viewport, preferred: block });
+  } catch {
+    return today;
+  }
+  if (spot.nonFitting.length || spot.requiredSize) return today;
+  const dx = spot.rects[0]!.x - block.x, dy = spot.rects[0]!.y - block.y;
+  const moved: PagePlacements = { rects: today.rects.map(rect => ({ ...rect, x: rect.x + dx, y: rect.y + dy })), nonFitting: [] };
+  const objects = objectsAt(moved);
+  const ids = new Set(objects.map(object => object.id));
+  const context = [...page.objects.filter(object => !ids.has(object.id)), ...objects];
+  return objects.every(object => insideRect(pageFitObjectVisualBounds(object, context), onPage)) ? moved : today;
+}
+
+/** `relative.anchor` is already resolved on `pageId` by findObject; it is never looked up again by id.
+ * `covered` (from `readCoveredRects`) is honoured only for a free spot: a relative one stays where it is asked for. */
 function placement(context: AssistantToolContext, objects: readonly DocumentObject[], pageId?: string,
-  relative?: { anchor: DocumentObject; side: RelativeSide }, exclude: readonly string[] = []) {
+  relative?: { anchor: DocumentObject; side: RelativeSide }, exclude: readonly string[] = [],
+  covered?: readonly AssistantRect[]) {
   const document = requireDocument(context);
   const page = pageId ? document.pages.find(page => page.id === pageId)! : document.pages[0]!;
   const bounds = unionRects(objects.map(objectRect));
   const preferred = relative ? relativeRect(bounds, objectRect(relative.anchor), relative.side) : undefined;
-  const placed = choosePagePlacements({ page, sizes: [bounds], occupied: page.objects.filter(object => !exclude.includes(object.id)).map(objectRect),
-    viewport: context.getViewportRect?.(context.tabId), preferred, ...(relative ? { gap: RELATIVE_GAP } : {}) });
-  return { page, plan: placed,
-    objects: objects.map(object => translateObject(object, placed.rects[0]!.x - bounds.x, placed.rects[0]!.y - bounds.y)) };
+  const occupied = page.objects.filter(object => !exclude.includes(object.id)).map(objectRect);
+  const viewport = context.getViewportRect?.(context.tabId);
+  const at = (plan: PagePlacements) => objects.map(object =>
+    translateObject(object, plan.rects[0]!.x - bounds.x, plan.rects[0]!.y - bounds.y));
+  const today = choosePagePlacements({ page, sizes: [bounds], occupied, viewport, preferred, ...(relative ? { gap: RELATIVE_GAP } : {}) });
+  const placed = relative ? today : clearOfWindows(page, occupied, viewport, covered, today, at);
+  return { page, plan: placed, objects: at(placed) };
 }
 function insertWrite(pageId: string, objects: DocumentObject[], summary: string, warnings: string[], expectedSmiles?: ReadonlyMap<string, string>,
   smilesInspections?: ReadonlyMap<string, SmilesInspection>): AssistantWrite {
@@ -296,7 +368,8 @@ export async function buildInsertStructures(context: AssistantToolContext, raw: 
     }
     return freshObjects(document, cell);
   });
-  const placed = arrangeCells(context, cells, page.id, columns);
+  // Read after the chemistry is built, so the windows are where they are as the spot is chosen.
+  const placed = arrangeCells(context, cells, page.id, columns, [], await readCoveredRects(context));
   const expected = new Map(input.items.flatMap((item, index) => item.kind === "molecule"
     ? [[cells[index]![0]!.id, item.smiles] as const] : []));
   const labels = input.items.map((item, index) => item.kind === "text" ? item.text.slice(0, 80) : item.label ?? cells[index]![0]!.id);
@@ -312,14 +385,18 @@ export async function buildInsertStructures(context: AssistantToolContext, raw: 
     sourceMolecules.flatMap(molecule => molecule.chemistry?.warnings?.map(warning => warning.message) ?? []), expected),
   placed.plan, placed.page.id, cells, labels, description);
 }
-function arrangeCells(context: AssistantToolContext, cells: DocumentObject[][], pageId: string, columns: number, exclude: readonly string[] = []) {
+/** Cells are always placed freely, so `covered` moves them all together, in their arrangement (`clearOfWindows`). */
+function arrangeCells(context: AssistantToolContext, cells: DocumentObject[][], pageId: string, columns: number,
+  exclude: readonly string[] = [], covered?: readonly AssistantRect[]) {
   const page = requireDocument(context).pages.find(page => page.id === pageId)!;
   const bounds = cells.map(cell => unionRects(cell.map(objectRect)));
-  const placed = choosePagePlacements({ page, sizes: bounds, columns,
-    occupied: page.objects.filter(object => !exclude.includes(object.id)).map(objectRect),
-    viewport: context.getViewportRect?.(context.tabId) });
-  return { page, plan: placed, objects: cells.flatMap((cell, index) => cell.map(object => translateObject(object,
-    placed.rects[index]!.x - bounds[index]!.x, placed.rects[index]!.y - bounds[index]!.y))) };
+  const occupied = page.objects.filter(object => !exclude.includes(object.id)).map(objectRect);
+  const viewport = context.getViewportRect?.(context.tabId);
+  const at = (plan: PagePlacements) => cells.flatMap((cell, index) => cell.map(object => translateObject(object,
+    plan.rects[index]!.x - bounds[index]!.x, plan.rects[index]!.y - bounds[index]!.y)));
+  const today = choosePagePlacements({ page, sizes: bounds, columns, occupied, viewport });
+  const placed = clearOfWindows(page, occupied, viewport, covered, today, at);
+  return { page, plan: placed, objects: at(placed) };
 }
 
 /** Retain nearby centred captions when the caller includes both objects in an arrangement. */
@@ -370,7 +447,7 @@ export async function buildInsertReaction(context: AssistantToolContext, raw: un
     caption: input.caption, textStyle: defaults.textStyle,
     anchor: { x: ASSISTANT_MARGIN, y: 200 }, gutter: defaults.bondLengthPx, bondLength: defaults.bondLengthPx, pagePadding: ASSISTANT_MARGIN });
   const fresh = freshObjects(document, scheme.document.pages[0]!.objects);
-  const placed = placement(context, fresh);
+  const placed = placement(context, fresh, undefined, undefined, [], await readCoveredRects(context));
   // Retrosynthesis swaps visual sides; retain each molecule's actual source identity.
   const smiles = input.arrowKind === "retrosynthetic" ? [...input.products, ...input.reactants] : [...input.reactants, ...input.products];
   const expected = new Map(placed.objects.filter(object => object.type === "molecule").map((object, index) => [object.id, smiles[index]!]));
@@ -379,18 +456,20 @@ export async function buildInsertReaction(context: AssistantToolContext, raw: un
     placed.plan, placed.page.id, [fresh], ["this reaction"], "This reaction");
   return { ...plan, alignmentWarnings: scheme.alignmentWarnings };
 }
-export function buildInsertText(context: AssistantToolContext, raw: unknown): AssistantWrite {
+/** `covered`: the write's one window reading (`readCoveredRects`), used only without `relativeTo`. */
+export function buildInsertText(context: AssistantToolContext, raw: unknown, covered?: readonly AssistantRect[]): AssistantWrite {
   const input = toolSchemas.insert_text.parse(raw);
   const document = requireDocument(context);
   const anchor = input.relativeTo ? findObject(context, document, input.relativeTo.objectId) : undefined;
   const pageId = anchor?.page.id;
   const textDocument = anchor ? { ...document, pages: [anchor.page] } : document;
   const object = freshObjects(document, [assistantText(textDocument, input.text, nativeTextStyle(input.style))]);
-  const placed = placement(context, object, pageId, anchor && { anchor: anchor.object, side: input.relativeTo!.side });
+  const placed = placement(context, object, pageId, anchor && { anchor: anchor.object, side: input.relativeTo!.side }, [], covered);
   return insertionPlan(context, document, insertWrite(placed.page.id, placed.objects, "Inserted text", []),
     placed.plan, placed.page.id, [object], [input.text.slice(0, 80)], "This text");
 }
-export function buildInsertTable(context: AssistantToolContext, raw: unknown): AssistantWrite {
+/** `covered`: the write's one window reading (`readCoveredRects`), used only without `besideObjectId`. */
+export function buildInsertTable(context: AssistantToolContext, raw: unknown, covered?: readonly AssistantRect[]): AssistantWrite {
   const { besideObjectId, ...spec } = toolSchemas.insert_table.parse(raw);
   const document = requireDocument(context);
   const newId = (prefix: string) => {
@@ -404,7 +483,7 @@ export function buildInsertTable(context: AssistantToolContext, raw: unknown): A
   const localId = (prefix: string) => prefix === "row" ? `${id}-r${++row}` : `${id}-c${++column}`;
   const { object } = buildTableObject(spec, { id, x: 0, y: 0, newId: localId });
   const anchor = besideObjectId ? findObject(context, document, besideObjectId) : undefined;
-  const placed = placement(context, [object], anchor?.page.id, anchor && { anchor: anchor.object, side: "right" });
+  const placed = placement(context, [object], anchor?.page.id, anchor && { anchor: anchor.object, side: "right" }, [], covered);
   return insertionPlan(context, document, insertWrite(placed.page.id, placed.objects, "Inserted table", []),
     placed.plan, placed.page.id, [[object]], ["table"], "This table");
 }
@@ -420,7 +499,7 @@ export async function buildEditStructure(context: AssistantToolContext, raw: unk
     object = translateObject(object, old.x + old.width / 2 - object.x - object.width / 2,
       old.y + old.height / 2 - object.y - object.height / 2);
   } else {
-    const placed = placement(context, [object], page.id, undefined, [old.id]);
+    const placed = placement(context, [object], page.id, undefined, [old.id], await readCoveredRects(context));
     object = placed.objects[0] as MoleculeObject;
   }
   return { patch: { op: "batch", patches: [{ op: "removeObject", objectId: old.id }, { op: "addObject", pageId: page.id, object }] },
@@ -782,7 +861,10 @@ export function buildRotateObjects(context: AssistantToolContext, input: ToolInp
     { kind: "rotate", degrees: input.degrees, unitOf });
 }
 
-export function buildMoveObjects(context: AssistantToolContext, input: ToolInput<"move_objects">): AssistantWrite {
+/** `covered`: the write's one window reading (`readCoveredRects`), used only for `arrange`: a move beside an
+ * object stays where it is asked for, and `by` is an exact move. */
+export function buildMoveObjects(context: AssistantToolContext, input: ToolInput<"move_objects">,
+  covered?: readonly AssistantRect[]): AssistantWrite {
   if ("by" in input.to) return buildExactMove(context, input as ToolInput<"move_objects"> & { to: { by: { dx: number; dy: number } } });
   const document = requireDocument(context);
   const checkPreconditions = captureWritePreconditions(document, input.objectIds, "move",
@@ -809,7 +891,8 @@ export function buildMoveObjects(context: AssistantToolContext, input: ToolInput
   const relative = anchor && "side" in to ? { anchor: anchor.object, side: to.side } : undefined;
   const cells = arrangementCells(originals);
   const placed = "arrange" in input.to
-    ? arrangeCells(context, cells, entries[0]!.page.id, input.to.arrange === "row" ? cells.length : Math.ceil(Math.sqrt(cells.length)), input.objectIds)
+    ? arrangeCells(context, cells, entries[0]!.page.id, input.to.arrange === "row" ? cells.length : Math.ceil(Math.sqrt(cells.length)),
+      input.objectIds, covered)
     : placement(context, originals, entries[0]!.page.id, relative, input.objectIds);
   // The moved objects were resolved on their page above; never look them up again by bare id.
   const originalById = new Map(originals.map(object => [object.id, object]));
