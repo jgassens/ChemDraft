@@ -712,6 +712,68 @@ pub(crate) mod native {
         }
     }
 
+    /// The paths of `CF_HDROP`, the file list Explorer puts on the clipboard for a copy of files
+    /// (`clipboard_files.rs`); empty when there is none.
+    pub(crate) fn read_file_drop_list() -> Result<Vec<std::path::PathBuf>, String> {
+        use crate::clipboard_files::{drop_files, DropFiles, MAX_CLIPBOARD_FILES};
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
+        const CF_HDROP: u32 = 15;
+
+        let _clipboard = OpenedClipboard::open(std::ptr::null_mut())?;
+        // SAFETY: the clipboard is open on this thread.
+        if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0 {
+            return Ok(Vec::new());
+        }
+        // SAFETY: the clipboard is open; the handle belongs to it until it is closed.
+        let handle = unsafe { GetClipboardData(CF_HDROP) };
+        if handle.is_null() {
+            return Ok(Vec::new());
+        }
+        // SAFETY: the clipboard is open; no pointer survives GlobalUnlock.
+        let parsed = unsafe {
+            let size = GlobalSize(handle as HGLOBAL);
+            let pointer = GlobalLock(handle as HGLOBAL) as *const u8;
+            if pointer.is_null() {
+                return Ok(Vec::new());
+            }
+            let parsed = drop_files(std::slice::from_raw_parts(pointer, size));
+            GlobalUnlock(handle as HGLOBAL);
+            parsed
+        };
+        let names = match parsed {
+            Some(DropFiles::Wide(names)) => names,
+            Some(DropFiles::Narrow) => {
+                // An ANSI list: the system decodes it in the right code page.
+                let hdrop = handle as HDROP;
+                // SAFETY: `hdrop` is the clipboard's live CF_HDROP; 0xFFFFFFFF asks for the count.
+                let count = unsafe { DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0) };
+                (0..count.min(MAX_CLIPBOARD_FILES as u32))
+                    .filter_map(|index| {
+                        // SAFETY: a null buffer asks for the length without the NUL.
+                        let length =
+                            unsafe { DragQueryFileW(hdrop, index, std::ptr::null_mut(), 0) };
+                        if length == 0 {
+                            return None;
+                        }
+                        let mut name = vec![0u16; length as usize + 1];
+                        // SAFETY: the buffer holds `name.len()` units, NUL included.
+                        let copied = unsafe {
+                            DragQueryFileW(hdrop, index, name.as_mut_ptr(), name.len() as u32)
+                        };
+                        name.truncate(copied as usize);
+                        (!name.is_empty()).then_some(name)
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        Ok(names
+            .into_iter()
+            .map(|name| std::path::PathBuf::from(std::ffi::OsString::from_wide(&name)))
+            .collect())
+    }
+
     pub(crate) fn read_payload() -> Result<ClipboardReadPayload, String> {
         let _clipboard = OpenedClipboard::open(std::ptr::null_mut())?;
         let mut types = Vec::new();

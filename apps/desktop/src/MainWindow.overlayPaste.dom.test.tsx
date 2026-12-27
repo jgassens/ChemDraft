@@ -133,12 +133,30 @@ describe("Edit > Paste in an overlay that takes files", () => {
     expect(added).not.toHaveBeenCalled();
   });
 
-  it("explains an Explorer file copy read through the Windows menu path", async () => {
+  it("explains an Explorer file copy whose file list cannot be had (the web build has none)", async () => {
     read.mockResolvedValue({ types: ["Shell IDList Array", "FileNameW", "FileContents", "Preferred DropEffect"], textItems: [] });
+    const add = vi.spyOn(store, "add");
     textarea().focus();
     await choosePaste();
     expect(store.getSnapshot().notice).toBe("Nothing on the clipboard can be pasted here. To add a file, drag it onto this window.");
     expect(added).not.toHaveBeenCalled();
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it("adds a file manager's copy as dropped files, in order, through the same route", async () => {
+    read.mockResolvedValue({ types: ["Shell IDList Array", "FileNameW", "Preferred DropEffect"], textItems: [] });
+    const files = vi.spyOn(clipboard, "readClipboardFilePaths").mockResolvedValue(["C:\\in\\a.png", "C:\\in\\b.pdf"]);
+    const add = vi.spyOn(store, "add").mockImplementation(() => undefined);
+    const before = drawing();
+    textarea().focus();
+    await choosePaste();
+    expect(files).toHaveBeenCalledOnce();
+    expect(add).toHaveBeenCalledOnce();
+    expect(add.mock.calls[0]![0].map(source => source.name)).toEqual(["a.png", "b.pdf"]);
+    expect(added).not.toHaveBeenCalled();
+    expect(document.execCommand).not.toHaveBeenCalled();
+    expect(store.getSnapshot().notice).toBeUndefined();
+    expect(drawing()).toBe(before);
   });
 
   it("uses the same read-failure notice whatever the clipboard held", async () => {

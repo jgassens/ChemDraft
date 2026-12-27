@@ -1,8 +1,8 @@
 import { clipboardPictureRefusalMessage, clipboardTooLargeSentence, isMarkupType, isPictureFlavor, isTextLikeType,
   type ClipboardImageItem, type ClipboardReadPayload } from "@chemdraft/clipboard-adapter";
-import { readClipboardPayload } from "../clipboard";
+import { readClipboardFilePaths, readClipboardPayload } from "../clipboard";
 import { isDesktopRuntime } from "../window-manager";
-import { browserAttachmentSource, browserDropSources } from "./attachmentSources";
+import { browserAttachmentSource, browserDropSources, nativeAttachmentSource } from "./attachmentSources";
 import type { OverlayAttachments } from "./overlayAttachments";
 
 export type AttachmentPasteDecision = "text" | "files" | "native" | "picture" | "none";
@@ -132,18 +132,54 @@ function nativePlainText(payload: ClipboardReadPayload): string {
   return left.length === 1 ? left[0]!.text : "";
 }
 
-/** A file copied in the file manager: a file URL, with no plain text but that file's name or path. A copied
- * file's plain text is its name; plain text that is itself a `file:` address is text the user copied. */
-function isFileCopy(payload: ClipboardReadPayload, plainText: string): boolean {
-  if (plainText.trim().startsWith("file:")) return false;
-  const names = payload.textItems.filter(item => isUrlType(item.type))
+/** The names of the `file:` URLs the clipboard's URL items carry. */
+function fileUrlNames(payload: ClipboardReadPayload): string[] {
+  return payload.textItems.filter(item => isUrlType(item.type))
     .flatMap(item => item.text.split(/[\r\n]+/))
     .filter(line => line.startsWith("file:"))
     .map(url => {
       const name = url.replace(/\/+$/, "").split("/").pop()!;
       try { return decodeURIComponent(name); } catch { return name; }
     });
+}
+
+/** A file copied in the file manager: a file URL, with no plain text but that file's name or path. A copied
+ * file's plain text is its name; plain text that is itself a `file:` address is text the user copied. */
+function isFileCopy(payload: ClipboardReadPayload, plainText: string): boolean {
+  if (plainText.trim().startsWith("file:")) return false;
+  const names = fileUrlNames(payload);
   return names.length > 0 && plainText.trim().length > 0 && onlyFileNames(plainText, names);
+}
+
+/** The clipboard types that carry a file manager's file list (macOS, Linux; Windows' CF_HDROP is not reported). */
+const FILE_LIST_TYPES: ReadonlySet<string> = new Set([
+  "public.file-url", "text/uri-list", "x-special/gnome-copied-files", "application/x-kde4-urilist"
+]);
+
+const hasContent = (payload: ClipboardReadPayload) => payload.types.length > 0 || payload.textItems.length > 0
+  || (payload.skippedImageItems?.length ?? 0) > 0 || (payload.skippedItems?.length ?? 0) > 0;
+
+/** Whether the system clipboard's file list is worth reading, before it is read: text beside a file list (a copied
+ * file's text is its name or path, checked against the list once it is read), or a clipboard that would otherwise be
+ * refused, as an Explorer copy is (only CF_HDROP and shell formats, which the payload leaves out). Text that is a
+ * `file:` address, text without a file list, and a picture keep today's decisions without asking. */
+function fileListWanted(payload: ClipboardReadPayload, meaning: AttachmentClipboardMeaning, decision: AttachmentPasteDecision): boolean {
+  const text = meaning.plainText.trim();
+  if (text.startsWith("file:")) return false;
+  if (text.length > 0) return payload.types.some(type => FILE_LIST_TYPES.has(type)) || fileUrlNames(payload).length > 0;
+  return decision === "none" && hasContent(payload);
+}
+
+const pathName = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? path;
+
+/** The system clipboard's file list is what was copied: its text, if any, is only those files' names or paths. */
+function isFileList(
+  paths: readonly string[] | undefined, payload: ClipboardReadPayload, meaning: AttachmentClipboardMeaning,
+  decision: AttachmentPasteDecision
+): paths is readonly string[] {
+  if (!paths?.length || !fileListWanted(payload, meaning, decision)) return false;
+  if (meaning.plainText.trim().length === 0) return true;
+  return onlyFileNames(meaning.plainText, [...paths.map(pathName), ...fileUrlNames(payload)]);
 }
 
 function nativeMeaning(payload: ClipboardReadPayload): AttachmentClipboardMeaning {
@@ -162,18 +198,32 @@ function nativePasteRefusal(payload: ClipboardReadPayload): string {
   return skipped ? clipboardTooLargeSentence("What's on the clipboard is", skipped) : PASTE_NOTHING;
 }
 
-type NativeRead = { payload: ClipboardReadPayload } | { failure: string };
+/** `paths`: the system clipboard's file list, when the payload made it worth reading and it could be read. */
+type NativeRead = { payload: ClipboardReadPayload; paths?: readonly string[] } | { failure: string };
 
-/** The clipboard's answer, or why there is none: reading failed or passed the time limit. */
+/** The payload, then the file list when it may be a file copy (`fileListWanted`). A file list that cannot be read
+ * leaves the payload's own decision. */
+async function readClipboard(): Promise<NativeRead> {
+  let payload: ClipboardReadPayload;
+  try { payload = await readClipboardPayload(); } catch { return { failure: PASTE_READ_FAILURE }; }
+  const meaning = nativeMeaning(payload);
+  if (!fileListWanted(payload, meaning, attachmentPasteDecision(meaning))) return { payload };
+  try {
+    return { payload, paths: await readClipboardFilePaths() };
+  } catch (error) {
+    console.error("The clipboard's file list couldn't be read.", error);
+    return { payload };
+  }
+}
+
+/** The clipboard's answer, or why there is none: reading failed or passed the time limit, which covers both reads. */
 function boundedClipboardRead(onTimeout: () => void): Promise<NativeRead> {
   return new Promise<NativeRead>(resolve => {
     const timer = setTimeout(() => {
       onTimeout();
       resolve({ failure: PASTE_READ_TOO_SLOW });
     }, PASTE_READ_TIMEOUT_MS);
-    Promise.resolve().then(() => readClipboardPayload()).then(
-      payload => ({ payload }), () => ({ failure: PASTE_READ_FAILURE })
-    ).then(result => {
+    Promise.resolve().then(readClipboard).catch((): NativeRead => ({ failure: PASTE_READ_FAILURE })).then(result => {
       clearTimeout(timer);
       resolve(result);
     });
@@ -210,10 +260,14 @@ export function readNativeAttachmentPaste(store: OverlayAttachments): Promise<Na
         store.fail(read.failure);
         return { kind: "refused", message: read.failure };
       }
-      const { payload } = read;
+      const { payload, paths } = read;
       const meaning = nativeMeaning(payload);
       const decision = attachmentPasteDecision(meaning);
-      if (isFileCopy(payload, meaning.plainText)) {
+      if (isFileList(paths, payload, meaning, decision)) {
+        // A file copy: added as dropped files are, in order, with every limit and refusal of the store.
+        store.add(paths.map(nativeAttachmentSource));
+        return { kind: "files" };
+      } else if (isFileCopy(payload, meaning.plainText)) {
         store.fail(PASTE_NOTHING);
         return { kind: "refused", message: PASTE_NOTHING };
       } else if (decision === "text") {
@@ -228,8 +282,7 @@ export function readNativeAttachmentPaste(store: OverlayAttachments): Promise<Na
           throw error;
         }
         return { kind: "files" };
-      } else if (payload.types.length > 0 || payload.textItems.length > 0
-        || payload.skippedImageItems?.length || payload.skippedItems?.length) {
+      } else if (hasContent(payload)) {
         const message = nativePasteRefusal(payload);
         store.fail(message);
         return { kind: "refused", message };

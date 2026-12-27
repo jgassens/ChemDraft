@@ -179,6 +179,48 @@ fn only_the_document_window_can_open_overlay_windows() {
 }
 
 #[test]
+fn only_the_document_window_can_read_the_clipboard_file_list() {
+    let command = ["read_clipboard_file_paths"];
+    assert_shipped_access("main", &command, true);
+    for label in [
+        "plugin-panel-x",
+        "plugin-panel-v1o61x62",
+        "preferences",
+        "toolset-core-main",
+        "toolset-popover-core-art",
+        "toolset-tooltip",
+        "dialog-main-engineInstall-1",
+        "file-warnings",
+        "spin3d-debugger",
+    ] {
+        assert_shipped_access(label, &command, false);
+    }
+    let capability: serde_json::Value =
+        serde_json::from_str(include_str!("../capabilities/clipboard-file-paste.json")).unwrap();
+    assert_eq!(capability["windows"], serde_json::json!(["main"]));
+    assert_eq!(
+        capability["permissions"],
+        serde_json::json!(["allow-read-clipboard-file-paths"])
+    );
+    // No other capability grants it.
+    for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities")).unwrap() {
+        let path = file.unwrap().path();
+        if path.file_name().unwrap() != "clipboard-file-paste.json"
+            && path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+        {
+            assert!(
+                !std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("read-clipboard-file-paths"),
+                "{path:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_overlay_window_keeps_the_panel_grants_and_adds_only_its_first_paint() {
     let chat = "plugin-panel-v1o61x62";
     // Its own close control, the authenticated forwarders and listeners, as any panel.
@@ -206,6 +248,7 @@ fn an_overlay_window_keeps_the_panel_grants_and_adds_only_its_first_paint() {
             "open_plugin_overlay_window",
             "hide_plugin_panel_from_main",
             "read_clipboard_payload",
+            "read_clipboard_file_paths",
             "plugin:window|set_focus",
             "plugin:window|show",
             "plugin:window|set_position",

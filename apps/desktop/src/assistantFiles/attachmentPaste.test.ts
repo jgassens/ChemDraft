@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { ClipboardReadPayload } from "@chemdraft/clipboard-adapter";
 import { attachmentPasteDecision, handleAttachmentPaste, insertPastedText, PASTE_NOTHING, PASTE_PICTURE_FAILURE, PASTE_READ_FAILURE, PASTE_READ_TIMEOUT_MS, PASTE_READ_TOO_SLOW, pasteNativeAttachment, readNativeAttachmentPaste, takeAttachmentPaste } from "./attachmentPaste";
 import { DAMAGED_PNG_PASTE_REASON } from "../clipboardPngIntegrity";
@@ -8,8 +8,13 @@ import type { AttachmentSource } from "./attachmentSources";
 import { OverlayAttachments, type PrepareAttachment } from "./overlayAttachments";
 import { deferred } from "../testSupport/deferred";
 
-const clipboard = vi.hoisted(() => ({ read: vi.fn<() => Promise<ClipboardReadPayload>>() }));
-vi.mock("../clipboard", async original => ({ ...await original<typeof import("../clipboard")>(), readClipboardPayload: clipboard.read }));
+const clipboard = vi.hoisted(() => ({
+  read: vi.fn<() => Promise<ClipboardReadPayload>>(), files: vi.fn<() => Promise<string[]>>()
+}));
+vi.mock("../clipboard", async original => ({ ...await original<typeof import("../clipboard")>(),
+  readClipboardPayload: clipboard.read, readClipboardFilePaths: clipboard.files }));
+const fs = vi.hoisted(() => ({ stat: vi.fn<(path: string) => Promise<{ isDirectory: boolean; size: number }>>() }));
+vi.mock("@tauri-apps/plugin-fs", () => ({ stat: fs.stat }));
 
 const kinds = ["image", "pdf", "document", "text", "structure"] as const;
 const prepared = (name: string): AssistantFile => ({ name, kind: assistantFileKind(name)!, byteSize: 1, payload: { kind: "text", text: "x" } });
@@ -38,6 +43,8 @@ function pasteEvent(store: OverlayAttachments, field: HTMLTextAreaElement, data:
 
 beforeEach(() => {
   clipboard.read.mockReset().mockResolvedValue(payload());
+  clipboard.files.mockReset().mockResolvedValue([]);
+  fs.stat.mockReset().mockResolvedValue({ isDirectory: false, size: 1 });
   document.body.replaceChildren();
   Object.defineProperty(document, "execCommand", { configurable: true, value: vi.fn(() => true) });
 });
@@ -543,7 +550,8 @@ describe("the native read in two parts, for a text box in another window", () =>
     clipboard.read.mockRejectedValueOnce(new Error("no clipboard"));
     await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "refused", message: PASTE_READ_FAILURE });
     expect(store.getSnapshot().notice).toBe(PASTE_READ_FAILURE);
-    // A file copied in the file manager: dropping it on the window works, and the sentence says so.
+    // A file copied in the file manager whose list cannot be read: dropping it on the window works, and the sentence
+    // says so.
     clipboard.read.mockResolvedValueOnce({ types: ["text/uri-list", "text/plain"],
       textItems: [{ type: "text/uri-list", text: "file:///Users/me/mol.png" }, { type: "text/plain", text: "mol.png" }] });
     await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "refused", message: PASTE_NOTHING });
@@ -613,5 +621,168 @@ describe("the native read in two parts, for a text box in another window", () =>
     expect(takeAttachmentPaste(empty, true)).toBe("native");
     expect(empty.defaultPrevented).toBe(true);
     expect(takeAttachmentPaste(event(transfer()), false)).toBe("none");
+  });
+});
+
+describe("a file copied in the file manager", () => {
+  let store: OverlayAttachments;
+  let field: HTMLTextAreaElement;
+  let add: MockInstance<OverlayAttachments["add"]>;
+  const added = () => add.mock.calls.flatMap(([sources]) => sources.map(source => source.name));
+  beforeEach(() => {
+    store = new OverlayAttachments({ kinds, prepare: prepareAll });
+    add = vi.spyOn(store, "add");
+    field = document.createElement("textarea");
+    document.body.append(field);
+    field.focus();
+  });
+
+  const finder = (names: string[], picture = true): ClipboardReadPayload => ({
+    types: ["public.file-url", "public.utf8-plain-text", ...(picture ? ["public.png"] : [])],
+    textItems: [{ type: "public.file-url", text: `file:///Users/me/${encodeURIComponent(names[0]!)}` },
+      { type: "public.utf8-plain-text", text: names.join("\r") }],
+    ...(picture ? { imageItems: [png()] } : {})
+  });
+
+  it("adds a Finder copy as the dropped file, not its icon or its name", async () => {
+    clipboard.read.mockResolvedValue(finder(["My File.png"]));
+    clipboard.files.mockResolvedValue(["/Users/me/My File.png"]);
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "files" });
+    expect(added()).toEqual(["My File.png"]);
+    await vi.waitFor(() => expect(names(store)).toEqual(["My File.png"]));
+    expect(fs.stat).toHaveBeenCalledWith("/Users/me/My File.png");
+    expect(store.getSnapshot().notice).toBeUndefined();
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["macOS, several Finder items", finder(["a.png", "b.pdf", "c.txt"]),
+      ["/Users/me/a.png", "/Users/me/b.pdf", "/Users/me/c.txt"]],
+    ["Windows, an Explorer copy (CF_HDROP)", { types: ["Shell IDList Array", "FileNameW", "Preferred DropEffect"], textItems: [] },
+      ["C:\\Users\\me\\a.png", "C:\\Users\\me\\b.pdf", "C:\\Users\\me\\c.txt"]],
+    ["Linux, a URI list beside the paths", { types: ["text/uri-list", "text/plain"], textItems: [
+      { type: "text/uri-list", text: "file:///home/me/a.png\r\nfile:///home/me/b.pdf\r\nfile:///home/me/c.txt\r\n" },
+      { type: "text/plain", text: "/home/me/a.png\n/home/me/b.pdf\n/home/me/c.txt" }] },
+      ["/home/me/a.png", "/home/me/b.pdf", "/home/me/c.txt"]],
+    ["Linux, GNOME's list alone beside the paths", { types: ["x-special/gnome-copied-files", "text/plain"], textItems: [
+      { type: "text/plain", text: "/home/me/a.png\n/home/me/b.pdf\n/home/me/c.txt" }] },
+      ["/home/me/a.png", "/home/me/b.pdf", "/home/me/c.txt"]]
+  ] as const)("adds several files at once, in order: %s", async (_name, copied, paths) => {
+    clipboard.read.mockResolvedValue(copied as ClipboardReadPayload);
+    clipboard.files.mockResolvedValue([...paths]);
+    await pasteNativeAttachment(store, field);
+    expect(add).toHaveBeenCalledOnce();
+    expect(added()).toEqual(["a.png", "b.pdf", "c.txt"]);
+    await vi.waitFor(() => expect(names(store)).toEqual(["a.png", "b.pdf", "c.txt"]));
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("refuses a copied folder as a dropped folder is refused", async () => {
+    fs.stat.mockImplementation(async path => ({ isDirectory: path.endsWith("Folder"), size: 1 }));
+    clipboard.read.mockResolvedValue(finder(["Folder", "a.png"], false));
+    clipboard.files.mockResolvedValue(["/Users/me/Folder", "/Users/me/a.png"]);
+    await pasteNativeAttachment(store, field);
+    await vi.waitFor(() => expect(names(store)).toEqual(["a.png"]));
+    expect(store.getSnapshot().notAdded).toEqual(["Folder is a folder. Add the files inside it instead."]);
+  });
+
+  it("refuses a copied file that is gone with the reader's sentence, and keeps the others", async () => {
+    const reading: PrepareAttachment = async (source, signal) => {
+      try { await source.size(); } catch { return { ok: false, message: `${source.name} couldn't be read.` }; }
+      return prepareAll(source, signal);
+    };
+    store = new OverlayAttachments({ kinds, prepare: reading });
+    fs.stat.mockImplementation(async path => {
+      if (path.endsWith("gone.png")) throw new Error("No such file or directory");
+      return { isDirectory: false, size: 1 };
+    });
+    clipboard.read.mockResolvedValue(finder(["gone.png", "a.png"], false));
+    clipboard.files.mockResolvedValue(["/Users/me/gone.png", "/Users/me/a.png"]);
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "files" });
+    await vi.waitFor(() => expect(names(store)).toEqual(["a.png"]));
+    expect(store.getSnapshot().notAdded).toEqual(["gone.png couldn't be read."]);
+  });
+
+  it("keeps every limit and name rule of the store", async () => {
+    clipboard.read.mockResolvedValue({ types: ["Shell IDList Array"], textItems: [] });
+    clipboard.files.mockResolvedValue(Array.from({ length: 25 }, (_, index) => `C:\\in\\f${index}.png`));
+    await pasteNativeAttachment(store, field);
+    await vi.waitFor(() => expect(store.getSnapshot().items.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(store.getSnapshot().notAddedCount).toBe(25 - store.getSnapshot().items.length));
+    expect(store.getSnapshot().items.length).toBeLessThan(25);
+  });
+
+  it("still decides text beside a file name as today", async () => {
+    clipboard.read.mockResolvedValue({ types: ["public.file-url", "text/plain"],
+      textItems: [{ type: "public.file-url", text: "file:///Users/me/a.png" }, { type: "text/plain", text: "see a.png" }] });
+    clipboard.files.mockResolvedValue(["/Users/me/a.png"]);
+    await pasteNativeAttachment(store, field);
+    expect(document.execCommand).toHaveBeenCalledExactlyOnceWith("insertText", false, "see a.png");
+    expect(add).not.toHaveBeenCalled();
+    expect(store.getSnapshot().notice).toBeUndefined();
+  });
+
+  it.each([
+    ["plain text", payload([], "CCO")],
+    ["a file: address copied as text", { types: ["public.file-url", "public.utf8-plain-text"], textItems: [
+      { type: "public.file-url", text: "file:///Users/me/a.png" }, { type: "public.utf8-plain-text", text: "file:///Users/me/a.png" }] }],
+    ["a picture", payload([png()])],
+    ["text beside a picture", payload([png()], "words")],
+    ["an empty clipboard", payload()]
+  ] as const)("never asks for the file list for %s", async (_name, copied) => {
+    clipboard.files.mockResolvedValue(["/Users/me/a.png"]);
+    clipboard.read.mockResolvedValue(copied as ClipboardReadPayload);
+    await readNativeAttachmentPaste(store);
+    expect(clipboard.files).not.toHaveBeenCalled();
+    expect(added()).not.toContain("a.png");
+  });
+
+  it("keeps the existing sentence when the list cannot be read or is empty", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    for (const files of [() => Promise.reject(new Error("in use")), () => Promise.resolve([])]) {
+      clipboard.files.mockImplementation(files);
+      clipboard.read.mockResolvedValueOnce(finder(["a.png"]));
+      await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "refused", message: PASTE_NOTHING });
+      clipboard.read.mockResolvedValueOnce({ types: ["Shell IDList Array", "FileNameW"], textItems: [] });
+      await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "refused", message: PASTE_NOTHING });
+    }
+    expect(add).not.toHaveBeenCalled();
+    expect(vi.mocked(console.error)).toHaveBeenCalled();
+  });
+
+  it("counts the file list in the time limit, holds Send meanwhile, and drops its late answer", async () => {
+    vi.useFakeTimers();
+    try {
+      const list = deferred<string[]>();
+      clipboard.read.mockResolvedValueOnce(finder(["a.png"]));
+      clipboard.files.mockReturnValueOnce(list.promise);
+      const pending = readNativeAttachmentPaste(store);
+      await vi.advanceTimersByTimeAsync(PASTE_READ_TIMEOUT_MS - 1);
+      expect(clipboard.files).toHaveBeenCalledOnce();
+      expect(store.getSnapshot().blocked).toBe("Wait until the clipboard has been read.");
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual({ kind: "refused", message: PASTE_READ_TOO_SLOW });
+      expect(store.getSnapshot().blocked).toBeUndefined();
+      list.resolve(["/Users/me/a.png"]);
+      await vi.runAllTimersAsync();
+      expect(add).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lands a file copy and a later text paste in call order", async () => {
+    const list = deferred<string[]>();
+    clipboard.read.mockResolvedValueOnce(finder(["a.png"])).mockResolvedValueOnce(payload([], "CCO"));
+    clipboard.files.mockReturnValueOnce(list.promise);
+    const order: string[] = [];
+    const one = readNativeAttachmentPaste(store).then(found => { order.push(found?.kind ?? "?"); });
+    const two = readNativeAttachmentPaste(store).then(found => { order.push(found?.kind ?? "?"); });
+    await vi.waitFor(() => expect(clipboard.read).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(order).toEqual([]);
+    list.resolve(["/Users/me/a.png"]);
+    await Promise.all([one, two]);
+    expect(order).toEqual(["files", "text"]);
   });
 });

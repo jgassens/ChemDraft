@@ -9,6 +9,7 @@ mod appimage_single_instance;
 mod assistant_mcp;
 mod canvas_context_menu;
 mod canvas_occlusion;
+mod clipboard_files;
 mod clipboard_formats;
 mod clipboard_images;
 mod clipboard_limits;
@@ -2129,6 +2130,7 @@ pub fn run() {
             set_palette_command_hit_boxes,
             sync_plugin_menu_items,
             read_clipboard_payload,
+            clipboard_files::read_clipboard_file_paths,
             write_clipboard_items,
             replace_clipboard_copy,
             write_clipboard_text_items,

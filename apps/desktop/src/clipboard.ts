@@ -66,6 +66,18 @@ export async function readClipboardPayload(
 }
 
 /**
+ * The files of a file copy on the system clipboard (Finder, Explorer, a Linux file manager), which the document window
+ * may then read as dropped files; empty when the clipboard holds no file list, and always in the web build. Only the
+ * document window may ask: Rust refuses every other window, reads the list itself and takes no path from the page.
+ */
+export async function readClipboardFilePaths(): Promise<string[]> {
+  if (!isDesktopRuntime()) return [];
+  const { invoke } = await import("@tauri-apps/api/core");
+  const paths = await invoke<unknown>("read_clipboard_file_paths");
+  return Array.isArray(paths) ? paths.filter((path): path is string => typeof path === "string" && path.length > 0) : [];
+}
+
+/**
  * In a browser, a pasted picture that is the tab's own last copy gets back the density stamp the browser
  * dropped when it wrote the picture, so it lands at the size it was copied at, and is marked `ownCopy`. A copy made of
  * objects (a spectrum) also gets them back, as ChemDraft's own selection, which paste takes before any picture: the

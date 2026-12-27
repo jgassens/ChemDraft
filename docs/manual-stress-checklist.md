@@ -1139,10 +1139,16 @@ build keeps it in the page. With the Assistant or the Overlay Demo, on each plat
   - Paste text with Cmd/Ctrl+V and Shift+Insert, and on macOS with Edit > Paste: it is typed at the caret. On
     Windows and Linux the menu bar belongs to the document window only, so Edit > Paste is no way to paste into the
     chat there. Right-click the text box: no menu opens (the box in the page has none either). Paste a screenshot
-    and a picture copied from a browser: one chip each, the draft unchanged. A file
-    copied in the file manager is not added (the window has no file bytes of its own): "Nothing on the clipboard
-    can be pasted here. To add a file, drag it onto this window.", and dropping it there works. Bind Paste to another shortcut in
-    Preferences and use it in the text box: it pastes the same way, and never into the drawing. Copy, Cut and
+    and a picture copied from a browser: one chip each, the draft unchanged. Copy files in Finder, Explorer and a
+    Linux file manager (Nautilus or Files, Dolphin, Thunar; on X11 and on Wayland) and paste them into the text box:
+    they become chips in order, as if dropped, with no name or path typed into the box and no icon picture added.
+    Copy one file, several, a folder (the same sentence as a dropped folder), 12 files (the same refusals as a drop),
+    a file whose name has a space, an accent or `%20`, a file on another drive or a network share (Windows), and a
+    file deleted after copying it (it is refused, the others are added). Copy a file, then text that is more than
+    its name ("see a.png" with a file URL beside it, from a text editor that writes both): the text is typed. With the
+    file list unreadable the old sentence stays: "Nothing on the clipboard can be pasted here. To add a file, drag it
+    onto this window." Bind Paste to another shortcut in Preferences and use it in the text box: it pastes the
+    same way, files included, and never into the drawing. Copy, Cut and
     Select All by their keys, the menu (macOS) and a rebound shortcut act on the text box only.
   - Paste a large picture or slow clipboard text and press Send at once: Send waits ("Wait until the clipboard
     has been read.") until the text is in the box or the picture's chip is there, then sends it. Paste twice
@@ -1199,10 +1205,10 @@ Files in a request, with the same Overlay Demo, on macOS, Windows at 150% scalin
 - Drop a folder, a .zip and 12 files at once: each refusal is a sentence below the text box, gone when you type.
 - Paste a screenshot, a picture copied from a browser or PDF, and a file copied in the file manager, each by
   Cmd/Ctrl+V and by Edit > Paste: one action adds one chip, never two, and the draft, caret and page stay unchanged.
-  On Windows, a file copied in Explorer pastes with Ctrl+V; Edit > Paste shows "Nothing on the clipboard can be pasted
-  here. To add a file, drag it onto this window." On macOS and Linux both routes add the file, except on macOS with a
-  custom Paste shortcut, where Edit > Paste also reads the clipboard natively, takes no files and shows that notice
-  instead of pasting the file's name. Two unnamed pictures
+  A file copied in Finder, Explorer or a Linux file manager is added by every route on the desktop, Edit > Paste and a
+  custom Paste shortcut included: the document reads the system clipboard's file list (several files at once, in
+  order). Only when that list cannot be read does Edit > Paste show "Nothing on the clipboard can be pasted here. To
+  add a file, drag it onto this window." instead of pasting the file's name. Two unnamed pictures
   are "Pasted picture.png", "Pasted picture 2.png" and so on; generic `image.jpg`, `image.jpeg`, `image.gif`,
   `image.tif`, `image.tiff`, `image.bmp` and `image.webp` names keep their own extensions too. A copied file keeps its
   name even though the clipboard also carries that name or path as text, also when the real name holds a percent

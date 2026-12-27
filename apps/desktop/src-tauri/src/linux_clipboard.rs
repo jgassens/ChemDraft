@@ -530,6 +530,19 @@ pub(crate) fn read_payload() -> Result<ClipboardReadPayload, String> {
     }))
 }
 
+/// The paths of a file manager's copy of files (`clipboard_files.rs`); empty when the clipboard
+/// holds no file list. Main thread, as `read_payload`.
+pub(crate) fn read_file_list() -> Vec<std::path::PathBuf> {
+    let clipboard = clipboard();
+    let advertised = clipboard
+        .wait_for_targets()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|atom| atom.name().to_string())
+        .collect::<Vec<_>>();
+    crate::clipboard_files::linux_file_list(&advertised, |target| read_bytes(&clipboard, target))
+}
+
 /// The reader itself: the advertised targets, and `read` for one target's bytes. Kept apart from
 /// GTK so tests can replay a recorded clipboard without a display.
 fn read_advertised(

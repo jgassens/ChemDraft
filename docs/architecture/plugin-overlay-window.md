@@ -236,7 +236,8 @@ Both ends are in `overlayWindowBridge.ts`; every message is checked on arrival.
 The document window keeps the request's files: `OverlayAttachments` in the plugin runtime's
 `OverlayAttachmentRegistry`, which reads each file and the clipboard and has every limit and refusal it has for
 the box in the page. One request can reach 20 MiB, so no file bytes go to the chat window, and no path or
-clipboard content goes to it or to any other window, except the text a paste found.
+clipboard content goes to it or to any other window, except the text a paste found (a pasted file copy's paths
+included: they stay in the document window).
 
 - **The snapshot.** The state message has one more part, `attachments`: the accepted kinds and the store's
   snapshot field by field (names, kinds, states, the small `data:image/` previews, the notices, why Send waits,
@@ -286,8 +287,32 @@ clipboard content goes to it or to any other window, except the text a paste fou
   user clicks into the drawing or another program). Send stays held from the paste until that text is in the box or
   the paste failed (`Wait until the clipboard has been read.`), not only until the document's read ends. The answer's 10 s limit covers the whole
   way; a late answer is dropped and the notice says the clipboard could not be read in time. Pastes land in order.
-  A file copied in the file manager and pasted gets "Nothing on the clipboard can be pasted here. To add a file,
-  drag it onto this window.", which is true for the chat window.
+- **A file copy.** Files copied in Finder, Explorer or a Linux file manager are added as dropped files: the paste
+  event in the chat window carries no files a page there could read, so the document asks Rust for the system
+  clipboard's file list (`read_clipboard_file_paths`, `src-tauri/src/clipboard_files.rs`) inside the same read and
+  the same 10 s limit, and adds the paths through `nativeAttachmentSource`, several at once and in order, with the
+  store's every limit, name rule and refusal. The command is the document window's only: its capability
+  (`capabilities/clipboard-file-paste.json`) is for `main`, and Rust also checks the caller's label before it reads
+  anything. It takes no path from any page. It reads the list itself, on the main thread on macOS and Linux and on
+  a worker thread on Windows, as the other clipboard reads:
+  - macOS: the `public.file-url` of every pasteboard item, with a file reference URL resolved by
+    `NSURL.filePathURL`. A reference whose file is gone is left out.
+  - Windows: `CF_HDROP`, the UTF-16 `DROPFILES` list (an ANSI one through `DragQueryFileW`).
+  - Linux: through GTK's clipboard on X11 and Wayland, `text/uri-list`, else `x-special/gnome-copied-files`, else
+    `application/x-kde4-urilist`. Only local `file:` URLs count, as GLib counts them.
+
+  Rust allows exactly those files for the document's file reading the way tauri-plugin-fs allows dropped files
+  (a file by itself, a folder with everything in it, so a folder gets the dropped folder's refusal). A path that no
+  longer exists is allowed as a file only. Rust then returns the paths to the document, and nothing reaches the chat
+  page, the plugin or another window but `{ kind: "files" }`. The list is read only when the payload may be a file
+  copy: text beside a file list type (`public.file-url`, `text/uri-list`, GNOME's or KDE's list), or a clipboard that
+  would otherwise be refused, as an Explorer copy is (its shell formats are left out of the payload). Text, pictures
+  and both together keep their decisions. A copy whose text is more than the files' names or paths ("see a.png") is
+  text, and text that is a `file:` address is text. With text blank, a picture still wins. If the list cannot be
+  read or is empty, a file copy still gets "Nothing on the clipboard can be pasted here. To add a file, drag it onto
+  this window."
+  The document reads the payload first and the file list after it, so a clipboard that changes between the two reads
+  gives the newer file list or none.
 - **Every way to paste.** Cmd/Ctrl+V and Shift+Insert are the web view's own paste. On macOS Edit > Paste goes to
   the chat window's first responder (`menu_command_target_label`); on Windows and Linux the menu bar belongs to the
   document window only, so Edit > Paste is not a way to paste into the chat there. The text box has no context
@@ -295,10 +320,14 @@ clipboard content goes to it or to any other window, except the text a paste fou
   a paste event in the text box. A user's own shortcut for Paste, Copy, Cut or Select All, pressed in the text box,
   is carried out by the chat (`overlayControlCommand`, through the panels' shortcut bridge's `controlCommand`, which
   plugin panels do not pass; the bridge resolves the chord alone, since the shortcut engine ignores keys typed in a
-  field): Paste asks the document as above (a chat without files gets
+  field): Paste asks the document as above, a file copy included (a chat without files gets
   the clipboard's text), Copy and Cut use the web view's own commands, Select All selects the text box. None of
   these reaches the document window: the chat keeps its clipboard commands from the shortcut bridge, and
   MainWindow's paste command only runs for a command of its own window, whose focused field it reads.
+  That command, for an overlay text box in the document page, is the same route (`pasteNativeAttachment`, which calls
+  `readNativeAttachmentPaste`), so Edit > Paste and a custom Paste shortcut there add a file copy too, and keep every
+  other decision. The web build has no file list (`readClipboardFilePaths` answers an empty list without asking
+  anything), so it keeps the existing sentence.
 - **Closing and reloading.** Closing the chat window loses nothing: the store lives in the document, and files
   still being read are there when the window opens again. A reload of the chat page asks for everything and gets
   the snapshot again; a reload of the document window behaves as before (its files go with its page).
