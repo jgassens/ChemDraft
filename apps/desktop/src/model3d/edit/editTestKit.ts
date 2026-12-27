@@ -147,4 +147,3 @@ export function ringConformation(shape: Float64Array, ring: readonly number[]): 
   const chair = torsions.every((t, k) => Math.abs(t) > 40 && Math.abs(t) < 75 && Math.sign(t) !== Math.sign(torsions[(k + 1) % torsions.length]!));
   return chair ? "chair" : "other";
 }
-

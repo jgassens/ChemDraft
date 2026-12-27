@@ -122,6 +122,7 @@ export async function engineShape(
       }), time.signal, time.left());
       const result = step.ok ? parseEngine3DOptimizeStepResult(step.result) : undefined;
       if (!result) throw new Error(step.error ?? "the 3D engine's answer had no optimization result");
+      if (!step.coords && result.maxAtomMove !== undefined && result.maxAtomMove > 0) throw new Error("the 3D engine reported movement without coordinates");
       if (step.coords) current = engine3dCoordsInAtomOrder(molecule.atomIds, step.coords) ?? Float64Array.of(NaN);
       // The engine leaves out an energy that is out of range: such a shape is never kept.
       if (step.coords || result.energy !== undefined) energy = result.energy ?? NaN;

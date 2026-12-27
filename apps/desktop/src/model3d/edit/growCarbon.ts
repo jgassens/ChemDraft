@@ -108,7 +108,8 @@ function flatFree(molecule: MoleculeObject, source: PagePoint & { id: string }, 
   if (others.some(a => Math.hypot(a.x - point.x, a.y - point.y) < length / 2 || segmentDistance(a, source, point) < length / 3)) return false;
   const byId = new Map(molecule.atoms.map(a => [a.id, a]));
   return !molecule.bonds.some(bond => bond.fromAtomId !== source.id && bond.toAtomId !== source.id &&
-    crosses(source, point, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!));
+    (segmentDistance(point, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!) < length / 3 ||
+      crosses(source, point, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!)));
 }
 
 function segmentDistance(p: PagePoint, a: PagePoint, b: PagePoint): number {
@@ -188,6 +189,7 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
       lap("settledChecks");
       if (settledProblem) return refused(`the settled shape is not sound: ${settledProblem}`);
     }
+    if (input.signal?.aborted) return refused("the edit was canceled");
     return {
       status: "grown", molecule: grown, shape: start, newAtomId: flat.newAtomId, times,
       ...(input.settle ? { settled: split(engine.shape, n + 1, parents) } : {})

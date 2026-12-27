@@ -25,6 +25,11 @@ const same = (a: unknown, b: unknown) => stable(a) === stable(b);
  * hydrogens each atom has must drop by exactly one per new bond at it.
  */
 export function declaredChange(before: MoleculeObject, after: MoleculeObject, declared: DeclaredChange): string | undefined {
+  for (const molecule of [before, after]) {
+    if (new Set(molecule.atoms.map(atom => atom.id)).size !== molecule.atoms.length) return "the molecule has duplicate atom ids";
+  }
+  const oldIds = new Set(before.atoms.map(atom => atom.id));
+  if (after.atoms.filter(atom => oldIds.has(atom.id)).some((atom, i) => atom.id !== before.atoms[i]?.id)) return "the old atoms changed order";
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
     if (!DERIVED.has(key) && !same(before[key as keyof MoleculeObject], after[key as keyof MoleculeObject])) return `the molecule's ${key} changed`;
   }

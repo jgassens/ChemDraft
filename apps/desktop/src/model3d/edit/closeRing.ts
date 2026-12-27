@@ -102,7 +102,7 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     const reach = bondLength(before.graph.elements[a]!, before.graph.elements[b]!, "single") ?? 1.5;
     const toward = turnSearch(ringed, full, pathBonds, s => Math.max(reach, dist(s, a, b)), new Set([ha, hb]));
     const radians = (TURN_DEGREES * Math.PI) / 180;
-    const starts = [full, ...(toward === full ? [] : [toward]), ...pathBonds.flatMap(bond => [turned(toward, bond, radians), turned(toward, bond, -radians)])];
+    const starts = [...(toward === full ? [] : [toward]), ...pathBonds.flatMap(bond => [turned(toward, bond, radians), turned(toward, bond, -radians)]), full];
 
     let best: { shape: Float64Array; energy: number } | undefined;
     let sound = 0;
@@ -122,6 +122,7 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
         lastProblem = time.signal.aborted ? "no answer in time" : messageOf(error);
       }
     }
+    if (input.signal?.aborted) return refused("the edit was canceled");
     if (!best) return refused(`no sound ring came out; bring the two ends closer first${lastProblem ? ` (${lastProblem})` : ""}`);
     return {
       status: "closed", molecule: closed, shape: split(best.shape, n, parents), energy: best.energy, tried, sound, ringSize: away[b]! + 1

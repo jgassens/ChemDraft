@@ -54,7 +54,8 @@ export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
     // The far half of its piece, counted in bonds: what must stay where it was.
     const away = bondsAway(graph, index);
     const piece = Array.from({ length: n }, (_, i) => i).filter(i => Number.isFinite(away[i]));
-    const rest = [...piece].sort((a, b) => away[b]! - away[a]! || a - b).slice(0, Math.max(1, Math.floor(piece.length / 2)));
+    const boundary = [...piece].sort((a, b) => away[b]! - away[a]!)[Math.max(1, Math.floor(piece.length / 2)) - 1]!;
+    const rest = piece.filter(i => away[i]! >= away[boundary]!);
     const amides = amideSides(graph, full).join();
     const judged = (settled: Float64Array): Omit<MoveCandidate, "name" | "ms"> => {
       const refusal = soundShape(graph, settled) ?? stereoChange(tools, engine, full, settled) ??
@@ -81,6 +82,7 @@ export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
       }),
       await run("pulled", () => pulled(input, index, time))
     ];
+    if (input.signal?.aborted) return back("the edit was canceled", candidates);
     const winner = chooseMove(candidates, startDistance, input.restLimit);
     if (!winner) {
       const reasons = candidates.filter(c => c.refusal).map(c => `${c.name}: ${c.refusal}`);

@@ -7,7 +7,7 @@ import { closeRing, ringPartnerRefusal } from "./closeRing";
 import { declaredChange } from "./declaredChange";
 import { engineMolecule, whole } from "./editEngine";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
-import { at, bondLength, dist, editGraph, soundShape, sub, unit } from "./geometry";
+import { at, bondLength, dist, editGraph, soundShape, sub, turnableBonds, unit } from "./geometry";
 import { defaultGrowPlace, flatGrowth, growCarbon } from "./growCarbon";
 import { moveAtom } from "./moveAtom";
 import { snap, type SnapAtom } from "./snap";
@@ -42,6 +42,11 @@ describe("soundShape", () => {
     expect(bondLength("C", "O", "double")).toBeCloseTo(1.24, 5);
     expect(bondLength("C", "Xx", "single")).toBeUndefined();
   });
+
+  it("does not turn bonds in a ten-membered ring", () => {
+    const graph = editGraph(Array(10).fill("C"), Array.from({ length: 10 }, (_, a) => ({ a, b: (a + 1) % 10, order: "single" })));
+    expect(turnableBonds(graph, [])).toHaveLength(0);
+  });
 });
 
 describe("declaredChange", () => {
@@ -52,6 +57,11 @@ describe("declaredChange", () => {
 
   it("passes exactly the declared change, made by the app's own function", () => {
     expect(changed(m => m)).toBeUndefined();
+  });
+
+  it("refuses duplicate ids and reordered old atoms", () => {
+    expect(changed(m => ({ ...m, atoms: [...m.atoms, m.atoms[0]!] }))).toMatch(/duplicate atom ids/);
+    expect(changed(m => ({ ...m, atoms: [m.atoms[1]!, m.atoms[0]!, ...m.atoms.slice(2)] }))).toMatch(/changed order/);
   });
 
   it("catches a charge, an order, an isotope and a wedge elsewhere, and anything undeclared", () => {

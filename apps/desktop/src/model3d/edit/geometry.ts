@@ -175,9 +175,9 @@ const FREE_ANGLES = Array.from({ length: 23 }, (_, k) => ((k + 1) * 15 * Math.PI
  * Single bonds outside rings with heavy atoms beyond both ends, each with its smaller side. Amides never turn;
  * esters and bonds between two double-bonded atoms only by half a turn.
  */
-export function turnableBonds(graph: EditGraph, rings: readonly number[][]): TurnableBond[] {
+export function turnableBonds(graph: EditGraph, _rings: readonly number[][]): TurnableBond[] {
   const amides = new Set(amideBonds(graph).map(pair => [...pair].sort().join("-")));
-  const inRing = (a: number, b: number) => rings.some(r => r.some((x, k) => (x === a && r[(k + 1) % r.length] === b) || (x === b && r[(k + 1) % r.length] === a)));
+  const inRing = (a: number, b: number) => graph.neighbors[a]!.some(n => n !== b && sideOf(graph, n, a).includes(b));
   const heavyBeyond = (atom: number, but: number) => graph.neighbors[atom]!.some(n => n !== but && graph.elements[n] !== "H");
   return graph.bonds.flatMap(({ a, b, order }) => {
     if (order !== "single" || graph.elements[a] === "H" || graph.elements[b] === "H" || inRing(a, b) || amides.has([a, b].sort().join("-"))) return [];
