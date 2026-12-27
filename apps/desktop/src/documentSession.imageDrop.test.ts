@@ -92,7 +92,7 @@ describe("the session after two drops of a 1.7 MB JPEG", () => {
     // Each of the two pictures' data appears verbatim, exactly once per picture.
     expect(occurrences(text, data.slice(0, 200))).toBe(2);
     const file = JSON.parse(text) as Record<string, unknown>;
-    expect(Object.keys(file).sort()).toEqual(["activeTabIndex", "savedAt", "tabs", "version"]);
+    expect(Object.keys(file).sort()).toEqual(["activeTabIndex", "savedAt", "savedByVersion", "tabs", "version"]);
     expect(file.contents).toBeUndefined();
     // The tab's document is its native JSON, which is what a saved file embeds base64-encoded.
     expect(source.contents.startsWith("{")).toBe(true);

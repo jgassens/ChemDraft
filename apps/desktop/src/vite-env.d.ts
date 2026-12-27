@@ -2,6 +2,9 @@
 
 // Injected at build time by vite/vitest `define` (see vite.config.ts buildStamp()).
 declare const __BUILD_STAMP__: string;
+// The app's plain version ("1.2.6"), from src-tauri/tauri.conf.json (vite.config.ts appVersion()). Absent
+// in tests and the web demo: read it only through appVersion.ts, which has the fallback.
+declare const __APP_VERSION__: string;
 // Worktree/branch label (e.g. "chemdraw-toolbars [refactor/toolbars]") — set as the window/tab title
 // so builds from different worktrees are distinguishable. Empty outside a git checkout.
 declare const __WORKTREE_LABEL__: string;
