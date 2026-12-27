@@ -289,17 +289,24 @@ app on Linux (WebKitGTK, no graphics chip) it sent 2,524 steps, sized 10, 5, 3, 
 iterations in 68 s, a median 24 ms apart. How many iterations a settle needs depends on the starting shape:
 1,300 to 2,540 were seen.
 
-- **Budget.** A chunk may take 14 ms of engine time. More is free only while the page keeps the answer
-  waiting (it was drawing when the answer came): then the engine may fill the round trip less 3 ms. The wait is
-  the round trip less the engine's own time; a wait under 1 ms is the message's own way and counts as none. The
-  budget is the least of the last three answers', so one late answer does not grow the next chunk, and when the
-  waiting ends it is 14 ms again at once; the size then halves at most per chunk, so a chunk of 50 is back at 14
-  ms of engine time two chunks later, and stays there. The page's work after an answer (the stereo check, the
-  report, the drawing it starts) is not in the round trip and never raises the budget. From 0b870c248 the budget
-  followed the run's own display frames, which hold each chunk and that work: with more than 3 ms of it the
-  chunks climbed to 50 iterations and a fast page drew 14 to 30 instead of 30 to 60 pictures a second. A
-  transport that gives no engine time sizes by the round trip, which may make the next chunk larger but never
-  smaller.
+- **Budget.** A chunk may take 14 ms of engine time. More is free only while the page itself is busy drawing, and
+  that is measured without the answer: as the request goes out from the display frame's callback, a task is queued
+  (a `MessageChannel` message, which no timer throttling holds back), and it runs once the page is free. It queues a
+  second one, which also waits for a webview that paints in a task of its own after the frame. The engine works in
+  a worker, so neither task ever waits for it. The budget is the busy time less 3 ms, at least 14 ms and at most
+  100 ms (a press waits for a chunk, and a suspended window can come back with a measure of any length), and the
+  least of the last three measures, so one slow frame does not grow a chunk. When drawing gets fast it is 14 ms
+  again at once; the size then halves at most per chunk. A measure whose tasks had not run when the answer was read
+  is dropped and the earlier ones stand, so the page's work on an answer (the stereo check, the report, the drawing
+  it starts) never counts. With nothing measured it is 14 ms. A request that went out apart from a drawing sees an
+  idle page.
+- **Why not the round trip.** Until 2026-12-26 the wait was the round trip less the engine's time. Every answer also
+  carries 1 to 5 ms of parsing and transport, which counted as waiting, so on a fast computer the budget followed
+  the last chunk's own length and the chunks stayed large or crept up to 50 iterations. From 0b870c248 the budget
+  had followed the run's own display frames, which hold each chunk and the page's work: with more than 3 ms of it
+  the chunks climbed to 50 and a fast page drew 14 to 30 instead of 30 to 60 pictures a second.
+- **No engine time.** A transport that gives none sizes by the round trip, which may make the next chunk larger but
+  never smaller.
 - **Undone steps** still quarter the size.
 - **One request at a time**, one chunk and at most one drawing per display frame, as before.
 - **Time limit.** A run not finished 5 s after it began (`OPTIMIZE_ANIMATION_LIMIT_MS`) goes on without
@@ -310,26 +317,26 @@ iterations in 68 s, a median 24 ms apart. How many iterations a settle needs dep
   is drawn once. A press on the model ends the run with the last checked shape, as before.
 - **Pulls** are not sized this way: they keep their fixed steps per frame.
 
-`atomPullPacing.test.ts` proves the rule on the fake engine with a virtual clock and frames the test runs, the
-next frame being the first display refresh after the answer and the page's work: 28 iterations of a 0.5 ms
-engine iteration on a fast page; with 4 or 10 ms of page work after each answer (0.5, 1 and 1.5 ms an
-iteration) the same chunks as with none, and no fewer drawings a second than under the round-trip rule; a page
-that draws 30 ms while the answer waits gives the engine 27 ms (37 iterations of 1 ms at 40 ms, 50 of 0.5 ms at
-60 ms, 32 of 3 ms at 100 ms); one answer that waited does not grow a chunk; back to 14 ms within two chunks once
-the waiting ends; no shrinking without engine time; quartering after an undone step; and past the limit no
-frames, no reports until the end, every chunk checked, a refused chunk and a press handled as before.
+`atomPullPacing.test.ts` proves the rule on the fake engine with a virtual clock, task queue and frames the test
+runs. On a fast page (0.5 ms an iteration) whose answers each carry 0, 1, 3, 5 or 10 ms, with one 80 ms picture,
+every chunk from the third on asks for 28 iterations; sized by the round trip, the same page went up to 50 with 5 or
+10 ms an answer. A page that draws 80 ms is given 77 ms (39 iterations of 2 ms), whether it paints in the frame's task
+or after it, and is back at 14 ms within a few answers once it is fast. It also covers an answer read before the
+measure, a request sent outside a frame, a window that was away, a session closed or grabbed while a measure is out,
+page work after an answer, a transport with no engine time, an undone step and the time limit. Two cases run the real
+message task in real time.
 
 `atomPullSettling.real.test.ts` settles testosterone and paclitaxel from RDKit's embedded shape (seed 42) on the
-real engine, on a virtual 60 Hz page whose every frame draws for 0, 20 or 60 ms; an answer that comes meanwhile
+real engine, on a virtual 60 Hz page whose every frame draws for 0, 20, 60 or 80 ms; an answer that comes meanwhile
 waits for the drawing. The engine's time is virtual too (0.5 ms an iteration, about twice paclitaxel's on the
-machine below), so frames, chunk sizes and the 5 s limit do not depend on the computer's speed; the real engine
-gives the shapes, the iterations they need and its own end. Run 2026-12-26 on macOS, Intel Core i7-10700K,
+machine below, and 3 ms of transport on every answer), so frames, chunk sizes and the 5 s limit do not depend on
+the computer's speed; the real engine gives the shapes, the iterations they need and its own end. Run 2026-12-26 on macOS, Intel Core i7-10700K,
 Node 24:
 
 | Molecule | Drawing a frame | Frames | Chunks | Iterations | Median iterations asked | End | End energy (kJ/mol) |
 |---|---|---|---|---|---|---|---|
-| testosterone | 0 / 20 / 60 ms | 14 / 12 / 9 | 14 / 12 / 9 | 366 / 370 / 370 | 28 / 34 / 50 | converged | 284.44 |
-| paclitaxel | 0 / 20 / 60 ms | 58 / 52 / 36 | 58 / 52 / 36 | 1,598 / 1,730 / 1,720 | 28 / 34 / 50 | converged | 1,241.02 |
+| testosterone | 0 / 20 / 60 / 80 ms | 14 / 12 / 9 / 9 | 14 / 12 / 9 / 9 | 366 / 370 / 370 / 370 | 28 / 34 / 50 / 50 | converged | 284.44 |
+| paclitaxel | 0 / 20 / 60 / 80 ms | 58 / 52 / 36 / 36 | 58 / 52 / 36 / 36 | 1,598 / 1,730 / 1,720 / 1,720 | 28 / 34 / 50 / 50 | converged | 1,241.02 |
 | paclitaxel, 4 ms an iteration | 60 ms | 75 (the 5 s limit), then 39 chunks past it | 114 | 1,553 | 14 | converged | 1,241.02 |
 
 Before 0b870c248 the size followed the round trip, and the same run on real time took 120 frames for 136 to 140
@@ -338,7 +345,9 @@ frames, compares each slow page's end energy with the fast page's (within 5 kJ/m
 different chunk sizes can end in a nearby minimum), and does not cap iterations, so a settle of 2,600 or more passes. It also pulls a terminal atom
 of testosterone, (E)-cinnamic acid and a hindered biphenyl out and back on pages drawing 20 and 60 ms: the atom
 reaches the pointer and comes home, and no stereocenter, double bond or axis changes. Windows, Linux and the
-app's webviews were not measured.
+app's webviews were not measured. In particular the busy-time measure has not been run on Linux without a graphics
+chip, where paclitaxel took about 55 chunks and 5 s under the round-trip wait: whether WebKitGTK runs the queued
+tasks only after it has painted is what decides that there.
 
 Run with `ATOM_PULL_OPTIMIZE_BENCHMARK=1 node node_modules/vitest/vitest.mjs run
 apps/desktop/src/atomPull/atomPullOptimize.benchmark.real.test.ts --maxWorkers=4 --configLoader runner`.

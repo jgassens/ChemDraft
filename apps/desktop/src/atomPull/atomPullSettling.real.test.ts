@@ -1,5 +1,5 @@
 // Settling a new model on the real engine module (in a Node stand-in for its worker), on a virtual 60 Hz page whose
-// every frame draws for 0, 20 or 60 ms, an answer that comes meanwhile waiting for the drawing. The engine's time is
+// every frame draws for 0, 20, 60 or 80 ms, an answer that comes meanwhile waiting for the drawing. The engine's time is
 // virtual too (`PER_ITERATION_MS`), so frames, chunk sizes and the 5 s limit do not depend on this computer's speed;
 // the real engine gives the shapes, the iterations they need and its own end. Pulls on such pages follow the pointer
 // as before: they use fixed steps per frame, not the chunk rule.
@@ -24,8 +24,10 @@ const PACLITAXEL = "CC1=C2[C@H](C(=O)[C@@]3([C@H](C[C@@H]4[C@]([C@H]3[C@@H]([C@@
 const MOST_FRAMES = 120;
 /** Virtual engine time per iteration: about twice paclitaxel's on a 2020 desktop (docs/benchmarks/atom-pull.md). */
 const PER_ITERATION_MS = 0.5;
+/** Transport and parsing on every answer, on top of the engine's time. */
+const ANSWER_MS = 3;
 /** Iterations a steady chunk asks for, by the page's drawing: 14 ms of engine time, or the drawing less 3 ms, to 50. */
-const STEADY_ASKED: Record<number, number> = { 0: 28, 20: 34, 60: 50 };
+const STEADY_ASKED: Record<number, number> = { 0: 28, 20: 34, 60: 50, 80: 50 };
 /**
  * How far the end energy on a slow page may be from the fast page's, in kJ/mol and as a share of it. The chunks
  * differ in size, so the engine takes a different path to its own convergence and can come to rest in a nearby
@@ -73,12 +75,12 @@ async function settle(molecule: MoleculeObject, coords: Float64Array, drawMs: nu
     const { eventType, energy: reported } = message as typeof message & { eventType?: string; energy?: number | null };
     if (message.requestType === "optimizeStep" && eventType === "energyChanged" && typeof reported === "number") energy = reported;
   });
-  const page = virtualPage(recorder.transport, { engineMs: iterations => perIterationMs * iterations, drawMs });
+  const page = virtualPage(recorder.transport, { engineMs: iterations => perIterationMs * iterations, drawMs, answerMs: ANSWER_MS });
   const traces: AtomPullTrace[] = [];
   let checked = 0;
   const opening = await openAtomPull({
     molecule, coords, placeHydrogens, transport: page.transport, engineStatus: async () => undefined,
-    checkStereo: drawn => { checked += 1; return strict(drawn); },
+    postTask: page.postTask, checkStereo: drawn => { checked += 1; return strict(drawn); },
     scheduleFrame: page.schedule, clock: page.clock, trace: event => traces.push(event), timeouts: UNHURRIED
   });
   if (opening.status !== "ready") throw new Error(opening.reason);
@@ -125,7 +127,7 @@ describe.each([["testosterone", TESTOSTERONE], ["paclitaxel", PACLITAXEL]] as co
     coords = await embeddedShape(molecule);
   }, 60_000);
 
-  it.each([0, 20, 60])("ends converged on a page that draws %i ms a frame, in few frames, every chunk checked", LIMIT, async drawMs => {
+  it.each([0, 20, 60, 80])("ends converged on a page that draws %i ms a frame, in few frames, every chunk checked", LIMIT, async drawMs => {
     const run = await settle(molecule, coords, drawMs);
     console.log(describeRun(name, drawMs, run));
     expect(run.after.closedReason).toBeUndefined();
@@ -142,7 +144,7 @@ describe.each([["testosterone", TESTOSTERONE], ["paclitaxel", PACLITAXEL]] as co
     expect(run.checked).toBe(run.shapesReturned);
     const strict = await strictStereoCheck(molecule);
     expect(run.states.every(state => strict(state.drawn) === undefined)).toBe(true);
-    // After the first few chunks the engine's time fills 14 ms, or the drawing the answer waited for less 3 ms.
+    // After the first few chunks the engine's time fills 14 ms, or the drawing's time less 3 ms.
     // A chunk right after one the engine undid is a quarter of it, by design.
     const steady = run.chunks.flatMap((chunk, i) => i >= 4 && run.chunks[i - 1]!.shown ? [chunk.asked!] : []);
     if (steady.length) expect(median(steady)).toBe(STEADY_ASKED[drawMs]);

@@ -29,7 +29,7 @@
  *   the engine ends by going back to its last acceptable shape (`refused` with coordinates) keeps that
  *   shape when it passes the same checks.
  * - An optimization is shown one chunk per display frame, each sized to the engine's own time (`chunkBudgetMs`):
- *   14 ms, more only while the page keeps the answers waiting, never more for the page's work after an answer.
+ *   14 ms, more only while the page itself is busy drawing, measured without the answer (`measurePageBusy`).
  *   A run not over `optimizeAnimationMs` after it began goes on without display frames and without reports
  *   until it ends, every chunk checked as before; only its end is reported.
  * - One request at a time. While one runs only the newest pointer position is kept. Every wait on
@@ -190,8 +190,10 @@ export interface AtomPullOptions {
   engineStatus?: () => Promise<Engine3dSidecarStatus | undefined>;
   /** Runs a callback at the next display frame and returns its cancel; requestAnimationFrame by default. */
   scheduleFrame?: (callback: () => void) => () => void;
-  /** Milliseconds on a monotonic clock, for an optimization's round trips and its animation's limit; `performance.now` by default. */
+  /** Milliseconds on a monotonic clock, for an optimization's timing and its animation's limit; `performance.now` by default. */
   clock?: () => number;
+  /** Runs a callback in a task of its own, behind those already waiting, and returns its cancel; a message by default. */
+  postTask?: (callback: () => void) => () => void;
   timeouts?: Partial<AtomPullTimeouts>;
   trace?: (event: AtomPullTrace) => void;
 }
@@ -451,6 +453,7 @@ class Controller implements AtomPullSession {
   private readonly quietWaiters: ((state: AtomPullState) => void)[] = [];
   private readonly scheduleFrame: (callback: () => void) => () => void;
   private readonly clock: () => number;
+  private readonly postTask: (callback: () => void) => () => void;
   /** The shape reported last: every coordinate here passed the stereo check. */
   private shown: Float64Array;
   /** The engine is known to hold exactly `shown` (when no pull is under way). */
@@ -473,8 +476,10 @@ class Controller implements AtomPullSession {
   /** When this run began, and whether it is past the animation's limit. */
   private optimizeStarted = 0;
   private optimizeLate = false;
-  /** The engine time each of the last few answers of this run allowed the next chunk (`noteAnswerWait`). */
+  /** The engine time the page allowed at each of the last few chunks of this run (`notePageBusy`). */
   private readonly chunkBudgets: number[] = [];
+  /** Ends the measure of the chunk that is out, and returns what it saw (`measurePageBusy`). */
+  private endPageMeasure?: () => number | undefined;
   /** The step under way is a chunk past the animation's limit: unless it ends the run, nothing is reported. */
   private quietStep = false;
   private putBack?: string;
@@ -490,6 +495,7 @@ class Controller implements AtomPullSession {
     this.unheldStereo = init.unheldStereo;
     this.scheduleFrame = init.options.scheduleFrame ?? defaultScheduleFrame;
     this.clock = init.options.clock ?? (() => performance.now());
+    this.postTask = init.options.postTask ?? defaultPostTask;
     this.shown = init.shape.slice();
     this.link = init.link;
     this.state = this.snapshot("ready", 0);
@@ -752,10 +758,15 @@ class Controller implements AtomPullSession {
     let result: ReturnType<typeof parseEngine3DOptimizeStepResult>;
     let answer: EngineAnswer;
     try {
-      answer = await this.link.request((requestId, sessionId) => ({
+      const request = this.link.request((requestId, sessionId) => ({
         protocolVersion: Engine3DProtocolVersion, type: "optimizeStep", requestId, sessionId, iterations
       }), this.init.lifetime.signal, this.init.timeouts.frameMs);
+      // Past the limit the budget is fixed.
+      if (!late) this.endPageMeasure = measurePageBusy(this.clock, this.postTask);
+      answer = await request;
       if (this.closed) return;
+      // Here, before any work on the answer: that work is not time the engine can have.
+      this.notePageBusy();
       if (!answer.ok) throw new Error(answer.error ?? "the 3D engine refused optimizeStep");
       result = parseEngine3DOptimizeStepResult(answer.result);
       if (!result) throw new Error("the 3D engine's answer had no optimization result");
@@ -813,7 +824,6 @@ class Controller implements AtomPullSession {
       this.optimizationStopReason = result.stopReason;
       this.optimizationReason = result.settled ? reason : undefined;
       this.optimizing = !result.settled;
-      this.noteAnswerWait(answer.engineMs, ms);
       this.optimizeIterations = adaptedIterations(iterations, answer.engineMs, ms, this.chunkBudgetMs());
       tell(this.init.options, { kind: "optimize", ms, iterations: result.iterationsRun, shown: true, settled: result.settled,
         ...(this.optimizationReason ? { reason: this.optimizationReason } : {}), ...chunkTrace(iterations, answer, late) });
@@ -861,18 +871,19 @@ class Controller implements AtomPullSession {
   }
 
   /**
-   * What the answer just read allows the next chunk. The engine's extra time is free only while the page keeps the
-   * answer waiting (round trip less engine time): then the engine may fill the time the page was busy, less a little
-   * for the answer. The page's work after an answer (the stereo check, the report) is not in the round trip, so it
-   * never raises the budget: measuring it fed each chunk's own length back into the next.
+   * What the page's busy time while the chunk was out allows the next one: the engine may fill it, less a little for
+   * the answer. It never holds the engine's own time or the answer's transport: sizing by the round trip fed each
+   * chunk's length back into the next. A measure that saw nothing leaves the last ones standing.
    */
-  private noteAnswerWait(engineMs: number | undefined, roundTripMs: number): void {
-    const waited = engineMs === undefined ? 0 : roundTripMs - engineMs;
-    this.chunkBudgets.push(waited >= ANSWER_WAIT_NOTICED_MS ? Math.max(CHUNK_BUDGET_MS, roundTripMs - ANSWER_SLACK_MS) : CHUNK_BUDGET_MS);
+  private notePageBusy(): void {
+    const busy = this.endPageMeasure?.();
+    this.endPageMeasure = undefined;
+    if (busy === undefined) return;
+    this.chunkBudgets.push(Math.min(CHUNK_BUDGET_MAX_MS, Math.max(CHUNK_BUDGET_MS, busy - ANSWER_SLACK_MS)));
     if (this.chunkBudgets.length > CHUNK_BUDGETS_KEPT) this.chunkBudgets.shift();
   }
 
-  /** Engine time for the next chunk: the least of the last few answers, so one late answer does not grow it. */
+  /** Engine time for the next chunk: the least of the last few measures, so one slow frame does not grow it. */
   private chunkBudgetMs(): number {
     if (this.pastAnimationLimit()) return LATE_CHUNK_BUDGET_MS;
     return this.chunkBudgets.length ? Math.min(...this.chunkBudgets) : CHUNK_BUDGET_MS;
@@ -881,6 +892,8 @@ class Controller implements AtomPullSession {
   private stopOptimization(reason?: string): void {
     this.cancelOptimizeFrame?.();
     this.cancelOptimizeFrame = undefined;
+    this.endPageMeasure?.();
+    this.endPageMeasure = undefined;
     this.optimizeDue = false;
     if (reason && this.optimizing) this.optimizationReason = reason;
     this.optimizing = false;
@@ -980,6 +993,41 @@ function defaultScheduleFrame(callback: () => void): () => void {
   return () => clearTimeout(id);
 }
 
+/** A message, not a timer: a timer can be held back, a message only waits for those ahead of it. */
+function defaultPostTask(callback: () => void): () => void {
+  const { port1, port2 } = new MessageChannel();
+  const close = () => {
+    port1.onmessage = null;
+    port1.close();
+    port2.close();
+  };
+  port1.onmessage = () => {
+    close();
+    callback();
+  };
+  port2.postMessage(null);
+  return close;
+}
+
+/**
+ * How long the page stays busy from now, the engine aside: a task queued now runs once the page is free, after the
+ * drawing of the display frame the request went out from. A second one, queued by the first, also waits for a webview
+ * that paints in a task of its own after that frame. The engine works in a worker, so neither ever waits for it.
+ * Returns the end of the measure, which gives what was seen: nothing when the answer was read before the first task ran.
+ */
+function measurePageBusy(clock: () => number, postTask: (callback: () => void) => () => void): () => number | undefined {
+  const started = clock();
+  let busy: number | undefined;
+  let cancel = postTask(() => {
+    busy = clock() - started;
+    cancel = postTask(() => { busy = clock() - started; });
+  });
+  return () => {
+    cancel();
+    return busy;
+  };
+}
+
 /** `trace` only measures: what it throws must not leave a step, and so the session, half done. */
 function tell(options: AtomPullOptions, event: AtomPullTrace): void {
   try {
@@ -995,11 +1043,11 @@ const OPTIMIZE_UNDONE_IN_A_ROW = 6;
 
 /** Engine time per chunk on a page that draws in time: a 16.7 ms display frame less a little for the answer. */
 const CHUNK_BUDGET_MS = 14;
-/** A wait shorter than this is the message's own way, not a busy page. */
-const ANSWER_WAIT_NOTICED_MS = 1;
 /** What a busy page's time keeps back from the engine's budget, for the answer to come before the page is free. */
 const ANSWER_SLACK_MS = 3;
-/** Answers whose waits size the next chunk. */
+/** The most engine time a busy page gives one chunk, since a press waits for it; fills an 80 ms drawing. */
+const CHUNK_BUDGET_MAX_MS = 100;
+/** Chunks whose measures size the next one. */
 const CHUNK_BUDGETS_KEPT = 3;
 /** Engine time per chunk past the animation's limit: a press waits for at most one chunk. */
 const LATE_CHUNK_BUDGET_MS = 50;

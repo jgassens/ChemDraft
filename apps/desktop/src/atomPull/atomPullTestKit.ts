@@ -420,17 +420,36 @@ export function blockingFrames(drawMs: number) {
 
 /**
  * A 60 Hz page on a virtual clock, so that pacing is judged without the computer's speed. The engine's time on an
- * `optimizeStep` is `engineMs(iterations)`, never measured, and replaces the transport's own. After a frame's
- * callbacks the page draws for `drawMs`, and an answer that comes meanwhile waits for it; `work()` is the page's
- * work after an answer (call it from the stereo check). `frame()` runs the callbacks at the first refresh after both.
+ * `optimizeStep` is `engineMs(iterations)`, never measured, and replaces the transport's own; `answerMs` is what every
+ * answer carries on top of it (transport and parsing), in the round trip and never in the engine's time. After a frame's
+ * callbacks the page draws for `drawMs`; `work()` is the page's work after an answer (call it from the stereo check).
+ * `postTask` is the page's task queue, first in first out: a task runs once the page is free, and before an answer only
+ * if it was queued before the answer arrived. With `paintsLater` the drawing is a task of its own, queued after the
+ * frame's callbacks. `frame()` runs the callbacks at the first refresh after all of it.
  */
-export function virtualPage(inner: Engine3dTransport, options: { engineMs: (iterations: number) => number; drawMs?: number; workMs?: number }) {
+export function virtualPage(inner: Engine3dTransport, options: {
+  engineMs: (iterations: number) => number; drawMs?: number; workMs?: number; answerMs?: number; paintsLater?: boolean;
+}) {
   const vsync = 1000 / 60;
   let now = 0;
   let busyUntil = 0;
   let frames = 0;
   let drawMs = options.drawMs ?? 0;
   let due: (() => void)[] = [];
+  let tasks: { queuedAt: number; run: () => void }[] = [];
+  /** Runs the queued tasks that are ahead of something arriving at `before`, those they queue included. */
+  const runTasks = (before: number) => {
+    while (tasks.length && tasks[0]!.queuedAt <= before) {
+      const task = tasks.shift()!;
+      now = Math.max(now, busyUntil);
+      task.run();
+    }
+  };
+  const postTask = (run: () => void) => {
+    const task = { queuedAt: now, run };
+    tasks.push(task);
+    return () => { tasks = tasks.filter(entry => entry !== task); };
+  };
   const pending = new Map<string, { sentAt: number; spent: number }>();
   const sent = (lines: readonly string[]) => {
     for (const line of lines) {
@@ -440,14 +459,16 @@ export function virtualPage(inner: Engine3dTransport, options: { engineMs: (iter
       }
     }
   };
-  /** An answer is read when the engine is done and the page is free, and carries the engine's virtual time. */
+  /** An answer is read when it has arrived and the page is free, and carries the engine's virtual time. */
   const received = <T extends { stdoutLines: string[]; engineMs?: number }>(output: T): T => {
     for (const line of output.stdoutLines) {
       const message = JSON.parse(line) as { type?: string; requestId?: string };
       const request = message.type === "response" ? pending.get(message.requestId ?? "") : undefined;
       if (!request) continue;
       pending.delete(message.requestId!);
-      now = Math.max(now, request.sentAt + request.spent, busyUntil);
+      const arrives = request.sentAt + request.spent + (options.answerMs ?? 0);
+      runTasks(arrives);
+      now = Math.max(now, arrives, busyUntil);
       output.engineMs = request.spent;
     }
     return output;
@@ -461,8 +482,11 @@ export function virtualPage(inner: Engine3dTransport, options: { engineMs: (iter
   };
   return {
     transport,
+    postTask,
     clock: () => now,
     frames: () => frames,
+    /** Tasks queued and neither run nor cancelled. */
+    tasks: () => tasks.length,
     setDrawMs(ms: number) { drawMs = ms; },
     work() { now += options.workMs ?? 0; },
     schedule(callback: () => void) {
@@ -472,12 +496,15 @@ export function virtualPage(inner: Engine3dTransport, options: { engineMs: (iter
     /** Runs what waits for a frame; false when nothing did. */
     frame(): boolean {
       if (!due.length) return false;
+      runTasks(Infinity);
       now = (Math.floor(Math.max(now, busyUntil) / vsync + 1e-9) + 1) * vsync;
       const run = due;
       due = [];
       frames += 1;
       run.forEach(callback => callback());
-      busyUntil = now + drawMs;
+      const draws = drawMs;
+      busyUntil = options.paintsLater ? now : now + draws;
+      if (options.paintsLater && draws > 0) postTask(() => { now += draws; busyUntil = now; });
       return true;
     }
   };
