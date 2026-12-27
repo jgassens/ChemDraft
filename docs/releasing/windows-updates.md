@@ -17,19 +17,23 @@ installer closes ChemDraft and reopens it on the new version, with the document 
 session.
 
 **What comes back.** Every open tab, unsaved ones included, whatever the preference "Start with a fresh
-document" says. Two marks in the session file (`document-session.json`) make that so, and both are
-outer fields that ChemDraft 1.2.5 and older ignore, so the file keeps `version: 1`:
+document" says. A session with the `updateRestart` mark brings back every tab; one without it leaves out
+blank tabs that were never touched (with the preference on; with it off, every tab comes back). Two marks
+in the session file (`document-session.json`) make that so, and both are outer fields that ChemDraft 1.2.5
+and older ignore, so the file keeps `version: 1`:
 
 - `updateRestart` (1.2.6 and later): written only by the save that precedes the update's restart, and
   gone from the next ordinary write.
 - `savedByVersion`: the plain app version ("1.2.6", from `src-tauri/tauri.conf.json` at build time) in
   **every** session ChemDraft writes. With the preference on, a session whose version is missing (1.2.5
   and older never wrote it), is not a string, or is not the running version brings its tabs back **once**,
-  and the status line says "Your drawings from before the update are back." This is what covers an update
-  *from* 1.2.5 (which wrote no `updateRestart`), a Sparkle update on macOS, a hand install, and a
-  downgrade, with one rule and no platform branch. Blank tabs that were never touched are left out, and
-  when nothing else is left the start is fresh as before. The session is written again as soon as the
-  tabs are installed, so it then carries the running version and the next start is fresh again. If that
+  and the status line says "Your drawings from before the update are back." (also after the message of a
+  file that ChemDraft was started with). This is what covers an update *from* 1.2.5 (which wrote no
+  `updateRestart`), a Sparkle update on macOS, a hand install, and a downgrade, with one rule and no
+  platform branch. Without the mark, blank tabs that were never touched are left out, and when nothing
+  else is left the start is fresh as before. With the mark they come back too, but when there is nothing
+  but such tabs the status is the ordinary one. The session is written again as soon as the tabs are
+  installed, so it then carries the running version and the next start is fresh again. If that
   write fails or ChemDraft dies first, the old file is untouched and the tabs come back again. Drawings
   that cannot be read stay in `unrestoredTabs`. With the preference off nothing changes.
 

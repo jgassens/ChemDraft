@@ -40,7 +40,9 @@ const native = vi.hoisted(() => ({
   promptQuit: undefined as undefined | ((id: number) => Promise<void>),
   quit: vi.fn(),
   openDocuments: undefined as undefined | (() => void),
-  pendingOpen: [] as { path: string; displayName: string; contents: string }[],
+  pendingOpen: [] as { path: string; displayName: string; contents: string; bytes?: number[] }[],
+  /** Holds the native drain, so a startup's files can arrive after the restore. */
+  drainGate: undefined as Promise<void> | undefined,
   cancelQuit: vi.fn<(id: number) => Promise<string>>()
 }));
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
@@ -97,7 +99,7 @@ vi.mock("./documentWindow/files/nativeFiles", async original => ({
   listenForNativeOpenDocuments: async (handler: () => void) => {
     native.openDocuments = handler; return () => { native.openDocuments = undefined; };
   },
-  takePendingNativeOpenDocuments: async () => native.pendingOpen.splice(0)
+  takePendingNativeOpenDocuments: async () => { await native.drainGate; return native.pendingOpen.splice(0); }
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: async () => "/tmp/update-restart.chemdraft" }));
 vi.mock("@tauri-apps/plugin-fs", async original => ({
@@ -220,6 +222,7 @@ beforeEach(() => {
   native.cancelQuit.mockReset().mockResolvedValue("cancelled");
   for (const step of [native.download, native.install, native.restart]) step.mockReset().mockResolvedValue(undefined);
   native.pendingOpen.length = 0;
+  native.drainGate = undefined;
   prompts = [];
   answer = undefined;
   restorePrompt = setNativePromptProvider(async prompt => {
@@ -977,6 +980,172 @@ describe("a session written by another version", () => {
     });
   });
 
+  // The restore is over once its tabs are in: the notices, the prompt and the waiting files still follow, once.
+  describe("while a restored tab's notice is open", () => {
+    const NEWER = "Newer ChemDraft file";
+    /** A tab whose drawing says a newer ChemDraft made it, so restoring it shows a notice. */
+    const newer = (name: string, document = drawing(name)) => tab(name, {
+      contents: JSON.stringify({ ...document, formatVersion: "1.10.0", minAppVersion: "1.10.2" }), payloadHash: name
+    });
+    const ringed = () => newer("Beta", insertNativeTemplateMolecule(drawing("Beta"), { x: 300, y: 300 }, "cyclohexane"));
+    /** Leaves every notice open until the test answers it, in order. */
+    function holdNotices() {
+      const open: ((choice: string) => void)[] = [];
+      answer = prompt => {
+        if (prompt.title !== NEWER) return undefined;
+        const held = deferred<string>();
+        open.push(held.resolve);
+        return held.promise;
+      };
+      return { open, answer: async (index: number) => { open[index]!("ok"); await settle(100); } };
+    }
+    const asked = (title: string) => prompts.filter(prompt => prompt.title === title).length;
+    const session = () => [newer("Alpha"), ringed(), tab("Damaged", { contents: "not a document", payloadHash: "x" })];
+    function openAtStartup() {
+      const file = insertNativeTextObject(createPhase4Document("Arrived"), { x: 100, y: 100 }, "Arrived");
+      native.pendingOpen.push({ path: "/tmp/arrived.chemdraft", displayName: "arrived.chemdraft", contents: createNativeSavePayload(file).contents });
+    }
+    async function pickAtom() {
+      const molecule = host!.document().pages[0].objects.find(object => object.type === "molecule")!;
+      await host!.command("tool.atom");
+      host!.separatePresses();
+      await host!.pointer(host!.objectElement(molecule.id), "pointerdown", molecule.atoms[0], 7);
+      await host!.pointerToOwner("pointerup", molecule.atoms[0], 7);
+      await settle(100);
+    }
+
+    it.each([true, false])("installs each tab once when an atom is picked under it (start fresh: %s)", async freshStart => {
+      native.freshStart = freshStart;
+      const notices = holdNotices();
+      openAtStartup();
+      put(old(session(), 1));
+      await launch();
+      expect(notices.open).toHaveLength(1);
+      expect(titles()).toEqual(["Alpha", "Beta"]);
+      // Another version's session is written at once; with the preference off the autosave does it, as ever.
+      if (!freshStart) await autosave();
+      expect(outer().savedByVersion, "written before the notice is answered").toBe("1.2.6");
+
+      await pickAtom();
+      await autosave();
+      expect(titles()).toEqual(["Alpha", "Beta"]);
+      expect(sessionOnDisk().tabs!.map(each => each.displayName)).toEqual(["Alpha", "Beta"]);
+      expect(sessionOnDisk().unrestoredTabs).toHaveLength(1);
+      expect(notices.open, "one notice at a time, and none a second time").toHaveLength(1);
+      expect(asked("1 drawing didn't open"), "the prompt comes after the notices").toBe(0);
+
+      await host!.key("Escape");
+      await notices.answer(0);
+      expect(notices.open).toHaveLength(2);
+      expect(titles(), "a startup file waits for the notices").toEqual(["Alpha", "Beta"]);
+      await notices.answer(1);
+      await autosave();
+
+      expect(asked(NEWER)).toBe(2);
+      expect(asked("1 drawing didn't open")).toBe(1);
+      expect(titles()).toEqual(["Alpha", "Beta", "arrived.chemdraft"]);
+      expect(sessionOnDisk().tabs!.map(each => each.displayName)).toEqual(["Alpha", "Beta", "arrived.chemdraft"]);
+      expect(sessionOnDisk().unrestoredTabs).toHaveLength(1);
+      expect(errors).toEqual([]);
+    });
+
+    it("asks nothing more after ChemDraft is closed under it", async () => {
+      const notices = holdNotices();
+      openAtStartup();
+      put(old(session(), 1));
+      await launch();
+      await host!.dispose(); host = undefined;
+      const after = native.sessionFile;
+      notices.open[0]!("ok");
+      await settle(1000);
+      expect(notices.open).toHaveLength(1);
+      expect(prompts).toHaveLength(1);
+      expect(native.sessionFile).toBe(after);
+    });
+  });
+
+  describe("started by opening a file", () => {
+    beforeEach(() => { native.freshStart = true; });
+    const payload = (name: string) => ({ path: `/tmp/${name}`, displayName: name,
+      contents: createNativeSavePayload(insertNativeTextObject(createPhase4Document(name), { x: 100, y: 100 }, name)).contents });
+    const broken = (name: string) => ({ path: `/tmp/${name}`, displayName: name, contents: "not a document" });
+    const times = () => host!.status().split(STATUS).length - 1;
+
+    /** Starts with these files waiting; `late` delivers them only after the restore is done. */
+    async function startWith(late: boolean, ...files: ReturnType<typeof payload>[]) {
+      const drain = deferred<void>();
+      if (late) native.drainGate = drain.promise;
+      native.pendingOpen.push(...files);
+      put(old(threeTabs(), 1));
+      await launch();
+      drain.resolve();
+      await settle(100);
+    }
+    async function openLater() {
+      native.drainGate = undefined;
+      native.pendingOpen.push(payload("later.chemdraft"));
+      await act(async () => { native.openDocuments!(); });
+      await settle(100);
+      expect(selected()).toBe("later.chemdraft");
+      expect(host!.status()).toContain("later.chemdraft");
+      expect(host!.status()).not.toContain(STATUS);
+    }
+
+    it.each([false, true])("says the drawings are back after the open message (files late: %s)", async late => {
+      await startWith(late, payload("arrived.chemdraft"));
+      expect(titles()).toEqual(["Alpha", "Beta", "Gamma", "arrived.chemdraft"]);
+      expect(selected()).toBe("arrived.chemdraft");
+      expect(host!.status()).toMatch(/^Opened arrived\.chemdraft/);
+      expect(host!.status().endsWith(`. ${STATUS}`)).toBe(true);
+      expect(times()).toBe(1);
+      await openLater();
+    });
+
+    it.each([false, true])("says it after the message that the open failed (files late: %s)", async late => {
+      await startWith(late, broken("broken.chemdraft"));
+      expect(host!.status()).toMatch(/^Could not open broken\.chemdraft/);
+      expect(host!.status().endsWith(` ${STATUS}`)).toBe(true);
+      expect(times()).toBe(1);
+      await openLater();
+    });
+
+    it("says it once after the summary of several files", async () => {
+      await startWith(false, payload("one.chemdraft"), broken("broken.chemdraft"), payload("two.chemdraft"));
+      expect(host!.status()).toMatch(/^Opened 2 of 3 files\. Could not open broken\.chemdraft/);
+      expect(host!.status().endsWith(` ${STATUS}`)).toBe(true);
+      expect(times()).toBe(1);
+      await openLater();
+    });
+
+    it("keeps the failure in front when the user was already typing as the old session arrived", async () => {
+      const read = deferred<void>();
+      native.readGate = read.promise;
+      native.pendingOpen.push({ ...broken("broken.chemdraft"), contents: "", bytes: [999] });
+      put(old(threeTabs(), 1));
+      await launch(drawing("Began"));
+      expect(host!.status()).toMatch(/^Could not open broken\.chemdraft/);
+      await edit();
+      read.resolve();
+      await settle(100);
+      expect(titles()).toEqual(["Began", "Alpha", "Beta", "Gamma"]);
+      expect(host!.status()).toMatch(/^Could not open broken\.chemdraft/);
+      expect(host!.status().endsWith(` — ${STATUS}`)).toBe(true);
+      expect(times()).toBe(1);
+    });
+  });
+
+  it("leaves out the blank tab that was in front, and shows the first tab brought back", async () => {
+    native.freshStart = true;
+    put(old([tab("Alpha"), blankTab(), tab("Gamma")], 1));
+    await launch();
+    expect(titles()).toEqual(["Alpha", "Gamma"]);
+    expect(selected()).toBe("Alpha");
+    expect(texts(host!.document())).toEqual(["Alpha"]);
+    expect(host!.status()).toBe(STATUS);
+    expect(sessionOnDisk().activeTabIndex).toBe(0);
+    expect(sessionOnDisk().tabs!.map(each => each.displayName)).toEqual(["Alpha", "Gamma"]);
+  });
+
   describe("with the update's mark", () => {
     beforeEach(() => { native.freshStart = true; });
 
@@ -1014,6 +1183,17 @@ describe("a session written by another version", () => {
       await launch();
       expect(titles()).toEqual(["Alpha", "Blank"]);
       expect(host!.status()).toBe(STATUS);
+    });
+
+    it("brings untouched blank tabs back with the ordinary status when there is nothing else", async () => {
+      native.pendingOpen.length = 0;
+      put({ ...old([blankTab({ displayName: "One" }), blankTab({ displayName: "Two" })], 1), updateRestart: true });
+      await launch();
+      expect(titles()).toEqual(["One", "Two"]);
+      expect(host!.status()).toBe("Restored last session — Two");
+      // Still written at once, so the next start is an ordinary one.
+      expect(outer().savedByVersion).toBe("1.2.6");
+      expect(outer()).not.toHaveProperty("updateRestart");
     });
 
     it("restores what the mark restored, as before, when the session holds nothing but a blank tab", async () => {

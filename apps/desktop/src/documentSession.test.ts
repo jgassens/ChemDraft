@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createEmptyDocument } from "@chemdraft/chem-core";
 import { createViewportState } from "@chemdraft/viewport-engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -373,6 +374,16 @@ describe("the version a session names (savedByVersion)", () => {
   const blank = buildDocumentSessionEnvelope(payload, { dirty: false }, "Untitled", true);
   const written = (tabs = [blank, { ...blank, dirty: true }], active = 1) =>
     JSON.parse(JSON.stringify(buildDocumentTabsSession(tabs, active))) as Record<string, unknown>;
+
+  // Without the define every build would name the fallback, and never notice an update.
+  it("is defined by the desktop build as the version the installers carry", async () => {
+    const { default: config } = await import("../vite.config");
+    const installers = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")) as { version: string };
+    const defined = JSON.parse(String(config.define?.__APP_VERSION__ ?? "null")) as unknown;
+    expect(defined).toBe(installers.version);
+    vi.stubGlobal("__APP_VERSION__", defined);
+    expect(runningAppVersion()).toBe(installers.version);
+  }, 30_000);
 
   it("is in every written session, from the build-time version, with no lookup", () => {
     vi.stubGlobal("__APP_VERSION__", "1.2.6");
