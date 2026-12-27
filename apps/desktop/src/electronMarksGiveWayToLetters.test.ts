@@ -473,6 +473,8 @@ describe("turning there and back", () => {
     }
   });
 
+  // Own 60 s limit: it turns every molecule, mark, start and angle there and back, which takes about 10 s on the
+  // Windows CI computer and once took 20.8 s there, over the 20 s limit vitest.config.ts sets for CI.
   it("two steps there and back: reports how far the mark ends from where it began", () => {
     // Two commits: +angle, then -angle from the first's result. The first may turn the mark off a letter, and the
     // second turns that spot back rigidly, so it ends the same angle off its start; that angle is the number.
@@ -491,5 +493,5 @@ describe("turning there and back", () => {
     }
     console.info(`there and back in two steps: ${same} of ${cases} end exactly where they began; the farthest ends ${worst.toFixed(2)} px away`);
     expect(same).toBeGreaterThan(0);
-  });
+  }, 60_000);
 });
