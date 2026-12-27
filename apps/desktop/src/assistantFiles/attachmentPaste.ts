@@ -165,11 +165,6 @@ const FILE_MANAGER_MARKS: readonly string[] = ["x-special/gnome-copied-files", "
 
 const hasManagerMark = (payload: ClipboardReadPayload) => payload.types.some(type => FILE_MANAGER_MARKS.includes(type));
 
-/** With a file manager's mark, text that holds a `file:` address among other words ("see file:///a.png", an address
- * beside a line of words) is text the user copied. */
-const isAddressInText = (payload: ClipboardReadPayload, plainText: string) =>
-  hasManagerMark(payload) && plainText.includes("file:") && !isManagerAddresses(payload, plainText);
-
 /** Plain text that is a file manager's own addresses: a file manager's mark, and every line a `file:` address
  * (X11 file managers offer a copied file's address also as text). Beside any other line it is text. */
 function isManagerAddresses(payload: ClipboardReadPayload, plainText: string): boolean {
@@ -183,7 +178,7 @@ function isManagerAddresses(payload: ClipboardReadPayload, plainText: string): b
  * manager's mark shows the address is the copy's own (`isManagerAddresses`): that is a file copy, never typed. */
 function isFileCopy(payload: ClipboardReadPayload, plainText: string): boolean {
   if (isManagerAddresses(payload, plainText)) return true;
-  if (plainText.trim().startsWith("file:") || isAddressInText(payload, plainText)) return false;
+  if (plainText.trim().startsWith("file:")) return false;
   const names = fileUrlNames(payload);
   return names.length > 0 && plainText.trim().length > 0 && onlyFileNames(plainText, names);
 }
@@ -206,7 +201,7 @@ const hasContent = (payload: ClipboardReadPayload) => payload.types.length > 0 |
 function fileListWanted(payload: ClipboardReadPayload, meaning: AttachmentClipboardMeaning, decision: AttachmentPasteDecision): boolean {
   if (isManagerAddresses(payload, meaning.plainText)) return true;
   const text = meaning.plainText.trim();
-  if (text.startsWith("file:") || isAddressInText(payload, text)) return false;
+  if (text.startsWith("file:")) return false;
   if (text.length > 0) return hasFileListType(payload) || fileUrls(payload).length > 0;
   return decision === "none" && hasContent(payload);
 }

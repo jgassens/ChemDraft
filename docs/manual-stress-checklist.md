@@ -1416,13 +1416,13 @@ Files (the Overlay Demo, or an Assistant built for plugin API 0.1.32 or later):
 - Copy files in Finder, in Explorer, and in Linux file managers (Files, Dolphin, Thunar; on X11 and on Wayland),
   and paste them into the text box by every way above and with a rebound Paste shortcut: they become chips in
   order, as if dropped, with no name or path typed and no icon picture added. Try one file, several, a folder (the
-  dropped folder's sentence), 12 files (the same refusals as a drop), names with a space, an accent or `%20`, a
-  file on another drive or a network share (Windows), and a file deleted after copying it (it is refused, the
-  others are added). On macOS copy two files, delete or rename one, then paste: the other is added and no name is
-  typed; with both gone the sentence below is shown. Copy text that is more than a file's name ("see a.png" with
-  the file beside it, from an editor that writes both): the text is typed. On Linux, from Dolphin under X11, one file with a space in its name and two files are added, and Copy Location pastes text. When the file list cannot be read, or
-  nothing is left of the copy, the sentence is "Nothing on the clipboard can be pasted here. To add a file, use + or
-  drag it onto this window."
+  dropped folder's sentence), 12 files (the same refusals as a drop), names with a space, an accent or `%20`, a file on
+  another drive or a network share (Windows), and a file deleted after copying it (it is refused, the others are added).
+  On macOS copy two files, delete or rename one, then paste: the other is added and no name is typed; with both gone the
+  sentence below is shown. Copy text that is more than a file's name ("see a.png" with the file beside it, from an
+  editor that writes both): the text is typed. On Linux, from Dolphin under X11, one file with a space in its name and
+  two files are added, and Copy Location pastes text. When the file list cannot be read, or nothing is left of the copy,
+  the sentence is "Nothing on the clipboard can be pasted here. To add a file, use + or drag it onto this window."
 - Text from a word processor or spreadsheet with a picture beside it pastes as text; white space alone does not win
   over a picture or a file. A structure copied in ChemDraft attaches its picture; SMILES copied from another
   program with a picture beside it pastes as text.
@@ -1430,15 +1430,14 @@ Files (the Overlay Demo, or an Assistant built for plugin API 0.1.32 or later):
   NFS mount): no ChemDraft window freezes, the palettes still move and Quit still quits; after 10 seconds the
   notice says the clipboard could not be read in time. Paste a copied folder, home folder and disk: each is
   refused with the dropped folder's sentence and nothing in it becomes readable.
-- Paste a large picture or slow clipboard text and press Send at once: Send waits ("Wait until the clipboard has
-  been read.") until the text is in the box or the chip is there, then sends it. A read that never answers frees
-  Send after 10 seconds with "The clipboard couldn't be read in time. Use + or drag the file onto this window instead."; a
-  failed read says "The clipboard couldn't be read. Use + or drag the file onto this window instead.", and a picture that
-  fails while it is added "The pasted picture couldn't be added." Paste twice quickly, also once by key and once by
-  Edit > Paste (macOS): the chips keep that order. Click outside ChemDraft, or into the drawing, during a slow text
-  paste: nothing is typed and Send is free again. Only HTML or RTF, a damaged picture, or an oversized one ("This
-  picture is too large to paste (26 MB; the limit is 25 MB).") gives one sentence that names no clipboard format;
-  an empty clipboard stays silent.
+- Paste a large picture or slow clipboard text and press Send at once: Send waits ("Wait until the clipboard has been
+read.") until the text is in the box or the chip is there, then sends it. A read that never answers frees Send after 10
+seconds with "The clipboard couldn't be read in time. Use + or drag the file onto this window instead."; a failed read
+says "The clipboard couldn't be read. Use + or drag the file onto this window instead.", and a picture that fails while
+it is added "The pasted picture couldn't be added." Paste twice quickly, also once by key and once by Edit > Paste
+(macOS): the chips keep that order. Click outside ChemDraft, or into the drawing, during a slow text paste: nothing is
+typed and Send is free again. Only HTML or RTF, a damaged picture, or an oversized one ("This picture is too large to
+paste (26 MB; the limit is 25 MB).") gives one sentence that names no clipboard format; an empty clipboard stays silent.
 - Add a large TIFF and press Send at once: Send waits and says why; remove the chip while it is read. With 10
   chips, make the window as small as it goes: the chips scroll and the text box and Send stay visible. In the
   Overlay Demo's Setup turn on Demo AI two and choose it with a PDF attached: the chip is marked, a sentence says

@@ -911,15 +911,23 @@ describe("a file copied in the file manager", () => {
     expect(add).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["see file:///home/me/a.png", "see file:///home/me/a.png"],
-    ["an address beside a line of words", "file:///home/me/a.png\nsome words"]
-  ] as const)("types text beside the mark when it is not only addresses: %s", async (_name, text) => {
+  it("types text beside the mark when it is not only addresses: an address beside a line of words", async () => {
+    const text = "file:///home/me/a.png\nsome words";
     clipboard.read.mockResolvedValue(x11(text, "file:///home/me/a.png\r\n"));
     clipboard.files.mockResolvedValue(listOf(["/home/me/a.png"]));
     await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "text", text });
     expect(add).not.toHaveBeenCalled();
     expect(clipboard.grant).not.toHaveBeenCalled();
+  });
+
+  it("adds a marked copy of a file whose own name holds file:, and types nothing", async () => {
+    clipboard.read.mockResolvedValue(
+      x11("/home/me/my file: notes.pdf", "file:///home/me/my%20file:%20notes.pdf\r\n",
+        ["x-special/gnome-copied-files", "text/uri-list"]));
+    clipboard.files.mockResolvedValue(listOf(["/home/me/my file: notes.pdf"]));
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "files" });
+    expect(added()).toEqual(["my file: notes.pdf"]);
+    expect(document.execCommand).not.toHaveBeenCalled();
   });
 
   it("keeps the existing sentence when the list cannot be read or is empty", async () => {
