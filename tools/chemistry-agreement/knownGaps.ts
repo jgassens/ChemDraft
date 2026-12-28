@@ -9,13 +9,28 @@ const DATE = "2026-12-25";
 const SMILES = ["Copy As SMILES", "native SMILES"] as const, MOLFILES = ["V2000", "V3000", "analysis molfile"] as const;
 const ENGINE = [...SMILES, ...MOLFILES], FILES = ["CDXML", "CDX"] as const;
 
-function gap(row: string, readers: readonly ReaderId[], answer: string, why: string, notices: Notices = {}): KnownGap[] {
-  return readers.map((reader) => ({ row, reader, why, date: DATE, answer: `${answer}${notices[reader] ? `; ${notices[reader]}` : ""}` }));
+const NATIVE_SMILES = new Set(["chlorine trifluoride", "bromine pentafluoride", "iodine heptafluoride",
+  ...["OH", "HO", "NH2", "CH3", "O-", "NH3+"].map((label) => `typed ${label} in a chain`)]);
+const ARROW_SMILES = new Set(["dative H3N to BH3", "dative Me3N to BF3"]);
+
+function gap(row: string, readers: readonly ReaderId[], answer: string, why: string, notices: Notices = {}, date = DATE): KnownGap[] {
+  return readers.map((reader) => {
+    const route = reader === "Copy As SMILES" ? `; route ${ARROW_SMILES.has(row) ? "arrow" : NATIVE_SMILES.has(row) ? "native" : "RDKit"}` : "";
+    return { row, reader, why, date, answer: `${answer}${route}${notices[reader] ? `; ${notices[reader]}` : ""}` };
+  });
 }
 
-/** The engine reads none of the written forms: the SMILES text, and the atoms of each molfile. */
+function molfileBonds(row: string, reader: ReaderId): string {
+  if (row.startsWith("typed ") && row.endsWith(" in a chain")) return "1-2:1:0 2-3:1:0";
+  if (row === "dative Me3N to BF3") return `1-2:${reader === "V2000" ? "1" : "9"}:0 1-3:1:0 1-4:1:0 1-5:1:0 2-6:1:0 2-7:1:0 2-8:1:0`;
+  const count = row === "chlorine trifluoride" ? 3 : row === "bromine pentafluoride" ? 5 : 7;
+  return Array.from({ length: count }, (_unused, index) => `1-${index + 2}:1:0`).join(" ");
+}
+
+/** The engine reads none of the written forms: the SMILES text, and the atoms and bonds of each molfile. */
 function unreadable(row: string, smiles: string, atoms: string, why: string, notices: Notices = {}): KnownGap[] {
-  return [...gap(row, SMILES, `unreadable: ${smiles}`, why, notices), ...gap(row, MOLFILES, `unreadable: ${atoms}`, why, notices)];
+  return [...gap(row, SMILES, `unreadable: ${smiles}`, why, notices),
+    ...MOLFILES.flatMap((reader) => gap(row, [reader], `unreadable: ${atoms}; bonds ${molfileBonds(row, reader)}`, why, notices))];
 }
 
 const LABEL_TEXT = "The visible node holds the label as text, with no numbers for the atoms it says.";
@@ -39,7 +54,7 @@ function typedLabelGaps([label, onOneBond, inChain]: typeof TYPED[number]): Know
             ...file("CDX", `*{Nickname=${label} ${label}}`, `${exported}, ${unexpanded}`)];
     if (!(chain ? inChain : onOneBond).includes("*")) return files;
     const tooManyBonds = label === "OMe" || label === "Ph", dummy = "export.smiles_atom_label";
-    const molfile = tooManyBonds ? "valence, atom label" : "atom label";
+    const molfile = tooManyBonds ? `${label}2 attaches by 1 bond; this atom has 2., atom label` : "atom label";
     return [...files, ...gap(row, ["Copy As SMILES", "native SMILES", "V2000", "V3000"], `${rest}*: CH3 *${end}`, PLACEHOLDER, {
       "Copy As SMILES": tooManyBonds ? `export.invalid_structure, ${dummy}` : label === "Ar" ? `${dummy}, export.smiles_v2000_loss` : dummy,
       V2000: molfile, V3000: molfile
@@ -65,8 +80,9 @@ const ON_METAL = "On a metal the drawing fills P to the octet only, while the en
 const S_ON_METAL = "On a metal the drawing fills S to the octet only, while the engine fills past it through this plain bond.";
 const DONOR_FLAT = "Written as a plain single bond, the dative bond leaves the donor P short of five bonds, and the engine adds an H.";
 const DONOR_V3000 = "The engine counts no valence for the dative bond and fills the donor P with an H; the drawing keeps it at the octet.";
-const TYPED_SMILES: Notices = { "Copy As SMILES": "export.smiles_radical_loss", V2000: "valence", V3000: "valence" };
-const PLAIN_METAL: Notices = { "Copy As SMILES": "export.invalid_structure, export.smiles_hydrogen_loss", V2000: "valence", V3000: "valence" };
+const MOLFILE_VALENCE = (message: string): Notices => ({ V2000: message, V3000: message });
+const TYPED_SMILES: Notices = { "Copy As SMILES": "export.smiles_radical_loss" };
+const PLAIN_METAL: Notices = { "Copy As SMILES": "export.invalid_structure, export.smiles_hydrogen_loss" };
 
 /**
  * The live measurement of P and S with one of their bonds to palladium: where the drawing, which fills
@@ -90,18 +106,31 @@ export const METAL_MEASUREMENT_GAPS: { readonly why: string; readonly date: stri
   ]
 };
 
+export const FILE_BOND_GAPS: readonly KnownGap[] = [
+  ...gap("typed OMe on one bond", FILES, "1-2:1", "The exported member atoms omit the O-C bond inside the OMe label.", undefined, "2026-12-28"),
+  ...gap("typed Ph on one bond", FILES, "1-2:1", "The exported member atoms omit every bond inside the Ph label.", undefined, "2026-12-28")
+];
+
 export const KNOWN_GAPS: readonly KnownGap[] = [
   ...TYPED.flatMap(typedLabelGaps),
-  ...unreadable("typed OH in a chain", "C[OH]C", "C; O VAL=3; C", TOO_MANY, VALENCE_WARNED),
-  ...unreadable("typed HO in a chain", "C[OH]C", "C; O VAL=3; C", TOO_MANY, VALENCE_WARNED),
-  ...unreadable("typed NH2 in a chain", "C[NH2]C", "C; N VAL=4; C", TOO_MANY, VALENCE_WARNED),
-  ...unreadable("typed CH3 in a chain", "C[CH3]C", "C; C VAL=5; C", TOO_MANY, VALENCE_WARNED),
-  ...unreadable("typed O- in a chain", "C[O-]C", "C; O CHG=-1 VAL=2; C", TOO_MANY, VALENCE_WARNED),
-  ...unreadable("typed NH3+ in a chain", "C[NH3+]C", "C; N CHG=1 VAL=5; C", TOO_MANY, VALENCE_WARNED),
+  ...unreadable("typed OH in a chain", "C[OH]C", "C; O VAL=3; C", TOO_MANY, { ...VALENCE_WARNED,
+    ...MOLFILE_VALENCE("OH2 puts 3 bonds on O (2 from bonds to other atoms + 1 H); neutral O normally makes 2.") }),
+  ...unreadable("typed HO in a chain", "C[OH]C", "C; O VAL=3; C", TOO_MANY, { ...VALENCE_WARNED,
+    ...MOLFILE_VALENCE("HO2 puts 3 bonds on O (2 from bonds to other atoms + 1 H); neutral O normally makes 2.") }),
+  ...unreadable("typed NH2 in a chain", "C[NH2]C", "C; N VAL=4; C", TOO_MANY, { ...VALENCE_WARNED,
+    ...MOLFILE_VALENCE("NH22 puts 4 bonds on N (2 from bonds to other atoms + 2 H); neutral N normally makes 3.") }),
+  ...unreadable("typed CH3 in a chain", "C[CH3]C", "C; C VAL=5; C", TOO_MANY, { ...VALENCE_WARNED,
+    ...MOLFILE_VALENCE("CH32 puts 5 bonds on C (2 from bonds to other atoms + 3 H); neutral C normally makes 4.") }),
+  ...unreadable("typed O- in a chain", "C[O-]C", "C; O CHG=-1 VAL=2; C", TOO_MANY, { ...VALENCE_WARNED,
+    ...MOLFILE_VALENCE("O2 has charge -1, expected 0 for valence 2.") }),
+  ...unreadable("typed NH3+ in a chain", "C[NH3+]C", "C; N CHG=1 VAL=5; C", TOO_MANY, { ...VALENCE_WARNED,
+    ...MOLFILE_VALENCE("NH32 puts 5 bonds on N (2 from bonds to other atoms + 3 H); N with charge +1 normally makes 4.") }),
   ...gap("typed SH in a chain", ENGINE, "C2H7S: CH3 SH• CH3", TYPED_RADICAL,
-    { ...VALENCE_WARNED, "Copy As SMILES": "export.invalid_structure, export.smiles_radical_loss" }),
+    { ...VALENCE_WARNED, ...MOLFILE_VALENCE("SH2 puts 3 bonds on S (2 from bonds to other atoms + 1 H); neutral S normally makes 2."),
+      "Copy As SMILES": "export.invalid_structure, export.smiles_radical_loss" }),
   ...gap("typed NH on one bond", ENGINE, "CH4N: CH3 NH•", TYPED_RADICAL,
-    { ...VALENCE_WARNED, "Copy As SMILES": "export.invalid_structure, export.smiles_radical_loss" }),
+    { ...VALENCE_WARNED, ...MOLFILE_VALENCE("NH2 puts 2 bonds on N (1 from bonds to other atoms + 1 H); neutral N normally makes 3."),
+      "Copy As SMILES": "export.invalid_structure, export.smiles_radical_loss" }),
   ...gap("ordinary O with stated zero H", ["canvas"], "C2H5O: CH3 CH2 O", ZERO_H),
   ...gap("ordinary O with stated zero H", FILES, "C2H5O: CH3? CH2? O", ZERO_H),
   ...gap("ordinary O with stated zero H", ["stored record"], "C2H5O; charge 0; radicals 0", ZERO_H),
@@ -116,7 +145,8 @@ export const KNOWN_GAPS: readonly KnownGap[] = [
   ...gap("dative H3N to BH3", ["V3000"], "BH5N: NH3 BH2", DATIVE_V3000),
   ...gap("dative H3N to BH3", ["analysis molfile"], "BH5N: NH3 BH2; user sees no values", DATIVE_V3000),
   ...gap("dative Me3N to BF3", ["native SMILES"], "unreadable: CN(C)(C)B(F)(F)F", ADDUCT),
-  ...gap("dative Me3N to BF3", MOLFILES, "unreadable: N; B; C; C; C; F; F; F", ADDUCT, DATIVE_AS_SINGLE),
+  ...MOLFILES.flatMap((reader) => gap("dative Me3N to BF3", [reader],
+    `unreadable: N; B; C; C; C; F; F; F; bonds ${molfileBonds("dative Me3N to BF3", reader)}`, ADDUCT, DATIVE_AS_SINGLE)),
   ...gap("dative Me3N to BF3", ["Copy As SMILES"], "unreadable: C[N](C)(C)->[B](F)(F)F", UNREAD_ARROW, ARROW_WARNING),
   ...gap("dative pyrrole N to zinc", ["V3000"], "C4H5NZn: NH CH CH CH CH Zn", PYRROLE),
   ...gap("dative pyrrole N to zinc", ["analysis molfile"], "C4H5NZn: NH CH CH CH CH Zn; user sees no values", PYRROLE),
@@ -128,14 +158,19 @@ export const KNOWN_GAPS: readonly KnownGap[] = [
   ...gap("seleninyl with one carbon", ["stored record"], "CH3OSe; charge 0; radicals 0", NO_HYDROGEN_YET),
   ...gap("seleninyl with one carbon", FILES, "CH3OSe: CH3? Se? O?", NO_HYDROGEN_YET),
   ...gap("seleninyl with one carbon", ["native SMILES"], "CH3OSe: CH3 Se• O", NATIVE_RADICAL),
-  ...gap("typed bare P with an oxo and two carbons", ENGINE, "C2H6OP: CH3 P• CH3 O", TYPED_RADICAL, TYPED_SMILES),
+  ...gap("typed bare P with an oxo and two carbons", ENGINE, "C2H6OP: CH3 P• CH3 O", TYPED_RADICAL,
+    { ...TYPED_SMILES, ...MOLFILE_VALENCE("P2 has charge 0, expected 1 for valence 4.") }),
   ...gap("typed bare P with an oxo and two carbons", FILES, "C2H7OP: CH3? PH{Element=15 Nickname=P P}? CH3? O?", TYPED_FILE),
-  ...gap("typed bare S with an oxo and one carbon", ENGINE, "CH3OS: CH3 S• O", TYPED_RADICAL, TYPED_SMILES),
+  ...gap("typed bare S with an oxo and one carbon", ENGINE, "CH3OS: CH3 S• O", TYPED_RADICAL,
+    { ...TYPED_SMILES, ...MOLFILE_VALENCE("S2 has unsupported valence 3.") }),
   ...gap("typed bare S with an oxo and one carbon", FILES, "CH4OS: CH3? SH{Element=16 Nickname=S S}? O?", TYPED_FILE),
-  ...gap("Ph3P bonded to palladium", ENGINE, `C18H16PPd: PH ${"C CH CH CH CH CH ".repeat(3)}Pd`, ON_METAL, PLAIN_METAL),
-  ...gap("Me2S bonded to palladium", ENGINE, "C2H7PdS: SH CH3 CH3 Pd", S_ON_METAL, PLAIN_METAL),
+  ...gap("Ph3P bonded to palladium", ENGINE, `C18H16PPd: PH ${"C CH CH CH CH CH ".repeat(3)}Pd`, ON_METAL,
+    { ...PLAIN_METAL, ...MOLFILE_VALENCE("P1 has charge 0, expected 1 for valence 4.") }),
+  ...gap("Me2S bonded to palladium", ENGINE, "C2H7PdS: SH CH3 CH3 Pd", S_ON_METAL,
+    { ...PLAIN_METAL, ...MOLFILE_VALENCE("S1 has unsupported valence 3.") }),
   ...gap("dative Me3P to palladium", ["native SMILES", "V2000"], "C3H10PPd: PH CH3 CH3 CH3 Pd", DONOR_FLAT,
     { V2000: "dative bond as single" }),
-  ...gap("dative Me2P(=O) to palladium", ["V3000"], "C2H7OPPd: PH CH3 CH3 O Pd", DONOR_V3000, { V3000: "valence" }),
+  ...gap("dative Me2P(=O) to palladium", ["V3000"], "C2H7OPPd: PH CH3 CH3 O Pd", DONOR_V3000,
+    { V3000: "P1 has charge 0, expected 1 for valence 4." }),
   ...gap("dative Me2P(=O) to palladium", ["analysis molfile"], "C2H7OPPd: PH CH3 CH3 O Pd; user sees no values", DONOR_V3000)
 ];

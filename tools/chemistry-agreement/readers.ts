@@ -9,20 +9,21 @@ import {
   planMoleculeAtomLabels
 } from "@chemdraft/layout-engine";
 import {
-  expandNativeMoleculeLabelGroups, moleculeSmiles, nativeMoleculeUnspellableLabels, nativeSingleBondGraphMetadata,
-  nativeSingleBondGraphSmiles, plainDativeClipboardFallback, writeDativeClipboardSmiles
+  expandNativeMoleculeLabelGroups, moleculeSmiles, nativeMoleculeExportWarnings, nativeMoleculeUnspellableLabels,
+  nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, plainDativeClipboardFallback, writeDativeClipboardSmiles
 } from "@chemdraft/document-workflow-core";
 import { computeSmilesAtomStates, computeStructureIdentifiers, type StructureIdentifiers } from "@chemdraft/rdkit-adapter/identifiers";
 import {
   analysisFacingStructure, copyAsMolfileForExport, copyAsSmiles, dativeFormulaDisagreement, nativeMoleculeInvalidAtomStates
 } from "../../apps/desktop/src/documentWorkflow";
 import { dativeClipboardEngines } from "../../apps/desktop/src/moleculeSmiles";
-import { readCdx, type CdxElement } from "../../packages/cdx-compat/src/cdxBinary";
 import { compositionFromRdkitJson, type RdkitJson } from "../../packages/rdkit-adapter/src/composition";
 import type { RdkitMinimalModule } from "../../packages/rdkit-adapter/src/conformer";
 import { parseSourceXml } from "../cdx-compat-harness/xml";
 import { atomToken, expectedAtoms } from "./compare";
-import type { AtomState, ChemicalAnswer, DrawingRow, ReaderAnswer, RowAnswers } from "./types";
+import { fileBondText } from "./fileBonds";
+import { readRawCdx, type RawCdxElement } from "./rawCdx";
+import type { AtomState, ChemicalAnswer, DrawingRow, NoAnswer, ReaderAnswer, RowAnswers, SmilesRoute } from "./types";
 
 type Expanded = ReturnType<typeof expandNativeMoleculeLabelGroups>;
 type Graph = { readonly atoms: readonly MoleculeAtom[]; readonly bonds: readonly MoleculeBond[] };
@@ -80,17 +81,30 @@ function writtenAtoms(text: string): string {
   return atoms.map(({ element, stated }) => [element, ...stated.sort()].join(" ")).join("; ");
 }
 
+function writtenMolfile(text: string): string {
+  if (!/^M {2}END$/m.test(text)) return writtenAtoms(text);
+  const v3000 = [...text.matchAll(/^M {2}V30 (\d+) (\S+) (\d+) (\d+)(.*)$/gm)]
+    .map(([, id, order, from, to, rest]) => `${from}-${to}:${order}:${/ CFG=(\d+)/.exec(rest!)?.[1] ?? "0"}`);
+  if (v3000.length) return `${writtenAtoms(text)}; bonds ${v3000.join(" ")}`;
+  const lines = text.split(/\r?\n/), counts = lines.findIndex((line) => line.trimEnd().endsWith("V2000"));
+  if (counts < 0) return `${writtenAtoms(text)}; bonds ${text}`;
+  const first = counts + 1 + Number(lines[counts]!.slice(0, 3));
+  const bonds = lines.slice(first, first + Number(lines[counts]!.slice(3, 6))).map((line) =>
+    `${Number(line.slice(0, 3))}-${Number(line.slice(3, 6))}:${Number(line.slice(6, 9))}:${Number(line.slice(9, 12)) || 0}`);
+  return `${writtenAtoms(text)}; bonds ${bonds.join(" ")}`;
+}
+
 /** RDKit's reading of `text`, whose atoms are in the order of `order` (indices of the drawing's atoms). */
 async function engineAnswer(engine: RdkitMinimalModule, text: string, atomCount: number, notices: readonly string[],
-  order?: readonly number[]): Promise<ReaderAnswer> {
+  order?: readonly number[]): Promise<ChemicalAnswer | NoAnswer> {
   const states = await computeSmilesAtomStates(text);
-  if (!states) return { kind: "unreadable", reason: writtenAtoms(text), notices };
+  if (!states) return { kind: "unreadable", reason: writtenMolfile(text), notices };
   const read = engine.get_mol(text, JSON.stringify({ removeHs: false }))!;
   try {
     const composition = compositionFromRdkitJson(JSON.parse(read.get_json!()) as RdkitJson), smiles = read.get_smiles!();
     const byIndex = states.map((_state, index) => states[order ? order.indexOf(index) : index]);
     if (states.length !== atomCount || byIndex.some((state) => !state)) {
-      return { kind: "unreadable", reason: `the atoms do not match the drawing: ${writtenAtoms(text)}`, notices };
+      return { kind: "unreadable", reason: `the atoms do not match the drawing: ${writtenMolfile(text)}`, notices };
     }
     return { kind: "chemistry", formula: composition.formula, charge: composition.formalCharge,
       radicals: composition.radicalElectronCount, notices, ...(/[@/\\]/.test(smiles) ? { stereo: smiles } : {}),
@@ -117,24 +131,39 @@ async function smilesAnswer(engine: RdkitMinimalModule, row: DrawingRow, { molec
   const smiles = native ? nativeSmiles : arrow ? arrow.text : dative
     ? await plainDativeClipboardFallback(row.molecule, 0, warnings, compute, dativeClipboardEngines())
     : await moleculeSmiles(row.molecule, 0, warnings, compute, undefined, { document: row.document });
-  // The command itself must give the same text and warnings as the writer whose atom order is read here.
+  let route: SmilesRoute | undefined = native ? undefined : arrow ? "arrow" : "native";
+  if (!native && !arrow && used?.smiles === smiles) {
+    const probeWarnings: ExportWarning[] = [];
+    const probeCompute = async (molfile: string, options?: Parameters<typeof computeStructureIdentifiers>[1]) => {
+      const identifiers = await computeStructureIdentifiers(molfile, options);
+      return identifiers ? { ...identifiers, smiles: "[Na+]" } : identifiers;
+    };
+    const probe = dative ? await plainDativeClipboardFallback(row.molecule, 0, probeWarnings, probeCompute, dativeClipboardEngines())
+      : await moleculeSmiles(row.molecule, 0, probeWarnings, probeCompute, undefined, { document: row.document });
+    if (probe === "[Na+]") route = "RDKit";
+  }
+  // The command itself must give the same text and exactly the writer's warnings, in either direction.
   const said: string[] = [], copied = native ? smiles : await copyAsSmiles(row.document, said);
-  if (copied !== smiles || warnings.some((warning) => !said.includes(warning.message))) {
-    return { kind: "refused", reason: `the command gives ${copied}, its writer ${smiles}, or a warning is missing`, notices: said };
+  const writerMessages = native ? [] : arrow ? [...nativeMoleculeExportWarnings(row.molecule).map((warning) => warning.message),
+    ...(arrow.warn ? ["Some programs can't read the arrow in this SMILES."] : [])] : warnings.map((warning) => warning.message);
+  const missing = writerMessages.filter((message) => !said.includes(message)), extra = said.filter((message) => !writerMessages.includes(message));
+  if (copied !== smiles || missing.length || extra.length) {
+    return { kind: "refused", reason: `the command gives ${copied}, its writer ${smiles}; missing warnings: ${missing.join(" | ")}; extra warnings: ${extra.join(" | ")}`,
+      notices: said, route };
   }
   // RDKit's SMILES comes with RDKit's atom order; the native text, which is also the fallback, with the native one.
   const order = used?.smiles === smiles && used.smilesAtomOrder ? used.smilesAtomOrder
     : ids.map((id) => molecule.atoms.findIndex((atom) => atom.id === id));
   // The arrow route's warnings are words with no code; keep each in full.
-  return engineAnswer(engine, smiles, molecule.atoms.length,
+  const answer = await engineAnswer(engine, smiles, molecule.atoms.length,
     native ? nativeWarnings : arrow ? said : warnings.map((warning) => warning.code), order);
+  return route ? { ...answer, route } : answer;
 }
 
-/** Copy As MOL says its warnings in words; name the ones the rows meet and keep any other in full. */
+/** Copy As MOL says its warnings in words; keep every valence diagnostic distinct. */
 function molfileNotice(message: string): string {
   return message.startsWith("Atom label") ? "atom label"
-    : message.startsWith("V2000 has no coordination bond type") ? "dative bond as single"
-      : /unsupported valence|for valence|normally makes|attaches by 1 bond|states 0 H, but/.test(message) ? "valence" : message;
+    : message.startsWith("V2000 has no coordination bond type") ? "dative bond as single" : message;
 }
 
 async function molfileAnswer(engine: RdkitMinimalModule, row: DrawingRow, expanded: Expanded, flavor: "v2000" | "v3000"): Promise<ReaderAnswer> {
@@ -154,7 +183,7 @@ async function analysisAnswer(engine: RdkitMinimalModule, row: DrawingRow, expan
   return answer.kind === "chemistry" && dativeFormulaDisagreement(row.molecule, answer.formula) ? { ...answer, valuesHidden: true } : answer;
 }
 
-const visibleText = (node: CdxElement): string => node.text + node.kids.map(visibleText).join("");
+const visibleText = (node: RawCdxElement): string => node.text + node.kids.map(visibleText).join("");
 
 /** One drawn label or file text as an atom, by the plain reading of its letters; undefined where it is not one atom. */
 function readLabel(text: string): AtomState | undefined {
@@ -166,10 +195,11 @@ function readLabel(text: string): AtomState | undefined {
 }
 
 /** What an exported node says beyond its numbers, or undefined where its text spells the same atom. */
-function writtenBeside(node: CdxElement, state: AtomState): string | undefined {
+function writtenBeside(node: RawCdxElement, state: AtomState): string | undefined {
   const { Element: element, GenericNickname: nickname } = node.attrs, label = node.kids.find((kid) => kid.name === "t");
   const text = label && visibleText(label), read = text === undefined ? undefined : readLabel(text);
-  const agrees = read && read.element === state.element && read.isotope === state.isotope && read.charge === state.charge;
+  const agrees = read && read.element === state.element && read.isotope === state.isotope && read.charge === state.charge &&
+    read.hydrogens === state.hydrogens;
   // A nickname is a typed label: its letters and its text must say the atom's hydrogens too.
   const named = nickname === undefined ? undefined : readLabel(nickname);
   const typed = nickname === undefined || agrees && text!.startsWith(nickname) && named?.element === state.element &&
@@ -182,10 +212,10 @@ function writtenBeside(node: CdxElement, state: AtomState): string | undefined {
 function fileAnswer(engine: RdkitMinimalModule, row: DrawingRow, binary: boolean): ReaderAnswer {
   const exported = binary ? exportDocumentToCdx(row.document, { embedNativePayload: false })
     : exportDocumentToCdxml(row.document, { embedNativePayload: false });
-  const root = "bytes" in exported ? readCdx(exported.bytes) : parseSourceXml(exported.contents);
+  const root = "bytes" in exported ? readRawCdx(exported.bytes) : parseSourceXml(exported.contents);
   const fragments = root.kids.filter((node) => node.name === "page").flatMap((page) => page.kids.filter((node) => node.name === "fragment"));
   if (fragments.length !== 1) throw new Error(`Expected one exported molecule, found ${fragments.length}.`);
-  const queue = [...fragments], nodes: CdxElement[] = [], bondElements: CdxElement[] = [], attachments = new Map<string, string>();
+  const queue = [...fragments], nodes: RawCdxElement[] = [], bondElements: RawCdxElement[] = [], attachments = new Map<string, string>();
   for (const fragment of queue) {
     const bonds = fragment.kids.filter((node) => node.name === "b");
     bondElements.push(...bonds);
@@ -210,12 +240,16 @@ function fileAnswer(engine: RdkitMinimalModule, row: DrawingRow, binary: boolean
   });
   const orders: Record<string, MoleculeBond["order"]> = { "1": "single", "1.5": "aromatic", "2": "double", "3": "triple" };
   const ids = new Set(atoms.map((atom) => atom.id)), end = (id: string) => attachments.get(id) ?? id;
-  const bonds = bondElements.map((node, index): MoleculeBond => {
+  const readBonds = bondElements.map((node, index) => {
     const dative = node.attrs.Order?.toLowerCase() === "dative";
-    return { id: `b${index}`, fromAtomId: end(node.attrs.B!), toAtomId: end(node.attrs.E!),
+    const bond: MoleculeBond = { id: `b${index}`, fromAtomId: end(node.attrs.B!), toAtomId: end(node.attrs.E!),
       order: dative ? "single" : orders[node.attrs.Order ?? "1"] ?? "unknown",
       ...(dative ? { display: { bondStyle: "dashed", dativeArrow: true } } : {}) };
-  }).filter(({ fromAtomId: from, toAtomId: to }) => ids.has(from) && ids.has(to) && from !== to);
+    return { node, bond };
+  }).filter(({ bond: { fromAtomId: from, toAtomId: to } }) => ids.has(from) && ids.has(to) && from !== to);
+  const bonds = readBonds.map(({ bond }) => bond), indices = new Map(atoms.map((atom, index) => [atom.id, index + 1]));
+  const fileBonds = readBonds.map(({ node, bond }) => fileBondText(indices.get(bond.fromAtomId)!, indices.get(bond.toAtomId)!,
+    node.attrs.Order ?? "1", node.attrs.Display, node.attrs.Display2));
   const resolution = nativeBondOrderResolution(atoms, bonds), drawn = drawnHydrogens({ atoms, bonds });
   const states = atoms.map((atom, index): AtomState => {
     const state = { element: atom.element, isotope: atom.isotope ?? 0, charge: atom.formalCharge, radicals: atom.markRadicals ?? 0,
@@ -233,7 +267,7 @@ function fileAnswer(engine: RdkitMinimalModule, row: DrawingRow, binary: boolean
     read?.delete();
   }
   return { kind: "chemistry", formula: metadata.formula ?? "no formula", charge: metadata.totalCharge ?? 0,
-    radicals: metadata.radicalCount ?? 0, atoms: states, stereo, notices: exported.warnings.map((warning) => warning.code) };
+    radicals: metadata.radicalCount ?? 0, atoms: states, bonds: fileBonds, stereo, notices: exported.warnings.map((warning) => warning.code) };
 }
 
 /** Every label the canvas draws must spell the expected atom, unless the row gives the text it draws instead. */

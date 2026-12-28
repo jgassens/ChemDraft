@@ -11,10 +11,11 @@ import {
 import { generateSmiles2DMolfile } from "../../packages/rdkit-adapter/src/conformer";
 import type { DrawingRow, Notices } from "./types";
 
-type Expectations = Partial<Pick<DrawingRow, "badges" | "unreadable" | "labels" | "statedHydrogens" | "stereo" | "warnings">>;
+type Expectations = Partial<Pick<DrawingRow, "badges" | "unreadable" | "labels" | "statedHydrogens" | "stereo" | "smilesRoute" | "warnings">>;
 
 /** The warnings that come with a badge, with a dative bond, with a drawn radical dot, and with an aromatic ring. */
 export const VALENCE_WARNED: Notices = { "Copy As SMILES": "export.invalid_structure", V2000: "valence", V3000: "valence" };
+const MOLFILE_VALENCE = (message: string): Notices => ({ V2000: message, V3000: message });
 export const DATIVE_AS_SINGLE: Notices = { "Copy As SMILES": "export.smiles_dative_bond", V2000: "dative bond as single" };
 /** A dative bond from a neutral donor to a metal: Copy As SMILES writes the arrow and loses nothing. */
 const DATIVE_ARROW: Notices = { V2000: "dative bond as single" };
@@ -106,7 +107,8 @@ const PASTED: readonly (readonly [id: string, smiles: string, expected: string, 
   ["dimethyl sulfide", "CSC", "C2H6S: CH3 S CH3"],
   ["DMSO bond sum 4", "CS(C)=O", "C2H6OS: CH3 S CH3 O"],
   ["sulfinyl with one carbon", "CS=O", "CH4OS: CH3 SH O"],
-  ["S bond sum 5", "CS(C)(C)=O", "C3H10OS: CH3 SH CH3 CH3 O", { badges: ["a1"], warnings: VALENCE_WARNED }],
+  ["S bond sum 5", "CS(C)(C)=O", "C3H10OS: CH3 SH CH3 CH3 O", { badges: ["a1"],
+    warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("S2 has unsupported valence 5.") } }],
   ["S bond sum 6", "CS(=O)(C)(C)C", "C4H12OS: CH3 S O CH3 CH3 CH3"],
   ["sulfone", "CS(=O)(=O)C", "C2H6O2S: CH3 S O O CH3"],
   ["sulfonamide", "CS(=O)(=O)N", "CH5NO2S: CH3 S O O NH2"],
@@ -163,6 +165,7 @@ function typed([label, onOneBond, inChain, badged]: typeof TYPED[number], chain:
   const group = expected.includes("*"), oneAtom = !group && !["OMe", "Ph"].includes(label);
   const expanded = !group && !oneAtom;
   return rowOf(id, expected, document, {
+    ...(chain && ["OH", "HO", "NH2", "CH3", "O-", "NH3+"].includes(label) ? { smilesRoute: "native" as const } : {}),
     ...(oneAtom && label.includes("H") ? { statedHydrogens: [1] } : {}),
     ...(group ? { unreadable: [label] } : {}), ...(oneAtom ? {} : { labels: { [labelId]: label } }),
     ...(expanded ? { warnings: { "Copy As SMILES": "export.smiles_abbreviation_expanded" } } : {}),
@@ -196,12 +199,13 @@ function star(id: string, expected: string, centre: MoleculeAtom, partner: strin
 }
 
 /** A ring of one N and carbons, whose N gives its pair to a metal. */
-function ringToMetal(id: string, expected: string, carbons: number, metal: string, doubleFrom: number, warnings: Notices): DrawingRow {
+function ringToMetal(id: string, expected: string, carbons: number, metal: string, doubleFrom: number, warnings: Notices,
+  smilesRoute: DrawingRow["smilesRoute"] = "arrow"): DrawingRow {
   const ring = [atom("n", "N", 100), ...Array.from({ length: carbons }, (_unused, index) =>
     atom(`c${index}`, "C", 125 + index * 20, index % 2 ? 120 : 80))];
   const bonds = ring.map(({ id: from }, index) => bond(`r${index}`, from, ring[(index + 1) % ring.length]!.id,
     index % 2 === doubleFrom && index < ring.length - doubleFrom ? "double" : "single"));
-  return drawn(id, expected, [...ring, atom("metal", metal, 60)], [...bonds, bond("d", "n", "metal", "single", dative)], { warnings });
+  return drawn(id, expected, [...ring, atom("metal", metal, 60)], [...bonds, bond("d", "n", "metal", "single", dative)], { warnings, smilesRoute });
 }
 
 /** Me2X=O and MeX=O: one bond short of the next valence, which X fills with a hydrogen. */
@@ -214,7 +218,8 @@ function oxides(): DrawingRow[] {
   const oneBonds = [bond("x-c", "x", "c"), bond("x-o", "x", "o", "double")];
   const h = atom("h", "H", 80, 60), toH = bond("x-h", "x", "h");
   const stated = { statedHydrogens: [1] };
-  const unfilled = { badges: ["x"], warnings: { ...VALENCE_WARNED, "Copy As SMILES": "export.invalid_structure, export.smiles_hydrogen_loss" } };
+  const unfilled = (message: string) => ({ badges: ["x"], warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE(message),
+    "Copy As SMILES": "export.invalid_structure, export.smiles_hydrogen_loss" } });
   return [
     drawn("dimethylphosphine oxide without its H", "C2H7OP: CH3 PH CH3 O", two("P"), twoBonds),
     drawn("dimethylphosphine oxide with its H", "C2H7OP: CH3 PH CH3 O H", [...two("P"), h], [...twoBonds, toH]),
@@ -222,8 +227,10 @@ function oxides(): DrawingRow[] {
     drawn("sulfinyl with stated H", "CH4OS: CH3 SH O", one("S", { hydrogenCount: 1 }), oneBonds, stated),
     drawn("sulfinyl with explicit H", "CH4OS: CH3 SH O H", [...one("S"), h], [...oneBonds, toH]),
     // The same case on As and Se, which the drawing does not fill yet: it draws the bare symbol.
-    drawn("dimethylarsine oxide", "C2H7AsO: CH3 AsH CH3 O", two("As"), twoBonds, { labels: { x: "As" }, ...unfilled }),
-    drawn("seleninyl with one carbon", "CH4OSe: CH3 SeH O", one("Se"), oneBonds, { labels: { x: "Se" }, ...unfilled })
+    drawn("dimethylarsine oxide", "C2H7AsO: CH3 AsH CH3 O", two("As"), twoBonds,
+      { labels: { x: "As" }, ...unfilled("As2 has charge 0, expected 1 for valence 4.") }),
+    drawn("seleninyl with one carbon", "CH4OSe: CH3 SeH O", one("Se"), oneBonds,
+      { labels: { x: "Se" }, ...unfilled("Se2 has unsupported valence 3.") })
   ];
 }
 
@@ -263,12 +270,14 @@ function onMetals(): DrawingRow[] {
     drawn("Me2S bonded to palladium", "C2H6PdS: S CH3 CH3 Pd", [atom("x", "S", 110), ...methyls(2), metal],
       [...toMethyls(2), plain], badged),
     drawn("thiolate C-S(-) bonded to palladium", "CH3PdS: S- CH3 Pd", [atom("x", "S", 110, 100, { formalCharge: -1 }), ...methyls(1), metal],
-      [...toMethyls(1), plain], badged),
+      [...toMethyls(1), plain], { badges: ["x"], warnings: { ...VALENCE_WARNED,
+        ...MOLFILE_VALENCE("S1 has charge -1, expected 0 for valence 2.") } }),
     drawn("dative Me3P to palladium", "C3H9PPd: P CH3 CH3 CH3 Pd", [atom("x", "P", 110), ...methyls(3), metal],
-      [...toMethyls(3), arrow], { warnings: DATIVE_ARROW }),
+      [...toMethyls(3), arrow], { warnings: DATIVE_ARROW, smilesRoute: "arrow" }),
     drawn("dative Me2P(=O) to palladium", "C2H6OPPd: P CH3 CH3 O Pd", [atom("x", "P", 110), ...methyls(2), atom("o", "O", 110, 50), metal],
       [...toMethyls(2), bond("x-o", "x", "o", "double"), arrow], { badges: ["x"], warnings: {
-        "Copy As SMILES": "export.invalid_structure, export.smiles_dative_bond", V2000: "valence, dative bond as single", V3000: "valence"
+        "Copy As SMILES": "export.invalid_structure, export.smiles_dative_bond",
+        V2000: "P1 has charge 0, expected 1 for valence 4., dative bond as single", V3000: "P1 has charge 0, expected 1 for valence 4."
       } })
   ];
 }
@@ -284,7 +293,8 @@ export async function buildRows(): Promise<DrawingRow[]> {
     drawn("ordinary O with stated zero H", "C2H5O: CH3 CH2 O•",
       [atom("c1", "C", 60), atom("c2", "C", 100), atom("o", "O", 140, 100, { hydrogenCount: 0 })],
       [bond("cc", "c1", "c2"), bond("co", "c2", "o")], { badges: ["o"], statedHydrogens: [2],
-        warnings: { ...VALENCE_WARNED, "Copy As SMILES": "export.smiles_radical_loss" } }),
+        warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("O3 states 0 H, but its bonds and charge give 1."),
+          "Copy As SMILES": "export.smiles_radical_loss" } }),
     // F left and toward the reader, Br below, Cl right, H behind: from the front F, Cl, Br run clockwise.
     drawn("wedged stereocenter", "CHBrClF: CH F Cl Br",
       [atom("c", "C", 100), atom("f", "F", 60), atom("cl", "Cl", 140), atom("br", "Br", 100, 140)],
@@ -292,32 +302,33 @@ export async function buildRows(): Promise<DrawingRow[]> {
       { stereo: "F[C@@H](Cl)Br" }),
     // An ordinary ion the engine accepts; the badge and its warnings are a false alarm today.
     star("hexafluorophosphate", "F6P: P- F F F F F F", atom("centre", "P", 120, 100, { formalCharge: -1 }), "F", 6,
-      { badges: ["centre"], warnings: VALENCE_WARNED }),
-    star("chlorine trifluoride", "ClF3: Cl F F F", atom("centre", "Cl", 120), "F", 3),
-    star("bromine pentafluoride", "BrF5: Br F F F F F", atom("centre", "Br", 120), "F", 5),
+      { badges: ["centre"], warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("P1 has unsupported valence 6.") } }),
+    star("chlorine trifluoride", "ClF3: Cl F F F", atom("centre", "Cl", 120), "F", 3, { smilesRoute: "native" }),
+    star("bromine pentafluoride", "BrF5: Br F F F F F", atom("centre", "Br", 120), "F", 5, { smilesRoute: "native" }),
     star("iodine pentafluoride", "F5I: I F F F F F", atom("centre", "I", 120), "F", 5),
-    star("iodine heptafluoride", "F7I: I F F F F F F F", atom("centre", "I", 120), "F", 7),
-    drawn("dative H3N to BH3", "BH6N: NH3 BH3", [atom("n", "N", 100), atom("b", "B", 150)], [bond("d", "n", "b", "single", dative)]),
+    star("iodine heptafluoride", "F7I: I F F F F F F F", atom("centre", "I", 120), "F", 7, { smilesRoute: "native" }),
+    drawn("dative H3N to BH3", "BH6N: NH3 BH3", [atom("n", "N", 100), atom("b", "B", 150)], [bond("d", "n", "b", "single", dative)],
+      { smilesRoute: "arrow" }),
     drawn("dative Me3N to BF3", "C3H9BF3N: N B CH3 CH3 CH3 F F F", [
       atom("n", "N", 100), atom("b", "B", 200), atom("c1", "C", 70, 70), atom("c2", "C", 70, 130), atom("c3", "C", 100, 160),
       atom("f1", "F", 230, 70), atom("f2", "F", 230, 130), atom("f3", "F", 200, 160)
     ], [bond("d", "n", "b", "single", dative), ...["c1", "c2", "c3"].map((id) => bond(`n${id}`, "n", id)),
-      ...["f1", "f2", "f3"].map((id) => bond(`b${id}`, "b", id))]),
+      ...["f1", "f2", "f3"].map((id) => bond(`b${id}`, "b", id))], { smilesRoute: "arrow" }),
     ringToMetal("dative pyridine to palladium", "C5H5NPd: N CH CH CH CH CH Pd", 5, "Pd", 0, DATIVE_ARROW),
     // A pyrrole N has no free pair: it reaches a metal only without its hydrogen. Copy As SMILES has it right
     // and warns of a lost H all the same: its check does not know this rule.
     ringToMetal("dative pyrrole N to zinc", "C4H4NZn: N CH CH CH CH Zn", 4, "Zn", 1,
-      { ...DATIVE_AS_SINGLE, "Copy As SMILES": "export.smiles_dative_bond, export.smiles_hydrogen_loss" }),
+      { ...DATIVE_AS_SINGLE, "Copy As SMILES": "export.smiles_dative_bond, export.smiles_hydrogen_loss" }, "RDKit"),
     ...([["S", "dative thiolate to gold", "CH3AuS: CH3 S- Au+"], ["Se", "dative selenolate to gold", "CH3AuSe: CH3 Se- Au+"]] as const)
       .map(([element, id, expected]) => drawn(id, expected,
         [atom("c", "C", 70), atom("x", element, 120, 100, { formalCharge: -1 }), atom("au", "Au", 170, 100, { formalCharge: 1 })],
-        [bond("c-x", "c", "x"), bond("d", "x", "au", "single", dative)], { warnings: DATIVE_AS_SINGLE })),
+        [bond("c-x", "c", "x"), bond("d", "x", "au", "single", dative)], { warnings: DATIVE_AS_SINGLE, smilesRoute: "native" })),
     ...oxides(),
     // Drawn without the +: the H is counted as the engines count it, and the badge stays.
     star("P with 4 single bonds and no charge", "C4H13P: PH CH3 CH3 CH3 CH3", atom("x", "P", 110), "C", 4,
-      { badges: ["x"], warnings: VALENCE_WARNED }),
+      { badges: ["x"], warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("P1 has charge 0, expected 1 for valence 4.") } }),
     star("S with 3 single bonds and no charge", "C3H10S: SH CH3 CH3 CH3", atom("x", "S", 110), "C", 3,
-      { badges: ["x"], warnings: VALENCE_WARNED }),
+      { badges: ["x"], warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("S1 has unsupported valence 3.") } }),
     star("charged P on one carbon", "CH6P: PH3+ CH3", atom("x", "P", 110, 100, { formalCharge: 1 }), "C", 1),
     star("charged S on one carbon", "CH5S: SH2+ CH3", atom("x", "S", 110, 100, { formalCharge: 1 }), "C", 1),
     star("radical P on one carbon", "CH4P: PH• CH3", atom("x", "P", 110, 100, { markRadicals: 1 }), "C", 1),

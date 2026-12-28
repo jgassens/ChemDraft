@@ -3,7 +3,7 @@ import { exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-comp
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { nativeAtomOpenValenceCount, nativeBondOrderResolution, nativeOpenValenceCount } from "@chemdraft/layout-engine";
 import { answerText, assertAgreement } from "./compare";
-import { KNOWN_GAPS, METAL_MEASUREMENT_GAPS } from "./knownGaps";
+import { FILE_BOND_GAPS, KNOWN_GAPS, METAL_MEASUREMENT_GAPS } from "./knownGaps";
 import { readRow } from "./readers";
 import { buildRows } from "./rows";
 import type { ChemicalAnswer, ReaderAnswer, ReaderId, RowAnswers } from "./types";
@@ -63,7 +63,7 @@ describe("chemistry agreement", () => {
   });
 
   it("agrees atom by atom with what each row expects, except for recorded gaps", () => {
-    assertAgreement(answers, KNOWN_GAPS);
+    assertAgreement(answers, KNOWN_GAPS, FILE_BOND_GAPS);
   });
 
   it("fills P and S to the valence the engine fills them to, at every charge, bond sum and radical count", async () => {

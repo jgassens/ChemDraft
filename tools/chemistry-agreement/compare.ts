@@ -1,3 +1,4 @@
+import { expectedFileBonds } from "./fileBonds";
 import { READER_IDS, type AtomState, type DrawingRow, type KnownGap, type ReaderAnswer, type ReaderId, type RowAnswers } from "./types";
 
 const TOKEN = /^(\d*)([A-Z][a-z]?|\*)(?:(H)(\d*))?(?:([+-])(\d*))?(•*)$/;
@@ -23,13 +24,14 @@ const recordText = (formula = "no formula", charge?: number, radicals?: number) 
   `${formula}; charge ${charge ?? "?"}; radicals ${radicals ?? "?"}`;
 
 export function answerText(answer: ReaderAnswer): string {
+  const route = "route" in answer && answer.route ? `; route ${answer.route}` : "";
   const notices = answer.notices.length ? `; ${[...new Set(answer.notices)].join(", ")}` : "";
   if (answer.kind === "record") return `${recordText(answer.formula, answer.charge, answer.radicals)}${notices}`;
-  if (answer.kind !== "chemistry") return `${answer.kind}: ${answer.reason}${notices}`;
+  if (answer.kind !== "chemistry") return `${answer.kind}: ${answer.reason}${route}${notices}`;
   const total = (key: "charge" | "radicals") => answer.atoms.reduce((sum, atom) => sum + atom[key], 0) === answer[key]
     ? "" : `; total ${key} ${answer[key]}`;
   return `${answer.formula}: ${answer.atoms.map(atomToken).join(" ")}${answer.stereo ? `; ${answer.stereo}` : ""}` +
-    `${total("charge")}${total("radicals")}${answer.valuesHidden ? "; user sees no values" : ""}${notices}`;
+    `${total("charge")}${total("radicals")}${answer.valuesHidden ? "; user sees no values" : ""}${route}${notices}`;
 }
 
 /** What `reader` must answer. CDXML and CDX state a hydrogen count only where the drawing does; the canvas states no stereo name. */
@@ -40,8 +42,9 @@ export function expectedText(row: DrawingRow, reader: ReaderId): string {
   }
   const file = reader === "CDXML" || reader === "CDX";
   const atoms = expectedAtoms(row).map((atom, index) => ({ ...atom, notStated: file && !row.statedHydrogens?.includes(index) }));
+  const route = reader === "Copy As SMILES" ? `; route ${row.smilesRoute ?? "RDKit"}` : "";
   return `${row.expected.split(":")[0]}: ${atoms.map(atomToken).join(" ")}${row.stereo && reader !== "canvas" ? `; ${row.stereo}` : ""}` +
-    `${row.warnings?.[reader] ? `; ${row.warnings[reader]}` : ""}`;
+    `${route}${row.warnings?.[reader] ? `; ${row.warnings[reader]}` : ""}`;
 }
 
 export interface Disagreement { readonly row: string; readonly reader: ReaderId; readonly answer: string; readonly expected: string }
@@ -58,10 +61,11 @@ function realDate(value: string): boolean {
   return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
 }
 
-export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly KnownGap[]): void {
+export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly KnownGap[], fileBondGaps: readonly KnownGap[] = []): void {
   const failures: string[] = [], rowIds = new Set<string>(), gaps = new Map<string, KnownGap>();
+  const currentFileBonds: Disagreement[] = [];
   const key = (item: { row: string; reader: string }) => `${item.row} / ${item.reader}`;
-  for (const { row, badges, unreadable, labelProblems } of rows) {
+  for (const { row, answers, badges, unreadable, labelProblems } of rows) {
     if (rowIds.has(row.id)) failures.push(`Duplicate row: ${row.id}.`);
     rowIds.add(row.id);
     for (const [name, actual, expected] of [["valence badges", badges, row.badges ?? []],
@@ -70,10 +74,22 @@ export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly
         failures.push(`${row.id}: ${name} were ${JSON.stringify(actual)}; expected ${JSON.stringify(expected)}.`);
       }
     }
+    for (const reader of ["CDXML", "CDX"] as const) {
+      const answer = answers[reader], actual = answer.kind === "chemistry" ? answer.bonds?.join(" ") : undefined;
+      const expected = expectedFileBonds(row).join(" ");
+      if (actual !== expected) {
+        const problem = { row: row.id, reader, answer: actual ?? "no chemical answer", expected };
+        currentFileBonds.push(problem);
+        if (fileBondGaps.find((gap) => key(gap) === key(problem))?.answer !== problem.answer) {
+          failures.push(`${row.id} / ${reader}: file bonds were ${actual}; expected ${expected}.`);
+        }
+      }
+    }
   }
-  for (const gap of knownGaps) {
-    if (gaps.has(key(gap))) failures.push(`Duplicate known gap: ${key(gap)}.`);
-    gaps.set(key(gap), gap);
+  for (const gap of [...knownGaps, ...fileBondGaps]) {
+    const target = fileBondGaps.includes(gap) ? undefined : gaps;
+    if (target?.has(key(gap))) failures.push(`Duplicate known gap: ${key(gap)}.`);
+    target?.set(key(gap), gap);
     if (!rowIds.has(gap.row)) failures.push(`Known gap names unknown row: ${key(gap)}.`);
     if (!READER_IDS.includes(gap.reader)) failures.push(`Known gap names unknown reader: ${key(gap)}.`);
     if (!realDate(gap.date) || !gap.why.endsWith(".")) failures.push(`Known gap lacks a real date or a reason: ${key(gap)}.`);
@@ -91,6 +107,11 @@ export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly
   for (const gap of knownGaps) {
     if (rowIds.has(gap.row) && !current.some((problem) => key(problem) === key(gap))) {
       failures.push(`Known gap no longer exists: ${key(gap)}; delete it.`);
+    }
+  }
+  for (const gap of fileBondGaps) {
+    if (rowIds.has(gap.row) && !currentFileBonds.some((problem) => key(problem) === key(gap))) {
+      failures.push(`Known file-bond gap no longer exists: ${key(gap)}; delete it.`);
     }
   }
   if (failures.length > 0) throw new Error(failures.join("\n\n"));
