@@ -49,18 +49,26 @@ function openDoubles(rdkit: RdkitMinimalModule, molecule: MoleculeObject): strin
   }
 }
 
-/** Edited atoms have already passed the no-wedge rule. Only growth can add an E/Z ligand. */
-export function drawingChange(before: DrawingStereo, after: DrawingStereo, molecule: MoleculeObject,
-  edited: string[], growth = false): string | undefined {
+/**
+ * Edited atoms have already passed the no-wedge rule. A ring closing keeps every double bond's side as it was. A growth
+ * (`grown`: which double bonds could be E or Z before it and can after it) keeps one that could already be E/Z as it
+ * read, stated or not, unless the growth made its two groups equal (nothing is left to state); one that can be E/Z
+ * only through the new carbon must show its side, and the strict check makes sure it is the model's.
+ */
+export function drawingChange(before: DrawingStereo, after: DrawingStereo, _molecule: MoleculeObject, edited: string[],
+  grown?: { could: ReadonlySet<string>; can: ReadonlySet<string> }): string | undefined {
   for (const id of before.centers) if (!after.centers.has(id)) return "a wedge would lose its meaning";
   for (const id of after.centers) {
     if (!before.centers.has(id) && !edited.includes(id)) return "a wedge would gain a meaning";
   }
-  for (const id of before.doubles) if (!after.doubles.has(id)) return "a double bond would lose its stated side";
-  for (const id of after.doubles) {
-    if (before.doubles.has(id)) continue;
-    const bond = molecule.bonds.find(b => b.id === id);
-    if (!growth || !bond || ![bond.fromAtomId, bond.toAtomId].includes(edited[0]!)) return "a double bond would gain a stated side";
+  const could = grown?.could ?? new Set([...before.doubles, ...after.doubles]);
+  for (const id of could) {
+    if (grown && !grown.can.has(id)) continue;
+    if (before.doubles.has(id) && !after.doubles.has(id)) return "a double bond would lose its stated side";
+    if (!before.doubles.has(id) && after.doubles.has(id)) return "a double bond would gain a stated side";
   }
+  for (const id of grown?.can ?? []) if (!could.has(id) && !after.doubles.has(id)) return NEW_SIDE_UNSEEN;
   return undefined;
 }
+
+export const NEW_SIDE_UNSEEN = "the new double bond's side would not show in the drawing";

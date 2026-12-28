@@ -49,6 +49,9 @@ function plainReason(kind: EditWordsKind, reason: string, names: { atom?: string
   if (text.startsWith("the 3D model is still moving")) return { text: "the model is still moving", hint: "Try again when it stops" };
   if (/^a (?:drawing turned on the page|tilted drawing) can't/.test(text)) return { text: "a turned drawing can't be edited in 3D yet" };
   if (text === "the model can't be held still on this page") return { text: "this model can't be edited in 3D here yet" };
+  if (/^the model doesn't match the new drawing: .*double bond would change/.test(text)) {
+    return { text: "the drawing would show a double bond the other way round from the 3D model" };
+  }
   if (text === "the document changed") return { text: "the document changed meanwhile", hint: "Try again" };
   if (text === "the drawing would reach past the page's edge") {
     return { text: "the drawing would reach past the page", hint: "Move it in from the edge, then try again" };

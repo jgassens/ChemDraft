@@ -676,6 +676,7 @@ export class Workshop3dController {
           const sync = this.syncState;
           if (sync && !this.muted) this.say(sync, message, id);
         },
+        statusSerial: () => this.syncState?.statusSerial?.() ?? 0,
         changed: () => {
           this.used(entry);
           this.bump();

@@ -22,6 +22,8 @@ describe("edit status words", () => {
       .toBe("Can't close the ring: no sound ring came out. Bring the two ends closer first.");
     expect(editStatus("grow", "the settled shape is not sound: C1 and C4 would lie on top of each other"))
       .toBe("Can't add a carbon: the 3D shape came out wrong.");
+    expect(editStatus("grow", "the model doesn't match the new drawing: the C3=C6 double bond would change its E geometry"))
+      .toBe("Can't add a carbon: the drawing would show a double bond the other way round from the 3D model.");
     expect(editStatus("grow", NO_ROOM_ON_PAGE)).toBe("Can't add a carbon: the page has no room left for the drawing.");
     expect(editStatus("grow", "the 3D model is still moving: try again when it is still"))
       .toBe("Can't add a carbon: the model is still moving. Try again when it stops.");

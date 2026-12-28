@@ -542,10 +542,60 @@ it("keeps pyrrole's N-H and an untouched ammonium charge through growth", async 
   }
 });
 
-it("refuses a newly specified distant alkene", async () => {
-  const { molecule, shape } = await workshopModel(tools, rdkit, "CC(C)=CC");
-  const result = await growCarbon({ molecule, shape, tools, atomId: molecule.atoms[0]!.id });
-  expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/double bond/) });
+describe("a growth beside a double bond (B)", () => {
+  /** The Workshop's model of `smiles` made from its own drawing, lifted flat and settled: every double bond on the drawing's side. */
+  const fromDrawing = (smiles: string) => workshopModel(tools, rdkit, smiles, molecule => {
+    const [a, b] = [molecule.bonds[0]!.fromAtomId, molecule.bonds[0]!.toAtomId].map(id => molecule.atoms.find(atom => atom.id === id)!);
+    const scale = 1.5 / Math.hypot(a!.x - b!.x, a!.y - b!.y);
+    return Float64Array.from(molecule.atoms.flatMap((atom, i) => [atom.x * scale, -atom.y * scale, (i % 2) * 0.02]));
+  });
+  /** Every hydrogen of atom `index` grows, and the double bond reads `stated` in the drawing, as the model has it. */
+  const growsEach = async (model: { molecule: MoleculeObject; shape: EditShape }, index: number, stated: boolean) => {
+    const { molecule, shape } = model;
+    const double = molecule.bonds.find(bond => bond.order === "double")!.id;
+    const places = shape.hydrogenParents.flatMap((parent, h) => parent === index ? [h] : []);
+    expect(places.length).toBeGreaterThan(0);
+    for (const place of places) {
+      const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[index]!.id, place, tools, settle: true, timeLimitMs: SLOW });
+      if (result.status !== "grown") throw new Error(`hydrogen ${place}: ${result.reason}`);
+      const reading = drawingStereo(rdkit, result.molecule);
+      expect(reading.doubles.has(double)).toBe(stated);
+      expect(reading.check(result.shape.drawn)).toBeUndefined();
+      expect(reading.check(result.settled!.drawn)).toBeUndefined();
+    }
+  };
+
+  it("draws the side of a double bond the new carbon makes E/Z one or two bonds away, the model's", LIMIT, async () => {
+    await growsEach(await fromDrawing("CC=C(C)C"), 3, true);
+    await growsEach(await fromDrawing("CCC(CC)=CC"), 0, true);
+  });
+
+  it("leaves a double bond that could be E/Z already as it was drawn: in line, without a side", LIMIT, async () => {
+    // Pent-2-ene drawn with its last carbon in line with the double bond: it states no side, and adding at C3 keeps it so.
+    const model = await fromDrawing("CCC=CC");
+    const bonds = model.molecule.bonds.map(({ stereo: _stereo, ...bond }) => bond);
+    const atoms = model.molecule.atoms.map(atom => ({ ...atom }));
+    const [c3, c4] = [atoms[2]!, atoms[3]!];
+    atoms[4] = { ...atoms[4]!, x: 2 * c4.x - c3.x, y: 2 * c4.y - c3.y };
+    const molecule = { ...model.molecule, atoms, bonds };
+    const double = bonds.find(bond => bond.order === "double")!.id;
+    const before = drawingStereo(rdkit, molecule);
+    expect(before.doubles.has(double)).toBe(false);
+    expect(before.possibleDoubles!().has(double)).toBe(true);
+    await growsEach({ molecule, shape: model.shape }, 2, false);
+  });
+
+  it("has nothing to state for a double bond whose two groups the growth made equal", LIMIT, async () => {
+    // trans-2-Butene at C2: two methyls on one end, no E or Z left.
+    await growsEach(await workshopModel(tools, rdkit, "C/C=C/C"), 1, false);
+  });
+
+  it("refuses, as chemistry, a new side the drawing can only show opposite to the model's", async () => {
+    // This model of 2-methylbut-2-ene has its two equal methyls the other way round from its drawing.
+    const { molecule, shape } = await workshopModel(tools, rdkit, "CC(C)=CC");
+    const result = await growCarbon({ molecule, shape, tools, atomId: molecule.atoms[0]!.id });
+    expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/^the model doesn't match the new drawing: .*double bond/) });
+  });
 });
 
 it("refuses putting a third ortho substituent on a biaryl", async () => {

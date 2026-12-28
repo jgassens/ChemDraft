@@ -109,6 +109,8 @@ export interface LiveModel3dOwner {
   record(record: Model3dRecordV1, label: string): void;
   /** One status line. */
   status(message: string): void;
+  /** Changes with every status line written by anyone (the Workshop's `statusSerial`). */
+  statusSerial?(): number;
   /** `state()` may answer differently: what it shows, whether it hides the drawing, whether it is held. */
   changed?(): void;
   /** A press and release that moved nothing: a click on the model. */
@@ -199,6 +201,8 @@ export interface LiveModel3dEditHost {
   reducedMotion(): boolean;
   redraw(): void;
   status(message: string): void;
+  /** Changes with every status line written by anyone; undefined where the owner does not count them. */
+  statusSerial?(): number | undefined;
   /** A record of `shape` on `molecule` at `place`, with this model's show, settings and extra keys. */
   recordFor(molecule: MoleculeObject, shape: LiveShape, place: LivePlace): Model3dRecordV1;
   /** When `record` comes back in the molecule, the model eases in from `from` (its record order), then settles on if asked. */
@@ -554,6 +558,7 @@ export class LiveModel3d {
       reducedMotion: () => this.options.reducedMotion?.() ?? false,
       redraw: () => this.requestDraw(),
       status: message => this.sayStatus(message),
+      statusSerial: () => this.owner.statusSerial?.(),
       recordFor: (molecule, shape, place) => buildModel3dRecordFromSession({
         molecule, session: { standInAtoms: [], standInHydrogens: shape.hiddenHydrogens }, state: shape,
         view: model3dDrawingView(placeOf(place)), show: this.model!.show, settings: this.model!.settings, extra: this.model!.extra,

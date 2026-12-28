@@ -11,7 +11,7 @@ import { coneShape, drawn, fakeTools } from "./editTestKit";
 import type { DrawingStereo } from "./drawingStereo";
 import { editStatus } from "./editWords";
 import { add, at, bondLength, cross, dihedral, dist, dot, editGraph, soundShape, turnSearch, sub, turnableBonds, unit, type Vec3 } from "./geometry";
-import { defaultGrowPlace, flatGrowth, growCarbon } from "./growCarbon";
+import { defaultGrowPlace, flatGrowth, growCarbon, pastPage } from "./growCarbon";
 import { farHalf, moveAtom } from "./moveAtom";
 import { snap, type SnapAtom } from "./snap";
 
@@ -651,6 +651,56 @@ describe("growCarbon after review", () => {
     const length = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
     expect(result.molecule.atoms).toHaveLength(50);
     for (const atom of molecule.atoms) expect(Math.hypot(atom.x - added.x, atom.y - added.y)).toBeGreaterThan(length / 4);
+  });
+
+  it("offers a place that fits the page once moved back before one on the page that lies on a bond or atom (E)", () => {
+    // Fences of atoms half a bond apart left of, above and below the atom, which stands at the page's right edge: every
+    // place on the page lies on a fence, and the free places to the right are past the edge.
+    const points: [number, number][] = [[0, 0]];
+    const bonds: [number, number][] = [];
+    const fence = (fixed: number, from: number, to: number, vertical: boolean) => {
+      const start = points.length;
+      for (let v = from; v <= to + 1e-9; v += 0.5) points.push(vertical ? [fixed, v] : [v, fixed]);
+      for (let i = start; i + 1 < points.length; i++) bonds.push([i, i + 1]);
+      return start;
+    };
+    bonds.push([0, fence(-1, -3.5, 3.5, true) + 7]);
+    for (const x of [-1.5, -2, -3]) fence(x, -3.5, 3.5, true);
+    fence(0.75, -0.5, 0.5, false);
+    fence(-0.75, -0.5, 0.5, false);
+    const molecule = sketch(points, bonds);
+    // The app keeps 8 page units round a drawing's atoms: a new atom right of this one reaches past the page.
+    const page = { width: molecule.x + molecule.width + 9, height: 2000 };
+    const result = flatGrowth(molecule, "s0", page);
+    if ("reason" in result) throw new Error(result.reason);
+    expect(pastPage(result.molecule, page)).toBe(true);
+    const added = result.molecule.atoms.find(a => a.id === result.newAtomId)!;
+    const length = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
+    const byId = new Map(molecule.atoms.map(a => [a.id, a]));
+    for (const bond of molecule.bonds.filter(b => b.fromAtomId !== "s0")) {
+      expect(segment(added, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!)).toBeGreaterThan(length / 4);
+    }
+    for (const atom of molecule.atoms.slice(1)) expect(segment(atom, molecule.atoms[0]!, added)).toBeGreaterThan(length / 4);
+  });
+
+  it("gives the 3D shape its full time once a place is found, after a search that took most of the time (D)", async () => {
+    const { tools } = fakeTools();
+    const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    const pass: DrawingStereo = { check: () => undefined, centers: new Set<string>(), doubles: new Set<string>() };
+    // The new place's check takes most of the click's time, without running over; then the engine is slow to start.
+    let calls = 0;
+    tools.checkStereo = async () => {
+      if (calls++ === 1) await wait(220);
+      return pass;
+    };
+    const make = tools.transport!;
+    tools.transport = () => {
+      const inner = make();
+      return { ...inner, start: async (...args: Parameters<typeof inner.start>) => (await wait(120), inner.start(...args)) };
+    };
+    const result = grown(await grownAt({ tools, timeLimitMs: 300 }));
+    expect(result.note).not.toBe("engine");
+    expect(result.resting).toBe(true);
   });
 
   it("ends cleanly only at rest or when the clock alone ended a settle; else keeps the best right shape, says so, and does not settle on (3, 9)", async () => {

@@ -26,6 +26,8 @@ export interface EditShape {
 export interface EditTools {
   /** The drawing's strict stereo check, for today's pull (`Spin3dStereoReference.checkGeometry(drawn, true)`). */
   checkStereo: (molecule: MoleculeObject, signal: AbortSignal) => Promise<DrawingStereo>;
+  /** Settles once what the checks need is loaded (RDKit, whatever came of it), or at `signal`: a click's clock starts then. */
+  loaded?: (signal?: AbortSignal) => Promise<void>;
   /** RDKit's hydrogens; the conformer worker's by default. */
   placeHydrogens?: AtomPullHydrogenPlacer;
   /** A transport for engine sessions; the app's module transport by default. */

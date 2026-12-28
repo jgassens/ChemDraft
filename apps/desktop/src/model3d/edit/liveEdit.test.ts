@@ -166,7 +166,10 @@ async function setup(options: Setup = {}) {
   const sessions: FakeSession[] = [];
   const statuses: string[] = [];
   const live = new LiveModel3d({
-    molecule, owner: { record: (record, label) => w.store(record, label), status: message => { statuses.push(message); }, clicked: () => {} },
+    molecule, owner: {
+      record: (record, label) => w.store(record, label), status: message => { statuses.push(message); }, clicked: () => {},
+      statusSerial: () => statuses.length
+    },
     surface: drawing.surface, clock: time.clock, scheduleFrame: time.schedule, reducedMotion: () => false, pxPerUnit: () => 1,
     firstShape: coneFirstShape, openPull: fakeOpenPull(sessions, { wait: () => options.openWait?.() }), stereoCheck: async () => () => undefined
   });
@@ -703,6 +706,65 @@ describe("the 3D editing try-out's editor", () => {
       expect(second.place).toBe(defaultGrowPlace(second.molecule, second.shape, "a"));
     }, 60_000);
 
+    it("grows a press held across the landing of the edit ahead on the very hydrogen it was made on (A)", async () => {
+      const t = await withHydrogens();
+      const gate = gateHydrogens(t);
+      click(t, 0);
+      await settle();
+      const middle = t.host.atRest()!.shape.hydrogenParents.flatMap((parent, h) => parent === 1 ? [h] : []);
+      const at = atom(t, 3 + middle[0]!);
+      t.live.hoverAt(pointer(at.x, at.y));
+      expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      gate.open();
+      await until(t, () => adds(t) === 1);
+      // Let go after the edit ahead stored its carbon, which took one of the first atom's hydrogens.
+      t.live.release(1, false, pointer(at.x, at.y));
+      t.w.sync();
+      await until(t, () => adds(t) === 2);
+      expect(stub.growCalls[0]!.shape.hydrogenParents[stub.growCalls[0]!.place!]).toBe(0);
+      const second = stub.growCalls[1]!;
+      expect(second.place).toBe(middle[0]! - 1);
+      expect(second.shape.hydrogenParents[second.place!]).toBe(1);
+    }, 60_000);
+
+    it("drops a press held on the picture of an edit that is then refused: that molecule never came to be (A)", async () => {
+      const t = await withHydrogens();
+      let refuse!: () => void;
+      const held = new Promise<void>(resolve => { refuse = resolve; });
+      let parents: readonly number[] | undefined;
+      stub.growCarbon = async (input, actual) => {
+        if (stub.growCalls.length > 1) return actual(input);
+        await actual({ ...input, onStart: start => { input.onStart?.(start); parents = start.shape.hydrogenParents; } });
+        await held;
+        return { status: "refused", reason: "the edit was refused for this test" };
+      };
+      click(t, 0);
+      await until(t, () => parents !== undefined);
+      t.time.frame();
+      // A hydrogen of the last atom as the picture numbers them, with the new carbon's.
+      const at = atom(t, 4 + parents!.indexOf(2));
+      t.live.hoverAt(pointer(at.x, at.y));
+      expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      refuse();
+      await idle(t);
+      t.live.release(1, false, pointer(at.x, at.y));
+      await idle(t);
+      expect(stub.growCalls).toHaveLength(1);
+      expect(adds(t)).toBe(0);
+    }, 60_000);
+
+    it("clears an old refusal only while the status line still shows it (F)", async () => {
+      const wedged = chain(3);
+      const t = await setup({ molecule: { ...wedged, bonds: [{ ...wedged.bonds[0]!, display: { bondStyle: "wedge" } }, wedged.bonds[1]!] } });
+      click(t, 0);
+      await until(t, () => t.statuses.at(-1) === "Can't add a carbon: this atom has a wedge or hashed bond.");
+      // Someone else writes the status line meanwhile: those words stay.
+      t.statuses.push("Saved.");
+      click(t, 2);
+      await until(t, () => adds(t) === 1);
+      expect(t.statuses.at(-1)).toBe("Saved.");
+    }, 60_000);
+
     it("clears a refusal it said when the next click adds its carbon with nothing to say (13)", async () => {
       // A wedge at the first atom: a carbon is not added there yet.
       const wedged = chain(3);
@@ -816,6 +878,41 @@ describe("the 3D editing try-out's editor", () => {
       const leaving = hydrogens.map(h => drawnIn(picture, n + h));
       expect(leaving.map(({ x, y }) => `${x.toFixed(6)} ${y.toFixed(6)}`).sort())
         .toEqual(lit.map(({ x, y }) => `${x.toFixed(6)} ${y.toFixed(6)}`).sort());
+    }, 60_000);
+
+    it("grows a click queued and a press held behind a ring closing on the very hydrogens they were made on (A)", async () => {
+      const t = await setup({ molecule: chain(5) });
+      let open!: () => void;
+      const closing = new Promise<void>(resolve => { open = resolve; });
+      stub.closeRing = async input => { await closing; return standInClose(input); };
+      const model = (t.live as unknown as { model: { settings: Record<string, unknown> } }).model;
+      model.settings = { ...model.settings, hydrogens: "all" };
+      t.time.frame();
+      const n = 5;
+      const { at } = await snapOnto(t, 0, 3, { x: 1, y: 0 });
+      t.live.release(1, false, pointer(at.x, at.y));
+      await until(t, () => stub.closeCalls.length === 1);
+      const { hydrogens: pair, shape } = stub.closeCalls[0]!;
+      const on = (atomIndex: number) => shape.hydrogenParents.flatMap((parent, h) => parent === atomIndex ? [h] : []);
+      // The first hydrogen of each CH2 between the two ends: the one after it is the other side of the same atom.
+      const [queued, pressed] = [on(2)[0]!, on(1)[0]!];
+      // Only the place each click is given matters here: the stand-in ring is not closed in 3D, so nothing is grown on it.
+      stub.growCarbon = async () => ({ status: "refused", reason: "not grown in this test" });
+      click(t, n + queued);
+      const there = atom(t, n + pressed);
+      t.live.hoverAt(pointer(there.x, there.y));
+      expect(t.live.press(pointer(there.x, there.y))).toBe("held");
+      open();
+      await until(t, () => t.w.labels.includes("Close ring in 3D"));
+      t.w.sync();
+      await until(t, () => stub.growCalls.length === 1);
+      await idle(t, 5);
+      // Let go after the ring was stored and the queued click ran.
+      t.live.release(1, false, pointer(there.x, there.y));
+      await until(t, () => stub.growCalls.length === 2);
+      // Without the pair the ring took.
+      expect(stub.growCalls.map(call => call.place)).toEqual([queued, pressed].map(h => h - pair.filter(gone => gone < h).length));
+      expect(stub.growCalls.map(call => call.shape.hydrogenParents[call.place!])).toEqual([2, 1]);
     }, 60_000);
 
     it("lets go of the second target's lit pair when the snap goes from one target to another in one drag", async () => {

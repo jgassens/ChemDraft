@@ -19,7 +19,7 @@ import {
   type EditShape, type EditTools, type EngineMolecule, type Refusal
 } from "./editEngine";
 import {
-  add, at, bondLength, bondsAway, bondsAwayWithin, bondThroughRing, cross, dihedral, dist, soundShape, sub, turnableBonds, turnSearch,
+  add, at, bondLength, bondsAway, bondsAwayWithin, bondThroughRing, cross, dihedral, dist, ringThrough, soundShape, sub, turnableBonds, turnSearch,
   unit, VDW, type EditGraph, type TurnableBond, type Vec3
 } from "./geometry";
 
@@ -107,6 +107,8 @@ const FLAT_MARGIN = 10_000;
 const AROUND = Array.from({ length: 24 }, (_, k) => ({ x: Math.cos((k * Math.PI) / 12), y: Math.sin((k * Math.PI) / 12) }));
 /** In bonds: the longer places, for a direction where an atom stands or that lies on a bond. */
 const LONGER = [1.5, 2, 3];
+/** Milliseconds the search may look for a place on the page while one that fits it once moved back is waiting. */
+const SEARCH_MS = 50;
 
 type FlatGrowth = { molecule: MoleculeObject; newAtomId: string };
 type FlatResult = FlatGrowth | { reason: string };
@@ -122,11 +124,15 @@ export function flatGrowth(molecule: MoleculeObject, atomId: string, page?: Page
  * click draws it), in order: the directions the drawing offers whose new atom and bond touch no other atom or bond
  * (planned with free margins all round), then every other direction from the least to the most crowded, then, longer,
  * the directions where the app's function found an atom (it refuses to hide one) or whose atom or bond would lie on
- * another bond or atom. Such a lying place comes only when nothing else is left. A direction refused for its meaning
- * is not tried longer: its side stays the same. With `page`, places whose drawing stays on it come first, then those
- * that fit it once moved back whole; a drawing bigger than the page never comes.
+ * another bond or atom. With `page`, a place whose drawing stays on it comes first, then one that fits it once moved
+ * back whole; a drawing bigger than the page never comes. A place that lies on another bond or atom comes after all
+ * of those: a drawing that looks bonded wrongly is worse than one that moves. A direction that made a drawing is not
+ * tried again, longer or later: its side stays the same, and a drawing too big at one bond is bigger at two.
  */
 function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page): Generator<FlatGrowth, { reason: string }> {
+  // A new atom never makes a drawing smaller, nor brings it back onto the page: nothing to look for, or nothing to wait for.
+  if (page && (molecule.width > page.width || molecule.height > page.height)) return { reason: NO_ROOM_ON_PAGE };
+  const past = page !== undefined && pastPage(molecule, page);
   const atom = molecule.atoms.find(candidate => candidate.id === atomId)!;
   const shifted = {
     ...molecule, x: molecule.x + FLAT_MARGIN, y: molecule.y + FLAT_MARGIN,
@@ -149,23 +155,46 @@ function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page): Ge
     const added = grown?.atoms.filter(a => !molecule.atoms.some(old => old.id === a.id)) ?? [];
     return done.refusal || !grown || added.length !== 1 ? undefined : { molecule: grown, newAtomId: added[0]!.id };
   };
+  // The same direction from the drawing's own list and from the round one is one direction.
+  const key = (d: PagePoint) => Math.round(Math.atan2(d.y, d.x) * 1e4);
+  const made = new Set<number>();
   const moved: FlatGrowth[] = [];
+  const lyingMoved: FlatGrowth[] = [];
   const lying: { direction: PagePoint; k: number }[] = [];
   let tooBig = false;
   let offered = false;
-  // A place made: yielded when its drawing stays on the page, kept for later when it fits once moved back.
-  const sorted = (growth: FlatGrowth): FlatGrowth | undefined => {
-    if (!page || !pastPage(growth.molecule, page)) return growth;
-    if (growth.molecule.width <= page.width && growth.molecule.height <= page.height) moved.push(growth);
-    else tooBig = true;
-    return undefined;
+  // A place made, in `direction`: true when its drawing stays on the page; kept in `later` when it fits once moved back.
+  const onPage = (direction: PagePoint, growth: FlatGrowth, later: FlatGrowth[]): boolean => {
+    made.add(key(direction));
+    if (!page || !pastPage(growth.molecule, page)) return offered = true;
+    if (growth.molecule.width > page.width || growth.molecule.height > page.height) tooBig = true;
+    else if (past) return offered = true;
+    else later.push(growth);
+    return false;
   };
+  // Too big for the page with its new atom alone: no drawing need be made to say so, and longer is bigger.
+  const tooBigAt = ({ x, y }: PagePoint) => page !== undefined &&
+    (Math.max(molecule.x + molecule.width, x) - Math.min(molecule.x, x) > page.width ||
+      Math.max(molecule.y + molecule.height, y) - Math.min(molecule.y, y) > page.height);
+  // Past this, a place that fits the page once moved back is offered at once; the search goes on after it.
+  const until = performance.now() + SEARCH_MS;
   let longer: PagePoint[] = [];
-  for (const [k, directions] of [[1, free], [1, crowdFirst([...own.filter(d => !free.includes(d)), ...AROUND], 1)],
-    ...LONGER.map(k => [k, undefined] as const)] as const) {
-    const now = directions ?? crowdFirst(longer, k);
-    if (!directions) longer = [];
+  for (const k of [1, ...LONGER]) {
+    const now = k === 1 ? [...free, ...crowdFirst([...own, ...AROUND].filter(d => !free.includes(d)), 1)] : crowdFirst(longer, k);
+    const tried = new Set<number>();
+    longer = [];
     for (const direction of now) {
+      if (moved.length && performance.now() > until) {
+        offered = true;
+        yield* moved.splice(0);
+      }
+      if (made.has(key(direction)) || tried.has(key(direction))) continue;
+      tried.add(key(direction));
+      if (tooBigAt(place(direction, k))) {
+        made.add(key(direction));
+        tooBig = true;
+        continue;
+      }
       if (lies(molecule, atom, place(direction, k), length)) {
         lying.push({ direction, k });
         longer.push(direction);
@@ -173,24 +202,20 @@ function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page): Ge
       }
       const growth = grow(direction, k);
       if (!growth) longer.push(direction);
-      else if (sorted(growth)) {
-        offered = true;
-        yield growth;
-      }
-    }
-  }
-  const last = lying.map(({ direction, k }) => ({ direction, k, crowd: crowding(molecule, atom, place(direction, k), length) }))
-    .sort((a, b) => a.crowd - b.crowd);
-  for (const { direction, k } of last) {
-    const growth = grow(direction, k);
-    const kept = growth && sorted(growth);
-    if (kept) {
-      offered = true;
-      yield kept;
+      else if (onPage(direction, growth, moved)) yield growth;
     }
   }
   if (moved.length) offered = true;
   yield* moved;
+  const last = lying.map(({ direction, k }) => ({ direction, k, crowd: crowding(molecule, atom, place(direction, k), length) }))
+    .sort((a, b) => a.crowd - b.crowd);
+  for (const { direction, k } of last) {
+    if (made.has(key(direction))) continue;
+    const growth = grow(direction, k);
+    if (growth && onPage(direction, growth, lyingMoved)) yield growth;
+  }
+  if (lyingMoved.length) offered = true;
+  yield* lyingMoved;
   return { reason: !offered && tooBig ? NO_ROOM_ON_PAGE : "the drawing refused a new atom in every direction" };
 }
 
@@ -261,6 +286,8 @@ const SEARCH_TOO_LONG = "finding a place for the new atom took too long";
 
 export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResult> {
   const { molecule, shape, atomId, tools } = input;
+  // RDKit's first load (begun when the editor was made) is not the click's time.
+  await tools.loaded?.(input.signal);
   let time = budget(input.timeLimitMs, input.signal);
   const times: EditTimes = {};
   let mark = performance.now();
@@ -289,15 +316,21 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
     drawn.set(add(from, unit(sub(at(shape.hydrogens, place), from)), length), 3 * n);
     let reason: string | undefined;
     let choice;
-    // Out of time while looking, the search gets its own time once, then the 3D shape its full time: the clock is
-    // never a reason of meaning.
+    // Out of time while looking, the search gets its own time once: the clock is never a reason of meaning.
     let extended = false;
     const outOfTime = (error: unknown) => !time.canceled && (error instanceof DeadlinePassed || time.left() <= 0);
-    // The double bonds at the atom that only the new carbon gives a side: the drawing must state it.
-    const unstated = molecule.bonds.flatMap(bond => bond.order === "double" && [bond.fromAtomId, bond.toAtomId].includes(atomId) &&
-      !original.doubles.has(bond.id) ? [bond.id] : []);
-    // Which of them can be E or Z at all (RDKit's perception), the same for every place: read once.
-    let possible: ReadonlySet<string> | undefined;
+    // Which double bonds could be E or Z before and can after (RDKit's perception, the same for every place): read once,
+    // and not at all when none may have a side: each ends in a lone O or S (a carbonyl) or lies in a ring of fewer than
+    // eight. Unread, no side may come or go.
+    const ids = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
+    const lone = (i: number) => ["O", "S"].includes(before.graph.elements[i]!) && before.graph.neighbors[i]!.length === 1;
+    const doubles = molecule.bonds.some(bond => {
+      if (bond.order !== "double") return false;
+      const [a, b] = [ids.get(bond.fromAtomId)!, ids.get(bond.toAtomId)!];
+      const ring = ringThrough(before.graph, a, b).length;
+      return !lone(a) && !lone(b) && (ring === 0 || ring >= 8);
+    });
+    let grownDoubles: { could: ReadonlySet<string>; can: ReadonlySet<string> } | undefined;
     const choices = flatChoices(molecule, atomId, input.page);
     let next = choices.next();
     // Every place the drawing offers, until one keeps the drawing's meaning and matches the model.
@@ -324,22 +357,22 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
         continue;
       }
       const problem = reading.check(drawn);
-      if (unstated.length) possible ??= reading.possibleDoubles?.();
-      const fault = drawingChange(original, reading, grown, [atomId], true) ??
-        (unstated.some(id => possible?.has(id) && !reading.doubles.has(id)) ? "the new double bond's side would not show in the drawing" : undefined) ??
+      if (doubles) {
+        grownDoubles ??= { could: original.possibleDoubles?.() ?? original.doubles, can: reading.possibleDoubles?.() ?? reading.doubles };
+      }
+      const fault = drawingChange(original, reading, grown, [atomId], grownDoubles) ??
         (problem ? `the model doesn't match the new drawing: ${problem}` : undefined);
       if (fault) {
         reason = fault;
         next = choices.next();
       } else choice = { ...next.value, strict: reading.check };
     }
-    if (extended) {
-      time.end();
-      time = budget(input.timeLimitMs, input.signal);
-    }
+    // A place is found: the 3D shape has its full time, whatever the search took, and the clock only shortens the
+    // settle (a methyl of its own, the start kept).
+    time.end();
+    time = budget(input.timeLimitMs, input.signal);
     const { molecule: grown, newAtomId, strict } = choice;
     lap("flat");
-    // A place is found: from here the clock only shortens the settle (a methyl of its own, the start kept).
     const standIn = atomPullStandIns(grown, serializeEngine3dMolfile(grown, []));
     const outcome = await bounded((tools.placeHydrogens ?? workerHydrogens)(standIn.molfile, drawn.slice(), time.signal), time.signal, time.left())
       .catch((error: unknown) => {
