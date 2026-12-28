@@ -184,7 +184,7 @@ export interface LiveModel3dEditHost {
   molecule(): MoleculeObject;
   /** Undefined while the model opens, closes, is held, pulled or settles on the screen. */
   atRest(): LiveModel3dAtRest | undefined;
-  /** Ends a settle on the screen where it is, so that an edit starts from what is shown. */
+  /** Ends a settle on the screen (and its ease) where it is, so that an edit starts from what is shown. */
   stopSettling(): void;
   /** The record atom under the pointer in what is drawn now. */
   atomAt(pointer: LiveModel3dPointer): number | undefined;
@@ -215,6 +215,8 @@ export interface LiveModel3dEditor {
   marks(layout: Model3DLayout): LiveModel3dEditMarks | undefined;
   /** The molecule changed; `landed`: into the record this editor stored. */
   moleculeChanged(landed: boolean): void;
+  /** The tab's document may have changed (each sync and render of the window while an editor exists). */
+  documentChanged(): void;
   dispose(): void;
 }
 
@@ -368,7 +370,8 @@ export class LiveModel3d {
   private editHeld?: number;
   private landing?: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean };
   private landedNow = false;
-  private settleWhenOpened = false;
+  /** The session opening a landing asked to settle on: only that opening optimizes when it opens. */
+  private settleWhenOpened?: AbortController;
 
   constructor(private readonly options: LiveModel3dOptions) {
     this.molecule = options.molecule;
@@ -500,6 +503,11 @@ export class LiveModel3d {
     this.report();
   }
 
+  /** The tab's document may have changed: an editor drops what belonged to the document before. */
+  documentChanged(): void {
+    if (!this.disposed) this.editor?.documentChanged();
+  }
+
   /** The 3D editing try-out: `create` makes the editor while a drawing tool edits the model; undefined ends it. */
   setEditor(create: ((host: LiveModel3dEditHost) => LiveModel3dEditor) | undefined): void {
     if (this.disposed || !create === !this.editor) return;
@@ -520,7 +528,12 @@ export class LiveModel3d {
       molecule: () => this.molecule,
       atRest: () => this.atRest(),
       stopSettling: () => {
-        if (!this.optimizing || this.phase !== "rest") return;
+        if (this.phase !== "rest") return;
+        if (this.ease) {
+          this.ease = undefined;
+          this.requestDraw();
+        }
+        if (!this.optimizing) return;
         this.optimizing = false;
         this.session?.cancel();
       },
@@ -869,10 +882,12 @@ export class LiveModel3d {
 
   /**
    * The holding pointer's release, cancel or lost capture: what it did is kept. False for any other pointer. `lost`:
-   * not let go (a cancel, a lost capture): a press the editor holds does nothing.
+   * not let go (a cancel, a lost capture): a press the editor holds does nothing. `at`: where a press the editor holds
+   * was let go, its last move (the Select tool's gestures end where their last move was).
    */
-  release(pointerId: number, lost = false): boolean {
+  release(pointerId: number, lost = false, at?: LiveModel3dPointer): boolean {
     if (!this.disposed && this.editHeld !== undefined && this.editHeld === pointerId) {
+      if (at && !lost) this.move(at);
       this.editHeld = undefined;
       if (this.hold.holder === this) this.hold.holder = undefined;
       this.editor?.release(lost);
@@ -1697,8 +1712,9 @@ export class LiveModel3d {
         this.restIsCommitted = false;
       }
       if (landing.settleOn) {
-        this.settleWhenOpened = true;
+        const before = this.sessionOpening;
         this.openSession();
+        if (this.sessionOpening !== before) this.settleWhenOpened = this.sessionOpening;
       }
     }
   }
@@ -1766,6 +1782,8 @@ export class LiveModel3d {
   }
 
   private openSession(): void {
+    // An opening that replaces another does not take up its settle.
+    this.settleWhenOpened = undefined;
     const model = this.model;
     if (!model || this.pullRefused || this.engineMissing) return;
     const abort = new AbortController();
@@ -1791,6 +1809,9 @@ export class LiveModel3d {
   }
 
   private sessionOpened(abort: AbortController, shape: LiveShape, opening: AtomPullOpening): void {
+    // A settle asked of this opening ends with it, whether it opened, failed or was dropped.
+    const settle = this.settleWhenOpened === abort;
+    if (settle) this.settleWhenOpened = undefined;
     const current = this.sessionOpening === abort && !this.disposed && this.model?.shape === shape;
     if (this.sessionOpening === abort) this.sessionOpening = undefined;
     if (!current) {
@@ -1818,12 +1839,11 @@ export class LiveModel3d {
     model.shape = shapeOfSession(opening.session, opening.session.state);
     model.topology = liveTopology(this.molecule, model.shape, model.place);
     if (this.shapeAtRest()) this.rest = this.restOf(model);
-    if (this.settleWhenOpened && !this.gesture) {
+    if (settle && !this.gesture) {
       // An edit stored the newest sound shape before it was at rest: it settles on here, and stores nothing more.
       opening.session.optimize();
       this.optimizing = opening.session.state.phase === "optimizing";
     }
-    this.settleWhenOpened = false;
     this.grab();
     this.requestDraw();
   }
@@ -1839,6 +1859,7 @@ export class LiveModel3d {
   private closeSession(): void {
     this.sessionOpening?.abort();
     this.sessionOpening = undefined;
+    this.settleWhenOpened = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.session?.close();

@@ -6566,6 +6566,7 @@ export function MainWindow({
     commit: (update, label) => commitDocumentChange(update, label),
     // An edit in 3D is checked as a flat click on an atom is, with its own check of the final document.
     ...(edit3dTryout ? {
+      currentDocument: () => documentRef.current,
       commitEdit: (update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, structure: boolean,
         check: (final: ChemDraftDocument) => void) => commitDocumentChange(update, label, false, final => { check(final); },
         structure ? structureEditChemistry("draw this bond") : PRESERVE_CHEMISTRY)

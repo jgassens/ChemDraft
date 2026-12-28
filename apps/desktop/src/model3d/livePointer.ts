@@ -65,10 +65,10 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
       return;
     }
     if (held) {
-      // The same pointer pressed again: its release was lost somewhere.
+      // The same pointer pressed again: its release was lost somewhere, so it was never let go (an edit does nothing).
       const { model, pointerId } = held;
       held = undefined;
-      model.release(pointerId);
+      model.release(pointerId, true);
     }
     for (const model of [...options.models()].reverse()) {
       if (covered(model, pointer, event)) continue;
@@ -107,14 +107,16 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
     const { model, pointerId } = held;
     held = undefined;
     swallowClick = event.type === "pointerup";
-    // A cancel or a lost capture is not a let-go: an edit held by it does nothing.
-    model.release(pointerId, event.type !== "pointerup");
+    const at = pointerOf(event);
+    // A cancel or a lost capture is not a let-go: an edit held by it does nothing. A let-go edit acts where it was let
+    // go, which need not be where the last move was.
+    model.release(pointerId, event.type !== "pointerup", event.type === "pointerup" ? at : undefined);
     try {
       if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId);
     } catch {
       // Already released.
     }
-    showCursor(model.cursorAt(pointerOf(event)));
+    showCursor(model.cursorAt(at));
   };
   const leave = () => {
     if (held) return;
@@ -169,7 +171,8 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
   return () => {
     for (const [on, type, listener] of listeners) on?.removeEventListener(type, listener, true);
     if (held) {
-      held.model.release(held.pointerId);
+      // Not let go: an edit held does nothing.
+      held.model.release(held.pointerId, true);
       held = undefined;
     }
     showCursor(undefined);

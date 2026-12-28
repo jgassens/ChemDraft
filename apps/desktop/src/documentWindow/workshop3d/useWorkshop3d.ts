@@ -107,6 +107,11 @@ export interface Workshop3dSync {
   paper: Model3dPaper;
   pxPerUnit: number;
   commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string): boolean;
+  /**
+   * The tab's document as the window holds it now, which a commit or an Undo changes at once (`document` is the one
+   * last drawn). For the 3D editing try-out.
+   */
+  currentDocument?(): ChemDraftDocument;
   /** An edit in 3D: the window's guarded commit, with a flat click's chemistry policy for a structure change. */
   commitEdit?(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, structure: boolean,
     check: (final: ChemDraftDocument) => void): boolean;
@@ -262,6 +267,8 @@ export class Workshop3dController {
       const redrawn = entry.molecule !== molecule;
       entry.molecule = molecule;
       this.muted = fresh;
+      // Before the molecule: an editor tells its own commit from any other change by the document (none without one).
+      entry.live?.documentChanged();
       entry.live?.update(molecule);
       this.muted = false;
       if (entry.fold && redrawn) this.foldIntoNewDrawing(entry);
@@ -705,12 +712,20 @@ export class Workshop3dController {
     this.bump();
   }
 
+  /**
+   * The window drew again: a commit undone in the same render leaves the drawn document as it was, so no sync comes,
+   * and an editor waiting for its record must still hear of it. Only while the try-out's tool is chosen.
+   */
+  documentSeen(): void {
+    for (const entry of this.entries.values()) entry.live?.documentChanged();
+  }
+
   /** The try-out's editor for a model while its tool is chosen; none otherwise. */
   private editorFor(): Parameters<LiveModel3d["setEditor"]>[0] {
     if (!this.syncState?.editToolActive) return undefined;
     return host => new LiveEdit3d(host, {
       tools: pageEditTools(),
-      document: () => this.syncState!.document,
+      document: () => this.syncState!.currentDocument?.() ?? this.syncState!.document,
       // A throw (the edit's final check) is the editor's to put in words.
       commit: (update, label, structure, check) => this.syncState?.commitEdit?.(update, label, structure, check) === true
     });
@@ -1189,6 +1204,7 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
       commit: (update, label) => latest.current.tabId === tab && latest.current.commit(update, label),
       commitEdit: (update, label, structure, check) =>
         latest.current.tabId === tab && latest.current.commitEdit?.(update, label, structure, check) === true,
+      currentDocument: () => latest.current.tabId === tab ? latest.current.currentDocument?.() ?? latest.current.document : document,
       setStatus: message => {
         const { setTabStatus, setStatus } = latest.current;
         if (setTabStatus) setTabStatus(tab, message);
@@ -1205,6 +1221,10 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
     });
   }, [controller, options.document, options.page, options.nativePartObjectId, options.selectToolActive, options.editToolActive, options.paper,
     options.pxPerUnit, options.drawingHeld, options.movingIds, gesturesEnded]);
+  // Every render, after the sync: see `documentSeen`. Nothing runs with the try-out's tool not chosen.
+  useLayoutEffect(() => {
+    if (latest.current.editToolActive) controller.documentSeen();
+  });
   useEffect(() => subscribeToModalDialogChanges(controller.dialogsChanged), [controller]);
   useEffect(() => controller.release, [controller]);
   const layer = useMemo(

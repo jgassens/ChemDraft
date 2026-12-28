@@ -1,0 +1,608 @@
+// The 3D editing try-out's editor on a real live model, with the live model's fake engine session, a clock and frames
+// run by hand, the edit functions on the fake engine, and a small window: a document that a commit or Undo changes at
+// once, and a sync the test runs, as the page draws again later. What reaches the document, what is refused, and that
+// nothing waits for good or is left running.
+import {
+  createEmptyDocument, readModel3d, withModel3d, withoutModel3d, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject,
+  type Model3dRecordV1, type MoleculeObject
+} from "@chemdraft/chem-core";
+import { describe, expect, it, vi } from "vitest";
+import { quatFromAxisAngle } from "../../interaction/rotation3d";
+import type { NativeMoleculeDeleteTarget } from "../../documentWorkflow";
+import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dEditHost, type LiveModel3dPointer } from "../liveModel";
+import { fakeOpenPull, manualTime, recordingSurface, settle, type FakeSession } from "../liveModelTestKit";
+import { model3dDrawingView } from "../view";
+import type { closeRing as CloseRing } from "./closeRing";
+import { coneShape, fakeTools } from "./editTestKit";
+import { LiveEdit3d } from "./liveEdit";
+import type { moveAtom as MoveAtom } from "./moveAtom";
+
+const stub = vi.hoisted(() => ({
+  closeRing: undefined as undefined | ((input: Parameters<typeof CloseRing>[0]) => ReturnType<typeof CloseRing>),
+  moveAtom: undefined as undefined | ((input: Parameters<typeof MoveAtom>[0]) => ReturnType<typeof MoveAtom>),
+  closeCalls: [] as Parameters<typeof CloseRing>[0][],
+  moveCalls: [] as Parameters<typeof MoveAtom>[0][]
+}));
+vi.mock("./closeRing", async original => {
+  const actual = await original<typeof import("./closeRing")>();
+  return { ...actual, closeRing: (input: Parameters<typeof actual.closeRing>[0]) => {
+    stub.closeCalls.push(input);
+    return (stub.closeRing ?? actual.closeRing)(input);
+  } };
+});
+vi.mock("./moveAtom", async original => {
+  const actual = await original<typeof import("./moveAtom")>();
+  return { ...actual, moveAtom: (input: Parameters<typeof actual.moveAtom>[0]) => {
+    stub.moveCalls.push(input);
+    return (stub.moveAtom ?? actual.moveAtom)(input);
+  } };
+});
+
+const UNITS = 20;
+const ADD = "Add atom in 3D";
+
+/**
+ * A zigzag chain of `count` carbons (ids a, b, c, ...), 26 page units apart, its left end at `x`; its keys in the
+ * schema's order, as a parsed document has them.
+ */
+function chain(count: number, x = 100, id = "m"): MoleculeObject {
+  const ids = "abcdefgh".slice(0, count).split("");
+  return {
+    id, x, y: 85, width: 26 * (count - 1), height: 15, rotation: 0, style: {}, type: "molecule",
+    structureFormat: "molfile-v2000", structure: "",
+    atoms: ids.map((atomId, i) => ({ id: atomId, element: "C", x: x + 26 * i, y: i % 2 ? 85 : 100, formalCharge: 0 })),
+    bonds: ids.slice(1).map((atomId, i) => ({ id: `${ids[i]}${atomId}`, fromAtomId: ids[i]!, toAtomId: atomId, order: "single" as const })),
+    superatoms: [], rGroups: []
+  };
+}
+
+/** The drawing flat in the screen plane at 1.5 Å bonds, turned a little, with hydrogens in a cone at each atom. */
+async function coneFirstShape(asked: { molecule: MoleculeObject }) {
+  const coords = Float64Array.from(asked.molecule.atoms.flatMap(atom => [atom.x / UNITS, -atom.y / UNITS, 0]));
+  const cone = await coneShape(asked.molecule, [...coords]);
+  return {
+    status: "ready" as const,
+    shape: {
+      source: "embedded" as const, coords, givenHydrogens: { coords: cone.hydrogens, parents: [...cone.hydrogenParents] },
+      view: model3dDrawingView({ rotation: quatFromAxisAngle([1, 0.2, 0], 0.3), unitsPerAngstrom: UNITS, offset: { x: 0, y: 0 } })
+    }
+  };
+}
+
+/** `document` with the first object of `object`'s id replaced by it. */
+function replaced(document: ChemDraftDocument, object: DocumentObject): ChemDraftDocument {
+  let done = false;
+  const swap = (each: DocumentObject) => {
+    if (done || each.id !== object.id) return each;
+    done = true;
+    return object;
+  };
+  return { ...document, pages: document.pages.map(page => ({ ...page, objects: page.objects.map(swap) })) };
+}
+
+/** The window as the editor sees it: its document changes at once on a commit or Undo; the page draws later (`sync`). */
+class FakeWindow {
+  past: ChemDraftDocument[] = [];
+  labels: string[] = [];
+  live!: LiveModel3d;
+  refuse = false;
+  throwWith?: string;
+  /** What the window's own steps make of the final document before the edit's check sees it. */
+  tweak?: (final: ChemDraftDocument) => ChemDraftDocument;
+  constructor(public doc: ChemDraftDocument) {}
+  object(id = "m") {
+    return this.doc.pages[0]!.objects.find(object => object.id === id)!;
+  }
+  molecule() {
+    return this.object() as MoleculeObject;
+  }
+  /** The live model's own record, stored as the Workshop stores it. */
+  store(record: Model3dRecordV1, label: string) {
+    this.write(replaced(this.doc, withModel3d(this.molecule(), record)), label);
+  }
+  commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, _structure: boolean,
+    check: (final: ChemDraftDocument) => void): boolean {
+    if (this.throwWith) throw new Error(this.throwWith);
+    if (this.refuse) return false;
+    const next = update(this.doc);
+    if (next === this.doc) return false;
+    const final = this.tweak?.(next) ?? next;
+    check(final);
+    this.write(final, label);
+    return true;
+  }
+  write(next: ChemDraftDocument, label: string) {
+    this.past.push(this.doc);
+    this.doc = next;
+    this.labels.push(label);
+  }
+  undo() {
+    this.doc = this.past.pop()!;
+  }
+  /** The page draws the document: the Workshop's sync, the document first. */
+  sync() {
+    this.live.documentChanged();
+    this.live.update(this.molecule());
+  }
+}
+
+interface Setup {
+  molecule?: MoleculeObject;
+  others?: DocumentObject[];
+  page?: { width: number; height: number };
+  /** Each opening of an engine session waits for what this gives. */
+  openWait?: () => Promise<void> | undefined;
+}
+
+async function setup(options: Setup = {}) {
+  const molecule = options.molecule ?? chain(3);
+  const empty = createEmptyDocument({ title: "Edit in 3D", now: "2026-12-27T08:00:00.000Z", pageId: "p" });
+  const first = empty.pages[0]!;
+  // A page of another size, with a layout that says so (the schema checks the two agree).
+  const size = options.page && {
+    ...options.page, margin: { top: 0, right: 0, bottom: 0, left: 0 },
+    layout: { presetId: first.layout.presetId, orientation: first.layout.orientation, widthPx: options.page.width,
+      heightPx: options.page.height, marginTopPx: 0, marginRightPx: 0, marginBottomPx: 0, marginLeftPx: 0 }
+  };
+  const page = { ...first, ...size, objects: [molecule, ...options.others ?? []] };
+  const w = new FakeWindow({ ...empty, pages: [page], selection: { pageId: "p", objectIds: ["m"] } });
+  const time = manualTime();
+  const drawing = recordingSurface();
+  const sessions: FakeSession[] = [];
+  const statuses: string[] = [];
+  const live = new LiveModel3d({
+    molecule, owner: { record: (record, label) => w.store(record, label), status: message => { statuses.push(message); }, clicked: () => {} },
+    surface: drawing.surface, clock: time.clock, scheduleFrame: time.schedule, reducedMotion: () => false, pxPerUnit: () => 1,
+    firstShape: coneFirstShape, openPull: fakeOpenPull(sessions, { wait: () => options.openWait?.() }), stereoCheck: async () => () => undefined
+  });
+  w.live = live;
+  live.setShow("3d");
+  await settle();
+  time.frame(0);
+  time.frame(LIVE_OPEN_MS + 10);
+  sessions.at(-1)?.converge();
+  time.frame();
+  w.sync();
+  time.frame();
+  expect(readModel3d(w.molecule()).status).toBe("current");
+  const { tools, fakes } = fakeTools();
+  let host!: LiveModel3dEditHost;
+  live.setEditor(given => {
+    host = given;
+    return new LiveEdit3d(given, { tools, document: () => w.doc, commit: (...args) => w.commit(...args) });
+  });
+  time.frame();
+  stub.closeCalls.length = stub.moveCalls.length = 0;
+  stub.closeRing = stub.moveAtom = undefined;
+  return { w, live, time, drawing, sessions, statuses, tools, fakes, host };
+}
+type T = Awaited<ReturnType<typeof setup>>;
+
+const pointer = (x: number, y: number): LiveModel3dPointer => ({ pointerId: 1, x, y, pointerType: "mouse", button: 0 });
+
+function atom(t: T, index: number) {
+  const found = t.drawing.last()!.atoms.find(candidate => candidate.id === String(index));
+  if (!found) throw new Error(`atom ${index} is not drawn`);
+  return { x: found.x, y: found.y };
+}
+
+function click(t: T, index: number) {
+  const at = atom(t, index);
+  t.live.hoverAt(pointer(at.x, at.y));
+  expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+  t.live.release(1, false, pointer(at.x + 1, at.y + 1));
+}
+
+/** Lets promises run and frames draw until `done`, or fails with the last status. */
+async function until(t: T, done: () => boolean, rounds = 300) {
+  for (let round = 0; round < rounds && !done(); round += 1) {
+    await settle();
+    t.time.frame();
+  }
+  expect(done(), `status: ${t.statuses.at(-1)}`).toBe(true);
+}
+
+/** Rounds enough for an edit to finish if it were going to. */
+async function idle(t: T, rounds = 40) {
+  for (let round = 0; round < rounds; round += 1) {
+    await settle();
+    t.time.frame(50);
+  }
+}
+
+const adds = (t: T) => t.w.labels.filter(label => label === ADD).length;
+
+/** A gate on the hydrogens the edit places for its new carbon: the job waits there until `open`. */
+function gateHydrogens(t: T) {
+  const place = t.tools.placeHydrogens!;
+  const gate: { open: () => void; signals: AbortSignal[]; shut: boolean } = { open: () => {}, signals: [], shut: true };
+  const opened = new Promise<void>(resolve => { gate.open = () => { gate.shut = false; resolve(); }; });
+  t.tools.placeHydrogens = async (molfile, shape, signal) => {
+    gate.signals.push(signal);
+    if (gate.shut) await opened;
+    return place(molfile, shape, signal);
+  };
+  return gate;
+}
+
+/** A record of the molecule the window stores as from elsewhere: the same, its first atom 0.05 Å along x. */
+function foreignRecord(t: T): Model3dRecordV1 {
+  const read = readModel3d(t.w.molecule());
+  if (read.status !== "current") throw new Error("no record");
+  const record = structuredClone(read.model) as Model3dRecordV1;
+  record.coords3d[0] = Math.round((record.coords3d[0]! + 0.05) * 1e4) / 1e4;
+  record.updatedAt = "2026-12-27T09:00:00.000Z";
+  return record;
+}
+
+/** The ring the fake engine can't close: the flat drawing's own bond, the shape kept less the two hydrogens. */
+async function standInClose(input: Parameters<typeof CloseRing>[0]): ReturnType<typeof CloseRing> {
+  const { createPhase4Document, nativeSingleBondHotkeyAtAtomTarget } = await import("../../documentWorkflow");
+  const base = createPhase4Document();
+  const [from, to] = [input.fromAtomId, input.toAtomId].map(id => input.molecule.atoms.find(each => each.id === id)!);
+  const done = nativeSingleBondHotkeyAtAtomTarget({ ...base, pages: [{ ...base.pages[0]!, objects: [input.molecule] }] },
+    { kind: "atom", atomId: from!.id, distanceToPointer: 0, objectId: input.molecule.id } as NativeMoleculeDeleteTarget,
+    { newAtomPoint: { x: to!.x, y: to!.y }, targetAtomId: to!.id, direction: { x: 1, y: 0 } });
+  const molecule = done.document.pages[0]!.objects.find(candidate => candidate.id === input.molecule.id) as MoleculeObject;
+  const kept = input.shape.hydrogenParents.flatMap((_, h) => input.hydrogens.includes(h) ? [] : [h]);
+  return {
+    status: "closed", molecule, energy: 0, resting: true, tried: 1, sound: 1, ringSize: 4,
+    shape: {
+      drawn: input.shape.drawn, hydrogens: Float64Array.from(kept.flatMap(h => [...input.shape.hydrogens.slice(3 * h, 3 * h + 3)])),
+      hydrogenParents: kept.map(h => input.shape.hydrogenParents[h]!)
+    }
+  };
+}
+
+/** Where `picture` drew record atom `index`. */
+function drawnIn(picture: ReturnType<T["drawing"]["last"]>, index: number) {
+  const found = picture!.atoms.find(candidate => candidate.id === String(index));
+  if (!found) throw new Error(`atom ${index} is not drawn`);
+  return { x: found.x, y: found.y };
+}
+
+/** The window stores a record from elsewhere, and the live model is told to land it and settle on, as after an edit. */
+async function landForeign(t: T) {
+  t.w.write(replaced(t.w.doc, withModel3d(t.w.molecule(), foreignRecord(t))), "Edit");
+  const read = readModel3d(t.w.molecule());
+  if (read.status !== "current") throw new Error("not current");
+  t.host.land({ record: read.model as Model3dRecordV1, from: new Float64Array(0), settleOn: true });
+  t.w.sync();
+}
+
+const goesBack: (typeof stub)["moveAtom"] = async () => ({ status: "back", reason: "test", startDistance: 1, candidates: [] });
+
+describe("the 3D editing try-out's editor", () => {
+  it("stores two quick clicks, the second queued while the first is held open, each from the one before", async () => {
+    const t = await setup();
+    const gate = gateHydrogens(t);
+    click(t, 0);
+    await settle();
+    expect(gate.signals).toHaveLength(1);
+    click(t, 2);
+    await settle();
+    gate.open();
+    await until(t, () => adds(t) === 1);
+    // The second waits for the first one's record to come back in the molecule.
+    await idle(t, 5);
+    expect(adds(t)).toBe(1);
+    t.w.sync();
+    await until(t, () => adds(t) === 2);
+    t.w.sync();
+    const atoms = t.w.molecule().atoms;
+    expect(atoms).toHaveLength(5);
+    const bonded = (a: string, b: string) => t.w.molecule().bonds.some(bond => [bond.fromAtomId, bond.toAtomId].sort().join() === [a, b].sort().join());
+    expect(bonded("a", atoms[3]!.id) && bonded("c", atoms[4]!.id)).toBe(true);
+  }, 60_000);
+
+  it("drops a running edit, the clicks queued behind it and a held press at any other change of the document (finding 5)", async () => {
+    const other = chain(2, 300, "n");
+    const t = await setup({ others: [other] });
+    const gate = gateHydrogens(t);
+    click(t, 0);
+    await settle();
+    click(t, 2);
+    // Another object moves while the first edit runs; the molecule stays the very same object.
+    t.w.write(replaced(t.w.doc, { ...other, x: 310, atoms: other.atoms.map(each => ({ ...each, x: each.x + 10 })) }), "Move");
+    t.w.sync();
+    gate.open();
+    await idle(t);
+    expect(adds(t)).toBe(0);
+    expect(gate.signals[0]!.aborted).toBe(true);
+    // A press held across a change does nothing at its release.
+    const at = atom(t, 0);
+    expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+    t.w.write(replaced(t.w.doc, other), "Move back");
+    t.w.sync();
+    t.live.release(1, false, pointer(at.x, at.y));
+    await idle(t);
+    expect(adds(t)).toBe(0);
+    expect(t.w.molecule().atoms).toHaveLength(3);
+    // And the editor is ready again: the next click is stored.
+    click(t, 0);
+    await until(t, () => adds(t) === 1);
+  }, 60_000);
+
+  it("is ready again when its commit is undone before the record came back in the molecule (finding 6)", async () => {
+    const t = await setup();
+    click(t, 0);
+    await until(t, () => adds(t) === 1);
+    // Undo before the page drew the commit: the molecule the live model gets is the one it has, and it says nothing.
+    t.w.undo();
+    t.w.sync();
+    t.time.frame();
+    expect(t.w.molecule().atoms).toHaveLength(3);
+    click(t, 2);
+    await until(t, () => adds(t) === 2);
+    t.w.sync();
+    // Built on the undone document, not on the first edit.
+    expect(t.w.molecule().atoms).toHaveLength(4);
+    expect(t.w.molecule().bonds.some(bond => bond.fromAtomId === "c" || bond.toAtomId === "c")).toBe(true);
+  }, 60_000);
+
+  it("gives up a commit that stored nothing the molecule holds, refuses a refused commit and one that throws, then edits again", async () => {
+    const t = await setup();
+    t.w.refuse = true;
+    click(t, 0);
+    await idle(t);
+    expect(adds(t)).toBe(0);
+    t.w.refuse = false;
+    t.w.throwWith = "the window said no";
+    click(t, 0);
+    await until(t, () => t.statuses.some(status => status.includes("the window said no")));
+    expect(adds(t)).toBe(0);
+    t.w.throwWith = undefined;
+    // A commit the window takes but stores without the record: nothing ever comes back to wait for.
+    const commit = t.w.commit.bind(t.w);
+    t.w.commit = (update, label, structure, check) => commit(current => {
+      const next = update(current);
+      const molecule = next.pages[0]!.objects.find(object => object.id === "m") as MoleculeObject;
+      return replaced(next, withoutModel3d(molecule));
+    }, label, structure, () => undefined);
+    click(t, 0);
+    await until(t, () => adds(t) === 1);
+    t.w.commit = commit;
+    t.w.undo();
+    t.w.sync();
+    click(t, 0);
+    await until(t, () => adds(t) === 2);
+  }, 60_000);
+
+  it("stores a drawing moved back onto the page with every other object its very self (finding 1)", async () => {
+    const other = chain(2, 300, "n");
+    const t = await setup({ molecule: chain(3, 4), others: [other] });
+    const was = t.w.molecule().atoms[0]!.x;
+    click(t, 0);
+    await until(t, () => adds(t) === 1);
+    const molecule = t.w.molecule();
+    expect(molecule.atoms).toHaveLength(4);
+    expect(molecule.x).toBeGreaterThanOrEqual(0);
+    // The growth went past the edge and the drawing moved back: the old atoms moved with it.
+    expect(molecule.atoms[0]!.x).toBeGreaterThan(was);
+    expect(t.w.object("n")).toBe(other);
+  }, 60_000);
+
+  it("refuses a move back onto the page that takes a mark along, and a final document that changes another object (finding 1)", async () => {
+    const lonePair: ElectronMarkObject = {
+      id: "lp", type: "electron-mark", markKind: "lone-pair", anchor: { kind: "atom", objectId: "m", atomId: "a" },
+      atomAssociation: "explicit", x: 0, y: 104, width: 12, height: 12, rotation: 0, style: {}
+    };
+    const t = await setup({ molecule: chain(3, 4), others: [lonePair] });
+    const before = JSON.stringify(t.w.doc);
+    click(t, 0);
+    await until(t, () => t.statuses.some(status => status.includes("would move other objects too")));
+    expect(JSON.stringify(t.w.doc)).toBe(before);
+
+    const other = chain(2, 300, "n");
+    const u = await setup({ molecule: chain(3, 4), others: [other] });
+    u.w.tweak = final => replaced(final, { ...other, style: { color: "#ff0000" } } as MoleculeObject);
+    click(u, 0);
+    await until(u, () => u.statuses.some(status => status.includes("change n")));
+    expect(adds(u)).toBe(0);
+    expect(u.w.object("n")).toBe(other);
+  }, 60_000);
+
+  it("refuses a drawing that can't fit the page even when moved back onto it (finding 11)", async () => {
+    const molecule = chain(6, 4);
+    const t = await setup({ molecule, page: { width: molecule.width + 12, height: 400 } });
+    const before = JSON.stringify(t.w.doc);
+    click(t, 0);
+    await until(t, () => t.statuses.some(status => status.includes("bigger than the page")));
+    expect(JSON.stringify(t.w.doc)).toBe(before);
+  }, 60_000);
+
+  it("refuses to edit when another object has the molecule's id, and a final document that adds one (finding 2)", async () => {
+    const twin = { ...chain(2, 300), id: "m" };
+    const t = await setup({ others: [twin] });
+    const before = JSON.stringify(t.w.doc);
+    click(t, 0);
+    await until(t, () => t.statuses.some(status => status.includes("same id")));
+    expect(JSON.stringify(t.w.doc)).toBe(before);
+
+    const u = await setup();
+    u.w.tweak = final => ({ ...final, pages: [{ ...final.pages[0]!, objects: [...final.pages[0]!.objects, twin] }] });
+    click(u, 0);
+    await until(u, () => u.statuses.some(status => status.includes("same id")));
+    expect(adds(u)).toBe(0);
+  }, 60_000);
+
+  it("refuses, in words, a stored record whose atoms are in another order than the drawing's (findings 7 and 9)", async () => {
+    const t = await setup();
+    const read = readModel3d(t.w.molecule());
+    if (read.status !== "current") throw new Error("no record");
+    // The first two atoms exchanged, every index that points at them with them.
+    const record = structuredClone(read.model) as Model3dRecordV1;
+    const swap = (i: number) => i === 0 ? 1 : i === 1 ? 0 : i;
+    [record.atoms[0], record.atoms[1]] = [record.atoms[1]!, record.atoms[0]!];
+    record.atoms = record.atoms.map(each => each.parent === undefined ? each : { ...each, parent: swap(each.parent) });
+    record.bonds = record.bonds.map(([a, b, order]) => [swap(a), swap(b), order]);
+    record.coords3d = record.atoms.flatMap((_, i) => read.model.coords3d.slice(3 * swap(i), 3 * swap(i) + 3));
+    record.updatedAt = "2026-12-27T09:00:00.000Z";
+    t.w.write(replaced(t.w.doc, withModel3d(t.w.molecule(), record)), "Elsewhere");
+    expect(readModel3d(t.w.molecule()).status).toBe("current");
+    t.w.sync();
+    t.time.frame();
+    const before = JSON.stringify(t.w.doc);
+    click(t, 1);
+    await idle(t);
+    expect(JSON.stringify(t.w.doc)).toBe(before);
+    expect(t.statuses.at(-1)).toContain("atoms in another order");
+  }, 60_000);
+
+  it("takes a click while the last edit still settles on the screen: the settle stops at the press (finding 9)", async () => {
+    const t = await setup();
+    // A record from an edit that was not at rest when stored: it settles on in the live model.
+    await landForeign(t);
+    await settle();
+    t.time.frame();
+    const session = t.sessions.at(-1)!;
+    expect(session.calls).toContain("optimize");
+    expect(t.host.atRest()).toBeUndefined();
+    click(t, 0);
+    expect(session.calls.at(-1)).toBe("cancel");
+    await until(t, () => adds(t) === 1);
+  }, 60_000);
+
+  it("settles on only in the opening a landing asked for, never in a later one (finding 8)", async () => {
+    let gate: Promise<void> | undefined;
+    const t = await setup({ openWait: () => gate });
+    let open!: () => void;
+    gate = new Promise(resolve => { open = resolve; });
+    await landForeign(t);
+    // Undo before the session that was to settle on opens; then the Select tool, and a quick click on an atom.
+    t.w.undo();
+    t.w.sync();
+    t.live.setEditor(undefined);
+    t.time.frame();
+    const at = atom(t, 0);
+    expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+    t.live.release(1);
+    const count = t.sessions.length;
+    open();
+    gate = undefined;
+    await settle();
+    t.time.frame();
+    expect(t.sessions.length).toBeGreaterThan(count);
+    for (const session of t.sessions.slice(count)) expect(session.calls).not.toContain("optimize");
+  }, 60_000);
+
+  describe("drags", () => {
+    /** Holds atom `from` and brings it at atom `to` from `side`, snapping 10 px away; where the pointer is then. */
+    async function snapOnto(t: T, from: number, to: number, side: { x: number; y: number }) {
+      const [held, target] = [atom(t, from), atom(t, to)];
+      expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+      t.live.move(pointer(target.x + side.x * 40, target.y + side.y * 40));
+      t.time.frame();
+      expect(t.drawing.last()!.edit?.bond).toBeUndefined();
+      const at = { x: target.x + side.x * 10, y: target.y + side.y * 10 };
+      t.live.move(pointer(at.x, at.y));
+      t.time.frame();
+      t.time.frame(200);
+      expect(t.drawing.last()!.edit?.bond).toBeDefined();
+      return { target, at };
+    }
+
+    it("acts where the pointer is let go: a far release with no move between is a drag, not a click (finding 3)", async () => {
+      const t = await setup();
+      stub.moveAtom = goesBack;
+      const at = atom(t, 0);
+      expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      t.live.release(1, false, pointer(at.x - 40, at.y));
+      await idle(t);
+      expect(stub.moveCalls).toHaveLength(1);
+      expect(adds(t)).toBe(0);
+    }, 60_000);
+
+    it("closes no ring for a release outside the snap, nor for a snap first made at the release (finding 3)", async () => {
+      const t = await setup({ molecule: chain(5) });
+      stub.moveAtom = goesBack;
+      stub.closeRing = standInClose;
+      const { target } = await snapOnto(t, 0, 3, { x: 0, y: 1 });
+      // Let go far away without a move between: no ring.
+      t.live.release(1, false, pointer(target.x, target.y + 60));
+      await idle(t);
+      expect(stub.closeCalls).toHaveLength(0);
+      expect(stub.moveCalls).toHaveLength(1);
+
+      // Near, not snapped, then let go on the atom: the snap would first happen at the release, never seen.
+      const held = atom(t, 0);
+      expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+      t.live.move(pointer(target.x, target.y + 40));
+      t.time.frame();
+      t.live.release(1, false, pointer(target.x, target.y));
+      await idle(t);
+      expect(stub.closeCalls).toHaveLength(0);
+      expect(stub.moveCalls).toHaveLength(1);
+      expect(t.statuses.at(-1)).toContain("until it snaps");
+      expect(t.w.molecule().bonds).toHaveLength(4);
+    }, 60_000);
+
+    it("snaps on the side the atom came from, and the two hydrogens lit are the two that leave (finding 12)", async () => {
+      const t = await setup({ molecule: chain(5) });
+      stub.closeRing = standInClose;
+      const model = (t.live as unknown as { model: { settings: Record<string, unknown> } }).model;
+      model.settings = { ...model.settings, hydrogens: "all" };
+      t.time.frame();
+      const start = atom(t, 0);
+      const { target, at } = await snapOnto(t, 0, 3, { x: 1, y: 0 });
+      // The held atom started left of its target and came at it from the right: it stands on the right.
+      expect(start.x).toBeLessThan(target.x);
+      expect(atom(t, 0).x).toBeGreaterThan(target.x + 5);
+      const picture = t.drawing.last()!;
+      const lit = (picture.edit?.rings ?? []).filter(ring => !ring.held).map(ring => ({ x: ring.x, y: ring.y }));
+      expect(lit).toHaveLength(2);
+      t.live.release(1, false, pointer(at.x, at.y));
+      await until(t, () => stub.closeCalls.length === 1);
+      const { hydrogens, molecule } = stub.closeCalls[0]!;
+      const n = molecule.atoms.length;
+      const leaving = hydrogens.map(h => drawnIn(picture, n + h));
+      expect(leaving.map(({ x, y }) => `${x.toFixed(6)} ${y.toFixed(6)}`).sort())
+        .toEqual(lit.map(({ x, y }) => `${x.toFixed(6)} ${y.toFixed(6)}`).sort());
+    }, 60_000);
+  });
+
+  describe("going away while an edit is under way", () => {
+    const nothingLeft = async (t: T) => {
+      await idle(t, 60);
+      expect(t.time.waiting()).toBe(0);
+      expect(t.fakes.every(fake => fake.stopped)).toBe(true);
+    };
+
+    it("with a job running: another tool, or the model closed (tab, panel, unmount)", async () => {
+      for (const end of ["tool", "dispose"] as const) {
+        const t = await setup();
+        const gate = gateHydrogens(t);
+        click(t, 0);
+        await settle();
+        if (end === "tool") t.live.setEditor(undefined);
+        else t.live.dispose();
+        expect(gate.signals[0]!.aborted).toBe(true);
+        gate.open();
+        await nothingLeft(t);
+        expect(adds(t)).toBe(0);
+        if (end === "dispose") expect(t.sessions.every(session => session.closed)).toBe(true);
+      }
+    }, 60_000);
+
+    it("with a landing waiting for its record, and with a settle under way", async () => {
+      for (const end of ["tool", "dispose"] as const) {
+        const t = await setup();
+        click(t, 0);
+        await until(t, () => adds(t) === 1);
+        if (end === "tool") t.live.setEditor(undefined);
+        else t.live.dispose();
+        t.w.sync();
+        await nothingLeft(t);
+        if (end === "dispose") expect(t.sessions.every(session => session.closed)).toBe(true);
+      }
+      const t = await setup();
+      await landForeign(t);
+      await settle();
+      t.time.frame();
+      expect(t.sessions.at(-1)!.calls).toContain("optimize");
+      t.live.dispose();
+      await nothingLeft(t);
+      expect(t.sessions.every(session => session.closed)).toBe(true);
+    }, 60_000);
+  });
+});

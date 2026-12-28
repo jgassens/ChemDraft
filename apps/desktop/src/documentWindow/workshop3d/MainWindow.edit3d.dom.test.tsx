@@ -36,6 +36,7 @@ const host = vi.hoisted(() => ({
   drawnWith: [] as number[],
   atomCount: undefined as undefined | (() => number),
   tools: undefined as EditTools | undefined,
+  fakes: [] as ReturnType<typeof fakeTools>["fakes"],
   closeRing: undefined as undefined | ((input: Parameters<typeof CloseRing>[0]) => ReturnType<typeof CloseRing>),
   moveAtom: undefined as undefined | ((input: Parameters<typeof MoveAtom>[0]) => ReturnType<typeof MoveAtom>),
   closeCalls: [] as Parameters<typeof CloseRing>[0][],
@@ -174,7 +175,9 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     host.atomCount = undefined;
     host.closeCalls.length = host.moveCalls.length = 0;
     host.closeRing = host.moveAtom = undefined;
-    host.tools = fakeTools().tools;
+    const made = fakeTools();
+    host.tools = made.tools;
+    host.fakes = made.fakes;
     actEnvironment = { had: "IS_REACT_ACT_ENVIRONMENT" in globalThis, value: (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT };
     (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = true;
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
@@ -522,6 +525,44 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     expect(object().bonds).toHaveLength(3);
     expect(await undoLabel()).toContain("Add atom in 3D");
     expect(digits()).toBe(before);
+  });
+
+  it("changes only the model's molecule for a click on the model over another molecule's drawing", async () => {
+    const base = drawing();
+    const under = chain(2);
+    const other: MoleculeObject = {
+      ...under, id: "n", atoms: under.atoms.map(each => ({ ...each, id: `n${each.id}`, y: each.y + 2 })),
+      bonds: [{ id: "nab", fromAtomId: "na", toAtomId: "nb", order: "single" }]
+    };
+    // Behind the model: drawn first. (One drawn after it covers the model there, and the page takes the press.)
+    await mount({ ...base, pages: [{ ...base.pages[0]!, objects: [other, ...base.pages[0]!.objects] }] });
+    await openWorkshop();
+    const otherBefore = JSON.stringify(snapshot().pages[0]!.objects.find(each => each.id === "n"));
+    await click(atom(0));
+    await until(() => object().atoms.length === 4);
+    expect(snapshot().pages[0]!.objects).toHaveLength(2);
+    expect(JSON.stringify(snapshot().pages[0]!.objects.find(each => each.id === "n"))).toBe(otherBefore);
+    expect(await undoLabel()).toContain("Add atom in 3D");
+  });
+
+  it("leaves no engine session, abort or frame behind when the window goes while an edit runs", async () => {
+    await mount();
+    await openWorkshop();
+    const tools = host.tools!;
+    const place = tools.placeHydrogens!;
+    const signals: AbortSignal[] = [];
+    let open!: () => void;
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    tools.placeHydrogens = async (molfile, shape, signal) => { signals.push(signal); await gate; return place(molfile, shape, signal); };
+    await click(atom(0));
+    await act(async () => { await settle(); });
+    expect(signals).toHaveLength(1);
+    await act(async () => root.render(createElement("div")));
+    expect(signals[0]!.aborted).toBe(true);
+    await act(async () => { open(); await settle(); frames(); await settle(); });
+    expect(host.sessions.every(session => session.closed)).toBe(true);
+    expect(host.times.every(time => time.waiting() === 0)).toBe(true);
+    expect(host.fakes.every(fake => fake.stopped)).toBe(true);
   });
 
   it("lights the atom under the pointer at the release, not the one pressed, once a drag ends", async () => {
