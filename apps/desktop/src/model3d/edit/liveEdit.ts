@@ -86,13 +86,19 @@ interface Drag {
   /** The snap target drawn in a frame since the snap last changed: only a snap that was seen closes a ring. */
   shownSnap?: number;
 }
-interface Held { pointerId: number; press: LivePoint; latest: LivePoint; atom: number; click?: Click; dragged: boolean; drag?: Drag | string }
+/**
+ * `atom`: what the press hit, read in what was painted: a drawn atom by id, or one of the hydrogens; record atom
+ * `atom` where no model could be read, read when used.
+ */
+interface Held { pointerId: number; press: LivePoint; latest: LivePoint; atom: { atomId: string } | { hydrogen: true } | { atom: number }; click?: Click; dragged: boolean; drag?: Drag | string }
 /** A commit waiting for `record` to come back in the molecule `id`; `document`: the window's right after the commit. */
 interface Waiting { record: Model3dRecordV1; id: string; document?: ChemDraftDocument; follow: (click: Click) => Click }
 interface View { molecule: MoleculeObject; topology: LiveTopology; shape: LiveShape; layout: Model3DLayout; projection: Model3DProjection }
 
 const live = (shape: EditShape): LiveShape => ({ drawn: shape.drawn, hydrogens: shape.hydrogens, hydrogenParents: shape.hydrogenParents, hiddenHydrogens: [] });
 const edit = ({ drawn, hydrogens, hydrogenParents }: LiveShape): EditShape => ({ drawn, hydrogens, hydrogenParents });
+/** The model at rest that `picture` stands on, as a picture. */
+const under = ({ rest, camera }: Picture): Picture => ({ rest, camera, molecule: rest.molecule, topology: rest.topology, shape: rest.shape });
 const point = (v: Vec3) => ({ x: v[0], y: v[1], z: v[2] });
 const own = (shape: LiveShape, index: number) => shape.hydrogenParents.flatMap((parent, h) => parent === index ? [h] : []);
 const numbering = (molecule: MoleculeObject, shape: { hydrogenParents: readonly number[] }): Numbering =>
@@ -113,6 +119,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private queue: Click[] = [];
   private seen?: { layout: Model3DLayout; view?: View };
   /**
+   * What was painted last, which a press hits in until the next paint: the picture (none: the model's own), and the
+   * renumbering of an edit that landed since.
+   */
+  private painted?: { layout: Model3DLayout; picture?: Picture; follow?: (click: Click) => Click };
+  /**
    * The status line's count of writes (`statusSerial`) right after this editor said a refusal: an edit that lands with
    * nothing to say clears it, if nothing was written since.
    */
@@ -130,11 +141,15 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (!this.busy()) this.base = this.options.document();
     // A settle on the screen stops here, so that the press reads the shape as it is drawn now and a drag starts from it.
     this.host.stopSettling();
-    const view = this.view();
-    // While a commit comes back, the picture may still be in the numbering before it: read into the new one.
+    // The atom hit in what was painted, read in it: an edit started or landed since is not on the screen yet.
+    const view = this.paintedView();
     const click = view && this.clickOf(view, atom, pointer);
-    this.held = { pointerId: pointer.pointerId, press: pointer, latest: pointer, atom, dragged: false,
-      ...(click ? { click: this.waiting ? this.waiting.follow(click) : click } : {}) };
+    const engine = view?.topology.engineAtom[atom];
+    // Read in a numbering before a landed edit, it follows into the new one.
+    const follow = this.waiting?.follow ?? this.painted?.follow;
+    this.held = { pointerId: pointer.pointerId, press: pointer, latest: pointer, dragged: false,
+      atom: !view || engine === undefined ? { atom } : engine < view.topology.drawnCount ? { atomId: view.molecule.atoms[engine]!.id } : { hydrogen: true },
+      ...(click ? { click: follow ? follow(click) : click } : {}) };
     return true;
   }
 
@@ -159,7 +174,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       if (typeof drag === "object") this.picture = undefined;
     } else if (!held.dragged) {
       // A press while the model moves waits for it to be still, as a click behind an edit waits for that one.
-      const click = held.click ?? (this.whyNoView() === STILL_MOVING ? { atom: held.atom } : undefined);
+      const click = held.click ?? ("atom" in held.atom && this.whyNoView() === STILL_MOVING ? held.atom : undefined);
       if (click) {
         this.queue.push(click);
         this.next();
@@ -221,8 +236,13 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const waiting = this.waiting;
     if (waiting) {
       this.waiting = undefined;
-      this.picture = undefined;
       if (!landed) this.host.land(undefined);
+      // Until the next paint a press hits what was painted: the picture going now, or the model under it, as it was.
+      const { painted, picture } = this;
+      if (landed && painted) {
+        this.painted = { ...painted, follow: waiting.follow, ...(!painted.picture && picture ? { picture: under(picture) } : {}) };
+      }
+      this.picture = undefined;
     }
     if (landed) {
       // The next queued click starts from what this edit stored.
@@ -270,6 +290,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       moving = true;
     }
     const layout = layoutOf(picture, coords);
+    this.painted = { layout, picture: { ...picture, shape } };
     const job = this.job;
     if (job && !job.framed && picture.molecule !== job.molecule) {
       job.framed = true;
@@ -279,6 +300,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   marks(layout: Model3DLayout): LiveModel3dEditMarks | undefined {
+    // Every paint comes here: one `frame` gave nothing for is the model's own.
+    if (this.painted?.layout !== layout) this.painted = { layout };
     const drag = this.held?.drag;
     if (typeof drag === "object") return this.dragMarks(drag, layout);
     if (this.held || this.picture || this.job || !this.hovered) return undefined;
@@ -422,7 +445,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (typeof ready === "string") return editStatus("move", ready);
     const { rest, camera } = ready;
     const n = rest.topology.drawnCount;
-    const index = rest.topology.engineAtom[held.atom];
+    const pressed = held.atom;
+    // The atom pressed, found again in the model now: an edit may have landed while it was held.
+    if ("hydrogen" in pressed) return "Drag the atom itself, not one of its hydrogens.";
+    const index = "atomId" in pressed ? rest.molecule.atoms.findIndex(atom => atom.id === pressed.atomId) : rest.topology.engineAtom[pressed.atom];
+    if (index === -1) return editStatus("move", "the atom is gone");
     if (index === undefined || index >= n) return "Drag the atom itself, not one of its hydrogens.";
     const projection = cameraProjection(camera, rest.settings);
     const full = whole(rest.shape);
@@ -766,6 +793,19 @@ export class LiveEdit3d implements LiveModel3dEditor {
       offset = { x: offset.x + shift.x, y: offset.y + shift.y };
     }
     return { ...rest.place, offset };
+  }
+
+  /**
+   * What was painted last: its picture; or the model's own, which a picture put in place since stands on (`rest`);
+   * the model as it is now when nothing was painted.
+   */
+  private paintedView(): View | undefined {
+    const painted = this.painted;
+    if (!painted) return this.view();
+    const picture = painted.picture ?? this.picture;
+    if (!picture) return this.view(painted.layout);
+    const shown = painted.picture ?? under(picture);
+    return { ...shown, layout: painted.layout, projection: cameraProjection(shown.camera, shown.rest.settings) };
   }
 
   /** The model as it is now and the camera it is drawn with: the picture's, or the model's own at rest. */

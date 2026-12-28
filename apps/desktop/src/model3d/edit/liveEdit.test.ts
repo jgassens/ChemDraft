@@ -735,6 +735,81 @@ describe("the 3D editing try-out's editor", () => {
       expect(second.shape.hydrogenParents[second.place!]).toBe(1);
     }, 60_000);
 
+    /** The added hydrogens of drawn atom `index` in the model at rest. */
+    const ownAtRest = (t: T, index: number) => t.host.atRest()!.shape.hydrogenParents.flatMap((parent, h) => parent === index ? [h] : []);
+
+    // A hydrogen of another atom, and another hydrogen of the atom whose hydrogen it would be read as in the picture.
+    it.each([["of another atom", 1, 0], ["of the same atom", 0, 1]] as const)(
+      "reads a press on a hydrogen %s made after the new carbon's picture is put in place, before it is painted, in what was painted (press 1)",
+      async (_, index, nth) => {
+        const t = await withHydrogens();
+        const n = 3;
+        const pressed = ownAtRest(t, index)[nth]!;
+        // The edit ahead takes a hydrogen of the last atom, after the one pressed: in the picture the new carbon comes
+        // before the hydrogens and that one is gone, so the record atom pressed is another there.
+        const first = ownAtRest(t, 2)[0]!;
+        expect(first).toBeGreaterThan(pressed);
+        stub.growCarbon = async (input, actual) => stub.growCalls.length > 1 ? actual(input) : actual({ ...input, onStart: start => {
+          input.onStart?.(start);
+          // The picture is in place; the page still shows the model before it.
+          click(t, n + pressed);
+        } });
+        click(t, n + first);
+        await until(t, () => adds(t) === 1);
+        t.w.sync();
+        await until(t, () => adds(t) === 2);
+        expect(stub.growCalls[0]!.place).toBe(first);
+        const second = stub.growCalls[1]!;
+        expect(second.atomId).toBe("abc"[index]);
+        expect(second.place).toBe(pressed);
+        expect(second.shape.hydrogenParents[second.place!]).toBe(index);
+      }, 60_000);
+
+    it("reads a press made after the commit came back, with no frame since the edit started, in what was painted (press 1)", async () => {
+      const t = await withHydrogens();
+      const n = 3;
+      const pressed = ownAtRest(t, 0)[1]!;
+      const first = ownAtRest(t, 2)[0]!;
+      let started = false;
+      stub.growCarbon = async (input, actual) => stub.growCalls.length > 1 ? actual(input)
+        : actual({ ...input, onStart: start => { input.onStart?.(start); started = true; } });
+      click(t, n + first);
+      // No frame from here on: the page shows the model before the edit.
+      for (let round = 0; round < 300 && adds(t) === 0; round += 1) await settle();
+      expect(started).toBe(true);
+      expect(adds(t)).toBe(1);
+      t.w.sync();
+      expect(t.host.molecule().atoms).toHaveLength(4);
+      click(t, n + pressed);
+      await until(t, () => adds(t) === 2);
+      const second = stub.growCalls[1]!;
+      expect(second.atomId).toBe("a");
+      expect(second.place).toBe(pressed);
+      expect(second.shape.hydrogenParents[second.place!]).toBe(0);
+    }, 60_000);
+
+    it("refuses to drag a hydrogen pressed and held while the edit ahead lands, whose number is then the new carbon's (press 2)", async () => {
+      const t = await withHydrogens();
+      stub.moveAtom = goesBack;
+      const gate = gateHydrogens(t);
+      click(t, 2);
+      await settle();
+      // The first hydrogen: once the new carbon has landed, record atom 3 is that carbon.
+      const at = atom(t, 3);
+      t.live.hoverAt(pointer(at.x, at.y));
+      expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      gate.open();
+      await until(t, () => adds(t) === 1);
+      t.w.sync();
+      await until(t, () => t.host.atRest()?.molecule.atoms.length === 4);
+      t.live.move(pointer(at.x + 40, at.y));
+      t.live.release(1, false, pointer(at.x + 40, at.y));
+      await idle(t);
+      expect(stub.moveCalls).toHaveLength(0);
+      expect(t.statuses.at(-1)).toBe("Drag the atom itself, not one of its hydrogens.");
+      expect(adds(t)).toBe(1);
+    }, 60_000);
+
     it("drops a press held on the picture of an edit that is then refused: that molecule never came to be (A)", async () => {
       const t = await withHydrogens();
       let refuse!: () => void;
@@ -977,6 +1052,50 @@ describe("the 3D editing try-out's editor", () => {
       const call = stub.growCalls[0]!;
       expect(call.molecule.bonds).toHaveLength(4);
       expect(call.place).toBe(pressed);
+    }, 60_000);
+
+    /** A carbon growing on the last atom, held until its hydrogens are placed while atom `index` is pressed; where. */
+    async function holdThroughLanding(t: T, index: number) {
+      const gate = gateHydrogens(t);
+      click(t, 4);
+      await settle();
+      const held = atom(t, index);
+      t.live.hoverAt(pointer(held.x, held.y));
+      expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+      gate.open();
+      await until(t, () => adds(t) === 1);
+      t.w.sync();
+      await until(t, () => t.host.atRest()?.molecule.atoms.length === 6);
+      return held;
+    }
+
+    it("moves the atom pressed and held while the edit ahead lands (press 2)", async () => {
+      const t = await setup({ molecule: chain(5) });
+      stub.moveAtom = goesBack;
+      const held = await holdThroughLanding(t, 1);
+      t.live.move(pointer(held.x, held.y - 40));
+      t.time.frame();
+      t.live.release(1, false, pointer(held.x, held.y - 40));
+      await until(t, () => stub.moveCalls.length === 1);
+      expect(stub.moveCalls[0]!.atomId).toBe("b");
+      expect(stub.moveCalls[0]!.molecule.atoms).toHaveLength(6);
+    }, 60_000);
+
+    it("closes a ring from the atom pressed and held while the edit ahead lands (press 2)", async () => {
+      const t = await setup({ molecule: chain(5) });
+      stub.closeRing = standInClose;
+      await holdThroughLanding(t, 0);
+      const target = atom(t, 3);
+      t.live.move(pointer(target.x + 40, target.y));
+      t.time.frame();
+      const at = { x: target.x + 10, y: target.y };
+      t.live.move(pointer(at.x, at.y));
+      t.time.frame();
+      t.time.frame(200);
+      expect(t.drawing.last()!.edit?.bond).toBeDefined();
+      t.live.release(1, false, pointer(at.x, at.y));
+      await until(t, () => stub.closeCalls.length === 1);
+      expect([stub.closeCalls[0]!.fromAtomId, stub.closeCalls[0]!.toAtomId]).toEqual(["a", "d"]);
     }, 60_000);
 
     it("lets go of the second target's lit pair when the snap goes from one target to another in one drag", async () => {
