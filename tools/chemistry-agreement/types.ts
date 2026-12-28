@@ -25,6 +25,8 @@ export interface DrawingRow {
   readonly smilesRoute?: SmilesRoute;
   /** Bonds expected in CDXML and CDX, written by hand in exported atom-position notation. */
   readonly fileBonds?: readonly string[];
+  /** One-based expected-atom positions whose unusual valence is deliberate. */
+  readonly valenceFaultAtoms?: readonly number[];
 }
 
 export type SmilesRoute = "RDKit" | "native" | "stored" | "arrow";

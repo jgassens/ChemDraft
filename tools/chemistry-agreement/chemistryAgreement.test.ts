@@ -3,10 +3,11 @@ import { exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-comp
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { nativeAtomOpenValenceCount, nativeBondOrderResolution, nativeOpenValenceCount } from "@chemdraft/layout-engine";
 import { answerText, assertAgreement } from "./compare";
+import { assertExpectationConsistency } from "./expectationGuard";
 import {
   ELEMENT_MEASUREMENT_GAPS, ELEMENT_METAL_MEASUREMENT_GAPS, FILE_BOND_GAPS, KNOWN_GAPS, METAL_MEASUREMENT_GAPS, PRESENTATION_GAPS
 } from "./knownGaps";
-import { readRow, writtenMolfile } from "./readers";
+import { readRow, valenceBadges, writtenMolfile } from "./readers";
 import { rawCdxBondOrder } from "./rawCdx";
 import { buildRows } from "./rows";
 import type { ChemicalAnswer, ReaderAnswer, ReaderId, RowAnswers } from "./types";
@@ -72,6 +73,10 @@ describe("chemistry agreement", () => {
       [ELEMENT_MEASUREMENT_GAPS, ELEMENT_METAL_MEASUREMENT_GAPS, METAL_MEASUREMENT_GAPS]);
   });
 
+  it("checks the hand-written atoms and bonds without a product reader", () => {
+    assertExpectationConsistency(answers.map(({ row: source }) => source));
+  });
+
   it("fills P, S, As and Se to the valence the engine fills them to, at every charge, bond sum and radical count", async () => {
     const pad = (value: number) => String(value).padStart(3), at = (value: number) => value.toFixed(4).padStart(10);
     // Once with carbon on every bond, once with palladium on the first: the drawing's own count for that atom.
@@ -117,9 +122,38 @@ describe("chemistry agreement", () => {
       ["COCH3", "C4H9O: CH3 C CH3 O CH3"]] as const) {
       const source = row(`typed ${label} in a chain`).row;
       expect(source.expected).toBe(expected);
-      expect(source.fileBonds).toEqual(["1-2:1", "1-3:1", "2-4:2", "2-5:1"]);
+      expect(source.fileBonds).toEqual(["1-2:1", "2-3:1", "2-4:2", "2-5:1"]);
+      expect(source.badges).toEqual(["atom_002: C has unsupported valence 5."]);
       expect(source.warnings).toMatchObject({ V2000: "C2 has unsupported valence 5.", V3000: "C2 has unsupported valence 5." });
     }
+  });
+
+  it("states the expanded four-bond nitrogen and boron chain faults", () => {
+    for (const [label, expected, diagnostic] of [
+      ["N(CH3)2", "C4H12N: CH3 N CH3 CH3 CH3", "N has charge 0, expected 1 for valence 4."],
+      ["B(OH)2", "C2H8BO2: CH3 B CH3 OH OH", "B has charge 0, expected -1 for valence 4."]
+    ] as const) {
+      const source = row(`typed ${label} in a chain`).row;
+      expect(source.expected).toBe(expected);
+      expect(source.fileBonds).toEqual(["1-2:1", "2-3:1", "2-4:1", "2-5:1"]);
+      expect(source.badges).toEqual([`atom_002: ${diagnostic}`]);
+      expect(source.valenceFaultAtoms).toEqual([2]);
+    }
+    expect(row("typed Foo in a chain").row.badges).toEqual(["atom_002: Foo isn't an element or a known group."]);
+  });
+
+  it("self-check: the expectation guard rejects the old carbonyl bond list", () => {
+    const source = row("typed CONH2 in a chain").row;
+    expect(() => assertExpectationConsistency([{ ...source, fileBonds: ["1-2:1", "1-3:1", "2-4:2", "2-5:1"] }]))
+      .toThrow(/atom 1 \(CH3\) has valence 5/);
+  });
+
+  it("does not count a suppressed valence badge", () => {
+    const source = row("carbon with five bonds").row;
+    expect(valenceBadges(source.molecule)).toEqual(source.badges);
+    const suppressed = { ...source.molecule, atoms: source.molecule.atoms.map((atom) =>
+      atom.id === "x" ? { ...atom, warningSuppressed: true as const } : atom) };
+    expect(valenceBadges(suppressed)).toEqual([]);
   });
 
   it("keeps an imported closed group's members and attachment through visible export", () => {

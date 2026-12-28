@@ -362,10 +362,14 @@ async function answered(read: () => ReaderAnswer | Promise<ReaderAnswer>): Promi
   }
 }
 
+export function valenceBadges(molecule: MoleculeObject): string[] {
+  return nativeMoleculeInvalidAtomStates(molecule)
+    .filter((state) => !state.warningSuppressed).map((state) => `${state.atomId}: ${state.invalidReason}`);
+}
+
 export async function readRow(row: DrawingRow, engine: RdkitMinimalModule): Promise<RowAnswers> {
   const expanded = expandNativeMoleculeLabelGroups(row.molecule);
-  return { row, badges: nativeMoleculeInvalidAtomStates(row.molecule)
-    .filter((state) => !state.warningSuppressed).map((state) => `${state.atomId}: ${state.invalidReason}`),
+  return { row, badges: valenceBadges(row.molecule),
     unreadable: nativeMoleculeUnspellableLabels(row.molecule), labelProblems: labelProblems(row),
     answers: {
       canvas: canvasAnswer(row, expanded),

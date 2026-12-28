@@ -47,7 +47,7 @@ const ONE_ATOM = ["OH", "HO", "NH2", "SH", "CH3", "NH", "O-", "NH3+"];
 function typedLabelGaps([label, onOneBond, inChain]: typeof TYPED[number]): KnownGap[] {
   return [false, true].flatMap((chain) => {
     const row = `typed ${label} ${chain ? "in a chain" : "on one bond"}`, rest = chain ? "C2H6" : "CH3", end = chain ? " CH3" : "";
-    const corrected = chain ? ["CONH2", "COCH3"].includes(label) : ["N(CH3)2", "B(OH)2"].includes(label);
+    const corrected = chain ? ["CONH2", "COCH3", "N(CH3)2", "B(OH)2"].includes(label) : ["N(CH3)2", "B(OH)2"].includes(label);
     const date = corrected ? REVIEW_DATE : DATE;
     const file = (reader: ReaderId, node: string, notices = "") =>
       gap(row, [reader], `${rest}: CH3? ${node}${chain ? " CH3?" : ""}${notices && `; ${notices}`}`, LABEL_TEXT, {}, date);
@@ -66,10 +66,11 @@ function typedLabelGaps([label, onOneBond, inChain]: typeof TYPED[number]): Know
       V2000: molfile, V3000: molfile
     }, date), ...gap(row, ["analysis molfile"], `${rest}[1*]: CH3 1*${end}`, PLACEHOLDER, {}, date)];
     if (!corrected) return [...files, ...engine];
-    const canvasFormula = chain ? label === "CONH2" ? "C3H8NO" : "C4H9O" : "CH3";
+    const canvasFormula = chain ? label === "CONH2" ? "C3H8NO" : label === "COCH3" ? "C4H9O" : rest : "CH3";
     return [...files, ...engine,
       ...gap(row, ["canvas"], `${canvasFormula}: CH3 *${end}`, PLACEHOLDER, {}, date),
-      ...chain ? [] : gap(row, ["stored record"], "CH3; charge 0; radicals 0", PLACEHOLDER, {}, date)];
+      ...chain && ["CONH2", "COCH3"].includes(label) ? []
+        : gap(row, ["stored record"], `${rest}; charge 0; radicals 0`, PLACEHOLDER, {}, date)];
   });
 }
 
@@ -221,11 +222,13 @@ export const PRESENTATION_GAPS: readonly PresentationGap[] = [
       "The carbonyl carbon has five bonds, but the unresolved label hides it from the valence badge."),
     presentation(`typed ${label} in a chain`, "unreadable", [label], PLACEHOLDER)
   ]),
-  ...(["N(CH3)2", "B(OH)2"] as const).flatMap((label) => [
-    presentation(`typed ${label} on one bond`, "badges", [`atom_002: ${label} isn't an element or a known group.`],
-      "This ordinary trivalent centre gets a valence badge because its typed group is not expanded."),
-    presentation(`typed ${label} on one bond`, "unreadable", [label], PLACEHOLDER)
-  ]),
+  ...(["N(CH3)2", "B(OH)2"] as const).flatMap((label) => [false, true].flatMap((chain) => [
+    presentation(`typed ${label} ${chain ? "in a chain" : "on one bond"}`, "badges",
+      [`atom_002: ${label} isn't an element or a known group.`], chain
+        ? "The four-bond centre's valence fault is hidden by the unresolved label."
+        : "This ordinary trivalent centre gets a valence badge because its typed group is not expanded."),
+    presentation(`typed ${label} ${chain ? "in a chain" : "on one bond"}`, "unreadable", [label], PLACEHOLDER)
+  ])),
   presentation("hexafluorophosphate", "badges", ["centre: P has unsupported valence 6."], FALSE_VALENCE),
   ...([["dimethylarsine oxide", "As", "As has charge 0, expected 1 for valence 4."],
     ["seleninyl with one carbon", "Se", "Se has unsupported valence 3."]] as const).flatMap(([row, element, diagnostic]) => [
@@ -235,8 +238,9 @@ export const PRESENTATION_GAPS: readonly PresentationGap[] = [
 ];
 
 export const FILE_BOND_GAPS: readonly KnownGap[] = [
-  ...(["N(CH3)2", "B(OH)2"] as const).flatMap((label) =>
-    gap(`typed ${label} on one bond`, FILES, "1-2:1", LABEL_TEXT, undefined, REVIEW_DATE)),
+  ...(["N(CH3)2", "B(OH)2"] as const).flatMap((label) => [false, true].flatMap((chain) =>
+    gap(`typed ${label} ${chain ? "in a chain" : "on one bond"}`, FILES,
+      chain ? "1-2:1 2-3:1" : "1-2:1", LABEL_TEXT, undefined, REVIEW_DATE))),
   ...(["CONH2", "COCH3"] as const).flatMap((label) =>
     gap(`typed ${label} in a chain`, FILES, "1-2:1 2-3:1", LABEL_TEXT, undefined, REVIEW_DATE)),
   ...gap("typed OMe on one bond", FILES, "1-2:1", "The group's own atoms and bonds are not in the file: it holds one node with OMe as a nickname and the outer bond, so a program that does not know the label reads another molecule.", undefined, "2026-12-28"),
