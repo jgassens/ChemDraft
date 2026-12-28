@@ -2,7 +2,7 @@
 // the new carbon and to the commit, at about 10, 50 and 200 heavy atoms, and the cost of one drag frame. The live
 // model is the real one with a fake clock; its own session is the test kit's fake (it only rests), the edits' engine
 // is real. Printed as a Markdown table. Opt-in, about two minutes: EDIT3D_BENCHMARK=1.
-import { createEmptyDocument, withModel3d, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { createCustomPageLayout, createEmptyDocument, withModel3d, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -31,6 +31,23 @@ beforeAll(async () => {
   installNodeRdkitModuleLoader();
   ({ tools, rdkit } = await realTools());
 }, 60_000);
+
+/**
+ * The real engine as the app reaches it: in the app it runs in a worker, so the page draws frames while it works. Here
+ * it runs in this thread; each answer waits one turn of the event loop (as a worker's message does), so that the
+ * frames due meanwhile run and the first frame with the new atom can be timed.
+ */
+function asFromAWorker(base: EditTools): EditTools {
+  const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+  return { ...base, transport: () => {
+    const transport = base.transport!();
+    return {
+      ...transport,
+      start: async (...args) => { const answer = await transport.start(...args); await turn(); return answer; },
+      send: async (...args) => { const answer = await transport.send(...args); await turn(); return answer; }
+    };
+  } };
+}
 afterAll(() => { if (RUN) resetRdkitForTesting(); });
 
 const ms = (value?: number) => value === undefined ? "–" : value.toFixed(1);
@@ -47,7 +64,10 @@ async function opened(molecule: MoleculeObject, shape: EditShape) {
   const [dx, dy] = [200 - Math.min(...xs), 200 - Math.min(...ys)];
   let current: MoleculeObject = { ...molecule, x: molecule.x + dx, y: molecule.y + dy, atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x + dx, y: atom.y + dy })) };
   const size = Math.max(...xs) - Math.min(...xs) + Math.max(...ys) - Math.min(...ys) + 800;
-  let document: ChemDraftDocument = { ...empty, pages: [{ ...empty.pages[0]!, width: size, height: size, objects: [current] }] };
+  // A page as the app makes one, its layout the same size.
+  let document: ChemDraftDocument = {
+    ...empty, pages: [{ ...empty.pages[0]!, width: size, height: size, layout: createCustomPageLayout(size, size, "css-px"), objects: [current] }]
+  };
   const live = new LiveModel3d({
     molecule: current, owner: owner.owner, surface: drawing.surface, clock: time.clock, scheduleFrame: time.schedule,
     firstShape: async () => ({ status: "ready", shape: {
@@ -71,7 +91,7 @@ async function opened(molecule: MoleculeObject, shape: EditShape) {
   time.frame();
   const measured: { firstFrame?: number; commit: number }[] = [];
   live.setEditor(host => new LiveEdit3d(host, {
-    tools, document: () => document,
+    tools: asFromAWorker(tools), document: () => document,
     commit: (update, _label, _structure, check) => {
       const next = update(document);
       check(next);
@@ -82,7 +102,7 @@ async function opened(molecule: MoleculeObject, shape: EditShape) {
     measured: (_, times) => { measured.push(times); }
   }));
   time.frame();
-  return { live, time, drawing, measured, sessions, molecule: () => current };
+  return { live, time, drawing, measured, sessions, molecule: () => current, statuses: owner.statuses };
 }
 
 describe.runIf(RUN)("3D editing try-out on the page, measured", () => {
@@ -109,7 +129,7 @@ describe.runIf(RUN)("3D editing try-out on the page, measured", () => {
         }
         for (let round = 0; round < 20; round += 1) { await settle(); t.time.frame(); t.sessions.at(-1)?.converge(); }
         const result = t.measured.at(-1);
-        statuses.push(t.molecule().atoms.length === atoms + 1 ? "added" : "not added");
+        statuses.push(t.molecule().atoms.length === atoms + 1 ? "added" : `not added (${t.statuses.at(-1) ?? "no reason given"})`);
         if (t.measured.length > before && result) {
           if (result.firstFrame !== undefined) firsts.push(result.firstFrame);
           commits.push(result.commit);
@@ -121,8 +141,9 @@ describe.runIf(RUN)("3D editing try-out on the page, measured", () => {
       expect(t.live.press({ pointerId: 1, x: held.x, y: held.y, pointerType: "mouse" })).toBe("held");
       const drags: number[] = [];
       for (let k = 0; k < 40; k += 1) {
-        t.live.move({ pointerId: 1, x: held.x - 10 - k, y: held.y - k / 2, pointerType: "mouse" });
+        // The pointer's move (follow and snap) and the frame it asks for, as one display frame pays for both.
         const started = performance.now();
+        t.live.move({ pointerId: 1, x: held.x - 10 - k, y: held.y - k / 2, pointerType: "mouse" });
         t.time.frame();
         drags.push(performance.now() - started);
       }

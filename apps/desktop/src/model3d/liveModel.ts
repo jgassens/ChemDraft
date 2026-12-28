@@ -824,6 +824,9 @@ export class LiveModel3d {
   /** A move of the holding pointer; false for any other. */
   move(pointer: LiveModel3dPointer): boolean {
     if (!this.disposed && this.editHeld !== undefined && this.editHeld === pointer.pointerId) {
+      // The page sends no hover while a press is held: the lit atom and the arrow after the release follow this.
+      this.hover = pointer.pointerType !== "touch" ? pointer : undefined;
+      this.editor?.hover(this.hover);
       this.editor?.move(pointer);
       this.requestDraw();
       return true;

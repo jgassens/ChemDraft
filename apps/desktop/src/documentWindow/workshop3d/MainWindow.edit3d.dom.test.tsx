@@ -17,6 +17,7 @@ import { MainWindow } from "../../MainWindow";
 import { quatFromAxisAngle } from "../../interaction/rotation3d";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dOptions, type LiveModel3dPicture } from "../../model3d";
 import { FakeSession, fakeOpenPull, manualTime, settle } from "../../model3d/liveModelTestKit";
+import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
 import { model3dDrawingView } from "../../model3d/view";
 import type { NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import type { closeRing as CloseRing } from "../../model3d/edit/closeRing";
@@ -267,7 +268,8 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     for (let round = 0; round < rounds && !done(); round += 1) {
       await act(async () => { frames(); await new Promise(resolve => setTimeout(resolve, 2)); });
     }
-    expect(done()).toBe(true);
+    // The status line says why an edit stopped, if one did.
+    expect(done(), `status line: ${status()}`).toBe(true);
     await act(async () => { frames(300); frames(); await settle(); });
   }
 
@@ -311,19 +313,24 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     await openWorkshop();
     const start = [0, 1, 2].map(index => atom(index));
     host.atomCount = () => object().atoms.length;
+    // An engine that answers after a few milliseconds, so that frames draw the start shape before the commit.
+    host.tools!.transport = () => fakeEngineTransport({ answerDelayMs: 5 }).transport;
     await click(atom(0));
     await until(() => object().atoms.length === 4);
     // The last picture of the edit (its start shape, under the camera held at the press), then the first of the
     // stored model easing in from that same shape.
-    const edited = host.pictures.filter((picture, i) => host.drawnWith[i] === 3 && picture.atoms.length === 4).at(-1);
+    // Record atom 3 is the new carbon in the edit's pictures; before it, the first hydrogen (on a carbon: hidden).
+    const edited = host.pictures.filter((picture, i) => host.drawnWith[i] === 3 && picture.atoms.some(drawn => drawn.id === "3")).at(-1);
     const landed = host.pictures.find((_, i) => host.drawnWith[i] === 4);
     expect(edited).toBeDefined();
     expect(landed).toBeDefined();
     for (const index of [0, 1, 2, 3]) {
       expect(Math.hypot(atom(index, landed).x - atom(index, edited).x, atom(index, landed).y - atom(index, edited).y)).toBeLessThan(0.5);
     }
-    // Nothing moved at the click itself either: the held camera drew the old atoms where they were.
-    start.forEach((at, index) => expect(Math.hypot(atom(index, edited).x - at.x, atom(index, edited).y - at.y)).toBeLessThan(1e-6));
+    // Nothing moved at the click itself either: the held camera drew the old atoms where they were. To the stored
+    // record's precision: at rest the page draws the record, its coordinates kept to 1e-4 Å (chem-core), and the edit
+    // the live shape it came from; that is at most √3 · 0.5e-4 Å · 20 units/Å, under 0.002 page units.
+    start.forEach((at, index) => expect(Math.hypot(atom(index, edited).x - at.x, atom(index, edited).y - at.y)).toBeLessThan(0.002));
   });
 
   it("drags only the held atom, then stores the moved shape as one Undo step", async () => {
@@ -452,9 +459,15 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     await mount();
     await openWorkshop();
     const before = digits();
+    // On the end atoms: the fixture's fake hydrogens all stand to one side of the flat drawing, so carbons grown on
+    // two bonded atoms would stand side by side 1.5 Å apart with their hydrogens on top of each other.
     await click(atom(0));
-    await click(atom(1));
+    await click(atom(2));
     await until(() => object().atoms.length === 5);
+    // The second started from the first one's result: both carbons are there, each on its own atom.
+    const [first, second] = object().atoms.slice(3).map(added => added.id);
+    const bonded = (a: string, b: string) => object().bonds.some(bond => [bond.fromAtomId, bond.toAtomId].sort().join() === [a, b].sort().join());
+    expect(bonded("a", first!) && bonded("c", second!)).toBe(true);
     expect(await undoLabel()).toContain("Add atom in 3D");
     expect(object().atoms).toHaveLength(4);
     expect(await undoLabel()).toContain("Add atom in 3D");
@@ -509,6 +522,94 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     expect(object().bonds).toHaveLength(3);
     expect(await undoLabel()).toContain("Add atom in 3D");
     expect(digits()).toBe(before);
+  });
+
+  it("lights the atom under the pointer at the release, not the one pressed, once a drag ends", async () => {
+    await mount(drawing(chain(4)));
+    await openWorkshop();
+    host.moveAtom = async () => ({ status: "back", reason: "test", startDistance: 1, candidates: [] });
+    const [held, neighbor] = [atom(0), atom(1)];
+    const arrowStart = () => {
+      const d = liveLayer()!.querySelector("[data-live-model3d-arrow]")?.getAttribute("d");
+      const match = d && /^M(-?[\d.]+) (-?[\d.]+)/.exec(d);
+      return match ? { x: Number(match[1]), y: Number(match[2]) } : undefined;
+    };
+    await act(async () => { pointer("pointermove", held); frames(); });
+    expect(arrowStart()).toEqual({ x: expect.closeTo(held.x, 2), y: expect.closeTo(held.y, 2) });
+    // Let go over the bonded neighbor (no snap there): the atom goes back, and the arrow is the neighbor's.
+    await act(async () => pointer("pointerdown", held));
+    await act(async () => { pointer("pointermove", { x: held.x - 20, y: held.y + 20 }); frames(); });
+    await act(async () => { pointer("pointermove", neighbor); frames(); });
+    await act(async () => pointer("pointerup", neighbor));
+    await until(() => host.moveCalls.length === 1);
+    await act(async () => { frames(300); frames(); });
+    expect(arrowStart()).toEqual({ x: expect.closeTo(neighbor.x, 2), y: expect.closeTo(neighbor.y, 2) });
+    // Let go over empty space: no arrow at all.
+    await act(async () => pointer("pointerdown", neighbor));
+    await act(async () => { pointer("pointermove", { x: neighbor.x, y: neighbor.y + 45 }); frames(); });
+    await act(async () => pointer("pointerup", { x: neighbor.x, y: neighbor.y + 45 }));
+    await until(() => host.moveCalls.length === 2);
+    await act(async () => { frames(300); frames(); });
+    expect(arrowStart()).toBeUndefined();
+  });
+
+  it("lights the two hydrogens that give way only where the look shows hydrogens", async () => {
+    await mount(drawing(chain(5)));
+    await openWorkshop();
+    const snapOnto = async () => {
+      const [held, target] = [atom(0), atom(3)];
+      await act(async () => pointer("pointerdown", held));
+      await act(async () => { pointer("pointermove", { x: (held.x + target.x) / 2, y: held.y + 20 }); frames(); });
+      await act(async () => { pointer("pointermove", { x: target.x + 1, y: target.y }); frames(); frames(200); });
+      expect(liveLayer()!.querySelector("[data-live-model3d-bond]")).not.toBeNull();
+      const rings = [...liveLayer()!.querySelectorAll("[data-live-model3d-lit='hover']")]
+        .map(ring => ({ x: Number(ring.getAttribute("cx")), y: Number(ring.getAttribute("cy")) }));
+      // Each on a hydrogen drawn in that same picture (record atoms after the five carbons), not in empty space.
+      const hydrogens = last().atoms.filter(drawn => Number(drawn.id) >= 5);
+      for (const ring of rings) expect(hydrogens.some(h => Math.hypot(h.x - ring.x, h.y - ring.y) < 1e-3)).toBe(true);
+      await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+      await act(async () => { pointer("pointerup", { x: target.x + 1, y: target.y }); frames(); await settle(); });
+      return rings;
+    };
+    // "Polar only", the default: the carbons' hydrogens are hidden, and so are their rings.
+    expect(await snapOnto()).toEqual([]);
+    // Every hydrogen shown (set on the model directly; the panel's own setting is tested with the panel).
+    const model = (host.models.at(-1) as unknown as { model: { settings: Record<string, unknown> } }).model;
+    model.settings = { ...model.settings, hydrogens: "all" };
+    await act(async () => { frames(); await settle(); });
+    expect(await snapOnto()).toHaveLength(2);
+    expect(host.closeCalls).toHaveLength(0);
+  });
+
+  it("keeps the Bond tool when 2D, 3D or Both is chosen", async () => {
+    await mount();
+    await openWorkshop();
+    const tool = () => window.__CHEMDRAFT_AGENT__!.snapshot().activeToolCommandId;
+    for (const commandId of ["structure.model3d.showBoth", "structure.model3d.show3d", "structure.model3d.show2d", "structure.model3d.showBoth"]) {
+      await menuCommand(commandId);
+      await act(async () => { frames(0); frames(1000); frames(); await settle(); });
+      expect(tool()).toBe("tool.bond");
+    }
+    await vi.waitFor(() => expect(stored().show).toBe("both"));
+    expect(liveLayer()).not.toBeNull();
+  });
+
+  it("with the switch off, choosing 3D or Both with the Bond tool still turns to the Select tool", async () => {
+    window.history.replaceState(null, "", "/?agentBridge=1");
+    await mount();
+    const tool = () => window.__CHEMDRAFT_AGENT__!.snapshot().activeToolCommandId;
+    await menuCommand("tool.bond");
+    expect(tool()).toBe("tool.bond");
+    await menuCommand("structure.model3d.show3d");
+    await act(async () => {
+      await settle();
+      frames(0);
+      frames(LIVE_OPEN_MS + 1);
+      host.sessions.forEach(each => each.converge());
+      frames();
+      await settle();
+    });
+    expect(tool()).toBe("tool.select");
   });
 
   it("with the switch off, the Bond tool ends the live model as before", async () => {

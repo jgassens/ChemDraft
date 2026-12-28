@@ -1,0 +1,63 @@
+/**
+ * The status line's words for the 3D editing try-out. The edit functions give reasons for logs and tests ("C1 has a
+ * charge", with details in brackets); the user sees no atom numbers, so this says it short and plain, and says what
+ * to do where something can be done.
+ */
+
+/** `back`: a let-go atom that went back to where it was. */
+export type EditWordsKind = "grow" | "move" | "back" | "close";
+
+const LEAD: Record<EditWordsKind, string> = {
+  grow: "Can't add a carbon", move: "Can't move the atom", back: "The atom went back", close: "Can't close the ring"
+};
+/** What to try when the shape the engine came to is not sound. */
+const UNSOUND_HINT: Record<EditWordsKind, string> = {
+  grow: "Click another side of the atom", move: "Try a shorter drag", back: "Try a shorter drag or another direction",
+  close: "Bring the two ends closer first"
+};
+
+/** Atom names as the edit functions write them: element and number. */
+const ATOM_NAME = /\b[A-Z][a-z]?\d+\b/g;
+
+/**
+ * `reason` as a status line for `kind`: the reason as one clause, then what to try as a sentence of its own. `names`
+ * are the atom names the reason may begin with: the edited atom ("this atom") and, for a ring, the other ("that atom").
+ */
+export function editStatus(kind: EditWordsKind, reason: string, names: { atom?: string; other?: string } = {}): string {
+  const { text, hint } = plainReason(kind, reason, names);
+  return `${LEAD[kind]}: ${text}.${hint ? ` ${hint}.` : ""}`;
+}
+
+function plainReason(kind: EditWordsKind, reason: string, names: { atom?: string; other?: string }): { text: string; hint?: string } {
+  // Details in brackets are for the log, not the status line.
+  let text = reason.replace(/\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$/, "").replace(/[.\s]+$/, "").trim();
+  if (/would lie on top of each other|would be [\d.]+ Å long|would be crushed|would go through a ring|not sound|missing or infinite/.test(text)) {
+    return { text: "the 3D shape came out wrong", hint: UNSOUND_HINT[kind] };
+  }
+  if (text === "no answer in time") return { text: "the 3D engine took too long for this molecule" };
+  if (text.startsWith("it found no resting place nearer")) return { text: "it found no resting place there", hint: UNSOUND_HINT.back };
+  if (text.startsWith("no sound ring came out")) return { text: "no sound ring came out", hint: UNSOUND_HINT.close };
+  if (text.startsWith("the 3D model is still moving")) return { text: "the model is still moving", hint: "Try again when it stops" };
+  if (/^a (?:drawing turned on the page|tilted drawing) can't/.test(text)) return { text: "a turned drawing can't be edited in 3D yet" };
+  if (text === "the model can't be held still on this page") return { text: "this model can't be edited in 3D here yet" };
+  if (text === "the document changed") return { text: "the document changed meanwhile", hint: "Try again" };
+  if (text === "the drawing would reach past the page's edge") {
+    return { text: "the drawing would reach past the page", hint: "Move it in from the edge, then try again" };
+  }
+  if (names.atom) text = text.replace(new RegExp(`^${names.atom}\\b`), "this atom");
+  if (names.other) text = text.replace(new RegExp(`^${names.other}\\b`), "that atom");
+  text = text
+    .replace(/ carries a wedge or hashed bond$/, " has a wedge or hashed bond")
+    .replace(/ carries a stated stereo mark$/, " has a stereo mark")
+    .replace(/ has a stated hydrogen count$/, " has a typed hydrogen count")
+    .replace(/ is not an sp3 or sp2 atom$/, " has a triple bond or two double bonds")
+    .replace(/ has no normal bond length to carbon$/, " has no known bond length to carbon");
+  // Any other atom name means nothing on the screen.
+  return { text: text.replace(/\bthe bond [A-Z][a-z]?\d+-[A-Z][a-z]?\d+/g, "a bond").replace(ATOM_NAME, "an atom") };
+}
+
+/** A whole sentence of its own: a capital first, one full stop last. */
+export function asStatusSentence(text: string): string {
+  const trimmed = text.trim().replace(/[.\s]+$/, "");
+  return trimmed ? `${trimmed[0]!.toUpperCase()}${trimmed.slice(1)}.` : "";
+}

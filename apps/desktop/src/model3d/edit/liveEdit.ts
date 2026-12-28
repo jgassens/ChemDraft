@@ -6,7 +6,8 @@
  * screen. Esc, Undo, another tool or any other change of the document first drops the edit (`ticket`).
  */
 import {
-  attachModel3d, model3dDrawingCenter, moleculeBeforeTilt, readModel3d, withoutModel3d, type ChemDraftDocument, type MoleculeObject
+  attachModel3d, model3dDrawingCenter, moleculeBeforeTilt, readModel3d, withoutModel3d, type ChemDraftDocument, type Model3dRecordV1,
+  type MoleculeObject
 } from "@chemdraft/chem-core";
 import type { Model3DLayout, Model3DProjection } from "@chemdraft/layout-engine/model3d";
 import { moveDocumentObject } from "../../documentWorkflow";
@@ -20,6 +21,7 @@ import { messageOf, whole, type EditShape, type EditTools } from "./editEngine";
 import { add, at, bondLength, dot, sub, unit, type Vec3 } from "./geometry";
 import { defaultGrowPlace, growCarbon } from "./growCarbon";
 import { cameraProjection, frozenLayout, holdCamera, type EditCamera } from "./liveEditView";
+import { asStatusSentence, editStatus, type EditWordsKind } from "./editWords";
 import { moveAtom } from "./moveAtom";
 import { snap, SNAP_ON_PX, type SnapState } from "./snap";
 
@@ -60,7 +62,9 @@ interface Job { kind: EditKind; ticket: number; abort: AbortController; molecule
 interface Click { atomId: string; direction?: Vec3 }
 interface Drag {
   picture: Picture; projection: Model3DProjection; index: number; moving: number[]; depth: number; from: Vec3; grab: LivePoint;
-  others: { index: number; x: number; y: number }[]; possible: Map<number, boolean>; snap: SnapState;
+  others: { index: number; x: number; y: number }[]; possible: Map<number, string | undefined>; snap: SnapState;
+  /** The atom whose refusal the status line says now. */
+  told?: number;
   follow: Vec3; anim?: { from: Vec3; start: number };
 }
 interface Held { pointerId: number; press: LivePoint; latest: LivePoint; atom: number; click?: Click; dragged: boolean; drag?: Drag | string }
@@ -216,10 +220,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   private grow(click: Click): void {
     const begun = this.begin("grow");
-    if (typeof begun === "string") return this.say(`Can't add a carbon: ${begun}`);
+    if (typeof begun === "string") return this.say(editStatus("grow", begun));
     const { job, rest, camera } = begun;
     const index = rest.molecule.atoms.findIndex(atom => atom.id === click.atomId);
-    if (index < 0) return this.refuse(job, "Can't add a carbon: the atom is gone");
+    if (index < 0) return this.refuse(job, editStatus("grow", "the atom is gone"));
+    const names = { atom: nameOf(rest.molecule, index) };
     void growCarbon({
       molecule: rest.molecule, shape: edit(rest.shape), atomId: click.atomId, place: placeFor(rest.molecule, rest.shape, index, click.direction),
       tools: this.options.tools, signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs, settle: true,
@@ -235,13 +240,13 @@ export class LiveEdit3d implements LiveModel3dEditor {
       }
     }).then(result => {
       if (!this.current(job)) return;
-      if (result.status === "refused") return this.refuse(job, `Can't add a carbon: ${result.reason}`);
+      if (result.status === "refused") return this.refuse(job, editStatus("grow", result.reason, names));
       this.land(job, rest, {
         label: "Add atom in 3D", structure: true, molecule: result.molecule, shape: live(result.settled ?? result.shape),
         from: live(result.shape), anchors: rest.molecule.atoms.map((_, i) => i), settleOn: !result.resting,
         declared: { addedCarbons: [result.newAtomId], addedBonds: [[click.atomId, result.newAtomId]] }
       });
-    });
+    }).catch(error => this.failed(job, "grow", error));
   }
 
   /** The atom and place a press at record atom `atom` means in `view`: a hydrogen means its atom, in its place. */
@@ -272,7 +277,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private startDrag(held: Held): Drag | string {
     if (this.job || this.waiting || this.picture) return "Wait until the last edit is stored, then drag again.";
     const ready = this.ready();
-    if (typeof ready === "string") return `Can't move the atom: ${ready}`;
+    if (typeof ready === "string") return editStatus("move", ready);
     const { rest, camera } = ready;
     const n = rest.topology.drawnCount;
     const index = rest.topology.engineAtom[held.atom];
@@ -301,19 +306,35 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const atoms = drag.others.map(other => ({ index: other.index, x: other.x / px, y: other.y / px,
       possible: near(other.x, other.y) && this.possible(drag, other.index) }));
     const next = snap(drag.snap, { x: pointer.x / px, y: pointer.y / px }, atoms);
-    if (next.reason && next.reason !== drag.snap.reason) this.host.status(next.reason);
+    if (next.reason && next.reason !== drag.snap.reason) this.host.status(asStatusSentence(next.reason));
+    if (next.target === undefined && !next.reason) this.tellRefused(drag, pointer);
     if (next.target !== drag.snap.target) drag.anim = { from: before, start: now };
     drag.snap = next;
   }
 
   private possible(drag: Drag, other: number): boolean {
-    let known = drag.possible.get(other);
-    if (known === undefined) {
+    return this.partnerRefusal(drag, other) === undefined;
+  }
+
+  /** Why the held atom can't bond to `other`, worked out once a drag. */
+  private partnerRefusal(drag: Drag, other: number): string | undefined {
+    if (!drag.possible.has(other)) {
       const { molecule, shape } = drag.picture.rest;
-      known = ringPartnerRefusal(molecule, edit(shape), molecule.atoms[drag.index]!.id, molecule.atoms[other]!.id) === undefined;
-      drag.possible.set(other, known);
+      drag.possible.set(other, ringPartnerRefusal(molecule, edit(shape), molecule.atoms[drag.index]!.id, molecule.atoms[other]!.id));
     }
-    return known;
+    return drag.possible.get(other);
+  }
+
+  /** Over an atom it can't snap to, the status line says why once; its own neighbors need no words. */
+  private tellRefused(drag: Drag, pointer: LivePoint): void {
+    const px = this.host.px();
+    const over = drag.others.find(other => Math.hypot(other.x - pointer.x, other.y - pointer.y) / px <= SNAP_ON_PX);
+    if (over?.index === drag.told) return;
+    drag.told = over?.index;
+    const reason = over && this.partnerRefusal(drag, over.index);
+    if (!over || !reason || reason === "the two atoms are bonded already") return;
+    const { molecule } = drag.picture.rest;
+    this.host.status(editStatus("close", reason, { atom: nameOf(molecule, drag.index), other: nameOf(molecule, over.index) }));
   }
 
   /** Where the held atom is now, from where it was pressed: following the pointer, snapped, or easing between them. */
@@ -343,13 +364,14 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const target = drag.snap.target;
     if (target === undefined || !held) return { rings: held ? [held] : [] };
     const other = ring(target, true)!;
-    // The two hydrogens that give way, as the picture has them now: lit even when the look hides them.
+    // The two hydrogens that give way, as the picture has them now; only where the look shows hydrogens, since a ring
+    // on a hidden one would float over nothing (and over the flat drawing in Both).
     const shape = moved(drag.picture.shape, drag.moving, this.offsetAt(drag, this.host.clock()).offset);
     const pair = nearestHydrogens(edit(shape), drag.index, target) ?? [];
-    const n = drag.picture.molecule.atoms.length;
-    const hydrogens = pair.map(h => {
-      const page = drag.projection.project(point(at(whole(shape), n + h)));
-      return { x: page.x, y: page.y, radius: 4 * px, held: false };
+    const { engineAtom, drawnCount } = drag.picture.topology;
+    const hydrogens = pair.flatMap(h => {
+      const drawn = layout.atoms.find(candidate => engineAtom[Number(candidate.id)] === drawnCount + h);
+      return drawn ? [{ x: drawn.x, y: drawn.y, radius: drawn.radius + 2 * px, held: false }] : [];
     });
     return { rings: [held, other, ...hydrogens], bond: { from: { x: held.x, y: held.y }, to: { x: other.x, y: other.y } } };
   }
@@ -358,18 +380,19 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const { rest } = drag.picture;
     const job = this.jobFor("move", rest.molecule);
     const atomId = rest.molecule.atoms[drag.index]!.id;
+    const atomName = nameOf(rest.molecule, drag.index);
     void moveAtom({
       molecule: rest.molecule, shape: edit(rest.shape), atomId, release, tools: this.options.tools, signal: job.abort.signal,
       timeLimitMs: this.options.timeLimitMs
     }).then(result => {
       if (!this.current(job)) return;
-      if (result.status === "back") return this.refuse(job, `The atom went back: ${result.reason}`, true);
+      if (result.status === "back") return this.refuse(job, editStatus("back", result.reason, { atom: atomName }), true);
       this.land(job, rest, {
         label: "Move atom in 3D", structure: false, molecule: rest.molecule, shape: live(result.shape), from: drag.picture.shape,
         anchors: rest.molecule.atoms.flatMap((_, i) => i === drag.index ? [] : [i]), settleOn: !result.resting,
         declared: { addedCarbons: [], addedBonds: [] }
       });
-    });
+    }).catch(error => this.failed(job, "back", error));
   }
 
   private close(drag: Drag): void {
@@ -379,13 +402,14 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const [fromAtomId, toAtomId] = [drag.index, target].map(i => rest.molecule.atoms[i]!.id) as [string, string];
     // The pair nearest each other in the picture at the release, not in the shape before the drag.
     const pair = nearestHydrogens(edit(shape), drag.index, target);
-    if (!pair) return this.refuse(job, "Can't close the ring: an atom has no free place for a bond", true);
+    const names = { atom: nameOf(rest.molecule, drag.index), other: nameOf(rest.molecule, target) };
+    if (!pair) return this.refuse(job, editStatus("close", "an atom has no free place for a bond"), true);
     void closeRing({
       molecule: rest.molecule, shape: edit(rest.shape), fromAtomId, toAtomId, hydrogens: pair, tools: this.options.tools,
       signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs
     }).then(result => {
       if (!this.current(job)) return;
-      if (result.status === "refused") return this.refuse(job, `Can't close the ring: ${result.reason}`, true);
+      if (result.status === "refused") return this.refuse(job, editStatus("close", result.reason, names), true);
       const kept = shape.hydrogenParents.flatMap((_, h) => pair.includes(h) ? [] : [h]);
       const from: LiveShape = {
         drawn: shape.drawn, hydrogens: Float64Array.from(kept.flatMap(h => at(shape.hydrogens, h))),
@@ -396,7 +420,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
         anchors: rest.molecule.atoms.flatMap((_, i) => i === drag.index ? [] : [i]), settleOn: !result.resting,
         declared: { addedCarbons: [], addedBonds: [[fromAtomId, toAtomId]] }
       });
-    });
+    }).catch(error => this.failed(job, "close", error));
   }
 
   // ── Jobs and the commit ──────────────────────────────────────────────────
@@ -442,6 +466,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
     this.next();
   }
 
+  /** A throw where none was meant: the edit ends with its reason, as a refusal does, and nothing is stored. */
+  private failed(job: Job, kind: EditWordsKind, error: unknown): void {
+    if (this.job === job) this.refuse(job, editStatus(kind, messageOf(error)), kind !== "grow");
+  }
+
   private say(message: string): void {
     this.host.status(message);
     this.host.redraw();
@@ -454,39 +483,52 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const { document, molecule: before } = job;
     const { label } = change;
     const id = before.id;
+    const notKept = (reason: string) => this.refuse(job, editStatus(job.kind, reason), job.kind !== "grow");
     const page = document.pages.find(candidate => candidate.objects.includes(before));
-    if (!page) return this.refuse(job, `${label} was not kept: the molecule is not on a page`, job.kind !== "grow");
+    if (!page) return notKept("the molecule is not on a page");
     const replaced = withObject(document, change.molecule);
     let next = replaced;
     const { x, y, width, height } = change.molecule;
     if (x < 0 || y < 0 || x + width > page.width || y + height > page.height) {
       // The drawing is hidden in 3D: it moves back onto the page whole. In Both it would be seen to move.
-      if (rest.show !== "3d") return this.refuse(job, `${label} was not kept: the drawing would reach past the page's edge`, job.kind !== "grow");
+      if (rest.show !== "3d") return notKept("the drawing would reach past the page's edge");
       next = moveDocumentObject(next, id, { x, y }, { clampToPage: true });
     }
     const molecule = next.pages.flatMap(candidate => candidate.objects).find(object => object.id === id) as MoleculeObject;
     const shift = { x: molecule.atoms[0]!.x - change.molecule.atoms[0]!.x, y: molecule.atoms[0]!.y - change.molecule.atoms[0]!.y };
     const movedAlong = new Set(replaced.pages.flatMap((candidate, p) =>
       candidate.objects.flatMap((object, k) => object.id !== id && next.pages[p]!.objects[k] !== object ? [object.id] : [])));
-    let record, from;
+    let record, from, stored;
     try {
       const topology = liveTopology(molecule, change.shape, rest.place);
       from = recordCoords(change.from, topology);
-      record = this.host.recordFor(molecule, change.shape, this.landingPlace(molecule, topology, from, rest, change.anchors));
+      stored = attachModel3d(next, id, this.host.recordFor(molecule, change.shape, this.landingPlace(molecule, topology, from, rest, change.anchors)));
+      // The record as the molecule will hold it, which the live model knows again when it comes back.
+      const read = readModel3d(stored.pages.flatMap(candidate => candidate.objects).find(object => object.id === id) as MoleculeObject);
+      if (read.status !== "current") throw new Error(`the 3D model would read back as ${read.status}`);
+      record = read.model as Model3dRecordV1;
     } catch (error) {
-      return this.refuse(job, `${label} was not kept: ${messageOf(error)}`, job.kind !== "grow");
+      return notKept(messageOf(error));
     }
-    const stored = attachModel3d(next, id, record);
     // The ticket, right before the commit: Esc, Undo, another tool or any other change since the press drops it.
     if (!this.current(job)) return;
-    if (this.options.document() !== document) return this.refuse(job, `${label} was not kept: the document changed`, job.kind !== "grow");
+    if (this.options.document() !== document) return notKept("the document changed");
     const check = (final: ChemDraftDocument) => finalCheck(document, final, before, shift, movedAlong, change.declared);
     this.job = undefined;
     this.waiting = true;
     this.host.land({ record, from, settleOn: change.settleOn });
-    if (!this.options.commit(current => current === document ? stored : current, label, change.structure, check)) {
+    let kept: boolean | string;
+    try {
+      kept = this.options.commit(current => current === document ? stored : current, label, change.structure, check);
+    } catch (error) {
+      // The final check refused the document: nothing was stored.
+      kept = messageOf(error);
+    }
+    if (kept !== true) {
       this.host.land(undefined);
       this.waiting = false;
+      // A refusal the window gave has its own words already.
+      if (typeof kept === "string") return notKept(kept);
       this.picture = undefined;
       this.host.redraw();
       this.next();
@@ -539,6 +581,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
     return view;
   }
 }
+
+/** The atom's name as the edit functions write it in a reason. */
+const nameOf = (molecule: MoleculeObject, index: number) => `${molecule.atoms[index]!.element}${index + 1}`;
 
 function layoutOf(picture: Picture, coords: Float64Array): Model3DLayout {
   const { rest } = picture;

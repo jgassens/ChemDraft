@@ -287,7 +287,7 @@ export class Workshop3dController {
       }
     }
     if (next.editToolActive !== previous?.editToolActive) {
-      for (const entry of this.entries.values()) entry.live?.setEditor(this.editorFor(entry.id));
+      for (const entry of this.entries.values()) entry.live?.setEditor(this.editorFor());
     }
     if (unfinished !== undefined) this.sayNotFinished(next, unfinished, true);
     // Said after the edit's own words: not while a label is typed or a drag previews the edit.
@@ -700,27 +700,19 @@ export class Workshop3dController {
       surroundings: () => this.surroundings(id)
     });
     entry.live.setSelected(true);
-    entry.live.setEditor(this.editorFor(id));
+    entry.live.setEditor(this.editorFor());
     this.carryOut(entry);
     this.bump();
   }
 
-  /** The try-out's editor for the model of `id` while its tool is chosen; none otherwise. */
-  private editorFor(id: string): Parameters<LiveModel3d["setEditor"]>[0] {
+  /** The try-out's editor for a model while its tool is chosen; none otherwise. */
+  private editorFor(): Parameters<LiveModel3d["setEditor"]>[0] {
     if (!this.syncState?.editToolActive) return undefined;
     return host => new LiveEdit3d(host, {
       tools: pageEditTools(),
       document: () => this.syncState!.document,
-      commit: (update, label, structure, check) => {
-        const sync = this.syncState;
-        if (!sync?.commitEdit) return false;
-        try {
-          return sync.commitEdit(update, label, structure, check);
-        } catch (error) {
-          this.say(sync, `${label} was not kept: ${withoutFullStop(error instanceof Error ? error.message : String(error))}.`, id);
-          return false;
-        }
-      }
+      // A throw (the edit's final check) is the editor's to put in words.
+      commit: (update, label, structure, check) => this.syncState?.commitEdit?.(update, label, structure, check) === true
     });
   }
 
@@ -770,7 +762,8 @@ export class Workshop3dController {
       }
       ask = what;
     }
-    if (!sync.selectToolActive && !sync.selectTool()) return;
+    // The try-out's Bond tool keeps the model live: it is kept, not swapped for the Select tool.
+    if (!sync.selectToolActive && sync.editToolActive !== true && !sync.selectTool()) return;
     sync.cancelSpin3d();
     this.ended = this.paused = false;
     // Said only for a choice that changes what is shown and is kept: a refusal stored at once is what shows.
