@@ -84,7 +84,7 @@ function engine3dSwitchesFromShell(): Record<string, string> {
 
 /**
  * The 3D engine's status, from the shell's `engine3d_status`: whether this build has it (the shell
- * holds the one rule), the build target and the
+ * reports it available on every target), the build target and the
  * diagnostic flag. The engine is the WebAssembly module built into the app. `undefined` without a
  * desktop shell (the browser build) or a usable reply.
  */
