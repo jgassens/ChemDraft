@@ -43,9 +43,13 @@ export async function start() {
     if (!result) throw new Error(`Not an optimizeStep result: ${JSON.stringify(messages[0])}`);
     return { messages, result, coords: frameOf(messages) };
   };
-  const settle = (iterations?: number): Engine3DOptimizeStepResult[] => {
+  const settle = (iterations?: number, check?: (coords: Coords) => void): Engine3DOptimizeStepResult[] => {
     const results: Engine3DOptimizeStepResult[] = [];
-    do results.push(optimize(iterations).result); while (!results.at(-1)!.settled && results.length < 2_000);
+    do {
+      const { result, coords } = optimize(iterations);
+      results.push(result);
+      if (coords) check?.(coords);
+    } while (!results.at(-1)!.settled && results.length < 2_000);
     return results;
   };
   const pull = (atomId: string, target: Point): Pull => {

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -18,7 +19,9 @@
 #include <Eigen/Core>
 #include <Eigen/Dense>
 #include <avogadro/calc/energyoptimizer.h>
+#include <avogadro/calc/gradients.h>
 #include <avogadro/calc/uff.h>
+#include <avogadro/calc/uffdata.h>
 #include <avogadro/core/constraint.h>
 #include <avogadro/core/elements.h>
 #include <avogadro/core/molecule.h>
@@ -2614,8 +2617,9 @@ void emitEngine3dTiming(
   diagnostics << out.str() << std::endl;
 }
 
-// UFF's 120 degree angles favour bending a substituent out of a three- or four-membered
-// ring. It also types a carbon with three single bonds as tetrahedral even when positive.
+// Keep planar atoms in three- and four-membered rings flat, including
+// boron, for which UFF has no out-of-plane term. Keep trivalent cations flat too.
+// Move UFF's small-angle wall, meant for 120 degrees, to the ring's own angle.
 // These terms depend only on the graph, so they count in every step and every energy report.
 class SessionUFF final : public Avogadro::Calc::UFF {
 public:
@@ -2628,10 +2632,11 @@ public:
       const auto& own = table.ligands_[atom];
       const int charge = atom < charges.size() ? charges[atom] : 0;
       const bool carbon = elements[atom] == "C" && charge >= 0;
-      if (own.size() != 3 || !(carbon || (elements[atom] == "N" && charge > 0))) {
+      const bool boron = elements[atom] == "B";
+      if (own.size() != 3 || !(boron || carbon || (elements[atom] == "N" && charge > 0))) {
         continue;
       }
-      if (table.hasPiBond(atom)) {
+      if (boron || table.hasPiBond(atom)) {
         if (std::none_of(own.begin(), own.end(), [&](const auto& ligand) {
               return table.isInSmallRing(atom, ligand.atom, 4);
             })) {
@@ -2652,6 +2657,63 @@ public:
         }
       }
       terms_.push_back({{{atom, own[0].atom}, {atom, own[1].atom}, {atom, own[2].atom}}, kInversion});
+      // At 150 degrees UFF barely resists sliding the outside bond sideways.
+      // A fused ring can require unequal angles, so leave its bonds free.
+      for (int i = 0; i < 3; ++i) {
+        const auto a = own[(i + 1) % 3].atom, b = own[(i + 2) % 3].atom;
+        const auto& adjacent = table.ligands_[a];
+        if (std::any_of(adjacent.begin(), adjacent.end(), [b](const auto& l) { return l.atom == b; }) &&
+            !table.isInRing(atom, own[i].atom)) {
+          terms_.push_back({{{atom, own[i].atom}, {atom, a}, {atom, b}}, kStraight, true});
+        }
+      }
+    }
+    baseTermCount_ = terms_.size();
+  }
+
+  void setMolecule(Avogadro::Core::Molecule* molecule) override {
+    UFF::setMolecule(molecule);
+    terms_.resize(baseTermCount_);
+    walls_.clear();
+    if (!molecule) {
+      return;
+    }
+    const auto& graph = molecule->graph();
+    for (std::size_t j = 0; j < molecule->atomCount(); ++j) {
+      const auto own = graph.neighbors(j);
+      if (own.size() != 3) {
+        continue;
+      }
+      const auto label = atomTypeLabel(j);
+      if (label.size() < 3 || (label[2] != '2' && label[2] != 'R')) {
+        continue;
+      }
+      // UFF stores theta0 as a float and round-trips it through degrees.
+      const auto param = std::find_if(std::begin(uffparams), std::end(uffparams),
+                                      [&](const auto& p) { return p.label == label; });
+      if (param == std::end(uffparams)) {
+        continue;
+      }
+      const double theta0 = param->theta0 * Avogadro::DEG_TO_RAD * Avogadro::RAD_TO_DEG;
+      bool inTriangle = false, inSquare = false;
+      for (int a = 0; a < 3; ++a) {
+        const auto i = own[a], k = own[(a + 1) % 3];
+        const bool triangle = graph.containsEdge(i, k);
+        if (!triangle) {
+          const auto adjacent = graph.neighbors(i);
+          if (std::none_of(adjacent.begin(), adjacent.end(), [&](auto n) {
+                return n != j && graph.containsEdge(n, k);
+              })) {
+            continue;
+          }
+        }
+        inTriangle |= triangle;
+        inSquare |= !triangle;
+        walls_.push_back({i, j, k, theta0 * Avogadro::DEG_TO_RAD, triangle});
+      }
+      if (inSquare && !inTriangle && label == "N_R" && molecule->formalCharge(j) == 0) {
+        terms_.push_back({{{j, own[0]}, {j, own[1]}, {j, own[2]}}, kLactam});
+      }
     }
   }
 
@@ -2661,8 +2723,51 @@ public:
 
   double evaluate(const Eigen::VectorXd& x, Eigen::VectorXd* gradient) override {
     double energy = UFF::evaluate(x, gradient);
-    if (terms_.empty() || !m_molecule || x.size() != static_cast<Eigen::Index>(3 * m_molecule->atomCount())) {
+    if ((terms_.empty() && walls_.empty()) || !m_molecule ||
+        x.size() != static_cast<Eigen::Index>(3 * m_molecule->atomCount())) {
       return energy;
+    }
+    for (const auto& wall : walls_) {
+      // UFF's exponential prevents collapse. Move its onset to the ring angle.
+      // Match angleEvaluate's arithmetic exactly, even the image reconstruction:
+      // the wall we subtract can be billions of times larger than the one we add.
+      using Avogadro::Vector3;
+      const Vector3 vj = x.segment<3>(3 * wall.j);
+      const Vector3 vi = vj + (x.segment<3>(3 * wall.i) - vj);
+      const Vector3 vk = vj + (x.segment<3>(3 * wall.k) - vj);
+      const Vector3 ij = vi - vj, kj = vk - vj;
+      const double r1 = ij.norm(), r2 = kj.norm();
+      const double theta = r1 > 1e-6 && r2 > 1e-6
+          ? std::acos(std::clamp(ij.dot(kj) / (r1 * r2), -1.0, 1.0)) : 0.0;
+      const auto repulsion = [](double angle, double origin) {
+        return std::exp(-20.0 * (angle - origin + 0.25));
+      };
+      const double origin = (wall.triangle ? 60.0 : 90.0) * Avogadro::DEG_TO_RAD;
+      energy -= repulsion(theta, wall.theta0) * Avogadro::KCAL_TO_KJ;
+      energy += repulsion(theta, origin) * Avogadro::KCAL_TO_KJ;
+      if (!wall.triangle && r1 >= 1e-3 && r2 >= 1e-3) {
+        // The periodic angle term still opens one pair of opposite corners.
+        const Vector3 a = ij / r1, b = kj / r2;
+        const double cosine = a.dot(b);
+        energy += kSquare * cosine * cosine;
+        if (gradient) {
+          const Vector3 gi = (2 * kSquare * cosine / r1) * (b - cosine * a);
+          const Vector3 gk = (2 * kSquare * cosine / r2) * (a - cosine * b);
+          gradient->segment<3>(3 * wall.i) += gi;
+          gradient->segment<3>(3 * wall.j) -= gi + gk;
+          gradient->segment<3>(3 * wall.k) += gk;
+        }
+      }
+      if (gradient) {
+        Vector3 gi, gj, gk;
+        const double angle = Avogadro::Calc::angleGradient(vi, vj, vk, gi, gj, gk, 1e-14);
+        if (angle > 0.1) {
+          const double slope = 20.0 * (repulsion(angle, wall.theta0) - repulsion(angle, origin));
+          gradient->segment<3>(3 * wall.i) += (slope * gi) * Avogadro::KCAL_TO_KJ;
+          gradient->segment<3>(3 * wall.j) += (slope * gj) * Avogadro::KCAL_TO_KJ;
+          gradient->segment<3>(3 * wall.k) += (slope * gk) * Avogadro::KCAL_TO_KJ;
+        }
+      }
     }
     for (const Term& term : terms_) {
       Avogadro::Vector3 u[3];
@@ -2680,13 +2785,23 @@ public:
       }
       // Squaring the triple product treats the three ligands alike. Along a chain
       // it gives sin²(phi) times both sin²(bond angle), fading smoothly at a straight bond.
-      const double t = u[0].dot(u[1].cross(u[2]));
+      const double t = term.bisect ? u[0].dot(u[1] - u[2]) : u[0].dot(u[1].cross(u[2]));
       energy += term.scale * t * t;
       if (gradient) {
         for (int i = 0; i < 3; ++i) {
-          // Project dt/du perpendicular to the bond. Its component along u is t.
-          const auto cross = u[(i + 1) % 3].cross(u[(i + 2) % 3]);
-          const Avogadro::Vector3 g = (2 * term.scale * t / length[i]) * (cross - t * u[i]);
+          // Project dt/du perpendicular to the bond.
+          Avogadro::Vector3 derivative;
+          if (term.bisect) {
+            if (i == 0) {
+              derivative = u[1] - u[2];
+            } else {
+              derivative = i == 1 ? u[0] : -u[0];
+            }
+          } else {
+            derivative = u[(i + 1) % 3].cross(u[(i + 2) % 3]);
+          }
+          const double along = term.bisect ? derivative.dot(u[i]) : t;
+          const Avogadro::Vector3 g = (2 * term.scale * t / length[i]) * (derivative - along * u[i]);
           gradient->segment<3>(3 * term.bonds[i].from) -= g;
           gradient->segment<3>(3 * term.bonds[i].to) += g;
         }
@@ -2700,15 +2815,29 @@ public:
   }
 
 private:
-  // Near the plane, the estimated coefficients needed in kJ/mol are about 125 for
-  // squarate, 680 for a three-ring and 530 for tert-butyl cation. At 1000 the
-  // model keeps even the dihydroxy squaraine oxygens within 0.02 A of the plane.
+  // Dihydroxy squaraine oxygens settle within 0.019 A of the plane on most starts, 0.042 A at worst.
   static constexpr double kInversion = 1000.0;
+  // N-methyl beta-lactam's nitrogen goes from 0.35 A out of its ligands' plane
+  // to 0 A, penam's from 0.44 A to 0.37 A (about 0.40 A in crystals).
+  static constexpr double kLactam = 100.0;
+  // Cyclopropene's outside angles go from 175 and 124 degrees to 151 and 148.
+  static constexpr double kStraight = 500.0;
+  // The beta-lactam ring angle at the carbonyl carbon drops from 102 degrees to 95.
+  static constexpr double kSquare = 1500.0;
+
   struct Term {
     struct { std::size_t from, to; } bonds[3];
     double scale;
+    bool bisect = false;
   };
   std::vector<Term> terms_;
+  std::size_t baseTermCount_;
+  struct Wall {
+    std::size_t i, j, k;
+    double theta0;
+    bool triangle;
+  };
+  std::vector<Wall> walls_;
 
   // Inversion alone leaves tropylium in a boat. Share UFF's twofold sp2 barrier
   // (Uj = 2 for C and N, bond order 1.5) among the torsions of this ring bond.

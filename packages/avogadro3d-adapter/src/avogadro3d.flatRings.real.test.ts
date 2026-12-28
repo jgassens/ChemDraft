@@ -1,7 +1,7 @@
 // Real UFF. Even an unstable plane can stay flat by symmetry, so start on both sides of it.
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  disposeSessions, distance, opened, ringPlane, seedBuilder, turn, type Coords, type Input, type Triple
+  angle, disposeSessions, distance, opened, ringPlane, seedBuilder, turn, turnedAbout, type Coords, type Input, type Triple
 } from "./keepSeedTesting";
 
 afterEach(disposeSessions);
@@ -60,8 +60,8 @@ function squaraine(drawing: Drawing, degrees: number, opposite: boolean): Shape 
   return { input: input(), ring: ids(4), outside };
 }
 
-type Branch = "H" | "H2" | "O-" | "=O" | "=CH2" | "Me" | "MeH";
-function ringSeed(orders: number[], branches: Branch[], degrees = 17, opposite = false, nitrogen = false): Shape {
+type Branch = "H" | "H2" | "O-" | "=O" | "=CH2" | "Me" | "MeH" | "Ac" | "C+H" | "MeH-trans";
+function ringSeed(orders: number[], branches: Branch[], degrees = 17, opposite = false, hetero?: "N" | "B"): Shape {
   const { atom, bond, tiltBranch, input } = seedBuilder();
   const n = orders.length;
   const radius = 1.42 / (2 * Math.sin(Math.PI / n));
@@ -71,7 +71,8 @@ function ringSeed(orders: number[], branches: Branch[], degrees = 17, opposite =
     const z = branches.includes("MeH") || branches.every(b => b === "H2")
       ? (i % 2 ? -1 : 1) * 0.75 * Math.sin(degrees * Math.PI / 180) : 0;
     const x = Math.cos(t), y = Math.sin(t);
-    const center = atom(nitrogen && i === 1 ? "N" : "C", radius * x, radius * y, z, n === 7 && i === 0 ? 1 : 0);
+    const element = hetero === "N" && i === 1 ? "N" : hetero === "B" && i === 0 ? "B" : "C";
+    const center = atom(element, radius * x, radius * y, z, (n === 7 && i === 0) || branches[i] === "C+H" ? 1 : 0);
     return { center, x, y, z };
   });
   orders.forEach((order, i) => bond(i + 1, (i + 1) % n + 1, order));
@@ -83,23 +84,31 @@ function ringSeed(orders: number[], branches: Branch[], degrees = 17, opposite =
       for (const h of [0.9, -0.9]) bond(center, place("H", 0.6, h));
       return;
     }
-    if (branch === "MeH") {
-      const me = place("C", 0.85, 1.24);
+    if (branch === "MeH" || branch === "MeH-trans") {
+      const sign = branch === "MeH" ? 1 : -1;
+      const me = place("C", 0.85, sign * 1.24);
       bond(center, me);
-      bond(center, place("H", 0.6, -0.9));
+      bond(center, place("H", 0.6, -sign * 0.9));
       for (let k = 0; k < 3; k += 1) {
         const t = 2 * Math.PI * k / 3;
-        bond(me, place("H", 1.06 - 0.85 * Math.sin(t), 1.55 + 0.58 * Math.sin(t), 1.02 * Math.cos(t)));
+        bond(me, place("H", 1.06 - 0.85 * Math.sin(t), sign * (1.55 + 0.58 * Math.sin(t)), 1.02 * Math.cos(t)));
       }
       return;
     }
-    const first = branch === "H" ? place("H", 1.08)
+    const first = branch === "H" || branch === "C+H" ? place("H", 1.08)
       : branch === "=O" ? place("O", 1.25)
       : branch === "O-" ? place("O", 1.45, 0, 0, -1)
-      : place("C", branch === "Me" ? 1.45 : 1.33);
+      : place("C", branch === "Me" || branch === "Ac" ? 1.45 : 1.33);
     bond(center, first, branch.startsWith("=") ? 2 : 1);
     if (branch === "=CH2") {
       for (const side of [-0.935, 0.935]) bond(first, place("H", 1.87, 0, side));
+    }
+    if (branch === "Ac") {
+      bond(first, place("O", 2.05, 0, 1.06), 2);
+      const methyl = place("C", 2.21, 0, -1.3);
+      bond(first, methyl);
+      bond(methyl, place("H", 3.29, 0, -1.19));
+      for (const h of [-0.89, 0.89]) bond(methyl, place("H", 1.93, h, -1.88));
     }
     if (branch === "Me") {
       for (let k = 0; k < 3; k += 1) {
@@ -127,11 +136,24 @@ function departure(coords: Coords, shape: Shape) {
   return Math.max(pucker, ...shape.outside.map(height));
 }
 
-function settle(s: Awaited<ReturnType<typeof opened>>) {
-  const last = s.settle().at(-1)!;
+function settle(s: Awaited<ReturnType<typeof opened>>, check?: (coords: Coords) => void) {
+  const steps = s.settle(undefined, check);
+  const last = steps.at(-1)!;
+  expect.soft(Number.isFinite(last.energy)).toBe(true);
   // Only convergence or a plateau where energy stops falling counts as settled.
   expect.soft(["converged", "no-progress"]).toContain(last.stopReason);
-  return last;
+  return { ...last, total: steps.reduce((sum, step) => sum + step.iterationsRun, 0) };
+}
+
+function hardPull(s: Awaited<ReturnType<typeof opened>>, shape: Shape, id: string) {
+  const c = s.committed();
+  const { pulls, status } = s.drag(id, c[id], ringPlane(c, shape.ring).normal, 3.5);
+  expect(departure(pulls.at(-1)!.coords, shape)).toBeGreaterThan(0.1);
+  expect(Math.max(...pulls.map(p => distance(c[id], p.coords[id])))).toBeGreaterThan(0.5);
+  expect(status).toBe("running");
+  // endDrag stops after eight rounds of 12 iterations. The host continues with optimizeStep.
+  settle(s);
+  return s.committed();
 }
 
 for (const [name, make] of cases) {
@@ -142,8 +164,15 @@ for (const [name, make] of cases) {
           const shape = make(degrees, opposite);
           const s = await opened(shape.input);
           expect(departure(s.seed, shape)).toBeGreaterThan(0.01);
-          settle(s);
-          expect.soft(departure(s.committed(), shape), degrees + (opposite ? " opposite" : " same")).toBeLessThan(0.05);
+          const last = settle(s);
+          const c = s.committed();
+          if (name.startsWith("squaraine")) {
+            expect.soft(last.total).toBeLessThan(1500);
+            shape.ring.forEach((id, i, ring) => {
+              expect.soft(Math.abs(angle(c, ring[(i + 3) % 4], id, ring[(i + 1) % 4]) - 90)).toBeLessThan(2);
+            });
+          }
+          expect.soft(departure(c, shape), degrees + (opposite ? " opposite" : " same")).toBeLessThan(0.05);
           disposeSessions();
         }
       }
@@ -153,14 +182,8 @@ for (const [name, make] of cases) {
       const shape = make(17, true);
       const s = await opened(shape.input);
       settle(s);
-      const c = s.committed();
-      const id = shape[which][0];
-      const { pulls, coords, status } = s.drag(id, c[id], ringPlane(c, shape.ring).normal, 3.5);
-      expect(departure(pulls.at(-1)!.coords, shape)).toBeGreaterThan(0.1);
-      // endDrag says "settle" even when it puts the old shape back. That gives status "guarded".
-      expect(status).toBe("running");
-      expect(Math.max(...pulls.map(p => distance(c[id], p.coords[id])))).toBeGreaterThan(0.5);
-      expect(departure(coords, shape)).toBeLessThan(0.05);
+      const c = hardPull(s, shape, shape[which][0]);
+      expect(departure(c, shape)).toBeLessThan(0.05);
     });
   });
 }
@@ -227,20 +250,16 @@ const controls: [string, Shape, Triple[]][] = [
     [0.9558, 0.0198, 0.1579], [0.0198, 0.9558, 0.1579], [-0.9558, -0.0198, 0.1579], [-0.0198, -0.9558, 0.1579],
     [2.0374, 0.0331, 0.1579], [0.0331, 2.0374, 0.1579], [-2.0374, -0.0331, 0.1579], [-0.0331, -2.0374, 0.1579]
   ]],
-  ["cyclobutene", ringSeed([2, 1, 1, 1], ["H", "H", "H2", "H2"]), [
-    [0.9245, 0.0485, 0.1247], [0.0485, 0.9245, 0.1247], [-1.1223, 0.0406, 0.0199], [0.0406, -1.1223, 0.0199],
-    [2.0002, 0.1456, 0.1846], [0.1456, 2.0002, 0.1846], [-1.7487, 0.0483, 0.9368], [-1.6524, 0.1445, -0.9503],
-    [0.0483, -1.7487, 0.9368], [0.1445, -1.6524, -0.9503]
+  ["cyclopropane", ringSeed([1, 1, 1], Array(3).fill("H2")), [
+    [0.8731, 0.0032, 0.1301], [-0.4338, 0.7513, -0.0409], [-0.4394, -0.7545, 0.1301],
+    [1.3383, 0.1153, 1.1317], [1.4655, -0.1049, -0.8024], [-0.76, 1.3164, 0.857],
+    [-0.6329, 1.0962, -1.077], [-0.769, -1.1014, 1.1317], [-0.6419, -1.3216, -0.8024]
   ]],
-  ["cyclobutanone", ringSeed(square, ["=O", "H2", "H2", "H2"]), [
-    [0.9357, 0, 0.0808], [0.0149, 1.1319, 0.0382], [-1.036, 0, -0.0105], [0.0149, -1.1319, 0.0382],
-    [2.1518, 0, 0.1372], [0.0095, 1.711, 0.9853], [0.0971, 1.711, -0.9054], [-1.6944, 0, 0.8847],
-    [-1.6088, 0, -0.9628], [0.0095, -1.711, 0.9853], [0.0971, -1.711, -0.9054]
-  ]],
-  ["beta-lactam", ringSeed(square, ["=O", "H", "H2", "H2"], 17, false, true), [
-    [0.9327, 0.0266, 0.1349], [0.0311, 0.9306, 0.1307], [-1.1018, 0.0597, 0.02], [0.0463, -1.1471, 0.0225],
-    [2.1398, 0.1632, 0.2114], [0.109, 1.9698, 0.1898], [-1.7316, 0.0835, 0.9344], [-1.6234, 0.1825, -0.9527],
-    [0.0404, -1.7697, 0.9415], [0.1489, -1.6703, -0.9511]
+  ["N-methylaziridine", ringSeed([1, 1, 1], ["H2", "Me", "H2"], 17, false, "N"), [
+    [0.785, 0.0988, 0.004], [-0.4013, 0.7719, -0.5384], [-0.5158, -0.6125, -0.064],
+    [1.1057, 0.4154, 1.0198], [1.5082, -0.1786, -0.7906], [-0.9703, 1.7212, 0.4173],
+    [-0.4783, 2.7068, 0.2827], [-2.0511, 1.8478, 0.1996], [-0.8653, 1.4258, 1.4843],
+    [-1.0355, -0.7555, 0.9078], [-0.6067, -1.3351, -0.9013]
   ]],
   ["cyclobutane", ringSeed(square, Array(4).fill("H2")), [
     [1.0733, 0, 0], [0, 1.0733, 0], [-1.0733, 0, 0], [0, -1.0733, 0],
@@ -263,23 +282,122 @@ it.each(controls)("preserves all pair distances in %s", async (_, { input }, ref
   }
 });
 
+// The 120 degree wall distorts these rings. Compare angles with chemical references and
+// lengths with native UFF to 0.02 A. Its long cyclobutene bond is about 0.07 A short.
+it.each([
+  ["cyclobutene", ringSeed([2, 1, 1, 1], ["H", "H", "H2", "H2"]), [1.339, 1.488, 1.496, 1.488], [94, 94]],
+  ["cyclobutanone", ringSeed(square, ["=O", "H2", "H2", "H2"]), [1.486, 1.519, 1.519, 1.486], [93]],
+  ["beta-lactam", ringSeed(square, ["=O", "H", "H2", "H2"], 17, false, "N"), [1.364, 1.451, 1.506, 1.488], [91.5, 95]]
+] as const)("keeps the ring dimensions of %s", async (_, { input, ring }, lengths, angles) => {
+  const s = await opened(input);
+  settle(s);
+  const c = s.committed();
+  expect(lengthError(c, ring, lengths)).toBeLessThan(0.02);
+  angles.forEach((target, i) => {
+    expect(Math.abs(angle(c, ring[(i + 3) % 4], ring[i], ring[(i + 1) % 4]) - target)).toBeLessThan(5);
+  });
+});
+
+function lengthError(c: Coords, ring: string[], lengths: readonly number[]) {
+  return Math.max(...lengths.map((target, i) => Math.abs(distance(c[ring[i]], c[ring[(i + 1) % ring.length]]) - target)));
+}
+
+it("settles borirene with straight, planar outside bonds", async () => {
+  for (const degrees of [-17, 17]) {
+    const shape = ringSeed([1, 2, 1], ["H", "H", "H"], degrees, false, "B");
+    const s = await opened(shape.input);
+    settle(s);
+    const c = s.committed();
+    expect(departure(c, shape)).toBeLessThan(0.05);
+    shape.outside.forEach((id, i) => {
+      const angles = [1, 2].map(j => angle(c, id, shape.ring[i], shape.ring[(i + j) % 3]));
+      expect(Math.abs(angles[0] - angles[1])).toBeLessThan(6);
+      expect(Math.min(...angles)).toBeGreaterThan(140);
+    });
+  }
+});
+
+// Native UFF lengths differ from real molecules by up to about 0.12 A.
+// Without the moved wall, cyclopropene's C=C settles at 0.7 A.
+const triangles: [string, number[], Branch[], number[]][] = [
+  ["cyclopropene", [2, 1, 1], ["H", "H", "H2"], [1.380, 1.448, 1.448]],
+  ["1,2-dimethylcyclopropene", [2, 1, 1], ["Me", "Me", "H2"], [1.369, 1.455, 1.455]],
+  ["methylenecyclopropane", [1, 1, 1], ["=CH2", "H2", "H2"], [1.515, 1.451, 1.515]],
+  ["cyclopropanone", [1, 1, 1], ["=O", "H2", "H2"], [1.509, 1.464, 1.509]],
+  ["cyclopropenone", [1, 2, 1], ["=O", "H", "H"], [1.359, 1.419, 1.359]],
+  ["dimethylcyclopropenone", [1, 2, 1], ["=O", "Me", "Me"], [1.367, 1.402, 1.367]],
+  ["cyclopropenyl cation", [1, 2, 1], ["C+H", "H", "H"], [1.344, 1.484, 1.344]]
+];
+
+it.each(triangles)("settles %s with straight, planar outside bonds", async (_, orders, branches, lengths) => {
+  for (const degrees of [1, 17]) {
+    for (const opposite of [false, true]) {
+      const shape = ringSeed(orders, branches, degrees, opposite);
+      const { ring, outside } = shape;
+      const s = await opened(shape.input);
+      const check = (c: Coords) => {
+        expect(lengthError(c, ring, lengths)).toBeLessThan(0.02);
+        expect(departure(c, shape)).toBeLessThan(0.05);
+        outside.forEach((id, i) => {
+          for (const j of [1, 2]) expect(Math.abs(angle(c, id, ring[i], ring[(i + j) % 3]) - 150)).toBeLessThan(5);
+        });
+      };
+      settle(s);
+      check(s.committed());
+      if (degrees === 17 && opposite) {
+        for (const id of [outside[0], ring[0]]) {
+          check(hardPull(s, shape, id));
+        }
+      }
+      disposeSessions();
+    }
+  }
+});
+
+it("keeps a steep wall below the three-ring angle", async () => {
+  const { input } = ringSeed([1, 1, 1], ["=O", "H2", "H2"], 0);
+  const { seed } = await opened(input);
+  // Swing each CH2 group towards the other around the carbonyl carbon.
+  const energy = async (degrees: number) => {
+    const c = { ...seed };
+    for (const [i, group] of [["a2", "a5", "a6"], ["a3", "a7", "a8"]].entries()) {
+      const rotation = (i ? 1 : -1) * (degrees - 60) / 2;
+      for (const id of group) c[id] = turnedAbout(seed[id], seed.a1, [0, 0, 1], rotation);
+    }
+    const s = await opened({ ...input, coords3dByAtomId: c });
+    return s.created.at(-1)!.energy;
+  };
+  // The shifted wall alone contributes about 33000 kJ/mol at 20 degrees.
+  expect(await energy(60)).toBeLessThan(2000);
+  expect(await energy(20)).toBeGreaterThan(30000);
+});
+
+it("keeps the nitrogen of N-acetylaziridine pyramidal", async () => {
+  const { input, outside } = ringSeed([1, 1, 1], ["H2", "Ac", "H2"], 17, false, "N");
+  const s = await opened(input);
+  settle(s);
+  expect(ringPlane(s.committed(), ["a1", "a3", outside[0]]).height("a2")).toBeGreaterThan(0.15);
+});
+
 it("allows cyclobutane to pucker during a pull and recover on release", async () => {
   const { input, ring } = ringSeed(square, Array(4).fill("H2"));
   const s = await opened(input);
   expect(ringPlane(s.seed, ring).pucker).toBeGreaterThan(0.2);
   settle(s);
   const c = s.committed();
-  const { pulls, coords, status } = s.drag("a2", c.a2, [0, 0, 1], 3.5);
+  const { pulls, status } = s.drag("a2", c.a2, [0, 0, 1], 3.5);
   expect(status).toBe("running");
   // The same module gives a planar minimum and a pucker of 0.350 A under load.
   expect(Math.abs(ringPlane(pulls.at(-1)!.coords, ring).pucker - 0.350)).toBeLessThan(0.02);
-  expect(ringPlane(coords, ring).pucker).toBeLessThan(0.02);
+  expect(Math.max(...pulls.map(p => distance(c.a2, p.coords.a2)))).toBeGreaterThan(0.5);
+  settle(s);
+  expect(ringPlane(s.committed(), ring).pucker).toBeLessThan(0.02);
 });
 
 it("keeps the carbonyl carbon of N-methyl beta-lactam in its ligands' plane", async () => {
   for (const degrees of [1, 17]) {
     for (const opposite of [false, true]) {
-      const { input, outside } = ringSeed(square, ["=O", "Me", "H2", "H2"], degrees, opposite, true);
+      const { input, outside } = ringSeed(square, ["=O", "Me", "H2", "H2"], degrees, opposite, "N");
       const s = await opened(input);
       settle(s);
       const plane = ringPlane(s.committed(), ["a2", "a4", outside[0]]);
@@ -289,8 +407,45 @@ it("keeps the carbonyl carbon of N-methyl beta-lactam in its ligands' plane", as
   }
 });
 
+function penamCore(): Input {
+  const { atom, bond, input } = seedBuilder();
+  const carbonyl = atom("C", 0, 0), n = atom("N", 1.42, 0);
+  const junction = atom("C", 1.45, 1.48), ch2 = atom("C", 0, 1.52);
+  const alpha = atom("C", 2.77, -0.52), beta = atom("C", 3.65, 0.67, 0.35);
+  const sulfur = atom("S", 3.03, 2.08, 0.9);
+  bond(carbonyl, n);
+  bond(n, junction);
+  bond(junction, ch2);
+  bond(ch2, carbonyl);
+  bond(n, alpha);
+  bond(alpha, beta);
+  bond(beta, sulfur);
+  bond(sulfur, junction);
+  bond(carbonyl, atom("O", -0.87, -0.87, 0.3), 2);
+  bond(junction, atom("H", 1.37, 2.05, -0.94));
+  for (const z of [-0.9, 0.9]) {
+    bond(ch2, atom("H", -0.42, 1.94, z));
+    bond(alpha, atom("H", 2.95, -1.09, z));
+    bond(beta, atom("H", 4.25, 0.67, 0.35 + z));
+  }
+  return input();
+}
+
+it("flattens nitrogen in N-methyl beta-lactam but keeps it pyramidal in penam", async () => {
+  const height = async (input: Input, substituent: string) => {
+    const s = await opened(input);
+    settle(s);
+    return ringPlane(s.committed(), ["a1", "a3", substituent]).height("a2");
+  };
+  const simple = ringSeed(square, ["=O", "Me", "H2", "H2"], 17, false, "N");
+  expect(await height(simple.input, simple.outside[1])).toBeLessThanOrEqual(0.15);
+  const fused = await height(penamCore(), "a5");
+  expect(fused).toBeGreaterThanOrEqual(0.33);
+  expect(fused).toBeLessThanOrEqual(0.45);
+});
+
 it("keeps N-methylazetidine pyramidal at rest and after release", async () => {
-  const { input, ring, outside } = ringSeed(square, ["H2", "Me", "H2", "H2"], 17, false, true);
+  const { input, ring, outside } = ringSeed(square, ["H2", "Me", "H2", "H2"], 17, false, "N");
   const height = (coords: Coords) => ringPlane(coords, ["a1", "a3", outside[0]]).height("a2");
   const s = await opened(input);
   settle(s);
@@ -335,18 +490,26 @@ it("allows all three phenyl rings of trityl cation to twist", async () => {
   }
 });
 
-it("keeps the hand of 2-methylcyclobutanone through a settle and pull", async () => {
-  const s = await opened(ringSeed(square, ["=O", "MeH", "H2", "H2"]).input);
-  const hand = (coords: Coords) => turn(coords, "a2", ["a1", "a3", "a6"]);
+it.each([
+  ["2-methylcyclobutanone", ringSeed(square, ["=O", "MeH", "H2", "H2"])],
+  ["trans-2,3-dimethylmethylenecyclopropane", ringSeed([1, 1, 1], ["=CH2", "MeH", "MeH-trans"])]
+] as const)("keeps the hand of %s through a settle and pull", async (_, { input, ring }) => {
+  const s = await opened(input);
+  const methyl = ring.length === 3 ? "a7" : "a6";
+  const hand = (coords: Coords) => {
+    const signs = [turn(coords, "a2", ["a1", "a3", methyl])];
+    if (ring.length === 3) signs.push(turn(coords, "a3", ["a2", "a1", "a12"]));
+    return signs;
+  };
   const expected = hand(s.seed);
-  expect(expected).not.toBe(0);
-  settle(s);
+  expect(expected).not.toContain(0);
+  settle(s, coords => expect(hand(coords)).toEqual(expected));
   const c = s.committed();
-  expect(hand(c)).toBe(expected);
-  const { pulls, coords, status } = s.drag("a6", c.a6, [0, 0, -1], 3.5);
+  expect(hand(c)).toEqual(expected);
+  const { pulls, coords, status } = s.drag(methyl, c[methyl], [0, 0, -1], 3.5);
   expect(status).toBe("running");
-  for (const frame of pulls) expect(hand(frame.coords)).toBe(expected);
-  expect(hand(coords)).toBe(expected);
+  for (const frame of pulls) expect(hand(frame.coords)).toEqual(expected);
+  expect(hand(coords)).toEqual(expected);
 });
 
 function bentZwitterion() {
