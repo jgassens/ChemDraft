@@ -1,3 +1,4 @@
+import { vi } from "vitest";
 import {
   atomImpliedRadicalCount, atomStatedHydrogenCount, elementSymbolForAtomicNumber, isDativeBond, moleculeToMolfileV3000,
   type MoleculeAtom, type MoleculeBond
@@ -24,6 +25,48 @@ import { atomToken, expectedAtoms } from "./compare";
 import { fileBondText } from "./fileBonds";
 import { readRawCdx, type RawCdxElement } from "./rawCdx";
 import type { AtomState, ChemicalAnswer, DrawingRow, NoAnswer, ReaderAnswer, RowAnswers, SmilesRoute } from "./types";
+
+const commandSmiles = vi.hoisted(() => ({
+  engine: [] as { input: string; smiles?: string }[],
+  writers: [] as { smiles: string; route: "RDKit" | "native" | "stored" }[]
+}));
+
+vi.mock("../../apps/desktop/src/moleculeSmiles", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../apps/desktop/src/moleculeSmiles")>();
+  return {
+    ...actual,
+    loadStructureIdentifiers: async () => {
+      const compute = await actual.loadStructureIdentifiers();
+      return compute && (async (...args: Parameters<typeof compute>) => {
+        const result = await compute(...args);
+        commandSmiles.engine.push({ input: args[0], smiles: result?.smiles });
+        return result;
+      });
+    },
+    moleculeSmiles: async (...args: Parameters<typeof actual.moleculeSmiles>) => {
+      const [drawn, index, warnings, compute, molfile, options] = args;
+      let structureReads = 0, engineCalls = 0, firstEngineSmiles: string | undefined;
+      const observedCompute = compute && (async (...computeArgs: Parameters<NonNullable<typeof compute>>) => {
+        const result = await compute(...computeArgs);
+        if (engineCalls++ === 0) {
+          firstEngineSmiles = result?.smiles;
+          structureReads = 0;
+        }
+        return result;
+      });
+      const observed = new Proxy(drawn, {
+        get(target, property, receiver) {
+          if (property === "structure") structureReads += 1;
+          return Reflect.get(target, property, receiver) as unknown;
+        }
+      });
+      const smiles = await actual.moleculeSmiles(observed, index, warnings, observedCompute, molfile, options);
+      commandSmiles.writers.push({ smiles,
+        route: firstEngineSmiles === smiles ? "RDKit" : structureReads > 1 ? "stored" : "native" });
+      return smiles;
+    }
+  };
+});
 
 type Expanded = ReturnType<typeof expandNativeMoleculeLabelGroups>;
 type Graph = { readonly atoms: readonly MoleculeAtom[]; readonly bonds: readonly MoleculeBond[] };
@@ -81,12 +124,30 @@ function writtenAtoms(text: string): string {
   return atoms.map(({ element, stated }) => [element, ...stated.sort()].join(" ")).join("; ");
 }
 
-function writtenMolfile(text: string): string {
+export function writtenMolfile(text: string): string {
   if (!/^M {2}END$/m.test(text)) return writtenAtoms(text);
-  const v3000 = [...text.matchAll(/^M {2}V30 (\d+) (\S+) (\d+) (\d+)(.*)$/gm)]
-    .map(([, id, order, from, to, rest]) => `${from}-${to}:${order}:${/ CFG=(\d+)/.exec(rest!)?.[1] ?? "0"}`);
-  if (v3000.length) return `${writtenAtoms(text)}; bonds ${v3000.join(" ")}`;
-  const lines = text.split(/\r?\n/), counts = lines.findIndex((line) => line.trimEnd().endsWith("V2000"));
+  const lines = text.split(/\r?\n/);
+  if (lines.some((line) => line.trimEnd().endsWith("V3000"))) {
+    const atomPlaces = new Map<string, number>(), bonds: string[] = [];
+    let block: "ATOM" | "BOND" | undefined;
+    for (const line of lines) {
+      const marker = /^M {2}V30 (BEGIN|END) (ATOM|BOND)$/.exec(line);
+      if (marker) { block = marker[1] === "BEGIN" ? marker[2] as "ATOM" | "BOND" : undefined; continue; }
+      if (block === "ATOM") {
+        const id = /^M {2}V30 (\d+) \S+ /.exec(line)?.[1];
+        if (id) atomPlaces.set(id, atomPlaces.size + 1);
+      } else if (block === "BOND") {
+        const match = /^M {2}V30 \d+ (\S+) (\d+) (\d+)(.*)$/.exec(line);
+        if (!match) throw new Error(`Unreadable V3000 bond line in the harness: ${line}`);
+        const [, order, from, to, rest] = match;
+        const ends = [atomPlaces.get(from!), atomPlaces.get(to!)];
+        if (ends.some((end) => end === undefined)) throw new Error(`V3000 bond names an unknown atom: ${line}`);
+        bonds.push(`${ends[0]}-${ends[1]}:${order}:${/ CFG=(\d+)/.exec(rest!)?.[1] ?? "0"}`);
+      }
+    }
+    return `${writtenAtoms(text)}; bonds ${bonds.join(" ")}`;
+  }
+  const counts = lines.findIndex((line) => line.trimEnd().endsWith("V2000"));
   if (counts < 0) return `${writtenAtoms(text)}; bonds ${text}`;
   const first = counts + 1 + Number(lines[counts]!.slice(0, 3));
   const bonds = lines.slice(first, first + Number(lines[counts]!.slice(3, 6))).map((line) =>
@@ -131,24 +192,27 @@ async function smilesAnswer(engine: RdkitMinimalModule, row: DrawingRow, { molec
   const smiles = native ? nativeSmiles : arrow ? arrow.text : dative
     ? await plainDativeClipboardFallback(row.molecule, 0, warnings, compute, dativeClipboardEngines())
     : await moleculeSmiles(row.molecule, 0, warnings, compute, undefined, { document: row.document });
-  let route: SmilesRoute | undefined = native ? undefined : arrow ? "arrow" : "native";
-  if (!native && !arrow && used?.smiles === smiles) {
-    const probeWarnings: ExportWarning[] = [];
-    const probeCompute = async (molfile: string, options?: Parameters<typeof computeStructureIdentifiers>[1]) => {
-      const identifiers = await computeStructureIdentifiers(molfile, options);
-      return identifiers ? { ...identifiers, smiles: "[Na+]" } : identifiers;
-    };
-    const probe = dative ? await plainDativeClipboardFallback(row.molecule, 0, probeWarnings, probeCompute, dativeClipboardEngines())
-      : await moleculeSmiles(row.molecule, 0, probeWarnings, probeCompute, undefined, { document: row.document });
-    if (probe === "[Na+]") route = "RDKit";
-  }
   // The command itself must give the same text and exactly the writer's warnings, in either direction.
+  const engineStart = commandSmiles.engine.length, writerStart = commandSmiles.writers.length;
   const said: string[] = [], copied = native ? smiles : await copyAsSmiles(row.document, said);
+  const commandEngines = commandSmiles.engine.slice(engineStart), commandWriters = commandSmiles.writers.slice(writerStart);
+  let route: SmilesRoute | undefined;
+  if (!native) {
+    if (arrow) route = "arrow";
+    else if (dative) route = commandEngines.some((call) => call.input.includes("V2000") && call.smiles === copied) ? "RDKit" : "native";
+    else if (commandWriters.length === 1 && commandWriters[0]!.smiles === copied) route = commandWriters[0]!.route;
+    else return { kind: "refused", reason: `the command's writer was not observed: ${commandWriters.length} calls`, notices: said };
+  }
   const writerMessages = native ? [] : arrow ? [...nativeMoleculeExportWarnings(row.molecule).map((warning) => warning.message),
     ...(arrow.warn ? ["Some programs can't read the arrow in this SMILES."] : [])] : warnings.map((warning) => warning.message);
-  const missing = writerMessages.filter((message) => !said.includes(message)), extra = said.filter((message) => !writerMessages.includes(message));
-  if (copied !== smiles || missing.length || extra.length) {
-    return { kind: "refused", reason: `the command gives ${copied}, its writer ${smiles}; missing warnings: ${missing.join(" | ")}; extra warnings: ${extra.join(" | ")}`,
+  const unmatched = [...said], missing = writerMessages.filter((message) => {
+    const at = unmatched.indexOf(message);
+    if (at < 0) return true;
+    unmatched.splice(at, 1);
+    return false;
+  });
+  if (copied !== smiles || missing.length || unmatched.length) {
+    return { kind: "refused", reason: `the command gives ${copied}, its writer ${smiles}; missing warnings: ${missing.join(" | ")}; extra warnings: ${unmatched.join(" | ")}`,
       notices: said, route };
   }
   // RDKit's SMILES comes with RDKit's atom order; the native text, which is also the fallback, with the native one.

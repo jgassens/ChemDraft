@@ -4,7 +4,8 @@ import type { MoleculeObject } from "@chemdraft/chem-core";
 import { nativeAtomOpenValenceCount, nativeBondOrderResolution, nativeOpenValenceCount } from "@chemdraft/layout-engine";
 import { answerText, assertAgreement } from "./compare";
 import { FILE_BOND_GAPS, KNOWN_GAPS, METAL_MEASUREMENT_GAPS } from "./knownGaps";
-import { readRow } from "./readers";
+import { readRow, writtenMolfile } from "./readers";
+import { rawCdxBondOrder } from "./rawCdx";
 import { buildRows } from "./rows";
 import type { ChemicalAnswer, ReaderAnswer, ReaderId, RowAnswers } from "./types";
 import { computeStructureIdentifiers } from "../../packages/rdkit-adapter/src/identifiers";
@@ -140,5 +141,34 @@ describe("chemistry agreement", () => {
   it("self-check: a gap for an unknown row fails", () => {
     expect(() => assertAgreement(answers.slice(0, 1), [{ row: "a row that does not exist", reader: "canvas", answer: "anything",
       why: "This self-check requires an unknown row to be rejected.", date: "2026-12-25" }])).toThrow(/Known gap names unknown row/);
+  });
+
+  it("self-check: a repeated warning is a change", () => {
+    const id = "typed Foo on one bond";
+    const repeated = changed(id, "native SMILES", (answer) => ({ ...answer, notices: [...answer.notices, answer.notices[0]!] }));
+    expect(() => assertAgreement([repeated], gapsOf(id))).toThrow(/Known gap changed/);
+  });
+
+  it("self-check: duplicate file-bond gap keys fail", () => {
+    const id = "typed OMe on one bond", gap = FILE_BOND_GAPS.find((candidate) => candidate.row === id && candidate.reader === "CDXML")!;
+    expect(() => assertAgreement([row(id)], gapsOf(id), [gap, { ...gap, answer: "1-2:2" }])).toThrow(/Duplicate known file-bond gap/);
+  });
+
+  it("self-check: every CDX bond order is read and an unknown one fails", () => {
+    const orders = new Map([[0x0001, "1"], [0x0002, "2"], [0x0004, "3"], [0x0008, "4"], [0x0010, "5"], [0x0020, "6"],
+      [0x0040, "0.5"], [0x0080, "1.5"], [0x0100, "2.5"], [0x0200, "3.5"], [0x0400, "4.5"], [0x0800, "5.5"],
+      [0x1000, "dative"], [0x2000, "ionic"], [0x4000, "hydrogen"], [0x8000, "threecenter"], [0xffff, "any"]]);
+    for (const [value, expected] of orders) expect(rawCdxBondOrder(value)).toBe(expected);
+    expect(rawCdxBondOrder(0x0003)).toBe("1 2");
+    expect(() => rawCdxBondOrder(0x00400000)).toThrow(/Unknown CDX bond order/);
+    expect(() => rawCdxBondOrder(0)).toThrow(/Unknown CDX bond order/);
+  });
+
+  it("self-check: V3000 bond ends use atom positions and only the BOND block", () => {
+    const text = ["", "  ChemDraft", "", "  0  0  0  0  0  0  0  0  0  0999 V3000",
+      "M  V30 BEGIN CTAB", "M  V30 COUNTS 2 1 0 0 0", "M  V30 BEGIN ATOM",
+      "M  V30 20 C 0 0 0 0", "M  V30 50 O 1 0 0 0", "M  V30 END ATOM", "M  V30 BEGIN BOND",
+      "M  V30 1 2 20 50 CFG=1", "M  V30 END BOND", "M  V30 99 3 20 50 CFG=2", "M  V30 END CTAB", "M  END", ""].join("\n");
+    expect(writtenMolfile(text)).toBe("C; O; bonds 1-2:2:1");
   });
 });

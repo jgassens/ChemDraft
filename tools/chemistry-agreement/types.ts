@@ -23,9 +23,11 @@ export interface DrawingRow {
   readonly stereo?: string;
   /** Which writer Copy As SMILES must use; RDKit unless the row says otherwise. */
   readonly smilesRoute?: SmilesRoute;
+  /** Bonds expected in CDXML and CDX, written by hand in exported atom-position notation. */
+  readonly fileBonds?: readonly string[];
 }
 
-export type SmilesRoute = "RDKit" | "native" | "arrow";
+export type SmilesRoute = "RDKit" | "native" | "stored" | "arrow";
 
 export interface AtomState {
   readonly element: string;

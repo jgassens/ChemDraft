@@ -9,13 +9,14 @@ const DATE = "2026-12-25";
 const SMILES = ["Copy As SMILES", "native SMILES"] as const, MOLFILES = ["V2000", "V3000", "analysis molfile"] as const;
 const ENGINE = [...SMILES, ...MOLFILES], FILES = ["CDXML", "CDX"] as const;
 
-const NATIVE_SMILES = new Set(["chlorine trifluoride", "bromine pentafluoride", "iodine heptafluoride",
-  ...["OH", "HO", "NH2", "CH3", "O-", "NH3+"].map((label) => `typed ${label} in a chain`)]);
+const NATIVE_SMILES = new Set(["OH", "HO", "NH2", "CH3", "O-", "NH3+"].map((label) => `typed ${label} in a chain`));
+const STORED_SMILES = new Set(["chlorine trifluoride", "bromine pentafluoride", "iodine heptafluoride"]);
 const ARROW_SMILES = new Set(["dative H3N to BH3", "dative Me3N to BF3"]);
 
 function gap(row: string, readers: readonly ReaderId[], answer: string, why: string, notices: Notices = {}, date = DATE): KnownGap[] {
   return readers.map((reader) => {
-    const route = reader === "Copy As SMILES" ? `; route ${ARROW_SMILES.has(row) ? "arrow" : NATIVE_SMILES.has(row) ? "native" : "RDKit"}` : "";
+    const route = reader === "Copy As SMILES"
+      ? `; route ${ARROW_SMILES.has(row) ? "arrow" : STORED_SMILES.has(row) ? "stored" : NATIVE_SMILES.has(row) ? "native" : "RDKit"}` : "";
     return { row, reader, why, date, answer: `${answer}${route}${notices[reader] ? `; ${notices[reader]}` : ""}` };
   });
 }
@@ -107,8 +108,8 @@ export const METAL_MEASUREMENT_GAPS: { readonly why: string; readonly date: stri
 };
 
 export const FILE_BOND_GAPS: readonly KnownGap[] = [
-  ...gap("typed OMe on one bond", FILES, "1-2:1", "The exported member atoms omit the O-C bond inside the OMe label.", undefined, "2026-12-28"),
-  ...gap("typed Ph on one bond", FILES, "1-2:1", "The exported member atoms omit every bond inside the Ph label.", undefined, "2026-12-28")
+  ...gap("typed OMe on one bond", FILES, "1-2:1", "The group's own atoms and bonds are not in the file: it holds one node with OMe as a nickname and the outer bond, so a program that does not know the label reads another molecule.", undefined, "2026-12-28"),
+  ...gap("typed Ph on one bond", FILES, "1-2:1", "The group's own atoms and bonds are not in the file: it holds one node with Ph as a nickname and the outer bond, so a program that does not know the label reads another molecule.", undefined, "2026-12-28")
 ];
 
 export const KNOWN_GAPS: readonly KnownGap[] = [

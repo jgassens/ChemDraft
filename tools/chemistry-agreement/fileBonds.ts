@@ -1,5 +1,3 @@
-import { isDativeBond, type MoleculeBond } from "@chemdraft/chem-core";
-import { expandNativeMoleculeLabelGroups } from "@chemdraft/document-workflow-core";
 import type { DrawingRow } from "./types";
 
 export function fileBondText(from: number, to: number, order: string, display?: string, display2?: string): string {
@@ -7,13 +5,11 @@ export function fileBondText(from: number, to: number, order: string, display?: 
 }
 
 export function expectedFileBonds(row: DrawingRow): string[] {
-  const { molecule } = expandNativeMoleculeLabelGroups(row.molecule);
-  const indices = new Map(molecule.atoms.map((atom, index) => [atom.id, index + 1]));
-  const displays: Record<string, string> = {
-    bold: "Bold", wedge: "WedgeBegin", hashed: "WedgedHashBegin", dashed: "Dash", wavy: "Wavy", "dashed-single": "Dash"
-  };
-  const orders: Record<string, string> = { single: "1", double: "2", triple: "3", aromatic: "1.5" };
-  return molecule.bonds.map((bond: MoleculeBond) => fileBondText(indices.get(bond.fromAtomId)!, indices.get(bond.toAtomId)!,
-    isDativeBond(bond) ? "dative" : orders[bond.order] ?? bond.order,
-    bond.display?.bondStyle && !isDativeBond(bond) ? displays[bond.display.bondStyle] ?? bond.display.bondStyle : undefined));
+  if (row.fileBonds) return [...row.fileBonds];
+  if (row.molecule.superatoms.length > 0) throw new Error(`Row "${row.id}" needs hand-written file bonds for its group.`);
+  const indices = new Map(row.molecule.atoms.map((atom, index) => [atom.id, index + 1]));
+  return row.molecule.bonds.map((bond) => {
+    if (bond.order !== "single" || bond.display) throw new Error(`Row "${row.id}" needs hand-written file bonds.`);
+    return fileBondText(indices.get(bond.fromAtomId)!, indices.get(bond.toAtomId)!, "1");
+  });
 }

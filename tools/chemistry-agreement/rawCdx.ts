@@ -12,8 +12,18 @@ const NODE_TYPES = ["Unspecified", "Element", "ElementList", "ElementListNicknam
 const RADICALS = ["None", "Singlet", "Doublet", "Triplet"];
 const DISPLAYS = ["Solid", "Dash", "Hash", "WedgedHashBegin", "WedgedHashEnd", "Bold", "WedgeBegin", "WedgeEnd", "Wavy",
   "HollowWedgeBegin", "HollowWedgeEnd", "WavyWedgeBegin", "WavyWedgeEnd", "Dot", "DashDot"];
-const ORDERS: readonly [number, string][] = [[1, "1"], [2, "2"], [4, "3"], [64, "0.5"], [128, "1.5"], [256, "2.5"],
-  [512, "3.5"], [4096, "dative"], [8192, "ionic"], [16384, "hydrogen"], [32768, "threecenter"]];
+const ORDERS: readonly [number, string][] = [[1, "1"], [2, "2"], [4, "3"], [8, "4"], [16, "5"], [32, "6"],
+  [64, "0.5"], [128, "1.5"], [256, "2.5"], [512, "3.5"], [1024, "4.5"], [2048, "5.5"],
+  [4096, "dative"], [8192, "ionic"], [16384, "hydrogen"], [32768, "threecenter"]];
+const ORDER_BITS = ORDERS.reduce((bits, [bit]) => bits | bit, 0);
+
+export function rawCdxBondOrder(value: number | undefined): string {
+  if (value === 0xffff) return "any";
+  if (value === undefined || value === 0 || (value & ~ORDER_BITS) !== 0) {
+    throw new Error(`Unknown CDX bond order ${value === undefined ? "with no numeric value" : `0x${value.toString(16)}`}.`);
+  }
+  return ORDERS.filter(([bit]) => value & bit).map(([, name]) => name).join(" ");
+}
 
 export function readRawCdx(bytes: Uint8Array): RawCdxElement {
   if (bytes.length < 28 || new TextDecoder().decode(bytes.subarray(0, 8)) !== "VjCD0100" || bytes[8] !== 4) {
@@ -59,7 +69,7 @@ export function readRawCdx(bytes: Uint8Array): RawCdxElement {
         case 0x0422: attrs.Radical = RADICALS[number ?? -1] ?? String(number); break;
         case 0x042b: attrs.NumHydrogens = String(number); break;
         case 0x0433: attrs.GenericNickname = styledText(data, false); break;
-        case 0x0600: attrs.Order = number === 0xffff ? "any" : ORDERS.filter(([bit]) => number! & bit).map(([, name]) => name).join(" ") || "1"; break;
+        case 0x0600: attrs.Order = rawCdxBondOrder(number); break;
         case 0x0601: case 0x0602: attrs[property === 0x0601 ? "Display" : "Display2"] = number === 19 ? "DottedHydrogen" : DISPLAYS[number ?? -1] ?? String(number); break;
         case 0x0604: attrs.B = String(signed); break;
         case 0x0605: attrs.E = String(signed); break;

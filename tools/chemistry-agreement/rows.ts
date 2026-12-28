@@ -11,7 +11,8 @@ import {
 import { generateSmiles2DMolfile } from "../../packages/rdkit-adapter/src/conformer";
 import type { DrawingRow, Notices } from "./types";
 
-type Expectations = Partial<Pick<DrawingRow, "badges" | "unreadable" | "labels" | "statedHydrogens" | "stereo" | "smilesRoute" | "warnings">>;
+type Expectations = Partial<Pick<DrawingRow,
+  "badges" | "unreadable" | "labels" | "statedHydrogens" | "stereo" | "smilesRoute" | "warnings" | "fileBonds">>;
 
 /** The warnings that come with a badge, with a dative bond, with a drawn radical dot, and with an aromatic ring. */
 export const VALENCE_WARNED: Notices = { "Copy As SMILES": "export.invalid_structure", V2000: "valence", V3000: "valence" };
@@ -21,7 +22,11 @@ export const DATIVE_AS_SINGLE: Notices = { "Copy As SMILES": "export.smiles_dati
 const DATIVE_ARROW: Notices = { V2000: "dative bond as single" };
 const DOT_WARNING = "cdxml.electron_mark_appearance_payload_only, cdxml.unknown_objects_not_saved";
 const DOT: Expectations = { warnings: { CDXML: DOT_WARNING, CDX: DOT_WARNING } };
-const AROMATIC: Notices = { CDXML: "cdxml.aromatic_bond_approximation", CDX: "cdxml.aromatic_bond_approximation" };
+const OXYGEN_DOT: Expectations = { warnings: {
+  CDXML: `cdxml.electron_mark_appearance_payload_only, ${DOT_WARNING}`, CDX: `cdxml.electron_mark_appearance_payload_only, ${DOT_WARNING}`
+} };
+const AROMATIC_WARNING = Array.from({ length: 5 }, () => "cdxml.aromatic_bond_approximation").join(", ");
+const AROMATIC: Notices = { CDXML: AROMATIC_WARNING, CDX: AROMATIC_WARNING };
 
 const atom = (id: string, element: string, x: number, y = 100, extra: Partial<MoleculeAtom> = {}): MoleculeAtom =>
   ({ id, element, x, y, formalCharge: 0, ...extra });
@@ -50,8 +55,40 @@ function drawn(id: string, expected: string, atoms: MoleculeAtom[], bonds: Molec
 /** A SMILES pasted as MainWindow pastes one: laid out in the worker, radicals restored and verified. */
 async function pasted(id: string, smiles: string, expected: string, expectations: Expectations = {}): Promise<DrawingRow> {
   const { depiction } = await depictInWorker(smiles, generateSmiles2DMolfile, () => undefined, { radicals: "verified" });
-  return rowOf(id, expected, insertSmilesMolecule(blank(id), { x: 300, y: 250 }, depiction, smiles, SMILES_PASTE_RADICAL_OPTIONS), expectations);
+  const fileBonds = PASTED_FILE_BONDS[id]?.split(" ");
+  return rowOf(id, expected, insertSmilesMolecule(blank(id), { x: 300, y: 250 }, depiction, smiles, SMILES_PASTE_RADICAL_OPTIONS),
+    { ...(fileBonds ? { fileBonds } : {}), ...expectations });
 }
+
+const PASTED_FILE_BONDS: Readonly<Record<string, string>> = {
+  "acetone": "1-2:1 2-3:1 2-4:2",
+  "acetic acid": "1-2:1 2-3:2 2-4:1",
+  "carbonyl sulfide": "1-2:2 2-3:2",
+  "nitromethane": "1-2:1 2-3:2 2-4:1",
+  "acetate": "1-2:1 2-3:2 2-4:1",
+  "benzene": "1-2:1 2-3:2 3-4:1 4-5:2 5-6:1 6-1:2",
+  "pyridine": "1-2:1 2-3:2 3-4:1 4-5:2 5-6:1 6-1:2",
+  "indole": "1-2:2 2-3:1 3-4:2 4-5:1 5-6:1 6-7:2 7-8:1 8-9:2 9-1:1 8-4:1",
+  "pyridinium": "1-2:2 2-3:1 3-4:2 4-5:1 5-6:2 6-1:1",
+  "phenyl anion": "1-2:2 2-3:1 3-4:2 4-5:1 5-6:2 6-1:1",
+  "imidazolium": "1-2:2 2-3:1 3-4:2 4-5:1 5-1:1",
+  "phosphaalkene C=PC": "1-2:2 2-3:1",
+  "C=PC beside CP(C)C": "1-2:2 2-3:1 4-5:1 5-6:1 5-7:1",
+  "trimethylphosphine oxide": "1-2:1 2-3:1 2-4:1 2-5:2",
+  "dimethylphosphine oxide": "1-2:1 2-3:1 2-4:2",
+  "diethyl phosphite": "1-2:1 2-3:1 3-4:1 4-5:2 4-6:1 6-7:1 7-8:1",
+  "phosphate": "1-2:1 2-3:2 2-4:1 2-5:1",
+  "phosphate ion": "1-2:1 2-3:2 2-4:1 2-5:1",
+  "DMSO bond sum 4": "1-2:1 2-3:1 2-4:2",
+  "sulfinyl with one carbon": "1-2:1 2-3:2",
+  "S bond sum 5": "1-2:1 2-3:1 2-4:1 2-5:2",
+  "S bond sum 6": "1-2:1 2-3:2 2-4:1 2-5:1 2-6:1",
+  "sulfone": "1-2:1 2-3:2 2-4:2 2-5:1",
+  "sulfonamide": "1-2:1 2-3:2 2-4:2 2-5:1",
+  "trimethylarsine oxide": "1-2:1 2-3:2 2-4:1 2-5:1",
+  "dimethyl selenoxide": "1-2:1 2-3:2 2-4:1",
+  "acetonitrile triple bond": "1-2:1 2-3:3"
+};
 
 const PASTED: readonly (readonly [id: string, smiles: string, expected: string, expectations?: Expectations])[] = [
   ["methane", "C", "CH4: CH4"],
@@ -81,7 +118,7 @@ const PASTED: readonly (readonly [id: string, smiles: string, expected: string, 
   ["ethyl radical", "[CH2]C", "C2H5: CH2• CH3"],
   ["propyl radical", "[CH2]CC", "C3H7: CH2• CH2 CH3"],
   ["nitrogen radical", "[NH2]", "H2N: NH2•", DOT],
-  ["oxygen radical", "[O]", "O: O••", DOT],
+  ["oxygen radical", "[O]", "O: O••", OXYGEN_DOT],
   ["ethoxy radical", "CC[O]", "C2H5O: CH3 CH2 O•", DOT],
   ["deuterated methane", "[2H]C([2H])([2H])[2H]", "CD4: 2H CH4 2H 2H 2H"],
   ["carbon-13 methane", "[13CH4]", "[13C]H4: 13CH4"],
@@ -164,7 +201,11 @@ function typed([label, onOneBond, inChain, badged]: typeof TYPED[number], chain:
   const { document, labelId } = typedChain(id, label, chain);
   const group = expected.includes("*"), oneAtom = !group && !["OMe", "Ph"].includes(label);
   const expanded = !group && !oneAtom;
+  const fileBonds = label === "OMe" && !chain ? ["1-2:1", "2-3:1"]
+    : label === "Ph" && !chain ? ["1-2:1", "2-3:2", "3-4:1", "4-5:2", "5-6:1", "6-7:2", "7-2:1"]
+      : chain ? ["1-2:1", "2-3:1"] : ["1-2:1"];
   return rowOf(id, expected, document, {
+    fileBonds,
     ...(chain && ["OH", "HO", "NH2", "CH3", "O-", "NH3+"].includes(label) ? { smilesRoute: "native" as const } : {}),
     ...(oneAtom && label.includes("H") ? { statedHydrogens: [1] } : {}),
     ...(group ? { unreadable: [label] } : {}), ...(oneAtom ? {} : { labels: { [labelId]: label } }),
@@ -181,7 +222,8 @@ function importedAromatic(id: string, expected: string, elements: readonly strin
     `<b id="${20 + index}" B="${10 + index}" E="${10 + (index + 1) % size}" Order="1.5"/>`);
   return rowOf(id, expected, openChemDraftPayload(
     `<CDXML><page id="1"><fragment id="2">${nodes.join("")}${bonds.join("")}</fragment></page></CDXML>`).document,
-  { statedHydrogens: elements.map((_element, index) => index), warnings: AROMATIC });
+  { statedHydrogens: elements.map((_element, index) => index), warnings: AROMATIC,
+    fileBonds: ["1-2:1.5", "2-3:1.5", "3-4:1.5", "4-5:1.5", "5-1:1.5"] });
 }
 
 function importedClosedGroup(): DrawingRow {
@@ -189,7 +231,7 @@ function importedClosedGroup(): DrawingRow {
     <n id="10" Element="6" p="100 100"/><n id="20" p="130 100" NodeType="Fragment"><t id="21"><s>OMe</s></t><fragment id="22">
     <n id="23" Element="8" p="130 100"/><n id="24" Element="6" p="148 100"/><b id="25" B="23" E="24" Order="1"/>
     <n id="26" NodeType="ExternalConnectionPoint"/><b id="27" B="26" E="23"/></fragment></n>
-    <b id="28" B="10" E="20"/></fragment></page></CDXML>`).document);
+    <b id="28" B="10" E="20"/></fragment></page></CDXML>`).document, { fileBonds: ["1-2:1", "2-3:1"] });
 }
 
 /** `count` atoms of `partner` around one centre, by single bonds. */
@@ -203,9 +245,12 @@ function ringToMetal(id: string, expected: string, carbons: number, metal: strin
   smilesRoute: DrawingRow["smilesRoute"] = "arrow"): DrawingRow {
   const ring = [atom("n", "N", 100), ...Array.from({ length: carbons }, (_unused, index) =>
     atom(`c${index}`, "C", 125 + index * 20, index % 2 ? 120 : 80))];
-  const bonds = ring.map(({ id: from }, index) => bond(`r${index}`, from, ring[(index + 1) % ring.length]!.id,
-    index % 2 === doubleFrom && index < ring.length - doubleFrom ? "double" : "single"));
-  return drawn(id, expected, [...ring, atom("metal", metal, 60)], [...bonds, bond("d", "n", "metal", "single", dative)], { warnings, smilesRoute });
+  const double = (index: number) => index % 2 === doubleFrom && index < ring.length - doubleFrom;
+  const bonds = ring.map(({ id: from }, index) => bond(`r${index}`, from, ring[(index + 1) % ring.length]!.id, double(index) ? "double" : "single"));
+  const fileBonds = [...ring.map((_atom, index) => `${index + 1}-${(index + 1) % ring.length + 1}:${double(index) ? 2 : 1}`),
+    `1-${ring.length + 1}:dative`];
+  return drawn(id, expected, [...ring, atom("metal", metal, 60)], [...bonds, bond("d", "n", "metal", "single", dative)],
+    { warnings, smilesRoute, fileBonds });
 }
 
 /** Me2X=O and MeX=O: one bond short of the next valence, which X fills with a hydrogen. */
@@ -221,16 +266,21 @@ function oxides(): DrawingRow[] {
   const unfilled = (message: string) => ({ badges: ["x"], warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE(message),
     "Copy As SMILES": "export.invalid_structure, export.smiles_hydrogen_loss" } });
   return [
-    drawn("dimethylphosphine oxide without its H", "C2H7OP: CH3 PH CH3 O", two("P"), twoBonds),
-    drawn("dimethylphosphine oxide with its H", "C2H7OP: CH3 PH CH3 O H", [...two("P"), h], [...twoBonds, toH]),
-    drawn("dimethylphosphine oxide with stated H", "C2H7OP: CH3 PH CH3 O", two("P", { hydrogenCount: 1 }), twoBonds, stated),
-    drawn("sulfinyl with stated H", "CH4OS: CH3 SH O", one("S", { hydrogenCount: 1 }), oneBonds, stated),
-    drawn("sulfinyl with explicit H", "CH4OS: CH3 SH O H", [...one("S"), h], [...oneBonds, toH]),
+    drawn("dimethylphosphine oxide without its H", "C2H7OP: CH3 PH CH3 O", two("P"), twoBonds,
+      { fileBonds: ["2-1:1", "2-3:1", "2-4:2"] }),
+    drawn("dimethylphosphine oxide with its H", "C2H7OP: CH3 PH CH3 O H", [...two("P"), h], [...twoBonds, toH],
+      { fileBonds: ["2-1:1", "2-3:1", "2-4:2", "2-5:1"] }),
+    drawn("dimethylphosphine oxide with stated H", "C2H7OP: CH3 PH CH3 O", two("P", { hydrogenCount: 1 }), twoBonds,
+      { ...stated, fileBonds: ["2-1:1", "2-3:1", "2-4:2"] }),
+    drawn("sulfinyl with stated H", "CH4OS: CH3 SH O", one("S", { hydrogenCount: 1 }), oneBonds,
+      { ...stated, fileBonds: ["2-1:1", "2-3:2"] }),
+    drawn("sulfinyl with explicit H", "CH4OS: CH3 SH O H", [...one("S"), h], [...oneBonds, toH],
+      { fileBonds: ["2-1:1", "2-3:2", "2-4:1"] }),
     // The same case on As and Se, which the drawing does not fill yet: it draws the bare symbol.
     drawn("dimethylarsine oxide", "C2H7AsO: CH3 AsH CH3 O", two("As"), twoBonds,
-      { labels: { x: "As" }, ...unfilled("As2 has charge 0, expected 1 for valence 4.") }),
+      { labels: { x: "As" }, ...unfilled("As2 has charge 0, expected 1 for valence 4."), fileBonds: ["2-1:1", "2-3:1", "2-4:2"] }),
     drawn("seleninyl with one carbon", "CH4OSe: CH3 SeH O", one("Se"), oneBonds,
-      { labels: { x: "Se" }, ...unfilled("Se2 has unsupported valence 3.") })
+      { labels: { x: "Se" }, ...unfilled("Se2 has unsupported valence 3."), fileBonds: ["2-1:1", "2-3:2"] })
   ];
 }
 
@@ -241,9 +291,10 @@ function typedBare(): DrawingRow[] {
   return [
     drawn("typed bare P with an oxo and two carbons", "C2H6OP: CH3 P CH3 O",
       [atom("c1", "C", 60), centre("P"), atom("c2", "C", 110, 150), atom("o", "O", 160)],
-      [bond("x-c1", "x", "c1"), bond("x-c2", "x", "c2"), bond("x-o", "x", "o", "double")], badged),
+      [bond("x-c1", "x", "c1"), bond("x-c2", "x", "c2"), bond("x-o", "x", "o", "double")],
+      { ...badged, fileBonds: ["2-1:1", "2-3:1", "2-4:2"] }),
     drawn("typed bare S with an oxo and one carbon", "CH3OS: CH3 S O", [atom("c", "C", 60), centre("S"), atom("o", "O", 160)],
-      [bond("x-c", "x", "c"), bond("x-o", "x", "o", "double")], badged)
+      [bond("x-c", "x", "c"), bond("x-o", "x", "o", "double")], { ...badged, fileBonds: ["2-1:1", "2-3:2"] })
   ];
 }
 
@@ -255,7 +306,11 @@ function triphenylphosphinePalladium(): DrawingRow {
     ...ring.map(({ id }, index) => bond(`${id}b`, id, ring[(index + 1) % 6]!.id, index % 2 ? "double" : "single"))]);
   return drawn("Ph3P bonded to palladium", `C18H15PPd: P ${"C CH CH CH CH CH ".repeat(3)}Pd`,
     [atom("x", "P", 210, 100), ...rings.flat(), atom("metal", "Pd", 210, 40)], [...bonds, bond("x-metal", "x", "metal")],
-    { badges: ["x"], warnings: VALENCE_WARNED });
+    { badges: ["x"], warnings: VALENCE_WARNED, fileBonds: [
+      "1-2:1", "2-3:1", "3-4:2", "4-5:1", "5-6:2", "6-7:1", "7-2:2",
+      "1-8:1", "8-9:1", "9-10:2", "10-11:1", "11-12:2", "12-13:1", "13-8:2",
+      "1-14:1", "14-15:1", "15-16:2", "16-17:1", "17-18:2", "18-19:1", "19-14:2", "1-20:1"
+    ] });
 }
 
 /** P and S on a metal: filled to the octet only, whether the bond is plain or the arrow. */
@@ -273,12 +328,13 @@ function onMetals(): DrawingRow[] {
       [...toMethyls(1), plain], { badges: ["x"], warnings: { ...VALENCE_WARNED,
         ...MOLFILE_VALENCE("S1 has charge -1, expected 0 for valence 2.") } }),
     drawn("dative Me3P to palladium", "C3H9PPd: P CH3 CH3 CH3 Pd", [atom("x", "P", 110), ...methyls(3), metal],
-      [...toMethyls(3), arrow], { warnings: DATIVE_ARROW, smilesRoute: "arrow" }),
+      [...toMethyls(3), arrow], { warnings: DATIVE_ARROW, smilesRoute: "arrow",
+        fileBonds: ["1-2:1", "1-3:1", "1-4:1", "1-5:dative"] }),
     drawn("dative Me2P(=O) to palladium", "C2H6OPPd: P CH3 CH3 O Pd", [atom("x", "P", 110), ...methyls(2), atom("o", "O", 110, 50), metal],
       [...toMethyls(2), bond("x-o", "x", "o", "double"), arrow], { badges: ["x"], warnings: {
         "Copy As SMILES": "export.invalid_structure, export.smiles_dative_bond",
         V2000: "P1 has charge 0, expected 1 for valence 4., dative bond as single", V3000: "P1 has charge 0, expected 1 for valence 4."
-      } })
+      }, fileBonds: ["1-2:1", "1-3:1", "1-4:2", "1-5:dative"] })
   ];
 }
 
@@ -299,21 +355,22 @@ export async function buildRows(): Promise<DrawingRow[]> {
     drawn("wedged stereocenter", "CHBrClF: CH F Cl Br",
       [atom("c", "C", 100), atom("f", "F", 60), atom("cl", "Cl", 140), atom("br", "Br", 100, 140)],
       [bond("cf", "c", "f", "single", { bondStyle: "wedge" }), bond("ccl", "c", "cl"), bond("cbr", "c", "br")],
-      { stereo: "F[C@@H](Cl)Br" }),
+      { stereo: "F[C@@H](Cl)Br", fileBonds: ["1-2:1:WedgeBegin", "1-3:1", "1-4:1"] }),
     // An ordinary ion the engine accepts; the badge and its warnings are a false alarm today.
     star("hexafluorophosphate", "F6P: P- F F F F F F", atom("centre", "P", 120, 100, { formalCharge: -1 }), "F", 6,
       { badges: ["centre"], warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("P1 has unsupported valence 6.") } }),
-    star("chlorine trifluoride", "ClF3: Cl F F F", atom("centre", "Cl", 120), "F", 3, { smilesRoute: "native" }),
-    star("bromine pentafluoride", "BrF5: Br F F F F F", atom("centre", "Br", 120), "F", 5, { smilesRoute: "native" }),
+    star("chlorine trifluoride", "ClF3: Cl F F F", atom("centre", "Cl", 120), "F", 3, { smilesRoute: "stored" }),
+    star("bromine pentafluoride", "BrF5: Br F F F F F", atom("centre", "Br", 120), "F", 5, { smilesRoute: "stored" }),
     star("iodine pentafluoride", "F5I: I F F F F F", atom("centre", "I", 120), "F", 5),
-    star("iodine heptafluoride", "F7I: I F F F F F F F", atom("centre", "I", 120), "F", 7, { smilesRoute: "native" }),
+    star("iodine heptafluoride", "F7I: I F F F F F F F", atom("centre", "I", 120), "F", 7, { smilesRoute: "stored" }),
     drawn("dative H3N to BH3", "BH6N: NH3 BH3", [atom("n", "N", 100), atom("b", "B", 150)], [bond("d", "n", "b", "single", dative)],
-      { smilesRoute: "arrow" }),
+      { smilesRoute: "arrow", fileBonds: ["1-2:dative"] }),
     drawn("dative Me3N to BF3", "C3H9BF3N: N B CH3 CH3 CH3 F F F", [
       atom("n", "N", 100), atom("b", "B", 200), atom("c1", "C", 70, 70), atom("c2", "C", 70, 130), atom("c3", "C", 100, 160),
       atom("f1", "F", 230, 70), atom("f2", "F", 230, 130), atom("f3", "F", 200, 160)
     ], [bond("d", "n", "b", "single", dative), ...["c1", "c2", "c3"].map((id) => bond(`n${id}`, "n", id)),
-      ...["f1", "f2", "f3"].map((id) => bond(`b${id}`, "b", id))], { smilesRoute: "arrow" }),
+      ...["f1", "f2", "f3"].map((id) => bond(`b${id}`, "b", id))], { smilesRoute: "arrow",
+        fileBonds: ["1-2:dative", "1-3:1", "1-4:1", "1-5:1", "2-6:1", "2-7:1", "2-8:1"] }),
     ringToMetal("dative pyridine to palladium", "C5H5NPd: N CH CH CH CH CH Pd", 5, "Pd", 0, DATIVE_ARROW),
     // A pyrrole N has no free pair: it reaches a metal only without its hydrogen. Copy As SMILES has it right
     // and warns of a lost H all the same: its check does not know this rule.
@@ -322,7 +379,8 @@ export async function buildRows(): Promise<DrawingRow[]> {
     ...([["S", "dative thiolate to gold", "CH3AuS: CH3 S- Au+"], ["Se", "dative selenolate to gold", "CH3AuSe: CH3 Se- Au+"]] as const)
       .map(([element, id, expected]) => drawn(id, expected,
         [atom("c", "C", 70), atom("x", element, 120, 100, { formalCharge: -1 }), atom("au", "Au", 170, 100, { formalCharge: 1 })],
-        [bond("c-x", "c", "x"), bond("d", "x", "au", "single", dative)], { warnings: DATIVE_AS_SINGLE, smilesRoute: "native" })),
+        [bond("c-x", "c", "x"), bond("d", "x", "au", "single", dative)], { warnings: DATIVE_AS_SINGLE, smilesRoute: "native",
+          fileBonds: ["1-2:1", "2-3:dative"] })),
     ...oxides(),
     // Drawn without the +: the H is counted as the engines count it, and the badge stays.
     star("P with 4 single bonds and no charge", "C4H13P: PH CH3 CH3 CH3 CH3", atom("x", "P", 110), "C", 4,

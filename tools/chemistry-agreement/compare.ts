@@ -25,7 +25,7 @@ const recordText = (formula = "no formula", charge?: number, radicals?: number) 
 
 export function answerText(answer: ReaderAnswer): string {
   const route = "route" in answer && answer.route ? `; route ${answer.route}` : "";
-  const notices = answer.notices.length ? `; ${[...new Set(answer.notices)].join(", ")}` : "";
+  const notices = answer.notices.length ? `; ${answer.notices.join(", ")}` : "";
   if (answer.kind === "record") return `${recordText(answer.formula, answer.charge, answer.radicals)}${notices}`;
   if (answer.kind !== "chemistry") return `${answer.kind}: ${answer.reason}${route}${notices}`;
   const total = (key: "charge" | "radicals") => answer.atoms.reduce((sum, atom) => sum + atom[key], 0) === answer[key]
@@ -62,7 +62,7 @@ function realDate(value: string): boolean {
 }
 
 export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly KnownGap[], fileBondGaps: readonly KnownGap[] = []): void {
-  const failures: string[] = [], rowIds = new Set<string>(), gaps = new Map<string, KnownGap>();
+  const failures: string[] = [], rowIds = new Set<string>(), gaps = new Map<string, KnownGap>(), fileGapKeys = new Set<string>();
   const currentFileBonds: Disagreement[] = [];
   const key = (item: { row: string; reader: string }) => `${item.row} / ${item.reader}`;
   for (const { row, answers, badges, unreadable, labelProblems } of rows) {
@@ -86,10 +86,15 @@ export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly
       }
     }
   }
+  for (const gap of knownGaps) {
+    if (gaps.has(key(gap))) failures.push(`Duplicate known gap: ${key(gap)}.`);
+    gaps.set(key(gap), gap);
+  }
+  for (const gap of fileBondGaps) {
+    if (fileGapKeys.has(key(gap))) failures.push(`Duplicate known file-bond gap: ${key(gap)}.`);
+    fileGapKeys.add(key(gap));
+  }
   for (const gap of [...knownGaps, ...fileBondGaps]) {
-    const target = fileBondGaps.includes(gap) ? undefined : gaps;
-    if (target?.has(key(gap))) failures.push(`Duplicate known gap: ${key(gap)}.`);
-    target?.set(key(gap), gap);
     if (!rowIds.has(gap.row)) failures.push(`Known gap names unknown row: ${key(gap)}.`);
     if (!READER_IDS.includes(gap.reader)) failures.push(`Known gap names unknown reader: ${key(gap)}.`);
     if (!realDate(gap.date) || !gap.why.endsWith(".")) failures.push(`Known gap lacks a real date or a reason: ${key(gap)}.`);
