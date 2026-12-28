@@ -11,7 +11,7 @@ import { openAtomPull } from "../../atomPull/atomPullController";
 import { fakeEngineTransport, manualFrames, moduleTransport, relabel, sameSide, strictStereoCheck } from "../../atomPull/atomPullTestKit";
 import * as engine from "./editEngine";
 import { nearestHydrogens, closeRing } from "./closeRing";
-import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
+import { engineMolecule, split, whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, ringConformation, stretched, workshopModel } from "./editTestKit";
 import { amideSides, angleFloor, at, bondsAway, cross, dihedral, dist, dot, norm, sideOf, soundShape, sub, turned, unit, VDW, type Vec3 } from "./geometry";
 import { sides, ledgerChange } from "./ledger";
@@ -685,6 +685,20 @@ it("keeps the amide's side, not an otherwise sound fake settle that turns it dur
   if (result.status !== "grown") throw new Error(result.reason);
   expect(result.note).toBe("engine");
   expect(amideSides(graph, whole(result.settled!))).toEqual(amideSides(graph, full));
+});
+
+it("grows an end carbon when a crowded amide starts twisted", LIMIT, async () => {
+  const { molecule, shape } = await workshopModel(tools, rdkit, "CC(C)(C)N(C)C(=O)C(C)(C)C");
+  const { graph } = engineMolecule(molecule, shape.hydrogenParents);
+  const full = whole(shape);
+  const turn = { axis: [6, 4] as [number, number], moving: sideOf(graph, 6, 4) };
+  const twisted = Array.from({ length: 360 }, (_, i) => turned(full, turn, i * Math.PI / 180)).find(coords =>
+    [...sides(graph, coords)].some(([key, side]) => key.startsWith("amide ") && side === "unreadable"));
+  expect(twisted).toBeDefined();
+  const opening = split(twisted!, molecule.atoms.length, shape.hydrogenParents);
+  const result = await growCarbon({ molecule, shape: opening, atomId: molecule.atoms[0]!.id, tools, settle: true, timeLimitMs: SLOW });
+  if (result.status !== "grown") throw new Error(result.reason);
+  expect(result.molecule.atoms).toHaveLength(molecule.atoms.length + 1);
 });
 
 it("gives the first of at most 16 starts a quarter of the remaining time on a long chain", async () => {

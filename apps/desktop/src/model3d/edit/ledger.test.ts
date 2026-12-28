@@ -40,6 +40,17 @@ it("reads double bonds, allenes, amides and ambiguous projections", () => {
   expect(ledgerChange(twist(-1), twist(1))).toMatch(/axis/);
 });
 
+it("only preserves an amide side that was readable before", () => {
+  const points = [0, 0, 0, 2, 0, 0, 0, 1, 0];
+  const amide = graph(["C", "N", "O", "H"], [[0, 1], [0, 2, "double"], [1, 3]]);
+  const double = graph(["C", "C", "H", "H"], [[0, 1, "double"], [0, 2], [1, 3]]);
+  const read = (g: ReturnType<typeof graph>, y: number) => sides(g, [...points, 3, y, 0]);
+  for (const y of [-1, 0, 1]) expect(ledgerChange(read(amide, 0), read(amide, y))).toBeUndefined();
+  expect(ledgerChange(read(amide, 1), read(amide, 0))).toMatch(/can't tell.*amide/);
+  expect(ledgerChange(read(amide, 1), read(amide, -1))).toMatch(/side of amide.*change/);
+  expect(ledgerChange(read(double, 0), read(double, 1))).toMatch(/can't tell.*double bond/);
+});
+
 it("protects a hindered axis from turns and checks its twist", () => {
   const rings = Array.from({ length: 12 }, (_, a) => ({ a, b: a % 6 === 5 ? a - 5 : a + 1, order: "aromatic" }));
   const crowded = [1, 5, 7].map((a, i) => ({ a, b: i + 12, order: "single" }));

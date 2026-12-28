@@ -85,6 +85,7 @@ export function sides(graph: EditGraph, shape: ArrayLike<number>): Ledger {
 
 export function ledgerChange(before: Ledger, after: Ledger): string | undefined {
   for (const [key, side] of before) {
+    if (key.startsWith("amide ") && side === "unreadable") continue;
     const now = after.get(key);
     if (key.startsWith("nitrogen ") && now && (now === "unreadable" || side === "unreadable")) continue;
     if (!now || now === "unreadable" || side === "unreadable") return `can't tell the side of ${key}`;
