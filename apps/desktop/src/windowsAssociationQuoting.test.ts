@@ -244,6 +244,7 @@ class Nsis {
   stack: string[] = [];
   error = false;
   notified = 0;
+  waitStubbed = 0;
   steps = 0;
   macros = new Map<string, { params: string[]; body: string[] }>();
 
@@ -363,6 +364,15 @@ class Nsis {
   // Inserts a macro: parameters and defines are replaced as text before the lines are parsed.
   run(macro: string, args: string[] = []) {
     const def = this.macros.get(macro);
+    if (macro === "ChemDraftWaitForOldExe") {
+      // Stubbed: it needs FileExists, System::Call and a real file, none of which the interpreter models.
+      // It touches no registry value, so the association checks are unaffected. If the macro is renamed
+      // or removed, the hook calls a name that is not this one and the run fails (Unknown macro, or the
+      // renamed body running unmodelled commands); a missing definition fails here.
+      if (!def) throw new Error("ChemDraftWaitForOldExe is not defined in the hook; update this stub");
+      this.waitStubbed++;
+      return;
+    }
     if (!def) {
       if (macro === "SetContext") return;
       if (macro === "UPDATEFILEASSOC") { this.notified++; return; }
@@ -500,6 +510,7 @@ function registerProgram(reg: Registry, progId: string) {
 function install(reg: Registry, build: Build, { interrupted = false } = {}) {
   const nsis = new Nsis(reg, build);
   nsis.run("NSIS_HOOK_PREINSTALL");
+  expect(nsis.waitStubbed, "the pre-install hook calls ChemDraftWaitForOldExe once").toBe(1);
   // APP_ASSOCIATE
   reg.write(EXT, `${build.progId}_backup`, reg.read(EXT, "") ?? "");
   reg.write(EXT, "", build.progId);

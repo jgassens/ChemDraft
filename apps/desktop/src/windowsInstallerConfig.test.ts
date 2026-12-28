@@ -74,11 +74,18 @@ describe("Windows installer scopes", () => {
     expect(closing).toBeLessThan(wait.indexOf("CreateFileW"));
     expect(wait.match(/CheckIfAppIsRunning/g)).toHaveLength(1);
     expect(wait).not.toContain("MessageBox");
-    // Opens for writing without creating, truncating or keeping a handle; two successes in a row.
-    expect(wait).toContain("CreateFileW(w r1, i 0x40000000, i 7, p 0, i 3, i 0x80, p 0)");
+    // A read-only program file refuses GENERIC_WRITE for good (NSIS clears the attribute itself), so it is
+    // not waited for; the attributes are read first, and the file is never changed.
+    expect(wait).toContain("GetFileAttributesW(w r1)i.r0");
+    expect(wait).toContain("IntOp $3 $0 & 1");
+    expect(wait.indexOf("GetFileAttributesW")).toBeLessThan(wait.indexOf("CreateFileW"));
+    expect(wait).not.toMatch(/SetFileAttributes|Delete |Rename /);
+    // Opens for writing as File does (share read only, mask 1) without creating, truncating or keeping a
+    // handle; two successes in a row.
+    expect(wait).toContain("CreateFileW(w r1, i 0x40000000, i 1, p 0, i 3, i 0x80, p 0)");
     expect(wait).toContain("CloseHandle(i r0)");
     expect(wait).toContain("${If} $4 >= 2");
-    // Every 250 ms, for 60 s at most, then on without a message of our own (no Abort, no box).
+    // Every 250 ms, no new try after 60 s, then on without a message of our own (no Abort, no box).
     expect(wait).toContain("Sleep 250");
     expect(wait).toContain("${If} $3 >= 60000");
     expect(wait).toContain('DetailPrint "Waiting for the old ${PRODUCTNAME} to finish closing..."');
