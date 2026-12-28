@@ -467,8 +467,7 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     await mount();
     await openWorkshop();
     const before = digits();
-    // On the end atoms: the fixture's fake hydrogens all stand to one side of the flat drawing, so carbons grown on
-    // two bonded atoms would stand side by side 1.5 Å apart with their hydrogens on top of each other.
+    // On the two end atoms: each click adds its carbon to an atom of its own.
     await click(atom(0));
     await click(atom(2));
     await until(() => object().atoms.length === 5);

@@ -117,7 +117,10 @@ export const split = (full: Float64Array, drawnCount: number, hydrogenParents: r
 const NOT_SETTLED: readonly Engine3DOptimizeStopReason[] = ["refused", "failed", "unavailable", "atom-held"];
 const UNDONE_IN_A_ROW = 6;
 
-export interface Settled { resting: boolean; shape: Float64Array; energy: number; stopReason?: Engine3DOptimizeStopReason; openMs: number; settleMs: number }
+/** `steps`: the settle steps the engine answered (none: it never answered one). */
+export interface Settled {
+  resting: boolean; shape: Float64Array; energy: number; stopReason?: Engine3DOptimizeStopReason; openMs: number; settleMs: number; steps: number;
+}
 
 /**
  * Opens an engine session on `shape` and checks it took the shape as given, digit for digit, with a finite energy;
@@ -146,6 +149,7 @@ export async function engineShape(
     let energy = answer.energy!;
     let iterations = Engine3DOptimizeStepMaxIterations;
     let undone = 0;
+    let steps = 0;
     while (settle && time.left() > 0) {
       let step;
       try {
@@ -157,6 +161,7 @@ export async function engineShape(
         throw error;
       }
       if (time.canceled) throw new Error("the edit was canceled");
+      steps += 1;
       const result = step.ok ? parseEngine3DOptimizeStepResult(step.result) : undefined;
       if (!result) throw new Error(step.error ?? "the 3D engine's answer had no optimization result");
       if (!step.coords && result.maxAtomMove > 0) throw new Error("the 3D engine reported movement without coordinates");
@@ -171,7 +176,7 @@ export async function engineShape(
       if (result.settled) {
         if (!Number.isFinite(energy)) throw new Error("UFF's energy of the settled shape is not finite");
         if (NOT_SETTLED.includes(result.stopReason!)) throw new Error(`UFF did not settle (${result.stopReason}${result.warning ? `: ${result.warning}` : ""})`);
-        return { resting: result.stopReason !== "iteration-limit", shape: current, energy, stopReason: result.stopReason, openMs, settleMs: performance.now() - started - openMs };
+        return { resting: result.stopReason !== "iteration-limit", shape: current, energy, stopReason: result.stopReason, openMs, settleMs: performance.now() - started - openMs, steps };
       }
       // An undone step: the engine is back where it was; fewer iterations next, as the pull's own settle does.
       const wasUndone = !step.coords && result.maxForce === undefined && result.maxAtomMove === 0;
@@ -181,7 +186,7 @@ export async function engineShape(
     }
     if (time.canceled) throw new Error("the edit was canceled");
     if (!Number.isFinite(energy)) throw new Error("UFF's energy of the last shape is not finite");
-    return { resting: false, shape: current, energy, openMs, settleMs: settle ? performance.now() - started - openMs : 0 };
+    return { resting: false, shape: current, energy, openMs, settleMs: settle ? performance.now() - started - openMs : 0, steps };
   } finally {
     link.stop();
   }

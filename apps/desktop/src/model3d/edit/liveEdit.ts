@@ -19,8 +19,8 @@ import type { LiveModel3dEditMarks } from "../livePaint";
 import { closeRing, nearestHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
 import { messageOf, whole, type EditShape, type EditTools } from "./editEngine";
-import { add, at, bondLength, dot, norm, sub, unit, type Vec3 } from "./geometry";
-import { defaultGrowPlace, growCarbon, pastPage } from "./growCarbon";
+import { add, at, bondLength, norm, sub, unit, type Vec3 } from "./geometry";
+import { defaultGrowPlace, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
 import { cameraProjection, frozenLayout, holdCamera, type EditCamera } from "./liveEditView";
 import { asStatusSentence, editStatus, GROWN_NOTE, type EditWordsKind } from "./editWords";
 import { moveAtom } from "./moveAtom";
@@ -61,10 +61,12 @@ interface Picture {
 
 interface Job { kind: EditKind; ticket: number; abort: AbortController; molecule: MoleculeObject; document: ChemDraftDocument; started: number; firstFrame?: number; framed: boolean }
 /**
- * A click, by name: the atom, and the direction of the place it takes (its default place when left out); or a press on
- * record atom `atom` made while the model moved, read once it is still.
+ * A click, by name: the atom, and the added hydrogen whose place it takes (by its index in the shape of the molecule
+ * `on`, the one it was made on; the atom's default place when left out); or a press on record atom `atom` made while
+ * the model moved, read once it is still.
  */
-type Click = { atomId: string; direction?: Vec3 } | { atom: number };
+type Named = { atomId: string; hydrogen?: number; on: MoleculeObject };
+type Click = Named | { atom: number };
 interface Drag {
   picture: Picture; projection: Model3DProjection; index: number; moving: number[]; depth: number; from: Vec3; grab: LivePoint;
   others: { index: number; x: number; y: number }[]; possible: Map<number, string | undefined>; snap: SnapState;
@@ -103,6 +105,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private base?: ChemDraftDocument;
   private queue: Click[] = [];
   private seen?: { layout: Model3DLayout; view?: View };
+  /** The status line holds a refusal this editor said: an edit that lands with nothing to say clears it. */
+  private refusalShown = false;
 
   private disposed = false;
 
@@ -148,10 +152,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
         this.queue.push(click);
         this.next();
       } else {
-        this.host.status(editStatus("grow", this.whyNoView()));
+        this.say(editStatus("grow", this.whyNoView()));
       }
     } else if (typeof drag === "string") {
-      this.host.status(drag);
+      this.say(drag);
     } else if (drag) {
       const { offset } = this.offsetAt(drag, this.host.clock());
       drag.picture.shape = moved(drag.picture.shape, drag.moving, offset);
@@ -271,7 +275,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const click = view && this.clickOf(view, atom!, this.hovered);
     if (!view || !click) return undefined;
     const index = view.molecule.atoms.findIndex(candidate => candidate.id === click.atomId);
-    const h = placeFor(view.molecule, view.shape, index, click.direction);
+    const h = click.hydrogen ?? defaultGrowPlace(view.molecule, edit(view.shape), click.atomId);
     const drawn = layout.atoms.find(candidate => Number(candidate.id) === index);
     if (h === undefined || !drawn) return undefined;
     const full = whole(view.shape);
@@ -319,11 +323,12 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (!click || index < 0) return this.refuse(job, editStatus("grow", "the atom is gone"));
     const names = { atom: nameOf(rest.molecule, index) };
     const page = job.document.pages.find(candidate => candidate.objects.includes(rest.molecule));
+    const place = click.hydrogen ?? defaultGrowPlace(rest.molecule, edit(rest.shape), click.atomId);
     void growCarbon({
-      molecule: rest.molecule, shape: edit(rest.shape), atomId: click.atomId, place: placeFor(rest.molecule, rest.shape, index, click.direction),
+      molecule: rest.molecule, shape: edit(rest.shape), atomId: click.atomId, ...(place === undefined ? {} : { place }),
       tools: this.options.tools, signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs, settle: true,
-      // Where the drawing is seen, a place on the page comes first; hidden, the drawing moves back whole.
-      ...(rest.show !== "3d" && page ? { page } : {}),
+      // A place whose drawing stays on the page comes first, then one that fits it once moved back whole.
+      ...(page ? { page } : {}),
       onStart: start => {
         if (!this.current(job)) return;
         try {
@@ -337,24 +342,38 @@ export class LiveEdit3d implements LiveModel3dEditor {
     }).then(result => {
       if (!this.current(job)) return;
       if (result.status === "refused") return this.refuse(job, editStatus("grow", result.reason, names));
+      if (place !== undefined) this.renumber(result.molecule, place);
       this.land(job, rest, {
         label: "Add atom in 3D", structure: true, molecule: result.molecule, shape: live(result.settled ?? result.shape),
-        from: live(result.shape), anchors: rest.molecule.atoms.map((_, i) => i), settleOn: !result.resting,
+        from: live(result.shape), anchors: rest.molecule.atoms.map((_, i) => i), settleOn: result.settleOn,
         declared: { addedCarbons: [result.newAtomId], addedBonds: [[click.atomId, result.newAtomId]] },
         ...(result.note ? { note: GROWN_NOTE[result.note] } : {})
       });
     }).catch(error => this.failed(job, "grow", error));
   }
 
+  /**
+   * A growth that took hydrogen `place` keeps the old hydrogens in their order without it, then adds its carbon's: the
+   * clicks queued in the old order follow, and one whose hydrogen it took takes its atom's default place.
+   */
+  private renumber(grown: MoleculeObject, place: number): void {
+    this.queue = this.queue.map(click => {
+      if ("atom" in click || click.on === grown) return click;
+      const { hydrogen, ...rest } = click;
+      const moved = hydrogen === undefined || hydrogen === place ? undefined : hydrogen > place ? hydrogen - 1 : hydrogen;
+      return { ...rest, on: grown, ...(moved === undefined ? {} : { hydrogen: moved }) };
+    });
+  }
+
   /** A press on the middle of record atom `atom` in the model as it is now. */
-  private clickAt(atom: number): { atomId: string; direction?: Vec3 } | undefined {
+  private clickAt(atom: number): Named | undefined {
     const view = this.view();
     const drawn = view?.layout.atoms.find(candidate => Number(candidate.id) === atom);
     return view && drawn && this.clickOf(view, atom, drawn);
   }
 
   /** The atom and place a press at record atom `atom` means in `view`: a hydrogen means its atom, in its place. */
-  private clickOf(view: View, atom: number, pointer: LivePoint): { atomId: string; direction?: Vec3 } | undefined {
+  private clickOf(view: View, atom: number, pointer: LivePoint): Named | undefined {
     const n = view.topology.drawnCount;
     const engine = view.topology.engineAtom[atom];
     if (engine === undefined) return undefined;
@@ -373,7 +392,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       };
       h = own(view.shape, index).sort((a, b) => angle(b) - angle(a))[0];
     }
-    return { atomId, ...(h === undefined ? {} : { direction: unit(sub(at(full, n + h), at(full, index))) }) };
+    return { atomId, on: view.molecule, ...(h === undefined ? {} : { hydrogen: h }) };
   }
 
   // ── Drags: a moved atom, or a ring ───────────────────────────────────────
@@ -410,7 +429,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const atoms = drag.others.map(other => ({ index: other.index, x: other.x / px, y: other.y / px,
       possible: near(other.x, other.y) && this.possible(drag, other.index) }));
     const next = snap(drag.snap, { x: pointer.x / px, y: pointer.y / px }, atoms);
-    if (next.reason && next.reason !== drag.snap.reason) this.host.status(asStatusSentence(next.reason));
+    if (next.reason && next.reason !== drag.snap.reason) this.tell(asStatusSentence(next.reason));
     if (next.target === undefined && !next.reason) this.tellRefused(drag, pointer);
     const changed = next.target !== drag.snap.target;
     drag.snap = next;
@@ -445,7 +464,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const reason = over && this.partnerRefusal(drag, over.index);
     if (!over || !reason || reason === "the two atoms are bonded already") return;
     const { molecule } = drag.picture.rest;
-    this.host.status(editStatus("close", reason, { atom: nameOf(molecule, drag.index), other: nameOf(molecule, over.index) }));
+    this.tell(editStatus("close", reason, { atom: nameOf(molecule, drag.index), other: nameOf(molecule, over.index) }));
   }
 
   /** From the target to where the held atom was followed when it snapped: the side it came from. */
@@ -605,8 +624,14 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (this.job === job) this.refuse(job, editStatus(kind, messageOf(error)), kind !== "grow");
   }
 
-  private say(message: string): void {
+  /** A refusal, or why nothing could be done. */
+  private tell(message: string): void {
     this.host.status(message);
+    this.refusalShown = true;
+  }
+
+  private say(message: string): void {
+    this.tell(message);
     this.host.redraw();
   }
 
@@ -624,13 +649,13 @@ export class LiveEdit3d implements LiveModel3dEditor {
     let molecule = change.molecule;
     if (pastPage(molecule, page)) {
       // The drawing moves back onto the page whole: hidden in 3D; in Both only for a new atom, which looked for a place
-      // on the page first and found none.
+      // on the page first and found none, and took one that fits the page once moved.
       if (rest.show !== "3d" && job.kind !== "grow") return notKept("the drawing would reach past the page's edge");
       const moved = moveDocumentObject(withObject(document, molecule), id, { x: molecule.x, y: molecule.y }, { clampToPage: true });
       // Only the drawing may move: a mark the move takes along (or anything else it changes) refuses the edit.
       if (!othersAsBefore(document, moved, id)) return notKept("moving the drawing back onto the page would move other objects too");
       molecule = moved.pages.flatMap(candidate => candidate.objects).find(object => object.id === id) as MoleculeObject;
-      if (pastPage(molecule, page)) return notKept("the drawing would be bigger than the page");
+      if (pastPage(molecule, page)) return notKept(NO_ROOM_ON_PAGE);
     }
     const shift = { x: molecule.atoms[0]!.x - change.molecule.atoms[0]!.x, y: molecule.atoms[0]!.y - change.molecule.atoms[0]!.y };
     let record, from, stored;
@@ -682,8 +707,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (holdsRecord(now, id, record)) waiting.document = now;
     else this.giveUp();
     this.options.measured?.(job.kind, { ...(job.firstFrame === undefined ? {} : { firstFrame: job.firstFrame }), commit: performance.now() - job.started });
-    // Added, with what the shape still lacks.
-    if (change.note) this.host.status(change.note);
+    // Added, with what the shape still lacks; or nothing to say, and a refusal said before is no longer true.
+    if (change.note || this.refusalShown) this.host.status(change.note ?? "");
+    this.refusalShown = false;
     this.wantSpare();
   }
 
@@ -749,16 +775,6 @@ function layoutOf(picture: Picture, coords: Float64Array): Model3DLayout {
   const { rest } = picture;
   const record = liveFrameRecord(picture.molecule, picture.topology, { ...rest.place, coords }, rest.settings, rest.show);
   return frozenLayout(picture.molecule, record, picture.camera, rest.paper);
-}
-
-/** The atom's added hydrogen whose bond points nearest `direction`; its default place without one. */
-function placeFor(molecule: MoleculeObject, shape: LiveShape, index: number, direction?: Vec3): number | undefined {
-  if (index < 0) return undefined;
-  if (!direction) return defaultGrowPlace(molecule, edit(shape), molecule.atoms[index]!.id);
-  const full = whole(shape);
-  const n = molecule.atoms.length;
-  const toward = (h: number) => dot(unit(sub(at(full, n + h), at(full, index))), direction);
-  return own(shape, index).sort((a, b) => toward(b) - toward(a))[0];
 }
 
 /** `shape` with the atoms `moving` (drawn atoms, then n + hydrogen) moved by `offset`. */

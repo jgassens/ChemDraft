@@ -16,6 +16,7 @@ import type { closeRing as CloseRing } from "./closeRing";
 import type { growCarbon as GrowCarbon } from "./growCarbon";
 import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
 import { coneShape, fakeTools } from "./editTestKit";
+import { defaultGrowPlace } from "./growCarbon";
 import { GROWN_NOTE } from "./editWords";
 import { LiveEdit3d } from "./liveEdit";
 import type { moveAtom as MoveAtom } from "./moveAtom";
@@ -23,6 +24,8 @@ import type { moveAtom as MoveAtom } from "./moveAtom";
 const stub = vi.hoisted(() => ({
   closeRing: undefined as undefined | ((input: Parameters<typeof CloseRing>[0]) => ReturnType<typeof CloseRing>),
   moveAtom: undefined as undefined | ((input: Parameters<typeof MoveAtom>[0]) => ReturnType<typeof MoveAtom>),
+  /** In place of growCarbon, given the real one. */
+  growCarbon: undefined as undefined | ((input: Parameters<typeof GrowCarbon>[0], actual: typeof GrowCarbon) => ReturnType<typeof GrowCarbon>),
   closeCalls: [] as Parameters<typeof CloseRing>[0][],
   growCalls: [] as Parameters<typeof GrowCarbon>[0][],
   moveCalls: [] as Parameters<typeof MoveAtom>[0][]
@@ -38,7 +41,7 @@ vi.mock("./growCarbon", async original => {
   const actual = await original<typeof import("./growCarbon")>();
   return { ...actual, growCarbon: (input: Parameters<typeof actual.growCarbon>[0]) => {
     stub.growCalls.push(input);
-    return actual.growCarbon(input);
+    return stub.growCarbon ? stub.growCarbon(input, actual.growCarbon) : actual.growCarbon(input);
   } };
 });
 vi.mock("./moveAtom", async original => {
@@ -185,7 +188,7 @@ async function setup(options: Setup = {}) {
   });
   time.frame();
   stub.closeCalls.length = stub.moveCalls.length = stub.growCalls.length = 0;
-  stub.closeRing = stub.moveAtom = undefined;
+  stub.closeRing = stub.moveAtom = stub.growCarbon = undefined;
   return { w, live, time, drawing, sessions, statuses, tools, fakes, host };
 }
 type T = Awaited<ReturnType<typeof setup>>;
@@ -430,12 +433,34 @@ describe("the 3D editing try-out's editor", () => {
     expect(u.w.object("n")).toBe(other);
   }, 60_000);
 
-  it("refuses a drawing that can't fit the page even when moved back onto it (finding 11)", async () => {
+  it("takes a place that keeps the drawing on the page, then one that fits it moved back, in 3D only too (6)", async () => {
+    // Beside the edge, the drawing's own first place (to the left) would make it wider than the page: up or down fits.
+    const molecule = chain(6, 10);
+    const t = await setup({ molecule, page: { width: 156, height: 400 } });
+    click(t, 0);
+    await until(t, () => adds(t) === 1);
+    const grown = t.w.molecule();
+    expect(grown.atoms).toHaveLength(7);
+    expect(grown.atoms[0]!.x).toBe(10);
+    expect(grown.x).toBeGreaterThanOrEqual(0);
+    expect(grown.x + grown.width).toBeLessThanOrEqual(156);
+    // Its margin (8 units) takes every place past the left edge: one that fits the page once moved back whole.
+    const wide = chain(6, 4);
+    const u = await setup({ molecule: wide, page: { width: wide.width + 30, height: 400 } });
+    click(u, 0);
+    await until(u, () => adds(u) === 1);
+    const moved = u.w.molecule();
+    expect(moved.atoms).toHaveLength(7);
+    expect(moved.x).toBeGreaterThanOrEqual(0);
+    expect(moved.x + moved.width).toBeLessThanOrEqual(wide.width + 30);
+  }, 60_000);
+
+  it("refuses in words about the page a drawing that is bigger than the page in every direction (6)", async () => {
     const molecule = chain(6, 4);
-    const t = await setup({ molecule, page: { width: molecule.width + 12, height: 400 } });
+    const t = await setup({ molecule, page: { width: molecule.width - 10, height: 400 } });
     const before = JSON.stringify(t.w.doc);
     click(t, 0);
-    await until(t, () => t.statuses.some(status => status.includes("bigger than the page")));
+    await until(t, () => t.statuses.includes("Can't add a carbon: the page has no room left for the drawing."));
     expect(JSON.stringify(t.w.doc)).toBe(before);
   }, 60_000);
 
@@ -546,19 +571,22 @@ describe("the 3D editing try-out's editor", () => {
   }, 60_000);
 
   describe("a click always adds the carbon", () => {
-    it("adds it when the engine fails, says so, stores a record the model opens again, and Undo restores all (d)", async () => {
+    it("adds it when the engine fails, says so, stores a record the model opens again without settling on, and Undo restores all (d, 3)", async () => {
       const t = await setup();
       const before = JSON.stringify(t.w.doc);
       t.tools.transport = () => fakeEngineTransport({ startThrows: true }).transport;
+      const sessions = t.sessions.length;
       click(t, 0);
       await until(t, () => adds(t) === 1);
       expect(t.w.molecule().atoms).toHaveLength(4);
       expect(t.statuses.at(-1)).toBe(GROWN_NOTE.engine);
       t.w.sync();
       t.time.frame();
-      // Taken up by the live model, which settles on it on the page; and the next click starts from it.
+      // Taken up by the live model, which does not settle on from it: that could walk into a shape the edit's checks
+      // would refuse. The next click starts from it.
       expect(t.host.atRest()?.molecule.atoms).toHaveLength(4);
-      expect(t.sessions.at(-1)!.calls).toContain("optimize");
+      await idle(t);
+      expect(t.sessions.slice(sessions).filter(session => session.calls.includes("optimize"))).toEqual([]);
       t.w.undo();
       t.w.sync();
       expect(JSON.stringify(t.w.doc)).toBe(before);
@@ -606,6 +634,91 @@ describe("the 3D editing try-out's editor", () => {
       await until(u, () => adds(u) === 1);
       expect(u.w.molecule().atoms).toHaveLength(4);
       expect(u.w.molecule().x).toBeGreaterThanOrEqual(0);
+    }, 60_000);
+
+    /** The model with every hydrogen drawn, so that a click can take one. */
+    async function withHydrogens() {
+      const t = await setup();
+      t.live.setSetting("hydrogens", "all");
+      t.time.frame();
+      t.w.sync();
+      t.time.frame();
+      return t;
+    }
+
+    it("grows a queued click on the very hydrogen it was made on, after the edit ahead turned the model (1)", async () => {
+      const t = await withHydrogens();
+      const n = 3;
+      // The edit ahead keeps what it grew turned half round x: the middle atom's two hydrogens change places.
+      let ahead: Extract<Awaited<ReturnType<typeof GrowCarbon>>, { status: "grown" }> | undefined;
+      stub.growCarbon = async (input, actual) => {
+        const result = await actual(input);
+        if (result.status !== "grown" || ahead) return result;
+        const turn = (values: Float64Array) => values.map((value, i) => i % 3 === 0 ? value : -value);
+        const settled = result.settled!;
+        ahead = { ...result, settled: { ...settled, drawn: turn(settled.drawn), hydrogens: turn(settled.hydrogens) } };
+        return ahead;
+      };
+      const gate = gateHydrogens(t);
+      click(t, 0);
+      await settle();
+      const rest = t.host.atRest()!.shape;
+      const middle = rest.hydrogenParents.flatMap((parent, h) => parent === 1 ? [h] : []);
+      expect(middle).toHaveLength(2);
+      const chosen = middle[1]!;
+      click(t, n + chosen);
+      gate.open();
+      await until(t, () => adds(t) === 1);
+      t.w.sync();
+      t.time.frame();
+      // The record read back keeps the hydrogens in the order the edit gave them.
+      const back = t.host.atRest()!.shape;
+      expect(back.hydrogenParents).toEqual(ahead!.settled!.hydrogenParents);
+      Array.from(back.hydrogens).forEach((value, i) => expect(value).toBeCloseTo(ahead!.settled!.hydrogens[i]!, 3));
+      await until(t, () => adds(t) === 2);
+      // The edit ahead took one of the first atom's hydrogens, all before the middle atom's.
+      const second = stub.growCalls[1]!;
+      expect(second.place).toBe(chosen - 1);
+      expect(second.shape.hydrogenParents[second.place!]).toBe(1);
+      // In the place the edit ahead left it, turned, as the record holds it.
+      Array.from(second.shape.hydrogens.slice(3 * (chosen - 1), 3 * chosen))
+        .forEach((value, i) => expect(value).toBeCloseTo(ahead!.settled!.hydrogens[3 * (chosen - 1) + i]!, 3));
+    }, 60_000);
+
+    it("takes the atom's default place for a queued click whose hydrogen the edit ahead used up (1)", async () => {
+      const t = await withHydrogens();
+      const gate = gateHydrogens(t);
+      const rest = t.host.atRest()!.shape;
+      const first = rest.hydrogenParents.indexOf(0);
+      click(t, 3 + first);
+      await settle();
+      click(t, 3 + first);
+      gate.open();
+      await until(t, () => adds(t) === 1);
+      t.w.sync();
+      await until(t, () => adds(t) === 2);
+      expect(stub.growCalls[0]!.place).toBe(first);
+      const second = stub.growCalls[1]!;
+      expect(second.atomId).toBe("a");
+      expect(second.place).toBe(defaultGrowPlace(second.molecule, second.shape, "a"));
+    }, 60_000);
+
+    it("clears a refusal it said when the next click adds its carbon with nothing to say (13)", async () => {
+      // A wedge at the first atom: a carbon is not added there yet.
+      const wedged = chain(3);
+      const t = await setup({ molecule: { ...wedged, bonds: [{ ...wedged.bonds[0]!, display: { bondStyle: "wedge" } }, wedged.bonds[1]!] } });
+      click(t, 0);
+      await until(t, () => t.statuses.at(-1) === "Can't add a carbon: this atom has a wedge or hashed bond.");
+      click(t, 2);
+      await until(t, () => adds(t) === 1);
+      expect(t.statuses.at(-1)).toBe("");
+      // No words for a click when nothing was said before it.
+      const said = t.statuses.length;
+      t.w.sync();
+      t.time.frame();
+      click(t, 3);
+      await until(t, () => adds(t) === 2);
+      expect(t.statuses.slice(said)).toEqual([]);
     }, 60_000);
 
     it("waits with a click while the model moves instead of refusing it; Esc drops a waiting click", async () => {

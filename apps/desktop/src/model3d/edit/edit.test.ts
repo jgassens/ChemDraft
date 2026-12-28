@@ -8,6 +8,7 @@ import { nearestHydrogens, closeRing, ringPartnerRefusal } from "./closeRing";
 import { declaredChange } from "./declaredChange";
 import { budget, engineMolecule, engineShape, whole } from "./editEngine";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
+import type { DrawingStereo } from "./drawingStereo";
 import { editStatus } from "./editWords";
 import { add, at, bondLength, cross, dihedral, dist, dot, editGraph, soundShape, turnSearch, sub, turnableBonds, unit, type Vec3 } from "./geometry";
 import { defaultGrowPlace, flatGrowth, growCarbon } from "./growCarbon";
@@ -364,8 +365,8 @@ it("bounds the stereo wait, adds a methyl of its own past a stalled hydrogen wai
     else {
       // Past the gate the clock keeps what is right so far: the carbon where the hydrogen was, with three hydrogens.
       if (late.status !== "grown") throw new Error(late.reason);
-      // The engine had no time to settle, or none to start at all.
-      expect(late.resting).toBe(false);
+      // The engine had no time to start, or (the wait's timer firing a moment before the limit) the fake's three steps,
+      // which move every atom alike: the methyl's shape below is the same either way.
       expect([undefined, "engine"]).toContain(late.note);
       const full = whole(late.settled!);
       expect(late.settled!.hydrogenParents.filter(parent => parent === 2)).toHaveLength(3);
@@ -586,5 +587,174 @@ describe("growCarbon always adds the carbon past the chemistry gate", () => {
       expect(added.x).toBeCloseTo(atom.x + preview.candidateDirections[0]!.x * length, 9);
       expect(added.y).toBeCloseTo(atom.y + preview.candidateDirections[0]!.y * length, 9);
     }
+  });
+});
+
+describe("growCarbon after review", () => {
+  /** A molecule of carbons at given points in bonds of the drawing's length, bonded as `bonds` (0-based). */
+  const sketch = (points: [number, number][], bonds: [number, number][]): MoleculeObject => {
+    const base = ethane();
+    const length = nativeDrawingStyleFromObjectStyle(base.style).bondLengthPx;
+    const atoms = points.map(([x, y], i) => ({ id: `s${i}`, element: "C", formalCharge: 0, x: 400 + x * length, y: 400 + y * length }));
+    const xs = atoms.map(a => a.x), ys = atoms.map(a => a.y);
+    return {
+      ...base, atoms, x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys),
+      bonds: bonds.map(([a, b]) => ({ id: `b${a}_${b}`, fromAtomId: `s${a}`, toAtomId: `s${b}`, order: "single" as const }))
+    };
+  };
+  const segment = (p: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) => {
+    const [dx, dy] = [b.x - a.x, b.y - a.y];
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(a.x + t * dx - p.x, a.y + t * dy - p.y);
+  };
+  const grownAt = async (extra: Partial<Parameters<typeof growCarbon>[0]> & { tools: Parameters<typeof growCarbon>[0]["tools"] }) => {
+    const molecule = butane();
+    const shape = await coneShape(molecule, zigzag(4));
+    return growCarbon({ molecule, shape, atomId: ids(molecule)[0]!, settle: true, ...extra });
+  };
+  const grown = (result: Awaited<ReturnType<typeof growCarbon>>) => {
+    if (result.status !== "grown") throw new Error(result.reason);
+    return result;
+  };
+  /** The fake engine, its steps' answers changed by `edit`. */
+  const changed = (edit: (request: { type: string }, messages: Record<string, unknown>[]) => void) =>
+    () => fakeEngineTransport({ change: (request, messages) => edit(request, messages as Record<string, unknown>[]) }).transport;
+  const unsettled = changed((request, messages) => {
+    if (request.type !== "optimizeStep") return;
+    const answer = messages[0] as { result?: Record<string, unknown> };
+    if (!answer.result) return;
+    const { stopReason: _stop, ...going } = answer.result;
+    answer.result = { ...going, settled: false, maxForce: 1, maxAtomMove: 0.01, iterationsRun: 1 };
+  });
+
+  it("does not put the new atom on another bond while a clear place is left (4)", () => {
+    const molecule = sketch([[0, 0], [-1, 0], [-1, 1], [0, 1], [1, 1], [1, -1], [0, -1], [-1, -1]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7]]);
+    const result = flatGrowth(molecule, "s0");
+    if ("reason" in result) throw new Error(result.reason);
+    const added = result.molecule.atoms.find(a => a.id === result.newAtomId)!;
+    const length = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
+    const at0 = molecule.atoms[0]!;
+    const byId = new Map(molecule.atoms.map(a => [a.id, a]));
+    for (const bond of molecule.bonds.filter(b => b.fromAtomId !== "s0")) {
+      expect(segment(added, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!)).toBeGreaterThan(length / 4);
+    }
+    for (const atom of molecule.atoms.slice(1)) expect(segment(atom, at0, added)).toBeGreaterThan(length / 4);
+  });
+
+  it("finds a place past rings of atoms at one and one and a half bonds, trying the refused directions longer (5)", () => {
+    const ring = (radius: number) => Array.from({ length: 24 }, (_, k) => [radius * Math.cos(k * Math.PI / 12), radius * Math.sin(k * Math.PI / 12)] as [number, number]);
+    const points: [number, number][] = [[0, 0], ...ring(1), ...ring(1.5)];
+    const molecule = sketch(points, points.slice(1).map((_, i) => [i, i + 1] as [number, number]));
+    const result = flatGrowth(molecule, "s0");
+    if ("reason" in result) throw new Error(result.reason);
+    const added = result.molecule.atoms.find(a => a.id === result.newAtomId)!;
+    const length = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
+    expect(result.molecule.atoms).toHaveLength(50);
+    for (const atom of molecule.atoms) expect(Math.hypot(atom.x - added.x, atom.y - added.y)).toBeGreaterThan(length / 4);
+  });
+
+  it("ends cleanly only at rest or when the clock alone ended a settle; else keeps the best right shape, says so, and does not settle on (3, 9)", async () => {
+    const run = async (transport?: () => ReturnType<typeof fakeEngineTransport>["transport"], timeLimitMs = 400) => {
+      const { tools } = fakeTools();
+      if (transport) tools.transport = transport;
+      return grown(await grownAt({ tools, timeLimitMs }));
+    };
+    const rest = await run();
+    expect(rest).toMatchObject({ resting: true, settleOn: false });
+    expect(rest.note).not.toBe("engine");
+    const clock = await run(unsettled, 250);
+    expect(clock).toMatchObject({ resting: false, settleOn: true });
+    expect(clock.note).not.toBe("engine");
+    // Opened, and never answered a step.
+    const silent = await run(changed((request, messages) => { if (request.type === "optimizeStep") messages.length = 0; }), 300);
+    expect(silent).toMatchObject({ resting: false, settleOn: false, note: "engine" });
+    expect(Array.from(silent.settled!.drawn)).toEqual(Array.from(silent.shape.drawn));
+    // A crash after a right frame: that frame is kept.
+    const crashing = () => {
+      const inner = fakeEngineTransport().transport;
+      let steps = 0;
+      return { ...inner, send: async (handle: Parameters<typeof inner.send>[0], lines: Parameters<typeof inner.send>[1]) => {
+        if (lines.some(line => JSON.parse(line).type === "optimizeStep") && ++steps === 2) throw new Error("the worker crashed");
+        return inner.send(handle, lines);
+      } };
+    };
+    const crashed = await run(crashing);
+    expect(crashed).toMatchObject({ resting: false, settleOn: false, note: "engine" });
+    expect(crashed.settled!.drawn[2]).toBeCloseTo(crashed.shape.drawn[2]! + 0.01, 9);
+  });
+
+  it("keeps no frame that can't be used: hydrogens on their carbon, or a coordinate past any size (7)", async () => {
+    const { tools } = fakeTools();
+    const first = grown(await grownAt({ tools }));
+    const { atomIds } = engineMolecule(first.molecule, first.settled!.hydrogenParents);
+    const [carbon, fresh] = [atomIds[4]!, atomIds.slice(-3)];
+    type Coords = Record<string, { x: number; y: number; z: number }>;
+    const frames = (edit: (coords: Coords) => void) => changed((request, messages) => {
+      if (request.type !== "optimizeStep") return;
+      for (const message of messages) {
+        if (!message.coords3dByAtomId) continue;
+        const coords = structuredClone(message.coords3dByAtomId) as Coords;
+        edit(coords);
+        message.coords3dByAtomId = coords;
+      }
+    });
+    for (const edit of [(c: Coords) => { for (const h of fresh) c[h] = { ...c[carbon]! }; }, (c: Coords) => { c[fresh[0]!] = { x: 1e305, y: 0, z: 0 }; }]) {
+      tools.transport = frames(edit);
+      const result = grown(await grownAt({ tools }));
+      expect(result).toMatchObject({ settleOn: false, note: "engine" });
+      const full = whole(result.settled!);
+      expect(full.every(value => Math.abs(value) < 100)).toBe(true);
+      result.settled!.hydrogenParents.forEach((parent, h) => expect(dist(full, parent, 5 + h)).toBeGreaterThan(1));
+    }
+  });
+
+  it("tries every place on its own time when the clock runs out after a refused one, and says when even that ran out (8)", async () => {
+    const pass: DrawingStereo = { check: () => undefined, centers: new Set<string>(), doubles: new Set<string>() };
+    const fail: DrawingStereo = { ...pass, check: () => "the double bond C2=C3 would change its E geometry" };
+    const stereo = (answers: ((call: number) => Promise<DrawingStereo>)) => {
+      let call = 0;
+      return async () => answers(call++);
+    };
+    const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    // The first place takes most of the time and is refused for its meaning: the second is still tried.
+    const { tools } = fakeTools();
+    tools.checkStereo = stereo(async call => call === 1 ? (await wait(160), fail) : pass);
+    const late = await grownAt({ tools, timeLimitMs: 200 });
+    expect(late.status).toBe("grown");
+    // An exception is itself, not the reason of the place before it.
+    tools.checkStereo = stereo(async call => {
+      if (call === 2) throw new TypeError("RDKit broke");
+      return call === 1 ? fail : pass;
+    });
+    expect(await grownAt({ tools })).toEqual({ status: "refused", reason: "RDKit broke" });
+    // Out of its own time too: it took too long, not chemistry.
+    tools.checkStereo = stereo(call => call === 1 ? Promise.resolve(fail) : call === 0 ? Promise.resolve(pass) : new Promise(() => {}));
+    expect(await grownAt({ tools, timeLimitMs: 60 })).toEqual({ status: "refused", reason: "finding a place for the new atom took too long" });
+  });
+
+  it("lets an exception thrown by onStart or by a check past the gate surface as a defect (10)", async () => {
+    const { tools } = fakeTools();
+    await expect(grownAt({ tools, onStart: () => { throw new TypeError("a defect in onStart"); } })).rejects.toThrow("a defect in onStart");
+    let calls = 0;
+    // The first two checks are the drawing's and the new place's, before the gate.
+    tools.checkStereo = async () => ({ check: () => { if (++calls > 2) throw new TypeError("a defect in the check"); return undefined; }, centers: new Set(), doubles: new Set() });
+    await expect(grownAt({ tools })).rejects.toThrow("a defect in the check");
+  });
+
+  it("looks back for a right frame only briefly after a settle of wrong frames (11)", async () => {
+    const { tools } = fakeTools();
+    tools.transport = unsettled;
+    let calls = 0;
+    // Past the drawing's and the place's checks, every 3D shape is on the wrong side, and each check takes 5 ms.
+    tools.checkStereo = async () => ({ check: () => {
+      const until = performance.now() + 5;
+      while (performance.now() < until);
+      return ++calls > 2 ? "the stereocenter at C2 would invert" : undefined;
+    }, centers: new Set(), doubles: new Set() });
+    const started = performance.now();
+    const result = grown(await grownAt({ tools, timeLimitMs: 300 }));
+    expect(result).toMatchObject({ note: "engine", settleOn: false });
+    expect(performance.now() - started).toBeLessThan(300 + 150);
+    expect(calls).toBeLessThan(2 + 16);
   });
 });

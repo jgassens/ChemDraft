@@ -1,6 +1,7 @@
 // The status line's words for the 3D editing try-out: short, no atom numbers, and what to do where something can be done.
 import { describe, expect, it } from "vitest";
 import { asStatusSentence, editStatus } from "./editWords";
+import { NO_ROOM_ON_PAGE } from "./growCarbon";
 
 describe("edit status words", () => {
   it("names the clicked atom 'this atom' and the other one 'that atom'", () => {
@@ -20,7 +21,8 @@ describe("edit status words", () => {
     expect(editStatus("close", "no sound ring came out; bring the two ends closer first (the angle at C3 would be crushed)"))
       .toBe("Can't close the ring: no sound ring came out. Bring the two ends closer first.");
     expect(editStatus("grow", "the settled shape is not sound: C1 and C4 would lie on top of each other"))
-      .toBe("Can't add a carbon: the 3D shape came out wrong. Click another side of the atom.");
+      .toBe("Can't add a carbon: the 3D shape came out wrong.");
+    expect(editStatus("grow", NO_ROOM_ON_PAGE)).toBe("Can't add a carbon: the page has no room left for the drawing.");
     expect(editStatus("grow", "the 3D model is still moving: try again when it is still"))
       .toBe("Can't add a carbon: the model is still moving. Try again when it stops.");
     expect(editStatus("move", "the drawing would reach past the page's edge"))

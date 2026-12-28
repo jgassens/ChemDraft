@@ -12,15 +12,15 @@ export type EditWordsKind = "grow" | "move" | "back" | "close";
 const LEAD: Record<EditWordsKind, string> = {
   grow: "Can't add a carbon", move: "Can't move the atom", back: "The atom went back", close: "Can't close the ring"
 };
-/** What to try when the shape the engine came to is not sound. */
-const UNSOUND_HINT: Record<EditWordsKind, string> = {
-  grow: "Click another side of the atom", move: "Try a shorter drag", back: "Try a shorter drag or another direction",
+/** What to try when the shape the engine came to is not sound; nothing for a new carbon, which takes its place always. */
+const UNSOUND_HINT: Partial<Record<EditWordsKind, string>> = {
+  move: "Try a shorter drag", back: "Try a shorter drag or another direction",
   close: "Bring the two ends closer first"
 };
 
 /** Said after a carbon was added whose shape still lacks something: the bond is taken all the same. */
 export const GROWN_NOTE: Record<GrowNote, string> = {
-  threaded: "Added. A bond goes through a ring there: the shape is not right yet.",
+  threaded: "Added. The 3D engine could not pull a bond out of a ring there: the shape is not right yet.",
   engine: "Added. The 3D engine could not settle it there: the shape may be strained.",
   tight: "Added. It is very tight there: the shape may be strained."
 };

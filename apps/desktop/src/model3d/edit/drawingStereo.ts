@@ -1,11 +1,16 @@
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import type { RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
+import { atomPullStandIns } from "../../atomPull/engineInput";
+import { stereoGraph, unspecifiedDoubleBondIndices } from "../../chemistry3d/stereo";
+import { serializeEngine3dMolfile } from "../../engine3dSidecar";
 import { Spin3dStereoReference } from "../../interaction/spin3dStereo";
 
 export interface DrawingStereo {
   check: (drawn: Float64Array) => string | undefined;
   centers: ReadonlySet<string>;
   doubles: ReadonlySet<string>;
+  /** The double bonds that can be E or Z, stated in the drawing or not (RDKit's perception: symmetry, small rings). */
+  possibleDoubles?: () => ReadonlySet<string>;
 }
 
 export function drawingStereo(rdkit: RdkitMinimalModule, molecule: MoleculeObject): DrawingStereo {
@@ -19,7 +24,29 @@ export function drawingStereo(rdkit: RdkitMinimalModule, molecule: MoleculeObjec
       if (issue.centerIndex !== undefined) centers.add(molecule.atoms[issue.centerIndex]!.id);
     }
   }
-  return { check: drawn => reference.checkGeometry(drawn, true), centers, doubles: reference.specifiedDoubleBondIds };
+  let possible: Set<string> | undefined;
+  return {
+    check: drawn => reference.checkGeometry(drawn, true), centers, doubles: reference.specifiedDoubleBondIds,
+    possibleDoubles: () => possible ??= new Set([...reference.specifiedDoubleBondIds, ...openDoubles(rdkit, molecule)])
+  };
+}
+
+/** The ids of the double bonds RDKit finds could carry E/Z but the drawing does not state. */
+function openDoubles(rdkit: RdkitMinimalModule, molecule: MoleculeObject): string[] {
+  const mol = rdkit.get_mol(atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, [])).molfile, JSON.stringify({ removeHs: false }));
+  if (!mol) throw new Error("RDKit couldn't read the drawing's double bonds");
+  try {
+    const bonds = stereoGraph(mol).bonds;
+    const ids = molecule.atoms.map(atom => atom.id);
+    return unspecifiedDoubleBondIndices(rdkit, mol).flatMap(index => {
+      const [a, b] = bonds[index]!.atoms.map(i => ids[i]);
+      const bond = molecule.bonds.find(each => each.order === "double" &&
+        ((each.fromAtomId === a && each.toAtomId === b) || (each.fromAtomId === b && each.toAtomId === a)));
+      return bond ? [bond.id] : [];
+    });
+  } finally {
+    mol.delete();
+  }
 }
 
 /** Edited atoms have already passed the no-wedge rule. Only growth can add an E/Z ligand. */

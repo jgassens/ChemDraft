@@ -1,7 +1,7 @@
 // The 3D edits on the real engine module (a Node stand-in for its worker), with RDKit's hydrogens and the atom-pull
 // measurement's stereo judge, as `atomPull/atomPull.real.test.ts` loads them. Models start as the Workshop holds
 // them: Spin 3D's shape with RDKit's hydrogens, settled by UFF.
-import type { MoleculeObject } from "@chemdraft/chem-core";
+import { createCustomPageLayout, createEmptyDocument, withModel3d, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -13,9 +13,17 @@ import * as engine from "./editEngine";
 import { nearestHydrogens, closeRing } from "./closeRing";
 import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, ringConformation, stretched, workshopModel } from "./editTestKit";
-import { amideSides, angleFloor, at, bondsAway, dihedral, dist, dot, norm, sideOf, soundShape, sub, turned, unit, VDW, type Vec3 } from "./geometry";
+import { amideSides, angleFloor, at, bondsAway, cross, dihedral, dist, dot, norm, sideOf, soundShape, sub, turned, unit, VDW, type Vec3 } from "./geometry";
 import { sides, ledgerChange } from "./ledger";
+import * as grow from "./growCarbon";
 import { growCarbon } from "./growCarbon";
+import { drawingStereo } from "./drawingStereo";
+import { LiveEdit3d } from "./liveEdit";
+import { quatFromAxisAngle } from "../../interaction/rotation3d";
+import { drawingScale } from "../liveFrame";
+import { LIVE_OPEN_MS, LiveModel3d } from "../liveModel";
+import { type FakeSession, fakeOpenPull, manualTime, recordingOwner, recordingSurface, settle } from "../liveModelTestKit";
+import { model3dDrawingView } from "../view";
 import { moveAtom, REST_LIMIT_ANGSTROM } from "./moveAtom";
 
 vi.mock("../../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
@@ -267,6 +275,125 @@ it("grows either end hydrogen of propene with matching E and Z drawings", async 
   expect(signs.sort()).toEqual([-1, 1]);
 });
 
+it("states a new E/Z double bond in the drawing, as the model has it, even where the first place on the page is in line (2)", async () => {
+  const { molecule: drawnAnywhere, shape } = await workshopModel(tools, rdkit, "CC=C");
+  // At the page's top edge: the drawing's own places above it are off the page, and the one left is in line.
+  const points = [[67, 39], [78, 20], [100, 20]] as const;
+  const molecule = { ...drawnAnywhere, x: 61, y: 14, atoms: drawnAnywhere.atoms.map((atom, i) => ({ ...atom, x: points[i]![0], y: points[i]![1] })) };
+  const page = { width: 400, height: 400 };
+  const double = molecule.bonds.find(bond => bond.order === "double")!.id;
+  for (const [place, parent] of shape.hydrogenParents.entries()) {
+    if (parent !== 2) continue;
+    const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[2]!.id, place, tools, settle: true, page });
+    if (result.status !== "grown") throw new Error(result.reason);
+    const reading = drawingStereo(rdkit, result.molecule);
+    expect(reading.doubles.has(double)).toBe(true);
+    expect(reading.check(result.shape.drawn)).toBeUndefined();
+    expect(reading.check(result.settled!.drawn)).toBeUndefined();
+  }
+  // No side to state at a =CH2 end: isobutylene's methyl grows where the drawing likes.
+  const { molecule: other, shape: otherShape } = await workshopModel(tools, rdkit, "CC(C)=C");
+  const grown = await growCarbon({ molecule: other, shape: otherShape, atomId: other.atoms[0]!.id, tools, settle: true, page });
+  expect(grown.status).toBe("grown");
+});
+
+it("grows a queued click on the very hydrogen it was made on after the edit ahead turned the chain (1)", LIMIT, async () => {
+  const { molecule, shape } = await workshopModel(tools, rdkit, "OCc1cccc(c1)C(=O)CN(C(C)(C)C)CC(C)C");
+  const n = molecule.atoms.length;
+  // The first engine opening fails: the edit ahead settles from a start with single bonds turned clear.
+  let starts = 0;
+  const failingFirst: EditTools = { ...tools, transport: () => {
+    const inner = tools.transport!();
+    return { ...inner, start: async (...args: Parameters<typeof inner.start>) => {
+      if (starts++ === 0) throw new Error("the worker could not be created");
+      return inner.start(...args);
+    } };
+  } };
+  const grows = vi.spyOn(grow, "growCarbon");
+  try {
+    const t = await opened(molecule, shape, failingFirst);
+    const press = (record: number) => {
+      const at = t.drawing.last()!.atoms.find(candidate => candidate.id === String(record))!;
+      expect(t.live.press({ pointerId: 1, x: at.x, y: at.y, pointerType: "mouse" })).toBe("held");
+      t.live.release(1);
+    };
+    const [ahead, chosen] = [6, 2];
+    const parent = shape.hydrogenParents[chosen]!;
+    press(n + ahead);
+    press(n + chosen);
+    for (let round = 0; round < 4000 && t.adds() < 2; round += 1) {
+      await new Promise(resolve => setTimeout(resolve, 1));
+      t.time.frame();
+    }
+    expect(t.adds(), t.statuses.at(-1)).toBe(2);
+    const second = grows.mock.calls[1]![0];
+    expect(second.atomId).toBe(molecule.atoms[parent]!.id);
+    // The same hydrogen: the same hand at its atom, though the chain turned under it.
+    const [a, b] = engineMolecule(molecule, shape.hydrogenParents).graph.neighbors[parent]!.filter(i => i < n);
+    const hand = (full: Float64Array, h: number) => Math.sign(dot(sub(at(full, a!), at(full, parent)),
+      cross(sub(at(full, b!), at(full, parent)), sub(at(full, h), at(full, parent)))));
+    expect(hand(whole(second.shape), second.molecule.atoms.length + second.place!)).toBe(hand(whole(shape), n + chosen));
+    const result = await grows.mock.results[1]!.value as Awaited<ReturnType<typeof growCarbon>>;
+    if (result.status !== "grown") throw new Error(result.reason);
+    expect(hand(whole(result.settled!), n + 1)).toBe(hand(whole(shape), n + chosen));
+    t.live.dispose();
+  } finally {
+    grows.mockRestore();
+  }
+});
+
+/** The live model open at rest on a page, with the Bond tool's editor on `editTools` and a window that keeps each commit. */
+async function opened(start: MoleculeObject, shape: EditShape, editTools: EditTools) {
+  const time = manualTime();
+  const drawing = recordingSurface();
+  const owner = recordingOwner();
+  const sessions: FakeSession[] = [];
+  const empty = createEmptyDocument({ title: "Edit", now: "2026-12-28T08:00:00.000Z", pageId: "p" });
+  const xs = start.atoms.map(atom => atom.x), ys = start.atoms.map(atom => atom.y);
+  const [dx, dy] = [300 - Math.min(...xs), 300 - Math.min(...ys)];
+  let current: MoleculeObject = { ...start, x: start.x + dx, y: start.y + dy, atoms: start.atoms.map(atom => ({ ...atom, x: atom.x + dx, y: atom.y + dy })) };
+  let document: ChemDraftDocument = {
+    ...empty, pages: [{ ...empty.pages[0]!, width: 1200, height: 1200, layout: createCustomPageLayout(1200, 1200, "css-px"), objects: [current] }]
+  };
+  const live = new LiveModel3d({
+    molecule: current, owner: owner.owner, surface: drawing.surface, clock: time.clock, scheduleFrame: time.schedule,
+    firstShape: async () => ({ status: "ready", shape: {
+      source: "embedded", coords: shape.drawn.slice(), givenHydrogens: { coords: shape.hydrogens.slice(), parents: [...shape.hydrogenParents] },
+      view: model3dDrawingView({ rotation: quatFromAxisAngle([1, 0.2, 0], 0.3), unitsPerAngstrom: drawingScale(current, shape.drawn), offset: { x: 0, y: 0 } })
+    } }),
+    openPull: fakeOpenPull(sessions), stereoCheck: async () => () => undefined
+  });
+  live.setShow("3d");
+  await settle();
+  time.frame(0);
+  time.frame(LIVE_OPEN_MS + 10);
+  sessions.at(-1)?.converge();
+  time.frame();
+  const store = (molecule: MoleculeObject) => {
+    current = molecule;
+    document = { ...document, pages: [{ ...document.pages[0]!, objects: [molecule] }] };
+    live.update(molecule);
+  };
+  // Every hydrogen drawn, so that a click can take one.
+  const record = owner.records.at(-1)!.record;
+  store(withModel3d(current, { ...record, settings: { ...record.settings, hydrogens: "all" } }));
+  time.frame();
+  let adds = 0;
+  live.setEditor(host => new LiveEdit3d(host, {
+    tools: editTools, document: () => document,
+    commit: (update, _label, _structure, check) => {
+      const next = update(document);
+      check(next);
+      document = next;
+      adds += 1;
+      store(next.pages[0]!.objects[0] as MoleculeObject);
+      return true;
+    }
+  }));
+  time.frame();
+  return { live, time, drawing, statuses: owner.statuses, adds: () => adds };
+}
+
 it("checks both methyl extensions against a newly meaningful 2-propanol wedge", async () => {
   const model = await workshopModel(tools, rdkit, "CC(O)C");
   for (const i of [0, 3]) {
@@ -364,7 +491,7 @@ it("ranks a no-progress ring above a cheaper iteration-limit frame", async () =>
   const input = { molecule, shape, hydrogens: nearestHydrogens(shape, 0, 5)!, fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[5]!.id, tools };
   const ring = await closeRing(input);
   if (ring.status !== "closed") throw new Error(ring.reason);
-  const frame = { shape: whole(ring.shape), openMs: 1, settleMs: 1, resting: true };
+  const frame = { shape: whole(ring.shape), openMs: 1, settleMs: 1, resting: true, steps: 1 };
   const settle = vi.spyOn(engine, "engineShape").mockResolvedValue({ ...frame, stopReason: "iteration-limit", energy: 1 });
   try {
     expect(await closeRing(input)).toMatchObject({ status: "closed", resting: false, energy: 1 });
