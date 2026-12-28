@@ -68,14 +68,15 @@ describe("chemistry agreement", () => {
   });
 
   it("agrees atom by atom with what each row expects, except for recorded gaps", () => {
-    assertAgreement(answers, KNOWN_GAPS, FILE_BOND_GAPS, PRESENTATION_GAPS);
+    assertAgreement(answers, KNOWN_GAPS, FILE_BOND_GAPS, PRESENTATION_GAPS,
+      [ELEMENT_MEASUREMENT_GAPS, ELEMENT_METAL_MEASUREMENT_GAPS, METAL_MEASUREMENT_GAPS]);
   });
 
   it("fills P, S, As and Se to the valence the engine fills them to, at every charge, bond sum and radical count", async () => {
     const pad = (value: number) => String(value).padStart(3), at = (value: number) => value.toFixed(4).padStart(10);
     // Once with carbon on every bond, once with palladium on the first: the drawing's own count for that atom.
     const measure = async (first: "C" | "Pd", sums: readonly number[]) => {
-      const differs: string[] = [];
+      const differs: string[] = [], radicalDiffs: string[] = [], chargeDiffs: string[] = [];
       let answered = 0;
       for (const element of ["P", "S", "As", "Se"] as const) for (const charge of [-2, -1, 0, 1, 2]) {
         const onMetal = first === "Pd" ? nativeBondOrderResolution(
@@ -95,14 +96,30 @@ describe("chemistry agreement", () => {
           const expected = state?.hydrogenCount ?? 0;
           const counted = onMetal ? nativeAtomOpenValenceCount({ id: "x" }, onMetal, element, sum, charge, radicals)
             : nativeOpenValenceCount(element, sum, charge, radicals);
-          if (counted !== expected) differs.push(`${element} ${charge} sum ${sum} radicals ${radicals}: ${counted}, engine ${expected}`);
+          const prefix = `${element} ${charge} sum ${sum} radicals ${radicals}`;
+          if (counted !== expected) differs.push(`${prefix}: ${counted}, engine ${expected}`);
+          if (state && state.nRad !== radicals) radicalDiffs.push(`${prefix}: ${state.nRad}, expected ${radicals}`);
+          if (state && state.formalCharge !== charge) chargeDiffs.push(`${prefix}: ${state.formalCharge}, expected ${charge}`);
         }
       }
-      return { differs, answered };
+      return { differs, radicals: radicalDiffs, charges: chargeDiffs, answered };
     };
-    expect(await measure("C", [0, 1, 2, 3, 4, 5, 6])).toEqual({ differs: ELEMENT_MEASUREMENT_GAPS.counts, answered: 270 });
+    expect(await measure("C", [0, 1, 2, 3, 4, 5, 6])).toEqual({ differs: ELEMENT_MEASUREMENT_GAPS.counts,
+      radicals: ELEMENT_MEASUREMENT_GAPS.radicals, charges: ELEMENT_MEASUREMENT_GAPS.charges, answered: 270 });
     expect(await measure("Pd", [1, 2, 3, 4, 5, 6])).toEqual({
-      differs: [...METAL_MEASUREMENT_GAPS.counts, ...ELEMENT_METAL_MEASUREMENT_GAPS.counts], answered: 232 });
+      differs: [...METAL_MEASUREMENT_GAPS.counts, ...ELEMENT_METAL_MEASUREMENT_GAPS.counts],
+      radicals: [...METAL_MEASUREMENT_GAPS.radicals, ...ELEMENT_METAL_MEASUREMENT_GAPS.radicals],
+      charges: [...METAL_MEASUREMENT_GAPS.charges, ...ELEMENT_METAL_MEASUREMENT_GAPS.charges], answered: 232 });
+  });
+
+  it("states the expanded carbonyl chains and their concrete valence diagnostic", () => {
+    for (const [label, expected] of [["CONH2", "C3H8NO: CH3 C CH3 O NH2"],
+      ["COCH3", "C4H9O: CH3 C CH3 O CH3"]] as const) {
+      const source = row(`typed ${label} in a chain`).row;
+      expect(source.expected).toBe(expected);
+      expect(source.fileBonds).toEqual(["1-2:1", "1-3:1", "2-4:2", "2-5:1"]);
+      expect(source.warnings).toMatchObject({ V2000: "C2 has unsupported valence 5.", V3000: "C2 has unsupported valence 5." });
+    }
   });
 
   it("keeps an imported closed group's members and attachment through visible export", () => {
@@ -147,6 +164,24 @@ describe("chemistry agreement", () => {
     const id = "hexafluorophosphate", gaps = PRESENTATION_GAPS.filter((gap) => gap.row === id);
     expect(() => assertAgreement([row(id)], gapsOf(id), [], gaps)).not.toThrow();
     expect(() => assertAgreement([{ ...row(id), badges: ["different"] }], gapsOf(id), [], gaps)).toThrow(/Known presentation gap changed/);
+    const diagnostic = row(id).badges[0]!.replace("valence 6", "valence 5");
+    expect(() => assertAgreement([{ ...row(id), badges: [diagnostic] }], gapsOf(id), [], gaps))
+      .toThrow(/Known presentation gap changed/);
+    expect(() => assertAgreement([{ ...row(id), badges: [] }], gapsOf(id), [], gaps)).toThrow(/Known presentation gap no longer exists/);
+  });
+
+  it("self-check: presentation lists compare their lengths, entries and boundaries exactly", () => {
+    const id = "typed CONH2 in a chain", gaps = PRESENTATION_GAPS.filter((gap) => gap.row === id);
+    expect(() => assertAgreement([{ ...row(id), badges: [""] }], gapsOf(id), [], gaps)).toThrow(/Known presentation gap changed/);
+    const split = gaps.map((gap) => gap.kind === "badges" ? { ...gap, answer: ["a", "b"] } : gap);
+    expect(() => assertAgreement([{ ...row(id), badges: ["a|b"] }], gapsOf(id), [], split)).toThrow(/Known presentation gap changed/);
+  });
+
+  it("self-check: measurement gap metadata requires a real date and a reason", () => {
+    expect(() => assertAgreement([], [], [], [], [{ ...ELEMENT_MEASUREMENT_GAPS, date: "2026-02-30" }]))
+      .toThrow(/Measurement gap 1 lacks a real date or a reason/);
+    expect(() => assertAgreement([], [], [], [], [{ ...ELEMENT_MEASUREMENT_GAPS, why: "No sentence" }]))
+      .toThrow(/Measurement gap 1 lacks a real date or a reason/);
   });
 
   it("self-check: a gap for an unknown row fails", () => {
@@ -173,6 +208,14 @@ describe("chemistry agreement", () => {
     expect(rawCdxBondOrder(0x0003)).toBe("1 2");
     expect(() => rawCdxBondOrder(0x00400000)).toThrow(/Unknown CDX bond order/);
     expect(() => rawCdxBondOrder(0)).toThrow(/Unknown CDX bond order/);
+  });
+
+  it("self-check: V2000 snapshots include inline charge and radical codes", () => {
+    const at = (value: number) => value.toFixed(4).padStart(10);
+    const text = ["", "  ChemDraft", "", "  2  0  0  0  0  0  0  0  0  0999 V2000",
+      `${at(0)}${at(0)}${at(0)} C   0  3  0  0  0  5`, `${at(1)}${at(0)}${at(0)} O   0  4  0  0  0  0`,
+      "M  END", ""].join("\n");
+    expect(writtenMolfile(text)).toBe("C CHG=1 VAL=5; O RAD=2; bonds ");
   });
 
   it("self-check: V3000 bond ends use atom positions and only the BOND block", () => {

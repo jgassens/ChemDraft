@@ -113,8 +113,11 @@ function writtenAtoms(text: string): string {
   const lines = text.split(/\r?\n/), counts = lines.findIndex((line) => line.trimEnd().endsWith("V2000"));
   if (counts < 0) return text;
   const atoms = lines.slice(counts + 1, counts + 1 + Number(lines[counts]!.slice(0, 3))).map((line) => {
-    const valence = Number(line.slice(48, 51));
-    return { element: line.slice(31, 34).trim(), stated: valence ? [`VAL=${valence === 15 ? -1 : valence}`] : [] };
+    const valence = Number(line.slice(48, 51)), charge = Number(line.slice(36, 39));
+    const inline = ({ 1: "CHG=3", 2: "CHG=2", 3: "CHG=1", 4: "RAD=2", 5: "CHG=-1", 6: "CHG=-2", 7: "CHG=-3" } as
+      Record<number, string>)[charge];
+    return { element: line.slice(31, 34).trim(),
+      stated: [...(inline ? [inline] : []), ...(valence ? [`VAL=${valence === 15 ? -1 : valence}`] : [])] };
   });
   for (const line of lines) {
     const [, name, values] = /^M {2}(CHG|ISO|RAD) +\d+((?: +-?\d+)+)$/.exec(line) ?? [];
@@ -361,7 +364,8 @@ async function answered(read: () => ReaderAnswer | Promise<ReaderAnswer>): Promi
 
 export async function readRow(row: DrawingRow, engine: RdkitMinimalModule): Promise<RowAnswers> {
   const expanded = expandNativeMoleculeLabelGroups(row.molecule);
-  return { row, badges: nativeMoleculeInvalidAtomStates(row.molecule).map((state) => state.atomId),
+  return { row, badges: nativeMoleculeInvalidAtomStates(row.molecule)
+    .filter((state) => !state.warningSuppressed).map((state) => `${state.atomId}: ${state.invalidReason}`),
     unreadable: nativeMoleculeUnspellableLabels(row.molecule), labelProblems: labelProblems(row),
     answers: {
       canvas: canvasAnswer(row, expanded),

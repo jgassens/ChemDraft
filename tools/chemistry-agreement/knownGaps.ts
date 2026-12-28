@@ -1,5 +1,5 @@
 import { DATIVE_AS_SINGLE, TYPED, VALENCE_WARNED } from "./rows";
-import type { KnownGap, Notices, PresentationGap, ReaderId } from "./types";
+import type { KnownGap, MeasurementGap, Notices, PresentationGap, ReaderId } from "./types";
 
 /**
  * Where a reader does not give what the row expects. Each entry holds that reader's whole answer today,
@@ -98,8 +98,8 @@ const FALSE_VALENCE = "The ordinary closed-shell structure is read correctly, bu
 const NATIVE_STEREO = "The native writer has no notation for this stereochemistry.";
 const UNREADABLE_VALENCE = "The badge and export warning are present, but the engine cannot return an atom-by-atom answer for this overvalent drawing.";
 
-export const ELEMENT_MEASUREMENT_GAPS: { readonly why: string; readonly date: string; readonly counts: readonly string[] } = {
-  why: "The drawing fills P and S to their next valence but not As and Se; the engine supplies one H in each of these states.",
+export const ELEMENT_MEASUREMENT_GAPS: MeasurementGap = {
+  why: "The drawing fills P and S to their next valence but not As and Se; the engine supplies one H in each listed state and drops the stated radicals in the radical list.",
   date: REVIEW_DATE,
   counts: [
     "As -2 sum 2 radicals 0: 0, engine 1", "As -2 sum 1 radicals 1: 0, engine 1", "As -2 sum 0 radicals 2: 0, engine 1",
@@ -113,10 +113,36 @@ export const ELEMENT_MEASUREMENT_GAPS: { readonly why: string; readonly date: st
     "Se 0 sum 5 radicals 0: 0, engine 1", "Se 0 sum 2 radicals 1: 0, engine 1", "Se 0 sum 4 radicals 1: 0, engine 1",
     "Se 0 sum 1 radicals 2: 0, engine 1", "Se 0 sum 3 radicals 2: 0, engine 1", "Se 1 sum 4 radicals 0: 0, engine 1",
     "Se 1 sum 3 radicals 1: 0, engine 1", "Se 1 sum 2 radicals 2: 0, engine 1"
-  ]
+  ],
+  radicals: [
+    "P -2 sum 0 radicals 2: 0, expected 2", "P -2 sum 1 radicals 2: 0, expected 2",
+    "P -1 sum 4 radicals 1: 0, expected 1", "P -1 sum 5 radicals 1: 0, expected 1",
+    "P -1 sum 1 radicals 2: 0, expected 2", "P -1 sum 2 radicals 2: 0, expected 2",
+    "P -1 sum 3 radicals 2: 0, expected 2", "P -1 sum 4 radicals 2: 0, expected 2",
+    "P 0 sum 2 radicals 2: 0, expected 2", "P 0 sum 3 radicals 2: 0, expected 2",
+    "S -2 sum 0 radicals 2: 0, expected 2", "S -2 sum 1 radicals 2: 0, expected 2",
+    "S -2 sum 2 radicals 2: 0, expected 2", "S -1 sum 0 radicals 2: 0, expected 2",
+    "S -1 sum 1 radicals 2: 0, expected 2", "S -1 sum 2 radicals 2: 0, expected 2",
+    "S -1 sum 3 radicals 2: 0, expected 2", "S 0 sum 1 radicals 2: 0, expected 2",
+    "S 0 sum 2 radicals 2: 0, expected 2", "S 0 sum 3 radicals 2: 0, expected 2",
+    "S 0 sum 4 radicals 2: 0, expected 2", "S 1 sum 2 radicals 2: 0, expected 2",
+    "S 1 sum 3 radicals 2: 0, expected 2", "As -2 sum 0 radicals 2: 0, expected 2",
+    "As -2 sum 1 radicals 2: 0, expected 2", "As -1 sum 4 radicals 1: 0, expected 1",
+    "As -1 sum 5 radicals 1: 0, expected 1", "As -1 sum 1 radicals 2: 0, expected 2",
+    "As -1 sum 2 radicals 2: 0, expected 2", "As -1 sum 3 radicals 2: 0, expected 2",
+    "As -1 sum 4 radicals 2: 0, expected 2", "As 0 sum 2 radicals 2: 0, expected 2",
+    "As 0 sum 3 radicals 2: 0, expected 2", "Se -2 sum 0 radicals 2: 0, expected 2",
+    "Se -2 sum 1 radicals 2: 0, expected 2", "Se -2 sum 2 radicals 2: 0, expected 2",
+    "Se -1 sum 0 radicals 2: 0, expected 2", "Se -1 sum 1 radicals 2: 0, expected 2",
+    "Se -1 sum 2 radicals 2: 0, expected 2", "Se -1 sum 3 radicals 2: 0, expected 2",
+    "Se 0 sum 1 radicals 2: 0, expected 2", "Se 0 sum 2 radicals 2: 0, expected 2",
+    "Se 0 sum 3 radicals 2: 0, expected 2", "Se 0 sum 4 radicals 2: 0, expected 2",
+    "Se 1 sum 2 radicals 2: 0, expected 2", "Se 1 sum 3 radicals 2: 0, expected 2"
+  ],
+  charges: []
 };
 
-export const ELEMENT_METAL_MEASUREMENT_GAPS: { readonly why: string; readonly date: string; readonly counts: readonly string[] } = {
+export const ELEMENT_METAL_MEASUREMENT_GAPS: MeasurementGap = {
   why: ELEMENT_MEASUREMENT_GAPS.why,
   date: REVIEW_DATE,
   counts: [
@@ -131,16 +157,31 @@ export const ELEMENT_METAL_MEASUREMENT_GAPS: { readonly why: string; readonly da
     "Se 0 sum 2 radicals 1: 0, engine 1", "Se 0 sum 4 radicals 1: 0, engine 1", "Se 0 sum 1 radicals 2: 0, engine 1",
     "Se 0 sum 3 radicals 2: 0, engine 1", "Se 1 sum 4 radicals 0: 0, engine 1", "Se 1 sum 3 radicals 1: 0, engine 1",
     "Se 1 sum 2 radicals 2: 0, engine 1"
-  ]
+  ],
+  radicals: [
+    "As -2 sum 1 radicals 1: 0, expected 1", "As -2 sum 1 radicals 2: 0, expected 2",
+    "As -2 sum 2 radicals 2: 0, expected 2", "As -1 sum 4 radicals 1: 0, expected 1",
+    "As -1 sum 5 radicals 1: 0, expected 1", "As -1 sum 1 radicals 2: 0, expected 2",
+    "As -1 sum 2 radicals 2: 0, expected 2", "As -1 sum 3 radicals 2: 0, expected 2",
+    "As -1 sum 4 radicals 2: 0, expected 2", "As 0 sum 2 radicals 2: 0, expected 2",
+    "As 0 sum 3 radicals 2: 0, expected 2", "Se -2 sum 1 radicals 2: 0, expected 2",
+    "Se -2 sum 2 radicals 2: 0, expected 2", "Se -1 sum 1 radicals 1: 0, expected 1",
+    "Se -1 sum 1 radicals 2: 0, expected 2", "Se -1 sum 2 radicals 2: 0, expected 2",
+    "Se -1 sum 3 radicals 2: 0, expected 2", "Se -1 sum 4 radicals 2: 0, expected 2",
+    "Se 0 sum 1 radicals 2: 0, expected 2", "Se 0 sum 2 radicals 2: 0, expected 2",
+    "Se 0 sum 3 radicals 2: 0, expected 2", "Se 0 sum 4 radicals 2: 0, expected 2",
+    "Se 1 sum 2 radicals 2: 0, expected 2", "Se 1 sum 3 radicals 2: 0, expected 2"
+  ],
+  charges: []
 };
 
 /**
  * The live measurement of P and S with one of their bonds to palladium: where the drawing, which fills
  * such an atom to the octet only, gives another count than the engine. "sum" counts the metal bond.
  */
-export const METAL_MEASUREMENT_GAPS: { readonly why: string; readonly date: string; readonly counts: readonly string[] } = {
-  why: "On a metal the drawing keeps the octet count; the engine fills past it, save where it reads an anion's bond as dative.",
-  date: DATE,
+export const METAL_MEASUREMENT_GAPS: MeasurementGap = {
+  why: "On a metal the drawing keeps the octet count; the engine fills past it, save where it reads an anion's bond as dative, and drops the stated radicals in the radical list.",
+  date: REVIEW_DATE,
   counts: [
     "P -2 sum 3 radicals 0: 0, engine 1", "P -2 sum 1 radicals 1: 0, engine 1", "P -2 sum 2 radicals 1: 0, engine 1",
     "P -1 sum 3 radicals 0: 0, engine 1", "P -1 sum 5 radicals 0: 0, engine 1", "P -1 sum 2 radicals 1: 0, engine 1",
@@ -153,7 +194,22 @@ export const METAL_MEASUREMENT_GAPS: { readonly why: string; readonly date: stri
     "S 0 sum 3 radicals 0: 0, engine 1", "S 0 sum 5 radicals 0: 0, engine 1", "S 0 sum 2 radicals 1: 0, engine 1",
     "S 0 sum 4 radicals 1: 0, engine 1", "S 0 sum 1 radicals 2: 0, engine 1", "S 0 sum 3 radicals 2: 0, engine 1",
     "S 1 sum 4 radicals 0: 0, engine 1", "S 1 sum 3 radicals 1: 0, engine 1", "S 1 sum 2 radicals 2: 0, engine 1"
-  ]
+  ],
+  radicals: [
+    "P -2 sum 1 radicals 1: 0, expected 1", "P -2 sum 1 radicals 2: 0, expected 2",
+    "P -2 sum 2 radicals 2: 0, expected 2", "P -1 sum 4 radicals 1: 0, expected 1",
+    "P -1 sum 5 radicals 1: 0, expected 1", "P -1 sum 1 radicals 2: 0, expected 2",
+    "P -1 sum 2 radicals 2: 0, expected 2", "P -1 sum 3 radicals 2: 0, expected 2",
+    "P -1 sum 4 radicals 2: 0, expected 2", "P 0 sum 2 radicals 2: 0, expected 2",
+    "P 0 sum 3 radicals 2: 0, expected 2", "S -2 sum 1 radicals 2: 0, expected 2",
+    "S -2 sum 2 radicals 2: 0, expected 2", "S -1 sum 1 radicals 1: 0, expected 1",
+    "S -1 sum 1 radicals 2: 0, expected 2", "S -1 sum 2 radicals 2: 0, expected 2",
+    "S -1 sum 3 radicals 2: 0, expected 2", "S -1 sum 4 radicals 2: 0, expected 2",
+    "S 0 sum 1 radicals 2: 0, expected 2", "S 0 sum 2 radicals 2: 0, expected 2",
+    "S 0 sum 3 radicals 2: 0, expected 2", "S 0 sum 4 radicals 2: 0, expected 2",
+    "S 1 sum 2 radicals 2: 0, expected 2", "S 1 sum 3 radicals 2: 0, expected 2"
+  ],
+  charges: []
 };
 
 const presentation = (row: string, kind: PresentationGap["kind"], answer: readonly string[], why: string): PresentationGap =>
@@ -163,18 +219,17 @@ export const PRESENTATION_GAPS: readonly PresentationGap[] = [
   ...(["CONH2", "COCH3"] as const).flatMap((label) => [
     presentation(`typed ${label} in a chain`, "badges", [],
       "The carbonyl carbon has five bonds, but the unresolved label hides it from the valence badge."),
-    presentation(`typed ${label} in a chain`, "unreadable", [label], PLACEHOLDER),
-    presentation(`typed ${label} in a chain`, "labels", ["atom_003: draws no label for O"],
-      "The unexpanded three-atom drawing cannot show the labels of the five atoms the group denotes.")
+    presentation(`typed ${label} in a chain`, "unreadable", [label], PLACEHOLDER)
   ]),
   ...(["N(CH3)2", "B(OH)2"] as const).flatMap((label) => [
-    presentation(`typed ${label} on one bond`, "badges", ["atom_002"],
+    presentation(`typed ${label} on one bond`, "badges", [`atom_002: ${label} isn't an element or a known group.`],
       "This ordinary trivalent centre gets a valence badge because its typed group is not expanded."),
     presentation(`typed ${label} on one bond`, "unreadable", [label], PLACEHOLDER)
   ]),
-  presentation("hexafluorophosphate", "badges", ["centre"], FALSE_VALENCE),
-  ...([["dimethylarsine oxide", "As"], ["seleninyl with one carbon", "Se"]] as const).flatMap(([row, element]) => [
-    presentation(row, "badges", ["x"], FALSE_VALENCE),
+  presentation("hexafluorophosphate", "badges", ["centre: P has unsupported valence 6."], FALSE_VALENCE),
+  ...([["dimethylarsine oxide", "As", "As has charge 0, expected 1 for valence 4."],
+    ["seleninyl with one carbon", "Se", "Se has unsupported valence 3."]] as const).flatMap(([row, element, diagnostic]) => [
+    presentation(row, "badges", [`x: ${diagnostic}`], FALSE_VALENCE),
     presentation(row, "labels", [`x: draws ${element} for ${element}H`], NO_HYDROGEN_YET)
   ])
 ];
@@ -253,7 +308,8 @@ export const KNOWN_GAPS: readonly KnownGap[] = [
   ...gap("hashed stereocenter", ["native SMILES"], "CHBrClF: CH F Cl Br", NATIVE_STEREO, {}, REVIEW_DATE),
   ...(["E-2-butene", "Z-2-butene"] as const).flatMap((row) => gap(row, ["native SMILES"], "C4H8: CH3 CH CH CH3", NATIVE_STEREO, {}, REVIEW_DATE)),
   ...gap("two stereocenters", ["native SMILES"], "C4H8Br2: CH3 CH Br CH Br CH3", NATIVE_STEREO, {}, REVIEW_DATE),
-  ...gap("iron ion Fe3+", SMILES, "Fe: Fe+3•", "The SMILES readers add an unpaired electron to an isolated Fe3+ ion, although the drawing states none.",
+  ...gap("iron ion Fe3+", SMILES, "Fe: Fe+3•",
+    "ChemDraft's drawing convention suppresses radical dots on metal ions; this is not the physical d5 electron count. The SMILES readers add one.",
     { "Copy As SMILES": "export.smiles_radical_loss" }, REVIEW_DATE),
   ...unreadable("carbon with five bonds", "CC(C)(C)(C)C", "C; C; C; C; C; C", UNREADABLE_VALENCE,
     { "Copy As SMILES": "export.invalid_structure", ...MOLFILE_VALENCE("C1 has unsupported valence 5.") }, REVIEW_DATE),

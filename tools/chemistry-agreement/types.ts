@@ -94,6 +94,14 @@ export interface RowAnswers {
   readonly answers: Readonly<Record<ReaderId, ReaderAnswer>>;
 }
 
+export interface MeasurementGap {
+  readonly why: string;
+  readonly date: string;
+  readonly counts: readonly string[];
+  readonly radicals: readonly string[];
+  readonly charges: readonly string[];
+}
+
 export interface KnownGap {
   readonly row: string;
   readonly reader: ReaderId;

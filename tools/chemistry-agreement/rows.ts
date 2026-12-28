@@ -33,6 +33,7 @@ const atom = (id: string, element: string, x: number, y = 100, extra: Partial<Mo
 const bond = (id: string, fromAtomId: string, toAtomId: string, order: MoleculeBond["order"] = "single",
   display?: MoleculeBond["display"]): MoleculeBond => ({ id, fromAtomId, toAtomId, order, ...(display ? { display } : {}) });
 const dative = { bondStyle: "dashed", dativeArrow: true } as const;
+const badge = (id: string, diagnostic: string) => [`${id}: ${diagnostic}`];
 const blank = (title: string) => createEmptyDocument({ title, now: "2026-12-25T00:00:00.000Z" });
 
 function rowOf(id: string, expected: string, document: ChemDraftDocument | undefined, expectations: Expectations = {}): DrawingRow {
@@ -147,7 +148,7 @@ const PASTED: readonly (readonly [id: string, smiles: string, expected: string, 
   ["DMSO bond sum 4", "CS(C)=O", "C2H6OS: CH3 S CH3 O"],
   ["sulfinyl with one carbon", "CS=O", "CH4OS: CH3 SH O"],
   // The expected answer is ChemDraft's convention.
-  ["S bond sum 5", "CS(C)(C)=O", "C3H10OS: CH3 SH CH3 CH3 O", { badges: ["a1"],
+  ["S bond sum 5", "CS(C)(C)=O", "C3H10OS: CH3 SH CH3 CH3 O", { badges: badge("a1", "S has unsupported valence 5."),
     warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("S2 has unsupported valence 5.") } }],
   ["S bond sum 6", "CS(=O)(C)(C)C", "C4H12OS: CH3 S O CH3 CH3 CH3"],
   ["sulfone", "CS(=O)(=O)C", "C2H6O2S: CH3 S O O CH3"],
@@ -182,8 +183,8 @@ export const TYPED: readonly (readonly [label: string, onOneBond: string, inChai
   ["Ph", "C7H8: CH3 C CH CH CH CH CH", "C2H6: CH3 * CH3", "chain"],
   ["Ar", "CH3: CH3 *", "C2H6: CH3 * CH3", ""],
   ["R", "CH3: CH3 *", "C2H6: CH3 * CH3", ""],
-  ["CONH2", "C2H5NO: CH3 *", "C3H8NO: CH3 C O NH2 CH3", "chain"],
-  ["COCH3", "C3H6O: CH3 *", "C4H9O: CH3 C O CH3 CH3", "chain"],
+  ["CONH2", "C2H5NO: CH3 *", "C3H8NO: CH3 C CH3 O NH2", "chain"],
+  ["COCH3", "C3H6O: CH3 *", "C4H9O: CH3 C CH3 O CH3", "chain"],
   ["N(CH3)2", "C3H9N: CH3 N CH3 CH3", "C2H6: CH3 * CH3", "chain"],
   ["B(OH)2", "CH5BO2: CH3 B OH OH", "C2H6: CH3 * CH3", "chain"],
   ["Foo", "CH3: CH3 *", "C2H6: CH3 * CH3", "both"]
@@ -200,6 +201,19 @@ function typedChain(id: string, label: string, chain: boolean): { document: Chem
   return { document: applyNativeAtomElementTarget(carbons, atomOf(carbons), label, { literal: true }), labelId: atomOf(carbons).atomId };
 }
 
+const TYPED_BADGE: Readonly<Record<string, string>> = {
+  OH: "OH puts 3 bonds on O (2 from bonds to other atoms + 1 H); neutral O normally makes 2.",
+  HO: "HO puts 3 bonds on O (2 from bonds to other atoms + 1 H); neutral O normally makes 2.",
+  NH2: "NH2 puts 4 bonds on N (2 from bonds to other atoms + 2 H); neutral N normally makes 3.",
+  SH: "SH puts 3 bonds on S (2 from bonds to other atoms + 1 H); neutral S normally makes 2.",
+  CH3: "CH3 puts 5 bonds on C (2 from bonds to other atoms + 3 H); neutral C normally makes 4.",
+  NH: "NH puts 2 bonds on N (1 from bonds to other atoms + 1 H); neutral N normally makes 3.",
+  "O-": "O has charge -1, expected 0 for valence 2.",
+  "NH3+": "NH3 puts 5 bonds on N (2 from bonds to other atoms + 3 H); N with charge +1 normally makes 4.",
+  OMe: "OMe attaches by 1 bond; this atom has 2.",
+  Ph: "Ph attaches by 1 bond; this atom has 2."
+};
+
 function typed([label, onOneBond, inChain, badged]: typeof TYPED[number], chain: boolean): DrawingRow {
   const id = `typed ${label} ${chain ? "in a chain" : "on one bond"}`, expected = chain ? inChain : onOneBond;
   const { document, labelId } = typedChain(id, label, chain);
@@ -210,7 +224,7 @@ function typed([label, onOneBond, inChain, badged]: typeof TYPED[number], chain:
   const fiveBondCarbon = chain && ["CONH2", "COCH3"].includes(label);
   const fileBonds = label === "OMe" && !chain ? ["1-2:1", "2-3:1"]
     : label === "Ph" && !chain ? ["1-2:1", "2-3:2", "3-4:1", "4-5:2", "5-6:1", "6-7:2", "7-2:1"]
-      : expanded && !["OMe", "Ph"].includes(label) ? chain ? ["1-2:1", "2-3:2", "2-4:1", "2-5:1"]
+      : expanded && !["OMe", "Ph"].includes(label) ? chain ? ["1-2:1", "1-3:1", "2-4:2", "2-5:1"]
         : ["1-2:1", "2-3:1", "2-4:1"] : chain ? ["1-2:1", "2-3:1"] : ["1-2:1"];
   return rowOf(id, expected, document, {
     fileBonds,
@@ -218,9 +232,11 @@ function typed([label, onOneBond, inChain, badged]: typeof TYPED[number], chain:
     ...(oneAtom && label.includes("H") ? { statedHydrogens: [1] } : {}),
     ...(group ? { unreadable: [label] } : {}), ...(oneAtom ? {} : { labels: { [labelId]: label } }),
     ...(expanded ? { warnings: fiveBondCarbon ? { ...VALENCE_WARNED,
+      ...MOLFILE_VALENCE("C2 has unsupported valence 5."),
       "Copy As SMILES": "export.invalid_structure, export.smiles_abbreviation_expanded" }
       : { "Copy As SMILES": "export.smiles_abbreviation_expanded" } } : {}),
-    ...(badged === "both" || badged === (chain ? "chain" : "one") ? { badges: [labelId] } : {})
+    ...(badged === "both" || badged === (chain ? "chain" : "one")
+      ? { badges: badge(labelId, TYPED_BADGE[label] ?? `${label} isn't an element or a known group.`) } : {})
   });
 }
 
@@ -294,14 +310,16 @@ function oxides(): DrawingRow[] {
 /** A P or S whose label was typed with the Text tool, on a bond sum between two allowed valences: no H, and badged. */
 function typedBare(): DrawingRow[] {
   const centre = (element: string) => atom("x", element, 110, 100, { labelLiteral: true });
-  const badged = { badges: ["x"], warnings: { ...VALENCE_WARNED, "Copy As SMILES": "export.smiles_radical_loss" } };
+  const badged = (diagnostic: string) => ({ badges: badge("x", diagnostic),
+    warnings: { ...VALENCE_WARNED, "Copy As SMILES": "export.smiles_radical_loss" } });
   return [
     drawn("typed bare P with an oxo and two carbons", "C2H6OP: CH3 P CH3 O",
       [atom("c1", "C", 60), centre("P"), atom("c2", "C", 110, 150), atom("o", "O", 160)],
       [bond("x-c1", "x", "c1"), bond("x-c2", "x", "c2"), bond("x-o", "x", "o", "double")],
-      { ...badged, fileBonds: ["2-1:1", "2-3:1", "2-4:2"] }),
+      { ...badged("P has charge 0, expected 1 for valence 4."), fileBonds: ["2-1:1", "2-3:1", "2-4:2"] }),
     drawn("typed bare S with an oxo and one carbon", "CH3OS: CH3 S O", [atom("c", "C", 60), centre("S"), atom("o", "O", 160)],
-      [bond("x-c", "x", "c"), bond("x-o", "x", "o", "double")], { ...badged, fileBonds: ["2-1:1", "2-3:2"] })
+      [bond("x-c", "x", "c"), bond("x-o", "x", "o", "double")],
+      { ...badged("S has unsupported valence 3."), fileBonds: ["2-1:1", "2-3:2"] })
   ];
 }
 
@@ -313,7 +331,7 @@ function triphenylphosphinePalladium(): DrawingRow {
     ...ring.map(({ id }, index) => bond(`${id}b`, id, ring[(index + 1) % 6]!.id, index % 2 ? "double" : "single"))]);
   return drawn("Ph3P bonded to palladium", `C18H15PPd: P ${"C CH CH CH CH CH ".repeat(3)}Pd`,
     [atom("x", "P", 210, 100), ...rings.flat(), atom("metal", "Pd", 210, 40)], [...bonds, bond("x-metal", "x", "metal")],
-    { badges: ["x"], warnings: VALENCE_WARNED, fileBonds: [
+    { badges: badge("x", "P has charge 0, expected 1 for valence 4."), warnings: VALENCE_WARNED, fileBonds: [
       "1-2:1", "2-3:1", "3-4:2", "4-5:1", "5-6:2", "6-7:1", "7-2:2",
       "1-8:1", "8-9:1", "9-10:2", "10-11:1", "11-12:2", "12-13:1", "13-8:2",
       "1-14:1", "14-15:1", "15-16:2", "16-17:1", "17-18:2", "18-19:1", "19-14:2", "1-20:1"
@@ -333,19 +351,20 @@ function onMetals(): DrawingRow[] {
   const toMethyls = (count: number) => methyls(count).map(({ id }) => bond(`x-${id}`, "x", id));
   const metal = atom("metal", "Pd", 170, 100);
   const plain = bond("x-metal", "x", "metal"), arrow = bond("x-metal", "x", "metal", "single", dative);
-  const badged = { badges: ["x"], warnings: VALENCE_WARNED };
+  const badged = (diagnostic: string) => ({ badges: badge("x", diagnostic), warnings: VALENCE_WARNED });
   return [
     triphenylphosphinePalladium(),
     drawn("Me2S bonded to palladium", "C2H6PdS: S CH3 CH3 Pd", [atom("x", "S", 110), ...methyls(2), metal],
-      [...toMethyls(2), plain], badged),
+      [...toMethyls(2), plain], badged("S has unsupported valence 3.")),
     drawn("thiolate C-S(-) bonded to palladium", "CH3PdS: S- CH3 Pd", [atom("x", "S", 110, 100, { formalCharge: -1 }), ...methyls(1), metal],
-      [...toMethyls(1), plain], { badges: ["x"], warnings: { ...VALENCE_WARNED,
+      [...toMethyls(1), plain], { badges: badge("x", "S has charge -1, expected 0 for valence 2."), warnings: { ...VALENCE_WARNED,
         ...MOLFILE_VALENCE("S1 has charge -1, expected 0 for valence 2.") } }),
     drawn("dative Me3P to palladium", "C3H9PPd: P CH3 CH3 CH3 Pd", [atom("x", "P", 110), ...methyls(3), metal],
       [...toMethyls(3), arrow], { warnings: DATIVE_ARROW, smilesRoute: "arrow",
         fileBonds: ["1-2:1", "1-3:1", "1-4:1", "1-5:dative"] }),
     drawn("dative Me2P(=O) to palladium", "C2H6OPPd: P CH3 CH3 O Pd", [atom("x", "P", 110), ...methyls(2), atom("o", "O", 110, 50), metal],
-      [...toMethyls(2), bond("x-o", "x", "o", "double"), arrow], { badges: ["x"], warnings: {
+      [...toMethyls(2), bond("x-o", "x", "o", "double"), arrow],
+      { badges: badge("x", "P has charge 0, expected 1 for valence 4."), warnings: {
         "Copy As SMILES": "export.invalid_structure, export.smiles_dative_bond",
         V2000: "P1 has charge 0, expected 1 for valence 4., dative bond as single", V3000: "P1 has charge 0, expected 1 for valence 4."
       }, fileBonds: ["1-2:1", "1-3:1", "1-4:2", "1-5:dative"] })
@@ -368,7 +387,8 @@ export async function buildRows(): Promise<DrawingRow[]> {
     // An O that states no hydrogen beside one bond has one electron left over.
     drawn("ordinary O with stated zero H", "C2H5O: CH3 CH2 O•",
       [atom("c1", "C", 60), atom("c2", "C", 100), atom("o", "O", 140, 100, { hydrogenCount: 0 })],
-      [bond("cc", "c1", "c2"), bond("co", "c2", "o")], { badges: ["o"], statedHydrogens: [2],
+      [bond("cc", "c1", "c2"), bond("co", "c2", "o")],
+      { badges: badge("o", "O states 0 H, but its bonds and charge give 1."), statedHydrogens: [2],
         warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("O3 states 0 H, but its bonds and charge give 1."),
           "Copy As SMILES": "export.smiles_radical_loss" } }),
     // F left and toward the reader, Br below, Cl right, H behind: from the front F, Cl, Br run clockwise.
@@ -391,11 +411,13 @@ export async function buildRows(): Promise<DrawingRow[]> {
       atom("o3", "O", 60, 140, { formalCharge: -1 }), atom("o4", "O", 140, 140, { formalCharge: -1 })],
     [bond("s-o1", "s", "o1", "double"), bond("s-o2", "s", "o2", "double"), bond("s-o3", "s", "o3"), bond("s-o4", "s", "o4")],
     { fileBonds: ["1-2:2", "1-3:2", "1-4:1", "1-5:1"] }),
+    // ChemDraft's drawing convention draws no radical dots on metal ions; this is not the physical d5 electron count.
     drawn("iron ion Fe3+", "Fe: Fe+3", [atom("x", "Fe", 100, 100, { formalCharge: 3 })], []),
     star("carbon with five bonds", "C6H15: C CH3 CH3 CH3 CH3 CH3", atom("x", "C", 110), "C", 5,
-      { badges: ["x"], smilesRoute: "native", warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("C1 has unsupported valence 5.") } }),
+      { badges: badge("x", "C has unsupported valence 5."), smilesRoute: "native",
+        warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("C1 has unsupported valence 5.") } }),
     star("neutral nitrogen with four bonds", "C4H12N: N• CH3 CH3 CH3 CH3", atom("x", "N", 110), "C", 4,
-      { badges: ["x"], smilesRoute: "native", warnings: { ...VALENCE_WARNED,
+      { badges: badge("x", "N has charge 0, expected 1 for valence 4."), smilesRoute: "native", warnings: { ...VALENCE_WARNED,
         ...MOLFILE_VALENCE("N1 has charge 0, expected 1 for valence 4.") } }),
     star("tetramethylsilane", "C4H12Si: Si CH3 CH3 CH3 CH3", atom("x", "Si", 110), "C", 4),
     star("tetramethylgermane", "C4H12Ge: Ge CH3 CH3 CH3 CH3", atom("x", "Ge", 110), "C", 4),
@@ -430,10 +452,12 @@ export async function buildRows(): Promise<DrawingRow[]> {
     // Drawn without the +: the H is counted as the engines count it, and the badge stays.
     // The expected answer is ChemDraft's convention.
     star("P with 4 single bonds and no charge", "C4H13P: PH CH3 CH3 CH3 CH3", atom("x", "P", 110), "C", 4,
-      { badges: ["x"], warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("P1 has charge 0, expected 1 for valence 4.") } }),
+      { badges: badge("x", "P has charge 0, expected 1 for valence 4."),
+        warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("P1 has charge 0, expected 1 for valence 4.") } }),
     // The expected answer is ChemDraft's convention.
     star("S with 3 single bonds and no charge", "C3H10S: SH CH3 CH3 CH3", atom("x", "S", 110), "C", 3,
-      { badges: ["x"], warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("S1 has unsupported valence 3.") } }),
+      { badges: badge("x", "S has unsupported valence 3."),
+        warnings: { ...VALENCE_WARNED, ...MOLFILE_VALENCE("S1 has unsupported valence 3.") } }),
     star("charged P on one carbon", "CH6P: PH3+ CH3", atom("x", "P", 110, 100, { formalCharge: 1 }), "C", 1),
     star("charged S on one carbon", "CH5S: SH2+ CH3", atom("x", "S", 110, 100, { formalCharge: 1 }), "C", 1),
     star("radical P on one carbon", "CH4P: PH• CH3", atom("x", "P", 110, 100, { markRadicals: 1 }), "C", 1),

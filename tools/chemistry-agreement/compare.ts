@@ -1,7 +1,7 @@
 import { expectedFileBonds } from "./fileBonds";
 import {
-  READER_IDS, type AtomState, type DrawingRow, type KnownGap, type PresentationGap, type PresentationKind, type ReaderAnswer,
-  type ReaderId, type RowAnswers
+  READER_IDS, type AtomState, type DrawingRow, type KnownGap, type MeasurementGap, type PresentationGap, type PresentationKind,
+  type ReaderAnswer, type ReaderId, type RowAnswers
 } from "./types";
 
 const TOKEN = /^(\d*)([A-Z][a-z]?|\*)(?:(H)(\d*))?(?:([+-])(\d*))?(•*)$/;
@@ -67,13 +67,13 @@ function realDate(value: string): boolean {
 interface PresentationDisagreement {
   readonly row: string;
   readonly kind: PresentationKind;
-  readonly name: string;
-  readonly answer: readonly string[];
-  readonly expected: readonly string[];
 }
 
+const sameStrings = (one: readonly string[], other: readonly string[]) =>
+  one.length === other.length && one.every((value, index) => value === other[index]);
+
 export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly KnownGap[], fileBondGaps: readonly KnownGap[] = [],
-  presentationGaps: readonly PresentationGap[] = []): void {
+  presentationGaps: readonly PresentationGap[] = [], measurementGaps: readonly MeasurementGap[] = []): void {
   const failures: string[] = [], rowIds = new Set<string>(), gaps = new Map<string, KnownGap>(), fileGapKeys = new Set<string>();
   const currentFileBonds: Disagreement[] = [], currentPresentation: PresentationDisagreement[] = [];
   const key = (item: { row: string; reader: string }) => `${item.row} / ${item.reader}`;
@@ -84,11 +84,11 @@ export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly
     for (const [kind, name, actual, expected] of [["badges", "valence badges", badges, row.badges ?? []],
       ["unreadable", "unreadable labels", unreadable, row.unreadable ?? []],
       ["labels", "drawn label problems", labelProblems, []]] as const) {
-      if (actual.join("|") !== expected.join("|")) {
-        const problem = { row: row.id, kind, name, answer: actual, expected };
+      if (!sameStrings(actual, expected)) {
+        const problem = { row: row.id, kind };
         currentPresentation.push(problem);
         const gap = presentationGaps.find((candidate) => presentationKey(candidate) === presentationKey(problem));
-        if (gap?.answer.join("|") !== actual.join("|")) {
+        if (!gap || !sameStrings(gap.answer, actual)) {
           failures.push(`${gap ? "Known presentation gap changed" : "New presentation disagreement"}: ${presentationKey(problem)}: ` +
             `${name} were ${JSON.stringify(actual)}; expected ${JSON.stringify(expected)}.`);
         }
@@ -125,6 +125,9 @@ export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly
     if (!rowIds.has(gap.row)) failures.push(`Known gap names unknown row: ${key(gap)}.`);
     if (!READER_IDS.includes(gap.reader)) failures.push(`Known gap names unknown reader: ${key(gap)}.`);
     if (!realDate(gap.date) || !gap.why.endsWith(".")) failures.push(`Known gap lacks a real date or a reason: ${key(gap)}.`);
+  }
+  for (const [index, gap] of measurementGaps.entries()) {
+    if (!realDate(gap.date) || !gap.why.endsWith(".")) failures.push(`Measurement gap ${index + 1} lacks a real date or a reason.`);
   }
   const current = disagreements(rows);
   for (const problem of current) {
