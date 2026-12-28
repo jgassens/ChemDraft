@@ -17,4 +17,4 @@ export const PINNED_EIGEN_TARBALL_SHA256 = "e9c326dc8c05cd1e044c71f30f1b2e34a616
 
 // avogadro3d.pins.test.ts checks both hashes against the committed bytes and vendor/BUILD.md.
 export const PINNED_AVOGADRO3D_GLUE_SHA256 = "291ce5cc5d1930325b49608f7c562d672cf27215374de27ec9b007eea0f4b2bd";
-export const PINNED_AVOGADRO3D_WASM_SHA256 = "ab6b76ef358aa89075b9c4578aea9f62ae1fb64e60aa7c1a99ce30c959116313";
+export const PINNED_AVOGADRO3D_WASM_SHA256 = "40678d2d9f9ae02fa2a59dd9821f1c0b81d3618ed9e42a76a27516404b10230f";

@@ -223,6 +223,10 @@ busier run, within 16 ms (see [The module's times](#the-modules-times)). Smaller
 
 ### The module's times
 
+The `optimizeStep` and `updateDrag` tables were measured on the module of run 51684825261 and were not
+repeated for the module of run 52317872890. The release table compares the modules of runs 52222293356
+and 52317872890.
+
 The vendored module under Node 24 (`createNodeAvogadro3dSession`), and a native build (clang `-O3`) of the
 same session source, run one right after the other on an Intel i7-10700K Mac. The molecules, RDKit seeds,
 pulls and best-of counts are those of the tables above; cholesteryl octanoate is added for a size near 100
@@ -278,11 +282,37 @@ Smaller molecules, 10 iterations per request, in ms:
 
 The module's longest cyclosporin frame was 12.75 ms in the second run.
 
+### Release of a pull
+
+The module of run 52317872890 adds SessionUFF's terms for small flat rings, trivalent cations and rings of
+three and four atoms, and after a release it settles the ring area for at most 40 more rounds of 12
+iterations. For a molecule without these terms the session does the same work as before: 144 test pulls gave
+the same shapes. These 144 pulls, 48 each on benzene, croconate and cyclopentadienone, were all timed;
+the table below shows only benzene.
+
+Time of the whole `endDrag` call, in ms, under Node 24 on the Intel i7-10700K Mac, load average 5 to 17,
+28 December 2026. Each pull's best of 3 runs; pulls of 0.5 to 3.5 Å in several directions, slow and quick.
+"Before" is the module of the first version of this change (run 52222293356), which has the terms but not
+the longer settle of the ring area. The app's webviews were not measured.
+
+| Molecule (atoms) | Pulls | Median, before / now (ms) | 95th percentile, before / now (ms) | Longest, before / now (ms) |
+| --- | ---: | --- | --- | --- |
+| squarate (8) | 48 | 0.8 / 1.6 | 1.0 / 2.2 | 1.1 / 2.6 |
+| cyclobutanone (11) | 48 | 1.1 / 2.0 | 2.8 / 3.8 | 5.4 / 9.1 |
+| N-methyl beta-lactam (13) | 48 | 1.2 / 3.5 | 2.3 / 5.4 | 2.6 / 6.0 |
+| tropylium (14) | 48 | 1.3 / 2.1 | 1.5 / 3.9 | 1.6 / 4.2 |
+| dibutyl squarate (34) | 144 | 3.5 / 10.5 | 4.2 / 17.9 | 6.5 / 22.5 |
+| penicillin G (41) | 144 | 4.9 / 14.9 | 5.4 / 19.6 | 10.2 / 29.2 |
+| squaraine, zwitterion (44) | 72 | 5.1 / 15.9 | 5.8 / 24.8 | 6.6 / 29.4 |
+| squaraine, dihydroxy (46) | 72 | 5.1 / 21.7 | 6.0 / 31.0 | 6.0 / 35.2 |
+| ezetimibe (51) | 144 | 6.5 / 18.6 | 7.4 / 24.1 | 8.8 / 33.5 |
+| benzene (12), no such terms | 48 | 1.2 / 1.2 | 1.4 / 1.5 | 1.6 / 1.7 |
+
 ### Adaptive chunks for the 3D Workshop
 
 `openAtomPull(...).optimize()` starts at 10 iterations and adapts each later `optimizeStep` within 1 to 50,
-toward a 14 ms engine chunk and one request per display frame. On 2026-12-25, the same Intel i7-10700K Mac
-and Node 24 module used above took 224 ms wall time to converge (S)-ibuprofen (33 atoms, 11 frames, 2.69 ms
+toward a 14 ms engine chunk and one request per display frame. On 2026-12-25, the Intel i7-10700K Mac
+under Node 24, with the module of run 51684825261, took 224 ms wall time to converge (S)-ibuprofen (33 atoms, 11 frames, 2.69 ms
 median), 168 ms for caffeine (24 atoms, 9 frames, 1.97 ms), 201 ms for testosterone (49 atoms, 9 frames,
 5.21 ms), 3,021 ms for cyclosporin A (199 atoms, 93 frames, 13.97 ms median / 15.83 ms p95), and 6,133 ms
 for a 300-atom peptide (181 frames, 14.00 ms median / 15.97 ms p95). Wall time includes a 16 ms pacer and
