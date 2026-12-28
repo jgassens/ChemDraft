@@ -8829,6 +8829,15 @@ export function applyGraphicObjectColorToSelection(
     return document;
   }
 
+  const selectedObjectIds = new Set(document.selection.objectIds);
+  const selectedGroupMemberIds = new Set(target === "stroke"
+    ? document.pages.flatMap((page) => page.objects.flatMap((object) =>
+        object.type === "group" && selectedObjectIds.has(object.id)
+          ? resolveGroupedDocumentObjectIds(page.objects, object.childObjectIds)
+          : []
+      ))
+    : []);
+
   return updateGraphicObjects(document, objectIds, (object) => {
     const opacity = target === "fill" ? graphicFillPaintOpacity(object) : graphicStrokePaintOpacity(object);
     const currentPaint = target === "fill" ? graphicFillPaintForObject(object) : graphicStrokePaintForObject(object);
@@ -8837,9 +8846,7 @@ export function applyGraphicObjectColorToSelection(
       ? {
           ...object.style,
           fillColor: normalized,
-          fillMode: object.style.fillMode === "gloss"
-            ? "gloss"
-            : paint.kind === "none" ? undefined : "solid",
+          fillMode: object.style.fillMode === "gloss" ? "gloss" : "solid",
           fillPaint: paint
         }
       : {
@@ -8847,7 +8854,14 @@ export function applyGraphicObjectColorToSelection(
           strokeColor: normalized,
           strokePaint: paint
         };
-  }, (object) => graphicObjectSupportsStyleCapability(object, target));
+  }, (object) =>
+    graphicObjectSupportsStyleCapability(object, target) &&
+    (target !== "stroke" ||
+      selectedObjectIds.has(object.id) ||
+      !selectedGroupMemberIds.has(object.id) ||
+      !graphicObjectHasVisibleFill(object) ||
+      planNativeArtVisual(object, { coordinateSpace: "local" }).stroke.paint.kind !== "none")
+  );
 }
 
 export function applyGraphicObjectNoneToSelection(
@@ -8972,7 +8986,8 @@ export function applyGraphicObjectEyedropperToSelection(
       let nextData = object.data;
       if (
         (options.fullAppearance || target === "stroke") &&
-        graphicObjectSupportsStyleCapability(object, "lineEnds")
+        graphicObjectSupportsMarkers(source) &&
+        graphicObjectSupportsMarkers(object)
       ) {
         nextData = { ...object.data };
         copyOptionalGraphicDataKey(nextData, source.data, "markerStart");
@@ -14738,14 +14753,18 @@ function graphicObjectHasVisibleFill(object: GraphicObject): boolean {
     return false;
   }
 
+  const visual = planNativeArtVisual(object, { coordinateSpace: "local" });
+  if (visual.fill.paint.kind !== "none") {
+    return true;
+  }
+
   const fillColor = object.style.fillColor;
-  if (typeof fillColor === "string" && fillColor.toLowerCase() === "none") {
+  if (object.style.fillPaint?.kind === "none" ||
+    (typeof fillColor === "string" && fillColor.toLowerCase() === "none")) {
     return false;
   }
 
-  return typeof fillColor === "string" ||
-    object.style.fillMode === "solid" ||
-    object.style.fillMode === "gloss" ||
+  return visual.glossGradient !== undefined ||
     object.style.effect === "shadow" ||
     object.style.effects?.some((effect) => effect.kind === "shadow") === true;
 }
@@ -15880,13 +15899,13 @@ function rgbFromWorkflowHexColor(color: string): [number, number, number] {
 function graphicFillPaintOpacity(object: GraphicObject): number {
   return object.style.fillPaint?.kind === "solid"
     ? clampWorkflowUnit(object.style.fillPaint.opacity ?? 1)
-    : clampWorkflowUnit(object.style.fillOpacity ?? 1);
+    : 1;
 }
 
 function graphicStrokePaintOpacity(object: GraphicObject): number {
   return object.style.strokePaint?.kind === "solid"
     ? clampWorkflowUnit(object.style.strokePaint.opacity ?? 1)
-    : clampWorkflowUnit(object.style.strokeOpacity ?? 1);
+    : 1;
 }
 
 function moleculeFillPaintOpacity(object: MoleculeObject): number {

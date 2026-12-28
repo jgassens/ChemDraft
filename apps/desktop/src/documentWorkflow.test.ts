@@ -8899,7 +8899,11 @@ describe("Phase 4 document workflow", () => {
     expect(graphicById(recoloredGloss, objectId).style).toMatchObject({
       fillColor: "#1d7f68",
       fillMode: "gloss",
-      fillPaint: { kind: "solid", color: "#1d7f68", opacity: 0.35 }
+      fillPaint: { kind: "solid", color: "#1d7f68", opacity: 1 }
+    });
+    expect(planNativeArtVisual(graphicById(recoloredGloss, objectId)).fill.paint).toMatchObject({
+      kind: "solid",
+      opacity: 0.35
     });
 
     const noFill = applyGraphicObjectPaintTypeToSelection(recoloredGloss, "fill", "none");
