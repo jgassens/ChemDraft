@@ -70,6 +70,11 @@ interface Drag {
   follow: Vec3; anim?: { from: Vec3; start: number };
   /** The side of the snap target the held atom takes, from where it was followed to when it snapped. */
   snapDir?: Vec3;
+  /**
+   * The two hydrogens that leave for the snap, worked out once when it snaps, with the held atom in its snapped place:
+   * the pair lit and the pair the ring closes with, at any moment of the ease onto it.
+   */
+  snapPair?: [number, number];
   /** The snap target drawn in a frame since the snap last changed: only a snap that was seen closes a ring. */
   shownSnap?: number;
 }
@@ -364,12 +369,15 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const next = snap(drag.snap, { x: pointer.x / px, y: pointer.y / px }, atoms);
     if (next.reason && next.reason !== drag.snap.reason) this.host.status(asStatusSentence(next.reason));
     if (next.target === undefined && !next.reason) this.tellRefused(drag, pointer);
-    if (next.target !== drag.snap.target) {
+    const changed = next.target !== drag.snap.target;
+    drag.snap = next;
+    if (changed) {
       drag.anim = { from: before, start: now };
       drag.shownSnap = undefined;
       drag.snapDir = next.target === undefined ? undefined : this.approach(drag, next.target);
+      drag.snapPair = next.target === undefined ? undefined
+        : nearestHydrogens(edit(moved(drag.picture.rest.shape, drag.moving, snapGoal(drag, next.target))), drag.index, next.target);
     }
-    drag.snap = next;
   }
 
   private possible(drag: Drag, other: number): boolean {
@@ -406,14 +414,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   /** Where the held atom is now, from where it was pressed: following the pointer, snapped, or easing between them. */
   private offsetAt(drag: Drag, now: number): { offset: Vec3; moving: boolean } {
-    let goal = drag.follow;
-    if (drag.snap.target !== undefined) {
-      const full = whole(drag.picture.rest.shape);
-      const target = at(full, drag.snap.target);
-      const atoms = drag.picture.molecule.atoms;
-      const length = bondLength(atoms[drag.index]!.element, atoms[drag.snap.target]!.element, "single") ?? 1.5;
-      goal = sub(add(target, drag.snapDir ?? unit(sub(drag.from, target)), length), drag.from);
-    }
+    const goal = drag.snap.target === undefined ? drag.follow : snapGoal(drag, drag.snap.target);
     const anim = drag.anim;
     if (!anim || this.host.reducedMotion()) return { offset: goal, moving: false };
     const k = smootherstep((now - anim.start) / SNAP_MS);
@@ -431,10 +432,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const target = drag.snap.target;
     if (target === undefined || !held) return { rings: held ? [held] : [] };
     const other = ring(target, true)!;
-    // The two hydrogens that give way, as the picture has them now; only where the look shows hydrogens, since a ring
-    // on a hidden one would float over nothing (and over the flat drawing in Both).
-    const shape = moved(drag.picture.shape, drag.moving, this.offsetAt(drag, this.host.clock()).offset);
-    const pair = nearestHydrogens(edit(shape), drag.index, target) ?? [];
+    // The two hydrogens that give way, the snap's own pair; only where the look shows hydrogens, since a ring on a
+    // hidden one would float over nothing (and over the flat drawing in Both).
+    const pair = drag.snapPair ?? [];
     const { engineAtom, drawnCount } = drag.picture.topology;
     const hydrogens = pair.flatMap(h => {
       const drawn = layout.atoms.find(candidate => engineAtom[Number(candidate.id)] === drawnCount + h);
@@ -467,8 +467,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const target = drag.snap.target!;
     const job = this.jobFor("close", rest.molecule);
     const [fromAtomId, toAtomId] = [drag.index, target].map(i => rest.molecule.atoms[i]!.id) as [string, string];
-    // The pair nearest each other in the picture at the release, not in the shape before the drag.
-    const pair = nearestHydrogens(edit(shape), drag.index, target);
+    // The pair the snap lit: nearest each other with the held atom snapped, not at a moment of the ease onto it.
+    const pair = drag.snapPair;
     const names = { atom: nameOf(rest.molecule, drag.index), other: nameOf(rest.molecule, target) };
     if (!pair) return this.refuse(job, editStatus("close", "an atom has no free place for a bond"), true);
     void closeRing({
@@ -683,6 +683,14 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (layout) this.seen = { layout, ...(view ? { view } : {}) };
     return view;
   }
+}
+
+/** The held atom's offset from where it was pressed once snapped onto `target`, on the side it came from. */
+function snapGoal(drag: Drag, target: number): Vec3 {
+  const there = at(whole(drag.picture.rest.shape), target);
+  const atoms = drag.picture.molecule.atoms;
+  const length = bondLength(atoms[drag.index]!.element, atoms[target]!.element, "single") ?? 1.5;
+  return sub(add(there, drag.snapDir ?? unit(sub(drag.from, there)), length), drag.from);
 }
 
 /** The atom's name as the edit functions write it in a reason. */

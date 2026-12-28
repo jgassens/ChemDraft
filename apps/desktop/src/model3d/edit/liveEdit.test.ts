@@ -13,6 +13,7 @@ import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dEditHost, type LiveModel3dPo
 import { fakeOpenPull, manualTime, recordingSurface, settle, type FakeSession } from "../liveModelTestKit";
 import { model3dDrawingView } from "../view";
 import type { closeRing as CloseRing } from "./closeRing";
+import type { growCarbon as GrowCarbon } from "./growCarbon";
 import { coneShape, fakeTools } from "./editTestKit";
 import { LiveEdit3d } from "./liveEdit";
 import type { moveAtom as MoveAtom } from "./moveAtom";
@@ -21,6 +22,7 @@ const stub = vi.hoisted(() => ({
   closeRing: undefined as undefined | ((input: Parameters<typeof CloseRing>[0]) => ReturnType<typeof CloseRing>),
   moveAtom: undefined as undefined | ((input: Parameters<typeof MoveAtom>[0]) => ReturnType<typeof MoveAtom>),
   closeCalls: [] as Parameters<typeof CloseRing>[0][],
+  growCalls: [] as Parameters<typeof GrowCarbon>[0][],
   moveCalls: [] as Parameters<typeof MoveAtom>[0][]
 }));
 vi.mock("./closeRing", async original => {
@@ -28,6 +30,13 @@ vi.mock("./closeRing", async original => {
   return { ...actual, closeRing: (input: Parameters<typeof actual.closeRing>[0]) => {
     stub.closeCalls.push(input);
     return (stub.closeRing ?? actual.closeRing)(input);
+  } };
+});
+vi.mock("./growCarbon", async original => {
+  const actual = await original<typeof import("./growCarbon")>();
+  return { ...actual, growCarbon: (input: Parameters<typeof actual.growCarbon>[0]) => {
+    stub.growCalls.push(input);
+    return actual.growCarbon(input);
   } };
 });
 vi.mock("./moveAtom", async original => {
@@ -172,7 +181,7 @@ async function setup(options: Setup = {}) {
     return new LiveEdit3d(given, { tools, document: () => w.doc, commit: (...args) => w.commit(...args) });
   });
   time.frame();
-  stub.closeCalls.length = stub.moveCalls.length = 0;
+  stub.closeCalls.length = stub.moveCalls.length = stub.growCalls.length = 0;
   stub.closeRing = stub.moveAtom = undefined;
   return { w, live, time, drawing, sessions, statuses, tools, fakes, host };
 }
@@ -486,6 +495,37 @@ describe("the 3D editing try-out's editor", () => {
     for (const session of t.sessions.slice(count)) expect(session.calls).not.toContain("optimize");
   }, 60_000);
 
+  it("ends at a press a settle asked of a session still opening: it never optimizes under the edit (re-review 1)", async () => {
+    let gate: Promise<void> | undefined;
+    const t = await setup({ openWait: () => gate });
+    let open!: () => void;
+    gate = new Promise(resolve => { open = resolve; });
+    // A landing that asks to settle on, whose session opens late.
+    await landForeign(t);
+    t.time.frame();
+    const count = t.sessions.length;
+    const read = t.host.atRest()!.shape;
+    // The press comes first, and holds while the session opens.
+    const at = atom(t, 0);
+    t.live.hoverAt(pointer(at.x, at.y));
+    expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+    open();
+    gate = undefined;
+    await settle();
+    t.time.frame();
+    expect(t.sessions.length).toBeGreaterThan(count);
+    const opened = t.sessions.slice(count);
+    for (const session of opened) expect(session.calls).not.toContain("optimize");
+    // An optimization chunk would move the shape; none is out.
+    for (const session of opened) expect(session.sendChunk()).toBe(false);
+    t.live.release(1, false, pointer(at.x + 1, at.y + 1));
+    await until(t, () => adds(t) === 1);
+    expect(stub.growCalls).toHaveLength(1);
+    expect([...stub.growCalls[0]!.shape.drawn]).toEqual([...read.drawn]);
+    expect([...stub.growCalls[0]!.shape.hydrogens]).toEqual([...read.hydrogens]);
+    for (const session of opened) expect(session.calls).not.toContain("optimize");
+  }, 60_000);
+
   describe("drags", () => {
     /** Holds atom `from` and brings it at atom `to` from `side`, snapping 10 px away; where the pointer is then. */
     async function snapOnto(t: T, from: number, to: number, side: { x: number; y: number }) {
@@ -560,6 +600,45 @@ describe("the 3D editing try-out's editor", () => {
         .toEqual(lit.map(({ x, y }) => `${x.toFixed(6)} ${y.toFixed(6)}`).sort());
     }, 60_000);
   });
+
+  it("lets go of the pair the snap lit, in the first frame of the ease onto it or after, from either side (re-review 2)", async () => {
+    /** The hydrogens lit in `picture`, by index, read back from where they are drawn. */
+    const litIn = (picture: ReturnType<T["drawing"]["last"]>, n: number) => (picture!.edit?.rings ?? []).filter(ring => !ring.held)
+      .map(ring => Number(picture!.atoms.find(each => each.x === ring.x && each.y === ring.y)!.id) - n).sort((a, b) => a - b);
+    const pairs: Record<string, number[]> = {};
+    for (const side of [{ x: 1, y: 0 }, { x: -1, y: 0 }]) {
+      for (const when of ["first frame", "after the ease"] as const) {
+        const t = await setup({ molecule: chain(5) });
+        stub.closeRing = standInClose;
+        const model = (t.live as unknown as { model: { settings: Record<string, unknown> } }).model;
+        model.settings = { ...model.settings, hydrogens: "all" };
+        t.time.frame();
+        const n = t.w.molecule().atoms.length;
+        const [held, target] = [atom(t, 0), atom(t, 3)];
+        expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+        // From below, then into the snap from the side: the ease onto it crosses from one side to the other.
+        t.live.move(pointer(target.x, target.y + 40));
+        t.time.frame();
+        expect(t.drawing.last()!.edit?.bond).toBeUndefined();
+        const at = { x: target.x + side.x * 10, y: target.y + side.y * 10 };
+        t.live.move(pointer(at.x, at.y));
+        t.time.frame();
+        const first = litIn(t.drawing.last(), n);
+        if (when === "after the ease") t.time.frame(200);
+        const lit = litIn(t.drawing.last(), n);
+        expect(lit).toHaveLength(2);
+        expect(lit).toEqual(first);
+        t.live.release(1, false, pointer(at.x, at.y));
+        await until(t, () => stub.closeCalls.length === 1);
+        const leaving = [...stub.closeCalls[0]!.hydrogens].sort((a, b) => a - b);
+        expect(leaving).toEqual(lit);
+        pairs[`${side.x} ${when}`] = leaving;
+      }
+      expect(pairs[`${side.x} first frame`]).toEqual(pairs[`${side.x} after the ease`]);
+    }
+    // Each side has its own pair: the ring closes cis from one side and trans from the other.
+    expect(pairs["1 first frame"]).not.toEqual(pairs["-1 first frame"]);
+  }, 60_000);
 
   describe("going away while an edit is under way", () => {
     const nothingLeft = async (t: T) => {

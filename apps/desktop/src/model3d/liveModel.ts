@@ -528,6 +528,8 @@ export class LiveModel3d {
       molecule: () => this.molecule,
       atRest: () => this.atRest(),
       stopSettling: () => {
+        // A settle asked of a session still opening ends here too: it would start under the press or the edit.
+        this.settleWhenOpened = undefined;
         if (this.phase !== "rest") return;
         if (this.ease) {
           this.ease = undefined;
