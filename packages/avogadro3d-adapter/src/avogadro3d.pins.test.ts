@@ -30,7 +30,7 @@ describe("vendored Avogadro 3D module pins", () => {
       PINNED_EMSCRIPTEN_VERSION,
       PINNED_EIGEN_VERSION,
       PINNED_EIGEN_TARBALL_SHA256,
-      "51684825261"
+      "`wasm-build` run **52317872890**"
     ]) {
       expect(buildDoc).toContain(value);
     }
