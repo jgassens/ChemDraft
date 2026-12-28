@@ -31,6 +31,9 @@ forward only when 22.04 leaves support.
 
 ## Releasing
 
+- [ ] Run `node scripts/pin-external-tools.mjs --check` before a release; refresh pins if it differs. It compares the Claude Code and Codex pins for macOS Apple silicon, macOS Intel, Windows x64 and Linux x64.
+- [ ] For any pin bump, run that check on Linux, macOS and Windows; each run tests the pinned programs on its own host platform only.
+
 After creating the draft release (same as for Windows):
 
 ```sh
@@ -445,9 +448,9 @@ them, as the Windows job does after Authenticode: `node apps/desktop/node_module
   invoke WebKitGTK's native editing commands in the focused window. The webview receives
   Ctrl+X / C / V directly and uses the same clipboard events for menu clicks and shortcuts.
 - 3D: atom pulling runs on the WebAssembly module built into the app (`packages/avogadro3d-adapter`),
-  in a worker per session, as on macOS and Windows; nothing native ships for it. The x86_64 build
-  offers it. An aarch64 Linux build declines pulling, a rule the shell's `engine3d_status` holds;
-  Spin 3D and the 3D Workshop stay, and their models still turn.
+  in a worker per session, as on macOS and Windows; nothing native ships for it. The shell's
+  `engine3d_status` reports the engine as available on every target, aarch64 Linux included, so
+  Spin 3D, the 3D Workshop and atom pulling behave the same on every Linux build.
 - Clipboard: `linux_clipboard.rs`, GTK's clipboard (X11 and Wayland). Targets are MIME types, so
   the editor's payload types are written unchanged; plain text is also offered as `UTF8_STRING`,
   `STRING` and `TEXT` for older X11 applications. When reading, the plain-text entry is read

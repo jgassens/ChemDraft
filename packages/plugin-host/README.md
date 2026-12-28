@@ -103,6 +103,11 @@ and live select uses the plugin's own command, and that ids are unique across th
 header actions and content. Registration refuses a header action that uses the overlay's own `commandId`:
 Send runs that command, so the button could not work while a request runs. Omitted prompt fields fall back to the declaration; the embedding host merges them.
 
+API 0.1.33 also carries `secondSelect` in the prompt argument, a second list after `select`. It is never
+declared, so an omitted or `null` one means none. The host refuses one whose `commandId` is not the plugin's own or is the overlay's own
+(Send runs it), and one whose id is already taken or is `header`. An embedding host shows the user's pick only while
+that command runs, then the latest content's `value`, and does not send that value with the prompt.
+
 It also lets overlay prompt input carry `attachments` of the kinds the overlay declares, and forwards
 `prompt.attachments.refuse` to `overlays.setContent`. The host accepts `attachmentIds` in `tools.run` only
 from the running command that received them, and otherwise throws with `code: "invalidArgs"`. An embedding
@@ -114,6 +119,17 @@ A `tools.run` or `tools.install` still waiting when its command ends, or when th
 `stopExternalToolRequests(commandId)` for the user's Stop, is refused with code `cancelled`; a plugin should treat
 that as stopped, not as a failure. A Stop that finds the program already started does not refuse `tools.run`: it
 answers with its handle and the run ends as cancelled.
+
+API 0.1.33 also adds the `xhigh` and `max` efforts and optional `models` in an installed program's status.
+For a plugin declaring 0.1.32 or older the host refuses the two efforts and `secondSelect`, and removes
+`models` from status and install answers. The worker runtime and desktop bridge apply the same gates.
+
+API 0.1.33 limited assistant sessions snapshot 1–16 ChemDraft tool names plus their own extra tools. The
+desktop excludes shared tools and refuses every unlisted dispatch. Exact moves and whole-molecule rotations
+derive carried-object scope from the desktop transform, pin those objects at write time, refuse new or
+growing overlaps, and pass the existing normalized chemistry verification before history. Their request
+writes set `RequestToolExecution.keepPageSize`, so the host never asks about page space for them.
+Older plugins are refused `createToolSession.tools` and retain the legacy catalog and schemas.
 
 For sign-in, the host validates `tools.signIn`'s `{ tool, terminal?, account? }` and adds `tools.signInPoll`
 and `tools.signInCancel`, each behind the same `assistant.run` and `native.execute` checks, forwarded to the

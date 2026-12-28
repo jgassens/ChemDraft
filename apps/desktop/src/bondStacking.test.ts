@@ -1334,8 +1334,10 @@ describe("chains and bonds beside the atoms and bonds of other molecules", () =>
   it("point 5: a bond clicked where every direction is taken draws nothing and says so", () => {
     const document = drawnOn(empty(), `C${"C".repeat(23)}`, Array.from({ length: 24 }, (_, index) => polar({ x: 300, y: 300 }, index * 15, L / 2)));
     const refusals: string[] = [];
-    const result = applySingleBondToolAtPoint({ ...document, selection: { ...document.selection, objectIds: [] } }, { x: 300, y: 300 }, { onRefusal: reason => refusals.push(reason) });
+    const gestureDocument = { ...document, selection: { ...document.selection, objectIds: [] } };
+    const result = applySingleBondToolAtPoint(gestureDocument, { x: 300, y: 300 }, { onRefusal: reason => refusals.push(reason) });
     expect(atomsOf(result)).toHaveLength(24);
+    expect(result).toBe(gestureDocument);
     expect(refusals).toEqual([nativeNoFreeSpaceForBond]);
   });
 
@@ -1352,6 +1354,43 @@ describe("chains and bonds beside the atoms and bonds of other molecules", () =>
     expect(added.some(atom => onBond(result, atom))).toBe(false);
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatch(/last atom/);
+  });
+
+  // Today's code drops the planned last atom once, without checking the atom that replaces it.
+  it.fails("checks the new last atom against bonds when the planned last atom is left out", () => {
+    const press = { x: 300, y: 450 }, drag = { x: 300, y: 450 - 4 * L * Math.cos(Math.PI / 6) };
+    const chain = atomsOf(free(empty(), press, drag).result);
+    expect(chain).toHaveLength(5);
+    const previous = chain[3]!, last = chain[4]!, step = { x: last.x - previous.x, y: last.y - previous.y };
+    // One bond crosses both of the chain's last two planned atoms, but its own atoms are well clear of them.
+    const document = ethane(
+      { x: previous.x - 2 * step.x, y: previous.y - 2 * step.y },
+      { x: last.x + 2 * step.x, y: last.y + 2 * step.y }
+    );
+    const { result } = free(document, press, drag);
+    const added = molecules(result)[1]!.atoms;
+    expect(added.length).toBeGreaterThan(0);
+    expect(added.filter(atom => onBond(result, atom))).toEqual([]);
+  });
+
+  // Today's code keeps the first, adjusted side when the clean mirrored side has the same atom count.
+  it.fails("prefers the clean mirrored side when the page edge makes both sides the same length", () => {
+    const press = { x: 300, y: empty().pages[0]!.height - 18 };
+    const drag = polar(press, 10, 3 * L * Math.cos(Math.PI / 6));
+    const chain = atomsOf(free(empty(), press, drag).result);
+    expect(chain).toHaveLength(4);
+    const last = chain[3]!;
+    // The short bond cuts the first side back to three atoms; the bottom edge cuts the clean mirrored side to three too.
+    const document = ethane({ x: last.x - L / 2, y: last.y }, { x: last.x + L / 2, y: last.y });
+    const { result } = free(document, press, drag);
+    const added = molecules(result)[1]!.atoms;
+    const clean = [press, polar(press, 40, L)];
+    clean.push(polar(clean[1]!, -20, L));
+    expect(added).toHaveLength(clean.length);
+    added.forEach((atom, index) => {
+      expect(atom.x).toBeCloseTo(clean[index]!.x, 6);
+      expect(atom.y).toBeCloseTo(clean[index]!.y, 6);
+    });
   });
 
   it("a middle atom may cross a bond: the zigzag stays, and the note is silent", () => {
@@ -1449,13 +1488,15 @@ describe("chains and bonds beside the atoms and bonds of other molecules", () =>
       const anchor = atoms[Math.floor(random() * atoms.length)]!;
       const anchored = { objectId: anchor.molecule.id, atomId: anchor.atom.id };
       let result: typeof document;
+      let before = document;
       let bondRefusal: string | undefined;
       if (kind === 0) result = applyNativeChainTool(document, press, undefined, undefined, options);
       else if (kind === 1) result = applyNativeChainTool(document, press, toward, undefined, options);
       else if (kind === 2) result = applyNativeChainTool(document, press, walk.at(-1), undefined, { ...options, pathPoints: [press, ...walk] });
       else if (kind === 3) result = applyNativeChainTool(document, anchor.atom, toward, anchored, options);
       else if (kind === 4) {
-        const bond = nativeSingleBondToolAtPoint({ ...document, selection: { ...document.selection, objectIds: [] } }, press, { onRefusal: reason => refusals.push(reason) });
+        before = { ...document, selection: { ...document.selection, objectIds: [] } };
+        const bond = nativeSingleBondToolAtPoint(before, press, { onRefusal: reason => refusals.push(reason) });
         result = bond.document;
         bondRefusal = bond.refusal;
       } else {
@@ -1464,7 +1505,7 @@ describe("chains and bonds beside the atoms and bonds of other molecules", () =>
         bondRefusal = bond.refusal;
       }
       if (hidden(result).length > 0) trouble.push(`${name}: ${hidden(result).join(", ")}`);
-      if (result === document) {
+      if (result === before) {
         refused += 1;
         // Nothing drawn is always said.
         if (refusals.length === 0 && bondRefusal === undefined && !(kind === 3 && notes.length > 0)) trouble.push(`${name}: refused without a word`);

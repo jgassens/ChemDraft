@@ -52,6 +52,54 @@ describe("Windows installer scopes", () => {
       .replace("%1", "C:\\Users\\A User\\My drawing.chemdraft"))
       .toBe('"C:\\Program Files\\ChemDraft\\chemdraft.exe" "C:\\Users\\A User\\My drawing.chemdraft"');
   });
+
+  it("waits in the pre-install hook until the old program file can be replaced", () => {
+    const hook = read(`../src-tauri/${windows.bundle.windows.nsis.installerHooks}`);
+    const macro = (name: string) => {
+      const body = hook.split(`!macro ${name}\n`)[1]?.split("\n!macroend")[0];
+      expect(body, `Missing macro: ${name}`).toBeDefined();
+      return body!;
+    };
+    const wait = macro("ChemDraftWaitForOldExe");
+    const pre = macro("NSIS_HOOK_PREINSTALL");
+    // Called at the end of the pre-install hook, after the association work and before the template's File.
+    const call = "!insertmacro ChemDraftWaitForOldExe";
+    expect(pre.trimEnd().endsWith(call)).toBe(true);
+    expect(pre.split(call)).toHaveLength(2);
+    expect(macro("NSIS_HOOK_POSTINSTALL")).not.toContain(call);
+    // A fresh install (no program file) does nothing; the app is closed before the wait, asking once.
+    expect(wait).toContain('${If} ${FileExists} "$INSTDIR\\${MAINBINARYNAME}.exe"');
+    const closing = wait.indexOf('!insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"');
+    expect(closing).toBeGreaterThan(wait.indexOf("${FileExists}"));
+    expect(closing).toBeLessThan(wait.indexOf("CreateFileW"));
+    expect(wait.match(/CheckIfAppIsRunning/g)).toHaveLength(1);
+    expect(wait).not.toContain("MessageBox");
+    // A read-only program file refuses GENERIC_WRITE for good (NSIS clears the attribute itself), so it is
+    // not waited for; the attributes are read first, and the file is never changed.
+    expect(wait).toContain("GetFileAttributesW(w r1)i.r0");
+    expect(wait).toContain("IntOp $3 $0 & 1");
+    expect(wait.indexOf("GetFileAttributesW")).toBeLessThan(wait.indexOf("CreateFileW"));
+    expect(wait).not.toMatch(/SetFileAttributes|Delete |Rename /);
+    // Opens for writing as File does (share read only, mask 1) without creating, truncating or keeping a
+    // handle; two successes in a row.
+    expect(wait).toContain("CreateFileW(w r1, i 0x40000000, i 1, p 0, i 3, i 0x80, p 0)");
+    expect(wait).toContain("CloseHandle(i r0)");
+    expect(wait).toContain("${If} $4 >= 2");
+    // Every 250 ms, no new try after 60 s, then on without a message of our own (no Abort, no box).
+    expect(wait).toContain("Sleep 250");
+    expect(wait).toContain("${If} $3 >= 60000");
+    expect(wait).toContain('DetailPrint "Waiting for the old ${PRODUCTNAME} to finish closing..."');
+    expect(wait).not.toMatch(/Abort|MessageBox|Quit/);
+    // Registers, the error flag and the stack are given back.
+    for (const register of ["$0", "$1", "$2", "$3", "$4", "$5", "$R0", "$R1", "$R2", "$R3", "$R9"]) {
+      const name = register.replace("$", "\\$");
+      expect(wait).toMatch(new RegExp(`^\\s*Push ${name}$`, "m"));
+      expect(wait).toMatch(new RegExp(`^\\s*Pop ${name}$`, "m"));
+    }
+    expect(wait.match(/^\s*Push /gm)).toHaveLength(wait.match(/^\s*Pop /gm)!.length - 1);
+    expect(wait).toContain("SetErrors");
+    expect(wait).toContain("ClearErrors");
+  });
 });
 
 describe("Windows release workflow", () => {

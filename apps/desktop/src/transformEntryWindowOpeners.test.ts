@@ -106,7 +106,10 @@ describe("the places that open a floating window", () => {
     return /\.(ts|tsx)$/.test(entry.name) && !/\.(test|dom\.test)\.(ts|tsx)$/.test(entry.name) ? [path] : [];
   });
   const sources = walk(root).map(path => ({ file: relative(root, path).replaceAll("\\", "/"), text: readFileSync(path, "utf8") }));
-  const callers = (command: string) => sources.filter(({ text }) => new RegExp(`invoke(?:<[^>]*>)?\\(\\s*"${command}"`).test(text));
+  // A publication (`{ publication }`) only evaluates a script in a window that already exists and shows nothing
+  // (lib.rs `open_plugin_panel_window`), so it is not an opener.
+  const callers = (command: string) => sources.filter(({ text }) =>
+    new RegExp(`invoke(?:<[^>]*>)?\\(\\s*"${command}"(?!\\s*,\\s*\\{\\s*publication\\b)`).test(text));
 
   // Each command that shows a window the suspension would hide, with the files that may call it.
   it.each([

@@ -42,7 +42,23 @@ the overlay's own `commandId`, which Send runs, because the button could not wor
 removes it); the `card` content section with an optional status, `toggle` checkbox and up to three buttons;
 and `layout: "row" | "list"` on overlay `actions`. All are optional and need no new permission.
 
-It also adds files in an overlay request. `attachments: { kinds }` on the contribution turns on the add
+API 0.1.33 adds `secondSelect` to `setContent`'s `prompt`, a second list after `select` with a required
+`commandId` of its own (never the overlay's). It shows a pick while that command runs and then the latest
+content's `value`; Send does not carry it. `tools.run` accepts the `effort` levels `"xhigh"` and `"max"`
+beside `"low"`, `"medium"` and `"high"`. An installed program's `tools.status` may also carry up to 12
+`models: { id, label }[]`, best first: Opus, Sonnet, Haiku and Fable for Claude Code, or Codex's filtered
+built-in catalog. A plugin declaring 0.1.32 or older receives no `models` and is refused `secondSelect`,
+`xhigh` and `max`, as 1.2.6 refuses them, with a sentence naming API 0.1.33. See
+`docs/plugin-architecture/AUTHORING.md`.
+
+API 0.1.33 also adds `tools` to `assistant.createToolSession`: 1–16 unique ChemDraft tools whose catalog
+and dispatch are limited to that list plus the call's own `extraTools`; `listTools` and `callTool` are not limited.
+It adds exact-distance `move_objects` (`to.by { dx, dy }` in page units, 96 per inch; positive is right and down)
+and whole-molecule `rotate_objects` (positive degrees turn clockwise); the host checks overlaps, the page edge,
+curved and attached reaction arrows and chemical identity, never enlarges the page for them, and leaves polymers alone. Plugins declaring
+0.1.32 or older keep the earlier list and byte-identical schemas and are refused the session field.
+
+API 0.1.32 also adds files in an overlay request. `attachments: { kinds }` on the contribution turns on the add
 button and file drops, and needs the permissions of `tools.run` (`assistant.run`, `native.execute`). The
 prompt's input then carries `attachments: { id, name, kind, byteSize }[]` (at most 10), whose ids go to
 `tools.run` as `attachmentIds`; `setContent`'s `prompt.attachments.refuse` names kinds the chosen AI cannot
@@ -52,10 +68,16 @@ It also signs in through the browser. `tools.signIn({ tool, terminal?, account? 
 login in the background and returns `method: "browser"` with a `signInId`; `tools.signInPoll({ tool, signInId })`
 answers at once with `state` `waiting`, `done`, `failed`, `cancelled` or `timedOut` and an optional plain
 `detail`; `tools.signInCancel({ tool, signInId })` stops it. `terminal: true` opens the Terminal or a console
-instead (no id); `account: "api"` starts Claude Code's own API key sign-in and is refused for Codex. A plugin
+instead (no id). On Linux the plugin receives an `Error` whose `message` says that ChemDraft cannot
+open a terminal; the command for the user to run follows after a line break, which the plugin must
+preserve when displaying the message. The user runs it in their own terminal, then chooses "Check again".
+`account: "api"` starts Claude Code's own API key sign-in and is
+refused for Codex. A plugin
 declaring an older API (`supportsPluginBrowserSignIn` is false) gets the older result
 (`PluginExternalToolLegacySignInResultSchema`) for the same browser sign-in. `tools.status` reports
-`signedIn` only for a login a ChemDraft run can use and names its kind in `authMethod`.
+`signedIn` only for a login a ChemDraft run can use and names its kind in `authMethod`. Claude Code
+and Codex are available on macOS, Windows and Linux x64 (both `.deb` and AppImage); the Linux x64
+support has not yet been verified by hand on Linux.
 
 API 0.1.32 also adds `changed` to `assistant.endRequest`'s answer (true when the request wrote anything,
 deletions included; absent on older hosts) and `storage.loadState()`, which answers `"failed"` when the plugin's

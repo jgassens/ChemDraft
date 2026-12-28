@@ -32,10 +32,11 @@ subprocess or OS service. Unresolved behavior below must not become a blanket pr
 
 ## Official plugin downloads and permissions
 
-Catalog: `apps/desktop/src/plugins/pluginUpdates.ts:45–81`.
+Catalog: `apps/desktop/src/plugins/pluginUpdates.ts:55–95`.
 
 | Plugin | Repository under `jgassens/` | Release ZIP stem |
 | --- | --- | --- |
+| ChemDraft Assistant | ChemDraft-Assistant-Releases | `chemdraft-assistant` |
 | NMR Shift Predictor | ChemDraft-NMR-Plugin | `nmr-predictor` |
 | Name to Structure (OPSIN) | ChemDraft-OPSIN-Plugin | `opsin-name-to-structure` |
 | Structure from Image (MolScribe) | ChemDraft-MolScribe-Plugin | `molscribe-ocsr` |
@@ -45,7 +46,7 @@ For each repository the main-window HTTP capability allows the latest-release AP
 `https://github.com/jgassens/{repository}/releases/download/*/{stem}-*.zip` and
 `{stem}-*.zip.sha256`, plus
 `https://release-assets.githubusercontent.com/github-production-release-asset/*`
-(`apps/desktop/src-tauri/capabilities/plugin-updates.json:10–50`). No other HTTP URL allowlist was
+(`apps/desktop/src-tauri/capabilities/plugin-updates.json:10–80`). No other HTTP URL allowlist was
 found in the capabilities. `app-updates.json:6–7` separately grants Windows `updater:default`;
 `external-tools.json:9–22`, `naming-engine.json:7–12`, `ocsr-engine.json:7–12` grant narrow native
 commands; they are not generic HTTP allowlists. All these filenames are under that same capabilities directory.
@@ -64,10 +65,10 @@ Installed plugin workers have `connect-src 'self'`
 app storage via `tauri://localhost` on macOS or `http://tauri.localhost` on Windows, not a remote
 server (`installed_plugins.rs:49–55`, `:74–85`).
 
-**Not determined:** released code/dependencies from the four external plugin repositories are not
+**Not determined:** released code/dependencies from the five external plugin repositories are not
 in this checkout. Host restrictions and host-owned processing were reviewed, not the remote release
 ZIPs. Confirm those exact package versions before publishing a broader guarantee. The assistant is
-not in the current four-entry official catalog; its available host capability is covered below.
+in the official catalog, and its host capability is covered below.
 
 ## Optional recognition and naming installation
 

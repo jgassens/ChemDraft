@@ -16,8 +16,12 @@ export type ExternalToolInstallProgress = NonNullable<PluginExternalToolStatus["
 /**
  * `installId` is the plugin install `consented` was read for, present when the status names a plugin.
  * The host passes it back with a decision made from this status and never shows it to a plugin.
+ * `modelsPending` (Rust's `models_pending`) is true while Codex's model catalog is still being read, so that a
+ * later status may carry `models`; `ExternalToolsController` removes it before a status reaches a plugin.
  */
-export interface ExternalToolStatus extends PluginExternalToolStatus { publisher: string; progress?: ExternalToolInstallProgress; installId?: string }
+export interface ExternalToolStatus extends PluginExternalToolStatus {
+  publisher: string; progress?: ExternalToolInstallProgress; installId?: string; modelsPending?: boolean;
+}
 /** Rust's `INSTALL_CHANGED` (`external_tools/mod.rs`), verbatim: the install a decision named is no longer the plugin's. */
 export const INSTALL_CHANGED_MESSAGE = "The plugin installation changed during the request.";
 /** The `code` of a decision refused because the plugin's install changed after it was asked; ask again. */

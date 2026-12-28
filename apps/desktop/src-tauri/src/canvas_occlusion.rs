@@ -195,6 +195,21 @@ mod tests {
     }
 
     #[test]
+    fn a_shown_plugin_overlay_window_covers_the_canvas_for_inserts_and_boxes() {
+        let chat = crate::plugin_overlay_window::window_label("org.chemdraft.a", "overlay.a.chat")
+            .unwrap();
+        assert!(authorize(&chat).is_err());
+        for include_toolbars in [false, true] {
+            assert!(reported(&chat, true, false, include_toolbars));
+            // Hidden (closed, or hidden by a prompt) or minimized: it covers nothing.
+            assert!(!reported(&chat, false, false, include_toolbars));
+            assert!(!reported(&chat, true, true, include_toolbars));
+        }
+        // A number box under it hides it with the other floating windows and brings it back.
+        assert!(crate::is_suspended_utility_label(&chat));
+    }
+
+    #[test]
     fn a_box_in_the_page_is_covered_by_every_window_the_suspension_hides() {
         // The box's reading counts toolbars, flyouts, the tooltip, dialogs and plugin panels.
         for label in [

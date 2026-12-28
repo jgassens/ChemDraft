@@ -58,6 +58,27 @@ pub fn spawn_terminal(command: &TerminalCommand) -> io::Result<()> {
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
+fn shell_word(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_./-".contains(&byte))
+    {
+        value.to_owned()
+    } else {
+        shell_quote(value)
+    }
+}
+fn linux_terminal_message(spec: &ToolSpec) -> String {
+    let command = std::iter::once(spec.program.to_string_lossy())
+        .chain(spec.login_args.iter().map(|arg| (*arg).into()))
+        .map(|part| shell_word(&part))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "ChemDraft can't open a terminal on Linux. Open one yourself and run the command below, then choose \"Check again\".\n{command}"
+    )
+}
 pub fn command_script(spec: &ToolSpec, environment: &ParentEnv) -> String {
     // Terminal.app may already be running and does not inherit /usr/bin/open's environment.
     // Reapply the allowlist in the script itself so shell API keys cannot affect sign-in.
@@ -105,11 +126,15 @@ pub fn launch_sign_in(
     managed: bool,
     spawn: impl FnOnce(&TerminalCommand) -> io::Result<()>,
 ) -> Result<SignInLaunch, String> {
+    if platform == ProbePlatform::Linux {
+        return Err(linux_terminal_message(spec));
+    }
     super::private_dir(temp).map_err(|e| e.to_string())?;
     // Deliberately use the original parent, never the run's isolated CODEX_HOME: sign-in writes
     // the user's real auth.json. The next probe/run refreshes its link (also after atomic saves).
     let environment = env::sign_in_env(platform, parent, &spec.program, temp, managed);
     let (command, method) = match platform {
+        ProbePlatform::Linux => unreachable!("Linux returned before creating a terminal command"),
         ProbePlatform::MacOS => {
             sweep_stale_scripts(temp).map_err(|e| e.to_string())?;
             let path = temp.join(format!(

@@ -85,6 +85,12 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * tools.signInCancel. A plugin declaring an older API gets the older result shape for the same sign-in.
  * It also adds `changed` to assistant.endRequest's answer (true when the request wrote anything, deletions
  * included) and storage.loadState(), which says when a plugin's saved file could not be read or parsed.
+ * 0.1.33 adds `secondSelect` to the overlay prompt in overlays.setContent, a second list beside `select`
+ * whose choice runs its own command, the `xhigh` and `max` effort levels in tools.run, and the optional
+ * `models` list in an installed external tool's status. It also adds limited assistant tool sessions
+ * (`tools` in createToolSession), exact-distance moves and whole-molecule rotations. A plugin declaring 0.1.32
+ * or older receives no `models`, keeps the 1.2.6 tool catalog, and is refused `secondSelect`, `xhigh`, `max`
+ * and `tools`, as 1.2.6 refuses them, with a sentence naming API 0.1.33.
  *
  * The MINOR stays at 1 for both. For a 0.x release `isPluginApiVersionCompatible` treats the minor as
  * the compatibility boundary, so 0.2.0 would have made every plugin declaring `^0.1.0` — the NMR
@@ -94,7 +100,7 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * local structure recognition, `^0.1.7` for structure naming, `^0.1.8` for external tools), which this host satisfies and an
  * older one correctly does not.
  */
-export const PluginApiVersion = "0.1.32" as const;
+export const PluginApiVersion = "0.1.33" as const;
 
 // The public manifest extends the original handoff grammar. The native host compiles the
 // declarations and re-checks every request against the installed manifest before showing consent.
@@ -535,7 +541,8 @@ export const PluginCanvasOverlayHeaderActionSchema = z.object({
   commandId: PluginCommandIdSchema
 }).strict();
 export type PluginCanvasOverlayHeaderAction = z.infer<typeof PluginCanvasOverlayHeaderActionSchema>;
-/** The section id header actions dispatch with; content, the prompt and its select may not reuse it. */
+/** The section id header actions dispatch with; content, the prompt and its select may not reuse it,
+ * and `secondSelect` never may. */
 export const PluginCanvasOverlayHeaderSectionId = "header";
 
 /** Files a user can attach to an overlay request (0.1.32). */
@@ -602,6 +609,9 @@ export interface PluginOverlaysAPI {
   /** Replace the overlay's content; [] clears it. Requires ui.canvas and owned commands.
    * prompt.restoreDraft restores once into an empty draft only, within the declared maxLength; never sends.
    * prompt.select, hint and placeholder (0.1.32) replace the declared ones; omitted fields use the declaration.
+   * prompt.secondSelect (0.1.33) draws a second list after it, whose commandId is required and may not be the
+   * overlay's own; it is never declared, so omitted or null means none. A pick shows while its command runs,
+   * then the list shows the latest content's value. Send does not carry that value.
    * prompt.attachments.refuse (0.1.32) names kinds that cannot be sent now; omitted means none. */
   setContent(request: z.input<typeof PluginOverlayContentRequestSchema>): Promise<void>;
   /** Expand during an owned command. Only focus:true may move keyboard focus to the prompt. */
@@ -1173,6 +1183,9 @@ export const PluginOverlayContentRequestSchema = z.object({
     restoreDraft: z.string().max(20000).optional(),
     /** 0.1.32: replaces the declared select for this content; null removes it. */
     select: PromptSelectSchema.nullable().optional(),
+    /** 0.1.33: a second list after `select`, with its own command (never the overlay's `commandId`, which the
+     * host refuses); null or omitted means none. */
+    secondSelect: PromptSelectSchema.extend({ commandId: PluginCommandIdSchema }).nullable().optional(),
     hint: PluginPanelPromptSectionSchema.shape.hint,
     placeholder: PluginPanelPromptSectionSchema.shape.placeholder,
     /** 0.1.32: file kinds the chosen AI cannot read now, each with the sentence to show. */
@@ -1194,10 +1207,19 @@ export const PluginOverlayContentRequestSchema = z.object({
     ids.add(id);
   };
   if (request.prompt?.select) add(request.prompt.select.id, ["prompt", "select", "id"]);
+  const secondSelect = request.prompt?.secondSelect;
+  if (secondSelect) {
+    add(secondSelect.id, ["prompt", "secondSelect", "id"]);
+    if (secondSelect.id === PluginCanvasOverlayHeaderSectionId) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["prompt", "secondSelect", "id"],
+        message: `The second select cannot use the id "${PluginCanvasOverlayHeaderSectionId}".` });
+    }
+  }
   for (const { id, path } of overlayContentControlIds(request.sections)) add(id, ["sections", ...path]);
 });
 export type PluginOverlayContentSection = z.infer<typeof PluginOverlayContentSectionSchema>;
 export type PluginOverlayContentPrompt = NonNullable<z.infer<typeof PluginOverlayContentRequestSchema>["prompt"]>;
+export type PluginOverlaySecondSelect = NonNullable<PluginOverlayContentPrompt["secondSelect"]>;
 
 /** Section and control ids of overlay content, in one namespace as for panel reports. */
 export function overlayContentControlIds(sections: readonly PluginOverlayContentSection[]): { id: string; path: (string | number)[] }[] {
@@ -2077,6 +2099,11 @@ export const PluginExternalToolInstallProgressSchema = z.object({
   bytesDone: z.number().int().nonnegative().optional(),
   bytesTotal: z.number().int().nonnegative().optional()
 }).strict();
+export const PluginExternalToolModelSchema = z.object({
+  id: z.string().regex(/^[a-z0-9.-]{1,64}$/),
+  label: z.string().min(1).max(120).refine(label => [...label].length <= 60 && !/[\p{Cc}]/u.test(label),
+    "Model labels are plain text of at most 60 characters.")
+}).strict();
 export const PluginExternalToolStatusSchema = z
   .object({
     tool: PluginExternalToolIdSchema,
@@ -2085,6 +2112,8 @@ export const PluginExternalToolStatusSchema = z
     source: z.enum(["user", "managed"]).optional(),
     path: z.string().optional(),
     version: z.string().optional(),
+    /** API 0.1.33: the installed program's available models, best first. */
+    models: z.array(PluginExternalToolModelSchema).max(12).optional(),
     pinnedVersion: z.string(),
     pinnedDownloadBytes: z.number().int().nonnegative(),
     freeDiskBytes: z.number().int().nonnegative().nullable(),
@@ -2106,7 +2135,7 @@ export const PluginExternalToolRunRequestSchema = z
     systemPrompt: z.string().max(65_536),
     resumeId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
     model: z.string().regex(/^[a-z0-9.-]{1,64}$/).optional(),
-    effort: z.enum(["low", "medium", "high"]).optional(),
+    effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
     mcpSessionId: z.string().regex(/^[A-Za-z0-9_-]{0,128}$/).optional(),
     timeoutMs: z.number().int().min(1_000).max(1_800_000).optional(),
     /** Ids from this command's own `input.attachments` (0.1.32); the host sends the files they name. */
@@ -2187,6 +2216,7 @@ export const PluginExternalToolClearConversationRequestSchema = z
   .strict();
 
 export type PluginExternalToolId = z.infer<typeof PluginExternalToolIdSchema>;
+export type PluginExternalToolModel = z.infer<typeof PluginExternalToolModelSchema>;
 export type PluginExternalToolStatus = z.infer<typeof PluginExternalToolStatusSchema>;
 export type PluginExternalToolRunRequest = z.infer<typeof PluginExternalToolRunRequestSchema>;
 export type PluginExternalToolRunHandle = z.infer<typeof PluginExternalToolRunHandleSchema>;
@@ -2240,7 +2270,10 @@ export const PluginAssistantExtraToolSchema = z.object({
     "Extra tool inputSchema must be a JSON Schema object of at most 16 KiB")
 }).strict();
 export const PluginAssistantToolSessionRequestSchema = z.object({
-  requestId: z.string().min(1), extraTools: z.array(PluginAssistantExtraToolSchema).max(8).optional()
+  requestId: z.string().min(1), extraTools: z.array(PluginAssistantExtraToolSchema).max(8).optional(),
+  /** API 0.1.33: exactly these ChemDraft tools, plus any extraTools supplied here. */
+  tools: z.array(z.string().min(1).max(48)).min(1).max(16)
+    .refine(names => new Set(names).size === names.length, "Assistant tool names must be unique").optional()
 }).strict();
 export type PluginAssistantToolSessionRequest = z.infer<typeof PluginAssistantToolSessionRequestSchema>;
 export interface PluginAssistantToolCall { sessionId: string; name: string; input: unknown }
@@ -2494,6 +2527,10 @@ export {
   supportsPluginHandoffSelection,
   supportsPluginRefusalFields,
   supportsPluginBrowserSignIn,
+  supportsPluginSecondSelect,
+  supportsPluginExtendedEfforts,
+  supportsPluginModelCatalog,
+  supportsPluginAssistantLayoutTools,
   isPinnedRequestToolCapability,
   checkWorkerHandshake,
   type PluginWorkerCapabilityNamespace,

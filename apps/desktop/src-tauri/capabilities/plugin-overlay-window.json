@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "plugin-overlay-window",
+  "description": "Allow only the document window to open or reveal a plugin's canvas overlay as its own native window. Rust makes the window label from the plugin and overlay ids and refuses any other caller. Hiding uses hide_plugin_panel_from_main (plugin-panel-hide).",
+  "windows": ["main"],
+  "permissions": ["allow-open-plugin-overlay-window"]
+}

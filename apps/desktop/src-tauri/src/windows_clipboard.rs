@@ -30,6 +30,11 @@ const CF_OEMTEXT: u32 = 7;
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 const CF_ENHMETAFILE: u32 = 14;
+/// The file list of a file copy (`DROPFILES`), read by `clipboard_files.rs`.
+pub(crate) const CF_HDROP: u32 = 15;
+/// How `CF_HDROP` is named among the payload's types: a file list beside the text, as macOS
+/// `public.file-url` and Linux `text/uri-list` are. It is never read as text.
+pub(crate) const CF_HDROP_TYPE: &str = "CF_HDROP";
 const CF_LOCALE: u32 = 16;
 const CF_DIBV5: u32 = 17;
 
@@ -121,6 +126,7 @@ pub(crate) fn payload_type_for_format(id: u32, name: Option<&str>) -> Option<Str
             CF_UNICODETEXT => Some("text/plain".to_string()),
             CF_DIB | CF_DIBV5 => Some("image/bmp".to_string()),
             CF_ENHMETAFILE => Some("image/emf".to_string()),
+            CF_HDROP => Some(CF_HDROP_TYPE.to_string()),
             // CF_TEXT/CF_OEMTEXT/CF_LOCALE are synthesized from CF_UNICODETEXT; others are not text.
             CF_TEXT | CF_OEMTEXT | CF_LOCALE => None,
             _ => None,
@@ -712,6 +718,67 @@ pub(crate) mod native {
         }
     }
 
+    /// The paths of `CF_HDROP`, the file list Explorer puts on the clipboard for a copy of files
+    /// (`clipboard_files.rs`); empty when there is none.
+    pub(crate) fn read_file_drop_list() -> Result<Vec<std::path::PathBuf>, String> {
+        use crate::clipboard_files::{drop_files, DropFiles, MAX_CLIPBOARD_FILES};
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+        let _clipboard = OpenedClipboard::open(std::ptr::null_mut())?;
+        // SAFETY: the clipboard is open on this thread.
+        if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0 {
+            return Ok(Vec::new());
+        }
+        // SAFETY: the clipboard is open; the handle belongs to it until it is closed.
+        let handle = unsafe { GetClipboardData(CF_HDROP) };
+        if handle.is_null() {
+            return Ok(Vec::new());
+        }
+        // SAFETY: the clipboard is open; no pointer survives GlobalUnlock.
+        let parsed = unsafe {
+            let size = GlobalSize(handle as HGLOBAL);
+            let pointer = GlobalLock(handle as HGLOBAL) as *const u8;
+            if pointer.is_null() {
+                return Ok(Vec::new());
+            }
+            let parsed = drop_files(std::slice::from_raw_parts(pointer, size));
+            GlobalUnlock(handle as HGLOBAL);
+            parsed
+        };
+        let names = match parsed {
+            Some(DropFiles::Wide(names)) => names,
+            Some(DropFiles::Narrow) => {
+                // An ANSI list: the system decodes it in the right code page.
+                let hdrop = handle as HDROP;
+                // SAFETY: `hdrop` is the clipboard's live CF_HDROP; 0xFFFFFFFF asks for the count.
+                let count = unsafe { DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0) };
+                (0..count.min(MAX_CLIPBOARD_FILES as u32))
+                    .filter_map(|index| {
+                        // SAFETY: a null buffer asks for the length without the NUL.
+                        let length =
+                            unsafe { DragQueryFileW(hdrop, index, std::ptr::null_mut(), 0) };
+                        if length == 0 {
+                            return None;
+                        }
+                        let mut name = vec![0u16; length as usize + 1];
+                        // SAFETY: the buffer holds `name.len()` units, NUL included.
+                        let copied = unsafe {
+                            DragQueryFileW(hdrop, index, name.as_mut_ptr(), name.len() as u32)
+                        };
+                        name.truncate(copied as usize);
+                        (!name.is_empty()).then_some(name)
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        Ok(names
+            .into_iter()
+            .map(|name| std::path::PathBuf::from(std::ffi::OsString::from_wide(&name)))
+            .collect())
+    }
+
     pub(crate) fn read_payload() -> Result<ClipboardReadPayload, String> {
         let _clipboard = OpenedClipboard::open(std::ptr::null_mut())?;
         let mut types = Vec::new();
@@ -734,6 +801,10 @@ pub(crate) mod native {
                 continue;
             }
             types.push(payload_type.clone());
+            if id == CF_HDROP {
+                // Reported only: its paths are read by `clipboard_files.rs`, never as text.
+                continue;
+            }
 
             let priority = text_read_priority(id, &payload_type, name.as_deref());
             formats.push((id, name, payload_type, priority));
@@ -1375,6 +1446,12 @@ mod tests {
         );
         assert_eq!(payload_type_for_format(CF_TEXT, None), None);
         assert_eq!(payload_type_for_format(CF_LOCALE, None), None);
+        // A file copy's list is reported among the types, so text beside it is decided as on
+        // macOS and Linux.
+        assert_eq!(
+            payload_type_for_format(CF_HDROP, None).as_deref(),
+            Some(CF_HDROP_TYPE)
+        );
         assert_eq!(
             payload_type_for_format(CF_DIBV5, None).as_deref(),
             Some("image/bmp")

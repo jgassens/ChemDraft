@@ -6,7 +6,7 @@ import type { ExportWarning } from "@chemdraft/export-engine";
 import { drawsStereo } from "./drawnStereo";
 
 export {
-  flatDrawingKey, isTilted, keepsFlatDrawing, moleculeBeforeTilt, moleculeGraphText, withCommittedFlatDrawings, withFlatDrawingMoved,
+  carriesFlatDrawing, flatDrawingKey, isTilted, keepsFlatDrawing, moleculeBeforeTilt, moleculeGraphText, withCommittedFlatDrawings, withFlatDrawingMoved,
   withFlatDrawingOfTilt, withJoinedFlatDrawings, withoutFlatDrawing, withSettledFlatDrawing,
   type FlatDrawing, type WholeMoleculeMotion
 } from "@chemdraft/chem-core";

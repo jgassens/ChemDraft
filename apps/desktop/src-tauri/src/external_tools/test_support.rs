@@ -36,13 +36,18 @@ pub(super) fn timeouts_held(cwd: &Path) -> bool {
 pub(super) struct FinishedRun {
     pub(super) timeout: Duration,
     pub(super) status: RunStatus,
+    pub(super) kill_now: bool,
 }
 static FINISHED_RUNS: Mutex<Vec<(PathBuf, FinishedRun)>> = Mutex::new(Vec::new());
-pub(super) fn record_finished(cwd: &Path, timeout: Duration, status: RunStatus) {
-    FINISHED_RUNS
-        .lock()
-        .unwrap()
-        .push((cwd.to_owned(), FinishedRun { timeout, status }));
+pub(super) fn record_finished(cwd: &Path, timeout: Duration, status: RunStatus, kill_now: bool) {
+    FINISHED_RUNS.lock().unwrap().push((
+        cwd.to_owned(),
+        FinishedRun {
+            timeout,
+            status,
+            kill_now,
+        },
+    ));
 }
 /// Every finished run whose working directory is `cwd`, oldest first.
 pub(super) fn finished_runs(cwd: &Path) -> Vec<FinishedRun> {
