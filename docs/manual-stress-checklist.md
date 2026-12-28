@@ -451,10 +451,9 @@ its painted, rotated bounds.
 
 - On every build, 3D Workshop is in the Structure menu, both toolbars, Customize Toolbars, the Main
   toolbar's Customize gallery and the palette flyouts. Open it on a selected molecule: the drawing
-  grows into a model on the page, which turns, moves and resizes. This includes the browser build and
-  aarch64 Linux. A saved toolbar layout keeps the same `structure.openInteractive3d` button.
-- On macOS, Windows and x86_64 Linux, dragging an atom pulls it with the built-in WebAssembly
-  module's UFF. On aarch64 Linux or in a browser without the engine, the model still turns, moves and
+  grows into a model on the page, which turns, moves and resizes. This includes the browser build. A saved toolbar layout keeps the same `structure.openInteractive3d` button.
+- On macOS, Windows and Linux (aarch64 too, as on x86_64), dragging an atom pulls it with the built-in
+  WebAssembly module's UFF. In a browser without the engine, the model still turns, moves and
   resizes; an atom press explains that pulling is unavailable instead. Spin 3D keeps its own behavior.
 - Select a second molecule with a stored model: the first becomes the page's still picture and only
   the selected one is live. Check 2D, 3D and Both in the molecule context menu, and Make a new 3D
@@ -3630,7 +3629,7 @@ a resize at once, before the (!) appears: none is refused.
 - On a dark page, and with light bond colors, the ring, the dashed line and the pointer's hand are readable.
 - A metal complex: nothing lights up, the cursor shows turning, and the first press on an atom says why.
 - Open 3D Workshop while an atom is lit: Spin 3D ends first, and the Workshop model has its own box.
-- Linux on aarch64 (no 3D engine): no atom lights and no press pulls; Spin 3D turns and flattens.
+- A browser without the 3D engine: no atom lights and no press pulls; Spin 3D turns and flattens.
 
 ## Pictures of a stored 3D model (macOS, Windows and Linux)
 

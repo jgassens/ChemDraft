@@ -1,6 +1,6 @@
-//! The pure rules behind `engine3d_status`: which build targets can pull atoms with the engine, and
-//! which switches the shell hands to each WebAssembly worker. The 3D Workshop itself is available on
-//! every target because its models also turn without the engine.
+//! The pure rules behind `engine3d_status`: which switches the shell hands to each WebAssembly
+//! worker. The engine is one WebAssembly module that runs on every build target, so the status
+//! reports it as available everywhere.
 
 use std::collections::BTreeMap;
 
@@ -13,12 +13,6 @@ pub(crate) const ENGINE3D_SWITCH_ENV_VARS: [&str; 4] = [
     "CHEMDRAFT_ENGINE3D_CONTINUOUS_DRAG",
     "CHEMDRAFT_ENGINE3D_ANNEAL_SETTLE",
 ];
-
-/// Atom pulling runs on the built-in module on every build target except aarch64 Linux. Turning a
-/// Workshop model does not use the module and remains available there.
-pub(crate) fn interactive3d_available_for_target(target_triple: &str) -> bool {
-    target_triple != "aarch64-unknown-linux-gnu"
-}
 
 /// The engine switches `lookup` reports as set, values unchanged (`"0"` stays `"0"`, `""` stays
 /// `""`).
@@ -34,22 +28,6 @@ pub(crate) fn engine3d_switches_from(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn atom_pull_engine_is_unavailable_only_on_aarch64_linux() {
-        assert!(!interactive3d_available_for_target(
-            "aarch64-unknown-linux-gnu"
-        ));
-        for target in [
-            "aarch64-apple-darwin",
-            "x86_64-apple-darwin",
-            "x86_64-pc-windows-msvc",
-            "x86_64-unknown-linux-gnu",
-            "unknown",
-        ] {
-            assert!(interactive3d_available_for_target(target), "{target}");
-        }
-    }
 
     #[test]
     fn switches_pass_set_values_verbatim_and_leave_unset_ones_out() {

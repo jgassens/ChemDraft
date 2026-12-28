@@ -99,7 +99,7 @@ describe("engine3d sidecar disabled reason", () => {
   it("names the platform for every placeholder or missing bundled sidecar", () => {
     expect(engine3dSidecarDisabledReason(status("x86_64-unknown-linux-gnu")))
       .toBe("Pulling atoms isn't available in this Linux build yet");
-    expect(engine3dSidecarDisabledReason(status("aarch64-unknown-linux-gnu")))
+    expect(engine3dSidecarDisabledReason(status("riscv64gc-unknown-linux-gnu")))
       .toBe("Pulling atoms isn't available in this Linux build yet");
     expect(engine3dSidecarDisabledReason(status("aarch64-apple-darwin")))
       .toBe("Pulling atoms isn't available in this macOS build yet");
@@ -142,13 +142,13 @@ describe("3D engine status from engine3d_status", () => {
   };
 
   it("takes availability from the shell: not offered in this Linux build", async () => {
-    const status = await statusFor(shellReply("aarch64-unknown-linux-gnu", { available: false }));
+    const status = await statusFor(shellReply("riscv64gc-unknown-linux-gnu", { available: false }));
     expect(status).toEqual({
       available: false,
       protocolVersion: 3,
       source: "missing",
       bundledBinaryName: "avogadro3d.wasm",
-      targetTriple: "aarch64-unknown-linux-gnu",
+      targetTriple: "riscv64gc-unknown-linux-gnu",
       logEnabled: false
     });
     expect(engine3dSidecarDisabledReason(status)).toBe("Pulling atoms isn't available in this Linux build yet");

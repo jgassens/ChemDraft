@@ -727,7 +727,7 @@ describe("before the shape's refinement has ended, and without the 3D engine", (
 
   it("lights and pulls nothing in a build without the 3D engine, asked without starting it", async () => {
     try {
-      setSpinAtomPullOptionsForTesting({ engineStatus: async () => ({ available: false, targetTriple: "aarch64-unknown-linux-gnu" }) as never });
+      setSpinAtomPullOptionsForTesting({ engineStatus: async () => ({ available: false, targetTriple: "riscv64gc-unknown-linux-gnu" }) as never });
       const t = setUp();
       await t.pull.checkBuild();
       expect(at(t, atomOnPage(t.view, 1))).toEqual({ look: { cursor: "turn" }, press: undefined });
