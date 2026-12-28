@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "color-picker",
+  "description": "Allow only Custom Color dialog windows to invoke the native system screen color picker.",
+  "platforms": [
+    "macOS",
+    "linux"
+  ],
+  "windows": [
+    "dialog-main-customColor-*"
+  ],
+  "permissions": [
+    "allow-pick-screen-color"
+  ]
+}

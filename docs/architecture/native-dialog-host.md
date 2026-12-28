@@ -710,6 +710,17 @@ drawing, and Clear invokes the slot's registered clear command. Changing slots r
 previous draft; reopening the same slot retains it. Settings notifications and storage events
 refresh every palette webview. No plugin API or dialog-owner permission is broadened.
 
+### Screen color eyedropper
+
+The Custom Color form's Eyedropper uses `NSColorSampler` on macOS, the desktop portal's
+`Screenshot.PickColor` on Linux, and WebView2's EyeDropper API on Windows. ChemDraft captures no
+screen pixels and needs no Screen Recording permission. A color goes directly into the current
+Hex, RGB or CMYK fields; cancellation leaves them unchanged and failures appear in the dialog.
+The native command is granted only to `dialog-main-customColor-*` on macOS/Linux and rechecks
+that caller. Linux subscribes to the exact portal request before calling PickColor, and closing
+the dialog closes that request. On KDE, some portal backend failures are reported as cancellation;
+the protocol provides no way to distinguish them.
+
 ## App handoff
 
 Rust opens the document-owned `appHandoff` window through the shared dialog host. It uses
