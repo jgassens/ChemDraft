@@ -1588,7 +1588,12 @@ struct Session {
     pending_move: Option<(Instant, SavedPosition)>,
     content_fit: Option<MeasuredContent>,
     #[cfg(windows)]
-    custom_color_close_started: Option<Instant>,
+    custom_color_close_wait: Option<CustomColorCloseWait>,
+}
+#[cfg(windows)]
+struct CustomColorCloseWait {
+    started: Instant,
+    dialog_was_disabled: bool,
 }
 #[derive(Default)]
 struct Registry {
@@ -1971,7 +1976,7 @@ fn register(
             pending_move: None,
             content_fit: None,
             #[cfg(windows)]
-            custom_color_close_started: None,
+            custom_color_close_wait: None,
         },
     );
     Ok((registration, true))
@@ -2565,17 +2570,25 @@ enum CustomColorCloseDecision {
 
 fn custom_color_close_decision(
     external: bool,
-    disabled: bool,
+    dialog_disabled: bool,
+    owner_disabled: bool,
+    dialog_was_disabled: bool,
     elapsed: Duration,
 ) -> CustomColorCloseDecision {
-    if !disabled {
+    if external {
+        if dialog_disabled {
+            CustomColorCloseDecision::Refuse
+        } else {
+            CustomColorCloseDecision::Close
+        }
+    } else if !dialog_disabled && !owner_disabled {
         CustomColorCloseDecision::Close
-    } else if external {
-        CustomColorCloseDecision::Refuse
     } else if elapsed < CUSTOM_COLOR_CLOSE_LIMIT {
         CustomColorCloseDecision::Wait
-    } else {
+    } else if dialog_was_disabled {
         CustomColorCloseDecision::CloseAndEnableOwner
+    } else {
+        CustomColorCloseDecision::Close
     }
 }
 
@@ -2585,7 +2598,7 @@ fn custom_color_window_disabled<R: Runtime>(window: &tauri::WebviewWindow<R>) ->
         return false;
     };
     // SAFETY: the handle belongs to this live Tauri window and is used only for this query.
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowEnabled(hwnd.0) == 0 }
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd.0) == 0 }
 }
 
 fn custom_color_external_close_refused<R: Runtime>(_window: &tauri::Window<R>) -> bool {
@@ -2602,7 +2615,8 @@ fn custom_color_external_close_refused<R: Runtime>(_window: &tauri::Window<R>) -
             false
         }
     };
-    custom_color_close_decision(true, disabled, Duration::ZERO) == CustomColorCloseDecision::Refuse
+    custom_color_close_decision(true, disabled, false, false, Duration::ZERO)
+        == CustomColorCloseDecision::Refuse
 }
 
 #[cfg(windows)]
@@ -2619,16 +2633,24 @@ fn defer_custom_color_close<R: Runtime>(
         if session.snapshot.dialog_kind != "customColor" {
             return false;
         }
-        if session.custom_color_close_started.is_some() {
+        if session.custom_color_close_wait.is_some() {
             return true;
         }
         session.registration.window_label.clone()
     };
-    let disabled = app
+    let dialog_disabled = app
         .get_webview_window(&label)
         .is_some_and(|window| custom_color_window_disabled(&window));
-    if custom_color_close_decision(false, disabled, Duration::ZERO)
-        != CustomColorCloseDecision::Wait
+    let owner_disabled = app
+        .get_webview_window(super::MAIN_WINDOW_LABEL)
+        .is_some_and(|window| custom_color_window_disabled(&window));
+    if custom_color_close_decision(
+        false,
+        dialog_disabled,
+        owner_disabled,
+        dialog_disabled,
+        Duration::ZERO,
+    ) != CustomColorCloseDecision::Wait
     {
         return false;
     }
@@ -2637,30 +2659,54 @@ fn defer_custom_color_close<R: Runtime>(
         let Some(session) = registry.sessions.get_mut(host_id) else {
             return false;
         };
-        if session.custom_color_close_started.is_some() {
+        if session.custom_color_close_wait.is_some() {
             return true;
         }
-        session.custom_color_close_started = Some(Instant::now());
+        session.custom_color_close_wait = Some(CustomColorCloseWait {
+            started: Instant::now(),
+            dialog_was_disabled: dialog_disabled,
+        });
     }
     let app = app.clone();
     let host_id = host_id.to_owned();
     let reason = reason.to_owned();
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(20));
-        let elapsed = {
+        let (elapsed, mut dialog_was_disabled) = {
             let registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
             let Some(session) = registry.sessions.get(&host_id) else {
                 return;
             };
             session
-                .custom_color_close_started
-                .map(|started| started.elapsed())
-                .unwrap_or(CUSTOM_COLOR_CLOSE_LIMIT)
+                .custom_color_close_wait
+                .as_ref()
+                .map(|wait| (wait.started.elapsed(), wait.dialog_was_disabled))
+                .unwrap_or((CUSTOM_COLOR_CLOSE_LIMIT, false))
         };
-        let disabled = app
+        let dialog_disabled = app
             .get_webview_window(&label)
             .is_some_and(|window| custom_color_window_disabled(&window));
-        match custom_color_close_decision(false, disabled, elapsed) {
+        let owner_disabled = app
+            .get_webview_window(super::MAIN_WINDOW_LABEL)
+            .is_some_and(|window| custom_color_window_disabled(&window));
+        dialog_was_disabled |= dialog_disabled;
+        if dialog_disabled {
+            let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(wait) = registry
+                .sessions
+                .get_mut(&host_id)
+                .and_then(|session| session.custom_color_close_wait.as_mut())
+            {
+                wait.dialog_was_disabled = true;
+            }
+        }
+        match custom_color_close_decision(
+            false,
+            dialog_disabled,
+            owner_disabled,
+            dialog_was_disabled,
+            elapsed,
+        ) {
             CustomColorCloseDecision::Wait => {}
             CustomColorCloseDecision::Close => {
                 close_session_now(&app, &host_id, &reason);
@@ -2671,8 +2717,8 @@ fn defer_custom_color_close<R: Runtime>(
                 if let Some(owner) = app.get_webview_window(super::MAIN_WINDOW_LABEL) {
                     if let Ok(hwnd) = owner.hwnd() {
                         // SAFETY: after the bounded close, explicitly release the live document owner.
-                        unsafe {
-                            windows_sys::Win32::UI::WindowsAndMessaging::EnableWindow(hwnd.0, 1)
+                        let _ = unsafe {
+                            windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(hwnd.0, 1)
                         };
                     }
                 }
@@ -11079,38 +11125,47 @@ mod tests {
     }
 
     #[test]
-    fn custom_color_close_decision_refuses_waits_and_recovers_the_owner() {
+    fn custom_color_close_decision_covers_both_windows_and_recovery_history() {
         for external in [false, true] {
-            assert_eq!(
-                custom_color_close_decision(external, false, Duration::ZERO),
-                CustomColorCloseDecision::Close
-            );
-        }
-        for elapsed in [
-            Duration::ZERO,
-            Duration::from_millis(1999),
-            Duration::from_secs(2),
-        ] {
-            assert_eq!(
-                custom_color_close_decision(true, true, elapsed),
-                CustomColorCloseDecision::Refuse
-            );
-        }
-        for elapsed in [
-            Duration::ZERO,
-            Duration::from_millis(20),
-            Duration::from_millis(1999),
-        ] {
-            assert_eq!(
-                custom_color_close_decision(false, true, elapsed),
-                CustomColorCloseDecision::Wait
-            );
-        }
-        for elapsed in [Duration::from_secs(2), Duration::from_secs(3)] {
-            assert_eq!(
-                custom_color_close_decision(false, true, elapsed),
-                CustomColorCloseDecision::CloseAndEnableOwner
-            );
+            for dialog_disabled in [false, true] {
+                for owner_disabled in [false, true] {
+                    for dialog_was_disabled in [false, true] {
+                        for elapsed in [
+                            Duration::ZERO,
+                            Duration::from_millis(1999),
+                            Duration::from_secs(2),
+                            Duration::from_secs(3),
+                        ] {
+                            let expected = if external {
+                                if dialog_disabled {
+                                    CustomColorCloseDecision::Refuse
+                                } else {
+                                    CustomColorCloseDecision::Close
+                                }
+                            } else if !dialog_disabled && !owner_disabled {
+                                CustomColorCloseDecision::Close
+                            } else if elapsed < CUSTOM_COLOR_CLOSE_LIMIT {
+                                CustomColorCloseDecision::Wait
+                            } else if dialog_was_disabled {
+                                CustomColorCloseDecision::CloseAndEnableOwner
+                            } else {
+                                CustomColorCloseDecision::Close
+                            };
+                            assert_eq!(
+                                custom_color_close_decision(
+                                    external,
+                                    dialog_disabled,
+                                    owner_disabled,
+                                    dialog_was_disabled,
+                                    elapsed,
+                                ),
+                                expected,
+                                "external={external}, dialog_disabled={dialog_disabled}, owner_disabled={owner_disabled}, dialog_was_disabled={dialog_was_disabled}, elapsed={elapsed:?}",
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 

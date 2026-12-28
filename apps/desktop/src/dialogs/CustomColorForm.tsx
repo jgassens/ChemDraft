@@ -54,15 +54,16 @@ export function CustomColorForm({ initial, onSubmit, onCancel, onClear, onReady,
     if (!mounted.current) return;
     if (closeTimer.current !== null) clearTimeout(closeTimer.current);
     closeTimer.current = null;
+    closeRequested.current = false;
     activePick.current = null;
     setPicking(false);
     onCancel();
   };
   const cancel = () => {
-    if (closeRequested.current) return;
-    closeRequested.current = true;
     const current = activePick.current;
     if (platform === "windows" && current) {
+      if (closeRequested.current) return;
+      closeRequested.current = true;
       current.abort.abort();
       closeTimer.current = setTimeout(finishClose, 2000);
       return;
@@ -78,8 +79,8 @@ export function CustomColorForm({ initial, onSubmit, onCancel, onClear, onReady,
       const modifier = platform === "macos" ? event.metaKey : event.ctrlKey;
       if (event.key === "Escape" || modifier && event.key.toLowerCase() === "w") {
         event.preventDefault(); event.stopPropagation();
-        if (event.key === "Escape" && activePick.current && platform !== "windows") cancelPick();
-        else cancel();
+        if (event.key === "Escape" && activePick.current && platform !== "windows") return;
+        cancel();
       }
       if (event.key === "F5" || modifier && event.key.toLowerCase() === "r") event.preventDefault();
     }} onSubmit={event => { event.preventDefault(); if (!parsed.ok || busy || picking || activePick.current || submitting.current || composing.current) return; submitting.current = true; onSubmit(parsed.hex); }}>
@@ -110,7 +111,7 @@ export function CustomColorForm({ initial, onSubmit, onCancel, onClear, onReady,
           closeTimer.current = null;
           activePick.current = null;
           setPicking(false);
-          if (closeRequested.current) { onCancel(); return; }
+          if (closeRequested.current) { finishClose(); return; }
           eyedropper.current?.focus();
           if (outcome.status === "picked") setValues(valuesFor(modeAtPick, outcome.hex));
           else if (outcome.status === "failed") setPickError(outcome.message);
@@ -120,7 +121,7 @@ export function CustomColorForm({ initial, onSubmit, onCancel, onClear, onReady,
           closeTimer.current = null;
           activePick.current = null;
           setPicking(false);
-          if (closeRequested.current) { onCancel(); return; }
+          if (closeRequested.current) { finishClose(); return; }
           eyedropper.current?.focus();
           setPickError("The system color picker could not be opened.");
         });

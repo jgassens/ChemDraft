@@ -119,30 +119,51 @@ describe("CustomColorForm eyedropper", () => {
     expect(element.querySelector("form")).toBeNull();
   });
 
-  it("Esc on the focused eyedropper ends only its pending pick", async () => {
+  it.each(["macos", "linux"] as const)("Esc in the %s form leaves a native pick running", async platform => {
     const cancel = vi.fn();
+    let settle!: (outcome: PickColorOutcome) => void;
     let signal: AbortSignal | undefined;
-    await render({ onCancel: cancel, pickColor: nextSignal => {
+    await render({ platform, onCancel: cancel, pickColor: nextSignal => {
       signal = nextSignal;
-      return new Promise<PickColorOutcome>(() => {});
+      return new Promise<PickColorOutcome>(resolve => { settle = resolve; });
     } });
     await act(async () => {
       const input = element.querySelector("input")!;
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "#abcdef");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const eyedropper = button("Eyedropper");
-    eyedropper.focus();
-    await act(async () => eyedropper.click());
-    expect(document.activeElement).toBe(eyedropper);
+    await act(async () => button("Eyedropper").click());
     await act(async () => {
-      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      element.querySelector("form")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
     expect(cancel).not.toHaveBeenCalled();
-    expect(signal?.aborted).toBe(true);
+    expect(signal?.aborted).toBe(false);
+    expect(button("Picking…")).toBeDefined();
     expect(inputs()).toEqual(["#abcdef"]);
-    expect(document.activeElement).toBe(eyedropper);
-    expect(element.querySelector("form")).not.toBeNull();
+    await act(async () => settle({ status: "cancelled" }));
+    expect(button("Eyedropper")).toBeDefined();
+  });
+
+  it.each(["macos", "linux"] as const)("Cancel and its shortcut still close at once during a %s pick", async platform => {
+    for (const shortcut of [false, true]) {
+      const cancel = vi.fn();
+      let signal: AbortSignal | undefined;
+      await render({ platform, onCancel: cancel, pickColor: nextSignal => {
+        signal = nextSignal;
+        return new Promise<PickColorOutcome>(() => {});
+      } });
+      await act(async () => button("Eyedropper").click());
+      await act(async () => {
+        if (shortcut) element.querySelector("form")!.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "w", ctrlKey: platform === "linux", metaKey: platform === "macos", bubbles: true, cancelable: true,
+        }));
+        else button("Cancel").click();
+      });
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(signal?.aborted).toBe(true);
+      await act(async () => root.unmount());
+      root = createRoot(element);
+    }
   });
 
   it("keeps the Windows button visible when WebView2 has no EyeDropper API", async () => {
@@ -153,7 +174,7 @@ describe("CustomColorForm eyedropper", () => {
     expect(inputs()).toEqual(["#111111"]);
   });
 
-  it("Windows Esc-Esc aborts one pick and closes once only after it settles", async () => {
+  it("Windows Esc-Esc sends one close per wait and allows a retry after it settles", async () => {
     vi.useFakeTimers();
     let settle!: (outcome: PickColorOutcome) => void;
     let signal: AbortSignal | undefined;
@@ -175,7 +196,7 @@ describe("CustomColorForm eyedropper", () => {
     expect(cancel).toHaveBeenCalledTimes(1);
     await act(async () => element.querySelector("form")!.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledTimes(2);
   });
 
   it("Windows Ctrl+W waits for the aborted pick and sends one close", async () => {
@@ -219,6 +240,16 @@ describe("CustomColorForm eyedropper", () => {
       button("Cancel").click();
       settle({ status: "cancelled" });
     });
-    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+
+  it("Windows Cancel calls through on every attempt without a running pick", async () => {
+    const cancel = vi.fn();
+    await render({ platform: "windows", onCancel: cancel });
+    await act(async () => {
+      button("Cancel").click();
+      button("Cancel").click();
+    });
+    expect(cancel).toHaveBeenCalledTimes(2);
   });
 });
