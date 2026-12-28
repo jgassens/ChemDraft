@@ -309,6 +309,28 @@ async function landForeign(t: T) {
   t.w.sync();
 }
 
+/** The window stores the molecule's record from elsewhere, its first two atoms exchanged and every index with them. */
+function storeSwapped(t: T) {
+  const read = readModel3d(t.w.molecule());
+  if (read.status !== "current") throw new Error("no record");
+  const record = structuredClone(read.model) as Model3dRecordV1;
+  const swap = (i: number) => i === 0 ? 1 : i === 1 ? 0 : i;
+  [record.atoms[0], record.atoms[1]] = [record.atoms[1]!, record.atoms[0]!];
+  record.atoms = record.atoms.map(each => each.parent === undefined ? each : { ...each, parent: swap(each.parent) });
+  record.bonds = record.bonds.map(([a, b, order]) => [swap(a), swap(b), order]);
+  record.coords3d = record.atoms.flatMap((_, i) => read.model.coords3d.slice(3 * swap(i), 3 * swap(i) + 3));
+  record.updatedAt = "2026-12-27T09:00:00.000Z";
+  t.w.write(replaced(t.w.doc, withModel3d(t.w.molecule(), record)), "Elsewhere");
+  expect(readModel3d(t.w.molecule()).status).toBe("current");
+}
+
+/** The atoms at the two ends of the document's bond to `atomId` (the last atom by default), that one first. */
+function bondTo(t: T, atomId = t.w.molecule().atoms.at(-1)!.id): string[] {
+  const bonds = t.w.molecule().bonds.filter(bond => bond.fromAtomId === atomId || bond.toAtomId === atomId);
+  expect(bonds).toHaveLength(1);
+  return [atomId, bonds[0]!.fromAtomId === atomId ? bonds[0]!.toAtomId : bonds[0]!.fromAtomId];
+}
+
 const goesBack: (typeof stub)["moveAtom"] = async () => ({ status: "back", reason: "test", startDistance: 1, candidates: [] });
 
 describe("the 3D editing try-out's editor", () => {
@@ -505,18 +527,7 @@ describe("the 3D editing try-out's editor", () => {
 
   it("refuses, in words, a stored record whose atoms are in another order than the drawing's (findings 7 and 9)", async () => {
     const t = await setup();
-    const read = readModel3d(t.w.molecule());
-    if (read.status !== "current") throw new Error("no record");
-    // The first two atoms exchanged, every index that points at them with them.
-    const record = structuredClone(read.model) as Model3dRecordV1;
-    const swap = (i: number) => i === 0 ? 1 : i === 1 ? 0 : i;
-    [record.atoms[0], record.atoms[1]] = [record.atoms[1]!, record.atoms[0]!];
-    record.atoms = record.atoms.map(each => each.parent === undefined ? each : { ...each, parent: swap(each.parent) });
-    record.bonds = record.bonds.map(([a, b, order]) => [swap(a), swap(b), order]);
-    record.coords3d = record.atoms.flatMap((_, i) => read.model.coords3d.slice(3 * swap(i), 3 * swap(i) + 3));
-    record.updatedAt = "2026-12-27T09:00:00.000Z";
-    t.w.write(replaced(t.w.doc, withModel3d(t.w.molecule(), record)), "Elsewhere");
-    expect(readModel3d(t.w.molecule()).status).toBe("current");
+    storeSwapped(t);
     t.w.sync();
     t.time.frame();
     const before = JSON.stringify(t.w.doc);
@@ -979,7 +990,10 @@ describe("the 3D editing try-out's editor", () => {
       const away = Math.hypot(hydrogen.x - middle.x, hydrogen.y - middle.y);
       // Beside the middle (past 40 % of its radius) toward the hydrogen, and on the carbon, not the hydrogen.
       const at = [0.42, 0.5, 0.6, 0.7, 0.8, 0.9].map(k => ({ x: middle.x + (hydrogen.x - middle.x) / away * k * middle.radius,
-        y: middle.y + (hydrogen.y - middle.y) / away * k * middle.radius })).find(each => t.host.atomAt(pointer(each.x, each.y)) === record(1));
+        y: middle.y + (hydrogen.y - middle.y) / away * k * middle.radius })).find(each => {
+          const hit = t.host.hit(pointer(each.x, each.y));
+          return hit?.atomId === "b" && hit.hydrogen === undefined;
+        });
       expect(at).toBeDefined();
       clickAt(t, at!);
       await until(t, () => adds(t) === 2);
@@ -1010,7 +1024,8 @@ describe("the 3D editing try-out's editor", () => {
         .sort((a, b) => b.away - a.away)[0]!;
       expect(shown.away).toBeGreaterThan(20);
       const h = rest.topology.engineAtom[Number(shown.each.id)]! - n;
-      expect(t.host.atomAt(pointer(shown.each.x, shown.each.y))).toBe(Number(shown.each.id));
+      expect(t.host.hit(pointer(shown.each.x, shown.each.y))).toMatchObject({ atomId: rest.molecule.atoms[rest.shape.hydrogenParents[h]!]!.id,
+        hydrogen: rest.shape.hydrogenParents.slice(0, h).filter(parent => parent === rest.shape.hydrogenParents[h]).length });
       // The window's frames stop for a while; the ease would be over by the next one.
       t.time.set(t.host.clock() + 5_000);
       const pictures = t.drawing.pictures.length;
@@ -1100,6 +1115,65 @@ describe("the 3D editing try-out's editor", () => {
       await idle(t);
       expect(adds(t)).toBe(1);
     }, 60_000);
+
+    it("grows on the atom whose hydrogen was pressed in the move back to 3D while a growth runs, not on that number in its picture (names 1)", async () => {
+      const t = await withHydrogens();
+      const n = t.host.atRest()!.topology.drawnCount;
+      // Record atom n is the first atom's first hydrogen; in the growth's picture it is the new carbon.
+      expect(t.host.atRest()!.shape.hydrogenParents[0]).toBe(0);
+      let go!: () => void;
+      const held = new Promise<void>(resolve => { go = resolve; });
+      let started = false;
+      stub.growCarbon = async (input, actual) => {
+        if (stub.growCalls.length > 1) return actual(input);
+        const result = await actual({ ...input, onStart: start => { input.onStart?.(start); started = true; } });
+        await held;
+        return result;
+      };
+      click(t, 2);
+      await until(t, () => started);
+      t.time.frame();
+      // Both, and 3D again before that move ends: the press comes in a frame of the move back.
+      t.live.setShow("both");
+      t.time.frame(0);
+      t.time.frame(200);
+      t.live.setShow("3d");
+      t.time.frame(0);
+      t.time.frame(100);
+      const at = atom(t, n);
+      t.live.hoverAt(pointer(at.x, at.y));
+      expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      t.live.release(1, false, pointer(at.x, at.y));
+      go();
+      await until(t, () => adds(t) === 1);
+      expect(bondTo(t)).toEqual([t.w.molecule().atoms[3]!.id, "c"]);
+      t.w.sync();
+      await until(t, () => adds(t) === 2);
+      const second = stub.growCalls[1]!;
+      expect(second.atomId).toBe("a");
+      expect(second.shape.hydrogenParents[second.place!]).toBe(0);
+      expect(bondTo(t)).toEqual([t.w.molecule().atoms[4]!.id, "a"]);
+    }, 60_000);
+
+    it("ends a drag begun before the model's own record came back and let go after it, and the next click lands (names 4)", async () => {
+      const t = await setup();
+      t.live.setShow("both");
+      t.time.frame(0);
+      t.time.frame(200);
+      const at = atom(t, 1);
+      t.live.hoverAt(pointer(at.x, at.y));
+      // Pressed in the move to Both and moved 10 units before the show record is back in the molecule.
+      expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      t.live.move(pointer(at.x + 10, at.y));
+      t.w.sync();
+      t.live.release(1, false, pointer(at.x + 10, at.y));
+      await idle(t);
+      expect(t.w.labels).not.toContain("Move atom in 3D");
+      t.time.frame();
+      click(t, 0);
+      await until(t, () => adds(t) === 1);
+      expect(bondTo(t)).toEqual([t.w.molecule().atoms[3]!.id, "a"]);
+    }, 60_000);
   });
 
   describe("drags", () => {
@@ -1167,7 +1241,7 @@ describe("the 3D editing try-out's editor", () => {
       t.time.frame(106);
       const c1 = atom(t, 0);
       t.live.hoverAt(pointer(c1.x, c1.y));
-      expect(t.host.atomAt(pointer(c1.x, c1.y))).toBe(0);
+      expect([t.host.hit(pointer(c1.x, c1.y))?.atomId, t.host.hit(pointer(c1.x, c1.y))?.hydrogen]).toEqual(["a", undefined]);
       t.time.set(t.host.clock() + 15);
       const pictures = t.drawing.pictures.length;
       clickAt(t, c1);
@@ -1334,6 +1408,35 @@ describe("the 3D editing try-out's editor", () => {
       t.live.release(1, false, pointer(at.x, at.y));
       await until(t, () => stub.closeCalls.length === 1);
       expect([stub.closeCalls[0]!.fromAtomId, stub.closeCalls[0]!.toAtomId]).toEqual(["a", "d"]);
+    }, 60_000);
+
+    it("closes the ring from the atom pressed in a record stored in another order before the move to Both drew a frame (names 2)", async () => {
+      const t = await setup({ molecule: chain(5) });
+      stub.closeRing = standInClose;
+      storeSwapped(t);
+      t.w.sync();
+      t.time.frame();
+      // Record atom 0 of the record on the screen is the second atom.
+      const pressed = atom(t, 0);
+      t.live.setShow("both");
+      t.live.hoverAt(pointer(pressed.x, pressed.y));
+      expect(t.live.press(pointer(pressed.x, pressed.y))).toBe("held");
+      // The show record comes back in the molecule, in the drawing's order; then the drag onto the fifth atom.
+      t.w.sync();
+      t.time.frame();
+      const target = atom(t, 4);
+      t.live.move(pointer(target.x + 40, target.y));
+      t.time.frame();
+      const at = { x: target.x + 10, y: target.y };
+      t.live.move(pointer(at.x, at.y));
+      t.time.frame();
+      t.time.frame(200);
+      expect(t.drawing.last()!.edit?.bond).toBeDefined();
+      t.live.release(1, false, pointer(at.x, at.y));
+      await until(t, () => t.w.labels.includes("Close ring in 3D"));
+      expect([stub.closeCalls[0]!.fromAtomId, stub.closeCalls[0]!.toAtomId]).toEqual(["b", "e"]);
+      expect(t.w.molecule().bonds.some(bond => [bond.fromAtomId, bond.toAtomId].sort().join() === "b,e")).toBe(true);
+      expect(t.w.molecule().bonds.some(bond => [bond.fromAtomId, bond.toAtomId].sort().join() === "a,e")).toBe(false);
     }, 60_000);
 
     it("lets go of the second target's lit pair when the snap goes from one target to another in one drag", async () => {

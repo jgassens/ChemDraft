@@ -481,6 +481,26 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     expect(digits()).toBe(before);
   });
 
+  it("adds the carbon for a click right after Text and back to Bond, before the new live model drew a frame (names 3)", async () => {
+    await mount();
+    await openWorkshop();
+    const at = atom(1);
+    await menuCommand("tool.text");
+    await act(async () => { frames(); await settle(); });
+    const models = host.models.length;
+    await menuCommand("tool.bond");
+    // A live model of its own for the stored record, with no frame of its own yet.
+    expect(host.models.length).toBe(models + 1);
+    const drawnBefore = host.pictures.length;
+    await act(async () => pointer("pointerdown", at));
+    await act(async () => pointer("pointerup", { x: at.x + 2, y: at.y + 2 }));
+    expect(host.pictures.length).toBeGreaterThan(drawnBefore);
+    await until(() => object().atoms.length === 4);
+    const added = object().atoms.at(-1)!.id;
+    const bonds = object().bonds.filter(bond => bond.fromAtomId === added || bond.toAtomId === added);
+    expect(bonds.map(bond => [bond.fromAtomId, bond.toAtomId].sort().join())).toEqual([["b", added].sort().join()]);
+  });
+
   it("drops an edit under way at Undo and at another tool, and stores nothing", async () => {
     await mount();
     await openWorkshop();

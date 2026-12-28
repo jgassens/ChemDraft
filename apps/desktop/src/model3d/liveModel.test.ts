@@ -1215,7 +1215,7 @@ describe("the box stays on the page", () => {
     const box = t.live.box()!;
     // The nw handle shrinks it toward its se corner, which is off the page.
     drag(t, handleSpot(t, "nw"), { x: 300, y: 300 });
-    keptOnPage(t.live["lastLayout"] ? t.live.box()! : box);
+    keptOnPage(t.live["onScreen"] ? t.live.box()! : box);
     t.live.release(1);
     t.time.frame();
     keptOnPage(t.live.box()!);
