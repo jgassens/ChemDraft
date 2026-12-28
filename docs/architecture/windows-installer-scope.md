@@ -235,11 +235,11 @@ The build stamp in `apps/desktop/src/MainWindow.tsx` is bumped so the build is i
 ## Waiting for the old program file
 
 An in-app update could stop with "Error opening file for writing: ...\chemdraft.exe" (Abort/Retry/Ignore):
-3 of 10 updates from 1.2.5 (2 of 7 per-user, 1 of 3 all-users). Measured: the file was still held
+4 of 20 updates from 1.2.5 to 1.2.6 candidates (3 of 15 per-user, 1 of 5 all-users). Measured: the file was still held
 0.93 s after ChemDraft exited and 0.32 s after its WebView2 processes were gone. The template's
 `CheckIfAppIsRunning` sleeps only 500 ms after closing the app, and not at all when the app has already
 left. What holds the file for that moment is not known (a virus scan and the Windows compatibility check
-are guesses); one Retry always worked.
+are guesses); one Retry worked all four times.
 
 `NSIS_HOOK_PREINSTALL` therefore ends with `ChemDraftWaitForOldExe`. On a fresh install (no
 `$INSTDIR\${MAINBINARYNAME}.exe`) it does nothing, and it does nothing for a read-only program file
@@ -258,5 +258,13 @@ the old program file can remain; that was so before this change. One line in the
 it waits for. The probe uses the installer's own token, so it is right for the per-user (unelevated) and
 all-users (administrator) installers alike. The uninstaller is unchanged.
 
-Unproven until a CI-built installer is tested on Windows: that the script compiles (`makensis` was not
-available when this was written), that the wait removes the error, and what actually held the file.
+Tested on 2026-12-28 in a Windows 11 virtual machine, with installers built by CI from commit
+6cfc04dd7. With the fix, 0 of 20 updates from 1.2.5 showed the error box (15 per-user, 5 all-users). In 4
+of the 20 (3 per-user, 1 all-users) the installer showed its waiting line for about 0.4 s and went on by
+itself.
+
+Another test held the file open on purpose with another program (per-user). The installer waited 60.2 s
+without hanging, then NSIS showed its usual box. Retry while the file was still held brought the box
+back. Retry after the file was freed finished the update with the app intact.
+
+Still not known: what held the file in the ordinary updates.
