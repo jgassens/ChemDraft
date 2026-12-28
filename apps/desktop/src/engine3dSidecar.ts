@@ -135,8 +135,8 @@ export function logEngine3dDiagnostic(line: string): void {
 
 /**
  * Why atoms can't be pulled in this build, or `undefined` when they can (or when there is no desktop
- * shell to ask). `readEngine3dSidecarStatus` reports `available: false` only where the shell's rule
- * leaves the engine out (aarch64 Linux).
+ * shell to ask). The current shell reports the engine available on every target; an
+ * `available: false` reply (for example from an older shell) still gets this reason.
  */
 export function engine3dSidecarDisabledReason(status: Engine3dSidecarStatus | undefined): string | undefined {
   if (!status || status.available) return undefined;
