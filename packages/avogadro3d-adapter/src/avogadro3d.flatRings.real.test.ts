@@ -1,7 +1,8 @@
 // Real UFF. Even an unstable plane can stay flat by symmetry, so start on both sides of it.
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  angle, disposeSessions, distance, opened, ringPlane, seedBuilder, turn, turnedAbout, type Coords, type Input, type Triple
+  along, angle, disposeSessions, distance, frameOf, opened, ringPlane, seedBuilder, turn, turnedAbout, type Coords, type Input,
+  type Message, type Point, type Triple
 } from "./keepSeedTesting";
 
 afterEach(disposeSessions);
@@ -124,13 +125,13 @@ function ringSeed(orders: number[], branches: Branch[], degrees = 17, opposite =
 
 const square = [1, 1, 1, 1];
 const drawings: [Drawing, number][] = [
-  ["zwitterion", 0.105], ["ring C+", 0.10], ["two O-", 0.11], ["dihydroxy", 0.17]
+  ["zwitterion", 0.015], ["ring C+", 0.015], ["two O-", 0.012], ["dihydroxy", 0.03]
 ];
 type RingCase = [string, (degrees: number, opposite: boolean) => Shape, number];
 const cases: RingCase[] = [
   ...drawings.map(([name, limit]): RingCase => ["squaraine " + name, (d, o) => squaraine(name, d, o), limit]),
   ["squarate", (d, o) => ringSeed([2, 1, 1, 1], ["O-", "O-", "=O", "=O"], d, o), 0.001],
-  ["tropylium", (d, o) => ringSeed([1, 2, 1, 2, 1, 2, 1], Array(7).fill("H"), d, o), 0.43]
+  ["tropylium", (d, o) => ringSeed([1, 2, 1, 2, 1, 2, 1], Array(7).fill("H"), d, o), 0.001]
 ];
 
 function departure(coords: Coords, shape: Shape) {
@@ -147,20 +148,32 @@ function settle(s: Awaited<ReturnType<typeof opened>>, check?: (coords: Coords) 
   return { ...last, total: steps.reduce((sum, step) => sum + step.iterationsRun, 0) };
 }
 
-function checkRelease(coords: Coords, status: string) {
+// The shape a release returns, which the app keeps only with status "running" and an energy.
+function checkRelease(ended: Message[]) {
+  const { status, energy } = ended.at(-1)!.forceField;
   expect(status).toBe("running");
+  expect(Number.isFinite(energy)).toBe(true);
+  const coords = frameOf(ended)!;
   for (const { x, y, z } of Object.values(coords)) expect([x, y, z].every(Number.isFinite)).toBe(true);
+  return coords;
 }
 
-function hardPull(s: Awaited<ReturnType<typeof opened>>, shape: Shape, id: string, releaseLimit: number) {
+// s.drag, returning the release's messages.
+function drag(s: Awaited<ReturnType<typeof opened>>, id: string, from: Point, direction: Triple, length: number) {
+  s.send("beginDrag", { atomId: id });
+  const pulls = Array.from({ length: 6 }, (_, i) => s.pull(id, along(from, direction, length * (i + 1) / 6)));
+  return { pulls, ended: s.send("endDrag", { atomId: id }) };
+}
+
+function hardPull(s: Awaited<ReturnType<typeof opened>>, shape: Shape, id: string, releaseLimit: number, length = 3.5) {
   const c = s.committed();
-  const { pulls, coords, status } = s.drag(id, c[id], ringPlane(c, shape.ring).normal, 3.5);
+  const { pulls, ended } = drag(s, id, c[id], ringPlane(c, shape.ring).normal, length);
   expect(departure(pulls.at(-1)!.coords, shape)).toBeGreaterThan(0.1);
   expect(Math.max(...pulls.map(p => distance(c[id], p.coords[id])))).toBeGreaterThan(0.5);
-  // The settle after a release is short and the app keeps the shape it returns. The limits bound
-  // the bend left in that shape, in Å. The tests then optimize further, which the app does not,
-  // to show that the ring still goes flat.
-  checkRelease(coords, status);
+  // The app keeps the shape the settle after a release returns, after the ring area has settled on
+  // for a bounded number of rounds. The limits bound the bend left in that shape, in Å. The tests
+  // then optimize the whole molecule, which the app does not, to show that the ring stays flat.
+  const coords = checkRelease(ended);
   expect(departure(coords, shape)).toBeLessThan(releaseLimit);
   settle(s);
   return s.committed();
@@ -197,6 +210,57 @@ for (const [name, make, releaseLimit] of cases) {
     });
   });
 }
+
+// One quiet round ends the release settle of these pulls with the ring area 0.2 to 0.5 Å from flat.
+it.each([["outside", 3.5], ["ring", 1]] as const)("settles N-methyl beta-lactam flat at release after a hard %s pull", async (which, length) => {
+  const shape = ringSeed(square, ["=O", "Me", "H2", "H2"], 17, true, "N");
+  const s = await opened(shape.input);
+  settle(s);
+  expect(departure(hardPull(s, shape, shape[which][0], 0.05, length), shape)).toBeLessThan(0.05);
+});
+
+it("settles the ring of a squaraine at release but leaves the pulled arm where it was", async () => {
+  const shape = squaraine("zwitterion", 17, true);
+  const nitrogens = shape.input.molfile.split("\n").slice(4).flatMap((line, i) => line.slice(31, 34).trim() === "N" ? ["a" + (i + 1)] : []);
+  const s = await opened(shape.input);
+  settle(s);
+  const c = s.committed();
+  const id = shape.outside[2];
+  // The nitrogen of the pulled arm, the one nearer its first carbon.
+  const nitrogen = nitrogens.reduce((a, b) => distance(c[a], c[id]) < distance(c[b], c[id]) ? a : b);
+  const nitrogenHeight = (coords: Coords) => ringPlane(coords, shape.ring).height(nitrogen);
+  // A slow pull of an arm's first carbon 3.5 Å along the ring normal, then a rest.
+  s.send("beginDrag", { atomId: id });
+  for (let i = 1; i <= 50; i += 1) s.pull(id, along(c[id], ringPlane(c, shape.ring).normal, Math.min(3.5, i * 0.1)));
+  const ended = s.send("endDrag", { atomId: id });
+  const coords = checkRelease(ended);
+  expect(departure(coords, shape)).toBeLessThan(0.05);
+  // A complete settle brings the arm's nitrogen back to the ring plane; the release leaves it about 1.3 Å out.
+  expect(nitrogenHeight(coords)).toBeGreaterThan(0.5);
+  settle(s);
+  expect(nitrogenHeight(s.committed())).toBeLessThan(0.05);
+});
+
+// Two 2,3,3-trifluorocyclopropen-1-yl rings on an axis drawn 60 degrees twisted, which the session holds.
+// Settling the ring area on past the release's 8 rounds would turn the axis to its other hand.
+it("keeps a pull that settling the ring area on would turn a held axis in", async () => {
+  const { atom, bond, input } = seedBuilder();
+  for (const [sign, degrees] of [[-1, 0], [1, 60]]) {
+    const [cos, sin] = [Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)];
+    const add = (element: string, x: number, y: number, z = 0) => atom(element, sign * (0.735 + x), y * cos - z * sin, y * sin + z * cos);
+    const [first, double, saturated] = [add("C", 0, 0), add("C", 1.2, 0.69), add("C", 1.25, -0.72)];
+    bond(first, double, 2);
+    bond(double, saturated);
+    bond(saturated, first);
+    bond(double, add("F", 1.88, 1.86));
+    for (const z of [1.09, -1.09]) bond(saturated, add("F", 1.68, -0.99, z));
+  }
+  bond(1, 7);
+  const s = await opened(input());
+  expect(s.created[0].result.unheldStereo).toEqual([]);
+  const c = s.committed();
+  checkRelease(drag(s, "a4", c.a4, [0, 0, 1], 1).ended);
+});
 
 it("relaxes an ordinary squarate session without keepSeed", async () => {
   const shape = ringSeed([2, 1, 1, 1], ["O-", "O-", "=O", "=O"]);
@@ -329,17 +393,19 @@ it("settles borirene with straight, planar outside bonds", async () => {
 
 // Native UFF lengths differ from real molecules by up to about 0.12 A.
 // Without the moved wall, cyclopropene's C=C settles at 0.7 A.
-const triangles: [string, number[], Branch[], number[], number][] = [
-  ["cyclopropene", [2, 1, 1], ["H", "H", "H2"], [1.380, 1.448, 1.448], 0.004],
-  ["1,2-dimethylcyclopropene", [2, 1, 1], ["Me", "Me", "H2"], [1.369, 1.455, 1.455], 0.011],
-  ["methylenecyclopropane", [1, 1, 1], ["=CH2", "H2", "H2"], [1.515, 1.451, 1.515], 0.001],
-  ["cyclopropanone", [1, 1, 1], ["=O", "H2", "H2"], [1.509, 1.464, 1.509], 0.013],
-  ["cyclopropenone", [1, 2, 1], ["=O", "H", "H"], [1.359, 1.419, 1.359], 0.001],
-  ["dimethylcyclopropenone", [1, 2, 1], ["=O", "Me", "Me"], [1.367, 1.402, 1.367], 0.012],
-  ["cyclopropenyl cation", [1, 2, 1], ["C+H", "H", "H"], [1.344, 1.484, 1.344], 0.001]
+const triangles: [string, number[], Branch[], number[]][] = [
+  ["cyclopropene", [2, 1, 1], ["H", "H", "H2"], [1.380, 1.448, 1.448]],
+  ["1,2-dimethylcyclopropene", [2, 1, 1], ["Me", "Me", "H2"], [1.369, 1.455, 1.455]],
+  ["methylenecyclopropane", [1, 1, 1], ["=CH2", "H2", "H2"], [1.515, 1.451, 1.515]],
+  ["cyclopropanone", [1, 1, 1], ["=O", "H2", "H2"], [1.509, 1.464, 1.509]],
+  ["cyclopropenone", [1, 2, 1], ["=O", "H", "H"], [1.359, 1.419, 1.359]],
+  ["dimethylcyclopropenone", [1, 2, 1], ["=O", "Me", "Me"], [1.367, 1.402, 1.367]],
+  ["cyclopropenyl cation", [1, 2, 1], ["C+H", "H", "H"], [1.344, 1.484, 1.344]]
 ];
+// Every triangle is within 0.0002 Å of flat at release.
+const triangleReleaseLimit = 0.001;
 
-it.each(triangles)("settles %s with straight, planar outside bonds", async (_, orders, branches, lengths, releaseLimit) => {
+it.each(triangles)("settles %s with straight, planar outside bonds", async (_, orders, branches, lengths) => {
   for (const degrees of [1, 17]) {
     for (const opposite of [false, true]) {
       const shape = ringSeed(orders, branches, degrees, opposite);
@@ -356,7 +422,7 @@ it.each(triangles)("settles %s with straight, planar outside bonds", async (_, o
       check(s.committed());
       if (degrees === 17 && opposite) {
         for (const id of [outside[0], ring[0]]) {
-          check(hardPull(s, shape, id, releaseLimit));
+          check(hardPull(s, shape, id, triangleReleaseLimit));
         }
       }
       disposeSessions();
@@ -395,8 +461,8 @@ it("allows cyclobutane to pucker during a pull and recover on release", async ()
   expect(ringPlane(s.seed, ring).pucker).toBeGreaterThan(0.2);
   settle(s);
   const c = s.committed();
-  const { pulls, coords, status } = s.drag("a2", c.a2, [0, 0, 1], 3.5);
-  checkRelease(coords, status);
+  const { pulls, ended } = drag(s, "a2", c.a2, [0, 0, 1], 3.5);
+  const coords = checkRelease(ended);
   expect(ringPlane(coords, ring).pucker).toBeLessThan(0.018);
   // The same module gives a planar minimum and a pucker of 0.350 A under load.
   expect(Math.abs(ringPlane(pulls.at(-1)!.coords, ring).pucker - 0.350)).toBeLessThan(0.02);

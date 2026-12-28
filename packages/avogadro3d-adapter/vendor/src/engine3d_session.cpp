@@ -2814,6 +2814,26 @@ public:
     return energy;
   }
 
+  // Marks every atom that one of these terms or walls acts on.
+  void markTermAtoms(std::vector<bool>& marks) const {
+    const auto mark = [&](std::size_t atom) {
+      if (atom < marks.size()) {
+        marks[atom] = true;
+      }
+    };
+    for (const Term& term : terms_) {
+      for (const auto& bond : term.bonds) {
+        mark(bond.from);
+        mark(bond.to);
+      }
+    }
+    for (const Wall& wall : walls_) {
+      mark(wall.i);
+      mark(wall.j);
+      mark(wall.k);
+    }
+  }
+
 private:
   // Dihydroxy squaraine oxygens settle within 0.019 A of the plane on most starts, 0.042 A at worst.
   static constexpr double kInversion = 1000.0;
@@ -2895,6 +2915,19 @@ public:
     m_optimizerCold = true;
   }
 
+  // The optimizer's state, to go back to after optimizing on from it.
+  struct OptimizerMemory {
+    Avogadro::Calc::OptimizerState state;
+    bool cold = true;
+  };
+  OptimizerMemory optimizerMemory() const {
+    return {m_state, m_optimizerCold};
+  }
+  void restoreOptimizer(const OptimizerMemory& memory) {
+    m_state = memory.state;
+    m_optimizerCold = memory.cold;
+  }
+
   // True from a reset until optimize next runs the optimizer. A step taken then carries no momentum
   // or history from earlier steps: it depends on the shape it starts from and the atoms it may move,
   // and on one thing the force field keeps between steps, UFF's van der Waals pair list. avogadrolibs
@@ -2913,6 +2946,13 @@ public:
 
   const ForceFieldReport& lastReport() const {
     return m_lastReport;
+  }
+
+  // SessionUFF::markTermAtoms. Marks nothing before the first optimize builds the force field.
+  void markFlatTermAtoms(std::vector<bool>& marks) const {
+    if (m_uff) {
+      static_cast<const SessionUFF&>(*m_uff).markTermAtoms(marks);
+    }
   }
 
   // Every iteration run since reset(), those of a step that was thrown away included.
@@ -3680,6 +3720,16 @@ constexpr double kSecondTryLeastStepAngstroms = 0.06;
 constexpr double kTrailSpacingAngstroms = 0.1;
 constexpr double kTrailLoopAngstroms = 0.3;
 constexpr std::size_t kTrailMaxShapes = 400;
+// After the settle of a release, the atoms SessionUFF keeps flat and those this many bonds from them settle
+// on for at most kRingAreaRounds rounds of kRingAreaIterations, so the ring goes flat while the rest of the
+// pull stays. They stop after kRingAreaQuietRounds rounds in a row in which no atom moves
+// kRingAreaQuietAngstroms: one is not enough, as N-methyl beta-lactam's tilted methyl can move less than
+// that in a round while still 0.3 to 0.5 A from flat. Counts, not a clock, so every computer agrees.
+constexpr int kRingAreaBonds = 2;
+constexpr std::size_t kRingAreaRounds = 40;
+constexpr std::size_t kRingAreaIterations = 12;
+constexpr std::size_t kRingAreaQuietRounds = 2;
+constexpr double kRingAreaQuietAngstroms = 0.0002;
 
 // The pull in progress in a session that keeps its seed.
 struct Pull {
@@ -4161,7 +4211,7 @@ private:
   }
 
   // The settle after a pull: relaxes the atoms around the pulled one, back toward `reference`, the shape
-  // before the pull.
+  // before the pull, then lets only the ring area among them settle on (settleRingArea).
   void settlePull(int draggedAtomIndex, const std::vector<Coordinate>& reference, std::ostream& diagnostics) {
     clampDraggedAtomToBondReach(
         coordinates,
@@ -4199,6 +4249,9 @@ private:
         8,
         12,
         &prePull);
+    if (forceField.ok && forceField.status != "guarded") {
+      settleRingArea(mobileAtoms, prePull, reference);
+    }
     emitEngine3dTiming(
         diagnostics,
         timingEnabled,
@@ -4257,6 +4310,64 @@ private:
         removeOptimizerRigidBodyDrift(reference, coordinates, draggedAtomIndex, nullptr);
       }
     }
+  }
+
+  // Lets the ring area settle on: the atoms SessionUFF keeps flat and those up to kRingAreaBonds from them,
+  // of the ones mobileAtoms frees. Without such atoms nothing runs. forceField keeps the report of the last
+  // accepted round. A refused round counts as quiet; a failed one, or one without an energy, ends the rounds
+  // with the shape before it. In a session that keeps its seed, a shape that settleKeptPull would refuse
+  // (stereo.broken, stereo.unfit against `reference`, the shape before the pull) gives way to the shape,
+  // report and optimizer the 8 rounds left, so the extra rounds never cost a pull.
+  void settleRingArea(
+      const std::vector<bool>& mobileAtoms, const PrePullShape& prePull, const std::vector<Coordinate>& reference) {
+    std::vector<bool> area(coordinates.size(), false);
+    mechanics.markFlatTermAtoms(area);
+    for (int step = 0; step < kRingAreaBonds; ++step) {
+      std::vector<bool> next = area;
+      for (const Bond& bond : bonds) {
+        const auto from = static_cast<std::size_t>(bond.from), to = static_cast<std::size_t>(bond.to);
+        if (bond.from >= 0 && bond.to >= 0 && from < area.size() && to < area.size() && (area[from] || area[to])) {
+          next[from] = true;
+          next[to] = true;
+        }
+      }
+      area = std::move(next);
+    }
+    for (std::size_t index = 0; index < area.size(); ++index) {
+      area[index] = area[index] && index < mobileAtoms.size() && mobileAtoms[index];
+    }
+    if (!hasMobileAtoms(area)) {
+      return;
+    }
+    const std::vector<Coordinate> settled = coordinates;
+    const ForceFieldReport settledReport = forceField;
+    const AvogadroMechanics::OptimizerMemory settledOptimizer = mechanics.optimizerMemory();
+    // The atoms free to move change, so the optimizer's history no longer fits.
+    mechanics.resetOptimizer();
+    std::size_t quiet = 0;
+    for (std::size_t round = 0; round < kRingAreaRounds && quiet < kRingAreaQuietRounds; ++round) {
+      const std::vector<Coordinate> before = coordinates;
+      const ForceFieldReport report = optimizeWithGeometryGuard(
+          mechanics, elements, bonds, formalCharges, coordinates, restBondLengths, -1, kRingAreaIterations, area,
+          &prePull);
+      if (!report.ok || !std::isfinite(report.energy) || !allCoordinatesFinite(coordinates)) {
+        coordinates = before;
+        break;
+      }
+      if (report.status != "guarded") {
+        forceField = report;
+      }
+      quiet = largestAtomMove(before, coordinates) < kRingAreaQuietAngstroms ? quiet + 1 : 0;
+    }
+    // The optimizer's history is the ring area's alone, so a settle after this one starts cold.
+    mechanics.resetOptimizer();
+    if (keepsSeed && !(stereo.broken(holds, coordinates).empty() &&
+                       stereo.unfit(holds, seedCoordinates, reference, coordinates).empty())) {
+      coordinates = settled;
+      forceField = settledReport;
+      mechanics.restoreOptimizer(settledOptimizer);
+    }
+    mechanics.restoreLastReport(forceField);
   }
 
   // ---- A session that keeps its seed
