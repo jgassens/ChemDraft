@@ -322,8 +322,8 @@ function fileAnswer(engine: RdkitMinimalModule, row: DrawingRow, binary: boolean
   });
   const metadata = nativeSingleBondGraphMetadata(atoms, bonds);
   let stereo: string | undefined;
-  if (bondElements.some((node) => /wedge/i.test(node.attrs.Display ?? ""))) {
-    // Only here the file is opened by the app: a wedge means nothing without its coordinates.
+  if (row.stereo) {
+    // Only here the file is opened by the app: drawn stereochemistry means nothing without its coordinates.
     const opened = "bytes" in exported ? importCdx(exported.bytes) : openChemDraftPayload(exported.contents);
     const molecule = opened.document?.pages[0]?.objects.find((object) => object.type === "molecule");
     const read = molecule?.type === "molecule" ? engine.get_mol(analysisFacingStructure(molecule).structure) : null;

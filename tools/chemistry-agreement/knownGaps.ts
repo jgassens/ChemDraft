@@ -1,15 +1,16 @@
 import { DATIVE_AS_SINGLE, TYPED, VALENCE_WARNED } from "./rows";
-import type { KnownGap, Notices, ReaderId } from "./types";
+import type { KnownGap, Notices, PresentationGap, ReaderId } from "./types";
 
 /**
  * Where a reader does not give what the row expects. Each entry holds that reader's whole answer today,
  * so a new fault in it fails too. The table must lose an entry when its disagreement is repaired.
  */
-const DATE = "2026-12-25";
+const DATE = "2026-12-25", REVIEW_DATE = "2026-12-28";
 const SMILES = ["Copy As SMILES", "native SMILES"] as const, MOLFILES = ["V2000", "V3000", "analysis molfile"] as const;
 const ENGINE = [...SMILES, ...MOLFILES], FILES = ["CDXML", "CDX"] as const;
 
-const NATIVE_SMILES = new Set(["OH", "HO", "NH2", "CH3", "O-", "NH3+"].map((label) => `typed ${label} in a chain`));
+const NATIVE_SMILES = new Set([..."OH HO NH2 CH3 O- NH3+".split(" ").map((label) => `typed ${label} in a chain`),
+  "carbon with five bonds", "neutral nitrogen with four bonds"]);
 const STORED_SMILES = new Set(["chlorine trifluoride", "bromine pentafluoride", "iodine heptafluoride"]);
 const ARROW_SMILES = new Set(["dative H3N to BH3", "dative Me3N to BF3"]);
 
@@ -24,14 +25,16 @@ function gap(row: string, readers: readonly ReaderId[], answer: string, why: str
 function molfileBonds(row: string, reader: ReaderId): string {
   if (row.startsWith("typed ") && row.endsWith(" in a chain")) return "1-2:1:0 2-3:1:0";
   if (row === "dative Me3N to BF3") return `1-2:${reader === "V2000" ? "1" : "9"}:0 1-3:1:0 1-4:1:0 1-5:1:0 2-6:1:0 2-7:1:0 2-8:1:0`;
+  if (row === "carbon with five bonds") return "1-2:1:0 1-3:1:0 1-4:1:0 1-5:1:0 1-6:1:0";
+  if (row === "neutral nitrogen with four bonds") return "1-2:1:0 1-3:1:0 1-4:1:0 1-5:1:0";
   const count = row === "chlorine trifluoride" ? 3 : row === "bromine pentafluoride" ? 5 : 7;
   return Array.from({ length: count }, (_unused, index) => `1-${index + 2}:1:0`).join(" ");
 }
 
 /** The engine reads none of the written forms: the SMILES text, and the atoms and bonds of each molfile. */
-function unreadable(row: string, smiles: string, atoms: string, why: string, notices: Notices = {}): KnownGap[] {
-  return [...gap(row, SMILES, `unreadable: ${smiles}`, why, notices),
-    ...MOLFILES.flatMap((reader) => gap(row, [reader], `unreadable: ${atoms}; bonds ${molfileBonds(row, reader)}`, why, notices))];
+function unreadable(row: string, smiles: string, atoms: string, why: string, notices: Notices = {}, date = DATE): KnownGap[] {
+  return [...gap(row, SMILES, `unreadable: ${smiles}`, why, notices, date),
+    ...MOLFILES.flatMap((reader) => gap(row, [reader], `unreadable: ${atoms}; bonds ${molfileBonds(row, reader)}`, why, notices, date))];
 }
 
 const LABEL_TEXT = "The visible node holds the label as text, with no numbers for the atoms it says.";
@@ -44,8 +47,10 @@ const ONE_ATOM = ["OH", "HO", "NH2", "SH", "CH3", "NH", "O-", "NH3+"];
 function typedLabelGaps([label, onOneBond, inChain]: typeof TYPED[number]): KnownGap[] {
   return [false, true].flatMap((chain) => {
     const row = `typed ${label} ${chain ? "in a chain" : "on one bond"}`, rest = chain ? "C2H6" : "CH3", end = chain ? " CH3" : "";
+    const corrected = chain ? ["CONH2", "COCH3"].includes(label) : ["N(CH3)2", "B(OH)2"].includes(label);
+    const date = corrected ? REVIEW_DATE : DATE;
     const file = (reader: ReaderId, node: string, notices = "") =>
-      gap(row, [reader], `${rest}: CH3? ${node}${chain ? " CH3?" : ""}${notices && `; ${notices}`}`, LABEL_TEXT);
+      gap(row, [reader], `${rest}: CH3? ${node}${chain ? " CH3?" : ""}${notices && `; ${notices}`}`, LABEL_TEXT, {}, date);
     const exported = "cdxml.atom_element_symbol_exported", unexpanded = "cdx.atom_label_unexpanded";
     const argon = "cdxml.bonded_element_label_exported";
     const files = ONE_ATOM.includes(label) ? []
@@ -53,13 +58,18 @@ function typedLabelGaps([label, onOneBond, inChain]: typeof TYPED[number]): Know
         : label === "Ar" ? [...file("CDXML", "*{Element=Ar no text}", argon), ...file("CDX", "*{Nickname=Ar Ar}", `${argon}, ${unexpanded}`)]
           : [...file("CDXML", `*{Element=${label} Nickname=${label} ${label}}`, exported),
             ...file("CDX", `*{Nickname=${label} ${label}}`, `${exported}, ${unexpanded}`)];
-    if (!(chain ? inChain : onOneBond).includes("*")) return files;
+    if (!(chain ? inChain : onOneBond).includes("*") && !corrected) return files;
     const tooManyBonds = label === "OMe" || label === "Ph", dummy = "export.smiles_atom_label";
     const molfile = tooManyBonds ? `${label}2 attaches by 1 bond; this atom has 2., atom label` : "atom label";
-    return [...files, ...gap(row, ["Copy As SMILES", "native SMILES", "V2000", "V3000"], `${rest}*: CH3 *${end}`, PLACEHOLDER, {
+    const engine = [...gap(row, ["Copy As SMILES", "native SMILES", "V2000", "V3000"], `${rest}*: CH3 *${end}`, PLACEHOLDER, {
       "Copy As SMILES": tooManyBonds ? `export.invalid_structure, ${dummy}` : label === "Ar" ? `${dummy}, export.smiles_v2000_loss` : dummy,
       V2000: molfile, V3000: molfile
-    }), ...gap(row, ["analysis molfile"], `${rest}[1*]: CH3 1*${end}`, PLACEHOLDER)];
+    }, date), ...gap(row, ["analysis molfile"], `${rest}[1*]: CH3 1*${end}`, PLACEHOLDER, {}, date)];
+    if (!corrected) return [...files, ...engine];
+    const canvasFormula = chain ? label === "CONH2" ? "C3H8NO" : "C4H9O" : "CH3";
+    return [...files, ...engine,
+      ...gap(row, ["canvas"], `${canvasFormula}: CH3 *${end}`, PLACEHOLDER, {}, date),
+      ...chain ? [] : gap(row, ["stored record"], "CH3; charge 0; radicals 0", PLACEHOLDER, {}, date)];
   });
 }
 
@@ -84,6 +94,45 @@ const DONOR_V3000 = "The engine counts no valence for the dative bond and fills 
 const MOLFILE_VALENCE = (message: string): Notices => ({ V2000: message, V3000: message });
 const TYPED_SMILES: Notices = { "Copy As SMILES": "export.smiles_radical_loss" };
 const PLAIN_METAL: Notices = { "Copy As SMILES": "export.invalid_structure, export.smiles_hydrogen_loss" };
+const FALSE_VALENCE = "The ordinary closed-shell structure is read correctly, but the canvas and exporters report a valence fault it does not have.";
+const NATIVE_STEREO = "The native writer has no notation for this stereochemistry.";
+const UNREADABLE_VALENCE = "The badge and export warning are present, but the engine cannot return an atom-by-atom answer for this overvalent drawing.";
+
+export const ELEMENT_MEASUREMENT_GAPS: { readonly why: string; readonly date: string; readonly counts: readonly string[] } = {
+  why: "The drawing fills P and S to their next valence but not As and Se; the engine supplies one H in each of these states.",
+  date: REVIEW_DATE,
+  counts: [
+    "As -2 sum 2 radicals 0: 0, engine 1", "As -2 sum 1 radicals 1: 0, engine 1", "As -2 sum 0 radicals 2: 0, engine 1",
+    "As -1 sum 3 radicals 0: 0, engine 1", "As -1 sum 5 radicals 0: 0, engine 1", "As -1 sum 2 radicals 1: 0, engine 1",
+    "As -1 sum 4 radicals 1: 0, engine 1", "As -1 sum 1 radicals 2: 0, engine 1", "As -1 sum 3 radicals 2: 0, engine 1",
+    "As 0 sum 4 radicals 0: 0, engine 1", "As 0 sum 3 radicals 1: 0, engine 1", "As 0 sum 2 radicals 2: 0, engine 1",
+    "Se -2 sum 1 radicals 0: 0, engine 1", "Se -2 sum 3 radicals 0: 0, engine 1", "Se -2 sum 0 radicals 1: 0, engine 1",
+    "Se -2 sum 2 radicals 1: 0, engine 1", "Se -2 sum 1 radicals 2: 0, engine 1", "Se -1 sum 2 radicals 0: 0, engine 1",
+    "Se -1 sum 4 radicals 0: 0, engine 1", "Se -1 sum 1 radicals 1: 0, engine 1", "Se -1 sum 3 radicals 1: 0, engine 1",
+    "Se -1 sum 0 radicals 2: 0, engine 1", "Se -1 sum 2 radicals 2: 0, engine 1", "Se 0 sum 3 radicals 0: 0, engine 1",
+    "Se 0 sum 5 radicals 0: 0, engine 1", "Se 0 sum 2 radicals 1: 0, engine 1", "Se 0 sum 4 radicals 1: 0, engine 1",
+    "Se 0 sum 1 radicals 2: 0, engine 1", "Se 0 sum 3 radicals 2: 0, engine 1", "Se 1 sum 4 radicals 0: 0, engine 1",
+    "Se 1 sum 3 radicals 1: 0, engine 1", "Se 1 sum 2 radicals 2: 0, engine 1"
+  ]
+};
+
+export const ELEMENT_METAL_MEASUREMENT_GAPS: { readonly why: string; readonly date: string; readonly counts: readonly string[] } = {
+  why: ELEMENT_MEASUREMENT_GAPS.why,
+  date: REVIEW_DATE,
+  counts: [
+    "As -2 sum 3 radicals 0: 0, engine 1", "As -2 sum 1 radicals 1: 0, engine 1", "As -2 sum 2 radicals 1: 0, engine 1",
+    "As -1 sum 3 radicals 0: 0, engine 1", "As -1 sum 5 radicals 0: 0, engine 1", "As -1 sum 2 radicals 1: 0, engine 1",
+    "As -1 sum 4 radicals 1: 0, engine 1", "As -1 sum 1 radicals 2: 0, engine 1", "As -1 sum 3 radicals 2: 0, engine 1",
+    "As 0 sum 4 radicals 0: 0, engine 1", "As 0 sum 3 radicals 1: 0, engine 1", "As 0 sum 2 radicals 2: 0, engine 1",
+    "Se -2 sum 1 radicals 0: 0, engine 1", "Se -2 sum 3 radicals 0: 0, engine 1", "Se -2 sum 2 radicals 1: 0, engine 1",
+    "Se -2 sum 1 radicals 2: 0, engine 1", "Se -1 sum 3 radicals 0: 0, engine 1", "Se -1 sum 5 radicals 0: 0, engine 1",
+    "Se -1 sum 1 radicals 1: 0, engine 1", "Se -1 sum 2 radicals 1: 0, engine 1", "Se -1 sum 4 radicals 1: 0, engine 1",
+    "Se -1 sum 3 radicals 2: 0, engine 1", "Se 0 sum 3 radicals 0: 0, engine 1", "Se 0 sum 5 radicals 0: 0, engine 1",
+    "Se 0 sum 2 radicals 1: 0, engine 1", "Se 0 sum 4 radicals 1: 0, engine 1", "Se 0 sum 1 radicals 2: 0, engine 1",
+    "Se 0 sum 3 radicals 2: 0, engine 1", "Se 1 sum 4 radicals 0: 0, engine 1", "Se 1 sum 3 radicals 1: 0, engine 1",
+    "Se 1 sum 2 radicals 2: 0, engine 1"
+  ]
+};
 
 /**
  * The live measurement of P and S with one of their bonds to palladium: where the drawing, which fills
@@ -107,7 +156,34 @@ export const METAL_MEASUREMENT_GAPS: { readonly why: string; readonly date: stri
   ]
 };
 
+const presentation = (row: string, kind: PresentationGap["kind"], answer: readonly string[], why: string): PresentationGap =>
+  ({ row, kind, answer, why, date: REVIEW_DATE });
+
+export const PRESENTATION_GAPS: readonly PresentationGap[] = [
+  ...(["CONH2", "COCH3"] as const).flatMap((label) => [
+    presentation(`typed ${label} in a chain`, "badges", [],
+      "The carbonyl carbon has five bonds, but the unresolved label hides it from the valence badge."),
+    presentation(`typed ${label} in a chain`, "unreadable", [label], PLACEHOLDER),
+    presentation(`typed ${label} in a chain`, "labels", ["atom_003: draws no label for O"],
+      "The unexpanded three-atom drawing cannot show the labels of the five atoms the group denotes.")
+  ]),
+  ...(["N(CH3)2", "B(OH)2"] as const).flatMap((label) => [
+    presentation(`typed ${label} on one bond`, "badges", ["atom_002"],
+      "This ordinary trivalent centre gets a valence badge because its typed group is not expanded."),
+    presentation(`typed ${label} on one bond`, "unreadable", [label], PLACEHOLDER)
+  ]),
+  presentation("hexafluorophosphate", "badges", ["centre"], FALSE_VALENCE),
+  ...([["dimethylarsine oxide", "As"], ["seleninyl with one carbon", "Se"]] as const).flatMap(([row, element]) => [
+    presentation(row, "badges", ["x"], FALSE_VALENCE),
+    presentation(row, "labels", [`x: draws ${element} for ${element}H`], NO_HYDROGEN_YET)
+  ])
+];
+
 export const FILE_BOND_GAPS: readonly KnownGap[] = [
+  ...(["N(CH3)2", "B(OH)2"] as const).flatMap((label) =>
+    gap(`typed ${label} on one bond`, FILES, "1-2:1", LABEL_TEXT, undefined, REVIEW_DATE)),
+  ...(["CONH2", "COCH3"] as const).flatMap((label) =>
+    gap(`typed ${label} in a chain`, FILES, "1-2:1 2-3:1", LABEL_TEXT, undefined, REVIEW_DATE)),
   ...gap("typed OMe on one bond", FILES, "1-2:1", "The group's own atoms and bonds are not in the file: it holds one node with OMe as a nickname and the outer bond, so a program that does not know the label reads another molecule.", undefined, "2026-12-28"),
   ...gap("typed Ph on one bond", FILES, "1-2:1", "The group's own atoms and bonds are not in the file: it holds one node with Ph as a nickname and the outer bond, so a program that does not know the label reads another molecule.", undefined, "2026-12-28")
 ];
@@ -173,5 +249,32 @@ export const KNOWN_GAPS: readonly KnownGap[] = [
     { V2000: "dative bond as single" }),
   ...gap("dative Me2P(=O) to palladium", ["V3000"], "C2H7OPPd: PH CH3 CH3 O Pd", DONOR_V3000,
     { V3000: "P1 has charge 0, expected 1 for valence 4." }),
-  ...gap("dative Me2P(=O) to palladium", ["analysis molfile"], "C2H7OPPd: PH CH3 CH3 O Pd; user sees no values", DONOR_V3000)
+  ...gap("dative Me2P(=O) to palladium", ["analysis molfile"], "C2H7OPPd: PH CH3 CH3 O Pd; user sees no values", DONOR_V3000),
+  ...gap("hashed stereocenter", ["native SMILES"], "CHBrClF: CH F Cl Br", NATIVE_STEREO, {}, REVIEW_DATE),
+  ...(["E-2-butene", "Z-2-butene"] as const).flatMap((row) => gap(row, ["native SMILES"], "C4H8: CH3 CH CH CH3", NATIVE_STEREO, {}, REVIEW_DATE)),
+  ...gap("two stereocenters", ["native SMILES"], "C4H8Br2: CH3 CH Br CH Br CH3", NATIVE_STEREO, {}, REVIEW_DATE),
+  ...gap("iron ion Fe3+", SMILES, "Fe: Fe+3•", "The SMILES readers add an unpaired electron to an isolated Fe3+ ion, although the drawing states none.",
+    { "Copy As SMILES": "export.smiles_radical_loss" }, REVIEW_DATE),
+  ...unreadable("carbon with five bonds", "CC(C)(C)(C)C", "C; C; C; C; C; C", UNREADABLE_VALENCE,
+    { "Copy As SMILES": "export.invalid_structure", ...MOLFILE_VALENCE("C1 has unsupported valence 5.") }, REVIEW_DATE),
+  ...unreadable("neutral nitrogen with four bonds", "CN(C)(C)C", "N; C; C; C; C", UNREADABLE_VALENCE,
+    { "Copy As SMILES": "export.invalid_structure", ...MOLFILE_VALENCE("N1 has charge 0, expected 1 for valence 4.") }, REVIEW_DATE),
+  ...gap("neutral nitrogen with four bonds", ["canvas"], "C4H12N: N CH3 CH3 CH3 CH3",
+    "The neutral four-bond nitrogen has one unpaired electron, which the canvas and stored record do not count.", {}, REVIEW_DATE),
+  ...gap("neutral nitrogen with four bonds", ["stored record"], "C4H12N; charge 0; radicals 0",
+    "The neutral four-bond nitrogen has one unpaired electron, which the canvas and stored record do not count.", {}, REVIEW_DATE),
+  ...gap("neutral nitrogen with four bonds", FILES, "C4H12N: N? CH3? CH3? CH3? CH3?",
+    "The neutral four-bond nitrogen has one unpaired electron, which neither file records.", {}, REVIEW_DATE),
+  ...gap("hexafluorophosphate", ["Copy As SMILES"], "F6P: P- F F F F F F", FALSE_VALENCE,
+    { "Copy As SMILES": "export.invalid_structure" }, REVIEW_DATE),
+  ...gap("hexafluorophosphate", ["V2000", "V3000"], "F6P: P- F F F F F F", FALSE_VALENCE,
+    MOLFILE_VALENCE("P1 has unsupported valence 6."), REVIEW_DATE),
+  ...gap("dimethylarsine oxide", ["Copy As SMILES"], "C2H7AsO: CH3 AsH CH3 O", FALSE_VALENCE,
+    { "Copy As SMILES": "export.invalid_structure, export.smiles_hydrogen_loss" }, REVIEW_DATE),
+  ...gap("dimethylarsine oxide", ["V2000", "V3000"], "C2H7AsO: CH3 AsH CH3 O", FALSE_VALENCE,
+    MOLFILE_VALENCE("As2 has charge 0, expected 1 for valence 4."), REVIEW_DATE),
+  ...gap("seleninyl with one carbon", ["Copy As SMILES"], "CH4OSe: CH3 SeH O", FALSE_VALENCE,
+    { "Copy As SMILES": "export.invalid_structure, export.smiles_hydrogen_loss" }, REVIEW_DATE),
+  ...gap("seleninyl with one carbon", ["V2000", "V3000"], "CH4OSe: CH3 SeH O", FALSE_VALENCE,
+    MOLFILE_VALENCE("Se2 has unsupported valence 3."), REVIEW_DATE)
 ];

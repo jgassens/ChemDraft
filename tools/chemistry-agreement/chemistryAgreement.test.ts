@@ -3,7 +3,9 @@ import { exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-comp
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { nativeAtomOpenValenceCount, nativeBondOrderResolution, nativeOpenValenceCount } from "@chemdraft/layout-engine";
 import { answerText, assertAgreement } from "./compare";
-import { FILE_BOND_GAPS, KNOWN_GAPS, METAL_MEASUREMENT_GAPS } from "./knownGaps";
+import {
+  ELEMENT_MEASUREMENT_GAPS, ELEMENT_METAL_MEASUREMENT_GAPS, FILE_BOND_GAPS, KNOWN_GAPS, METAL_MEASUREMENT_GAPS, PRESENTATION_GAPS
+} from "./knownGaps";
 import { readRow, writtenMolfile } from "./readers";
 import { rawCdxBondOrder } from "./rawCdx";
 import { buildRows } from "./rows";
@@ -24,15 +26,17 @@ pyridinium | phenyl anion | imidazolium | phosphine PH3 | P bond sum 1 | P bond 
 phosphaalkene C=PC | C=PC beside CP(C)C | trimethylphosphine oxide | dimethylphosphine oxide | diethyl phosphite | phosphate | phosphate ion
 methanethiol | dimethyl sulfide | DMSO bond sum 4 | sulfinyl with one carbon | S bond sum 5 | S bond sum 6 | sulfone | sulfonamide
 sulfur hexafluoride | trimethylarsine | arsine | trimethylarsine oxide | dimethyl selenide | methyl selenol | dimethyl selenoxide
-boric acid | methylboronic acid | boron trifluoride | borohydride | acetonitrile triple bond | two hydrogen-bearing parts
+boric acid | methylboronic acid | boron trifluoride | borohydride | acetylene triple bond | acetonitrile triple bond | two hydrogen-bearing parts
 typed OH on one bond | typed OH in a chain | typed HO on one bond | typed HO in a chain | typed NH2 on one bond | typed NH2 in a chain
 typed SH on one bond | typed SH in a chain | typed CH3 on one bond | typed CH3 in a chain | typed NH on one bond | typed NH in a chain
 typed O- on one bond | typed O- in a chain | typed NH3+ on one bond | typed NH3+ in a chain | typed OMe on one bond | typed OMe in a chain
 typed Ph on one bond | typed Ph in a chain | typed Ar on one bond | typed Ar in a chain | typed R on one bond | typed R in a chain
 typed CONH2 on one bond | typed CONH2 in a chain | typed COCH3 on one bond | typed COCH3 in a chain | typed N(CH3)2 on one bond
 typed N(CH3)2 in a chain | typed B(OH)2 on one bond | typed B(OH)2 in a chain | typed Foo on one bond | typed Foo in a chain
-imported aromatic pyrrole N-H | imported aromatic imidazole N-0-H | imported OMe group still closed | ordinary O with stated zero H
-wedged stereocenter | hexafluorophosphate | chlorine trifluoride | bromine pentafluoride | iodine pentafluoride | iodine heptafluoride
+imported aromatic pyrrole N-H | imported aromatic imidazole N-0-H | pyrrole with unstated N-H | imported OMe group still closed | ordinary O with stated zero H
+wedged stereocenter | hashed stereocenter | E-2-butene | Z-2-butene | two stereocenters | zinc ion Zn2+ | magnesium ion Mg2+
+sulfate 2- | iron ion Fe3+ | carbon with five bonds | neutral nitrogen with four bonds | tetramethylsilane | tetramethylgermane
+tetramethylstannane | dimethyltelluride | trimethylaluminum | hexafluorophosphate | chlorine trifluoride | bromine pentafluoride | iodine pentafluoride | iodine heptafluoride
 dative H3N to BH3 | dative Me3N to BF3 | dative pyridine to palladium | dative pyrrole N to zinc | dative thiolate to gold
 dative selenolate to gold | dimethylphosphine oxide without its H | dimethylphosphine oxide with its H
 dimethylphosphine oxide with stated H | sulfinyl with stated H | sulfinyl with explicit H | dimethylarsine oxide | seleninyl with one carbon
@@ -64,16 +68,16 @@ describe("chemistry agreement", () => {
   });
 
   it("agrees atom by atom with what each row expects, except for recorded gaps", () => {
-    assertAgreement(answers, KNOWN_GAPS, FILE_BOND_GAPS);
+    assertAgreement(answers, KNOWN_GAPS, FILE_BOND_GAPS, PRESENTATION_GAPS);
   });
 
-  it("fills P and S to the valence the engine fills them to, at every charge, bond sum and radical count", async () => {
+  it("fills P, S, As and Se to the valence the engine fills them to, at every charge, bond sum and radical count", async () => {
     const pad = (value: number) => String(value).padStart(3), at = (value: number) => value.toFixed(4).padStart(10);
     // Once with carbon on every bond, once with palladium on the first: the drawing's own count for that atom.
     const measure = async (first: "C" | "Pd", sums: readonly number[]) => {
       const differs: string[] = [];
       let answered = 0;
-      for (const element of ["P", "S"] as const) for (const charge of [-2, -1, 0, 1, 2]) {
+      for (const element of ["P", "S", "As", "Se"] as const) for (const charge of [-2, -1, 0, 1, 2]) {
         const onMetal = first === "Pd" ? nativeBondOrderResolution(
           [element, first].map((symbol, index) => ({ id: index ? "m" : "x", element: symbol, formalCharge: 0, x: index, y: 0 })),
           [{ id: "b", fromAtomId: "x", toAtomId: "m", order: "single" }]) : undefined;
@@ -96,8 +100,9 @@ describe("chemistry agreement", () => {
       }
       return { differs, answered };
     };
-    expect(await measure("C", [0, 1, 2, 3, 4, 5, 6])).toEqual({ differs: [], answered: 135 });
-    expect(await measure("Pd", [1, 2, 3, 4, 5, 6])).toEqual({ differs: METAL_MEASUREMENT_GAPS.counts, answered: 116 });
+    expect(await measure("C", [0, 1, 2, 3, 4, 5, 6])).toEqual({ differs: ELEMENT_MEASUREMENT_GAPS.counts, answered: 270 });
+    expect(await measure("Pd", [1, 2, 3, 4, 5, 6])).toEqual({
+      differs: [...METAL_MEASUREMENT_GAPS.counts, ...ELEMENT_METAL_MEASUREMENT_GAPS.counts], answered: 232 });
   });
 
   it("keeps an imported closed group's members and attachment through visible export", () => {
@@ -136,6 +141,12 @@ describe("chemistry agreement", () => {
     expect(() => assertAgreement([atom], gapsOf(id))).toThrow(/Known gap changed/);
     const silent = changed(id, "Copy As SMILES", (answer) => ({ ...answer, notices: [] }));
     expect(() => assertAgreement([silent], gapsOf(id))).toThrow(/Known gap changed/);
+  });
+
+  it("self-check: a change beside a recorded presentation gap fails", () => {
+    const id = "hexafluorophosphate", gaps = PRESENTATION_GAPS.filter((gap) => gap.row === id);
+    expect(() => assertAgreement([row(id)], gapsOf(id), [], gaps)).not.toThrow();
+    expect(() => assertAgreement([{ ...row(id), badges: ["different"] }], gapsOf(id), [], gaps)).toThrow(/Known presentation gap changed/);
   });
 
   it("self-check: a gap for an unknown row fails", () => {

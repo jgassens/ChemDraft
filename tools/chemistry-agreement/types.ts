@@ -102,3 +102,14 @@ export interface KnownGap {
   readonly why: string;
   readonly date: string;
 }
+
+export type PresentationKind = "badges" | "unreadable" | "labels";
+
+export interface PresentationGap {
+  readonly row: string;
+  readonly kind: PresentationKind;
+  /** The whole list today, in the order the harness reports it. */
+  readonly answer: readonly string[];
+  readonly why: string;
+  readonly date: string;
+}

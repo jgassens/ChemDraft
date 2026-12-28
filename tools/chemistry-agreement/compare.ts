@@ -1,5 +1,8 @@
 import { expectedFileBonds } from "./fileBonds";
-import { READER_IDS, type AtomState, type DrawingRow, type KnownGap, type ReaderAnswer, type ReaderId, type RowAnswers } from "./types";
+import {
+  READER_IDS, type AtomState, type DrawingRow, type KnownGap, type PresentationGap, type PresentationKind, type ReaderAnswer,
+  type ReaderId, type RowAnswers
+} from "./types";
 
 const TOKEN = /^(\d*)([A-Z][a-z]?|\*)(?:(H)(\d*))?(?:([+-])(\d*))?(•*)$/;
 
@@ -61,17 +64,34 @@ function realDate(value: string): boolean {
   return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
 }
 
-export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly KnownGap[], fileBondGaps: readonly KnownGap[] = []): void {
+interface PresentationDisagreement {
+  readonly row: string;
+  readonly kind: PresentationKind;
+  readonly name: string;
+  readonly answer: readonly string[];
+  readonly expected: readonly string[];
+}
+
+export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly KnownGap[], fileBondGaps: readonly KnownGap[] = [],
+  presentationGaps: readonly PresentationGap[] = []): void {
   const failures: string[] = [], rowIds = new Set<string>(), gaps = new Map<string, KnownGap>(), fileGapKeys = new Set<string>();
-  const currentFileBonds: Disagreement[] = [];
+  const currentFileBonds: Disagreement[] = [], currentPresentation: PresentationDisagreement[] = [];
   const key = (item: { row: string; reader: string }) => `${item.row} / ${item.reader}`;
+  const presentationKey = (item: { row: string; kind: PresentationKind }) => `${item.row} / ${item.kind}`;
   for (const { row, answers, badges, unreadable, labelProblems } of rows) {
     if (rowIds.has(row.id)) failures.push(`Duplicate row: ${row.id}.`);
     rowIds.add(row.id);
-    for (const [name, actual, expected] of [["valence badges", badges, row.badges ?? []],
-      ["unreadable labels", unreadable, row.unreadable ?? []], ["drawn label problems", labelProblems, []]] as const) {
+    for (const [kind, name, actual, expected] of [["badges", "valence badges", badges, row.badges ?? []],
+      ["unreadable", "unreadable labels", unreadable, row.unreadable ?? []],
+      ["labels", "drawn label problems", labelProblems, []]] as const) {
       if (actual.join("|") !== expected.join("|")) {
-        failures.push(`${row.id}: ${name} were ${JSON.stringify(actual)}; expected ${JSON.stringify(expected)}.`);
+        const problem = { row: row.id, kind, name, answer: actual, expected };
+        currentPresentation.push(problem);
+        const gap = presentationGaps.find((candidate) => presentationKey(candidate) === presentationKey(problem));
+        if (gap?.answer.join("|") !== actual.join("|")) {
+          failures.push(`${gap ? "Known presentation gap changed" : "New presentation disagreement"}: ${presentationKey(problem)}: ` +
+            `${name} were ${JSON.stringify(actual)}; expected ${JSON.stringify(expected)}.`);
+        }
       }
     }
     for (const reader of ["CDXML", "CDX"] as const) {
@@ -93,6 +113,13 @@ export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly
   for (const gap of fileBondGaps) {
     if (fileGapKeys.has(key(gap))) failures.push(`Duplicate known file-bond gap: ${key(gap)}.`);
     fileGapKeys.add(key(gap));
+  }
+  const presentationGapKeys = new Set<string>();
+  for (const gap of presentationGaps) {
+    if (presentationGapKeys.has(presentationKey(gap))) failures.push(`Duplicate known presentation gap: ${presentationKey(gap)}.`);
+    presentationGapKeys.add(presentationKey(gap));
+    if (!rowIds.has(gap.row)) failures.push(`Known presentation gap names unknown row: ${presentationKey(gap)}.`);
+    if (!realDate(gap.date) || !gap.why.endsWith(".")) failures.push(`Known presentation gap lacks a real date or a reason: ${presentationKey(gap)}.`);
   }
   for (const gap of [...knownGaps, ...fileBondGaps]) {
     if (!rowIds.has(gap.row)) failures.push(`Known gap names unknown row: ${key(gap)}.`);
@@ -117,6 +144,11 @@ export function assertAgreement(rows: readonly RowAnswers[], knownGaps: readonly
   for (const gap of fileBondGaps) {
     if (rowIds.has(gap.row) && !currentFileBonds.some((problem) => key(problem) === key(gap))) {
       failures.push(`Known file-bond gap no longer exists: ${key(gap)}; delete it.`);
+    }
+  }
+  for (const gap of presentationGaps) {
+    if (rowIds.has(gap.row) && !currentPresentation.some((problem) => presentationKey(problem) === presentationKey(gap))) {
+      failures.push(`Known presentation gap no longer exists: ${presentationKey(gap)}; delete it.`);
     }
   }
   if (failures.length > 0) throw new Error(failures.join("\n\n"));
