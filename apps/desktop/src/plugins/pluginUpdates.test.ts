@@ -805,6 +805,9 @@ describe("host-managed plugin update catalog", () => {
     expect(
       isAllowed("https://github.com/attacker/ChemDraft-Assistant-Releases/releases/download/v0.4.0/chemdraft-assistant-0.4.0.zip")
     ).toBe(false);
+    expect(
+      isAllowed("https://github.com/jgassens/ChemDraft-Assistant-Releases/releases/download/v0.4.0/chemdraft-other-0.4.0.zip")
+    ).toBe(false);
   });
 
   it("requires the published sidecar to agree with the release asset digest", async () => {

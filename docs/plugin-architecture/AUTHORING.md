@@ -2262,11 +2262,11 @@ downloads and inspects the package for a second review screen; only an explicit 
 starts the replacement transaction. The active package stays intact until the candidate has passed
 its worker handshake and the new install record commits.
 
-The official catalog contains `org.chemdraft.nmr.predictor`, published from
-`jgassens/ChemDraft-NMR-Plugin` as a stable `vX.Y.Z` GitHub release containing both
-`nmr-predictor-X.Y.Z.zip` and `nmr-predictor-X.Y.Z.zip.sha256`, and
-`org.chemdraft.opsin.nameToStructure`, published from `jgassens/ChemDraft-OPSIN-Plugin` with
-`opsin-name-to-structure-X.Y.Z.zip` and its `.zip.sha256` sidecar. A catalog entry with no published
+The official catalog is `OFFICIAL_PLUGIN_CATALOG` in `apps/desktop/src/plugins/pluginUpdates.ts`.
+Each entry names a repository and an asset stem, and each plugin is published as a stable `vX.Y.Z`
+GitHub release containing both `<stem>-X.Y.Z.zip` and `<stem>-X.Y.Z.zip.sha256`; the NMR predictor, for
+example, is published from `jgassens/ChemDraft-NMR-Plugin` with `nmr-predictor-X.Y.Z.zip` and its
+`.zip.sha256` sidecar. A catalog entry with no published
 release remains visible and reports that no release is published yet. The host requires the sidecar
 to remain present for manual distribution and verifies downloaded bytes against GitHub's
 release-asset digest. That digest establishes package integrity, not cryptographic publisher
