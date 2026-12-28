@@ -36,6 +36,7 @@ Catalog: `apps/desktop/src/plugins/pluginUpdates.ts:45–81`.
 
 | Plugin | Repository under `jgassens/` | Release ZIP stem |
 | --- | --- | --- |
+| ChemDraft Assistant | ChemDraft-Assistant-Releases | `chemdraft-assistant` |
 | NMR Shift Predictor | ChemDraft-NMR-Plugin | `nmr-predictor` |
 | Name to Structure (OPSIN) | ChemDraft-OPSIN-Plugin | `opsin-name-to-structure` |
 | Structure from Image (MolScribe) | ChemDraft-MolScribe-Plugin | `molscribe-ocsr` |

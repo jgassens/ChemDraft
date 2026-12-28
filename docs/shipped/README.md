@@ -19,7 +19,8 @@ overlaps and verifies unchanged chemistry. Plugins for 0.1.32 or older retain th
 On the desktop the open chat box is its own native window
 ([plugin-overlay-window.md](../architecture/plugin-overlay-window.md)). Files can also be pasted.
 Claude Code and Codex can be found and installed on Linux x64. A reaction drawn with atoms missing
-carries a warning. New drawings are placed beside the chat window.
+carries a warning. New drawings are placed beside the chat window. The plugin is in the official
+catalog (`org.chemdraft.assistant`), so it installs and updates from Plugins > Add or Remove Plugins.
 
 The code is in `apps/desktop/src/plugins/`, `apps/desktop/src/assistantFiles/`,
 `apps/desktop/src/externalTools/`, `apps/desktop/src-tauri/src/external_tools/` and
