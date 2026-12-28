@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
 import {
-  applyPatch, createCustomPageLayout, readDocument, serializeDocument,
+  applyPatch, applyPatches, createCustomPageLayout, readDocument, serializeDocument,
   type ChemDraftDocument, type DocumentObject, type GraphicObject, type GroupObject, type TextObject
 } from "@chemdraft/chem-core";
 import { DocumentObjectSchema as Released111ObjectSchema } from "../../../packages/chem-core/src/__fixtures__/v1.1.1/schemas";
+import { planNativeArtVisual } from "@chemdraft/art-engine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -165,6 +166,29 @@ describe("a pasted spectrum edited with the art commands", () => {
     expect(objectsOf(stroked).map((object) => object.id)).toEqual(objectsOf(document).map((object) => object.id));
     expect(texts(objectsOf(stroked))).toEqual(texts(objectsOf(document)));
   });
+
+  it("does not outline the fill-only area for a group line color, but does for a direct selection", () => {
+    const document = pasted();
+    const area = objectsOf(document).find((object): object is GraphicObject =>
+      object.type === "graphic" && object.data.pathClosed === true
+    )!;
+    const stroked = applyGraphicObjectColorToSelection(
+      document,
+      "stroke",
+      "#aa0000",
+      graphicObjectIdsUnderSelection(document)
+    );
+
+    expect(planNativeArtVisual(graphicOf(stroked, area.id)).stroke.paint.kind).toBe("none");
+    expect(graphicOf(stroked, curveOf(document).id).style.strokeColor).toBe("#aa0000");
+
+    const directlySelected = select(document, [area.id]);
+    const directlyStroked = applyGraphicObjectColorToSelection(directlySelected, "stroke", "#aa0000", [area.id]);
+    expect(planNativeArtVisual(graphicOf(directlyStroked, area.id)).stroke.paint).toMatchObject({
+      kind: "solid",
+      color: "#aa0000"
+    });
+  });
 });
 
 describe("a pasted spectrum saved, reopened and exported", () => {
@@ -181,6 +205,58 @@ describe("a pasted spectrum saved, reopened and exported", () => {
     const document = pasted();
     const reopened = readDocument(JSON.parse(serializeDocument(document))).document;
     expect(objectsOf(reopened)).toEqual(objectsOf(document));
+  });
+
+  it("keeps a recolored spectrum's outline and opacity after saving and reopening", async () => {
+    const document = pasted();
+    const area = objectsOf(document).find((object): object is GraphicObject =>
+      object.type === "graphic" && object.data.pathClosed === true
+    )!;
+    const curve = objectsOf(document).find((object): object is GraphicObject =>
+      object.type === "graphic" && object.data.artPathKind === "polyline" && object.style.fillColor === "none"
+    )!;
+    const styled = applyPatches(document, [
+      {
+        op: "updateObject",
+        objectId: area.id,
+        changes: {
+          style: {
+            ...area.style,
+            fillColor: undefined,
+            fillMode: undefined,
+            fillOpacity: 0.5,
+            fillPaint: { kind: "solid", color: "#1d7f68", opacity: 1 },
+            strokeColor: "none",
+            strokePaint: { kind: "none" }
+          }
+        }
+      },
+      {
+        op: "updateObject",
+        objectId: curve.id,
+        changes: {
+          style: {
+            ...curve.style,
+            strokeOpacity: 0.5,
+            strokePaint: undefined
+          }
+        }
+      }
+    ]);
+    const targetIds = graphicObjectIdsUnderSelection(styled);
+    const stroked = applyGraphicObjectColorToSelection(styled, "stroke", "#aa0000", targetIds);
+    const recolored = applyGraphicObjectColorToSelection(stroked, "fill", "#00aa00", targetIds);
+    const reopened = readDocument(JSON.parse(serializeDocument(recolored))).document;
+
+    const svg = await exportPhase4Svg(reopened, { includeWarnings: false });
+    const exported = new DOMParser().parseFromString(svg.contents, "image/svg+xml");
+    const exportedArea = exported.querySelector(`[data-object-id="${area.id}"]`)!;
+    const exportedCurve = exported.querySelector(`[data-object-id="${curve.id}"]`)!;
+    expect(exportedArea.getAttribute("fill")).toBe("#00aa00");
+    expect(exportedArea.getAttribute("fill-opacity")).toBe("0.5");
+    expect(exportedArea.getAttribute("stroke")).toBe("none");
+    expect(exportedCurve.getAttribute("stroke")).toBe("#aa0000");
+    expect(exportedCurve.getAttribute("stroke-opacity")).toBe("0.5");
   });
 
   it("passes the schema of the oldest released format as a pasted object", () => {

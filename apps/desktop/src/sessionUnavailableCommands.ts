@@ -10,8 +10,8 @@ const NONE: ReadonlySet<string> = new Set();
  * menus, palettes and the Customize gallery, never shown permanently disabled.
  *
  * The 3D Workshop stays everywhere: a model can turn, move and resize without Avogadro's engine.
- * Only atom pulling needs it. The browser build starts the engine module bundled with the app;
- * aarch64 Linux, which has none, declines pulling through the engine-status check Spin 3D uses.
+ * Only atom pulling needs it. Every build starts the engine module bundled with the app; the
+ * engine-status check Spin 3D uses reports it available on every target, aarch64 Linux included.
  * The native Structure menu includes the command unconditionally too.
  *
  * The public browser demo (`WEB_DEMO`) leaves out only its own list (`webDemo/hiddenCommands.ts`).

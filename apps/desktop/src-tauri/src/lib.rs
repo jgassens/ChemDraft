@@ -11319,7 +11319,7 @@ fn engine3d_status(diagnostic: Option<String>) -> Engine3dStatus {
     }
     let target_triple = engine3d_target_triple();
     Engine3dStatus {
-        available: engine3d_rules::interactive3d_available_for_target(target_triple),
+        available: true,
         protocol_version: ENGINE3D_PROTOCOL_VERSION,
         target_triple: target_triple.to_string(),
         log_enabled: engine3d_log_enabled(),

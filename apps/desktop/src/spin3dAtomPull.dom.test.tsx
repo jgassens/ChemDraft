@@ -720,7 +720,7 @@ describe("pulling an atom in Spin 3D", () => {
 
   it("is as without pulling in a build without the 3D engine: nothing lights, and a press on an atom turns", async () => {
     const { fake } = await fakePullEngine();
-    const engineStatus = vi.fn(async () => ({ available: false, targetTriple: "aarch64-unknown-linux-gnu" }) as never);
+    const engineStatus = vi.fn(async () => ({ available: false, targetTriple: "riscv64gc-unknown-linux-gnu" }) as never);
     setSpinAtomPullOptionsForTesting({ transport: fake.transport, engineStatus });
     const document = modeled(PENTANE, PENTANE_SEED);
     await mount(document);

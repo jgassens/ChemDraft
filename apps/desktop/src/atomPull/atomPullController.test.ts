@@ -450,7 +450,7 @@ describe("not available is an answer", () => {
 
   it("where the platform has no engine", async () => {
     const opening = await unavailable({
-      engineStatus: async () => ({ available: false, protocolVersion: 3, source: "missing", bundledBinaryName: "", targetTriple: "aarch64-unknown-linux-gnu" })
+      engineStatus: async () => ({ available: false, protocolVersion: 3, source: "missing", bundledBinaryName: "", targetTriple: "riscv64gc-unknown-linux-gnu" })
     });
     expect(opening).toMatchObject({ code: "no-engine", reason: "Pulling atoms isn't available in this Linux build yet" });
   });
