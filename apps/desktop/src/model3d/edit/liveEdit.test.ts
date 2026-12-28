@@ -14,7 +14,9 @@ import { fakeOpenPull, manualTime, recordingSurface, settle, type FakeSession } 
 import { model3dDrawingView } from "../view";
 import type { closeRing as CloseRing } from "./closeRing";
 import type { growCarbon as GrowCarbon } from "./growCarbon";
+import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
 import { coneShape, fakeTools } from "./editTestKit";
+import { GROWN_NOTE } from "./editWords";
 import { LiveEdit3d } from "./liveEdit";
 import type { moveAtom as MoveAtom } from "./moveAtom";
 
@@ -141,6 +143,7 @@ interface Setup {
   page?: { width: number; height: number };
   /** Each opening of an engine session waits for what this gives. */
   openWait?: () => Promise<void> | undefined;
+  show?: "3d" | "both";
 }
 
 async function setup(options: Setup = {}) {
@@ -165,7 +168,7 @@ async function setup(options: Setup = {}) {
     firstShape: coneFirstShape, openPull: fakeOpenPull(sessions, { wait: () => options.openWait?.() }), stereoCheck: async () => () => undefined
   });
   w.live = live;
-  live.setShow("3d");
+  live.setShow(options.show ?? "3d");
   await settle();
   time.frame(0);
   time.frame(LIVE_OPEN_MS + 10);
@@ -541,6 +544,92 @@ describe("the 3D editing try-out's editor", () => {
     expect([...stub.growCalls[0]!.shape.hydrogens]).toEqual([...read.hydrogens]);
     for (const session of opened) expect(session.calls).not.toContain("optimize");
   }, 60_000);
+
+  describe("a click always adds the carbon", () => {
+    it("adds it when the engine fails, says so, stores a record the model opens again, and Undo restores all (d)", async () => {
+      const t = await setup();
+      const before = JSON.stringify(t.w.doc);
+      t.tools.transport = () => fakeEngineTransport({ startThrows: true }).transport;
+      click(t, 0);
+      await until(t, () => adds(t) === 1);
+      expect(t.w.molecule().atoms).toHaveLength(4);
+      expect(t.statuses.at(-1)).toBe(GROWN_NOTE.engine);
+      t.w.sync();
+      t.time.frame();
+      // Taken up by the live model, which settles on it on the page; and the next click starts from it.
+      expect(t.host.atRest()?.molecule.atoms).toHaveLength(4);
+      expect(t.sessions.at(-1)!.calls).toContain("optimize");
+      t.w.undo();
+      t.w.sync();
+      expect(JSON.stringify(t.w.doc)).toBe(before);
+    }, 60_000);
+
+    it("drops a click at Esc while its shape settles, and stores nothing (g)", async () => {
+      const t = await setup();
+      const before = JSON.stringify(t.w.doc);
+      const labels = t.w.labels.length;
+      let open!: () => void;
+      const gate = new Promise<void>(resolve => { open = resolve; });
+      let settling = false;
+      const make = t.tools.transport!;
+      t.tools.transport = () => {
+        const inner = make();
+        return { ...inner, send: async (handle, lines) => {
+          settling = true;
+          await gate;
+          return inner.send(handle, lines);
+        } };
+      };
+      click(t, 0);
+      await until(t, () => settling);
+      expect(t.live.escape()).toBe(true);
+      open();
+      await idle(t);
+      expect(JSON.stringify(t.w.doc)).toBe(before);
+      expect(t.w.labels).toHaveLength(labels);
+      expect(t.statuses.filter(status => status.startsWith("Added") || status.startsWith("Can't"))).toEqual([]);
+    }, 60_000);
+
+    it("in Both, takes a place on the page at its edge, and moves a drawing past the edge back whole (h)", async () => {
+      // The drawing's own first place, to the left, would reach past the edge (a drawing keeps a margin round its atoms).
+      const t = await setup({ molecule: chain(3, 12), show: "both" });
+      click(t, 0);
+      await until(t, () => adds(t) === 1);
+      const molecule = t.w.molecule();
+      expect(molecule.atoms).toHaveLength(4);
+      // No move: the old atoms stay where they were, and the new one is on the page.
+      expect(molecule.atoms[0]!.x).toBe(12);
+      expect(molecule.x).toBeGreaterThanOrEqual(0);
+
+      const u = await setup({ molecule: chain(3, -6), show: "both" });
+      click(u, 1);
+      await until(u, () => adds(u) === 1);
+      expect(u.w.molecule().atoms).toHaveLength(4);
+      expect(u.w.molecule().x).toBeGreaterThanOrEqual(0);
+    }, 60_000);
+
+    it("waits with a click while the model moves instead of refusing it; Esc drops a waiting click", async () => {
+      const t = await setup();
+      const atRest = t.host.atRest;
+      t.host.atRest = () => undefined;
+      click(t, 0);
+      await idle(t, 5);
+      expect(stub.growCalls).toHaveLength(0);
+      expect(t.statuses.some(status => status.includes("moving"))).toBe(false);
+      t.host.atRest = atRest;
+      t.live.hoverAt(pointer(0, 0));
+      await until(t, () => adds(t) === 1);
+      t.w.sync();
+      t.time.frame();
+      t.host.atRest = () => undefined;
+      click(t, 2);
+      expect(t.live.escape()).toBe(true);
+      t.host.atRest = atRest;
+      t.live.hoverAt(pointer(1, 1));
+      await idle(t);
+      expect(adds(t)).toBe(1);
+    }, 60_000);
+  });
 
   describe("drags", () => {
     /** Holds atom `from` and brings it at atom `to` from `side`, snapping 10 px away; where the pointer is then. */

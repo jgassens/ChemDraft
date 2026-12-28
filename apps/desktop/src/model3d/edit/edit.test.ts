@@ -1,6 +1,6 @@
 // The 3D edits without the real engine: the pure rules (soundness, the declared change, the snap, the flat place)
 // and growCarbon, closeRing and moveAtom on the engine-api's fake engine, every session of which must be closed.
-import type { MoleculeObject } from "@chemdraft/chem-core";
+import { nativeDrawingStyleFromObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it, vi } from "vitest";
 import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
 import { previewNativeMoleculeBondGrowth } from "../../documentWorkflow";
@@ -8,7 +8,8 @@ import { nearestHydrogens, closeRing, ringPartnerRefusal } from "./closeRing";
 import { declaredChange } from "./declaredChange";
 import { budget, engineMolecule, engineShape, whole } from "./editEngine";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
-import { at, bondLength, dihedral, dist, dot, editGraph, soundShape, turnSearch, sub, turnableBonds, unit } from "./geometry";
+import { editStatus } from "./editWords";
+import { add, at, bondLength, cross, dihedral, dist, dot, editGraph, soundShape, turnSearch, sub, turnableBonds, unit, type Vec3 } from "./geometry";
 import { defaultGrowPlace, flatGrowth, growCarbon } from "./growCarbon";
 import { farHalf, moveAtom } from "./moveAtom";
 import { snap, type SnapAtom } from "./snap";
@@ -148,7 +149,7 @@ describe("growCarbon on a fake engine", () => {
     expect(fakes.every(fake => fake.requests.length > 0 && fake.stopped)).toBe(true);
   });
 
-  it("refuses a settled inversion at the nitrogen of propyl-substituted penam", async () => {
+  it("keeps the start, not a settled inversion at the nitrogen of propyl-substituted penam, and says so", async () => {
     const molecule = drawn([
       ["N", 0, 0], ["C", -20, 0], ["C", -20, 20], ["C", 0, 20], ["S", 22, 28],
       ["C", 35, 10], ["C", 20, -7], ["O", -34, -14], ["C", 55, 20], ["C", 72, 10], ["C", 89, 20]
@@ -168,10 +169,15 @@ describe("growCarbon on a fake engine", () => {
       }
     } }).transport;
     const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[10]!.id, tools, settle: true });
-    expect(result).toMatchObject({ status: "refused", reason: "the settled shape is not sound: the side of center N1 would change" });
+    // Every frame the engine gave turns the nitrogen over: none is kept, and the carbon is added all the same.
+    if (result.status !== "grown") throw new Error(result.reason);
+    expect(result).toMatchObject({ note: "engine", resting: false });
+    expect(result.molecule.atoms).toHaveLength(12);
+    expect(result.settled!.drawn[2]).toBe(-0.18);
+    expect(Array.from(result.settled!.drawn.slice(0, 33))).toEqual(Array.from(shape.drawn));
   });
 
-  it("refuses a full atom, a wedge, a charge, a metal, a hydrogen of another atom, an abort and no time", async () => {
+  it("refuses a full atom, a wedge, a charge, a metal, a hydrogen of another atom, an abort and no time before the gate", async () => {
     const { tools, fakes } = fakeTools();
     const grow = async (molecule: MoleculeObject, coords: number[], extra: Partial<Parameters<typeof growCarbon>[0]> = {}) => {
       const shape = extra.shape ?? await coneShape(molecule, coords);
@@ -179,7 +185,7 @@ describe("growCarbon on a fake engine", () => {
       return result.status === "refused" ? result.reason : "grown";
     };
     const neopentane = drawn([["C", 0, 0], ["C", 20, 0], ["C", -20, 0], ["C", 0, 20], ["C", 0, -20]], [[1, 2], [1, 3], [1, 4], [1, 5]]);
-    expect(await grow(neopentane, [0, 0, 0, 1.54, 0, 0, -1.54, 0, 0, 0, 1.54, 0, 0, -1.54, 0])).toMatch(/C1 has no free place/);
+    expect(await grow(neopentane, [0, 0, 0, 1.54, 0, 0, -1.54, 0, 0, 0, 1.54, 0, 0, -1.54, 0])).toBe("C1 already has all its bonds");
     const wedged = ethane();
     expect(await grow({ ...wedged, bonds: [{ ...wedged.bonds[0]!, display: { bondStyle: "wedge" } }] }, [0, 0, 0, 1.54, 0, 0])).toMatch(/wedge/);
     const charged = ethane();
@@ -190,7 +196,7 @@ describe("growCarbon on a fake engine", () => {
     expect(await grow(drawn([["C", 0, 0], ["Na", 20, 0]], [[1, 2]]), [0, 0, 0, 2.5, 0, 0])).toMatch(/metal/);
     const molecule = ethane();
     const shape = await coneShape(molecule, [0, 0, 0, 1.54, 0, 0]);
-    expect(await grow(molecule, [], { shape, place: shape.hydrogenParents.indexOf(1) })).toMatch(/no free place/);
+    expect(await grow(molecule, [], { shape, place: shape.hydrogenParents.indexOf(1) })).toMatch(/not on C1/);
     const abort = new AbortController();
     abort.abort();
     expect(await grow(molecule, [], { shape, signal: abort.signal })).not.toBe("grown");
@@ -345,7 +351,7 @@ it("keeps imports with atom maps and enhanced stereo for moves only", async () =
   }
 });
 
-it("bounds both stereo and hydrogen waits and distinguishes cancellation", async () => {
+it("bounds the stereo wait, adds a methyl of its own past a stalled hydrogen wait, and distinguishes cancellation", async () => {
   const molecule = ethane();
   const shape = await coneShape(molecule, zigzag(2));
   const input = { molecule, shape, atomId: ids(molecule)[0]! };
@@ -353,7 +359,22 @@ it("bounds both stereo and hydrogen waits and distinguishes cancellation", async
     const { tools } = fakeTools();
     const stall = vi.fn(() => new Promise<never>(() => {}));
     tools[key] = stall;
-    expect(await growCarbon({ ...input, tools, timeLimitMs: 30 })).toMatchObject({ reason: expect.stringMatching(/in time/) });
+    const late = await growCarbon({ ...input, tools, timeLimitMs: 30, settle: true });
+    if (key === "checkStereo") expect(late).toMatchObject({ reason: expect.stringMatching(/in time/) });
+    else {
+      // Past the gate the clock keeps what is right so far: the carbon where the hydrogen was, with three hydrogens.
+      if (late.status !== "grown") throw new Error(late.reason);
+      // The engine had no time to settle, or none to start at all.
+      expect(late.resting).toBe(false);
+      expect([undefined, "engine"]).toContain(late.note);
+      const full = whole(late.settled!);
+      expect(late.settled!.hydrogenParents.filter(parent => parent === 2)).toHaveLength(3);
+      for (let h = 0; h < late.settled!.hydrogenParents.length; h++) {
+        if (late.settled!.hydrogenParents[h] !== 2) continue;
+        expect(dist(full, 2, 3 + h)).toBeCloseTo(1.09, 6);
+        expect(Math.acos(dot(unit(sub(at(full, 3 + h), at(full, 2))), unit(sub(at(full, 0), at(full, 2)))))).toBeCloseTo(1.911, 2);
+      }
+    }
     const abort = new AbortController();
     const entered = new Promise<void>(resolve => stall.mockImplementationOnce(() => {
       resolve();
@@ -478,4 +499,92 @@ it("accepts bent sulfur dioxide but rejects bent allene", () => {
   const shape = (r: number) => [0, 0, 0, r, 0, 0, r * Math.cos(angle), r * Math.sin(angle), 0];
   expect(soundShape(editGraph(["S", "O", "O"], bonds), shape(1.51))).toBeUndefined();
   expect(soundShape(editGraph(["C", "C", "C"], bonds), shape(1.34))).toMatch(/crushed/);
+});
+
+describe("growCarbon always adds the carbon past the chemistry gate", () => {
+  const hexane = () => drawn(Array.from({ length: 6 }, (_, i) => ["C", 17 * i, i % 2 ? -10 : 0] as [string, number, number]),
+    [[1, 2], [2, 3], [3, 4], [4, 5], [5, 6]]);
+  const volume = (full: ArrayLike<number>, center: number, a: number, b: number, c: number) => {
+    const o = at(full, center);
+    const [u, v, w] = [a, b, c].map(i => sub(at(full, i), o)) as [Vec3, Vec3, Vec3];
+    return dot(cross(u, v), w);
+  };
+
+  it("puts the carbon where the clicked hydrogen of a CH2 points, crowded or not: the hydrogen decides the side (b)", async () => {
+    const molecule = hexane();
+    const open = await coneShape(molecule, zigzag(6));
+    const [first, second] = open.hydrogenParents.flatMap((parent, h) => parent === 2 ? [h] : []) as [number, number];
+    // The far end folded back onto the place the first hydrogen's carbon takes: 0.9 Å from it.
+    const goal = add(at(open.drawn, 2), unit(sub(at(open.hydrogens, first), at(open.drawn, 2))), 1.5);
+    const coords = [...open.drawn];
+    coords.splice(15, 3, ...add(goal, [0, 0, 1], 0.9));
+    const shape = await coneShape(molecule, coords);
+    const { tools } = fakeTools();
+    for (const [place, other] of [[first, second], [second, first]] as const) {
+      const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[2]!.id, place, tools, settle: true });
+      if (result.status !== "grown") throw new Error(result.reason);
+      expect(result.molecule.atoms).toHaveLength(7);
+      expect(result.molecule.bonds).toHaveLength(6);
+      const before = whole(shape);
+      // The new center's hand is the clicked hydrogen's, in the start and in what is kept.
+      const clicked = Math.sign(volume(before, 2, 1, 3, 6 + place));
+      expect(Math.sign(volume(before, 2, 1, 3, 6 + other))).toBe(-clicked);
+      for (const kept of [result.shape, result.settled!]) expect(Math.sign(volume(whole(kept), 2, 1, 3, 6))).toBe(clicked);
+    }
+  });
+
+  it("finds a place in a flat drawing with every direction taken, never on top of another atom (c)", () => {
+    const molecule = propane();
+    const end = molecule.atoms[2]!;
+    const length = Math.hypot(end.x - molecule.atoms[1]!.x, end.y - molecule.atoms[1]!.y);
+    const ring = Array.from({ length: 48 }, (_, k) => ({
+      id: `ring_${k}`, element: "C", formalCharge: 0, x: end.x + length * Math.cos(k * Math.PI / 24), y: end.y + length * Math.sin(k * Math.PI / 24)
+    }));
+    const crowded: MoleculeObject = { ...molecule, atoms: [...molecule.atoms, ...ring] };
+    const grown = flatGrowth(crowded, end.id);
+    if ("reason" in grown) throw new Error(grown.reason);
+    expect(grown.molecule.atoms).toHaveLength(crowded.atoms.length + 1);
+    const added = grown.molecule.atoms.find(a => a.id === grown.newAtomId)!;
+    expect(grown.molecule.bonds.at(-1)).toMatchObject({ fromAtomId: end.id, toAtomId: added.id, order: "single" });
+    for (const atom of crowded.atoms) expect(Math.hypot(atom.x - added.x, atom.y - added.y)).toBeGreaterThan(length / 4);
+  });
+
+  it("keeps the carbon when the engine can't start or never answers, and says so (d)", async () => {
+    const molecule = butane();
+    const shape = await coneShape(molecule, zigzag(4));
+    for (const engine of [{ startThrows: true }, { startNeverAnswers: true }]) {
+      const { tools } = fakeTools();
+      tools.transport = () => fakeEngineTransport(engine).transport;
+      const result = await growCarbon({ molecule, shape, atomId: ids(molecule)[0]!, tools, settle: true, timeLimitMs: 300 });
+      if (result.status !== "grown") throw new Error(result.reason);
+      expect(result).toMatchObject({ note: "engine", resting: false });
+      expect(result.molecule.atoms).toHaveLength(5);
+      // The start, whose sides are the drawing's: every old atom where it was, the carbon where the hydrogen was.
+      expect(Array.from(result.settled!.drawn.slice(0, 12))).toEqual(Array.from(shape.drawn));
+      expect(Array.from(result.settled!.drawn)).toEqual(Array.from(result.shape.drawn));
+    }
+  });
+
+  it("refuses an atom with all its bonds in plain words (e)", async () => {
+    const molecule = drawn([["C", 0, 0], ["C", 20, 0], ["C", -20, 0], ["C", 0, 20], ["C", 0, -20]], [[1, 2], [1, 3], [1, 4], [1, 5]]);
+    const { tools } = fakeTools();
+    const result = await growCarbon({ molecule, shape: await coneShape(molecule, [0, 0, 0, 1.54, 0, 0, -1.54, 0, 0, 0, 1.54, 0, 0, -1.54, 0]),
+      atomId: ids(molecule)[0]!, tools });
+    expect(result).toEqual({ status: "refused", reason: "C1 already has all its bonds" });
+    expect(editStatus("grow", "C1 already has all its bonds", { atom: "C1" })).toBe("Can't add a carbon: this atom already has all its bonds.");
+  });
+
+  it("draws an uncrowded carbon where the drawing's own first direction puts it (f)", () => {
+    for (const [molecule, index] of [[propane(), 2], [propane(), 1], [butane(), 0]] as const) {
+      const atom = molecule.atoms[index]!;
+      const shifted = { ...molecule, atoms: molecule.atoms.map(a => ({ ...a, x: a.x + 10_000, y: a.y + 10_000 })) };
+      const preview = previewNativeMoleculeBondGrowth(shifted, { x: atom.x + 10_000, y: atom.y + 10_000 }, 40_000, 40_000, atom.id)!;
+      const length = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
+      const grown = flatGrowth(molecule, atom.id);
+      if ("reason" in grown) throw new Error(grown.reason);
+      const added = grown.molecule.atoms.find(a => a.id === grown.newAtomId)!;
+      expect(added.x).toBeCloseTo(atom.x + preview.candidateDirections[0]!.x * length, 9);
+      expect(added.y).toBeCloseTo(atom.y + preview.candidateDirections[0]!.y * length, 9);
+    }
+  });
 });

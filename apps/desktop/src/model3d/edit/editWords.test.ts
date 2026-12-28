@@ -7,7 +7,9 @@ describe("edit status words", () => {
     expect(editStatus("grow", "C1 has a charge", { atom: "C1" })).toBe("Can't add a carbon: this atom has a charge.");
     expect(editStatus("grow", "N4 carries a wedge or hashed bond", { atom: "N4" })).toBe("Can't add a carbon: this atom has a wedge or hashed bond.");
     expect(editStatus("close", "C4 has no free place for a bond", { atom: "C1", other: "C4" }))
-      .toBe("Can't close the ring: that atom has no free place for a bond.");
+      .toBe("Can't close the ring: that atom already has all its bonds.");
+    expect(editStatus("grow", "C1 already has all its bonds", { atom: "C1" })).toBe("Can't add a carbon: this atom already has all its bonds.");
+    expect(editStatus("close", "the flat drawing refused the bond (cyclic)")).toBe("Can't close the ring: the drawing refused the bond.");
     expect(editStatus("close", "C1 is not an sp3 or sp2 atom", { atom: "C1", other: "C4" }))
       .toBe("Can't close the ring: this atom has a triple bond or two double bonds.");
   });

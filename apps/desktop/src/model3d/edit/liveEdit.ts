@@ -20,9 +20,9 @@ import { closeRing, nearestHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
 import { messageOf, whole, type EditShape, type EditTools } from "./editEngine";
 import { add, at, bondLength, dot, norm, sub, unit, type Vec3 } from "./geometry";
-import { defaultGrowPlace, growCarbon } from "./growCarbon";
+import { defaultGrowPlace, growCarbon, pastPage } from "./growCarbon";
 import { cameraProjection, frozenLayout, holdCamera, type EditCamera } from "./liveEditView";
-import { asStatusSentence, editStatus, type EditWordsKind } from "./editWords";
+import { asStatusSentence, editStatus, GROWN_NOTE, type EditWordsKind } from "./editWords";
 import { moveAtom } from "./moveAtom";
 import { snap, SNAP_ON_PX, type SnapState } from "./snap";
 
@@ -60,8 +60,11 @@ interface Picture {
 }
 
 interface Job { kind: EditKind; ticket: number; abort: AbortController; molecule: MoleculeObject; document: ChemDraftDocument; started: number; firstFrame?: number; framed: boolean }
-/** A click, by name: the atom, and the direction of the place it takes (its default place when left out). */
-interface Click { atomId: string; direction?: Vec3 }
+/**
+ * A click, by name: the atom, and the direction of the place it takes (its default place when left out); or a press on
+ * record atom `atom` made while the model moved, read once it is still.
+ */
+type Click = { atomId: string; direction?: Vec3 } | { atom: number };
 interface Drag {
   picture: Picture; projection: Model3DProjection; index: number; moving: number[]; depth: number; from: Vec3; grab: LivePoint;
   others: { index: number; x: number; y: number }[]; possible: Map<number, string | undefined>; snap: SnapState;
@@ -139,8 +142,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (lost) {
       if (typeof drag === "object") this.picture = undefined;
     } else if (!held.dragged) {
-      if (held.click) {
-        this.queue.push(held.click);
+      // A press while the model moves waits for it to be still, as a click behind an edit waits for that one.
+      const click = held.click ?? (this.whyNoView() === STILL_MOVING ? { atom: held.atom } : undefined);
+      if (click) {
+        this.queue.push(click);
         this.next();
       } else {
         this.host.status(editStatus("grow", this.whyNoView()));
@@ -224,6 +229,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   frame(now: number): { layout: Model3DLayout; moving: boolean } | undefined {
+    // A click waiting for the model to be still: it is now. Not inside the frame being drawn.
+    if (this.queue.length && !this.job && !this.waiting && this.host.atRest()) queueMicrotask(() => this.next());
     const picture = this.picture;
     if (!picture) return undefined;
     let moving = false;
@@ -299,19 +306,24 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (click) this.grow(click);
   }
 
-  private grow(click: Click): void {
+  private grow(waiting: Click): void {
     const begun = this.begin("grow");
     if (typeof begun === "string") {
+      if (begun === STILL_MOVING) return void this.queue.unshift(waiting);
       this.queue = [];
       return this.say(editStatus("grow", begun));
     }
     const { job, rest, camera } = begun;
-    const index = rest.molecule.atoms.findIndex(atom => atom.id === click.atomId);
-    if (index < 0) return this.refuse(job, editStatus("grow", "the atom is gone"));
+    const click = "atom" in waiting ? this.clickAt(waiting.atom) : waiting;
+    const index = click ? rest.molecule.atoms.findIndex(atom => atom.id === click.atomId) : -1;
+    if (!click || index < 0) return this.refuse(job, editStatus("grow", "the atom is gone"));
     const names = { atom: nameOf(rest.molecule, index) };
+    const page = job.document.pages.find(candidate => candidate.objects.includes(rest.molecule));
     void growCarbon({
       molecule: rest.molecule, shape: edit(rest.shape), atomId: click.atomId, place: placeFor(rest.molecule, rest.shape, index, click.direction),
       tools: this.options.tools, signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs, settle: true,
+      // Where the drawing is seen, a place on the page comes first; hidden, the drawing moves back whole.
+      ...(rest.show !== "3d" && page ? { page } : {}),
       onStart: start => {
         if (!this.current(job)) return;
         try {
@@ -328,13 +340,21 @@ export class LiveEdit3d implements LiveModel3dEditor {
       this.land(job, rest, {
         label: "Add atom in 3D", structure: true, molecule: result.molecule, shape: live(result.settled ?? result.shape),
         from: live(result.shape), anchors: rest.molecule.atoms.map((_, i) => i), settleOn: !result.resting,
-        declared: { addedCarbons: [result.newAtomId], addedBonds: [[click.atomId, result.newAtomId]] }
+        declared: { addedCarbons: [result.newAtomId], addedBonds: [[click.atomId, result.newAtomId]] },
+        ...(result.note ? { note: GROWN_NOTE[result.note] } : {})
       });
     }).catch(error => this.failed(job, "grow", error));
   }
 
+  /** A press on the middle of record atom `atom` in the model as it is now. */
+  private clickAt(atom: number): { atomId: string; direction?: Vec3 } | undefined {
+    const view = this.view();
+    const drawn = view?.layout.atoms.find(candidate => Number(candidate.id) === atom);
+    return view && drawn && this.clickOf(view, atom, drawn);
+  }
+
   /** The atom and place a press at record atom `atom` means in `view`: a hydrogen means its atom, in its place. */
-  private clickOf(view: View, atom: number, pointer: LivePoint): Click | undefined {
+  private clickOf(view: View, atom: number, pointer: LivePoint): { atomId: string; direction?: Vec3 } | undefined {
     const n = view.topology.drawnCount;
     const engine = view.topology.engineAtom[atom];
     if (engine === undefined) return undefined;
@@ -519,7 +539,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private ready(): { rest: LiveModel3dAtRest; camera: EditCamera } | string {
     this.host.stopSettling();
     const rest = this.host.atRest();
-    if (!rest) return "the 3D model is still moving: try again when it is still";
+    if (!rest) return STILL_MOVING;
     const { molecule } = rest;
     if (molecule.rotation) return "a drawing turned on the page can't be edited in 3D yet";
     if (moleculeBeforeTilt(molecule) !== molecule) return "a squeezed drawing can't be edited in 3D yet";
@@ -592,7 +612,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   private land(job: Job, rest: LiveModel3dAtRest, change: {
     label: string; structure: boolean; molecule: MoleculeObject; shape: LiveShape; from: LiveShape; anchors: number[];
-    settleOn: boolean; declared: DeclaredChange;
+    settleOn: boolean; declared: DeclaredChange; note?: string;
   }): void {
     const { document, molecule: before } = job;
     const { label } = change;
@@ -603,8 +623,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (objectsWithId(document, id) !== 1) return notKept(SAME_ID);
     let molecule = change.molecule;
     if (pastPage(molecule, page)) {
-      // The drawing is hidden in 3D: it moves back onto the page whole. In Both it would be seen to move.
-      if (rest.show !== "3d") return notKept("the drawing would reach past the page's edge");
+      // The drawing moves back onto the page whole: hidden in 3D; in Both only for a new atom, which looked for a place
+      // on the page first and found none.
+      if (rest.show !== "3d" && job.kind !== "grow") return notKept("the drawing would reach past the page's edge");
       const moved = moveDocumentObject(withObject(document, molecule), id, { x: molecule.x, y: molecule.y }, { clampToPage: true });
       // Only the drawing may move: a mark the move takes along (or anything else it changes) refuses the edit.
       if (!othersAsBefore(document, moved, id)) return notKept("moving the drawing back onto the page would move other objects too");
@@ -661,6 +682,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (holdsRecord(now, id, record)) waiting.document = now;
     else this.giveUp();
     this.options.measured?.(job.kind, { ...(job.firstFrame === undefined ? {} : { firstFrame: job.firstFrame }), commit: performance.now() - job.started });
+    // Added, with what the shape still lacks.
+    if (change.note) this.host.status(change.note);
     this.wantSpare();
   }
 
@@ -755,16 +778,12 @@ function withObject(document: ChemDraftDocument, molecule: MoleculeObject): Chem
     ? { ...page, objects: page.objects.map(object => object.id === molecule.id ? molecule : object) } : page) };
 }
 
+const STILL_MOVING = "the 3D model is still moving: try again when it is still";
 const SAME_ID = "another object in the document has the same id as this molecule";
 const OTHER_ORDER = "a 3D model stored with its atoms in another order can't be edited in 3D yet";
 
 function objectsWithId(document: ChemDraftDocument, id: string): number {
   return document.pages.reduce((count, page) => count + page.objects.filter(object => object.id === id).length, 0);
-}
-
-function pastPage(molecule: MoleculeObject, page: { width: number; height: number }): boolean {
-  const { x, y, width, height } = molecule;
-  return x < 0 || y < 0 || x + width > page.width || y + height > page.height;
 }
 
 /** The same content, whatever the order of keys (a document's patch rebuilds every object in the schema's order). */

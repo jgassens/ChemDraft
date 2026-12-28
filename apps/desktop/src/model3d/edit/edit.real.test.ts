@@ -7,7 +7,8 @@ import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { changedElements, stereoJudge } from "../../atomPull/atomPullStereoJudge";
 import { coordsByAtomId } from "../../atomPull/engineInput";
-import { fakeEngineTransport, relabel, sameSide, strictStereoCheck } from "../../atomPull/atomPullTestKit";
+import { openAtomPull } from "../../atomPull/atomPullController";
+import { fakeEngineTransport, manualFrames, moduleTransport, relabel, sameSide, strictStereoCheck } from "../../atomPull/atomPullTestKit";
 import * as engine from "./editEngine";
 import { nearestHydrogens, closeRing } from "./closeRing";
 import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
@@ -98,9 +99,74 @@ describe("growCarbon", () => {
   it("refuses neopentane's full center", LIMIT, async () => {
     const { molecule, shape } = await workshopModel(tools, rdkit, "CC(C)(C)C");
     const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[1]!.id, tools, timeLimitMs: SLOW });
-    expect(result).toEqual({ status: "refused", reason: "C2 has no free place for a bond" });
+    expect(result).toEqual({ status: "refused", reason: "C2 already has all its bonds" });
+  });
+
+  // Seed orders of the measuring run that refused for lack of room before (as its random clicks, 14 in a row).
+  it.each([
+    ["the owner's amine", 1, OWNERS], ["the owner's amine", 3, OWNERS], ["naphthalene", 1, "c1ccc2ccccc2c1"], ["hexane", 1, "CCCCCC"]
+  ] as const)("never refuses a click on %s, seed %i, and keeps every side", LIMIT, async (_name, seed, smiles) => {
+    let state = seed * 7919;
+    const random = () => (state = (state * 1103515245 + 12345) % 2147483648) / 2147483648;
+    let { molecule, shape } = await workshopModel(tools, rdkit, smiles);
+    for (let k = 0; k < 14; k++) {
+      const place = Math.floor(random() * shape.hydrogenParents.length);
+      const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[shape.hydrogenParents[place]!]!.id, place, tools, settle: true });
+      if (result.status !== "grown") throw new Error(`click ${k}: ${result.reason}`);
+      expect(result.molecule.atoms).toHaveLength(molecule.atoms.length + 1);
+      expect(result.molecule.bonds).toHaveLength(molecule.bonds.length + 1);
+      expect(sidesKept(molecule, shape, place, result.settled!)).toEqual([]);
+      ({ molecule } = result);
+      shape = result.settled!;
+    }
+  });
+
+  it("keeps a start the engine could not settle, and the page's own settle takes up a crowded one", LIMIT, async () => {
+    const { molecule, shape } = await workshopModel(tools, rdkit, OWNERS);
+    // A hydrogen whose carbon lands on another hydrogen (refused before for lack of room), with no engine to make room.
+    const broken = { ...tools, transport: () => fakeEngineTransport({ startThrows: true }).transport };
+    const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[shape.hydrogenParents[7]!]!.id, place: 7, tools: broken, settle: true });
+    if (result.status !== "grown") throw new Error(result.reason);
+    expect(result.note).toBe("engine");
+    expect(sidesKept(molecule, shape, 7, result.settled!)).toEqual([]);
+    // The plain start, crowded: what is kept where turning bonds can't clear it.
+    const kept = result.shape;
+    expect(sound(result.molecule, kept)).toMatch(/on top of each other/);
+    expect(sidesKept(molecule, shape, 7, kept)).toEqual([]);
+    const checkStereo = await strictStereoCheck(result.molecule);
+    const frames = manualFrames();
+    const opening = await openAtomPull({
+      molecule: result.molecule, coords: kept.drawn, checkStereo, placeHydrogens: tools.placeHydrogens, transport: moduleTransport(),
+      engineStatus: async () => undefined, scheduleFrame: frames.schedule,
+      givenHydrogens: { coords: kept.hydrogens, parents: [...kept.hydrogenParents] }
+    });
+    if (opening.status !== "ready") throw new Error(opening.reason);
+    const { session } = opening;
+    session.optimize();
+    for (let count = 0; count < 1000 && session.state.phase !== "ready"; count += 1) {
+      frames.flush();
+      await session.whenQuiet();
+    }
+    const settled = await session.whenIdle();
+    session.close();
+    expect(settled.phase).toBe("ready");
+    expect(checkStereo(settled.drawn)).toBeUndefined();
+    expect(sound(result.molecule, { drawn: settled.drawn, hydrogens: settled.hydrogens, hydrogenParents: kept.hydrogenParents })).toBeUndefined();
   });
 });
+
+const OWNERS = "CCc1cccc(c1)C(=O)CN(C(C)(C)C)CC(C)C";
+
+/** What RDKit reads as changed between `shape` and `kept`, in the old atoms: the new carbon in the clicked hydrogen's place. */
+function sidesKept(molecule: MoleculeObject, shape: EditShape, place: number, kept: EditShape): string[] {
+  const n = molecule.atoms.length;
+  const others = shape.hydrogenParents.flatMap((_, h) => h === place ? [] : [h]);
+  const mapped = Float64Array.from([...kept.drawn.slice(0, 3 * n),
+    ...shape.hydrogenParents.flatMap((_, h) => h === place ? at(kept.drawn, n) : at(kept.hydrogens, others.indexOf(h)))]);
+  const read = stereoJudge(rdkit, engineMolecule(molecule, shape.hydrogenParents).input.molfile, whole(shape));
+  const after = read(mapped);
+  return after.has("RDKit") ? ["RDKit"] : changedElements(read(whole(shape)), after);
+}
 
 describe("closeRing", () => {
   it.each([4, 5, 6, 7])("closes a chain of %i carbons end to end into a sound ring", LIMIT, async size => {
@@ -361,7 +427,7 @@ it("refuses putting a third ortho substituent on a biaryl", async () => {
   expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/axis/) });
 });
 
-it("rejects an otherwise sound fake settle that turns the amide during growth", async () => {
+it("keeps the amide's side, not an otherwise sound fake settle that turns it during growth", async () => {
   const { molecule, shape } = await workshopModel(tools, rdkit, "O=CNCC");
   const input = { molecule, shape, atomId: molecule.atoms[4]!.id, tools };
   const start = await growCarbon(input);
@@ -375,7 +441,9 @@ it("rejects an otherwise sound fake settle that turns the amide during growth", 
     if (request.type === "optimizeStep") messages[1]!.coords3dByAtomId = coordsByAtomId(atomIds, flipped);
   } }).transport;
   const result = await growCarbon({ ...input, tools: { ...tools, transport }, settle: true });
-  expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/amide/) });
+  if (result.status !== "grown") throw new Error(result.reason);
+  expect(result.note).toBe("engine");
+  expect(amideSides(graph, whole(result.settled!))).toEqual(amideSides(graph, full));
 });
 
 it("gives the first of at most 16 starts a quarter of the remaining time on a long chain", async () => {

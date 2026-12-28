@@ -146,12 +146,12 @@ export function smallRings(graph: EditGraph, largest = 16): number[][] {
   return [...rings.values()];
 }
 
-/** A bond that passes through the fan of triangles spanning a small ring it has no atom in. */
-function bondThroughRing(graph: EditGraph, shape: ArrayLike<number>): [number, number] | undefined {
+/** A bond that passes through the fan of triangles spanning a small ring it has no atom in; only bonds at `atoms` if given. */
+export function bondThroughRing(graph: EditGraph, shape: ArrayLike<number>, atoms?: ReadonlySet<number>): [number, number] | undefined {
   for (const ring of smallRings(graph)) {
     const center = ring.reduce<Vec3>((sum, i) => add(sum, at(shape, i), 1 / ring.length), [0, 0, 0]);
     for (const { a, b } of graph.bonds) {
-      if (ring.includes(a) || ring.includes(b)) continue;
+      if (ring.includes(a) || ring.includes(b) || (atoms && !atoms.has(a) && !atoms.has(b))) continue;
       if (ring.some((i, k) => pierces(at(shape, a), at(shape, b), center, at(shape, i), at(shape, ring[(k + 1) % ring.length]!)))) return [a, b];
     }
   }
@@ -283,7 +283,7 @@ function clashes(graph: EditGraph, shape: ArrayLike<number>, moving: readonly nu
 
 const nearCache = new WeakMap<EditGraph, Map<number, Set<number>>>();
 
-function bondsAwayWithin(graph: EditGraph, from: number, most: number): Set<number> {
+export function bondsAwayWithin(graph: EditGraph, from: number, most: number): Set<number> {
   let front = [from];
   const seen = new Set(front);
   for (let step = 0; step < most; step++) front = front.flatMap(a => graph.neighbors[a]!.filter(n => !seen.has(n) && seen.add(n)));

@@ -4,6 +4,8 @@
  * to do where something can be done.
  */
 
+import type { GrowNote } from "./growCarbon";
+
 /** `back`: a let-go atom that went back to where it was. */
 export type EditWordsKind = "grow" | "move" | "back" | "close";
 
@@ -14,6 +16,13 @@ const LEAD: Record<EditWordsKind, string> = {
 const UNSOUND_HINT: Record<EditWordsKind, string> = {
   grow: "Click another side of the atom", move: "Try a shorter drag", back: "Try a shorter drag or another direction",
   close: "Bring the two ends closer first"
+};
+
+/** Said after a carbon was added whose shape still lacks something: the bond is taken all the same. */
+export const GROWN_NOTE: Record<GrowNote, string> = {
+  threaded: "Added. A bond goes through a ring there: the shape is not right yet.",
+  engine: "Added. The 3D engine could not settle it there: the shape may be strained.",
+  tight: "Added. It is very tight there: the shape may be strained."
 };
 
 /** Atom names as the edit functions write them: element and number. */
@@ -30,7 +39,7 @@ export function editStatus(kind: EditWordsKind, reason: string, names: { atom?: 
 
 function plainReason(kind: EditWordsKind, reason: string, names: { atom?: string; other?: string }): { text: string; hint?: string } {
   // Details in brackets are for the log, not the status line.
-  let text = reason.replace(/\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$/, "").replace(/[.\s]+$/, "").trim();
+  let text = reason.replace(/\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*$/, "").replace(/[.\s]+$/, "").replace(/\bflat drawing\b/g, "drawing").trim();
   if (/would lie on top of each other|would be [\d.]+ Å long|would be crushed|would go through a ring|not sound|missing or infinite/.test(text)) {
     return { text: "the 3D shape came out wrong", hint: UNSOUND_HINT[kind] };
   }
@@ -50,6 +59,8 @@ function plainReason(kind: EditWordsKind, reason: string, names: { atom?: string
     .replace(/ carries a wedge or hashed bond$/, " has a wedge or hashed bond")
     .replace(/ carries a stated stereo mark$/, " has a stereo mark")
     .replace(/ has a stated hydrogen count$/, " has a typed hydrogen count")
+    // A full atom: about bonds, not room.
+    .replace(/ has no free place for a bond$/, " already has all its bonds")
     .replace(/ is not an sp3 or sp2 atom$/, " has a triple bond or two double bonds")
     .replace(/ has no normal bond length to carbon$/, " has no known bond length to carbon");
   // Any other atom name means nothing on the screen.
