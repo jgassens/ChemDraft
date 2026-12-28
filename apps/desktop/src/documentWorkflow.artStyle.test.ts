@@ -97,6 +97,105 @@ describe("art object style commands", () => {
     expect(arrow.data).toEqual(arrowData);
   });
 
+  describe("eyedropper arrowheads between open lines of either kind", () => {
+    const strokeStyle = { strokeColor: "#6046a8", strokeWidth: 7 };
+
+    /** An arrow ("path") and a bare line, both made "line" or "path" kind as asked. The "line" kind
+     *  is what older files and imported table rules store. */
+    function twoLines(
+      sourceKind: "line" | "path",
+      targetKind: "line" | "path",
+      sourceHasHeads: boolean
+    ): { document: ChemDraftDocument; sourceId: string; targetId: string } {
+      let document = insertNativeArtGraphicObject(
+        createPhase4Document("Line Eyedropper"),
+        { x: 220, y: 180 },
+        sourceHasHeads ? "tool.art.arrow" : "tool.art.line"
+      );
+      const sourceId = document.selection.objectIds[0]!;
+      document = insertNativeArtGraphicObject(document, { x: 220, y: 320 }, "tool.art.line");
+      const targetId = document.selection.objectIds[0]!;
+      const withHeads = insertNativeArtGraphicObject(
+        createPhase4Document("Heads"),
+        { x: 0, y: 0 },
+        "tool.art.arrow"
+      );
+      const targetData = graphicById(withHeads, withHeads.selection.objectIds[0]!).data;
+      const retarget = (objectId: string, kind: "line" | "path", data: GraphicObject["data"]): ChemDraftDocument => {
+        const object = graphicById(document, objectId);
+        return applyPatches(document, [{
+          op: "updateObject",
+          objectId,
+          changes: {
+            graphicKind: kind,
+            data: kind === "line"
+              ? { ...data, lineStart: { x: object.x, y: object.y }, lineEnd: { x: object.x + 120, y: object.y } }
+              : data,
+            style: { ...object.style, ...(objectId === sourceId ? strokeStyle : {}) }
+          }
+        }]);
+      };
+      document = retarget(sourceId, sourceKind, graphicById(document, sourceId).data);
+      // The target starts with its own heads, so a copy from a headless source must visibly remove them.
+      document = retarget(targetId, targetKind, {
+        ...graphicById(document, targetId).data,
+        markerStart: targetData.markerEnd,
+        markerEnd: targetData.markerEnd
+      });
+      return { document, sourceId, targetId };
+    }
+
+    function copy(
+      document: ChemDraftDocument,
+      sourceId: string,
+      targetId: string,
+      fullAppearance: boolean
+    ): GraphicObject {
+      const selected = selectGraphic(document, targetId);
+      return graphicById(
+        applyGraphicObjectEyedropperToSelection(selected, sourceId, "stroke", { fullAppearance }),
+        targetId
+      );
+    }
+
+    const kinds = [["line", "line"], ["line", "path"], ["path", "line"]] as const;
+    for (const [sourceKind, targetKind] of kinds) {
+      for (const fullAppearance of [false, true]) {
+        const mode = fullAppearance ? "full appearance" : "stroke";
+
+        it(`copies arrowheads from a ${sourceKind} to a ${targetKind} (${mode})`, () => {
+          const { document, sourceId, targetId } = twoLines(sourceKind, targetKind, true);
+          const source = graphicById(document, sourceId);
+          expect(source.graphicKind).toBe(sourceKind);
+          expect(graphicById(document, targetId).graphicKind).toBe(targetKind);
+          const target = copy(document, sourceId, targetId, fullAppearance);
+          expect(target.style).toMatchObject(strokeStyle);
+          expect(target.data.markerStart).toEqual(source.data.markerStart);
+          expect(target.data.markerEnd).toEqual(source.data.markerEnd);
+          expect(target.data.markerEnd).toBeDefined();
+        });
+
+        it(`removes the target's arrowheads when a ${sourceKind} source has none (${mode}, target ${targetKind})`, () => {
+          const { document, sourceId, targetId } = twoLines(sourceKind, targetKind, false);
+          expect(graphicById(document, targetId).data.markerEnd).toBeDefined();
+          const target = copy(document, sourceId, targetId, fullAppearance);
+          expect(target.data.markerStart).toBeUndefined();
+          expect(target.data.markerEnd).toBeUndefined();
+        });
+      }
+    }
+
+    it("keeps a line's arrowheads when the source is a closed shape (line target)", () => {
+      const { document, targetId } = twoLines("path", "line", true);
+      const withRectangle = insertNativeArtGraphicObject(document, { x: 400, y: 180 }, "tool.art.rect");
+      const rectangleId = withRectangle.selection.objectIds[0]!;
+      const before = graphicById(withRectangle, targetId).data;
+      for (const fullAppearance of [false, true]) {
+        expect(copy(withRectangle, rectangleId, targetId, fullAppearance).data).toEqual(before);
+      }
+    });
+  });
+
   it("does not copy markers to or from the open retrosynthesis path", () => {
     const withReaction = insertNativeArtGraphicObject(
       createPhase4Document("Reaction Retro Eyedropper"),

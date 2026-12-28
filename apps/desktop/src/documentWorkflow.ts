@@ -8986,8 +8986,8 @@ export function applyGraphicObjectEyedropperToSelection(
       let nextData = object.data;
       if (
         (options.fullAppearance || target === "stroke") &&
-        graphicObjectSupportsMarkers(source) &&
-        graphicObjectSupportsMarkers(object)
+        eyedropperObjectCarriesArrowheads(source) &&
+        eyedropperObjectCarriesArrowheads(object)
       ) {
         nextData = { ...object.data };
         copyOptionalGraphicDataKey(nextData, source.data, "markerStart");
@@ -9008,6 +9008,16 @@ export function applyGraphicObjectEyedropperToSelection(
   );
 
   return patches.length > 0 ? applyPatches(document, patches, { now: phase4Timestamp }) : document;
+}
+
+/**
+ * Whether the style eyedropper may give or take arrowheads on this graphic: an open stroke that
+ * draws markers, stored as a "path" or as a straight "line" (older files and imported table rules).
+ * Local to the eyedropper on purpose: `graphicObjectSupportsMarkers` also gates the marker commands
+ * and accepts only "path".
+ */
+function eyedropperObjectCarriesArrowheads(object: GraphicObject): boolean {
+  return object.graphicKind === "line" || graphicObjectSupportsMarkers(object);
 }
 
 function copyOptionalGraphicDataKey<K extends keyof GraphicObjectData>(
