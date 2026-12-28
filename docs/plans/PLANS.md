@@ -288,11 +288,9 @@ and the assistant tools and local tool server with #192. This section holds only
 
 ## Still open
 
-- **Official catalog.** `org.chemdraft.assistant`, from its own repository, is not in the host's
-  plugin catalog, and its release URLs are not in `capabilities/plugin-updates.json`.
 - **Plugin release.** An Assistant plugin built for API 0.1.33 is still to be released from its own
   repository.
-- **Documentation and closeout.** The README and the agent skill do not describe the Assistant.
+- **Documentation and closeout.** The README does not describe the Assistant, and the agent skill only lists it.
 - **Linux x64 external tools.** Claude Code and Codex support is built for the `.deb` and AppImage;
   its automated checks run on Linux in CI, and only a hands-on test on a real Linux computer is still waiting.
 - **Hand checks.** Browser sign-in; Windows, all of it (the window; files in a request, also at 150%
