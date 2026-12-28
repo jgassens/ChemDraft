@@ -558,6 +558,8 @@ describe("a growth beside a double bond (B)", () => {
     for (const place of places) {
       const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[index]!.id, place, tools, settle: true, timeLimitMs: SLOW });
       if (result.status !== "grown") throw new Error(`hydrogen ${place}: ${result.reason}`);
+      // A model on the drawing's side needs no exchange.
+      expect(result.exchange).toBeUndefined();
       const reading = drawingStereo(rdkit, result.molecule);
       expect(reading.doubles.has(double)).toBe(stated);
       expect(reading.check(result.shape.drawn)).toBeUndefined();
@@ -590,11 +592,67 @@ describe("a growth beside a double bond (B)", () => {
     await growsEach(await workshopModel(tools, rdkit, "C/C=C/C"), 1, false);
   });
 
-  it("refuses, as chemistry, a new side the drawing can only show opposite to the model's", async () => {
+  it("refuses, as chemistry, a new side the drawing can only show opposite to the model's where a mark tells the two apart", async () => {
     // This model of 2-methylbut-2-ene has its two equal methyls the other way round from its drawing.
     const { molecule, shape } = await workshopModel(tools, rdkit, "CC(C)=CC");
-    const result = await growCarbon({ molecule, shape, tools, atomId: molecule.atoms[0]!.id });
+    const marked = (id: string) => id === molecule.atoms[2]!.id;
+    const result = await growCarbon({ molecule, shape, tools, atomId: molecule.atoms[0]!.id, marked });
     expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/^the model doesn't match the new drawing: .*double bond/) });
+  });
+});
+
+describe("two equal groups at a double bond the other way round from the drawing", () => {
+  /** The model of `smiles` made from its drawing with the two groups exchanged (`swap`), lifted flat and settled. */
+  const reversed = (smiles: string, swap: readonly number[]) => workshopModel(tools, rdkit, smiles, molecule => {
+    const [a, b] = [molecule.bonds[0]!.fromAtomId, molecule.bonds[0]!.toAtomId].map(id => molecule.atoms.find(atom => atom.id === id)!);
+    const scale = 1.5 / Math.hypot(a!.x - b!.x, a!.y - b!.y);
+    return Float64Array.from(swap.flatMap((j, i) => [molecule.atoms[j]!.x * scale, -molecule.atoms[j]!.y * scale, (i % 2) * 0.02]));
+  });
+
+  it.each([
+    ["CC(C)=CC", [2, 1, 0, 3, 4], [0, 2]],
+    ["CCC(CC)=CC", [4, 3, 2, 1, 0, 5, 6], [0, 1, 3, 4]],
+    ["C1CCCCC1=CC", [4, 3, 2, 1, 0, 5, 6, 7], [0, 1, 2, 3, 4]],
+    ["CC(C)=CCCC(C)=CCO", [2, 1, 0, 3, 4, 5, 6, 7, 8, 9, 10], [0, 2]],
+    ["CC(=O)C=C(C)C", [0, 1, 2, 3, 4, 6, 5], [5, 6]],
+    // Phorone: such an end on each side; a click exchanges at its own end only.
+    ["CC(C)=CC(=O)C=C(C)C", [2, 1, 0, 3, 4, 5, 6, 7, 9, 8], [0, 2, 8, 9]]
+  ] as const)("grows every hydrogen of both groups of %s, drawn on the model's side", LIMIT, async (smiles, swap, groups) => {
+    const { molecule, shape } = await reversed(smiles, swap);
+    const n = molecule.atoms.length;
+    const original = drawingStereo(rdkit, molecule);
+    // The other double bonds, read on atoms the exchange keeps: as they were in the model, by place.
+    const fixed = (i: number) => swap[i] === i;
+    const index = (id: string) => molecule.atoms.findIndex(atom => atom.id === id);
+    const near = (i: number) => molecule.bonds.flatMap(bond =>
+      index(bond.fromAtomId) === i ? [index(bond.toAtomId)] : index(bond.toAtomId) === i ? [index(bond.fromAtomId)] : []);
+    const others = molecule.bonds.filter(bond => bond.order === "double").flatMap(bond => {
+      const [a, b] = [index(bond.fromAtomId), index(bond.toAtomId)];
+      const [p, q] = [near(a).find(i => i !== b), near(b).find(i => i !== a)];
+      return p !== undefined && q !== undefined && [p, a, b, q].every(fixed) ? [[p, a, b, q]] : [];
+    });
+    for (const [place, parent] of shape.hydrogenParents.entries()) {
+      if (!(groups as readonly number[]).includes(parent)) continue;
+      const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[parent]!.id, place, tools, settle: true, timeLimitMs: SLOW });
+      if (result.status !== "grown") throw new Error(`${smiles} hydrogen ${place}: ${result.reason}`);
+      // Exchanged wherever the growth makes the bond E/Z; the ring's far atom keeps both groups alike.
+      expect(result.exchange !== undefined, `hydrogen ${place}`).toBe(!fixed(parent));
+      const grownOn = molecule.atoms.findIndex(atom => result.molecule.bonds.some(bond =>
+        [bond.fromAtomId, bond.toAtomId].sort().join() === [atom.id, result.newAtomId].sort().join()));
+      expect(grownOn).toBe(swap[parent]);
+      // The new carbon stands where the clicked hydrogen stood, on the atom that holds the clicked one's place.
+      const from = at(shape.drawn, parent);
+      const toward = unit(sub(at(shape.hydrogens, place), from));
+      expect(at(result.shape.drawn, grownOn)).toEqual(from);
+      at(result.shape.drawn, n).forEach((value, k) => expect(value).toBeCloseTo(from[k]! + 1.5 * toward[k]!, 9));
+      // What RDKit reads from the new drawing is what the new model shows, and every side stated before still is.
+      const reading = drawingStereo(rdkit, result.molecule);
+      expect(reading.check(result.shape.drawn)).toBeUndefined();
+      expect(reading.check(result.settled!.drawn)).toBeUndefined();
+      if (result.exchange) expect(reading.doubles.size).toBe(original.doubles.size + 1);
+      for (const id of original.doubles) expect(reading.doubles.has(id)).toBe(true);
+      for (const four of others) expect(sameSide(result.settled!.drawn, four)).toBe(sameSide(shape.drawn, four));
+    }
   });
 });
 
