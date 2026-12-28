@@ -219,7 +219,7 @@ it.each([["outside", 3.5], ["ring", 1]] as const)("settles N-methyl beta-lactam 
   expect(departure(hardPull(s, shape, shape[which][0], 0.05, length), shape)).toBeLessThan(0.05);
 });
 
-it("settles the ring of a squaraine at release but leaves the pulled arm where it was", async () => {
+it("settles the ring of a squaraine at release without settling the pulled arm", async () => {
   const shape = squaraine("zwitterion", 17, true);
   const nitrogens = shape.input.molfile.split("\n").slice(4).flatMap((line, i) => line.slice(31, 34).trim() === "N" ? ["a" + (i + 1)] : []);
   const s = await opened(shape.input);
@@ -231,10 +231,14 @@ it("settles the ring of a squaraine at release but leaves the pulled arm where i
   const nitrogenHeight = (coords: Coords) => ringPlane(coords, shape.ring).height(nitrogen);
   // A slow pull of an arm's first carbon 3.5 Å along the ring normal, then a rest.
   s.send("beginDrag", { atomId: id });
-  for (let i = 1; i <= 50; i += 1) s.pull(id, along(c[id], ringPlane(c, shape.ring).normal, Math.min(3.5, i * 0.1)));
+  let pulled: Coords = c;
+  for (let i = 1; i <= 50; i += 1) pulled = s.pull(id, along(c[id], ringPlane(c, shape.ring).normal, Math.min(3.5, i * 0.1))).coords;
   const ended = s.send("endDrag", { atomId: id });
   const coords = checkRelease(ended);
   expect(departure(coords, shape)).toBeLessThan(0.05);
+  // The release moves the nitrogen about 0.61 Å from where the last pull left it, on the module and
+  // natively; extra rounds that may move every atom move it about 0.87 Å.
+  expect(distance(pulled[nitrogen], coords[nitrogen])).toBeLessThan(0.7);
   // A complete settle brings the arm's nitrogen back to the ring plane; the release leaves it about 1.3 Å out.
   expect(nitrogenHeight(coords)).toBeGreaterThan(0.5);
   settle(s);
@@ -259,7 +263,10 @@ it("keeps a pull that settling the ring area on would turn a held axis in", asyn
   const s = await opened(input());
   expect(s.created[0].result.unheldStereo).toEqual([]);
   const c = s.committed();
-  checkRelease(drag(s, "a4", c.a4, [0, 0, 1], 1).ended);
+  const { pulls, ended } = drag(s, "a4", c.a4, [0, 0, 1], 1);
+  // The 1 Å pull must really have moved a4 before the release.
+  expect(distance(c.a4, pulls.at(-1)!.coords.a4)).toBeGreaterThan(0.8);
+  checkRelease(ended);
 });
 
 it("relaxes an ordinary squarate session without keepSeed", async () => {
