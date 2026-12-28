@@ -227,8 +227,6 @@ export interface LiveModel3dEditor {
   hover(pointer: LiveModel3dPointer | undefined): void;
   /** What to draw in place of the model, through which topology, and whether it moves on by itself. */
   frame(now: number): { layout: Model3DLayout; topology: LiveTopology; moving: boolean } | undefined;
-  /** The topology of what `frame` would draw now, if anything. */
-  pictured(): LiveTopology | undefined;
   marks(layout: Model3DLayout): LiveModel3dEditMarks | undefined;
   /**
    * The molecule changed; `landed`: into the record this editor stored; `own`: only into a record this model stored
@@ -829,10 +827,8 @@ export class LiveModel3d {
       this.release(pointer.pointerId);
     }
     if ((pointer.button ?? 0) !== 0) return undefined;
-    // An editor's press is read in the frame on the screen. None drawn yet, or one whose atoms are in another order
-    // than what would be drawn now (an edit's first picture, a landing, an Undo): what waits is drawn first, so that
-    // the editor can read in it which way the new bond goes.
-    if (this.editor && (!this.onScreen || !sameAtoms(this.onScreen.atoms, this.numberingNow()))) this.drawNow();
+    // Read the press in the frame on the screen, even when a different picture is waiting.
+    if (this.editor && !this.onScreen) this.drawNow();
     const part = this.hitTest(pointer);
     if (!part) return undefined;
     const opening = this.phase === "opening" || this.phase === "settling";
@@ -2114,11 +2110,6 @@ export class LiveModel3d {
     return moving;
   }
 
-  /** The record atoms the next frame would be drawn through: the editor's picture's, or the model's. */
-  private numberingNow(): readonly Model3dAtom[] | undefined {
-    return ((!this.morph && this.phase === "rest" ? this.editor?.pictured() : undefined) ?? this.model?.topology)?.atoms;
-  }
-
   private picture(layout: Model3DLayout): LiveModel3dPicture {
     const px = this.px();
     const gesture = this.gesture;
@@ -2443,8 +2434,8 @@ function previewsKept(
 }
 
 /** The same record atoms in the same order: a layout drawn through one reads the same through the other. */
-export function sameAtoms(a: readonly Model3dAtom[] | undefined, b: readonly Model3dAtom[] | undefined): boolean {
+export function sameAtoms(a: readonly Model3dAtom[], b: readonly Model3dAtom[]): boolean {
   if (a === b) return true;
-  return !!a && !!b && a.length === b.length &&
+  return a.length === b.length &&
     a.every((atom, i) => atom.id === b[i]!.id && atom.parent === b[i]!.parent && atom.element === b[i]!.element);
 }

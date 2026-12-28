@@ -116,13 +116,8 @@ const LONGER = [1.5, 2, 3];
 const SEARCH_MS = 50;
 
 type FlatGrowth = { molecule: MoleculeObject; newAtomId: string };
-type FlatResult = FlatGrowth | { reason: string };
 type Page = { width: number; height: number };
 export const NO_ROOM_ON_PAGE = "the page has no room left for the drawing";
-
-export function flatGrowth(molecule: MoleculeObject, atomId: string, page?: Page): FlatResult {
-  return flatChoices(molecule, atomId, page).next().value;
-}
 
 /**
  * The flat drawing with one new carbon at `atomId`, made by the app's own function (`1` with a growth plan, as a

@@ -64,9 +64,8 @@ interface Picture {
 
 interface Job { kind: EditKind; ticket: number; abort: AbortController; molecule: MoleculeObject; document: ChemDraftDocument; started: number; firstFrame?: number; framed: boolean }
 /**
- * A click, by name: the atom, and the added hydrogen whose place it takes (by its index among the added hydrogens of
- * the record atoms `on` of the frame it was made on, which only a landed edit changes, `renumber`; the atom's default
- * place when left out).
+ * The atom by id and, when chosen, the hydrogen's index among the added hydrogens of `on`: the frame for a direct
+ * hit, the editor's view for a direction. A landed edit carries the index forward (`renumber`).
  */
 interface Click { atomId: string; hydrogen?: number; on: LiveTopology["atoms"] }
 interface Drag {
@@ -86,10 +85,10 @@ interface Drag {
   shownSnap?: number;
 }
 /** `atom`: what the press hit in the frame on the screen, by name: a drawn atom, or one of its hydrogens. */
-interface Held { pointerId: number; press: LivePoint; latest: LivePoint; atom: { atomId: string; hydrogen: boolean }; click: Click; dragged: boolean; drag?: Drag | string }
+interface Held { press: LivePoint; atom: { atomId: string; hydrogen: boolean }; click: Click; dragged: boolean; drag?: Drag | string }
 /** A commit waiting for its record to come back in the molecule; `document`: the window's right after the commit. */
 interface Waiting { document?: ChemDraftDocument; follow: (click: Click) => Click }
-interface View { molecule: MoleculeObject; topology: LiveTopology; shape: LiveShape; layout: Model3DLayout; projection: Model3DProjection }
+interface View { molecule: MoleculeObject; topology: LiveTopology; shape: LiveShape; projection: Model3DProjection }
 
 const live = (shape: EditShape): LiveShape => ({ drawn: shape.drawn, hydrogens: shape.hydrogens, hydrogenParents: shape.hydrogenParents, hiddenHydrogens: [] });
 const edit = ({ drawn, hydrogens, hydrogenParents }: LiveShape): EditShape => ({ drawn, hydrogens, hydrogenParents });
@@ -126,7 +125,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     // A settle on the screen stops here, so that a drag starts from the shape it reached.
     this.host.stopSettling();
     const click = this.clickOf(hit, pointer);
-    this.held = { pointerId: pointer.pointerId, press: pointer, latest: pointer, dragged: false,
+    this.held = { press: pointer, dragged: false,
       atom: { atomId: hit.atomId, hydrogen: hit.hydrogen !== undefined },
       // On a frame still in the numbering before a commit that comes back, it follows into the new one.
       click: this.waiting ? this.waiting.follow(click) : click };
@@ -136,7 +135,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
   move(pointer: LiveModel3dPointer): void {
     const held = this.held;
     if (!held) return;
-    held.latest = pointer;
     if (!held.dragged && Math.hypot(pointer.x - held.press.x, pointer.y - held.press.y) / this.host.px() < EDIT_CLICK_PX) return;
     if (!held.dragged) {
       held.dragged = true;
@@ -236,10 +234,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
     this.base = undefined;
   }
 
-  pictured(): LiveTopology | undefined {
-    return this.picture?.topology;
-  }
-
   frame(now: number): { layout: Model3DLayout; topology: LiveTopology; moving: boolean } | undefined {
     // A click waiting for the model to be still: it is now. Not inside the frame being drawn.
     if (this.queue.length && !this.job && !this.waiting && this.host.atRest()) queueMicrotask(() => this.next());
@@ -279,9 +273,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (typeof drag === "object") return this.dragMarks(drag, layout);
     if (this.held || this.picture || this.job || !this.hovered) return undefined;
     const hit = this.host.hit(this.hovered);
-    const view = hit && this.view(layout);
-    if (!view || !sameAtoms(hit.frame.atoms, view.topology.atoms)) return undefined;
-    const click = this.clickOf(hit, this.hovered);
+    const view = hit && this.view();
+    if (!view || view.shape.hiddenHydrogens.length || !sameAtoms(hit.frame.atoms, view.topology.atoms)) return undefined;
+    const click = this.clickOf(hit, this.hovered, view);
     const index = view.molecule.atoms.findIndex(candidate => candidate.id === click.atomId);
     const h = placeIn(click, view);
     const drawn = drawnAt(layout, index);
@@ -318,15 +312,14 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (click) this.grow(click);
   }
 
-  private grow(waiting: Click): void {
+  private grow(click: Click): void {
     const begun = this.begin("grow");
     if (typeof begun === "string") {
-      if (begun === STILL_MOVING) return void this.queue.unshift(waiting);
-      this.queue = [];
-      return this.say(editStatus("grow", begun));
+      if (begun === STILL_MOVING) return void this.queue.unshift(click);
+      this.say(editStatus("grow", begun));
+      return this.next();
     }
     const { job, rest, camera } = begun;
-    const click = waiting;
     const index = rest.molecule.atoms.findIndex(atom => atom.id === click.atomId);
     if (index < 0) return this.refuse(job, editStatus("grow", "the atom is gone"));
     const names = { atom: nameOf(rest.molecule, index) };
@@ -378,38 +371,37 @@ export class LiveEdit3d implements LiveModel3dEditor {
     return follow;
   }
 
-  /**
-   * The atom and place a press on `hit` means: a hydrogen means its atom, in its place; away from an atom's middle, the
-   * open place nearest the pointer, read only where the model or picture the editor holds is numbered as the frame
-   * pressed (else the atom's default place).
-   */
-  private clickOf(hit: LiveModel3dHit, pointer: LivePoint): Click {
-    const { atomId, frame: { atoms: on } } = hit;
-    const index = on.findIndex(atom => atom.id === atomId);
+  /** Measure the press in the frame on screen. A direction chooses a place in the view the editor can read now. */
+  private clickOf(hit: LiveModel3dHit, pointer: LivePoint, view?: View): Click {
+    const { atomId, frame: { atoms: on, layout } } = hit;
+    const pressed = on.findIndex(atom => atom.id === atomId);
     if (hit.hydrogen !== undefined) {
-      // Its place where the drawn atoms come first, as in every record the editor reads (`sameAtoms` decides).
-      const record = on.flatMap((atom, i) => atom.parent === index ? [i] : [])[hit.hydrogen];
+      const record = on.flatMap((atom, i) => atom.parent === pressed ? [i] : [])[hit.hydrogen];
       return { atomId, on, ...(record === undefined ? {} : { hydrogen: record - on.filter(atom => atom.id !== undefined).length }) };
     }
-    const view = this.view(hit.frame.layout);
-    const drawn = view && sameAtoms(hit.frame.atoms, view.topology.atoms) ? drawnAt(view.layout, index) : undefined;
-    const off = drawn && { x: pointer.x - drawn.x, y: pointer.y - drawn.y };
-    let h: number | undefined;
-    if (view && drawn && off && Math.hypot(off.x, off.y) > NEAR_MIDDLE * drawn.radius) {
-      // The open place whose direction on the screen is nearest the pointer's. A hydrogen drawn is judged where it is
-      // drawn (an ease shows another shape than the one it eases to); one not drawn, by the shape.
-      const n = view.topology.drawnCount;
-      const full = whole(view.shape);
-      const middle = view.projection.project(point(at(full, index)));
-      const angle = (k: number) => {
-        const shown = view.layout.atoms.find(candidate => view.topology.engineAtom[Number(candidate.id)] === n + k);
-        const [from, to] = shown ? [drawn, shown] : [middle, view.projection.project(point(at(full, n + k)))];
-        const [x, y] = [to.x - from.x, to.y - from.y];
-        return (x * off.x + y * off.y) / (Math.hypot(x, y) * Math.hypot(off.x, off.y) || 1);
-      };
-      h = own(view.shape, index).sort((a, b) => angle(b) - angle(a))[0];
-    }
-    return { atomId, on, ...(h === undefined ? {} : { hydrogen: h }) };
+    const drawn = drawnAt(layout, pressed);
+    if (!drawn) return { atomId, on };
+    const dx = pointer.x - drawn.x, dy = pointer.y - drawn.y;
+    if (Math.hypot(dx, dy) <= NEAR_MIDDLE * drawn.radius) return { atomId, on };
+    view ??= this.view();
+    if (!view) return { atomId, on };
+    const { molecule, shape, topology, projection } = view;
+    const index = molecule.atoms.findIndex(atom => atom.id === atomId);
+    if (index < 0) return { atomId, on };
+    const full = whole(shape);
+    const project = (i: number) => projection.project(point(at(full, i)));
+    const middle = project(index);
+    // During an ease, use the drawn directions only if the frame numbers the hydrogens as the view does.
+    const shown = sameAtoms(on, topology.atoms) ? layout.atoms : undefined;
+    const score = (h: number) => {
+      const i = topology.drawnCount + h;
+      const hydrogen = shown?.find(atom => topology.engineAtom[Number(atom.id)] === i);
+      const [from, to] = hydrogen ? [drawn, hydrogen] : [middle, project(i)];
+      const [x, y] = [to.x - from.x, to.y - from.y];
+      return (x * dx + y * dy) / (Math.hypot(x, y) || 1);
+    };
+    const hydrogen = own(shape, index).sort((a, b) => score(b) - score(a))[0];
+    return { atomId, on: topology.atoms, hydrogen };
   }
 
   // ── Drags: a moved atom, or a ring ───────────────────────────────────────
@@ -584,7 +576,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (rest.shape.hiddenHydrogens.length) return "a molecule with a typed label can't be edited in 3D yet";
     // Replacing by id would take the other object too.
     if (objectsWithId(this.base ?? this.options.document(), molecule.id) !== 1) return SAME_ID;
-    if (!storedInDrawingOrder(rest)) return OTHER_ORDER;
+    const problem = storedProblem(rest);
+    if (problem) return problem;
     const camera = holdCamera(molecule, rest.record, { center: rest.center, rotation: rest.place.rotation,
       unitsPerAngstrom: rest.place.unitsPerAngstrom }, rest.paper, rest.layout);
     return camera ? { rest, camera } : "the model can't be held still on this page";
@@ -613,10 +606,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     return false;
   }
 
-  /**
-   * Nothing changes; a moved atom eases back from where it was let go. Clicks queued behind it go too: they were to
-   * start from its result; and so does a press held on its picture, a molecule that never came to be.
-   */
+  /** A refused growth leaves the molecule unchanged. Drop clicks on atoms that never came to be. */
   private refuse(job: Job | undefined, message: string | undefined, back = false): void {
     if (job && this.job === job) this.job = undefined;
     const picture = this.picture;
@@ -626,9 +616,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
       ...picture, molecule: picture.rest.molecule, topology: picture.rest.topology, shape: picture.rest.shape,
       back: { from: recordCoords(picture.shape, picture.topology), start: this.host.clock() }
     } : undefined;
-    this.queue = [];
+    this.queue = job?.kind === "grow" ? this.queue.filter(next => job.molecule.atoms.some(atom => atom.id === next.atomId)) : [];
     if (message) this.say(message);
     else this.host.redraw();
+    this.next();
     this.wantSpare();
   }
 
@@ -642,7 +633,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   /** A throw where none was meant: the edit ends with its reason, as a refusal does, and nothing is stored. */
   private failed(job: Job, kind: EditWordsKind, error: unknown): void {
-    if (this.job === job) this.refuse(job, editStatus(kind, messageOf(error)), kind !== "grow");
+    if (this.job !== job) return;
+    this.queue = [];
+    this.refuse(job, editStatus(kind, messageOf(error)), kind !== "grow");
   }
 
   /** A refusal, or why nothing could be done. */
@@ -705,8 +698,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const check = (final: ChemDraftDocument) => finalCheck(document, final, before, shift, change.declared, change.grownFrom);
     this.job = undefined;
     // What is remembered in the old numbering follows the hydrogens the edit takes, before the commit: the molecule
-    // may come back inside it. Not kept, the edit is refused: the held press is as it was, and the queue goes.
-    const { held } = this;
+    // may come back inside it. Not kept, the edit is refused: restore the press and queue.
+    const { held, queue } = this;
     const pressed = held?.click;
     const follow = this.renumber(rest.topology.atoms, record.atoms, change.gone ?? []);
     const waiting: Waiting = { follow };
@@ -723,6 +716,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (kept !== true) {
       this.host.land(undefined);
       this.waiting = undefined;
+      if (this.ticket === job.ticket) this.queue = queue;
       if (held && held === this.held && pressed) held.click = pressed;
       // A refusal the window gave has its own words already.
       return typeof kept === "string" ? notKept(kept) : this.refuse(job, undefined);
@@ -767,22 +761,15 @@ export class LiveEdit3d implements LiveModel3dEditor {
     return { ...rest.place, offset };
   }
 
-  /**
-   * The model as it is now and the camera it is drawn with: the picture's, or the model's own at rest; `layout`: as
-   * drawn now (an ease draws the model where it is not yet).
-   */
-  private view(layout?: Model3DLayout): View | undefined {
+  /** The picture's shape and camera, or the model's own at rest. */
+  private view(): View | undefined {
     const picture = this.picture;
-    if (picture) {
-      return { ...picture, layout: layout ?? layoutOf(picture, recordCoords(picture.shape, picture.topology)),
-        projection: cameraProjection(picture.camera, picture.rest.settings) };
-    }
-    // A record stored in another atom order is drawn in its own: its atoms can't be read through the drawing's order.
-    const atRest = this.host.atRest();
-    const rest = atRest && storedInDrawingOrder(atRest) ? atRest : undefined;
-    const camera = rest && holdCamera(rest.molecule, rest.record, { center: rest.center, rotation: rest.place.rotation,
+    if (picture) return { ...picture, projection: cameraProjection(picture.camera, picture.rest.settings) };
+    const rest = this.host.atRest();
+    if (!rest || storedProblem(rest)) return undefined;
+    const camera = holdCamera(rest.molecule, rest.record, { center: rest.center, rotation: rest.place.rotation,
       unitsPerAngstrom: rest.place.unitsPerAngstrom }, rest.paper, rest.layout);
-    return rest && camera ? { ...rest, ...(layout ? { layout } : {}), projection: cameraProjection(camera, rest.settings) } : undefined;
+    return camera ? { ...rest, projection: cameraProjection(camera, rest.settings) } : undefined;
   }
 }
 
@@ -828,6 +815,7 @@ function withObject(document: ChemDraftDocument, molecule: MoleculeObject): Chem
 
 const STILL_MOVING = "the 3D model is still moving: try again when it is still";
 const SAME_ID = "another object in the document has the same id as this molecule";
+const OTHER_PARENT = "the stored model disagrees about which atom a hydrogen is bonded to";
 const OTHER_ORDER = "a 3D model stored with its atoms in another order can't be edited in 3D yet";
 
 function objectsWithId(document: ChemDraftDocument, id: string): number {
@@ -854,16 +842,16 @@ function holdsRecord(document: ChemDraftDocument, id: string, record: Model3dRec
   return read.status === "current" && sameRecord(read.model, record);
 }
 
-/**
- * The page draws a stored record at rest as it is, in its own atom order; the editor reads atoms through the order
- * the drawing gives (`liveTopology`). Only a record in that same order can be read so.
- */
-function storedInDrawingOrder(rest: LiveModel3dAtRest): boolean {
+/** The editor reads the drawing's atom order and hydrogen parents. The page draws the stored atoms and bonds. */
+function storedProblem(rest: LiveModel3dAtRest): string | undefined {
   const read = readModel3d(rest.molecule);
-  if (read.status !== "current") return true;
-  const [stored, mine] = [read.model.atoms, rest.topology.atoms];
-  return stored.length === mine.length && stored.every((atom, i) =>
-    atom.element === mine[i]!.element && atom.id === mine[i]!.id && atom.parent === mine[i]!.parent);
+  if (read.status !== "current") return undefined;
+  const { atoms, bonds } = read.model;
+  if (!sameAtoms(atoms, rest.topology.atoms)) return OTHER_ORDER;
+  for (const [a, b] of bonds) {
+    const [pa, pb] = [atoms[a]!.parent, atoms[b]!.parent];
+    if ((pa !== undefined && pa !== b) || (pb !== undefined && pb !== a)) return OTHER_PARENT;
+  }
 }
 
 /**

@@ -11,10 +11,11 @@ import { coneShape, drawn, fakeTools } from "./editTestKit";
 import type { DrawingStereo } from "./drawingStereo";
 import { editStatus } from "./editWords";
 import { add, at, bondLength, cross, dihedral, dist, dot, editGraph, soundShape, turnSearch, sub, turnableBonds, unit, type Vec3 } from "./geometry";
-import { defaultGrowPlace, flatChoices, flatGrowth, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
+import { defaultGrowPlace, flatChoices, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
 import { farHalf, moveAtom } from "./moveAtom";
 import { snap, type SnapAtom } from "./snap";
 
+const flatGrowth = (...args: Parameters<typeof flatChoices>) => flatChoices(...args).next().value;
 const ethane = () => drawn([["C", 0, 0], ["C", 20, 0]], [[1, 2]]);
 const propane = () => drawn([["C", 0, 0], ["C", 17, -10], ["C", 34, 0]], [[1, 2], [2, 3]]);
 const butane = () => drawn([["C", 0, 0], ["C", 17, -10], ["C", 34, 0], ["C", 51, -10]], [[1, 2], [2, 3], [3, 4]]);

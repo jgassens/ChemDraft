@@ -14,7 +14,7 @@ import { fakeOpenPull, manualTime, recordingSurface, settle, type FakeSession } 
 import { model3dDrawingView } from "../view";
 import type { closeRing as CloseRing } from "./closeRing";
 import type { growCarbon as GrowCarbon } from "./growCarbon";
-import { fakeEngineTransport, sameSide } from "../../atomPull/atomPullTestKit";
+import { fakeEngineTransport, relabel, sameSide } from "../../atomPull/atomPullTestKit";
 import { coneShape, fakeTools } from "./editTestKit";
 import { defaultGrowPlace } from "./growCarbon";
 import { GROWN_NOTE } from "./editWords";
@@ -743,14 +743,85 @@ describe("the 3D editing try-out's editor", () => {
     }, 60_000);
 
     /** The model with every hydrogen drawn, so that a click can take one. */
-    async function withHydrogens() {
-      const t = await setup();
+    async function withHydrogens(molecule?: MoleculeObject) {
+      const t = await setup({ molecule });
       t.live.setSetting("hydrogens", "all");
       t.time.frame();
       t.w.sync();
       t.time.frame();
       return t;
     }
+
+    it("adds twice to the first atom when the same hydrogen is pressed again before the growth picture is painted", async () => {
+      const t = await withHydrogens();
+      const there = atom(t, 3);
+      expect(t.host.hit(pointer(there.x, there.y))).toMatchObject({ atomId: "a", hydrogen: 0 });
+      let prepared = false;
+      let finish!: () => void;
+      const wait = new Promise<void>(resolve => { finish = resolve; });
+      stub.growCarbon = async (input, actual) => {
+        const result = await actual({ ...input, onStart: start => { input.onStart?.(start); prepared = true; } });
+        await wait;
+        return result;
+      };
+      clickAt(t, there);
+      await undrawn(() => prepared);
+      clickAt(t, there);
+      finish();
+      await until(t, () => adds(t) === 1);
+      const first = t.w.molecule().atoms[3]!.id;
+      expect(bondTo(t)).toEqual([first, "a"]);
+      t.w.sync();
+      await until(t, () => adds(t) === 2);
+      expect(bondTo(t)).toEqual([t.w.molecule().atoms[4]!.id, "a"]);
+      expect(bondTo(t, first)).toEqual([first, "a"]);
+    }, 60_000);
+
+    it("adds at the end when a full carbon refuses the click ahead of it", async () => {
+      const molecule = chain(4);
+      molecule.atoms[3] = { ...molecule.atoms[3]!, element: "O", x: 126, y: 60 };
+      molecule.bonds[2] = { id: "bd", fromAtomId: "b", toAtomId: "d", order: "double" };
+      const t = await setup({ molecule });
+      click(t, 1);
+      click(t, 0);
+      expect(stub.growCalls).toHaveLength(1);
+      await idle(t);
+      expect(t.statuses).toContain("Can't add a carbon: this atom already has all its bonds.");
+      expect(adds(t), t.statuses.at(-1)).toBe(1);
+      expect(bondTo(t)).toEqual([t.w.molecule().atoms[4]!.id, "a"]);
+      expect(t.statuses.at(-1)).toBe("");
+    }, 60_000);
+
+    it("refuses a record with two hydrogen parents exchanged while their bonds stayed put", async () => {
+      const t = await withHydrogens();
+      const record = foreignRecord(t);
+      const a = record.atoms.findIndex(atom => atom.parent === 0);
+      const b = record.atoms.findIndex(atom => atom.parent === 1);
+      [record.atoms[a], record.atoms[b]] = [record.atoms[b]!, record.atoms[a]!];
+      expect(record.bonds).toContainEqual([0, a, "single"]);
+      expect(record.bonds).toContainEqual([1, b, "single"]);
+      t.w.store(record, "Elsewhere");
+      t.w.sync();
+      t.time.frame();
+      expect(readModel3d(t.w.molecule()).status).toBe("current");
+      const before = structuredClone(t.w.doc);
+      click(t, a);
+      await idle(t);
+      expect(adds(t)).toBe(0);
+      expect(t.w.doc).toEqual(before);
+      expect(t.statuses.at(-1)).toBe("Can't add a carbon: the stored model disagrees about which atom a hydrogen is bonded to.");
+    }, 60_000);
+
+    it("shows no growth arrow over a visible hydrogen on a model with a typed group", async () => {
+      const t = await withHydrogens(relabel(chain(3), { 0: "OMe" }));
+      expect(t.host.atRest()!.shape.hiddenHydrogens.length).toBeGreaterThan(0);
+      const there = atom(t, 3);
+      const hover = pointer(there.x, there.y);
+      expect(t.host.hit(hover)).toMatchObject({ atomId: "b", hydrogen: 0 });
+      t.live.hoverAt(hover);
+      t.time.frame();
+      expect(t.drawing.last()!.edit?.arrow).toBeUndefined();
+    }, 60_000);
 
     it("grows a queued click on the very hydrogen it was made on, after the edit ahead turned the model (1)", async () => {
       const t = await withHydrogens();
@@ -905,15 +976,26 @@ describe("the 3D editing try-out's editor", () => {
       expect(adds(t)).toBe(1);
     }, 60_000);
 
-    // A growth at the last atom shown and then dropped: by Esc, or refused. Right away, before the page draws again, a
-    // click on a hydrogen of the middle atom, not its default place: the page draws the model first, and that hydrogen
-    // grows.
-    it.each(["Esc", "a refusal"] as const)("grows a click made right after %s on the hydrogen under it (review 1)", async ending => {
-      const t = await withHydrogens();
+    // The visible atom can still be pressed when the editor has a different record. Aim off center toward
+    // the nondefault hydrogen in the editor's view, measuring the offset from the center still on screen.
+    function pressTowardHydrogen(t: T) {
       const rest = t.host.atRest()!;
-      const pressed = ownAtRest(t, 1).find(h => h !== defaultGrowPlace(rest.molecule, rest.shape, "b"))!;
-      expect(pressed).toBeDefined();
-      const there = atom(t, 3 + pressed);
+      const h = ownAtRest(t, 1).find(each => each !== defaultGrowPlace(rest.molecule, rest.shape, "b"))!;
+      const shown = t.drawing.last()!.atoms.find(atom => atom.id === "1")!;
+      const middle = rest.layout.atoms.find(atom => atom.id === "1")!;
+      const hydrogen = rest.layout.atoms.find(atom => rest.topology.engineAtom[Number(atom.id)] === rest.topology.drawnCount + h)!;
+      const dx = hydrogen.x - middle.x, dy = hydrogen.y - middle.y;
+      const scale = 0.5 * shown.radius / Math.hypot(dx, dy);
+      const at = pointer(shown.x + dx * scale, shown.y + dy * scale);
+      const hit = t.host.hit(at)!;
+      expect([hit.atomId, hit.hydrogen]).toEqual(["b", undefined]);
+      expect(hit.frame.atoms.length).not.toBe(rest.topology.atoms.length);
+      clickAt(t, at);
+      return h;
+    }
+
+    it.each(["Esc", "a refusal"] as const)("takes the direction pressed on the still-visible carbon right after %s (review 1)", async ending => {
+      const t = await withHydrogens();
       let started = false;
       let go!: () => void;
       const held = new Promise<void>(resolve => { go = resolve; });
@@ -935,15 +1017,16 @@ describe("the 3D editing try-out's editor", () => {
         go();
         await undrawn(() => t.statuses.some(status => status.includes("refused for this test")));
       }
-      clickAt(t, there);
+      const pressed = pressTowardHydrogen(t);
       go();
       await until(t, () => adds(t) === 1);
       const call = stub.growCalls[1]!;
       expect(call.atomId).toBe("b");
       expect(call.place).toBe(pressed);
+      expect(bondTo(t)).toEqual([t.w.molecule().atoms[3]!.id, "b"]);
     }, 60_000);
 
-    it("grows a click made after two landings the page has not drawn on the hydrogen under it at the press (review 1)", async () => {
+    it("takes the direction pressed on the still-visible carbon after two unpainted landings (review 1)", async () => {
       const t = await withHydrogens();
       click(t, 0);
       click(t, 2);
@@ -951,19 +1034,14 @@ describe("the 3D editing try-out's editor", () => {
       t.w.sync();
       await undrawn(() => adds(t) === 2);
       t.w.sync();
-      // Past the landing's ease, the press draws the model as it is now.
       t.time.set(t.host.clock() + 10_000);
-      const rest = t.host.atRest()!;
-      expect(rest.molecule.atoms).toHaveLength(5);
-      const n = rest.topology.drawnCount;
-      const own = rest.shape.hydrogenParents.flatMap((parent, h) => parent === 1 ? [h] : []);
-      const pressed = own.find(h => h !== defaultGrowPlace(rest.molecule, rest.shape, "b"))!;
-      const shown = rest.layout.atoms.find(each => rest.topology.engineAtom[Number(each.id)] === n + pressed)!;
-      clickAt(t, shown);
+      expect(t.host.atRest()!.molecule.atoms).toHaveLength(5);
+      const pressed = pressTowardHydrogen(t);
       await until(t, () => adds(t) === 3);
       const call = stub.growCalls[2]!;
       expect(call.atomId).toBe("b");
       expect(call.place).toBe(pressed);
+      expect(bondTo(t)).toEqual([t.w.molecule().atoms[5]!.id, "b"]);
     }, 60_000);
 
     // The growth ahead keeps its shape turned half round x: easing in, the model is drawn far from where it goes.
