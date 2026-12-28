@@ -29,7 +29,7 @@
         "name": "ChemDraft",
         "applicationCategory": "ScientificApplication",
         "operatingSystem": "macOS, Windows, Linux",
-        "softwareVersion": "1.2.5",
+        "softwareVersion": "1.2.6",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
         "url": "https://chemdraft.ai/",
         "downloadUrl": "https://github.com/jgassens/ChemDraft/releases/latest",
@@ -103,24 +103,23 @@
         </div>
         <p class="hero-support"><a class="coffee-button" href="https://buymeacoffee.com/gassensmith" rel="noopener"><svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M17 11h1.5a2.5 2.5 0 0 1 0 5H16.5"/><path d="M8 3v3M12 3v3"/></svg><span>Buy me a coffee</span></a></p>
         <section class="release-highlights" aria-labelledby="release-highlights-title">
-          <p class="index-number">1.2.5</p>
+          <p class="index-number">1.2.6</p>
           <div>
-            <h2 id="release-highlights-title">New in 1.2.5</h2>
+            <h2 id="release-highlights-title">New in 1.2.6</h2>
             <ul>
-              <li><strong>Spin 3D is easier to turn.</strong> The area you grab to rotate is at least 48 px on screen, a drag of 300 px turns the molecule 90 degrees at any zoom, and Shift-drag rolls it. The selection handles are hidden while Spin 3D is open.</li>
-              <li><strong>Interactive 3D runs inside ChemDraft.</strong> It now uses a module built into the app instead of a separate helper program, and typed labels such as OH and NH2 are sent to it as those atoms.</li>
-              <li><strong>Radicals from SMILES.</strong> A single pasted SMILES with unpaired electrons, such as TEMPO, is drawn with radical dots instead of being refused.</li>
-              <li><strong>Deleting an atom removes its charge marks.</strong> Charge and radical marks that belong to a deleted atom go with it.</li>
-              <li><strong>Text boxes.</strong> The caret takes the style of the letter to its left, as in a word processor, Bold follows the caret and the selection, and a new text box wraps at the page margin.</li>
-              <li><strong>Steadier zoom.</strong> Wheel and pinch zoom no longer drift sideways, and zooming back out returns exactly.</li>
-              <li><strong>Benzene fusion explains itself.</strong> When a ring fused onto a bond cannot be a benzene, the status line says why.</li>
-              <li><strong>Held drags are safer.</strong> While you hold a drag, saving, autosave, export and plugin writes no longer commit the half-drawn result.</li>
-              <li><strong>Undo and the unsaved marker.</strong> After Undo or Redo, the unsaved marker is recomputed against the saved drawing.</li>
-              <li><strong>Windows toolbars stay on screen.</strong> Toolbars are refit to the screen after a Text size change, and Done stays on screen while you customize the Main toolbar.</li>
-              <li><strong>More fixes.</strong> On macOS, Cmd+A is ignored while a Save, Export or Open panel is open. Dragging a table column edge works while you type in a table cell, and a click on a toolbar button closes its own open flyout again.</li>
-              <li><strong>Also in 1.2:</strong> Keyboard preferences and a guided tour, wavy bonds for unknown stereochemistry, reaction conditions, name to structure, search by structure, CDX files, dropping pictures onto the canvas, zoom controls, 3D MOL paste that keeps stereochemistry, a Clean Up that keeps stereocenters, and an Intel Mac download.</li>
+              <li><strong>3D Workshop.</strong> Turn a selected drawing into a 3D model that stays on the page, next to the flat drawing or in its place. Drag an atom and the rest of the molecule follows. It replaces the Interactive 3D window.</li>
+              <li><strong>Pull atoms in Spin 3D.</strong> Drag an atom in Spin 3D and the rest of the molecule follows.</li>
+              <li><strong>Three kinds of dashed bond.</strong> Dative bonds, hydrogen bonds and a plain dashed bond are now separate bonds with their own tools, and all three are saved in your files and in CDXML.</li>
+              <li><strong>A new NMR window.</strong> Shift labels stand upright above the spectrum, each shows its splitting such as (d) or (t), and a menu switches between 1H, 13C, 19F and 31P.</li>
+              <li><strong>Spectra paste as editable objects.</strong> A copied NMR spectrum pastes into ChemDraft as curves, lines and text you can edit. Other programs still receive a picture.</li>
+              <li><strong>Tilted molecules keep their R/S.</strong> A stereocenter drawn with a wedge keeps its R or S in saved CDXML and CDX files after you tilt the drawing.</li>
+              <li><strong>Bonds stop before labels.</strong> The white outline around labels is gone, and every bond now ends before the letters and keeps a visible length.</li>
+              <li><strong>Files from other programs open at their own size.</strong> A CDXML or CDX file now brings its own bond length, line width, label font and size as the document style.</li>
+              <li><strong>Linux is no longer a beta.</strong> The .deb and AppImage ship with this release, and Linux now updates itself from inside ChemDraft.</li>
+              <li><strong>Smaller image recognition model.</strong> The recognition engine now downloads about 190 MB instead of about 1.1 GB.</li>
+              <li><strong>Also in 1.2:</strong> Radicals from SMILES, steadier zoom, keyboard preferences and a guided tour, wavy bonds for unknown stereochemistry, reaction conditions, name to structure, search by structure, CDX files, dropping pictures onto the canvas, zoom controls, 3D MOL paste that keeps stereochemistry, a Clean Up that keeps stereocenters, and an Intel Mac download.</li>
             </ul>
-            <a class="text-link" href="https://github.com/jgassens/ChemDraft/releases/tag/v1.2.5">See all changes</a>
+            <a class="text-link" href="https://github.com/jgassens/ChemDraft/releases/tag/v1.2.6">See all changes</a>
           </div>
         </section>
         <div class="action-line">
