@@ -1052,40 +1052,56 @@ describe("the 3D editing try-out's editor", () => {
   }, 60_000);
 
   describe("two equal groups the other way round from the drawing", () => {
-    /** 2-Methylbut-2-ene, `CC(C)=CC`, ids a to e: two methyls, a and c, on b, which is double bonded to d. */
-    const methylButene = (): MoleculeObject => {
-      const points = { a: [104, 70], b: [130, 85], c: [104, 100], d: [156, 85], e: [182, 70] } as const;
+    type End = { bond: string; end: string; roots: readonly [string, string]; other: string; next: string };
+    /** A molecule "m" of carbons by id, its bonds named by their ends, those in `doubles` double. */
+    const molecule = (points: Record<string, readonly [number, number]>, bonds: string[], doubles: string[]): MoleculeObject => {
+      const [xs, ys] = [0, 1].map(k => Object.values(points).map(point => point[k]!));
       return {
-        id: "m", x: 104, y: 70, width: 78, height: 30, rotation: 0, style: {}, type: "molecule", structureFormat: "molfile-v2000", structure: "",
+        id: "m", x: Math.min(...xs!), y: Math.min(...ys!), width: Math.max(...xs!) - Math.min(...xs!), height: Math.max(...ys!) - Math.min(...ys!),
+        rotation: 0, style: {}, type: "molecule", structureFormat: "molfile-v2000", structure: "",
         atoms: Object.entries(points).map(([id, [x, y]]) => ({ id, element: "C", x, y, formalCharge: 0 })),
-        bonds: [["a", "b"], ["b", "c"], ["b", "d"], ["d", "e"]].map(([from, to]) => ({
-          id: `${from}${to}`, fromAtomId: from!, toAtomId: to!, order: from === "b" && to === "d" ? "double" as const : "single" as const
-        })),
+        bonds: bonds.map(pair => ({ id: pair, fromAtomId: pair[0]!, toAtomId: pair[1]!, order: doubles.includes(pair) ? "double" as const : "single" as const })),
         superatoms: [], rGroups: []
       };
     };
-    /** The model with a and c the other way round from the drawing; every hydrogen drawn. */
-    async function reversed(options: { reverse?: boolean; others?: DocumentObject[] } = {}) {
+    /** 2-Methylbut-2-ene, `CC(C)=CC`: two methyls, a and c, on b, which is double bonded to d. */
+    const methylButene = () => molecule({ a: [104, 70], b: [130, 85], c: [104, 100], d: [156, 85], e: [182, 70] }, ["ab", "bc", "bd", "de"], ["bd"]);
+    const BUTENE: End[] = [{ bond: "bd", end: "b", roots: ["a", "c"], other: "d", next: "e" }];
+    /** 2,5-Dimethylhexa-2,4-diene, `CC(C)=CC=C(C)C`: such an end at b (a and c) and one at g (h and i). */
+    const diene = () => molecule({ a: [104, 100], b: [130, 85], c: [130, 55], d: [156, 100], f: [182, 85], g: [208, 100], h: [234, 85], i: [208, 130] },
+      ["ab", "bc", "bd", "df", "fg", "gh", "gi"], ["bd", "fg"]);
+    const DIENE: End[] = [...BUTENE.map(end => ({ ...end, next: "f" })), { bond: "fg", end: "g", roots: ["h", "i"], other: "f", next: "d" }];
+
+    /**
+     * The model with each end's two groups the other way round from the drawing (or not), every hydrogen drawn, and a
+     * stereo reading as RDKit's would be: an end whose two groups differ states its double bond's side, the drawing's.
+     */
+    async function reversed(make: () => MoleculeObject, ends: End[], options: { reverse?: boolean; others?: DocumentObject[] } = {}) {
+      const swapped = new Map(options.reverse === false ? [] : ends.flatMap(({ roots: [p, q] }) => [[p, q], [q, p]] as const));
       const t = await setup({
-        molecule: methylButene(), ...(options.others ? { others: options.others } : {}),
+        molecule: make(), ...(options.others ? { others: options.others } : {}),
         firstShape: asked => {
           const atoms = asked.molecule.atoms;
-          const swap = options.reverse === false ? [0, 1, 2, 3, 4] : [2, 1, 0, 3, 4];
-          return coneFirstShape({ molecule: { ...asked.molecule, atoms: atoms.map((atom, i) => ({ ...atom, x: atoms[swap[i]!]!.x, y: atoms[swap[i]!]!.y })) } });
+          return coneFirstShape({ molecule: { ...asked.molecule, atoms: atoms.map(each => {
+            const from = atoms.find(other => other.id === (swapped.get(each.id) ?? each.id))!;
+            return { ...each, x: from.x, y: from.y };
+          }) } });
         }
       });
-      // The drawing's stereo reading, as RDKit's would be: the new carbon on a or c makes b=d E/Z, and the drawing
-      // shows the side of that methyl's root.
-      t.tools.checkStereo = async molecule => {
-        const ids = molecule.atoms.map(atom => atom.id);
-        const added = molecule.bonds.find(bond => bond.fromAtomId === ids[5] || bond.toAtomId === ids[5]);
-        const root = added && ["a", "c"].find(id => id === added.fromAtomId || id === added.toAtomId);
-        const stated = new Set(root ? ["bd"] : []);
-        const ligands = [ids.indexOf(root ?? "a"), 1, 3, 4];
-        const flat = molecule.atoms.flatMap(atom => [atom.x, -atom.y, 0]);
+      t.tools.checkStereo = async drawing => {
+        const ids = drawing.atoms.map(each => each.id);
+        const degree = (id: string) => drawing.bonds.filter(bond => bond.fromAtomId === id || bond.toAtomId === id).length;
+        const flat = drawing.atoms.flatMap(each => [each.x, -each.y, 0]);
+        const sided = ends.flatMap(({ bond, end, roots: [p, q], other, next }) => degree(p) === degree(q) ? [] : [{
+          bond, ligands: [degree(p) > degree(q) ? p : q, end, other, next].map(id => ids.indexOf(id)), name: `C${ids.indexOf(end) + 1}=C${ids.indexOf(other) + 1}`
+        }]);
+        const stated = new Set(sided.map(each => each.bond));
         return {
           centers: new Set(), doubles: stated, possibleDoubles: () => stated,
-          check: drawn => root && sameSide(drawn, ligands) !== sameSide(flat, ligands) ? "the C2=C4 double bond would change its E/Z geometry" : undefined
+          check: drawn => {
+            const wrong = sided.find(each => sameSide(drawn, each.ligands) !== sameSide(flat, each.ligands));
+            return wrong && `the ${wrong.name} double bond would change its E/Z geometry`;
+          }
         };
       };
       t.live.setSetting("hydrogens", "all");
@@ -1102,14 +1118,28 @@ describe("the 3D editing try-out's editor", () => {
       const own = (atom: number) => rest.hydrogenParents.flatMap((parent, h) => parent === atom ? [h] : []);
       return { t, rest, own, results };
     }
-    const bondedTo = (molecule: MoleculeObject, id: string) => molecule.bonds.flatMap(bond =>
+    const bondedTo = (drawing: MoleculeObject, id: string) => drawing.bonds.flatMap(bond =>
       bond.fromAtomId === id ? [bond.toAtomId] : bond.toAtomId === id ? [bond.fromAtomId] : []);
-    const screen = (t: T) => [0, 1, 2, 3, 4].map(i => atom(t, i));
+    const screen = (t: T, count: number) => Array.from({ length: count }, (_, i) => atom(t, i));
+    /** The picture of a drawing: each line between two places, with its order. */
+    const lines = (drawing: MoleculeObject) => drawing.bonds.map(bond => {
+      const [p, q] = [bond.fromAtomId, bond.toAtomId].map(id => drawing.atoms.find(each => each.id === id)!).map(each => `${each.x},${each.y}`);
+      return `${[p, q].sort().join(" ")} ${bond.order}`;
+    }).sort();
+    /** The drawing `before` with the atoms of each pair in `pairs` in each other's flat place. */
+    const traded = (before: MoleculeObject, pairs: [string, string][]) => {
+      const other = new Map(pairs.flatMap(([p, q]) => [[p, q], [q, p]]));
+      return before.atoms.map(each => {
+        const from = before.atoms.find(candidate => candidate.id === (other.get(each.id) ?? each.id))!;
+        return [each.id, from.x, from.y];
+      });
+    };
 
-    it("grows the drawing's other methyl where the model's clicked one stands, and nothing moves on the screen", async () => {
-      const { t, rest, own, results } = await reversed();
+    it("grows the atom clicked, the drawing showing the model's side; only the new bond appears, and the model does not move", async () => {
+      const { t, rest, own, results } = await reversed(methylButene, BUTENE);
       const before = JSON.stringify(t.w.doc);
-      const shown = screen(t);
+      const drawing = t.w.molecule();
+      const shown = screen(t, 5);
       const h = own(0)[1]!;
       // The engine never takes a shape: the start is kept, and the model at rest is the picture until it lands.
       t.tools.transport = () => fakeEngineTransport({ startThrows: true }).transport;
@@ -1117,23 +1147,21 @@ describe("the 3D editing try-out's editor", () => {
       await until(t, () => adds(t) === 1);
       const result = results[0]!;
       if (result.status !== "grown") throw new Error(result.reason);
-      expect(result.exchange?.atoms).toEqual([2, 1, 0, 3, 4]);
+      expect(result.from?.atoms.map(each => [each.id, each.x, each.y])).toEqual(traded(drawing, [["a", "c"]]));
       const grown = t.w.molecule();
-      expect(bondedTo(grown, grown.atoms[5]!.id).sort()).toEqual(["c"]);
-      // The new carbon stands where the clicked hydrogen stood, on the atom that holds the clicked one's place.
-      expect(Array.from(result.shape.drawn.slice(6, 9))).toEqual(Array.from(rest.drawn.slice(0, 3)));
+      expect(bondedTo(grown, grown.atoms[5]!.id)).toEqual(["a"]);
+      // The model's numbering is its own: every old atom where it was, the new carbon where the clicked hydrogen stood.
+      expect(Array.from(result.shape.drawn.slice(0, 15))).toEqual(Array.from(rest.drawn));
       const toward = [0, 1, 2].map(k => rest.hydrogens[3 * h + k]! - rest.drawn[k]!);
       const length = Math.hypot(...toward);
       [0, 1, 2].forEach(k => expect(result.shape.drawn[15 + k]!).toBeCloseTo(rest.drawn[k]! + toward[k]! * 1.5 / length, 9));
+      // On the page a and c traded places, and the picture is the old one with one bond more.
+      expect(grown.atoms.slice(0, 5).map(each => [each.id, each.x, each.y])).toEqual(traded(drawing, [["a", "c"]]));
+      expect(lines({ ...grown, bonds: grown.bonds.slice(0, 4) })).toEqual(lines(drawing));
       t.w.sync();
       await idle(t, 5);
-      // The places on the screen: b, d and e where they were; c where the model's a was, a where its c was.
-      const after = screen(t);
-      for (const [i, j] of [[0, 2], [1, 1], [2, 0], [3, 3], [4, 4]] as const) {
-        // Within half a pixel, as after any growth (the model's middle and depth move with the new atom); the
-        // exchange taken the wrong way round would put a where c is, 30 pixels off.
-        expect(Math.hypot(after[i]!.x - shown[j]!.x, after[i]!.y - shown[j]!.y)).toBeLessThan(0.5);
-      }
+      // Within half a pixel, as after any growth (the model's middle and depth move with the new atom).
+      screen(t, 5).forEach((now, i) => expect(Math.hypot(now.x - shown[i]!.x, now.y - shown[i]!.y)).toBeLessThan(0.5));
       const stored = JSON.stringify(t.w.doc);
       t.w.undo();
       expect(JSON.stringify(t.w.doc)).toBe(before);
@@ -1141,9 +1169,9 @@ describe("the 3D editing try-out's editor", () => {
       expect(JSON.stringify(t.w.doc)).toBe(stored);
     }, 60_000);
 
-    it("draws the first picture of the exchanged growth with every old atom in its place", async () => {
-      const { t, own } = await reversed();
-      const shown = screen(t);
+    it("draws the first picture of the growth with every old atom in its place, and a click on it takes the atom it was made on", async () => {
+      const { t, own } = await reversed(methylButene, BUTENE);
+      const shown = screen(t, 5);
       let open!: () => void;
       const gate = new Promise<void>(resolve => { open = resolve; });
       let settling = false;
@@ -1162,25 +1190,30 @@ describe("the 3D editing try-out's editor", () => {
       };
       click(t, 5 + own(2)[0]!);
       await until(t, () => settling);
+      // A click on a, the moment the picture is set and before it is painted.
+      click(t, 0);
       t.time.frame();
-      const first = screen(t);
-      for (const [i, j] of [[0, 2], [1, 1], [2, 0], [3, 3], [4, 4]] as const) {
+      const first = screen(t, 5);
+      first.forEach((now, i) => {
         // The model at rest is drawn from its record, rounded to 4 decimals; the picture from the shape itself.
-        expect(first[i]!.x).toBeCloseTo(shown[j]!.x, 2);
-        expect(first[i]!.y).toBeCloseTo(shown[j]!.y, 2);
-      }
+        expect(now.x).toBeCloseTo(shown[i]!.x, 2);
+        expect(now.y).toBeCloseTo(shown[i]!.y, 2);
+      });
       open();
       await until(t, () => adds(t) === 1);
-      expect(bondedTo(t.w.molecule(), t.w.molecule().atoms[5]!.id)).toEqual(["a"]);
+      expect(bondedTo(t.w.molecule(), t.w.molecule().atoms[5]!.id)).toEqual(["c"]);
+      t.w.sync();
+      await until(t, () => adds(t) === 2);
+      expect(stub.growCalls[1]!.atomId).toBe("a");
     }, 60_000);
 
-    it("grows a click queued and a press held behind it on the very places they were made on", async () => {
+    it("grows a click queued and a press held around it on the very places they were made on", async () => {
       for (const kind of ["queued", "held"] as const) {
-        const { t, rest, own, results } = await reversed();
+        const { t, rest, own, results } = await reversed(methylButene, BUTENE);
         const gate = gateHydrogens(t);
         click(t, 5 + own(0)[0]!);
         await settle();
-        // Made on the model before the exchange: a hydrogen of its c, which a holds after it.
+        // Made on a hydrogen of c, the other methyl, before the drawing traded a and c.
         const later = own(2)[1]!;
         const there = atom(t, 5 + later);
         if (kind === "queued") click(t, 5 + later);
@@ -1195,28 +1228,71 @@ describe("the 3D editing try-out's editor", () => {
         await until(t, () => adds(t) === 2);
         const first = results[0]!;
         if (first.status !== "grown") throw new Error(first.reason);
+        expect(first.from).toBeDefined();
         const second = stub.growCalls[1]!;
-        expect(second.atomId).toBe("a");
-        expect(second.shape.hydrogenParents[second.place!]).toBe(0);
+        expect(second.atomId).toBe("c");
+        expect(second.shape.hydrogenParents[second.place!]).toBe(2);
         // The very place: in the shape the first growth started from, that hydrogen stood where the click was made.
         expect(Array.from(first.shape.hydrogens.slice(3 * second.place!, 3 * second.place! + 3)))
           .toEqual(Array.from(rest.hydrogens.slice(3 * later, 3 * later + 3)));
       }
     }, 60_000);
 
+    it("drags the atom pressed: the other group's, held around the growth or pressed after it", async () => {
+      for (const kind of ["held", "after"] as const) {
+        const { t, own } = await reversed(methylButene, BUTENE);
+        stub.moveAtom = goesBack;
+        const gate = gateHydrogens(t);
+        click(t, 5 + own(0)[0]!);
+        await settle();
+        const there = atom(t, 2);
+        if (kind === "held") expect(t.live.press(pointer(there.x, there.y))).toBe("held");
+        gate.open();
+        await until(t, () => adds(t) === 1);
+        t.w.sync();
+        await idle(t, 5);
+        if (kind === "after") {
+          const now = atom(t, 2);
+          expect(t.live.press(pointer(now.x, now.y))).toBe("held");
+        }
+        t.live.move(pointer(there.x - 40, there.y));
+        t.time.frame();
+        t.live.release(1, false, pointer(there.x - 40, there.y));
+        await until(t, () => stub.moveCalls.length === 1);
+        expect(stub.moveCalls[0]!.atomId, kind).toBe("c");
+      }
+    }, 60_000);
+
+    it("grows two such clicks in a row, one at each end, each on the atom clicked", async () => {
+      const { t, own, results } = await reversed(diene, DIENE);
+      const drawing = t.w.molecule();
+      click(t, 9 + own(0)[0]!);
+      await until(t, () => adds(t) === 1);
+      t.w.sync();
+      await idle(t, 5);
+      const next = t.host.atRest()!.shape;
+      click(t, 9 + next.hydrogenParents.findIndex(parent => parent === 6));
+      await until(t, () => adds(t) === 2);
+      expect(results.map(result => result.status === "grown" && result.from !== undefined)).toEqual([true, true]);
+      const grown = t.w.molecule();
+      expect([8, 9].map(i => bondedTo(grown, grown.atoms[i]!.id))).toEqual([["a"], ["h"]]);
+      expect(grown.atoms.slice(0, 8).map(each => [each.id, each.x, each.y])).toEqual(traded(drawing, [["a", "c"], ["h", "i"]]));
+      expect(lines({ ...grown, bonds: grown.bonds.slice(0, 7) })).toEqual(lines(drawing));
+    }, 60_000);
+
     it("grows an ordinary click as before, and does not exchange where a mark is on one of the two", async () => {
-      const plain = await reversed({ reverse: false });
+      const plain = await reversed(methylButene, BUTENE, { reverse: false });
       click(plain.t, 5 + plain.own(0)[0]!);
       await until(plain.t, () => adds(plain.t) === 1);
       expect(plain.results[0]).toMatchObject({ status: "grown" });
-      expect(plain.results[0]).not.toHaveProperty("exchange");
+      expect(plain.results[0]).not.toHaveProperty("from");
       expect(bondedTo(plain.t.w.molecule(), plain.t.w.molecule().atoms[5]!.id)).toEqual(["a"]);
 
       const mark: ElectronMarkObject = {
         id: "lp", type: "electron-mark", markKind: "lone-pair", anchor: { kind: "atom", objectId: "m", atomId: "c" },
         atomAssociation: "explicit", x: 92, y: 104, width: 12, height: 12, rotation: 0, style: {}
       };
-      const { t, own } = await reversed({ others: [mark] });
+      const { t, own } = await reversed(methylButene, BUTENE, { others: [mark] });
       click(t, 5 + own(0)[0]!);
       await until(t, () => t.statuses.some(status => status.startsWith("Can't add a carbon")));
       expect(t.statuses.at(-1)).toBe("Can't add a carbon: the drawing would show a double bond the other way round from the 3D model.");

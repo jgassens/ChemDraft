@@ -12,10 +12,10 @@ export interface DeclaredChange {
 /** Fields the app derives again with every edit: bounds, the stored chemical text and its summary. */
 const DERIVED = new Set(["x", "y", "width", "height", "structure", "structureFormat", "chemistry", "atoms", "bonds"]);
 
-/** Key order and keys holding undefined don't count. */
-const stable = (value: unknown): string => Array.isArray(value) ? `[${value.map(stable).join()}]`
+/** A value as text: key order and keys holding undefined don't count. */
+export const stable = (value: unknown): string => Array.isArray(value) ? `[${value.map(stable).join()}]`
   : value && typeof value === "object"
-    ? `{${Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => `${k}:${stable(v)}`).join()}}`
+    ? `{${Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => `${JSON.stringify(k)}:${stable(v)}`).join()}}`
     : String(JSON.stringify(value));
 const same = (a: unknown, b: unknown) => stable(a) === stable(b);
 

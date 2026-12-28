@@ -18,8 +18,8 @@ import { sameRecord, type LiveModel3dAtRest, type LiveModel3dEditHost, type Live
 import type { LiveModel3dEditMarks } from "../livePaint";
 import { closeRing, nearestHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
-import type { Exchange } from "./exchange";
 import { messageOf, whole, type EditShape, type EditTools } from "./editEngine";
+import { onlyExchanged, referredIn } from "./exchange";
 import { add, at, bondLength, norm, sub, unit, type Vec3 } from "./geometry";
 import { defaultGrowPlace, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
 import { cameraProjection, frozenLayout, holdCamera, type EditCamera } from "./liveEditView";
@@ -343,7 +343,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       tools: this.options.tools, signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs, settle: true,
       // A place whose drawing stays on the page comes first, then one that fits it once moved back whole.
       ...(page ? { page } : {}),
-      marked: markedIn(job.document, rest.molecule.id),
+      referred: referredIn(job.document, rest.molecule.id),
       onStart: start => {
         if (!this.current(job)) return;
         try {
@@ -357,14 +357,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
     }).then(result => {
       if (!this.current(job)) return;
       if (result.status === "refused") return this.refuse(job, editStatus("grow", result.reason, names));
-      // Two equal groups exchanged: the atom and hydrogen clicked are the counterparts now, in the same places.
-      const taken = place === undefined ? undefined : result.exchange ? result.exchange.hydrogens.indexOf(place) : place;
-      const grown = result.exchange ? rest.molecule.atoms[result.exchange.atoms.indexOf(index)]!.id : click.atomId;
       this.land(job, rest, {
         label: "Add atom in 3D", structure: true, molecule: result.molecule, shape: live(result.settled ?? result.shape),
-        from: live(result.shape), anchors: rest.molecule.atoms.map((_, i) => i), settleOn: result.settleOn, gone: taken === undefined ? [] : [taken],
-        ...(result.exchange ? { exchange: result.exchange } : {}),
-        declared: { addedCarbons: [result.newAtomId], addedBonds: [[grown, result.newAtomId]] },
+        from: live(result.shape), anchors: rest.molecule.atoms.map((_, i) => i), settleOn: result.settleOn, gone: place === undefined ? [] : [place],
+        declared: { addedCarbons: [result.newAtomId], addedBonds: [[click.atomId, result.newAtomId]] },
+        ...(result.from ? { grownFrom: result.from } : {}),
         ...(result.note ? { note: GROWN_NOTE[result.note] } : {})
       });
     }).catch(error => this.failed(job, "grow", error));
@@ -373,17 +370,14 @@ export class LiveEdit3d implements LiveModel3dEditor {
   /**
    * An edit landed that took the added hydrogens `gone` of the numbering `before`: the others keep their order, and a
    * new carbon's come after them. Every click remembered in `before`, queued or held, follows; one whose hydrogen went
-   * takes its atom's default place. After an `exchange` (which keeps every hydrogen's parent, so `sameNumbering` can't
-   * see it) a click first takes the counterpart that holds its place now.
+   * takes its atom's default place.
    */
-  private renumber(before: Numbering, after: Numbering, gone: readonly number[], exchange?: Exchange): (click: Click) => Click {
+  private renumber(before: Numbering, after: Numbering, gone: readonly number[]): (click: Click) => Click {
     const follow = (click: Click): Click => {
       if ("atom" in click || !sameNumbering(click.on, before)) return click;
-      const { hydrogen: was, atomId: id, ...rest } = click;
-      const hydrogen = was !== undefined && exchange ? exchange.hydrogens.indexOf(was) : was;
-      const atomId = exchange ? before.atoms[exchange.atoms.indexOf(before.atoms.indexOf(id))]! : id;
+      const { hydrogen, ...rest } = click;
       const kept = hydrogen === undefined || gone.includes(hydrogen) ? undefined : hydrogen - gone.filter(h => h < hydrogen).length;
-      return { ...rest, atomId, on: after, ...(kept === undefined ? {} : { hydrogen: kept }) };
+      return { ...rest, on: after, ...(kept === undefined ? {} : { hydrogen: kept }) };
     };
     this.queue = this.queue.map(follow);
     if (this.held?.click) this.held.click = follow(this.held.click);
@@ -666,10 +660,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private land(job: Job, rest: LiveModel3dAtRest, change: {
     label: string; structure: boolean; molecule: MoleculeObject; shape: LiveShape; from: LiveShape; anchors: number[];
     settleOn: boolean; declared: DeclaredChange; note?: string;
-    /** The added hydrogens of `rest` the edit took (in the exchanged numbering, after an exchange). */
+    /** The added hydrogens of `rest` the edit took. */
     gone?: readonly number[];
-    /** Two equal groups exchanged in `rest`'s numbering before the edit (`growCarbon`). */
-    exchange?: Exchange;
+    /** The drawing grown from, when not the document's: two equal groups exchanged in their flat places. */
+    grownFrom?: MoleculeObject;
   }): void {
     const { document, molecule: before } = job;
     const { label } = change;
@@ -694,7 +688,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
     try {
       const topology = liveTopology(molecule, change.shape, rest.place);
       from = recordCoords(change.from, topology);
-      // The anchors' mean place: an exchange of two equal groups only reorders them (every old atom is one).
       const place = this.landingPlace(molecule, topology, from, rest, change.anchors);
       const attached = attachModel3d(withObject(document, molecule), id, this.host.recordFor(molecule, change.shape, place))
         .pages.flatMap(candidate => candidate.objects).find(object => object.id === id) as MoleculeObject;
@@ -710,13 +703,13 @@ export class LiveEdit3d implements LiveModel3dEditor {
     // The ticket, right before the commit: Esc, Undo, another tool or any other change since the press drops it.
     if (!this.current(job)) return;
     if (this.options.document() !== document) return notKept("the document changed");
-    const check = (final: ChemDraftDocument) => finalCheck(document, final, before, shift, change.declared);
+    const check = (final: ChemDraftDocument) => finalCheck(document, final, before, shift, change.declared, change.grownFrom);
     this.job = undefined;
     // What is remembered in the old numbering follows the hydrogens the edit takes, before the commit: the molecule
     // may come back inside it. Not kept, the edit is refused: the held press is as it was, and the queue goes.
     const { held } = this;
     const pressed = held?.click;
-    const follow = this.renumber(numbering(before, rest.shape), numbering(change.molecule, change.shape), change.gone ?? [], change.exchange);
+    const follow = this.renumber(numbering(before, rest.shape), numbering(change.molecule, change.shape), change.gone ?? []);
     const waiting: Waiting = { record, id, follow };
     this.waiting = waiting;
     this.host.land({ record, from, settleOn: change.settleOn });
@@ -832,13 +825,6 @@ const STILL_MOVING = "the 3D model is still moving: try again when it is still";
 const SAME_ID = "another object in the document has the same id as this molecule";
 const OTHER_ORDER = "a 3D model stored with its atoms in another order can't be edited in 3D yet";
 
-/** Whether another object of `document` names an atom of the molecule `id` (a mark on it, say). */
-function markedIn(document: ChemDraftDocument, id: string): (atomId: string) => boolean {
-  let texts: string[] | undefined;
-  return atomId => (texts ??= document.pages.flatMap(page => page.objects).filter(object => object.id !== id)
-    .map(object => JSON.stringify(object)).filter(text => text.includes(`"${id}"`))).some(text => text.includes(`"${atomId}"`));
-}
-
 function objectsWithId(document: ChemDraftDocument, id: string): number {
   return document.pages.reduce((count, page) => count + page.objects.filter(object => object.id === id).length, 0);
 }
@@ -878,22 +864,25 @@ function storedInDrawingOrder(rest: LiveModel3dAtRest): boolean {
 /**
  * The final document, as it will be stored, holds the declared change and nothing else: the record reads back as
  * current, the molecule differs only as declared (and by the whole move onto the page), it is the only object with
- * its id, and every other object is as it was when the edit started.
+ * its id, and every other object is as it was when the edit started. A growth from another drawing (`grownFrom`) is
+ * compared with that one, which must differ from the document's in nothing but which atom stands where.
  */
 function finalCheck(document: ChemDraftDocument, final: ChemDraftDocument, before: MoleculeObject, shift: LivePoint,
-  declared: DeclaredChange): void {
+  declared: DeclaredChange, grownFrom?: MoleculeObject): void {
   if (objectsWithId(final, before.id) !== 1) throw new Error(SAME_ID);
   const after = final.pages.flatMap(page => page.objects).find(object => object.id === before.id);
   if (after?.type !== "molecule") throw new Error("the molecule would be gone");
   const read = readModel3d(after);
   if (read.status !== "current") throw new Error(`the 3D model would read back as ${read.status}`);
-  const old = new Map(before.atoms.map(atom => [atom.id, atom]));
+  const exchanged = grownFrom && onlyExchanged(before, grownFrom);
+  if (exchanged) throw new Error(`the edit would change more than it should: ${exchanged}`);
+  const old = new Map((grownFrom ?? before).atoms.map(atom => [atom.id, atom]));
   const unshifted = withoutModel3d({ ...after, atoms: after.atoms.map(atom => {
     const was = old.get(atom.id);
     const [x, y] = [atom.x - shift.x, atom.y - shift.y];
     return was && Math.abs(x - was.x) < 1e-9 && Math.abs(y - was.y) < 1e-9 ? { ...atom, x: was.x, y: was.y } : { ...atom, x, y };
   }) });
-  const reason = declaredChange(withoutModel3d(before), unshifted, declared);
+  const reason = declaredChange(withoutModel3d(grownFrom ?? before), unshifted, declared);
   if (reason) throw new Error(`the edit would change more than it should: ${reason}`);
   if (final.pages.length !== document.pages.length) throw new Error("the edit would change the pages");
   document.pages.forEach((page, p) => {

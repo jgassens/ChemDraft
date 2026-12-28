@@ -14,7 +14,7 @@ import { serializeEngine3dMolfile } from "../../engine3dSidecar";
 import { drawingChange, NEW_SIDE_UNSEEN } from "./drawingStereo";
 import { newAxis, openingEngine } from "./editInput";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
-import { equalGroupsExchange, exchanged, keepsEveryPlace, type Exchange } from "./exchange";
+import { equalGroupsExchanged } from "./exchange";
 import {
   budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, refused, split, stereoChange, whole, workerHydrogens,
   type EditShape, type EditTools, type EngineMolecule, type Refusal
@@ -42,8 +42,8 @@ export interface GrowCarbonInput {
   onStart?: (start: { molecule: MoleculeObject; shape: EditShape; newAtomId: string }) => void;
   /** The page: flat places whose drawing stays on it come first, then those that fit it once moved back whole. */
   page?: { width: number; height: number };
-  /** Something else in the document refers to the atom (a mark on it): two equal groups are not exchanged there. */
-  marked?: (atomId: string) => boolean;
+  /** Something else in the document refers to one of these atoms or bonds: two equal groups are not exchanged there. */
+  referred?: (atoms: ReadonlySet<string>, bonds: ReadonlySet<string>) => boolean;
 }
 
 /**
@@ -67,11 +67,8 @@ export type GrowCarbonResult =
     shape: EditShape;
     /** What is kept, when asked to settle: settled, or the start with the right chemistry the engine could not settle. */
     settled?: EditShape;
-    /**
-     * Two equal groups were exchanged in the model's numbering before it grew (`exchange.ts`): `shape` and `settled`
-     * are in that numbering, and the atom grown is the clicked one's counterpart.
-     */
-    exchange?: Exchange;
+    /** The drawing grown from, when not the input's: two equal groups exchanged in their flat places (`exchange.ts`). */
+    from?: MoleculeObject;
   }
   | Refusal;
 
@@ -305,25 +302,21 @@ const LAST_FRAMES = 16;
 const LOOK_BACK_MS = 30;
 const SEARCH_TOO_LONG = "finding a place for the new atom took too long";
 
-/** The model's own numbering, exchanged at two equal groups, to grow from. */
-type Swap = { exchange: Exchange; shape: EditShape; atomId: string; place: number };
-
 /**
- * Grows once. If every place failed, one of them because the drawing showed a double bond the new carbon makes E/Z
- * opposite to the model, and two equal groups at its end make that a matter of numbering, grows once more from the
- * model exchanged there, with every check again. The clicked hydrogen's place in space stays the one that grows.
+ * Grows once; if every place failed for the model's side at a double bond the new carbon makes E/Z, and two equal groups
+ * at its end make that a matter of where each is drawn, once more from the drawing with the two exchanged in their flat
+ * places (`exchange.ts`), every check again. The model, the atom and the hydrogen clicked are the same.
  */
 export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResult> {
   const first = await growOnce(input, true);
-  if (first.status === "grown" || !first.swap) return first.status === "grown" ? first : refused(first.reason);
-  const { exchange, ...from } = first.swap;
-  const second = await growOnce({ ...input, ...from }, false);
-  if (second.status === "grown") return { ...second, exchange };
-  // The exchanged model did not match the drawing: the first reason is the true one.
+  if (first.status === "grown" || !first.exchanged) return first.status === "grown" ? first : refused(first.reason);
+  const second = await growOnce({ ...input, molecule: first.exchanged }, false);
+  if (second.status === "grown") return { ...second, from: first.exchanged };
+  // The model did not match the exchanged drawing: the first reason is the true one.
   return refused(second.reason.startsWith("the model doesn't match the drawing") ? first.reason : second.reason);
 }
 
-async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<Extract<GrowCarbonResult, { status: "grown" }> | Refusal & { swap?: Swap }> {
+async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<Extract<GrowCarbonResult, { status: "grown" }> | Refusal & { exchanged?: MoleculeObject }> {
   const { molecule, shape, atomId, tools } = input;
   // RDKit's first load (begun when the editor was made) is not the click's time.
   await tools.loaded?.(input.signal);
@@ -378,9 +371,9 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
     while (!choice) {
       if (next.done) {
         const why = (reason === NEW_SIDE_UNSEEN ? mismatch : undefined) ?? reason ?? next.value.reason;
-        // A place refused for the model's side at a double bond the new carbon makes E/Z: perhaps only numbering.
-        const swap = mayExchange && mismatch && grownDoubles ? swapFor(molecule, before.graph, shape, index, place, mismatch, grownDoubles, input.marked) : undefined;
-        return { ...refused(why), ...(swap ? { swap } : {}) };
+        // A place refused for the model's side at a double bond the new carbon makes E/Z: perhaps only where each is drawn.
+        const exchanged = mayExchange && mismatch && grownDoubles ? exchangedFor(molecule, atomId, mismatch, grownDoubles, input.referred) : undefined;
+        return { ...refused(why), ...(exchanged ? { exchanged } : {}) };
       }
       const { molecule: grown, newAtomId } = next.value;
       const wrong = checkedEdit(molecule, grown, { addedCarbons: [newAtomId], addedBonds: [[atomId, newAtomId]] }) ??
@@ -524,20 +517,16 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
 }
 
 /**
- * The exchange that serves a growth refused for `why`, the model's side at a double bond that can be E/Z only through
- * the new carbon: the bond it names, with two equal groups at the end that holds the clicked atom.
+ * The drawing that serves a growth refused for `why`, the model's side at a double bond that can be E/Z only through
+ * the new carbon: the bond it names, with two equal groups at the end that holds the clicked atom exchanged.
  */
-function swapFor(molecule: MoleculeObject, graph: EditGraph, shape: EditShape, index: number, place: number, why: string,
-  doubles: { could: ReadonlySet<string>; can: ReadonlySet<string> }, marked?: (atomId: string) => boolean): Swap | undefined {
+function exchangedFor(molecule: MoleculeObject, atomId: string, why: string, doubles: { could: ReadonlySet<string>; can: ReadonlySet<string> },
+  referred?: GrowCarbonInput["referred"]): MoleculeObject | undefined {
   const named = /the (\S+)=(\S+) double bond would change/.exec(why);
   const name = (id: string) => { const i = molecule.atoms.findIndex(atom => atom.id === id); return `${molecule.atoms[i]!.element}${i + 1}`; };
   const bond = named && molecule.bonds.find(each => each.order === "double" && doubles.can.has(each.id) && !doubles.could.has(each.id) &&
     [name(each.fromAtomId), name(each.toAtomId)].sort().join() === [named[1], named[2]].sort().join());
-  const exchange = bond ? equalGroupsExchange(molecule, shape.hydrogenParents, bond.id, molecule.atoms[index]!.id, marked) : undefined;
-  if (!exchange || !keepsEveryPlace(graph, exchange)) return undefined;
-  return {
-    exchange, shape: exchanged(shape, exchange), atomId: molecule.atoms[exchange.atoms.indexOf(index)]!.id, place: exchange.hydrogens.indexOf(place)
-  };
+  return bond ? equalGroupsExchanged(molecule, bond.id, atomId, referred) : undefined;
 }
 
 /** Three hydrogens on the new carbon `c`, staggered against a neighbor of the atom `x` it is bonded to. */
