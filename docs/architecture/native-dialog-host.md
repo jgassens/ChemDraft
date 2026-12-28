@@ -239,6 +239,11 @@ attached. Native close/destroy is authoritative; the document's macOS hide-on-Cl
 dismisses dialogs. Quit dismisses registered sessions before asking for the final document flush.
 Late construction after owner close is discarded.
 
+WebView2's eyedropper can settle its web promise before Windows re-enables the Custom Color dialog
+and its document owner, so an internal close polls the disabled dialog for up to two seconds and an
+external close is refused meanwhile. At the deadline the dialog closes and the owner is explicitly
+re-enabled, preventing a destroyed picker window from leaving the document disabled.
+
 Dialogs share the floating toolbar level on macOS: normal level would always leave them behind
 toolbars regardless of focus. Reveal, retained-window reopen, and becoming key order the dialog
 front at that level. Windows uses relative `SetWindowPos` insertion above the highest visible

@@ -18,6 +18,7 @@ describe("CustomColorForm eyedropper", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     element.remove();
+    vi.useRealTimers();
   });
   const button = (text: string) => [...element.querySelectorAll("button")].find(item => item.textContent === text)!;
   const inputs = () => [...element.querySelectorAll<HTMLInputElement>("input")].map(input => input.value);
@@ -88,7 +89,7 @@ describe("CustomColorForm eyedropper", () => {
     await act(async () => settle({ status: "cancelled" }));
   });
 
-  it("Cancel abandons the pick and drops its late color", async () => {
+  it("Cancel on macOS closes at once, aborts the pick and drops its late color", async () => {
     let settle!: (outcome: PickColorOutcome) => void;
     let signal: AbortSignal | undefined;
     const cancel = vi.fn();
@@ -150,5 +151,74 @@ describe("CustomColorForm eyedropper", () => {
     expect(element.querySelector('[role="alert"]')?.textContent)
       .toBe("This version of Windows' web component has no eyedropper.");
     expect(inputs()).toEqual(["#111111"]);
+  });
+
+  it("Windows Esc-Esc aborts one pick and closes once only after it settles", async () => {
+    vi.useFakeTimers();
+    let settle!: (outcome: PickColorOutcome) => void;
+    let signal: AbortSignal | undefined;
+    const cancel = vi.fn();
+    await render({ platform: "windows", onCancel: cancel, pickColor: nextSignal => {
+      signal = nextSignal;
+      return new Promise<PickColorOutcome>(resolve => { settle = resolve; });
+    } });
+    await act(async () => button("Eyedropper").click());
+    await act(async () => {
+      const form = element.querySelector("form")!;
+      form.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      vi.advanceTimersByTime(80);
+      form.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(signal?.aborted).toBe(true);
+    expect(cancel).not.toHaveBeenCalled();
+    await act(async () => settle({ status: "cancelled" }));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await act(async () => element.querySelector("form")!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("Windows Ctrl+W waits for the aborted pick and sends one close", async () => {
+    let settle!: (outcome: PickColorOutcome) => void;
+    const cancel = vi.fn();
+    await render({ platform: "windows", onCancel: cancel,
+      pickColor: () => new Promise<PickColorOutcome>(resolve => { settle = resolve; }) });
+    await act(async () => button("Eyedropper").click());
+    await act(async () => {
+      const form = element.querySelector("form")!;
+      for (let repeat = 0; repeat < 2; repeat += 1) form.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(cancel).not.toHaveBeenCalled();
+    await act(async () => settle({ status: "picked", hex: "#ffffff" }));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(inputs()).toEqual(["#111111"]);
+  });
+
+  it("Windows Cancel closes after two seconds when the aborted pick never settles", async () => {
+    vi.useFakeTimers();
+    let settle!: (outcome: PickColorOutcome) => void;
+    let signal: AbortSignal | undefined;
+    const cancel = vi.fn();
+    await render({ platform: "windows", onCancel: cancel, pickColor: nextSignal => {
+      signal = nextSignal;
+      return new Promise<PickColorOutcome>(resolve => { settle = resolve; });
+    } });
+    await act(async () => button("Eyedropper").click());
+    await act(async () => {
+      button("Cancel").click();
+      button("Cancel").click();
+    });
+    expect(signal?.aborted).toBe(true);
+    expect(cancel).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(1999));
+    expect(cancel).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      button("Cancel").click();
+      settle({ status: "cancelled" });
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 });

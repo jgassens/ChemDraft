@@ -20,6 +20,8 @@ export function CustomColorForm({ initial, onSubmit, onCancel, onClear, onReady,
   const submitting = useRef(false);
   const composing = useRef(false);
   const activePick = useRef<{ abort: AbortController } | null>(null);
+  const closeRequested = useRef(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
@@ -31,6 +33,7 @@ export function CustomColorForm({ initial, onSubmit, onCancel, onClear, onReady,
     mounted.current = true;
     return () => {
       mounted.current = false;
+      if (closeTimer.current !== null) clearTimeout(closeTimer.current);
       activePick.current?.abort.abort();
       activePick.current = null;
     };
@@ -47,7 +50,26 @@ export function CustomColorForm({ initial, onSubmit, onCancel, onClear, onReady,
     eyedropper.current?.focus();
     return true;
   };
-  const cancel = () => { cancelPick(); onCancel(); };
+  const finishClose = () => {
+    if (!mounted.current) return;
+    if (closeTimer.current !== null) clearTimeout(closeTimer.current);
+    closeTimer.current = null;
+    activePick.current = null;
+    setPicking(false);
+    onCancel();
+  };
+  const cancel = () => {
+    if (closeRequested.current) return;
+    closeRequested.current = true;
+    const current = activePick.current;
+    if (platform === "windows" && current) {
+      current.abort.abort();
+      closeTimer.current = setTimeout(finishClose, 2000);
+      return;
+    }
+    cancelPick();
+    onCancel();
+  };
   const labels = mode === "Hex" ? ["Hex color"] : mode === "RGB" ? ["Red", "Green", "Blue"] : ["Cyan", "Magenta", "Yellow", "Black"];
   return <form ref={form} className="cd-page-size-form cd-dialog-fit cd-custom-color-form" aria-label="Custom Color" aria-busy={busy || picking}
     onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
@@ -56,7 +78,8 @@ export function CustomColorForm({ initial, onSubmit, onCancel, onClear, onReady,
       const modifier = platform === "macos" ? event.metaKey : event.ctrlKey;
       if (event.key === "Escape" || modifier && event.key.toLowerCase() === "w") {
         event.preventDefault(); event.stopPropagation();
-        if (event.key !== "Escape" || !cancelPick()) cancel();
+        if (event.key === "Escape" && activePick.current && platform !== "windows") cancelPick();
+        else cancel();
       }
       if (event.key === "F5" || modifier && event.key.toLowerCase() === "r") event.preventDefault();
     }} onSubmit={event => { event.preventDefault(); if (!parsed.ok || busy || picking || activePick.current || submitting.current || composing.current) return; submitting.current = true; onSubmit(parsed.hex); }}>
@@ -83,15 +106,21 @@ export function CustomColorForm({ initial, onSubmit, onCancel, onClear, onReady,
         catch { request = Promise.resolve({ status: "failed", message: "The system color picker could not be opened." }); }
         void request.then(outcome => {
           if (!mounted.current || activePick.current !== current) return;
+          if (closeTimer.current !== null) clearTimeout(closeTimer.current);
+          closeTimer.current = null;
           activePick.current = null;
           setPicking(false);
+          if (closeRequested.current) { onCancel(); return; }
           eyedropper.current?.focus();
           if (outcome.status === "picked") setValues(valuesFor(modeAtPick, outcome.hex));
           else if (outcome.status === "failed") setPickError(outcome.message);
         }, () => {
           if (!mounted.current || activePick.current !== current) return;
+          if (closeTimer.current !== null) clearTimeout(closeTimer.current);
+          closeTimer.current = null;
           activePick.current = null;
           setPicking(false);
+          if (closeRequested.current) { onCancel(); return; }
           eyedropper.current?.focus();
           setPickError("The system color picker could not be opened.");
         });

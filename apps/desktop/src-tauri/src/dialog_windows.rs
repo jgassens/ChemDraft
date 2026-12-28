@@ -1587,6 +1587,8 @@ struct Session {
     programmatic_position: Option<(i32, i32)>,
     pending_move: Option<(Instant, SavedPosition)>,
     content_fit: Option<MeasuredContent>,
+    #[cfg(windows)]
+    custom_color_close_started: Option<Instant>,
 }
 #[derive(Default)]
 struct Registry {
@@ -1968,6 +1970,8 @@ fn register(
             programmatic_position: None,
             pending_move: None,
             content_fit: None,
+            #[cfg(windows)]
+            custom_color_close_started: None,
         },
     );
     Ok((registration, true))
@@ -2549,7 +2553,146 @@ fn notify_closed(session: &Session, reason: &str) {
     closed.data = json!({"reason": reason});
     let _ = send_owner(session, super::MAIN_WINDOW_LABEL, &closed);
 }
+const CUSTOM_COLOR_CLOSE_LIMIT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CustomColorCloseDecision {
+    Close,
+    Refuse,
+    Wait,
+    CloseAndEnableOwner,
+}
+
+fn custom_color_close_decision(
+    external: bool,
+    disabled: bool,
+    elapsed: Duration,
+) -> CustomColorCloseDecision {
+    if !disabled {
+        CustomColorCloseDecision::Close
+    } else if external {
+        CustomColorCloseDecision::Refuse
+    } else if elapsed < CUSTOM_COLOR_CLOSE_LIMIT {
+        CustomColorCloseDecision::Wait
+    } else {
+        CustomColorCloseDecision::CloseAndEnableOwner
+    }
+}
+
+#[cfg(windows)]
+fn custom_color_window_disabled<R: Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    // SAFETY: the handle belongs to this live Tauri window and is used only for this query.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowEnabled(hwnd.0) == 0 }
+}
+
+fn custom_color_external_close_refused<R: Runtime>(_window: &tauri::Window<R>) -> bool {
+    let disabled = {
+        #[cfg(windows)]
+        {
+            _window
+                .app_handle()
+                .get_webview_window(_window.label())
+                .is_some_and(|window| custom_color_window_disabled(&window))
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    };
+    custom_color_close_decision(true, disabled, Duration::ZERO) == CustomColorCloseDecision::Refuse
+}
+
+#[cfg(windows)]
+fn defer_custom_color_close<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    host_id: &str,
+    reason: &str,
+) -> bool {
+    let label = {
+        let registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(session) = registry.sessions.get(host_id) else {
+            return false;
+        };
+        if session.snapshot.dialog_kind != "customColor" {
+            return false;
+        }
+        if session.custom_color_close_started.is_some() {
+            return true;
+        }
+        session.registration.window_label.clone()
+    };
+    let disabled = app
+        .get_webview_window(&label)
+        .is_some_and(|window| custom_color_window_disabled(&window));
+    if custom_color_close_decision(false, disabled, Duration::ZERO)
+        != CustomColorCloseDecision::Wait
+    {
+        return false;
+    }
+    {
+        let mut registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(session) = registry.sessions.get_mut(host_id) else {
+            return false;
+        };
+        if session.custom_color_close_started.is_some() {
+            return true;
+        }
+        session.custom_color_close_started = Some(Instant::now());
+    }
+    let app = app.clone();
+    let host_id = host_id.to_owned();
+    let reason = reason.to_owned();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(20));
+        let elapsed = {
+            let registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(session) = registry.sessions.get(&host_id) else {
+                return;
+            };
+            session
+                .custom_color_close_started
+                .map(|started| started.elapsed())
+                .unwrap_or(CUSTOM_COLOR_CLOSE_LIMIT)
+        };
+        let disabled = app
+            .get_webview_window(&label)
+            .is_some_and(|window| custom_color_window_disabled(&window));
+        match custom_color_close_decision(false, disabled, elapsed) {
+            CustomColorCloseDecision::Wait => {}
+            CustomColorCloseDecision::Close => {
+                close_session_now(&app, &host_id, &reason);
+                return;
+            }
+            CustomColorCloseDecision::CloseAndEnableOwner => {
+                close_session_now(&app, &host_id, &reason);
+                if let Some(owner) = app.get_webview_window(super::MAIN_WINDOW_LABEL) {
+                    if let Ok(hwnd) = owner.hwnd() {
+                        // SAFETY: after the bounded close, explicitly release the live document owner.
+                        unsafe {
+                            windows_sys::Win32::UI::WindowsAndMessaging::EnableWindow(hwnd.0, 1)
+                        };
+                    }
+                }
+                return;
+            }
+            CustomColorCloseDecision::Refuse => return,
+        }
+    });
+    true
+}
+
 fn close_session<R: Runtime>(app: &tauri::AppHandle<R>, host_id: &str, reason: &str) {
+    #[cfg(windows)]
+    if defer_custom_color_close(app, host_id, reason) {
+        return;
+    }
+    close_session_now(app, host_id, reason);
+}
+
+fn close_session_now<R: Runtime>(app: &tauri::AppHandle<R>, host_id: &str, reason: &str) {
     let session = REGISTRY
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -5068,6 +5211,12 @@ pub(crate) fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &Win
         }
         WindowEvent::Destroyed if window.label() == super::PREFERENCES_WINDOW_LABEL => {
             flush_preferences(window.app_handle(), PreferencesClose::Destroyed);
+        }
+        WindowEvent::CloseRequested { api, .. }
+            if window.label().starts_with("dialog-main-customColor-")
+                && custom_color_external_close_refused(window) =>
+        {
+            api.prevent_close();
         }
         WindowEvent::CloseRequested { api, .. }
             if window.label().starts_with("dialog-main-pageEnlargement-")
@@ -10927,6 +11076,42 @@ mod tests {
         assert!(reserve_action(session, &cancel).unwrap());
         update_snapshot(session, &off);
         assert_eq!(session.terminal_request.as_deref(), Some("cancel"));
+    }
+
+    #[test]
+    fn custom_color_close_decision_refuses_waits_and_recovers_the_owner() {
+        for external in [false, true] {
+            assert_eq!(
+                custom_color_close_decision(external, false, Duration::ZERO),
+                CustomColorCloseDecision::Close
+            );
+        }
+        for elapsed in [
+            Duration::ZERO,
+            Duration::from_millis(1999),
+            Duration::from_secs(2),
+        ] {
+            assert_eq!(
+                custom_color_close_decision(true, true, elapsed),
+                CustomColorCloseDecision::Refuse
+            );
+        }
+        for elapsed in [
+            Duration::ZERO,
+            Duration::from_millis(20),
+            Duration::from_millis(1999),
+        ] {
+            assert_eq!(
+                custom_color_close_decision(false, true, elapsed),
+                CustomColorCloseDecision::Wait
+            );
+        }
+        for elapsed in [Duration::from_secs(2), Duration::from_secs(3)] {
+            assert_eq!(
+                custom_color_close_decision(false, true, elapsed),
+                CustomColorCloseDecision::CloseAndEnableOwner
+            );
+        }
     }
 
     #[test]

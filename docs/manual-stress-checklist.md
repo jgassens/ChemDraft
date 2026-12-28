@@ -2417,8 +2417,11 @@ upload and drop, acknowledging the shared prompt fallback.
   Press Esc in the system magnifier and repeat after a failure: the fields stay unchanged; only
   the failure shows a message. Start a pick and close the dialog: no late color appears.
 - On Windows, repeat those checks with WebView2's eyedropper, including Esc, a double-click on
-  Eyedropper (one system picker), and Cancel while picking. On a WebView2 without the API, the
-  button remains visible and a click explains that this web component has no eyedropper.
+  Eyedropper (one system picker), and Cancel while picking. During separate picks, press Esc twice
+  about 80 ms apart, press Ctrl+W, and invoke Cancel through a screen reader. Each must abort the
+  pick and close the dialog once; after each closure, the drawing must take clicks. On a WebView2
+  without the API, the button remains visible and a click explains that this web component has no
+  eyedropper.
 - On Linux, repeat with the desktop portal on the available desktop/Wayland session. Cancel and
   failure leave the fields unchanged, and closing the dialog also dismisses the portal request.
   Verify no Screen Recording prompt appears. Where KDE reports a backend failure as a portal
