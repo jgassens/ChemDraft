@@ -231,3 +231,40 @@ The workflow verifies the exact returned filename set and requires a valid Authe
 each installer, so a configuration that omits the offline installer fails the signed run.
 
 The build stamp in `apps/desktop/src/MainWindow.tsx` is bumped so the build is identifiable; `scripts/ci/require-build-stamp-bump.sh` alone would not require it, since the only other change under `apps/desktop/src` is a test file.
+
+## Waiting for the old program file
+
+An in-app update could stop with "Error opening file for writing: ...\chemdraft.exe" (Abort/Retry/Ignore):
+4 of 20 updates from 1.2.5 to 1.2.6 candidates (3 of 15 per-user, 1 of 5 all-users). Measured: the file was still held
+0.93 s after ChemDraft exited and 0.32 s after its WebView2 processes were gone. The template's
+`CheckIfAppIsRunning` sleeps only 500 ms after closing the app, and not at all when the app has already
+left. What holds the file for that moment is not known (a virus scan and the Windows compatibility check
+are guesses); one Retry worked all four times.
+
+`NSIS_HOOK_PREINSTALL` therefore ends with `ChemDraftWaitForOldExe`. On a fresh install (no
+`$INSTDIR\${MAINBINARYNAME}.exe`) it does nothing, and it does nothing for a read-only program file
+either: that refuses `GENERIC_WRITE` for good, although NSIS clears the attribute itself before `File`
+overwrites it (the attributes are read first and the file is never changed). Otherwise it runs the
+template's `CheckIfAppIsRunning` first (the only place that can ask the user: OK/Cancel for an ordinary
+install over a running app, none for `/P` or `/S`; Cancel aborts before any waiting). If ChemDraft is
+started again during the wait, the template's own later check can ask a second time, or close it in `/P`
+and `/S`. Then it opens the file with `GENERIC_WRITE`, `OPEN_EXISTING` and sharing for read only (mask 1),
+exactly as `File` does, so the probe fails when `File` would. It never creates or truncates the file and
+closes the handle at once; the handle is open only for an instant. It probes every 250 ms and goes on
+after two successes in a row 100 ms apart, or when the file is gone. After 60 s no new try starts (the
+time is a point after which it stops trying, not an exact limit). Then `File` runs: if it still fails,
+NSIS shows its own Abort/Retry/Ignore box, but with `/S` NSIS 3.11 ignores the copy error and goes on, so
+the old program file can remain; that was so before this change. One line in the details list says what
+it waits for. The probe uses the installer's own token, so it is right for the per-user (unelevated) and
+all-users (administrator) installers alike. The uninstaller is unchanged.
+
+Tested on 2026-12-28 in a Windows 11 virtual machine, with installers built by CI from commit
+6cfc04dd7. With the fix, 0 of 20 updates from 1.2.5 showed the error box (15 per-user, 5 all-users). In 4
+of the 20 (3 per-user, 1 all-users) the installer showed its waiting line for about 0.4 s and went on by
+itself.
+
+Another test held the file open on purpose with another program (per-user). The installer waited 60.2 s
+without hanging, then NSIS showed its usual box. Retry while the file was still held brought the box
+back. Retry after the file was freed finished the update with the app intact.
+
+Still not known: what held the file in the ordinary updates.
