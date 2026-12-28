@@ -3643,7 +3643,10 @@ a resize at once, before the (!) appears: none is refused.
 - On a dark page, and with light bond colors, the ring, the dashed line and the pointer's hand are readable.
 - A metal complex: nothing lights up, the cursor shows turning, and the first press on an atom says why.
 - Open 3D Workshop while an atom is lit: Spin 3D ends first, and the Workshop model has its own box.
-- A browser without the 3D engine: no atom lights and no press pulls; Spin 3D turns and flattens.
+- A desktop build whose shell reports no 3D engine: no atom lights and no press pulls; Spin 3D turns and
+  flattens. A browser has no shell to ask, so atoms light on hover as usual; if the engine cannot start
+  there, the first press on an atom says pulling isn't available, and from then on no atom lights, the
+  cursor shows turning, and Spin 3D turns and flattens.
 
 ## Pictures of a stored 3D model (macOS, Windows and Linux)
 
