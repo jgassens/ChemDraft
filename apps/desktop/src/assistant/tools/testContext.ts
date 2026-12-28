@@ -4,6 +4,7 @@ import { createNativeTextObject, createSmilesMolecule } from "@chemdraft/documen
 import { pluginPermissions } from "@chemdraft/plugin-api";
 import type { AssistantToolContext } from "../AssistantToolContext";
 import { planDocumentPageFit } from "../../pageEnlargement";
+import { assistantLayout } from "../../plugins/assistantLayout";
 
 export function moleculeFixture(document: ChemDraftDocument): MoleculeObject {
   const molecule = createSmilesMolecule(document, { x: 250, y: 250 }, {
@@ -21,7 +22,7 @@ export function testContext(selected = true) {
   const selection = selected ? [molecule.id] : [];
   const context: AssistantToolContext = {
     plugin: { id: "org.chemdraft.assistant", name: "Assistant", permissions: [...pluginPermissions] },
-    tabId: "tab_pinned", getDocument: () => document, getSelectionAtSend: () => selection,
+    tabId: "tab_pinned", getDocument: () => document, getSelectionAtSend: () => selection, layout: assistantLayout,
     getViewportRect: vi.fn(() => ({ x: 0, y: 0, width: 600, height: 600 })),
     confirmPageGrowth: vi.fn(async () => false),
     planPageGrowth: (before, proposed) => planDocumentPageFit(before, proposed).growth,

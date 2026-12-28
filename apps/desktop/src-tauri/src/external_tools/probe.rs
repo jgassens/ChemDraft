@@ -1,14 +1,16 @@
 //! Platform-parameterized discovery and bounded CLI probes. Batch shims are never executable.
 use super::{
-    catalog::{AuthStatus, RenderedRun, ToolId, ToolSpec},
+    catalog::{parse_codex_models, AuthStatus, RenderedRun, ToolId, ToolModel, ToolSpec},
     codex_auth::CodexAuth,
     env::{self, ParentEnv},
-    run::{CaptureError, RunStatus, ToolRun},
+    pins::ToolPlatform,
+    program_cache::{self, ProgramCache, ReadBlock},
+    run::{CaptureError, CodexProcesses, RunExtras, RunStatus, ToolRun},
 };
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -16,19 +18,34 @@ use std::{
 pub enum ProbePlatform {
     MacOS,
     Windows,
+    Linux,
 }
 impl ProbePlatform {
     pub fn current() -> Self {
-        if cfg!(windows) {
-            Self::Windows
-        } else {
-            Self::MacOS
+        match std::env::consts::OS {
+            "macos" => Self::MacOS,
+            "windows" => Self::Windows,
+            "linux" => Self::Linux,
+            _ => Self::MacOS,
+        }
+    }
+    pub fn from_tool_platform(platform: ToolPlatform) -> Self {
+        match platform {
+            ToolPlatform::DarwinArm64 | ToolPlatform::DarwinX64 => Self::MacOS,
+            ToolPlatform::WindowsX64 => Self::Windows,
+            ToolPlatform::LinuxX64 => Self::Linux,
+        }
+    }
+    pub fn uses_login_shell_path(self) -> bool {
+        match self {
+            Self::MacOS | Self::Linux => true,
+            Self::Windows => false,
         }
     }
 }
 fn join(platform: ProbePlatform, base: &str, child: &str) -> PathBuf {
     match platform {
-        ProbePlatform::MacOS => Path::new(base).join(child),
+        ProbePlatform::MacOS | ProbePlatform::Linux => Path::new(base).join(child),
         ProbePlatform::Windows => PathBuf::from(format!(
             "{}\\{}",
             base.trim_end_matches(['\\', '/']),
@@ -51,6 +68,13 @@ pub fn candidate_dirs(
             join(platform, &home, ".codex/bin"),
             join(platform, &home, ".npm-global/bin"),
         ],
+        ProbePlatform::Linux => vec![
+            join(platform, &home, ".local/bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+            join(platform, &home, ".codex/bin"),
+            join(platform, &home, ".npm-global/bin"),
+        ],
         ProbePlatform::Windows => {
             let home = env::get(parent, "USERPROFILE").unwrap_or(&home);
             let mut dirs = vec![join(platform, home, ".local/bin")];
@@ -66,11 +90,12 @@ pub fn candidate_dirs(
             dirs
         }
     };
-    let tail = match platform {
-        ProbePlatform::MacOS => login_path,
-        ProbePlatform::Windows => env::get(parent, "PATH"),
+    let tails: Vec<Option<&str>> = match platform {
+        ProbePlatform::MacOS => vec![login_path],
+        ProbePlatform::Linux => vec![env::get(parent, "PATH"), login_path],
+        ProbePlatform::Windows => vec![env::get(parent, "PATH")],
     };
-    if let Some(tail) = tail {
+    for tail in tails.iter().flatten() {
         for dir in tail.split(if platform == ProbePlatform::Windows {
             ';'
         } else {
@@ -86,6 +111,8 @@ pub fn candidate_dirs(
             }
         }
     }
+    let appdirs = env::appimage_dirs(platform, parent);
+    dirs.retain(|path| !env::is_appimage_path(path, &appdirs));
     dirs
 }
 pub fn candidate_paths(
@@ -97,28 +124,31 @@ pub fn candidate_paths(
 ) -> Vec<PathBuf> {
     let mut result = Vec::new();
     for dir in candidate_dirs(platform, home, parent, login_path) {
-        if platform == ProbePlatform::MacOS {
-            result.push(dir.join(tool.as_str()));
-            continue;
-        }
-        let mut extensions = vec![".exe".to_owned()];
-        for ext in env::get(parent, "PATHEXT")
-            .unwrap_or(".EXE;.COM;.CMD;.BAT")
-            .split(';')
-        {
-            let ext = ext.to_ascii_lowercase();
-            if [".exe", ".com", ".cmd", ".bat"].contains(&ext.as_str())
-                && !extensions.contains(&ext)
-            {
-                extensions.push(ext);
+        match platform {
+            ProbePlatform::MacOS | ProbePlatform::Linux => {
+                result.push(dir.join(tool.as_str()));
             }
-        }
-        for ext in extensions {
-            result.push(join(
-                platform,
-                &dir.to_string_lossy(),
-                &format!("{}{ext}", tool.as_str()),
-            ));
+            ProbePlatform::Windows => {
+                let mut extensions = vec![".exe".to_owned()];
+                for ext in env::get(parent, "PATHEXT")
+                    .unwrap_or(".EXE;.COM;.CMD;.BAT")
+                    .split(';')
+                {
+                    let ext = ext.to_ascii_lowercase();
+                    if [".exe", ".com", ".cmd", ".bat"].contains(&ext.as_str())
+                        && !extensions.contains(&ext)
+                    {
+                        extensions.push(ext);
+                    }
+                }
+                for ext in extensions {
+                    result.push(join(
+                        platform,
+                        &dir.to_string_lossy(),
+                        &format!("{}{ext}", tool.as_str()),
+                    ));
+                }
+            }
         }
     }
     result
@@ -163,17 +193,18 @@ pub struct LoginShellPath {
     captured: Mutex<Option<Result<String, String>>>,
 }
 impl LoginShellPath {
-    pub fn capture(
+    pub(super) fn capture(
         &self,
         shell: &Path,
         parent: &ParentEnv,
         run_dir: &Path,
+        processes: Option<&Arc<CodexProcesses>>,
     ) -> Result<String, String> {
         let mut captured = self.captured.lock().unwrap();
         if let Some(value) = captured.as_ref() {
             return value.clone();
         }
-        let result = execute(
+        let result = execute_tracked(
             shell,
             &["-l", "-c", "printf '\\n__CHEMDRAFT_PATH__%s\\n' \"$PATH\""],
             parent,
@@ -181,6 +212,7 @@ impl LoginShellPath {
             false,
             super::run::supervision_limit(Duration::from_secs(5)),
             64 * 1024,
+            processes,
         )
         .and_then(|output| parse_login_shell_path(&output.stdout));
         *captured = Some(result.clone());
@@ -198,7 +230,166 @@ pub struct ProbeResult {
 pub struct ProbeCache {
     entries: Mutex<ProbeEntries>,
     pub login_path: LoginShellPath,
+    pub models: ModelCatalogCache,
+    pub features: super::feature_probe::FeatureCatalogCache,
 }
+
+pub(super) const CODEX_MODEL_FIRST_WAIT: Duration = Duration::from_secs(2);
+const CODEX_MODEL_TIMEOUT: Duration = Duration::from_secs(10);
+/// `codex debug models --bundled` prints its whole catalog as one line of JSON: about 0.5 MB in
+/// 0.163.0 and 1 MB in 0.179.0. Its standard output is read whole, up to this, apart from the line
+/// buffer of every other run.
+pub(super) const CODEX_MODEL_OUTPUT_CAP: usize = 8 * 1024 * 1024;
+/// Standard error of the catalog probe keeps the ordinary probe bound.
+const CODEX_MODEL_STDERR_CAP: usize = 64 * 1024;
+
+/// What a status says about the catalog. `pending` is true only while the catalog is still being
+/// read, so that a later status may have models; the status carries it as `modelsPending`, which the
+/// desktop controller removes before a status reaches a plugin.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct CatalogAnswer {
+    pub models: Option<Vec<ToolModel>>,
+    pub pending: bool,
+}
+/// Why a catalog or feature list could not be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CatalogFailure {
+    Start,
+    OutputLimit,
+    Stopped,
+    /// Ended by a signal or a crash: tried again on a refresh.
+    Crashed,
+    Unreadable,
+}
+/// Unlike the short health-probe cache, an answered catalog lives until the executable changes
+/// ([`ProgramCache`]). An answer of `None` means the program has no such command.
+#[derive(Clone, Default)]
+pub struct ModelCatalogCache {
+    cache: ProgramCache<Option<Vec<ToolModel>>>,
+    /// A test's replacement for the status's wait.
+    #[cfg(test)]
+    first_wait: Arc<Mutex<Option<Duration>>>,
+}
+impl ModelCatalogCache {
+    /// How long a status waits for a catalog it finds still being read. Production waits
+    /// [`CODEX_MODEL_FIRST_WAIT`]; tests get the one-minute hang guard (`run::supervision_limit`)
+    /// unless they set their own, so that no test depends on a quick machine.
+    pub(super) fn first_wait(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(wait) = *self.first_wait.lock().unwrap() {
+            return wait;
+        }
+        super::run::supervision_limit(CODEX_MODEL_FIRST_WAIT)
+    }
+    #[cfg(test)]
+    pub(super) fn set_first_wait(&self, wait: Duration) {
+        *self.first_wait.lock().unwrap() = Some(wait);
+    }
+    /// How many programs have a catalog entry.
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.cache.len()
+    }
+    /// The catalog of `program`: started when the program file is new or changed, or with
+    /// `refresh` after a failure, and waited for at most `wait`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn codex_models(
+        &self,
+        program: &Path,
+        parent: &ParentEnv,
+        run_dir: &Path,
+        managed: bool,
+        codex_auth: Option<&CodexAuth>,
+        refresh: bool,
+        wait: Duration,
+    ) -> CatalogAnswer {
+        let answer = self.cache.read(
+            program,
+            managed,
+            refresh,
+            wait,
+            || start_catalog(program, parent, run_dir, managed, codex_auth),
+            finish_catalog,
+        );
+        CatalogAnswer {
+            models: answer.value.flatten(),
+            pending: answer.pending,
+        }
+    }
+}
+impl ProbeCache {
+    /// Blocks reads of the managed Codex copy, the model catalog's and the feature list's, ends
+    /// those running and waits for them. An install, update or removal holds the returned block
+    /// until it is over, failed or not; reads may start again when it is dropped.
+    pub(super) fn block_managed_reads(&self) -> Result<ReadBlock, String> {
+        program_cache::block_and_stop([
+            self.models.cache.block_managed(),
+            self.features.block_managed(),
+        ])
+    }
+}
+
+/// Starts `codex debug models --bundled`, whose standard output is read whole (see
+/// [`CODEX_MODEL_OUTPUT_CAP`]).
+pub(super) fn start_catalog(
+    program: &Path,
+    parent: &ParentEnv,
+    run_dir: &Path,
+    managed: bool,
+    codex_auth: Option<&CodexAuth>,
+) -> Result<Arc<ToolRun>, CatalogFailure> {
+    let environment = env::child_env(ProbePlatform::current(), parent, program, run_dir, managed);
+    ToolRun::spawn_bound(
+        RenderedRun {
+            program: program.to_owned(),
+            args: ["debug", "models", "--bundled"].map(String::from).to_vec(),
+            env: Vec::new(),
+            stdin: None,
+        },
+        run_dir,
+        &environment,
+        super::run::supervision_limit(CODEX_MODEL_TIMEOUT),
+        None,
+        codex_auth.cloned(),
+        RunExtras {
+            whole_stdout: Some(CODEX_MODEL_OUTPUT_CAP),
+            ..RunExtras::default()
+        },
+    )
+    .map_err(|_| CatalogFailure::Start)
+}
+
+/// Waits for a catalog run and reads it: `Ok(None)` for a program without the command, which only a
+/// normal exit with a non-zero code means. A signal or crash is a failed read that a refresh tries
+/// again. The catalog can hold long instructions; it is parsed here, released at once and never
+/// logged or returned.
+pub(super) fn finish_catalog(run: &ToolRun) -> Result<Option<Vec<ToolModel>>, CatalogFailure> {
+    let captured = run.capture_output(CODEX_MODEL_STDERR_CAP, || false);
+    let stdout = run.take_whole_stdout();
+    let output = captured.map_err(|error| match error {
+        CaptureError::OutputLimit => CatalogFailure::OutputLimit,
+        CaptureError::Cancelled => CatalogFailure::Stopped,
+    })?;
+    match output.status {
+        RunStatus::Exited { code: Some(0), .. } => {
+            let models = String::from_utf8(stdout)
+                .ok()
+                .and_then(|text| parse_codex_models(&text));
+            models.map(Some).ok_or(CatalogFailure::Unreadable)
+        }
+        RunStatus::Exited { code, signal, .. }
+            if program_cache::crashed(code, signal, ProbePlatform::current()) =>
+        {
+            Err(CatalogFailure::Crashed)
+        }
+        RunStatus::Exited { .. } => Ok(None),
+        RunStatus::Killed { .. } => Err(CatalogFailure::Stopped),
+        RunStatus::Failed { .. } => Err(CatalogFailure::Start),
+        // Never expected after `capture_output`; a failed read, so the entry is never left reading.
+        RunStatus::Running => Err(CatalogFailure::Unreadable),
+    }
+}
+
 /// Probes are numbered as they begin, so one that began earlier never replaces a later one,
 /// whichever finishes last.
 #[derive(Default)]
@@ -270,6 +461,19 @@ pub(super) fn probe_tool(
     managed: bool,
     codex_auth: Option<&CodexAuth>,
 ) -> Result<ProbeResult, String> {
+    probe_tool_tracked(spec, path, parent, run_dir, managed, codex_auth, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn probe_tool_tracked(
+    spec: &ToolSpec,
+    path: &Path,
+    parent: &ParentEnv,
+    run_dir: &Path,
+    managed: bool,
+    codex_auth: Option<&CodexAuth>,
+    processes: Option<&Arc<CodexProcesses>>,
+) -> Result<ProbeResult, String> {
     #[cfg(test)]
     super::test_support::check_path(path)?;
     if matches!(
@@ -286,21 +490,7 @@ pub(super) fn probe_tool(
     if spec.tool == ToolId::Codex {
         require_codex_helper(path, ProbePlatform::current())?;
     }
-    let output = execute_in_home(
-        path,
-        spec.version_args,
-        (parent, codex_auth),
-        run_dir,
-        managed,
-        super::run::supervision_limit(Duration::from_secs(10)),
-        64 * 1024,
-    )?;
-    if output.code != Some(0) {
-        return Err("External tool --version failed.".into());
-    }
-    let version = spec
-        .parse_version(&output.stdout)
-        .ok_or("Unrecognized external tool version.")?;
+    let version = read_version(spec, path, parent, run_dir, managed, codex_auth, processes)?;
     if !spec.supports_version(&version) {
         return Err(format!(
             "{} requires version {} or later (found {version}).",
@@ -308,7 +498,7 @@ pub(super) fn probe_tool(
         ));
     }
     let ask = |args: &[&str]| {
-        execute_in_home(
+        execute_in_home_tracked(
             path,
             args,
             (parent, codex_auth),
@@ -316,6 +506,7 @@ pub(super) fn probe_tool(
             managed,
             super::run::supervision_limit(Duration::from_secs(15)),
             64 * 1024,
+            processes,
         )
         .map(|auth| spec.parse_auth(auth.code, &auth.stdout, &auth.stderr))
     };
@@ -335,9 +526,39 @@ pub(super) fn probe_tool(
     })
 }
 
+/// The version `path` reports for itself (`--version`), parsed. Also asked again by a run that
+/// falls back to the pinned feature list, so that the version is that of the file it starts.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn read_version(
+    spec: &ToolSpec,
+    path: &Path,
+    parent: &ParentEnv,
+    run_dir: &Path,
+    managed: bool,
+    codex_auth: Option<&CodexAuth>,
+    processes: Option<&Arc<CodexProcesses>>,
+) -> Result<String, String> {
+    let output = execute_in_home_tracked(
+        path,
+        spec.version_args,
+        (parent, codex_auth),
+        run_dir,
+        managed,
+        super::run::supervision_limit(Duration::from_secs(10)),
+        64 * 1024,
+        processes,
+    )?;
+    if output.code != Some(0) {
+        return Err("External tool --version failed.".into());
+    }
+    Ok(spec
+        .parse_version(&output.stdout)
+        .ok_or("Unrecognized external tool version.")?)
+}
+
 pub(super) fn codex_helper_name(platform: ProbePlatform) -> &'static str {
     match platform {
-        ProbePlatform::MacOS => "codex-code-mode-host",
+        ProbePlatform::MacOS | ProbePlatform::Linux => "codex-code-mode-host",
         ProbePlatform::Windows => "codex-code-mode-host.exe",
     }
 }
@@ -378,7 +599,21 @@ pub(super) fn execute(
     timeout: Duration,
     cap: usize,
 ) -> Result<ProbeOutput, String> {
-    execute_in_home(
+    execute_tracked(program, args, parent, run_dir, managed, timeout, cap, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn execute_tracked(
+    program: &Path,
+    args: &[&str],
+    parent: &ParentEnv,
+    run_dir: &Path,
+    managed: bool,
+    timeout: Duration,
+    cap: usize,
+    processes: Option<&Arc<CodexProcesses>>,
+) -> Result<ProbeOutput, String> {
+    execute_in_home_tracked(
         program,
         args,
         (parent, None),
@@ -386,9 +621,11 @@ pub(super) fn execute(
         managed,
         timeout,
         cap,
+        processes,
     )
 }
 
+#[cfg(test)]
 pub(super) fn execute_in_home(
     program: &Path,
     args: &[&str],
@@ -397,6 +634,20 @@ pub(super) fn execute_in_home(
     managed: bool,
     timeout: Duration,
     cap: usize,
+) -> Result<ProbeOutput, String> {
+    execute_in_home_tracked(program, args, home, run_dir, managed, timeout, cap, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn execute_in_home_tracked(
+    program: &Path,
+    args: &[&str],
+    home: (&ParentEnv, Option<&CodexAuth>),
+    run_dir: &Path,
+    managed: bool,
+    timeout: Duration,
+    cap: usize,
+    processes: Option<&Arc<CodexProcesses>>,
 ) -> Result<ProbeOutput, String> {
     let (parent, codex_auth) = home;
     let environment = env::child_env(ProbePlatform::current(), parent, program, run_dir, managed);
@@ -412,6 +663,7 @@ pub(super) fn execute_in_home(
         timeout,
         Some(cap),
         codex_auth.cloned(),
+        processes,
     )?;
     let output = run
         .capture_output(cap, || false)

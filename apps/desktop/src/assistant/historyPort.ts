@@ -50,6 +50,9 @@ export interface AssistantHistoryPort {
    *  committed after it changed an object the write acts on. */
   writeBase?(tabId: string): DocumentWriteBase | undefined;
   getViewportRect?(tabId: string): AssistantRect | undefined;
+  /** As `AssistantToolContext.getCoveredRects`: the active tab's page parts under floating windows, from the
+   *  native window reading; undefined for another tab, off the desktop, or when window positions are unknown. */
+  getCoveredRects?(tabId: string): Promise<AssistantRect[] | undefined>;
   read(tabId: string): ChemDraftDocument | undefined;
   /** Run the optional guard on the final normalized state, before recording any history. The guard carries
    *  the write's base (`guardWithWriteBase`). */

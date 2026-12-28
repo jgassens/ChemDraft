@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ASSISTANT_TOOLS, callAssistantTool, listAssistantTools } from "./assistantTools";
+import { ASSISTANT_TOOLS, assistantToolDefinitions, callAssistantTool, listAssistantTools } from "./assistantTools";
 import { toolJsonSchema, toolSchemas, type AssistantToolName } from "./tools/schemas";
 import { testContext } from "./tools/testContext";
 import { RESERVED_PLUGIN_OBJECT_IDS } from "../plugins/reservedObjectIds";
@@ -15,7 +15,8 @@ const validInputs: Record<AssistantToolName, unknown> = {
   insert_reaction: { reactants: ["CC"], products: ["CC"] }, insert_text: { text: "caption" },
   insert_table: { columns: [{ header: "Formula" }], rows: [["H2O"]] },
   edit_structure: { objectId: "mol", smiles: "CC" }, delete_objects: { objectIds: ["mol"] },
-  style_objects: { objectIds: ["mol"], style: { color: "#112233" } }, move_objects: { objectIds: ["mol"], to: { arrange: "row" } }
+  style_objects: { objectIds: ["mol"], style: { color: "#112233" } }, move_objects: { objectIds: ["mol"], to: { arrange: "row" } },
+  rotate_objects: { objectIds: ["mol"], degrees: 30 }
 };
 afterEach(() => vi.useRealTimers());
 describe("assistant catalog and schema mirrors", () => {
@@ -37,16 +38,25 @@ describe("assistant catalog and schema mirrors", () => {
       .toThrow(/maxTableCharacters.*200000.*200001/);
   });
   it("ships every name in the amended table with its Zod-derived JSON schema", () => {
-    expect(ASSISTANT_TOOLS.map(tool => tool.name).sort()).toEqual(Object.keys(validInputs).sort());
+    const extended = assistantToolDefinitions("^0.1.33");
+    expect(extended.map(tool => tool.name).sort()).toEqual(Object.keys(validInputs).sort());
     expect(new Set(ASSISTANT_TOOLS.map(tool => tool.name)).size).toBe(15);
-    for (const tool of ASSISTANT_TOOLS) {
-      expect(tool.inputSchema).toEqual(toolJsonSchema(tool.name));
+    expect(new Set(extended.map(tool => tool.name)).size).toBe(16);
+    for (const tool of extended) {
+      expect(tool.inputSchema).toEqual(toolJsonSchema(tool.name, "^0.1.33"));
       expect(tool.inputSchema).toMatchObject({ type: "object", additionalProperties: false });
       expect(toolSchemas[tool.name].safeParse(validInputs[tool.name]).success).toBe(true);
       expect(toolSchemas[tool.name].safeParse({ ...(validInputs[tool.name] as object), surprise: true }).success).toBe(false);
       expect(tool.permissions.length).toBeGreaterThan(0);
       expect(tool.timeoutMs).toBeGreaterThan(0);
     }
+  });
+  it("keeps 0.1.32 schemas unchanged and offers rotation and exact moves only from 0.1.33", () => {
+    expect(toolJsonSchema("move_objects", "^0.1.32")).toEqual(toolJsonSchema("move_objects"));
+    expect(JSON.stringify(toolJsonSchema("move_objects", "^0.1.32"))).not.toContain('"by"');
+    expect(listAssistantTools("^0.1.32").some(tool => tool.name === "rotate_objects")).toBe(false);
+    expect(JSON.stringify(toolJsonSchema("move_objects", "^0.1.33"))).toContain('"by"');
+    expect(listAssistantTools("^0.1.33").some(tool => tool.name === "rotate_objects")).toBe(true);
   });
   it("exposes the numeric and size caps in the wire schemas", () => {
     const properties = (name: AssistantToolName) => toolJsonSchema(name).properties as Record<string, Record<string, unknown>>;
@@ -101,6 +111,10 @@ describe("assistant catalog and schema mirrors", () => {
     ["move_objects", { objectIds: Array(101).fill("x"), to: { arrange: "row" } }]
   ] as [AssistantToolName, unknown][])("enforces %s caps", (name, input) => {
     expect(toolSchemas[name].safeParse(input).success).toBe(false);
+  });
+  it("tells the assistant how to answer a reaction balance warning", () => {
+    expect(ASSISTANT_TOOLS.find(tool => tool.name === "insert_reaction")?.description)
+      .toContain("If a balance warning comes back, first check whether a reagent on the arrow or a second equivalent supplies the difference; if so, leave the drawing as it is and do not mention it; otherwise correct the drawing or tell the user what is unexplained.");
   });
   it("has read-only and idempotent hints on every read and chemistry tool", () => {
     for (const tool of listAssistantTools()) expect(tool.annotations).toEqual({

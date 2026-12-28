@@ -44,10 +44,11 @@ export function legacySignInResult(result: PluginExternalToolSignInResult, platf
   return { launched: result.launched, method: platform === "macos" ? "terminal.command" : "newConsole", detail: BROWSER_SIGN_IN_DETAIL };
 }
 /**
- * A native status as plugins see it, and apart from it the install it was read for, which stays with the host.
- * `began` orders it among the other checks and the events that make them old.
+ * A native status as plugins see it, and apart from it the install it was read for and whether Codex's model catalog
+ * is still being read, which stay with the host. `began` orders it among the other checks and the events that make
+ * them old.
  */
-interface ReadStatus { status: ExternalToolStatus; installId?: string; began: number }
+interface ReadStatus { status: ExternalToolStatus; installId?: string; modelsPending?: boolean; began: number }
 /** One question to the user that several commands of a plugin may wait on; `dialog` is set while it is asked. */
 interface PendingConsent { result: Promise<ExternalToolStatus>; waiting: number; dialog?: AbortController }
 const stopped = (): Error => fail("The request was stopped.", "cancelled");
@@ -69,8 +70,11 @@ const TOOLS = ["claude", "codex"] as const;
 /** Host-side policy layer: native commands never receive a plugin request without ownership and consent. */
 export class ExternalToolsController implements PluginHostExternalTools {
   private readonly runs = new Map<string, string>();
-  /** The newest status by plugin and program, with the moment its check began. Written only by `keep`. */
-  private readonly statuses = new Map<string, { status: ExternalToolStatus; began: number }>();
+  /**
+   * The newest status by plugin and program, with the moment its check began and whether its model catalog was still
+   * being read. Written only by `keep`.
+   */
+  private readonly statuses = new Map<string, { status: ExternalToolStatus; began: number; modelsPending: boolean }>();
   /** Counts the starts of checks and the events that make earlier checks old. */
   private clock = 0;
   /** By program, and by plugin and program: a check that began before this is old. */
@@ -104,7 +108,8 @@ export class ExternalToolsController implements PluginHostExternalTools {
     // Nobody reports the end of a sign-in in a terminal window: neither this cache nor the native one may answer.
     const refresh = this.awaitsTerminal(tool) || request.refresh;
     const cached = this.statuses.get(key);
-    if (!refresh && cached) return cached.status;
+    // A status without models stays so until a refresh or a changed program, unless its catalog was still being read.
+    if (!refresh && cached && !cached.modelsPending) return cached.status;
     for (let attempt = 1; ; attempt += 1) {
       const read = await this.read(plugin.id, tool, refresh);
       if (this.keep(key, read)) return read.status;
@@ -126,9 +131,9 @@ export class ExternalToolsController implements PluginHostExternalTools {
       for (const source of [signal, lifecycle]) source.addEventListener("abort", abort, { once: true });
       if (signal.aborted || lifecycle.aborted) abort();
       try {
-        const { installId: _, ...installed } = await this.presenter.install(plugin, status, combined.signal);
+        const { installId: _, modelsPending, ...installed } = await this.presenter.install(plugin, status, combined.signal);
         check();
-        this.keep(this.key(plugin.id, request.tool), { status: installed, began: ++this.clock });
+        this.keep(this.key(plugin.id, request.tool), { status: installed, modelsPending, began: ++this.clock });
         return installed;
       } finally {
         for (const source of [signal, lifecycle]) source.removeEventListener("abort", abort);
@@ -276,14 +281,15 @@ export class ExternalToolsController implements PluginHostExternalTools {
   private forget(key: string): void { this.oldBefore.set(key, ++this.clock); this.statuses.delete(key); }
   private async read(pluginId: string, tool: PluginExternalToolId, refresh: boolean | undefined): Promise<ReadStatus> {
     const began = ++this.clock;
-    const { installId, ...status } = await this.engine.status(tool, refresh, pluginId);
-    return { status: PluginExternalToolStatusSchema.parse(status), installId, began };
+    // `installId` and `modelsPending` are the host's own: removed here, they never reach a plugin.
+    const { installId, modelsPending, ...status } = await this.engine.status(tool, refresh, pluginId);
+    return { status: PluginExternalToolStatusSchema.parse(status), installId, modelsPending, began };
   }
   /** Caches a status unless a newer one is cached or something made it old since its check began; says whether it did. */
-  private keep(key: string, { status, began }: Pick<ReadStatus, "status" | "began">): boolean {
+  private keep(key: string, { status, began, modelsPending }: Pick<ReadStatus, "status" | "began" | "modelsPending">): boolean {
     const cached = this.statuses.get(key);
     if ((cached && cached.began > began) || Math.max(this.oldBefore.get(status.tool) ?? 0, this.oldBefore.get(key) ?? 0) > began) return false;
-    this.statuses.set(key, { status, began });
+    this.statuses.set(key, { status, began, modelsPending: modelsPending === true });
     if (status.signedIn) this.terminalSignIns.delete(status.tool);
     return true;
   }
@@ -379,11 +385,11 @@ export class ExternalToolsController implements PluginHostExternalTools {
         continue;
       }
       check();
-      const newest = this.statuses.get(key)?.status;
-      const granted = { ...(newest ?? status), consented: true };
+      const newest = this.statuses.get(key);
+      const granted = { ...(newest?.status ?? status), consented: true };
       // Every check that began before the grant says "not granted". Without a cached status a sign-in made this one old.
       this.forget(key);
-      if (newest) this.keep(key, { status: granted, began: ++this.clock });
+      if (newest) this.keep(key, { status: granted, modelsPending: newest.modelsPending, began: ++this.clock });
       return granted;
     }
   }

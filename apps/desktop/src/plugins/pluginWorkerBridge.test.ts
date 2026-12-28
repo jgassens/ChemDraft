@@ -1781,6 +1781,107 @@ describe("tools survive the worker boundary", () => {
     await expect(host.invokeCommand("plugin.noToolsWorker.run")).resolves.toBe("undefined");
     deniedBridge.terminate();
   });
+
+  it.each([["^0.1.32", false], ["^0.1.33", true]] as const)(
+    "gates model selection across the worker for a plugin declaring %s", async (apiVersion, current) => {
+      const suffix = current ? "Current" : "Legacy";
+      const pluginName = `models${suffix}`;
+      const id = `org.test.${pluginName}`;
+      const commandId = `plugin.${pluginName}.send`;
+      const effortCommandId = `plugin.${pluginName}.effort`;
+      const overlayId = `overlay.${pluginName}.main`;
+      const models = [{ id: "gpt-6.1-sol", label: "GPT-6.1-Sol" }];
+      const status = { tool: "codex" as const, publisher: "OpenAI", state: "installed" as const,
+        pinnedVersion: "1", pinnedDownloadBytes: 1, freeDiskBytes: null, canInstall: true,
+        consented: true, probedAt: "2026-12-25T00:00:00Z", models };
+      const externalTools = {
+        status: vi.fn(async () => status),
+        run: vi.fn(async () => ({ runId: "run", pid: 1, cwd: "/tmp", startedAt: status.probedAt })),
+        cancelAllForPlugin: vi.fn()
+      };
+      const setContent = vi.fn();
+      const host = new PluginHost({ externalTools: externalTools as never, overlays: { setStatus: vi.fn(), setContent } });
+      const manifest = parsePluginManifest({ id, name: pluginName, version: "0", apiVersion, entry: "worker.js",
+        permissions: ["assistant.run", "native.execute", "ui.canvas"], contributes: {
+          commands: [{ id: commandId, title: "Send" }, { id: effortCommandId, title: "Effort" }],
+          canvasOverlays: [{ id: overlayId, title: "Models", icon: "data:image/png;base64,YQ==", commandId,
+            prompt: { kind: "prompt", id: "prompt", commandId } }]
+        } });
+      const bridge = startWorkerRoutedPlugin({ manifest, commandHandlers: { [commandId]: async context => {
+        const answer = await context.tools!.status({ tool: "codex" });
+        let secondSelect = "accepted";
+        let effort = "accepted";
+        try {
+          await context.overlays!.setContent({ overlayId, sections: [], prompt: { secondSelect: {
+            id: "effort", label: "Effort", value: "max", commandId: effortCommandId,
+            options: [{ value: "max", label: "Max" }]
+          } } });
+        } catch (error) { secondSelect = error instanceof Error ? error.message : String(error); }
+        try {
+          await context.tools!.run({ tool: "codex", conversationId: "conversation_1", prompt: "p", systemPrompt: "s", effort: "max" });
+        } catch (error) { effort = error instanceof Error ? error.message : String(error); }
+        return { answer, secondSelect, effort };
+      } } });
+      host.registerPlugin(manifest, delegatingOptions(manifest, bridge));
+      const result = await host.invokeCommand(commandId) as { answer: PluginExternalToolStatus; secondSelect: string; effort: string };
+      expect(result.answer.models).toEqual(current ? models : undefined);
+      expect(result.secondSelect).toBe(current ? "accepted" : "The second overlay select requires plugin API 0.1.33.");
+      expect(result.effort).toBe(current ? "accepted" : 'Effort "max" requires plugin API 0.1.33.');
+      expect(setContent).toHaveBeenCalledTimes(current ? 1 : 0);
+      expect(externalTools.run).toHaveBeenCalledTimes(current ? 1 : 0);
+      bridge.terminate();
+    });
+
+  it.each([["^0.1.32", false], ["^0.1.33", true]] as const)(
+    "refuses at the bridge itself what the worker runtime would never send, for a worker declaring %s", async (apiVersion, current) => {
+      const { mainSide, workerSide } = linkedEndpoints();
+      const sentToWorker: HostToWorkerMessage[] = [];
+      workerSide.addEventListener("message", (event: { data: unknown }) => sentToWorker.push(event.data as HostToWorkerMessage));
+      const bridge = new PluginWorkerBridge({ pluginId: "org.test.bridgeGate", createWorker: () => asHandle(mainSide), hostApiVersion: PluginApiVersion });
+      const ready = bridge.whenReady();
+      // A worker of its own making: the runtime refuses both requests before they are sent, so only the bridge's gate is here.
+      workerSide.postMessage({ kind: "ready", protocolVersion: PLUGIN_WORKER_PROTOCOL_VERSION, apiVersion });
+      await ready;
+      const setContent = vi.fn(async () => undefined);
+      const run = vi.fn(async () => ({ runId: "run", pid: 1, cwd: "/tmp", startedAt: "2026-12-25T00:00:00Z" }));
+      const context = {
+        plugin: { id: "org.test.bridgeGate", name: "Gate", version: "0", permissions: ["assistant.run", "native.execute", "ui.canvas"] },
+        documents: { getActiveDocument: async () => undefined, proposePatch: async () => ({}) as never },
+        overlays: { setStatus: vi.fn(async () => undefined), setContent },
+        tools: { run },
+        hasPermission: () => true,
+        requirePermission: () => undefined
+      } as unknown as PluginCommandContext;
+      const invocation = bridge.invokeCommand("cmd", context);
+      await flush();
+      const { commandRequestId } = sentToWorker.find((m): m is Extract<HostToWorkerMessage, { kind: "invokeCommand" }> => m.kind === "invokeCommand")!;
+      workerSide.postMessage({ kind: "capabilityRequest", requestId: 301, commandRequestId, namespace: "overlays", method: "setContent",
+        args: [{ overlayId: "overlay.bridgeGate.main", sections: [], prompt: { secondSelect: null } }] });
+      for (const [requestId, effort] of [[302, "xhigh"], [303, "max"]] as const) {
+        workerSide.postMessage({ kind: "capabilityRequest", requestId, commandRequestId, namespace: "tools", method: "run",
+          args: [{ tool: "codex", conversationId: "conversation_1", prompt: "p", systemPrompt: "s", effort }] });
+      }
+      await vi.waitFor(() => expect(sentToWorker.filter(m => m.kind === "capabilityResult")).toHaveLength(3));
+      const result = (requestId: number) => sentToWorker.find(m => m.kind === "capabilityResult" && m.requestId === requestId);
+      if (current) {
+        for (const requestId of [301, 302, 303]) expect(result(requestId)).toMatchObject({ ok: true });
+        expect(setContent).toHaveBeenCalledOnce();
+        expect(run).toHaveBeenCalledTimes(2);
+        expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ effort: "max" }));
+      } else {
+        expect(result(301)).toEqual({ kind: "capabilityResult", requestId: 301, ok: false,
+          error: { code: PluginWorkerErrorCodes.MalformedMessage, message: "The second overlay select requires plugin API 0.1.33." } });
+        for (const [requestId, effort] of [[302, "xhigh"], [303, "max"]] as const) {
+          expect(result(requestId)).toEqual({ kind: "capabilityResult", requestId, ok: false,
+            error: { code: PluginWorkerErrorCodes.MalformedMessage, message: `Effort "${effort}" requires plugin API 0.1.33.` } });
+        }
+        expect(setContent).not.toHaveBeenCalled();
+        expect(run).not.toHaveBeenCalled();
+      }
+      workerSide.postMessage({ kind: "commandSettled", commandRequestId, ok: true, value: null });
+      await expect(invocation).resolves.toBeNull();
+      bridge.terminate();
+    });
 });
 
 

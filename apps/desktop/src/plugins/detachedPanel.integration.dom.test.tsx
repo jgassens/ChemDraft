@@ -42,6 +42,8 @@ vi.mock("../window-manager/tauriEvents", async importOriginal => {
   }, handler).attached;
   return { ...actual, listenTauriEvent: listen, listenCurrentWindowEvent: listen };
 });
+// These tests drive the box in the page (the web build's) on the desktop runtime, so they turn the native chat
+// window off (`overlayWindows={false}`); MainWindow.overlayWindow.dom.test.tsx covers the window.
 vi.mock("../window-manager", async importOriginal => ({
   ...await importOriginal<typeof import("../window-manager")>(),
   isDesktopRuntime: () => true
@@ -111,7 +113,7 @@ it.each([
 ])("loads the test plugin on %s through the %s path and replays its detached report", async (_platform, source, origin) => {
   const container = document.createElement("div"); document.body.append(container);
   root = createRoot(container);
-  await act(async () => root!.render(<MainWindow initialDocument={createPhase4Document("Test document")}
+  await act(async () => root!.render(<MainWindow overlayWindows={false} initialDocument={createPhase4Document("Test document")}
     initialPaletteMode="hidden" initialRulersVisible={false} nativePalette={false} />));
   const runtime = native.runtime!;
   // Linked native imports may bypass Vitest's module mock; provide the real IPC entry point too.

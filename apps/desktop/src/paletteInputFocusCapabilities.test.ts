@@ -80,7 +80,9 @@ it("allows Windows palette colour popups to activate without a second WebView2 f
   expect(panel).toContain("(style | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)");
   const command = readNative("src/lib.rs").split("async fn set_plugin_panel_input_focus(")[1]!.split("/// Sent to the main window")[0]!;
   const windows = command.split("#[cfg(windows)]")[1]!.split("#[cfg(not(any")[0]!;
-  expect(windows).toContain("panel_window::focus_if_app_active(hwnd, pointer_before.is_none())");
+  expect(windows).toContain("make_key_if_app_active(&target, pointer_before.is_none())");
+  expect(readNative("src/lib.rs").split("#[cfg(windows)]\nfn make_key_if_app_active<")[1]!.split("\n}\n")[0]!)
+    .toContain("panel_window::focus_if_app_active(hwnd, non_pointer_request)");
   expect(windows).toMatch(/if already_active \{\s+return Ok\(true\);/);
 });
 

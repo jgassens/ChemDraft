@@ -71,7 +71,13 @@ fn stub() -> &'static [u8] {
 }
 
 fn codex_probe_stub() -> &'static [u8] {
-    static STUB: OnceLock<Vec<u8>> = OnceLock::new();
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| fs::read(codex_probe_program()).unwrap())
+}
+
+/// Kept for the life of the test process, so tests can copy it with `copy_program`.
+fn codex_probe_program() -> &'static Path {
+    static STUB: OnceLock<PathBuf> = OnceLock::new();
     STUB.get_or_init(|| {
         let temp = Temp::new();
         let source = temp.0.join("codex_probe.rs");
@@ -99,7 +105,8 @@ fn codex_probe_stub() -> &'static [u8] {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        fs::read(binary).unwrap()
+        std::mem::forget(temp);
+        binary
     })
 }
 
@@ -130,6 +137,8 @@ fn pin(body: &[u8], archive: ArchiveKind, url: &str) -> ToolPin {
         tool: ToolId::Claude,
         platform: if cfg!(windows) {
             ToolPlatform::WindowsX64
+        } else if cfg!(target_os = "linux") {
+            ToolPlatform::LinuxX64
         } else {
             ToolPlatform::DarwinArm64
         },
@@ -260,6 +269,68 @@ fn assert_clean(base: &Path) {
 }
 
 #[test]
+fn version_verification_uses_its_injected_unpacked_program_starter() {
+    let temp = Temp::new();
+    let body = stub();
+    let binary = temp.0.join(if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    });
+    fs::write(&binary, body).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let pin = pin(body, ArchiveKind::Raw, "unused");
+    let mut starts = 0;
+    verify_version(
+        &binary,
+        &temp.0,
+        &pin,
+        &ParentEnv::new(),
+        &AtomicBool::new(false),
+        |command| {
+            starts += 1;
+            // Through the install's own start: this process just wrote the program, and on Linux a
+            // child another test thread forks can hold it open for writing for a moment.
+            start_unpacked(command, &AtomicBool::new(false), || {
+                thread::sleep(Duration::from_millis(50))
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(starts, 1, "the injected starter did not launch the program");
+}
+
+#[test]
+fn an_install_checks_the_unpacked_version_through_start_unpacked() {
+    let base = Temp::new();
+    let body = stub().to_vec();
+    let pin = pin(
+        &body,
+        ArchiveKind::Raw,
+        "https://downloads.claude.ai/fixture",
+    );
+    let before = UNPACKED_STARTS.with(|starts| starts.get());
+    install_with_download(
+        &base.0,
+        &pin,
+        &super::test_support::fake_parent(&base.0),
+        &AtomicBool::new(false),
+        &Signature(true),
+        |_| {},
+        |path, _| {
+            fs::write(path, &body).unwrap();
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(UNPACKED_STARTS.with(|starts| starts.get()), before + 1);
+}
+
+#[test]
 fn raw_tar_and_zip_install_commit_receipt_and_retire_old_versions() {
     for (kind, body) in [
         (ArchiveKind::Raw, stub().to_vec()),
@@ -373,6 +444,76 @@ fn tampering_signature_failure_and_version_mismatch_discard_staging() {
             assert!(error.message.contains("9.9.999"));
         }
         assert_clean(&base.0);
+    }
+}
+
+#[test]
+fn checksum_failure_never_reaches_extraction_or_signature_verification() {
+    struct NoSignature;
+    impl SignatureChecker for NoSignature {
+        fn verify(&self, _: &Path) -> Result<(), String> {
+            panic!("an unverified archive reached signature verification")
+        }
+    }
+    let base = Temp::new();
+    let body = tar_gz(stub());
+    let pin = pin(&body, ArchiveKind::TarGz, "unused");
+    let mut tampered = body;
+    tampered[0] ^= 1;
+    let (url, server) = serve(&tampered, true);
+    let mut pinned = pin;
+    pinned.url = leak(url);
+    let error = install_with_client(
+        &base.0,
+        &pinned,
+        &ParentEnv::new(),
+        &AtomicBool::new(false),
+        &NoSignature,
+        |_| {},
+        &client(),
+    )
+    .unwrap_err();
+    server.join().unwrap();
+    assert_eq!(error.code, InstallErrorCode::ChecksumMismatch);
+    assert_clean(&base.0);
+}
+
+#[test]
+fn linux_executable_verification_requires_a_regular_x86_64_elf_file() {
+    let temp = Temp::new();
+    let binary = temp.0.join("tool");
+    let mut valid = [0_u8; 20];
+    valid[..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1]);
+    valid[16..20].copy_from_slice(&[2, 0, 62, 0]);
+    for file_type in [2_u8, 3] {
+        valid[16] = file_type;
+        fs::write(&binary, valid).unwrap();
+        verify_linux_executable(&binary).unwrap();
+    }
+    for (offset, value) in [(0, 0), (4, 1), (5, 2), (6, 0), (16, 1), (18, 3)] {
+        let mut invalid = valid;
+        invalid[offset] = value;
+        fs::write(&binary, invalid).unwrap();
+        assert!(verify_linux_executable(&binary).is_err(), "offset {offset}");
+    }
+    fs::write(&binary, b"short").unwrap();
+    assert!(verify_linux_executable(&binary)
+        .unwrap_err()
+        .contains("truncated header"));
+    fs::remove_file(&binary).unwrap();
+    fs::create_dir(&binary).unwrap();
+    assert!(verify_linux_executable(&binary)
+        .unwrap_err()
+        .contains("regular file"));
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&binary).unwrap();
+        let target = temp.0.join("target");
+        fs::write(&target, valid).unwrap();
+        std::os::unix::fs::symlink(&target, &binary).unwrap();
+        assert!(verify_linux_executable(&binary)
+            .unwrap_err()
+            .contains("regular file"));
     }
 }
 
@@ -630,7 +771,7 @@ fn managed_status_windows_pins_require_case_insensitive_exe_extension() {
 }
 
 #[test]
-fn managed_status_darwin_pins_preserve_unix_execute_permission_check() {
+fn managed_status_unix_pins_preserve_unix_execute_permission_check() {
     for pin in PINS
         .iter()
         .filter(|p| p.platform != ToolPlatform::WindowsX64)
@@ -935,6 +1076,7 @@ fn codex_package_installs_only_two_binaries_and_requires_both_signatures() {
         ToolPlatform::DarwinArm64,
         ToolPlatform::DarwinX64,
         ToolPlatform::WindowsX64,
+        ToolPlatform::LinuxX64,
     ] {
         for fail_helper in [false, true] {
             let base = Temp::new();
@@ -1105,6 +1247,7 @@ fn check_stale_managed_replacement(loopback: bool) {
         ToolPlatform::DarwinArm64,
         ToolPlatform::DarwinX64,
         ToolPlatform::WindowsX64,
+        ToolPlatform::LinuxX64,
     ] {
         for scenario in ["old-version", "old-archive", "corrupt", "missing-helper"] {
             let temp = Temp::new();
@@ -1134,12 +1277,7 @@ fn check_stale_managed_replacement(loopback: bool) {
             fs::create_dir_all(&user_dir).unwrap();
             let user_binary = user_dir.join(binary);
             for path in [&user_binary, &user_dir.join(helper)] {
-                fs::write(path, codex_probe_stub()).unwrap();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-                }
+                super::tests::copy_program(codex_probe_program(), path);
             }
             let body = package_tar(&[
                 (&format!("bin/{binary}"), codex_probe_stub(), b'0'),

@@ -11,6 +11,10 @@ pub(super) fn authorize(label: &str) -> Result<(), String> {
 #[tauri::command]
 pub(super) async fn hide_plugin_panel_window(window: tauri::WebviewWindow) -> Result<(), String> {
     authorize(window.label())?;
+    if super::is_plugin_overlay_window_label(window.label()) {
+        // A chat window's own close control is a native close (plugin_overlay_window::forget).
+        super::plugin_overlay_window::forget(window.label());
+    }
     let target = window.clone();
     super::run_on_main_thread_blocking(&window, move || {
         let webview: &tauri::Webview = target.as_ref();
@@ -37,6 +41,11 @@ pub(super) async fn hide_plugin_panel_from_main(
     label: String,
 ) -> Result<(), String> {
     authorize_main_hide(window.label(), &label)?;
+    if super::is_plugin_overlay_window_label(&label) {
+        // A new request for the chat window, before the lookup below: a first open that is still
+        // being built or deferred by the suspension has no window yet, and must not show later.
+        super::plugin_overlay_window::forget(&label);
+    }
     // A panel that was never opened or is already gone has nothing to hide.
     let Some(target) = tauri::Manager::get_webview_window(&app, &label) else {
         return Ok(());

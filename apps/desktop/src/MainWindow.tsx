@@ -13,6 +13,7 @@ import { cleanUpNativeIdentityRefusal, cleanUpSkipStatus, loadCleanUpStereoReade
 import { RequestWriteError } from "@chemdraft/plugin-host";
 import { createRequestHistory } from "./plugins/requestWrites/requestHistory";
 import { isNmrSpectrumSelection } from "./plugins/nmrSpectrumSelection";
+import { drawingTextEditing } from "./plugins/drawingTextEditing";
 import "./electronMarkInteraction";
 import { installPopoverEscapeRouting } from "./window-manager/popoverEscape";
 import { BracketLabelEditor, type BracketLabelEditorHandle } from "./BracketLabelEditor";
@@ -328,6 +329,7 @@ import {
 import { useNucleusSwitchVersion } from "./plugins/useNucleusSwitchVersion";
 import { canvasOverlayDockSlots, PluginCanvasOverlay } from "./plugins/PluginCanvasOverlay";
 import { pluginPanelOpenCommand } from "./plugins/pluginPanelOpenCommand";
+import { useOverlayWindows } from "./plugins/useOverlayWindows";
 import { assistantOverlayStopCommand, canvasOverlayActionReport, canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, pluginCanvasOverlayOpenCommand } from "./plugins/pluginCanvasOverlayControls";
 import type { PluginPanelActionRequest, PluginPanelActionResult } from "./plugins/pluginPanelActionTypes";
 import { handleSpectrumWindowAction, saveBinaryFileHere, saveTextFileHere, spectrumToPdf } from "./plugins/spectrumExport";
@@ -1023,7 +1025,8 @@ import { installBrowserReloadGuard, wasBrowserReloadPrevented } from "./browserR
 import { assertDocumentSize, decodeNativeDocumentContents, documentContentsKey, readBrowserDocumentFile, readNativeDocumentFile, type DocumentContents } from "./documentText";
 import { useFileDrops } from "./imageDrop/useFileDrops";
 import { useAttachmentDrops } from "./assistantFiles/attachmentDrop";
-import { pickAttachmentSources } from "./assistantFiles/attachmentSources";
+import { attachmentStoreForField, pasteNativeAttachment, readNativeAttachmentPaste } from "./assistantFiles/attachmentPaste";
+import { nativeAttachmentSource, pickAttachmentSources } from "./assistantFiles/attachmentSources";
 import { createDocumentFileSave, exportDocumentCdx } from "./documentFileFormats";
 import { documentMolecules, tiltedCdxmlWarnings } from "./tiltedPictureReaders";
 import { getDesktopExportFormatDescriptor as getExportFormatDescriptor } from "./desktopExportFormats";
@@ -1824,6 +1827,8 @@ export interface MainWindowProps {
    * window manager: no palette windows are reconciled, and no in-window palettes appear either.
    */
   nativePalette?: boolean;
+  /** A plugin's open chat box is its own native window (the desktop); off, it is a box in the page (the web build). */
+  overlayWindows?: boolean;
 }
 
 // Preview-capable command factories encode their final value after ':' (molecule
@@ -1920,7 +1925,8 @@ export function MainWindow({
   initialActiveToolCommandId,
   shortcutPlatform,
   tourMode,
-  nativePalette = shouldDefaultToNativePalettes()
+  nativePalette = shouldDefaultToNativePalettes(),
+  overlayWindows: overlayWindowsEnabled = isDesktopRuntime()
 }: MainWindowProps) {
   // First, so its window capture listeners see a press before one that may stop it.
   useEffect(() => installMainWindowOrderDiagnostics(), []);
@@ -4791,6 +4797,18 @@ export function MainWindow({
         if (right <= left || bottom <= top || scale <= 0) return undefined;
         return { x: (left - pageRect.left) / scale, y: (top - pageRect.top) / scale,
           width: (right - left) / scale, height: (bottom - top) / scale };
+      },
+      // The same reading as a template insert (`insertTemplateToTab`), for the active tab only: another tab's
+      // page is not on screen. The page's place and zoom are taken after the native reading, as the spot is
+      // then chosen from the visible page read at the same moment. Unknown positions (native Wayland) read as none.
+      getCoveredRects: async tabId => {
+        if (tabId !== activeDocumentTabIdRef.current || !readHistory(tabId)) return undefined;
+        const reading = await readCanvasOcclusion();
+        if (!reading || reading.positionsKnown === false || !Array.isArray(reading.coveringRects)) return undefined;
+        if (tabId !== activeDocumentTabIdRef.current) return undefined;
+        const pageRect = pageRef.current?.getBoundingClientRect();
+        if (!pageRect || viewportRef.current.scale <= 0) return undefined;
+        return pageOcclusionRects(reading, { x: pageRect.left, y: pageRect.top }, viewportRef.current.scale);
       },
       push: (tabId, before, after, label, assertFinalDocument) => {
         const base = writeBaseOfGuard(assertFinalDocument);
@@ -16043,14 +16061,19 @@ export function MainWindow({
     const focusedField = globalThis.document.activeElement;
     if (shouldLetSystemClipboardHandleCommand(commandId) && isEditableTarget(focusedField)) {
       if (commandId === "clipboard.paste") {
-        try {
-          const { textItems } = await readClipboardPayload();
-          const text = textItems?.find(item => item.type === "text/plain")?.text;
-          if (text && focusedField === globalThis.document.activeElement) {
-            globalThis.document.execCommand("insertText", false, text);
+        const attachmentStore = attachmentStoreForField(focusedField, overlayId => pluginRuntime.runtime.attachments.get(overlayId));
+        if (attachmentStore && focusedField instanceof HTMLTextAreaElement) {
+          await pasteNativeAttachment(attachmentStore, focusedField);
+        } else {
+          try {
+            const { textItems } = await readClipboardPayload();
+            const text = textItems?.find(item => item.type === "text/plain")?.text;
+            if (text && focusedField === globalThis.document.activeElement) {
+              globalThis.document.execCommand("insertText", false, text);
+            }
+          } catch (error) {
+            setStatus("Could not paste into the focused field. " + String(error));
           }
-        } catch (error) {
-          setStatus("Could not paste into the focused field. " + String(error));
         }
       } else {
         const operation = commandId === "clipboard.cut" ? "cut" : "copy";
@@ -16345,6 +16368,68 @@ export function MainWindow({
     if (accepted.ok && request.control === "button") await pluginCommandQueuesRef.current.get(queueKey)?.completion;
     return accepted;
   };
+  // The opener an icon runs while its overlay has no content, and the panel link: shared by the box and the window.
+  const overlayInitializer = (pluginId: string, overlayId: string) => {
+    const manifest = pluginRuntime.plugins.find(plugin => plugin.id === pluginId);
+    const openCommandId = manifest && pluginCanvasOverlayOpenCommand(manifest, overlayId);
+    return openCommandId ? async () => {
+      const queueKey = `command:${openCommandId}`;
+      if (!pluginCommandQueuesRef.current.has(queueKey)) await invokeCommandRef.current(openCommandId);
+      await pluginCommandQueuesRef.current.get(queueKey)?.completion;
+    } : undefined;
+  };
+  const overlayPanelOpener = (pluginId: string, overlay: { showPanelLink?: boolean }) => {
+    const panel = pluginRuntime.plugins.find(plugin => plugin.id === pluginId)?.contributes.panels[0];
+    return panel && overlay.showPanelLink !== false ? () => {
+      const manifest = pluginRuntime.runtime.host.getPlugin(pluginId)?.manifest;
+      const commandId = manifest && pluginPanelOpenCommand(manifest, panel.id);
+      if (commandId) void Promise.resolve(invokeCommandRef.current(commandId)).catch(() => undefined);
+      else if (pluginRuntime.runtime.panels.getDetachedPanels().some(item => item.pluginId === pluginId && item.panelId === panel.id)) {
+        if (isDesktopRuntime()) void openPluginPanelWindow({ pluginId, panelId: panel.id,
+          title: panel.title, ...panel.preferredWindowSize, focus: true }).catch(() => undefined);
+      } else setStatus(`The plugin has not supplied content or an open command for ${panel.title}.`);
+    } : undefined;
+  };
+  const declaredOverlay = (pluginId: string, overlayId: string) => pluginRuntime.runtime.listCanvasOverlays()
+    .find(entry => entry.pluginId === pluginId && entry.overlay.id === overlayId)?.overlay;
+  // Desktop: the open box is a native window; the document keeps the runtime and runs the same calls for it.
+  const overlayWindowHandle = useOverlayWindows(overlayWindowsEnabled, document, () => ({
+    runtime: pluginRuntime.runtime,
+    describe: (pluginId, overlayId) => {
+      const manifest = pluginRuntime.plugins.find(plugin => plugin.id === pluginId);
+      const overlay = declaredOverlay(pluginId, overlayId);
+      return { panelTitle: manifest?.contributes.panels[0]?.title, panelLink: !!overlay && !!overlayPanelOpener(pluginId, overlay),
+        requestPending: !!overlay && !!pluginCommandQueuesRef.current.get(`command:${overlay.commandId}`)?.stop,
+        stopCommandId: assistantOverlayStopCommand(manifest) };
+    },
+    dispatch: dispatchOverlayAction,
+    stop: (pluginId, overlayId) => {
+      const overlay = declaredOverlay(pluginId, overlayId);
+      if (overlay) stopOverlayRequest(pluginId, overlayId, overlay.commandId);
+    },
+    openPanel: (pluginId, overlayId) => {
+      const overlay = declaredOverlay(pluginId, overlayId);
+      if (overlay) overlayPanelOpener(pluginId, overlay)?.();
+    },
+    initialize: (pluginId, overlayId) => overlayInitializer(pluginId, overlayId)?.(),
+    finishRestore: (overlayId, applied) => pluginRuntime.runtime.attachments.get(overlayId)?.finishRestore(applied),
+    // A chat window's files are kept, read and limited here, as the box in the page's were.
+    attachments: (pluginId, overlayId) => declaredOverlay(pluginId, overlayId)?.attachments
+      ? pluginRuntime.runtime.attachments.get(overlayId) : undefined,
+    pickAttachments: kinds => pickAttachmentSources(kinds),
+    pasteAttachments: store => readNativeAttachmentPaste(store),
+    pasteText: async () => {
+      try { return (await readClipboardPayload()).textItems?.find(item => item.type === "text/plain")?.text; }
+      catch { return undefined; }
+    },
+    droppedAttachments: paths => paths.map(nativeAttachmentSource),
+    focusDrawing: () => {
+      canvasRegionRef.current?.focus({ preventScroll: true });
+      void focusCurrentWindowAndWebview({ onlyIfAppActive: true });
+    },
+    canvasTextEditing: () => drawingTextEditing(
+      activeTextEditObjectIdRef.current !== undefined, globalThis.document.activeElement, canvasRegionRef.current)
+  }));
 
   // Keep one subscription; identity comes from native IPC or the inline panel we rendered,
   // and control metadata comes synchronously from the controller, never a render/broadcast cache.
@@ -27054,7 +27139,6 @@ export function MainWindow({
           {canvasOverlayDockSlots(pluginRuntime.canvasOverlays).map(({ pluginId, overlay, dockIndex, dockCount }) => {
             const manifest = pluginRuntime.plugins.find(plugin => plugin.id === pluginId);
             const panel = manifest?.contributes.panels[0];
-            const openCommandId = manifest && pluginCanvasOverlayOpenCommand(manifest, overlay.id);
             return <PluginCanvasOverlay key={`${pluginId}:${overlay.id}`} overlay={overlay}
               dockIndex={dockIndex}
               dockCount={dockCount}
@@ -27074,22 +27158,12 @@ export function MainWindow({
               attachments={pluginRuntime.runtime.attachments.get(overlay.id)}
               onPickAttachments={isDesktopRuntime() ? pickAttachmentSources : undefined}
               onAction={request => dispatchOverlayAction(pluginId, overlay.id, request)}
-              onInitialize={openCommandId ? async () => {
-                const queueKey = `command:${openCommandId}`;
-                if (!pluginCommandQueuesRef.current.has(queueKey)) await invokeCommandRef.current(openCommandId);
-                await pluginCommandQueuesRef.current.get(queueKey)?.completion;
-              } : undefined}
+              onInitialize={overlayInitializer(pluginId, overlay.id)}
               onFocusDrawing={() => canvasRegionRef.current?.focus({ preventScroll: true })}
               panelTitle={panel?.title}
-              onOpenPanel={panel && overlay.showPanelLink !== false ? () => {
-                const manifest = pluginRuntime.runtime.host.getPlugin(pluginId)?.manifest;
-                const commandId = manifest && pluginPanelOpenCommand(manifest, panel.id);
-                if (commandId) void Promise.resolve(invokeCommandRef.current(commandId)).catch(() => undefined);
-                else if (pluginRuntime.runtime.panels.getDetachedPanels().some(item => item.pluginId === pluginId && item.panelId === panel.id)) {
-                  if (isDesktopRuntime()) void openPluginPanelWindow({ pluginId, panelId: panel.id,
-                    title: panel.title, ...panel.preferredWindowSize, focus: true }).catch(() => undefined);
-                } else setStatus(`The plugin has not supplied content or an open command for ${panel.title}.`);
-              } : undefined} />;
+              onOpenPanel={overlayPanelOpener(pluginId, overlay)}
+              onOpenWindow={overlayWindowHandle && (() => overlayWindowHandle.openFromIcon(pluginId, overlay.id))}
+              windowOpen={overlayWindowHandle?.isOpen(pluginId, overlay.id)} />;
           })}
         </div>
         </div>

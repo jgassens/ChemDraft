@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { applyPatch, createEmptyDocument, type ChemDraftDocument } from "@chemdraft/chem-core";
+import { applyPatch, createEmptyDocument, type BracketObject, type ChemDraftDocument, type DocumentObject, type MechanismArrowObject, type MoleculeObject } from "@chemdraft/chem-core";
+import { isTilted, moleculeBeforeTilt } from "@chemdraft/document-workflow-core";
+import { insertNativeBracket, normalizeCommittedDocument } from "../../documentWorkflow";
+import { toggleBracketRepeatUnit } from "../../bracketCommands";
+import { createRequestHistory } from "../requestWrites/requestHistory";
+import { desktopWriteInspectionContext, inspectMolecule } from "../requestWrites/structureIdentity";
+import { drawing, moleculeOf, tiltedTo } from "../../testSupport/tiltDrawings";
 import {
   PluginApiVersion, type PluginCommandContext, type PluginPermission, type PluginRequestResult, type PluginToolCallResult,
   type PluginToolDefinition, type PluginToolHandler
@@ -28,7 +34,8 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fixture(confirmPageSpace?: (signal: AbortSignal) => Promise<"enlarge" | "keep">) {
+function fixture(confirmPageSpace?: (signal: AbortSignal) => Promise<"enlarge" | "keep">,
+  { desktopHistory = false, tabId }: { desktopHistory?: boolean; tabId?: string } = {}) {
   const { context: services } = testContext();
   const channels = new Map<string, (message: McpBridgeRequest) => void>();
   const replies = new Map<string, (response: McpBridgeResponse) => void>();
@@ -54,10 +61,13 @@ function fixture(confirmPageSpace?: (signal: AbortSignal) => Promise<"enlarge" |
     getActiveDocumentKey: () => active, getActiveDocument: () => docs.get(active),
     captureRequestDocument: () => {
       const key = active;
-      return { key, read: () => docs.get(key) };
+      return { key, read: () => docs.get(key), ...(tabId !== undefined && { tabId }) };
     },
-    openRequestHistory: doc => ({ run: async commit => commit(), verify,
-      write: (after, _, guard) => { guard(after); docs.set(doc.key, after); } })
+    // `desktopHistory` is the desktop's own request history, with its real checks and wiring.
+    openRequestHistory: (doc, label) => desktopHistory
+      ? createRequestHistory(doc, { run: async commit => commit(), onEdit: () => () => {},
+        commit: (after, _label, _amend, guard) => { guard(after); docs.set(doc.key, after); } }, label)
+      : { run: async commit => commit(), verify, write: (after, _, guard) => { guard(after); docs.set(doc.key, after); } }
   });
   function mcp(id: string, method: string, params: unknown, requestId: string = crypto.randomUUID()): Promise<McpBridgeResponse> {
     return new Promise(resolve => {
@@ -85,7 +95,8 @@ function fixture(confirmPageSpace?: (signal: AbortSignal) => Promise<"enlarge" |
     return { ctx, requestId, openSession, end: () => ctx.requests!.end({ requestId }),
       finish: async () => { finish.resolve(); await invocation; } };
   }
-  return { controller, channels, close, open, start, host, docs, verify, mcp, labelEdit, switchTo: (id: string) => { active = id; } };
+  return { controller, channels, close, open, start, host, docs, verify, mcp, labelEdit, services,
+    switchTo: (id: string) => { active = id; } };
 }
 
 describe("a writing host tool while the user types an atom label", () => {
@@ -112,6 +123,22 @@ describe("a writing host tool while the user types an atom label", () => {
       expect(f.docs.get("a")!.pages[0]!.objects).toHaveLength(1);
     } finally { await request.finish(); }
   });
+});
+
+describe("the floating windows a host tool reads", () => {
+  it.each([["tab-7", ["tab-7"]], [undefined, []]] as const)(
+    "reads them for the request document's tab %s, and without one reads nothing", async (tabId, calls) => {
+      const f = fixture(undefined, { tabId });
+      const getCoveredRects = vi.fn(async () => []);
+      f.services.getCoveredRects = getCoveredRects;
+      const request = await f.start("windows");
+      try {
+        const session = await request.openSession([], ["insert_text"]);
+        const landed = await f.mcp(session.sessionId, "tools/call", { name: "insert_text", arguments: { text: "Note" } });
+        expect("result" in landed && (landed.result as { isError?: boolean }).isError, JSON.stringify(landed)).not.toBe(true);
+        expect(getCoveredRects.mock.calls).toEqual(calls.map(tab => [tab]));
+      } finally { await request.finish(); }
+    });
 });
 
 describe("request tool sessions", () => {
@@ -144,6 +171,33 @@ describe("request tool sessions", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(f.docs.get("a")).toBe(before);
     } finally { await request.finish(); vi.useRealTimers(); }
+  });
+
+  it("carries an in-scope molecule's explicit mark through an exact move", async () => {
+    const f = fixture();
+    const { molecule } = testContext();
+    const charged = { ...molecule, atoms: molecule.atoms.map(atom => ({ ...atom, markCharge: 1 })) };
+    const mark = { id: "charge", type: "electron-mark" as const, markKind: "charge" as const, charge: 1,
+      anchor: { kind: "atom" as const, objectId: molecule.id, atomId: molecule.atoms[0]!.id }, atomAssociation: "explicit" as const,
+      x: 260, y: 220, width: 12, height: 12, rotation: 0, style: {} };
+    const page = f.docs.get("a")!.pages[0]!;
+    f.docs.set("a", applyPatch(f.docs.get("a")!, { op: "batch", patches: [
+      { op: "addObject", pageId: page.id, object: charged }, { op: "addObject", pageId: page.id, object: mark },
+      { op: "setSelection", pageId: page.id, objectIds: [molecule.id] }
+    ] }));
+    const request = await f.start("layout");
+    try {
+      const session = await request.openSession([], ["move_objects"]);
+      const response = await f.mcp(session.sessionId, "tools/call", { name: "move_objects",
+        arguments: { objectIds: [molecule.id], to: { by: { dx: 7, dy: -4 } } } });
+      expect("result" in response && (response.result as { isError?: boolean }).isError, JSON.stringify(response)).not.toBe(true);
+      const objects = f.docs.get("a")!.pages[0]!.objects;
+      expect(objects.find(object => object.id === mark.id)).toMatchObject({ x: 267, y: 216 });
+      const moved = objects.find(object => object.id === molecule.id)!;
+      if (moved.type !== "molecule") throw new Error("molecule required");
+      expect(moved.atoms[0]!.x - molecule.atoms[0]!.x).toBeCloseTo(7, 12);
+      expect(moved.atoms[0]!.y - molecule.atoms[0]!.y).toBeCloseTo(-4, 12);
+    } finally { await request.finish(); }
   });
 
   it("replaces all 15 default names and dispatches only the snapshotted definitions", async () => {
@@ -388,4 +442,180 @@ describe("request tool sessions", () => {
       }
     } finally { vi.useRealTimers(); }
   });
+});
+
+describe("tidying moves and turns on the request-bound path", () => {
+  type Fixture = ReturnType<typeof fixture>;
+  const failed = (response: McpBridgeResponse) => "error" in response || (response.result as { isError?: boolean }).isError === true;
+  const text = (response: McpBridgeResponse) => "error" in response ? response.error.message
+    : (response.result as { content: { text: string }[] }).content[0]!.text;
+  const objects = (f: Fixture) => f.docs.get("a")!.pages[0]!.objects;
+  function place(f: Fixture, selected: string[], ...added: DocumentObject[]) {
+    const document = f.docs.get("a")!;
+    const page = document.pages[0]!;
+    f.docs.set("a", applyPatch(document, { op: "batch", patches: [
+      ...added.map(object => ({ op: "addObject" as const, pageId: page.id, object })),
+      { op: "setSelection", pageId: page.id, objectIds: selected }] }));
+  }
+  const call = (f: Fixture, sessionId: string, name: string, args: unknown) =>
+    f.mcp(sessionId, "tools/call", { name, arguments: args });
+
+  it("turns a molecule clockwise for positive degrees without asking about the page", async () => {
+    const confirm = vi.fn(async () => "enlarge" as const);
+    const f = fixture(confirm);
+    const { molecule } = testContext();
+    const bent: MoleculeObject = { ...molecule, atoms: [...molecule.atoms, { ...molecule.atoms[1]!, id: "bend", element: "O",
+      y: molecule.atoms[1]!.y + 20 }], bonds: [...molecule.bonds, { ...molecule.bonds[0]!, id: "bendBond",
+      fromAtomId: molecule.atoms[1]!.id, toAtomId: "bend" }] };
+    place(f, [bent.id], bent);
+    const request = await f.start("layout");
+    try {
+      const session = await request.openSession([], ["rotate_objects"]);
+      const response = await call(f, session.sessionId, "rotate_objects", { objectIds: [bent.id], degrees: 90 });
+      expect(failed(response), JSON.stringify(response)).toBe(false);
+      const turned = objects(f).find(object => object.id === bent.id) as MoleculeObject;
+      const centre = { x: bent.atoms.reduce((sum, atom) => sum + atom.x, 0) / 3, y: bent.atoms.reduce((sum, atom) => sum + atom.y, 0) / 3 };
+      bent.atoms.forEach((atom, index) => {
+        expect(turned.atoms[index]!.x).toBeCloseTo(centre.x - (atom.y - centre.y), 6);
+        expect(turned.atoms[index]!.y).toBeCloseTo(centre.y + (atom.x - centre.x), 6);
+      });
+      const tiny = await call(f, session.sessionId, "rotate_objects", { objectIds: [bent.id], degrees: 0.01 });
+      expect(text(tiny)).toContain("too small to change anything");
+      expect(confirm).not.toHaveBeenCalled();
+      expect(f.verify).toHaveBeenCalledOnce();
+    } finally { await request.finish(); }
+  });
+
+  it("refuses a move off the page without asking, saying how far it can go", async () => {
+    const confirm = vi.fn(async () => "enlarge" as const);
+    const f = fixture(confirm);
+    const { molecule } = testContext();
+    place(f, [molecule.id], molecule);
+    const before = f.docs.get("a");
+    const request = await f.start("layout");
+    try {
+      const session = await request.openSession([], ["move_objects"]);
+      const response = await call(f, session.sessionId, "move_objects", { objectIds: [molecule.id], to: { by: { dx: 0, dy: 2000 } } });
+      expect(failed(response)).toBe(true);
+      expect(text(response)).toMatch(/past the bottom edge of page .*can move at most .* and [\d.]+ down \(dx from .*, dy from -[\d.]+ to [\d.]+\)/);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(f.verify).not.toHaveBeenCalled();
+      expect(f.docs.get("a")).toBe(before);
+    } finally { await request.finish(); }
+  });
+
+  it.each([
+    ["move_objects", { to: { by: { dx: 0, dy: 20 } } }],
+    ["rotate_objects", { degrees: 90 }]
+  ] as const)("never asks about the page: %s of a molecule already off it", async (name, args) => {
+    const confirm = vi.fn(async () => "enlarge" as const);
+    const f = fixture(confirm);
+    const { molecule } = testContext();
+    const left = Math.min(...molecule.atoms.map(atom => atom.x)) + 100;
+    const off: MoleculeObject = { ...molecule, x: molecule.x - left, atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x - left })) };
+    place(f, [off.id], off);
+    const page = f.docs.get("a")!.pages[0]!;
+    const request = await f.start("layout");
+    try {
+      const session = await request.openSession([], [name]);
+      const response = await call(f, session.sessionId, name, { objectIds: [off.id], ...args });
+      expect(failed(response), JSON.stringify(response)).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(f.docs.get("a")!.pages[0]).toMatchObject({ width: page.width, height: page.height });
+    } finally { await request.finish(); }
+  });
+
+  it("keeps its own bracket rule: a stray pair refuses a restyle, and a noted polymer is not moved", async () => {
+    const f = fixture(undefined, { desktopHistory: true });
+    const { molecule } = testContext();
+    const xs = molecule.atoms.map(atom => atom.x), ys = molecule.atoms.map(atom => atom.y);
+    place(f, [], molecule);
+    const framed = normalizeCommittedDocument(toggleBracketRepeatUnit(insertNativeBracket(f.docs.get("a")!,
+      { x: Math.min(...xs) - 20, y: Math.min(...ys) - 30 }, "square", { x: Math.max(...xs) + 20, y: Math.max(...ys) + 30 })));
+    const brackets = framed.pages[0]!.objects.filter(object => object.type === "bracket").map(object => object.id);
+    const ids = [molecule.id, ...brackets];
+    f.docs.set("a", applyPatch(framed, { op: "setSelection", pageId: framed.pages[0]!.id, objectIds: ids }));
+    const before = f.docs.get("a");
+    const request = await f.start("layout");
+    try {
+      const session = await request.openSession([], ["move_objects"]);
+      for (const objectIds of [[molecule.id], ids]) {
+        const response = await call(f, session.sessionId, "move_objects", { objectIds, to: { by: { dx: 0, dy: -100 } } });
+        expect(failed(response)).toBe(true);
+        expect(text(response)).toBe(`These tools can't move or turn a structure in polymer brackets (${brackets.join(", ")}). Leave it where it is.`);
+      }
+      expect(f.docs.get("a")).toBe(before);
+    } finally { await request.finish(); }
+  });
+
+  it("refuses a restyle beside a pair it can't work out, as before", async () => {
+    const f = fixture(undefined, { desktopHistory: true });
+    const { molecule } = testContext();
+    const open: BracketObject = { id: "open", type: "bracket", bracketKind: "square", pairId: "pair", side: "open", repeatUnit: true,
+      bracketUsage: "sru", x: 30, y: 30, width: 6, height: 60, rotation: 0, style: {}, containedObjectIds: [] };
+    place(f, [molecule.id], molecule, open, { ...open, id: "close", side: "close", x: 110, rotation: 15 });
+    const before = f.docs.get("a");
+    const request = await f.start("layout");
+    try {
+      const session = await request.openSession([], ["style_objects"]);
+      const response = await call(f, session.sessionId, "style_objects", { objectIds: [molecule.id], style: { color: "#112233" } });
+      expect(failed(response)).toBe(true);
+      expect(text(response)).toMatch(/Cannot verify repeat unit "pair"/);
+      expect(f.docs.get("a")).toBe(before);
+    } finally { await request.finish(); }
+  });
+
+  it("refuses moving part of a curved arrow's molecules and moving a polymer without its brackets", async () => {
+    const f = fixture();
+    const { molecule } = testContext();
+    const other: MoleculeObject = { ...molecule, id: "other", x: molecule.x + 150,
+      atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x + 150 })) };
+    const arrow: MechanismArrowObject = { id: "curved", type: "mechanism-arrow", arrowKind: "full-headed",
+      source: { kind: "atom", objectId: molecule.id, atomId: molecule.atoms[1]!.id },
+      target: { kind: "atom", objectId: other.id, atomId: other.atoms[0]!.id },
+      controlPoints: [{ x: molecule.atoms[1]!.x + 50, y: molecule.atoms[1]!.y - 40 }],
+      x: molecule.atoms[1]!.x, y: molecule.atoms[1]!.y - 40, width: 120, height: 40, rotation: 0, style: {}, warnings: [] };
+    const xs = other.atoms.map(atom => atom.x), ys = other.atoms.map(atom => atom.y);
+    const open: BracketObject = { id: "open", type: "bracket", bracketKind: "square", pairId: "pair", side: "open", repeatUnit: true,
+      bracketUsage: "sru", x: Math.min(...xs) - 20, y: Math.min(...ys) - 30, width: 6, height: Math.max(...ys) - Math.min(...ys) + 60,
+      rotation: 0, style: {}, containedObjectIds: [] };
+    place(f, [molecule.id, other.id, open.id, "close"], molecule, other, arrow, open,
+      { ...open, id: "close", side: "close", x: Math.max(...xs) + 14, label: "n" });
+    const before = f.docs.get("a");
+    const request = await f.start("layout");
+    try {
+      const session = await request.openSession([], ["move_objects", "rotate_objects"]);
+      const part = await call(f, session.sessionId, "move_objects", { objectIds: [molecule.id], to: { by: { dx: 0, dy: -100 } } });
+      expect(text(part)).toContain("curved arrow curved points at");
+      const bracketed = await call(f, session.sessionId, "move_objects", { objectIds: [open.id, "close"], to: { by: { dx: 0, dy: -100 } } });
+      expect(text(bracketed)).toContain("structure in polymer brackets (open, close)");
+      const turned = await call(f, session.sessionId, "rotate_objects", { objectIds: [molecule.id], degrees: 20 });
+      expect(text(turned)).toContain("curved arrow curved is attached to it");
+      expect(f.verify).not.toHaveBeenCalled();
+      expect(f.docs.get("a")).toBe(before);
+    } finally { await request.finish(); }
+  });
+
+  // A tilted molecule keeps the drawing from before the tilt: a whole-molecule move or turn carries it along.
+  it.each([
+    ["move_objects", { to: { by: { dx: 40, dy: 30 } } }],
+    ["rotate_objects", { degrees: 90 }]
+  ] as const)("%s on a tilted molecule passes the real checks and keeps what was drawn", async (name, args) => {
+    const f = fixture(undefined, { desktopHistory: true });
+    const tilted = normalizeCommittedDocument(tiltedTo(drawing("wedge"), 0, 120));
+    const molecule = moleculeOf(tilted);
+    f.docs.set("a", applyPatch(tilted, { op: "setSelection", pageId: tilted.pages[0]!.id, objectIds: [molecule.id] }));
+    const request = await f.start("layout");
+    try {
+      const session = await request.openSession([], [name]);
+      const response = await call(f, session.sessionId, name, { objectIds: [molecule.id], ...args });
+      expect(failed(response), JSON.stringify(response)).toBe(false);
+      const after = objects(f).find(object => object.id === molecule.id) as MoleculeObject;
+      expect(isTilted(after)).toBe(true);
+      const context = desktopWriteInspectionContext();
+      expect((await inspectMolecule(context, after)).identitySmiles).toBe((await inspectMolecule(context, molecule)).identitySmiles);
+      const distances = (flat: MoleculeObject) => flat.atoms.map(atom => Number(Math.hypot(atom.x - flat.atoms[0]!.x, atom.y - flat.atoms[0]!.y).toFixed(6)));
+      expect(distances(moleculeBeforeTilt(after))).toEqual(distances(moleculeBeforeTilt(molecule)));
+    } finally { await request.finish(); }
+  }, 60_000);
 });

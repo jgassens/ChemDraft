@@ -1,18 +1,15 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { ORPHANED_COMPOSITION_IDLE_MS } from "../imeComposition";
-import { PluginCanvasOverlayHeaderSectionId, type PluginCanvasOverlayContribution, type PluginCanvasOverlayHeaderAction,
-  type PluginOverlayCardSection, type PluginOverlayTranscriptEntry, type PluginPanelSection } from "@chemdraft/plugin-api";
+import type { PluginCanvasOverlayContribution } from "@chemdraft/plugin-api";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 
-import { ActionsSection, PluginReportRenderer, PluginReportSectionView, usePromptComposer } from "./PluginReportRenderer";
 import { isBrowserReloadChord } from "../keyboardShortcuts";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
-import { isScrolledToBottom } from "./pluginPanelAutoscroll";
-import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
 import type { OverlayAttachments } from "../assistantFiles/overlayAttachments";
-import { AttachmentDropLayer, AttachmentNotesView, attachmentNotes, TranscriptFiles, useOverlayAttachments,
-  type AttachmentNotes, type PickAttachments } from "./PluginCanvasOverlayAttachments";
-import { canvasOverlayPrompt, OVERLAY_BUSY_MESSAGE, OVERLAY_PROMPT_DISABLED_MESSAGE, type CanvasOverlayContentSection, type CanvasOverlayDraftRestore } from "./pluginCanvasOverlayControls";
+import { overlayAttachmentsPort } from "../assistantFiles/overlayAttachmentsPort";
+import { attachmentNotes, type PickAttachments } from "./PluginCanvasOverlayAttachments";
+import { OVERLAY_INITIALIZATION_ERROR } from "./pluginCanvasOverlayControls";
+import { PluginOverlayChat, type CanvasOverlayContentSource, type CanvasOverlayStatusSource, type CanvasOverlayTranscriptSource } from "./PluginOverlayChat";
 
 type Position = { x: number; y: number };
 type Size = { width: number; height: number };
@@ -28,11 +25,6 @@ const DRAG_THRESHOLD = 4;
 export const CANVAS_OVERLAY_DEFAULT_SIZE: Readonly<Size> = Object.freeze({ width: 390, height: 540 });
 export const CANVAS_OVERLAY_WIDTH_LIMITS = Object.freeze({ min: 320, max: 640 });
 export const CANVAS_OVERLAY_MIN_HEIGHT = 320;
-const COMPOSER_MAX_HEIGHT = 190;
-/** The composer never grows past the point where the conversation would be shorter than this. */
-const CONVERSATION_MIN_HEIGHT = 64;
-/** The space between a conversation and the sections below it. */
-const SECTION_GAP = 14;
 const PALETTE_CLEARANCE = 72;
 const KEY_STEP = 10;
 const KEY_STEP_LARGE = 50;
@@ -92,234 +84,19 @@ export function canvasOverlayDockSlots<T extends { pluginId: string; overlay: Pl
     });
   return slots.map(item => ({ ...item, dockCount: counts.get(item.overlay.defaultCorner)! }));
 }
-type CanvasOverlayStatusSource = {
-  getCanvasOverlayStatuses: () => ReadonlyMap<string, string>;
-  subscribeCanvasOverlayStatus: (listener: () => void) => () => void;
-};
-
-const subscribeNever = () => () => undefined;
-const emptyTranscript: readonly PluginOverlayTranscriptEntry[] = Object.freeze([]);
-const emptyContent: readonly CanvasOverlayContentSection[] = Object.freeze([]);
-type CanvasOverlayContentSource = {
-  getCanvasOverlayContents: () => ReadonlyMap<string, readonly CanvasOverlayContentSection[]>;
-  getCanvasOverlayDraftRestore?: (overlayId: string) => CanvasOverlayDraftRestore | undefined;
-  clearCanvasOverlayDraftRestore?: (overlayId: string, expected?: CanvasOverlayDraftRestore) => boolean;
-  subscribeCanvasOverlayContent: (listener: () => void) => () => void;
-};
 type CanvasOverlayOpenSource = {
   getCanvasOverlayOpenRequests: () => ReadonlyMap<string, { readonly focus: boolean }>;
   subscribeCanvasOverlayOpen: (listener: () => void) => () => void;
 };
-type CanvasOverlayTranscriptSource = {
-  getCanvasOverlayTranscripts: () => ReadonlyMap<string, readonly PluginOverlayTranscriptEntry[]>;
-  subscribeCanvasOverlayTranscript: (listener: () => void) => () => void;
-};
-/** Places the attachment controls use: a row above the text box and the start of the row below it. */
-export type CanvasOverlayComposerSlots = { above?: ReactNode; start?: ReactNode };
+const subscribeNever = () => () => undefined;
 
-const ROLE_LABELS: Record<PluginOverlayTranscriptEntry["role"], string> = {
-  user: "You", assistant: "Assistant", tool: "Step", notice: "Note", error: "Problem"
-};
-
-function CheckIcon() {
-  return <svg className="plugin-canvas-overlay-step-icon" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16"
-    fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8" /></svg>;
-}
-
-function HeaderActionIcon({ icon }: { icon: PluginCanvasOverlayHeaderAction["icon"] }) {
-  return <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-    {icon === "new"
-      ? <path d="M12 20h8M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
-      : <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></>}
-  </svg>;
-}
-
-function OverlayTranscript({ entries }: { entries: readonly PluginOverlayTranscriptEntry[] }) {
-  if (entries.length === 0) return null;
-  return <div className="plugin-canvas-overlay-transcript" role="log" aria-label="Conversation">
-    {entries.map((entry, index) => <div key={index} data-role={entry.role} className="plugin-canvas-overlay-entry">
-      {entry.role === "tool" ? <CheckIcon /> : null}
-      <strong className="visually-hidden">{ROLE_LABELS[entry.role]}: </strong>
-      <span><PluginInlineMarkdown text={entry.text} /></span>
-      {entry.files?.length ? <TranscriptFiles files={entry.files} /> : null}
-    </div>)}
-  </div>;
-}
-
-function OverlayStatus({ overlayId, status, statusSource, finishingInput, running }: {
-  overlayId: string;
-  status: string | undefined;
-  statusSource: CanvasOverlayStatusSource | undefined;
-  finishingInput: boolean;
-  running: boolean;
-}) {
-  const liveStatus = useSyncExternalStore(
-    statusSource?.subscribeCanvasOverlayStatus ?? subscribeNever,
-    () => statusSource?.getCanvasOverlayStatuses().get(overlayId) ?? status ?? "",
-    () => status ?? ""
-  );
-  const text = finishingInput ? "Finishing input…" : liveStatus || (running ? "Working…" : "");
-  // One persistent live region: its text is announced once, whether or not the spinner shows.
-  return <p className="plugin-canvas-overlay-status" role="status" data-running={running || undefined}>
-    {running ? <span className="plugin-canvas-overlay-spinner" aria-hidden="true" /> : null}
-    {text ? <span>{text}</span> : null}
-  </p>;
-}
-
-function OverlayCard({ section, onAction }: { section: PluginOverlayCardSection; onAction: PluginPanelActionHandler }) {
-  const id = useId();
-  const toggle = section.toggle;
-  // Show the user's change until the plugin's command settles and its content answers.
-  const [pendingChecked, setPendingChecked] = useState<boolean>();
-  useEffect(() => setPendingChecked(undefined), [toggle?.checked]);
-  const text = <span className="plugin-canvas-overlay-card-text">
-    <span className="plugin-canvas-overlay-card-title" id={`${id}-title`}>{section.title}</span>
-    {section.body ? <span className="plugin-canvas-overlay-card-body" id={`${id}-body`}><PluginInlineMarkdown text={section.body} /></span> : null}
-    {section.status ? <span className="plugin-canvas-overlay-card-status" id={`${id}-status`} data-tone={section.status.tone}>
-      {section.status.text}</span> : null}
-  </span>;
-  const described = [section.body ? `${id}-body` : "", section.status ? `${id}-status` : ""].filter(Boolean).join(" ");
-  return <section className="plugin-canvas-overlay-card" data-tone={section.tone ?? "default"}
-    role={section.tone === "error" ? "alert" : undefined}>
-    {toggle ? <label className="plugin-canvas-overlay-card-toggle">
-      <input type="checkbox" checked={pendingChecked ?? toggle.checked} disabled={toggle.disabled}
-        aria-labelledby={`${id}-title`} aria-describedby={described || undefined}
-        onChange={event => {
-          setPendingChecked(event.target.checked);
-          void onAction({ sectionId: section.id, control: "button", controlId: toggle.id })
-            .catch(() => undefined).finally(() => setPendingChecked(undefined));
-        }} />
-      {text}
-    </label> : text}
-    {section.buttons?.length ? <div className="plugin-canvas-overlay-card-buttons">
-      {section.buttons.map(button => <button key={button.id} type="button"
-        className={`plugin-report-action plugin-report-action-${button.tone}`} disabled={button.disabled}
-        onClick={() => void onAction({ sectionId: section.id, control: "button", controlId: button.id }).catch(() => undefined)}>
-        {button.label}
-      </button>)}
-    </div> : null}
-  </section>;
-}
-
-/** What makes a section the same one after an update. */
-function sectionIdentity(section: CanvasOverlayContentSection, index: number): string {
-  if ("id" in section && section.id) return `${section.kind}:id:${section.id}`;
-  return "title" in section && section.title ? `${section.kind}:title:${section.title}` : `${section.kind}:${index}`;
-}
-
-function OverlayContentSection({ section, onAction }: { section: Exclude<CanvasOverlayContentSection, { kind: "prompt" }>; onAction: PluginPanelActionHandler }) {
-  if (section.kind === "card") return <OverlayCard section={section} onAction={onAction} />;
-  if (section.kind === "actions") return <ActionsSection section={section} onAction={onAction} />;
-  return <PluginReportSectionView section={section as PluginPanelSection} onAction={onAction} />;
-}
-
-function OverlayComposer({ section, onAction, requestPending, onStop, documentState, draftRestore, onConsumeDraftRestore,
-  onDraftChange, onDraftRestored, slots, notes, blockedReason, hint, panelLink, conversationRef, startRef, fitKey, conversationEmptiedKey }: {
-  section: Extract<PluginPanelSection, { kind: "prompt" }>;
-  onAction: PluginPanelActionHandler;
-  requestPending: boolean;
-  onStop?: () => void;
-  documentState: unknown;
-  draftRestore?: CanvasOverlayDraftRestore;
-  onConsumeDraftRestore: (restore: CanvasOverlayDraftRestore) => boolean;
-  onDraftChange: () => void;
-  onDraftRestored?: (applied: boolean) => void;
-  slots?: CanvasOverlayComposerSlots;
-  /** What the composer says about the draft's files. Undefined when it takes none. */
-  notes?: AttachmentNotes;
-  /** Why Send waits for the draft's files. */
-  blockedReason?: string;
-  hint?: string;
-  panelLink: ReactNode;
-  conversationRef: RefObject<HTMLElement | null>;
-  /** Set while the conversation is held at the start of a section, even one that is close to its end. */
-  startRef: RefObject<Element | null>;
-  /** Changes when something outside the composer changes the room it has. */
-  fitKey: unknown;
-  /** Defined while the conversation is empty, undefined while it has entries (see `PromptComposerOptions`). */
-  conversationEmptiedKey?: unknown;
-}) {
-  const composer = usePromptComposer(section, { onAction, includeSelected: true, busyMessage: OVERLAY_BUSY_MESSAGE,
-    disabledMessage: OVERLAY_PROMPT_DISABLED_MESSAGE, messageResetKey: documentState, requestPending,
-    draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason, conversationEmptiedKey });
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  // Grow with the draft to 190 px, then scroll inside; never push the composer out of the window.
-  useLayoutEffect(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    const conversation = conversationRef.current;
-    const scrollTop = conversation?.scrollTop ?? 0;
-    const following = !!conversation && !startRef.current && scrollTop > 0 && isScrolledToBottom(conversation);
-    textarea.style.height = "auto";
-    let limit = COMPOSER_MAX_HEIGHT;
-    // A refusal can leave the conversation no height at all; only an unmeasurable text box is not laid out.
-    if (conversation && textarea.offsetHeight > 0) {
-      limit = Math.min(limit, textarea.offsetHeight + Math.max(0, conversation.offsetHeight - CONVERSATION_MIN_HEIGHT));
-    }
-    const height = Math.min(limit, textarea.scrollHeight);
-    textarea.style.height = height > 0 ? `${height}px` : "";
-    // Measuring briefly enlarges the conversation, which can clamp its scroll offset; put it back.
-    if (conversation) {
-      const next = following ? conversation.scrollHeight : scrollTop;
-      if (conversation.scrollTop !== next) conversation.scrollTop = next;
-    }
-  }, [composer.draft, composer.alert, composer.showCounter, hint, slots, notes, fitKey, conversationRef, startRef]);
-  const select = section.select;
-  const errorId = `plugin-prompt-${section.id}-error`;
-  const blockedId = `plugin-prompt-${section.id}-blocked`;
-  // A sentence already standing in the notes is not said twice.
-  const alert = composer.alert !== undefined && notes?.messages.includes(composer.alert) ? undefined : composer.alert;
-  return <div className="plugin-canvas-overlay-composer" data-files={notes ? true : undefined}>
-    <div className="plugin-canvas-overlay-composer-box" data-chips={notes && slots?.above ? true : undefined}>
-      {slots?.above ? <div className="plugin-canvas-overlay-composer-above">{slots.above}</div> : null}
-      <textarea ref={textareaRef}
-        id={`plugin-prompt-${section.id}`}
-        aria-label={section.label || "Request"}
-        value={composer.draft}
-        data-prompt-clean={composer.clean ? "true" : "false"}
-        placeholder={section.placeholder}
-        rows={2}
-        aria-invalid={composer.overLimit || undefined}
-        aria-describedby={alert ? errorId : undefined}
-        onChange={event => composer.changeDraft(event.target.value)}
-        onKeyDown={composer.keyDown} />
-      <div className="plugin-canvas-overlay-composer-row">
-        <div className="plugin-canvas-overlay-composer-start">
-          {slots?.start}
-          {select ? <select className="plugin-canvas-overlay-select" aria-label={select.label} title={select.label}
-            value={composer.selectValue} disabled={composer.busy}
-            onChange={event => composer.changeSelect(event.target.value)}>
-            {select.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </select> : null}
-        </div>
-        {/* Distinct keys: Stop and Send are different controls, never one element relabelled. */}
-        {onStop ? <button key="stop" type="button" className="plugin-report-action plugin-report-action-danger plugin-canvas-overlay-stop"
-          onClick={() => {
-            onStop();
-            textareaRef.current?.focus({ preventScroll: true });
-          }}>Stop</button>
-          : <button key="send" type="button" className="plugin-report-action plugin-report-action-primary plugin-canvas-overlay-send"
-            disabled={composer.sendDisabled} aria-disabled={!composer.canSubmit || undefined}
-            title={blockedReason} aria-describedby={blockedReason ? blockedId : undefined} onClick={() => void composer.submit()}>
-            {section.submitLabel}
-          </button>}
-      </div>
-    </div>
-    {blockedReason ? <span id={blockedId} hidden>{blockedReason}</span> : null}
-    {notes ? <AttachmentNotesView notes={notes} /> : null}
-    {composer.showCounter ? <p className="plugin-canvas-overlay-counter">
-      {composer.draft.length.toLocaleString("en-US")} / {section.maxLength.toLocaleString("en-US")}
-    </p> : null}
-    {alert ? <p id={errorId} className="plugin-canvas-overlay-composer-error" role="alert">{alert}</p> : null}
-    {hint || panelLink ? <p className="plugin-canvas-overlay-hint">{hint ? <span>{hint}</span> : null}{panelLink}</p> : null}
-  </div>;
-}
-
-/** Host chrome only: actions carry control data; MainWindow resolves the live command declaration. */
+/** Host chrome only: actions carry control data; MainWindow resolves the live command declaration. The frame in the
+ * page (the icon, drag, resize, docking, remembered place and size, hiding during gestures and the composition
+ * guard) holds `PluginOverlayChat`, which draws everything inside the open box. */
 export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, status, onAction,
   overlayLayerRef, statusRowRef, statusSource, transcriptSource, contentSource, openSource, onInitialize, onOpenPanel, panelTitle,
-  onFocusDrawing, shortcutPlatform, onStop, stopCommandId, documentState, composerSlots, attachments, onPickAttachments, dockIndex = 0, dockCount = 1, windowId = window.name || "main" }: {
+  onFocusDrawing, shortcutPlatform, onStop, stopCommandId, documentState, attachments, onPickAttachments, dockIndex = 0, dockCount = 1, windowId = window.name || "main",
+  onOpenWindow, windowOpen = false }: {
   overlay: PluginCanvasOverlayContribution;
   dockIndex?: number;
   dockCount?: number;
@@ -349,14 +126,17 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   stopCommandId?: string;
   /** A document edit or switch invalidates an earlier busy refusal, without discarding the draft. */
   documentState?: unknown;
-  /** Host controls drawn inside the composer; `attachments` supplies its own. */
-  composerSlots?: CanvasOverlayComposerSlots;
   /** The files of this overlay's requests, when its plugin declares that it takes them. */
   attachments?: OverlayAttachments;
   /** The native file window; without it the browser's file input is used. */
   onPickAttachments?: PickAttachments;
+  /** Desktop: the open box is its own native window (useOverlayWindows). The icon stays and opens it, or brings it
+   * to the front; the box in the page is never drawn, and the plugin's open requests go to that window. */
+  onOpenWindow?: () => void;
+  /** Desktop: that window is open. */
+  windowOpen?: boolean;
 }) {
-  const requestPending = onStop !== undefined;
+  const windowed = onOpenWindow !== undefined;
   const storageKey = `chemdraft:canvas-overlay:${windowId}:${overlay.id}`;
   const [size, setSize] = useState(() => readSize(`${storageKey}:size`));
   // Document listeners of a gesture outlive the render that started it.
@@ -365,31 +145,9 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   const [displaySize, setDisplaySize] = useState<Size & { maxHeight: number }>(() => ({ ...CANVAS_OVERLAY_DEFAULT_SIZE, maxHeight: CANVAS_OVERLAY_DEFAULT_SIZE.height }));
   const [initializationError, setInitializationError] = useState<string>();
   const initializing = useRef(false);
-  const [ownSubmit, setOwnSubmit] = useState(0);
-  const content = useSyncExternalStore(contentSource?.subscribeCanvasOverlayContent ?? subscribeNever,
-    () => contentSource?.getCanvasOverlayContents().get(overlay.id) ?? emptyContent, () => emptyContent);
-  const draftRestore = useSyncExternalStore(contentSource?.subscribeCanvasOverlayContent ?? subscribeNever,
-    () => contentSource?.getCanvasOverlayDraftRestore?.(overlay.id), () => undefined);
-  const entries = useSyncExternalStore(transcriptSource?.subscribeCanvasOverlayTranscript ?? subscribeNever,
-    () => transcriptSource?.getCanvasOverlayTranscripts().get(overlay.id) ?? emptyTranscript,
-    () => emptyTranscript);
-  // The host button replaces the request Stop while it is visible. Provider controls
-  // use the same command with a payload and still need their own buttons.
-  const visibleContent = requestPending && stopCommandId
-    ? content.map(section => section.kind === "actions"
-      ? { ...section, buttons: section.buttons.filter(button => button.commandId !== stopCommandId || button.payload !== undefined) }
-      : section).filter(section => section.kind !== "actions" || section.buttons.length > 0)
-    : content;
-  // Without header actions (an older plugin), the first row of actions stays pinned above the composer.
-  const firstActions = overlay.headerActions?.length ? undefined
-    : visibleContent.find((section): section is Extract<CanvasOverlayContentSection, { kind: "actions" }> =>
-      section.kind === "actions" && section.layout !== "list");
-  const scrollingContent = visibleContent.filter((section): section is Exclude<CanvasOverlayContentSection, { kind: "prompt" }> =>
-    section !== firstActions && section.kind !== "prompt");
-  // Starting suggestions sit just above the composer; a conversation or setup starts at the top.
-  const firstScrolling = scrollingContent[0];
-  const suggesting = entries.length === 0 && firstScrolling?.kind === "actions" && firstScrolling.layout === "list";
-  const prompt = canvasOverlayPrompt(overlay, content);
+  // The chat takes a key that changes with the document, never the document itself.
+  const [documentSeen, setDocumentSeen] = useState({ state: documentState, key: 0 });
+  if (documentSeen.state !== documentState) setDocumentSeen({ state: documentState, key: documentSeen.key + 1 });
   const openRequest = useSyncExternalStore(openSource?.subscribeCanvasOverlayOpen ?? subscribeNever,
     () => openSource?.getCanvasOverlayOpenRequests().get(overlay.id), () => undefined);
   const [expanded, setExpanded] = useState(false);
@@ -401,11 +159,13 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   const [displayPosition, setDisplayPosition] = useState<Position | null>(null);
   const position = displayPosition;
   const elementRef = useRef<HTMLDivElement>(null);
-  const conversationRef = useRef<HTMLDivElement>(null);
-  const { snapshot: files, slots: fileSlots } = useOverlayAttachments(attachments, onPickAttachments, elementRef);
-  const { refusals, notice, notAdded, notAddedCount } = files;
-  const fileNotes = useMemo(() => attachments && attachmentNotes({ refusals, notice, notAdded, notAddedCount }),
-    [attachments, refusals, notice, notAdded, notAddedCount]);
+  const pickRef = useRef(onPickAttachments);
+  pickRef.current = onPickAttachments;
+  const nativePick = onPickAttachments !== undefined;
+  const attachmentsPort = useMemo(() => attachments
+    && overlayAttachmentsPort(attachments, nativePick ? kinds => pickRef.current!(kinds) : undefined), [attachments, nativePick]);
+  const fileNotesShown = useSyncExternalStore(attachmentsPort?.subscribe ?? subscribeNever,
+    () => !!attachmentsPort && attachmentNotes(attachmentsPort.getSnapshot()).messages.length > 0, () => false);
   useEffect(() => {
     const element = elementRef.current;
     // A cancelled pointerdown suppresses compatibility mousedown in Chromium/WebKit.
@@ -472,8 +232,6 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
     };
   }, []);
   const focusOnExpandRef = useRef(false);
-  const clickedActionRef = useRef<Element | null>(null);
-  const activatedActionRef = useRef<{ button: Element | null } | null>(null);
   const expandedSizeRef = useRef<Size>({ ...CANVAS_OVERLAY_DEFAULT_SIZE });
   const suppressClickRef = useRef(false);
   const dragRef = useRef<{ pointerId: number; start: Position; origin: Position; mode: Mode; moved: boolean } | null>(null);
@@ -493,43 +251,8 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
   useLayoutEffect(() => {
     if (!expanded || gestureActive) endGesture();
   }, [expanded, gestureActive]);
-  useEffect(() => {
-    const trackPointer = (event: globalThis.PointerEvent) => {
-      // A later click (including on a nonfocusable canvas) is user intent. Native/programmatic
-      // focus handbacks are not. A new action will arm its own token after this pointerdown.
-      if (event.target !== activatedActionRef.current?.button) activatedActionRef.current = null;
-    };
-    const trackKeyboard = (event: globalThis.KeyboardEvent) => {
-      if (!event.isComposing && ["Tab", "F6", "Escape"].includes(event.key)) activatedActionRef.current = null;
-    };
-    const trackFocus = () => {
-      // Removal can trigger a later host/native canvas focus handback as well as body's fallback.
-      // Only an activated, removed control owns this recovery; a merely tabbed-to control does not.
-      restoreActionFocus(true);
-    };
-    document.addEventListener("focusin", trackFocus, true);
-    document.addEventListener("pointerdown", trackPointer, true);
-    document.addEventListener("keydown", trackKeyboard, { capture: true, passive: true });
-    return () => {
-      document.removeEventListener("focusin", trackFocus, true);
-      document.removeEventListener("pointerdown", trackPointer, true);
-      document.removeEventListener("keydown", trackKeyboard, true);
-      activatedActionRef.current = null;
-    };
-  }, []);
-  const restoreActionFocus = (replacementOnly = false) => {
-    const element = elementRef.current;
-    const action = activatedActionRef.current;
-    if (action && element?.dataset.expanded === "true" && !element.hidden
-      && (!replacementOnly || (action.button && !action.button.isConnected))) {
-      const textarea = element.querySelector("textarea");
-      if (textarea !== document.activeElement) textarea?.focus({ preventScroll: true });
-    }
-  };
-  // Content updates restore only a removed, activated button; mounted controls retain focus.
-  useLayoutEffect(() => restoreActionFocus(true), [content, expanded, gestureActive]);
   useLayoutEffect(() => {
-    if (!openRequest) return;
+    if (!openRequest || windowed) return;
     focusOnExpandRef.current = openRequest.focus;
     setExpanded(true);
   }, [openRequest]);
@@ -662,64 +385,6 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
       resolution?.removeEventListener("change", onResolutionChange);
     };
   }, [overlayLayerRef, statusRowRef, viewportRef]);
-
-  // Follow new output only while the reader is at the bottom; their own Send resumes following.
-  // Content without a conversation (setup, suggestions) is read from its top instead.
-  const atBottomRef = useRef(true);
-  const hasEntries = entries.length > 0;
-  const following = hasEntries || requestPending;
-  const followingRef = useRef(following);
-  followingRef.current = following;
-  useLayoutEffect(() => { atBottomRef.current = true; }, [ownSubmit, following]);
-  // New sections below a conversation are read from their start: this one stays in view until the reader scrolls.
-  const sectionsRef = useRef<HTMLDivElement>(null);
-  const startRef = useRef<Element | null>(null);
-  const placedTopRef = useRef(0);
-  const shownContentRef = useRef(emptyContent);
-  const followConversation = () => {
-    const scroller = conversationRef.current;
-    if (!scroller || !followingRef.current || !atBottomRef.current) return;
-    let top = scroller.scrollHeight;
-    if (startRef.current) {
-      const start = startRef.current.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
-      // The browser stops at the end when the sections fit, so the conversation above them shows too.
-      top = Math.min(top, Math.max(0, start - SECTION_GAP));
-    }
-    scroller.scrollTop = top;
-    placedTopRef.current = scroller.scrollTop;
-  };
-  useLayoutEffect(() => {
-    startRef.current = null;
-    if (!following && conversationRef.current) conversationRef.current.scrollTop = 0;
-  }, [following]);
-  useLayoutEffect(() => {
-    const previous = new Map(shownContentRef.current.map((section, index) => [sectionIdentity(section, index), section]));
-    shownContentRef.current = content;
-    if (startRef.current && !startRef.current.isConnected) startRef.current = null;
-    if (!followingRef.current || !atBottomRef.current) return;
-    const firstNew = scrollingContent.findIndex(section => !previous.has(sectionIdentity(section, content.indexOf(section))));
-    if (firstNew >= 0) {
-      startRef.current = sectionsRef.current?.children[firstNew] ?? null;
-      return;
-    }
-    // An answer written into a section grows like one in the transcript: follow its end.
-    const last = scrollingContent.at(-1);
-    const before = last && previous.get(sectionIdentity(last, content.indexOf(last)));
-    if (last?.kind === "text" && before?.kind === "text" && last.body.length > before.body.length
-      && last.body.startsWith(before.body)) startRef.current = null;
-  }, [content]);
-  useLayoutEffect(() => {
-    if (expanded) followConversation();
-  }, [entries, content, expanded, ownSubmit, displaySize, following]);
-  useLayoutEffect(() => {
-    const scroller = conversationRef.current;
-    if (!expanded || !scroller || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(followConversation);
-    // The body and the status line after it both change the scrolled height.
-    observer.observe(scroller);
-    for (const child of scroller.children) observer.observe(child);
-    return () => observer.disconnect();
-  }, [expanded]);
 
   useEffect(() => {
     try { window.localStorage.setItem(`${storageKey}:size`, JSON.stringify({ version: 1, ...size })); } catch { /* Optional persistence. */ }
@@ -898,41 +563,21 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
     }
   };
   const initialize = async () => {
-    if (content.length || !onInitialize || initializing.current) return;
+    if (contentSource?.getCanvasOverlayContents().get(overlay.id)?.length || !onInitialize || initializing.current) return;
     initializing.current = true;
     setInitializationError(undefined);
     try { await onInitialize(); }
-    catch { setInitializationError("The assistant could not be opened. Collapse and reopen it to try again."); }
+    catch { setInitializationError(OVERLAY_INITIALIZATION_ERROR); }
     finally { initializing.current = false; }
   };
-  const runAction: PluginPanelActionHandler = async request => {
-    // Click capture identifies the activated control even on macOS, where pointer activation
-    // need not focus a button. Each invocation owns its token, so older completions cannot steal it.
-    const action = request.control === "button" || request.control === "prompt"
-      ? { button: clickedActionRef.current } : null;
-    const toggled = action?.button instanceof HTMLInputElement;
-    clickedActionRef.current = null;
-    if (action) activatedActionRef.current = action;
-    try { return await onAction(request); }
-    finally {
-      if (action && activatedActionRef.current === action) {
-        // A checkbox that is still there keeps focus, so several choices can be made in turn.
-        restoreActionFocus(toggled);
-        activatedActionRef.current = null;
-      }
-    }
-  };
   const frameSize = expanded ? displaySize : undefined;
-  const panelLink = onOpenPanel && overlay.showPanelLink !== false
-    ? <button type="button" className="plugin-canvas-overlay-panel" onClick={onOpenPanel}>
-      {panelTitle ? `Open ${panelTitle}` : "Open panel"}
-    </button> : null;
+  const collapse = () => { clearComposition(); setExpanded(false); onFocusDrawing(); };
   return <div
     ref={elementRef}
     className="plugin-canvas-overlay"
     data-expanded={expanded}
     data-attachments={attachments ? overlay.id : undefined}
-    data-file-notes={fileNotes?.messages.length ? true : undefined}
+    data-file-notes={fileNotesShown || undefined}
     onCompositionStartCapture={trackComposition}
     onCompositionUpdateCapture={trackComposition}
     onCompositionEndCapture={endComposition}
@@ -961,11 +606,6 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
     onPointerUp={event => event.stopPropagation()}
     onPointerCancel={event => event.stopPropagation()}
     onClick={event => event.stopPropagation()}
-    onClickCapture={event => {
-      clickedActionRef.current = event.target instanceof Element
-        ? event.target.closest("button.plugin-report-action, button.plugin-canvas-overlay-header-action, .plugin-canvas-overlay-card-toggle input")
-        : null;
-    }}
     onDoubleClick={event => event.stopPropagation()}
     onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
     onWheel={event => event.stopPropagation()}
@@ -974,24 +614,27 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
       // The composition guard cancels canvas pointer events only.
       if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.key === "Process") return;
       if (isBrowserReloadChord(event, shortcutPlatform)) event.preventDefault();
-      if (event.key !== "Escape") return;
+      // The chat collapses itself on Escape; the icon and the resize edges are the frame's own.
+      if (event.key !== "Escape" || !(event.target instanceof Element)
+        || !event.target.closest(".plugin-canvas-overlay-icon, .plugin-canvas-overlay-resize")) return;
       setExpanded(false);
       onFocusDrawing();
     }}
   >
     <button type="button" className="plugin-canvas-overlay-icon" hidden={expanded}
-      aria-label={overlay.title} aria-expanded={expanded}
+      aria-label={overlay.title} aria-expanded={windowed ? windowOpen : expanded}
       onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={stopDrag}
       onPointerCancel={stopDrag} onLostPointerCapture={stopDrag}
       onClick={event => {
         if (suppressClickRef.current && event.detail !== 0) { suppressClickRef.current = false; return; }
         suppressClickRef.current = false;
+        if (onOpenWindow) { onOpenWindow(); return; }
         focusOnExpandRef.current = true; setExpanded(true);
         void initialize();
       }}>
       <img src={overlay.icon} alt="" draggable={false} />
     </button>
-    <div className="plugin-canvas-overlay-chat" hidden={!expanded}>
+    {windowed ? null : <div className="plugin-canvas-overlay-chat" hidden={!expanded}>
       <div className="plugin-canvas-overlay-resize" data-edge="top" role="separator" aria-orientation="horizontal"
         aria-label="Resize height" tabIndex={0} aria-valuemin={Math.min(CANVAS_OVERLAY_MIN_HEIGHT, displaySize.maxHeight)}
         aria-valuemax={displaySize.maxHeight} aria-valuenow={displaySize.height}
@@ -1002,70 +645,17 @@ export function PluginCanvasOverlay({ overlay, viewportRef, gestureActive, statu
         onKeyDown={resizeWithKeyboard("left")} onDoubleClick={clearChromeSelection} {...gestureHandlers("left")} />
       {(["right", "top-left", "top-right"] as const).map(edge => <div key={edge} className="plugin-canvas-overlay-resize"
         data-edge={edge} aria-hidden="true" onDoubleClick={clearChromeSelection} {...gestureHandlers(edge)} />)}
-      <div className="plugin-canvas-overlay-header"
-        title="Drag to move; double-click to restore the default size"
-        {...gestureHandlers("move")}
-        onDoubleClick={event => { clearChromeSelection(); if (!(event.target as Element).closest("button")) resetSize(); }}>
-        <img className="plugin-canvas-overlay-header-icon" src={overlay.icon} alt="" draggable={false} />
-        <h2 className="plugin-canvas-overlay-title">{overlay.title}</h2>
-        {(overlay.headerActions ?? []).map(action => <button key={action.id} type="button"
-          className="plugin-canvas-overlay-header-action" aria-label={action.label} title={action.label}
-          onPointerDown={event => event.stopPropagation()}
-          onClick={() => void runAction({ sectionId: PluginCanvasOverlayHeaderSectionId, control: "button", controlId: action.id })
-            .catch(() => undefined)}>
-          <HeaderActionIcon icon={action.icon} />
-        </button>)}
-        <button type="button" className="plugin-canvas-overlay-collapse plugin-canvas-overlay-header-action"
-          aria-label={`Collapse ${overlay.title}`} title="Collapse"
-          onPointerDown={event => event.stopPropagation()}
-          onClick={() => { clearComposition(); setExpanded(false); onFocusDrawing(); }}>
-          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-            <path d="M3.5 8h9" /></svg>
-        </button>
-      </div>
-      <div className="plugin-canvas-overlay-conversation" ref={conversationRef}
-        onScroll={() => {
-          const scroller = conversationRef.current;
-          if (!scroller || !expanded) return;
-          // The browser also reports the placement above; only a reader's own scroll ends it.
-          if (startRef.current && Math.abs(scroller.scrollTop - placedTopRef.current) <= 1) return;
-          startRef.current = null;
-          atBottomRef.current = isScrolledToBottom(scroller);
-        }}>
-        <div className="plugin-canvas-overlay-conversation-body" data-suggestions={suggesting || undefined}>
-          <OverlayTranscript entries={entries} />
-          {scrollingContent.length > 0 ? <div className="plugin-canvas-overlay-content">
-            <div className="plugin-report" ref={sectionsRef}>
-              {scrollingContent.map((section, index) => <OverlayContentSection
-                key={section.kind === "actions" || section.kind === "card" ? `ctl:${section.id}` : `idx:${index}`}
-                section={section} onAction={runAction} />)}
-            </div>
-          </div> : null}
-          {initializationError ? <p className="plugin-canvas-overlay-init-error" role="alert">{initializationError}</p> : null}
-        </div>
-        <OverlayStatus overlayId={overlay.id} status={status} statusSource={statusSource} finishingInput={finishingInput}
-          running={requestPending} />
-      </div>
-      {firstActions ? <div className="plugin-canvas-overlay-primary-actions">
-        <PluginReportRenderer report={{ title: overlay.title, sections: [firstActions] }} onAction={runAction} />
-      </div> : null}
-      <OverlayComposer section={prompt} requestPending={requestPending} onStop={onStop} documentState={documentState}
-        onAction={request => {
-          if (request.control === "prompt") setOwnSubmit(value => value + 1);
-          return runAction(request);
-        }}
-        draftRestore={draftRestore}
-        onConsumeDraftRestore={restore => contentSource?.clearCanvasOverlayDraftRestore?.(overlay.id, restore) ?? false}
-        onDraftChange={() => {
-          contentSource?.clearCanvasOverlayDraftRestore?.(overlay.id);
-          attachments?.dismissNotice();
-        }}
-        onDraftRestored={applied => attachments?.finishRestore(applied)}
-        slots={fileSlots ?? composerSlots} notes={fileNotes} blockedReason={files.blocked} hint={prompt.hint} panelLink={panelLink}
-        conversationRef={conversationRef} startRef={startRef}
-        conversationEmptiedKey={entries.length === 0 ? entries : undefined}
-        fitKey={`${expanded}:${displaySize.width}:${displaySize.height}:${firstActions ? JSON.stringify(firstActions) : ""}`} />
-      {files.dropping && expanded ? <AttachmentDropLayer /> : null}
-    </div>
+      <PluginOverlayChat overlay={overlay} expanded={expanded} hidden={gestureActive}
+        layoutKey={`${displaySize.width}:${displaySize.height}:${displaySize.maxHeight}`} finishingInput={finishingInput}
+        status={status} statusSource={statusSource} transcriptSource={transcriptSource} contentSource={contentSource}
+        onAction={onAction} initializationError={initializationError} onOpenPanel={onOpenPanel} panelTitle={panelTitle}
+        onCollapse={collapse} onStop={onStop} stopCommandId={stopCommandId} documentKey={documentSeen.key}
+        attachments={attachmentsPort}
+        header={{
+          title: "Drag to move; double-click to restore the default size",
+          ...gestureHandlers("move"),
+          onDoubleClick: event => { clearChromeSelection(); if (!(event.target as Element).closest("button")) resetSize(); }
+        }} />
+    </div>}
   </div>;
 }

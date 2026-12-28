@@ -23,7 +23,9 @@
 //!
 //! macOS: tao's `show()` is `makeKeyAndOrderFront`, so a window revealed here becomes key there.
 //! A macOS utility that must not take key status keeps its own non-activating reveal (such as
-//! `restore_utility_window` in `lib.rs`) rather than this one.
+//! `restore_utility_window` in `lib.rs`) rather than this one, or hands that reveal to
+//! [`arm_first_paint_reveal_with`], which runs it in place of `show()` (a plugin overlay window,
+//! `plugin_overlay_window.rs`).
 //!
 //! Each window that uses this needs `allow-window-first-paint` in its capability.
 
@@ -88,8 +90,37 @@ pub fn arm_first_paint_fallback_with<R: Runtime>(
     before_show: impl FnOnce(&WebviewWindow<R>) -> Result<(), String> + Send + 'static,
     after_show: impl FnOnce(&WebviewWindow<R>, FirstPaintTrigger, Result<(), String>) + Send + 'static,
 ) {
-    let (generation, revealed) =
-        arm_and_consume_early_ack(window, Hooks::new(before_show, after_show));
+    arm_hooks_with_fallback(window, timeout, Hooks::new(before_show, after_show));
+}
+
+/// [`arm_first_paint_fallback_with`] for a window that shows itself its own way: `reveal` runs in
+/// place of `show()`, once, on the main thread, at the page's acknowledgement or the fallback,
+/// whichever comes first. It may also leave the window hidden (returning `Ok`), for a reveal that is
+/// no longer wanted. `after_show` receives its result.
+pub fn arm_first_paint_reveal_with<R: Runtime>(
+    window: &WebviewWindow<R>,
+    timeout: Duration,
+    reveal: impl FnOnce(&WebviewWindow<R>) -> Result<(), String> + Send + 'static,
+    after_show: impl FnOnce(&WebviewWindow<R>, FirstPaintTrigger, Result<(), String>) + Send + 'static,
+) {
+    arm_hooks_with_fallback(
+        window,
+        timeout,
+        Hooks::new(|_| Ok(()), after_show).revealed_by(reveal),
+    );
+}
+
+/// Whether the window `label` is armed and still waiting for its first paint. Main thread.
+pub fn waiting_for(label: &str) -> bool {
+    waiting().contains_key(label)
+}
+
+fn arm_hooks_with_fallback<R: Runtime>(
+    window: &WebviewWindow<R>,
+    timeout: Duration,
+    hooks: Hooks<WebviewWindow<R>>,
+) {
+    let (generation, revealed) = arm_and_consume_early_ack(window, hooks);
     if revealed {
         return;
     }
@@ -178,10 +209,13 @@ impl<R: Runtime> PaintedWindow for WebviewWindow<R> {
 }
 
 type BeforeShow<W> = Box<dyn FnOnce(&W) -> Result<(), String> + Send>;
+type Show<W> = Box<dyn FnOnce(&W) -> Result<(), String> + Send>;
 type AfterShow<W> = Box<dyn FnOnce(&W, FirstPaintTrigger, Result<(), String>) + Send>;
 
 struct Hooks<W> {
     before_show: BeforeShow<W>,
+    /// Runs in place of `show()` when set ([`arm_first_paint_reveal_with`]).
+    show: Option<Show<W>>,
     after_show: AfterShow<W>,
 }
 
@@ -192,8 +226,14 @@ impl<W> Hooks<W> {
     ) -> Self {
         Self {
             before_show: Box::new(before_show),
+            show: None,
             after_show: Box::new(after_show),
         }
+    }
+
+    fn revealed_by(mut self, show: impl FnOnce(&W) -> Result<(), String> + Send + 'static) -> Self {
+        self.show = Some(Box::new(show));
+        self
     }
 }
 
@@ -285,9 +325,13 @@ fn reveal<W: PaintedWindow>(
     };
     let Hooks {
         before_show,
+        show,
         after_show,
     } = *hooks;
-    let result = before_show(window).and_then(|()| window.show());
+    let result = before_show(window).and_then(|()| match show {
+        Some(show) => show(window),
+        None => window.show(),
+    });
     after_show(window, trigger, result);
     true
 }
@@ -407,7 +451,12 @@ mod tests {
         assert!(dropped.contains("WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed"));
         assert!(dropped.contains("forget_early_ack(&label);"));
         // The arm consumes an early acknowledgement and then schedules no fallback.
-        let armed = body(source, "pub fn arm_first_paint_fallback_with<");
+        assert!(
+            body(source, "pub fn arm_first_paint_fallback_with<").contains(
+                "arm_hooks_with_fallback(window, timeout, Hooks::new(before_show, after_show));"
+            )
+        );
+        let armed = body(source, "fn arm_hooks_with_fallback<");
         let consumed = armed.find("arm_and_consume_early_ack(").unwrap();
         let returned = armed.find("if revealed {\n        return;\n    }").unwrap();
         assert!(consumed < returned && returned < armed.find("schedule(").unwrap());
@@ -419,6 +468,38 @@ mod tests {
         // The only `show()` is the reveal's own.
         assert_eq!(code.matches("window.show()").count(), 1);
         assert!(body(source, "fn reveal<").contains("window.show()"));
+    }
+
+    #[test]
+    fn an_own_reveal_runs_in_place_of_show_once_and_only_after_the_paint() {
+        let window = Fake::new("own-reveal");
+        let revealed = Arc::new(AtomicUsize::new(0));
+        let results = Arc::new(Mutex::new(Vec::new()));
+        let count = Arc::clone(&revealed);
+        let seen = Arc::clone(&results);
+        arm(
+            &window,
+            Hooks::new(
+                |_| Ok(()),
+                move |_, trigger, result| {
+                    seen.lock().unwrap().push((trigger, result));
+                },
+            )
+            .revealed_by(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        assert!(waiting_for(&window.label));
+        assert_eq!(revealed.load(Ordering::SeqCst), 0);
+        assert!(reveal(&window, None, ACK));
+        assert!(!waiting_for(&window.label));
+        // The own reveal ran, and tao's show() did not.
+        assert_eq!((revealed.load(Ordering::SeqCst), window.shows()), (1, 0));
+        assert_eq!(*results.lock().unwrap(), [(ACK, Ok(()))]);
+        // The fallback after it does nothing.
+        assert!(!reveal(&window, None, FALLBACK));
+        assert_eq!(revealed.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -604,7 +685,8 @@ mod tests {
     }
 
     #[test]
-    fn first_paint_command_is_registered_permitted_and_granted_only_to_palette_windows() {
+    fn first_paint_command_is_registered_permitted_and_granted_only_to_palette_and_overlay_windows()
+    {
         let lib = include_str!("lib.rs");
         let handler = &lib[lib.find("generate_handler![").unwrap()..];
         let handler = &handler[..handler.find("\n        ])").unwrap()];
@@ -633,18 +715,27 @@ mod tests {
                 }
             }
         }
+        holders.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
             holders,
-            [(
-                "toolset-first-paint".to_owned(),
-                serde_json::json!([
-                    "toolset-core-*",
-                    "toolset-plugin-*",
-                    "toolset-user-*",
-                    "toolset-popover-*",
-                    "toolset-tooltip"
-                ])
-            )]
+            [
+                // Plugin overlay windows (plugin_overlay_window.rs), on every platform, and no
+                // other panel.
+                (
+                    "plugin-overlay-first-paint".to_owned(),
+                    serde_json::json!(["plugin-panel-v1o*"])
+                ),
+                (
+                    "toolset-first-paint".to_owned(),
+                    serde_json::json!([
+                        "toolset-core-*",
+                        "toolset-plugin-*",
+                        "toolset-user-*",
+                        "toolset-popover-*",
+                        "toolset-tooltip"
+                    ])
+                )
+            ]
         );
     }
 }

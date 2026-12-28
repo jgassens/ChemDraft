@@ -42,6 +42,9 @@ import {
   pluginRequestPermissions,
   requestValidationCode,
   supportsPluginRequestTools,
+  supportsPluginSecondSelect,
+  supportsPluginExtendedEfforts,
+  supportsPluginModelCatalog,
   type HostToWorkerMessage,
   type PluginActiveDocumentChanged,
   type PluginCommandContext,
@@ -155,6 +158,7 @@ export class PluginWorkerBridge {
   private terminated = false;
   private assistantToolHandler = false;
   private setupHandler = false;
+  private declaredApiVersion: string | undefined;
   private features: Record<keyof PluginWorkerFeatures, boolean> | undefined;
 
   private nextCommandRequestId = 1;
@@ -470,6 +474,7 @@ export class PluginWorkerBridge {
       this.rejectStartup = undefined;
       this.assistantToolHandler = message.hasAssistantToolHandler === true;
       this.setupHandler = message.hasSetupHandler === true;
+      this.declaredApiVersion = message.apiVersion;
       if (supportsPluginRequestTools(message.apiVersion) &&
           (this.hostApiVersion === undefined || supportsPluginRequestTools(this.hostApiVersion))) {
         const features = message.features;
@@ -549,6 +554,7 @@ export class PluginWorkerBridge {
   private clearRequestTransport(): void {
     this.features = undefined;
     this.setupHandler = false;
+    this.declaredApiVersion = undefined;
     this.pendingRequestCapabilities.clear();
     for (const settle of this.documentChanges.values()) settle(pluginRequestFailure("cancelled", "The worker stopped."));
     this.documentChanges.clear();
@@ -696,6 +702,20 @@ export class PluginWorkerBridge {
       });
       return;
     }
+    const declaredApi = this.declaredApiVersion ?? "0.1.0";
+    if (message.namespace === "overlays" && message.method === "setContent" &&
+        !supportsPluginSecondSelect(declaredApi) && hasSecondSelect(message.args[0])) {
+      this.sendCapabilityError(message.requestId, { code: PluginWorkerErrorCodes.MalformedMessage,
+        message: "The second overlay select requires plugin API 0.1.33." });
+      return;
+    }
+    if (message.namespace === "tools" && message.method === "run" &&
+        !supportsPluginExtendedEfforts(declaredApi) && hasExtendedEffort(message.args[0])) {
+      const effort = (message.args[0] as { effort: string }).effort;
+      this.sendCapabilityError(message.requestId, { code: PluginWorkerErrorCodes.MalformedMessage,
+        message: `Effort "${effort}" requires plugin API 0.1.33.` });
+      return;
+    }
     if (message.namespace === "apps" && message.args.length !== 1) {
       // Record the refusal through the capability without forwarding any of the malformed args.
       void Promise.resolve().then(() => method.call(capability, null)).catch(() => {});
@@ -734,7 +754,14 @@ export class PluginWorkerBridge {
               });
             } catch { /* Diagnostics must never affect reply delivery. */ }
           }
-          if (!droppedAsStale) this.sendCapabilityValue(message.requestId, value);
+          if (!droppedAsStale) {
+            const answer = message.namespace === "tools" &&
+              (message.method === "status" || message.method === "install") &&
+              !supportsPluginModelCatalog(declaredApi)
+              ? withoutModelCatalog(value)
+              : value;
+            this.sendCapabilityValue(message.requestId, answer);
+          }
         },
         (error: unknown) => {
           const droppedAsStale = !isCurrent();
@@ -923,6 +950,23 @@ export class PluginWorkerBridgeError extends Error {
     if (payload.reason !== undefined) this.reason = payload.reason;
     if (payload.details !== undefined) this.details = payload.details;
   }
+}
+
+function hasSecondSelect(value: unknown): boolean {
+  return typeof value === "object" && value !== null && "prompt" in value &&
+    typeof value.prompt === "object" && value.prompt !== null &&
+    Object.prototype.hasOwnProperty.call(value.prompt, "secondSelect");
+}
+
+function hasExtendedEffort(value: unknown): value is { effort: "xhigh" | "max" } {
+  return typeof value === "object" && value !== null && "effort" in value &&
+    (value.effort === "xhigh" || value.effort === "max");
+}
+
+function withoutModelCatalog(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("models" in value)) return value;
+  const { models: _models, ...legacy } = value;
+  return legacy;
 }
 
 function toErrorPayload(error: unknown): PluginWorkerErrorPayload {

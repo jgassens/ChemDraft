@@ -10,8 +10,7 @@ use terminal::SignInMethod;
 const PLUGIN: &str = "org.chemdraft.test";
 const SECRET: &str = "one-time-secret";
 
-/// Where no process can be started here (Linux has no external tools yet), a test that starts
-/// one returns early.
+/// Where the host architecture has no external-tool platform, a test that starts one returns early.
 fn cannot_start_processes() -> bool {
     current_platform().is_none()
 }
@@ -24,6 +23,26 @@ fn signin_dir(temp: &TempDir) -> PathBuf {
 
 /// Starts the stub as a browser sign-in, through the same supervision a real one gets.
 fn start(
+    state: &ExternalToolsState,
+    dir: &Path,
+    (tool, plugin): (ToolId, &str),
+    args: &[&str],
+    timeout: Duration,
+    verify: sign_in::Verify,
+) -> Result<terminal::SignInLaunch, String> {
+    start_on(
+        ProbePlatform::current(),
+        state,
+        dir,
+        (tool, plugin),
+        args,
+        timeout,
+        verify,
+    )
+}
+
+fn start_on(
+    platform: ProbePlatform,
     state: &ExternalToolsState,
     dir: &Path,
     (tool, plugin): (ToolId, &str),
@@ -44,7 +63,8 @@ fn start(
         &ticket,
         &state.probes,
         |extras| {
-            ToolRun::spawn_bound(
+            ToolRun::spawn_bound_on(
+                platform,
                 rendered(args, None),
                 dir,
                 &environment,
@@ -182,6 +202,177 @@ fn cancel_ends_the_sign_in_and_its_process() {
     assert_eq!(cancelled.state, SignInState::Cancelled);
     assert_eq!(cancelled.detail, None);
     assert_gone(&state, &id);
+}
+
+#[cfg(unix)]
+struct ChildGuard {
+    pid_file: PathBuf,
+    signal_on_drop: bool,
+}
+
+#[cfg(unix)]
+impl ChildGuard {
+    fn new(pid_file: PathBuf, signal_on_drop: bool) -> Self {
+        Self {
+            pid_file,
+            signal_on_drop,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.signal_on_drop = false;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if !self.signal_on_drop {
+            return;
+        }
+        let pid = fs::read_to_string(&self.pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<libc::pid_t>().ok());
+        if let Some(pid) = pid.filter(|pid| *pid > 1) {
+            // SAFETY: only a surviving child started by this test is signalled.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_sign_in_endings_leave_a_browser_child_alive_but_macos_endings_do_not() {
+    #[derive(Clone, Copy)]
+    enum Ending {
+        Exit,
+        Cancel,
+        Quit,
+    }
+    // Only Linux expects the child to survive. macOS has already ended it with the group, so its
+    // old pid must never be signalled during cleanup.
+    for platform in [ProbePlatform::MacOS, ProbePlatform::Linux] {
+        for ending in [Ending::Exit, Ending::Cancel, Ending::Quit] {
+            let temp = TempDir::new();
+            let state = ExternalToolsState::for_tests();
+            let dir = signin_dir(&temp);
+            let ready = dir.join("ready");
+            let pid_file = dir.join("pid");
+            let survived = dir.join("survived");
+            let release = dir.join("release");
+            let mut args = vec![
+                "signin-group".to_owned(),
+                ready.to_string_lossy().into_owned(),
+                pid_file.to_string_lossy().into_owned(),
+                survived.to_string_lossy().into_owned(),
+                release.to_string_lossy().into_owned(),
+            ];
+            if !matches!(ending, Ending::Exit) {
+                args.push("wait".into());
+            }
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            // Arm cleanup before the launch, readiness wait, file reads and assertions can panic.
+            let child = ChildGuard::new(pid_file.clone(), platform == ProbePlatform::Linux);
+            let launch = start_on(
+                platform,
+                &state,
+                &dir,
+                (ToolId::Claude, PLUGIN),
+                &args,
+                HANG_GUARD * 10,
+                Box::new(|| Ok(true)),
+            )
+            .unwrap();
+            let id = id(&launch);
+            wait_for(&ready);
+            let run = state.sign_ins.run_of(&id);
+            match ending {
+                Ending::Exit => {}
+                Ending::Cancel => {
+                    state.sign_ins.cancel(ToolId::Claude, PLUGIN, &id).unwrap();
+                }
+                Ending::Quit => state.shutdown(),
+            }
+            assert!(run.wait_finished(HANG_GUARD));
+            fs::write(&release, "release").unwrap();
+            if platform == ProbePlatform::Linux {
+                wait_for(&survived);
+            } else {
+                thread::sleep(Duration::from_secs(2));
+                assert!(!survived.exists(), "macOS sign-in left its child alive");
+            }
+            drop(child);
+            state.shutdown();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linux_wrapper_forwards_cancel_and_quit_to_its_login_in_the_same_group() {
+    for quit in [false, true] {
+        let temp = TempDir::new();
+        let state = ExternalToolsState::for_tests();
+        let dir = signin_dir(&temp);
+        let ready = dir.join("ready");
+        let pid_file = dir.join("pid");
+        let child_ready = dir.join("child-ready");
+        let child_done = dir.join("child-done");
+        let args = [
+            "signin-wrapper".to_owned(),
+            ready.to_string_lossy().into_owned(),
+            pid_file.to_string_lossy().into_owned(),
+            child_ready.to_string_lossy().into_owned(),
+            child_done.to_string_lossy().into_owned(),
+        ];
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        // If forwarding fails, clean up the descendant even when launch or an assertion panics.
+        let mut child = ChildGuard::new(pid_file.clone(), true);
+        let launch = start_on(
+            ProbePlatform::Linux,
+            &state,
+            &dir,
+            (ToolId::Codex, PLUGIN),
+            &args,
+            HANG_GUARD * 10,
+            never_verified(),
+        )
+        .unwrap();
+        let id = id(&launch);
+        wait_for(&ready);
+        let run = state.sign_ins.run_of(&id);
+        if quit {
+            state.shutdown();
+        } else {
+            state.sign_ins.cancel(ToolId::Codex, PLUGIN, &id).unwrap();
+        }
+        // The wrapper is gone: it was reaped.
+        assert!(run.wait_finished(HANG_GUARD));
+        // What is guaranteed is that the real login is gone too. The wrapper forwards the stop
+        // and writes `child-done` once it has reaped the login, but it has only the grace (500 ms
+        // on a quit, two seconds on a cancel) before the group is killed, and a busy computer can
+        // miss either; then the group kill ends the login, and `child-done` never appears.
+        let login = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse::<libc::pid_t>()
+            .unwrap();
+        assert!(login > 1);
+        let deadline = Instant::now() + HANG_GUARD;
+        // SAFETY: signal 0 only asks whether the process exists. Once the wrapper is gone the
+        // login is reparented and reaped by the system, so a live answer is a surviving login.
+        while unsafe { libc::kill(login, 0) } == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the real login outlived its wrapper (quit: {quit})"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        child.disarm();
+        state.shutdown();
+    }
 }
 
 #[test]
@@ -600,11 +791,18 @@ fn the_terminal_fallback_replaces_a_browser_sign_in_and_has_no_id() {
             assert!(line.contains("--console"));
             Ok(())
         },
-    )
-    .unwrap();
-    assert!(opened);
-    assert_ne!(launch.method, SignInMethod::Browser);
-    assert_eq!(launch.sign_in_id, None);
+    );
+    if ProbePlatform::current() == ProbePlatform::Linux {
+        let error = launch.unwrap_err();
+        assert!(error.contains("can't open a terminal on Linux"));
+        assert!(error.contains("auth login --console"));
+        assert!(!opened);
+    } else {
+        let launch = launch.unwrap();
+        assert!(opened);
+        assert_ne!(launch.method, SignInMethod::Browser);
+        assert_eq!(launch.sign_in_id, None);
+    }
     assert_eq!(
         settled(&state, ToolId::Claude, &browser),
         SignInPoll {
@@ -831,7 +1029,7 @@ fn quitting_does_not_wait_for_a_program_the_system_is_slow_to_start_and_it_is_en
                         entered.send(()).unwrap();
                         released.recv().unwrap();
                         ToolRun::spawn_bound(
-                            rendered(&["sleep"], None),
+                            rendered(&["stubborn-sleep"], None),
                             dir,
                             environment,
                             HANG_GUARD * 10,
@@ -854,6 +1052,9 @@ fn quitting_does_not_wait_for_a_program_the_system_is_slow_to_start_and_it_is_en
         release.send(()).unwrap();
         let id = id(&launch.join().unwrap());
         assert_gone(state, &id);
+        assert!(test_support::finished_runs(dir)
+            .last()
+            .is_some_and(|finished| finished.kill_now));
         assert!(waited < Duration::from_secs(2), "{waited:?}");
     });
 }
@@ -1114,8 +1315,14 @@ fn a_withdrawal_that_arrives_before_its_start_still_stops_it_in_the_browser_and_
         assert!(!opened, "a terminal opened after its withdrawal");
         // Refused once, the token is forgotten.
         if in_terminal {
-            start(&mut opened).unwrap();
-            assert!(opened);
+            let result = start(&mut opened);
+            if ProbePlatform::current() == ProbePlatform::Linux {
+                assert!(result.is_err());
+                assert!(!opened);
+            } else {
+                result.unwrap();
+                assert!(opened);
+            }
         }
     }
 }

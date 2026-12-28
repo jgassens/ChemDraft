@@ -68,3 +68,16 @@ export function assertRepeatUnitIdentity(before: DocumentPage, after: DocumentPa
     }
   }
 }
+
+/** The tool sessions' check: a write may not change what a repeat unit is. Plain brackets don't count, and a unit that
+ * can't be worked out is no reason by itself. */
+export function assertRepeatUnitsUnchanged(before: DocumentPage, after: DocumentPage): void {
+  const previous = repeatUnits(before), next = repeatUnits(after);
+  for (const id of new Set([...previous.keys(), ...next.keys()])) {
+    const a = previous.get(id), b = next.get(id);
+    if ((a?.generic ?? true) && (b?.generic ?? true)) continue;
+    if (a?.identity !== b?.identity) {
+      throw new RequestWriteError("chemistry", `The write would change the chemistry or membership of repeat unit "${id}" (bracket "${(a ?? b)!.bracketId}").`);
+    }
+  }
+}

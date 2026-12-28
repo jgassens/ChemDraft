@@ -1,7 +1,7 @@
 use super::*;
 use catalog::{
-    render_run, ToolRunInputs, CODEX_FEATURES_DISABLE, CODEX_FEATURES_KEEP,
-    CODEX_FEATURES_PLATFORM_ONLY,
+    render_run, render_run_with_features, ToolRunInputs, CODEX_FEATURES_AFTER_PIN,
+    CODEX_FEATURES_DISABLE, CODEX_FEATURES_KEEP, CODEX_FEATURES_PLATFORM_ONLY,
 };
 use env::ParentEnv;
 use pins::ToolPlatform;
@@ -29,13 +29,31 @@ fn map(pairs: &[(&str, &str)]) -> ParentEnv {
         .map(|(k, v)| ((*k).into(), (*v).into()))
         .collect()
 }
+
+fn absolute_appdir() -> PathBuf {
+    if cfg!(windows) {
+        // A UNC path is absolute on Windows and has no drive colon to conflict with Linux's PATH
+        // separator when that platform is parameterized in these tests.
+        PathBuf::from(r"\\chemdraft-test\share\mount\AppDir")
+    } else {
+        PathBuf::from("/mount/AppDir")
+    }
+}
 fn auth_json(at: &str, token: &str) -> String {
     serde_json::json!({"last_refresh": at, "tokens": {"refresh_token": token}}).to_string()
 }
 
+fn probe_platforms() -> [ProbePlatform; 3] {
+    [
+        ProbePlatform::MacOS,
+        ProbePlatform::Linux,
+        ProbePlatform::Windows,
+    ]
+}
+
 fn auth_platforms() -> Vec<ProbePlatform> {
     if cfg!(unix) {
-        vec![ProbePlatform::MacOS, ProbePlatform::Windows]
+        probe_platforms().into()
     } else {
         vec![ProbePlatform::Windows]
     }
@@ -125,7 +143,7 @@ fn codex_auth_reconciles_refresh_atomically_and_idempotently() {
                     .unwrap()
                     .file_type()
                     .is_symlink(),
-                platform == ProbePlatform::MacOS
+                platform != ProbePlatform::Windows
             );
             // In-place user writes remain visible through either restored link type.
             fs::write(&auth, &original).unwrap();
@@ -173,37 +191,83 @@ fn codex_preparation_recovers_a_refresh_left_by_an_earlier_process() {
 #[cfg(unix)]
 #[test]
 fn codex_changed_symlink_target_is_reconciled_and_the_user_link_is_preserved() {
+    for platform in [ProbePlatform::MacOS, ProbePlatform::Linux] {
+        let temp = TempDir::new();
+        let real = temp.0.join("user-codex");
+        private_dir(&real).unwrap();
+        let user_target = real.join("login.json");
+        write_private(
+            &user_target,
+            auth_json("2026-10-22T12:00:00Z", "fake-old-secret").as_bytes(),
+        )
+        .unwrap();
+        let auth = real.join("auth.json");
+        std::os::unix::fs::symlink(&user_target, &auth).unwrap();
+        let parent = map(&[("CODEX_HOME", real.to_str().unwrap())]);
+        let base = temp.0.join("external-tools");
+        let isolated = env::prepare_codex_home(platform, &base, &parent)
+            .path
+            .unwrap();
+        let target = isolated.join("auth.json");
+        fs::remove_file(&target).unwrap();
+        let refreshed = auth_json("2026-10-23T12:00:00Z", "fake-new-secret");
+        let vendor_target = isolated.join("vendor-login.json");
+        write_private(&vendor_target, refreshed.as_bytes()).unwrap();
+        std::os::unix::fs::symlink(&vendor_target, &target).unwrap();
+        let result = env::reconcile_codex_home_auth(platform, &base, &parent);
+        assert!(result.fallback_reason.is_none());
+        assert!(fs::read_to_string(&auth).unwrap() == refreshed);
+        assert_private_auth(&auth);
+        assert_eq!(fs::read_link(&auth).unwrap(), user_target);
+        assert_eq!(
+            fs::read_link(&target).unwrap(),
+            fs::canonicalize(&user_target).unwrap()
+        );
+    }
+}
+
+fn assert_routine(home: &env::CodexHome, technical: &str) {
+    let reason = home.fallback_reason.as_ref().unwrap();
+    assert!(reason.to_string().contains(technical), "{reason}");
+    assert_eq!(reason.card_text(), None, "{reason}");
+}
+
+fn assert_conflict(home: &env::CodexHome) {
+    let reason = home.fallback_reason.as_ref().unwrap();
+    assert!(reason
+        .to_string()
+        .starts_with("Codex home isolation unavailable;"));
+    let card = reason.card_text().expect("the user is told of a conflict");
+    assert!(card.contains("two different copies of your Codex sign-in"));
+}
+
+#[test]
+fn codex_card_names_only_a_sign_in_conflict() {
     let temp = TempDir::new();
     let real = temp.0.join("user-codex");
     private_dir(&real).unwrap();
-    let user_target = real.join("login.json");
-    write_private(
-        &user_target,
-        auth_json("2026-10-22T12:00:00Z", "fake-old-secret").as_bytes(),
-    )
-    .unwrap();
-    let auth = real.join("auth.json");
-    std::os::unix::fs::symlink(&user_target, &auth).unwrap();
     let parent = map(&[("CODEX_HOME", real.to_str().unwrap())]);
     let base = temp.0.join("external-tools");
-    let isolated = env::prepare_codex_home(ProbePlatform::MacOS, &base, &parent)
-        .path
-        .unwrap();
-    let target = isolated.join("auth.json");
-    fs::remove_file(&target).unwrap();
-    let refreshed = auth_json("2026-10-23T12:00:00Z", "fake-new-secret");
-    let vendor_target = isolated.join("vendor-login.json");
-    write_private(&vendor_target, refreshed.as_bytes()).unwrap();
-    std::os::unix::fs::symlink(&vendor_target, &target).unwrap();
-    let result = env::reconcile_codex_home_auth(ProbePlatform::MacOS, &base, &parent);
-    assert!(result.fallback_reason.is_none());
-    assert!(fs::read_to_string(&auth).unwrap() == refreshed);
-    assert_private_auth(&auth);
-    assert_eq!(fs::read_link(&auth).unwrap(), user_target);
-    assert_eq!(
-        fs::read_link(&target).unwrap(),
-        fs::canonicalize(&user_target).unwrap()
-    );
+    let state = ExternalToolsState::for_tests();
+    let detail = || {
+        status_without_models(&base, &state, ToolId::Codex, true, None, &parent)
+            .unwrap()
+            .detail
+            .unwrap_or_default()
+    };
+    let platform = ProbePlatform::current();
+    // Signed out, or a login in the keychain: routine, so the card says nothing about it.
+    let routine = env::prepare_codex_home(platform, &base, &parent);
+    assert_routine(&routine, "auth.json is unavailable");
+    let plain = detail();
+    for inner in ["isolation", "home", "auth.json", "link"] {
+        assert!(!plain.contains(inner), "{plain}");
+    }
+    write_private(&base.join("codex-home/auth-reconcile-blocked"), b"test").unwrap();
+    let conflict = env::prepare_codex_home(platform, &base, &parent);
+    assert_conflict(&conflict);
+    let card = conflict.fallback_reason.unwrap().card_text().unwrap();
+    assert_eq!(detail(), format!("{plain} {card}").trim_start());
 }
 
 #[test]
@@ -240,7 +304,7 @@ fn codex_auth_ambiguity_quarantines_without_leaking_tokens_and_persists_fallback
             for _ in 0..2 {
                 let home = env::reconcile_codex_home_auth(platform, &base, &parent);
                 assert_eq!(home.path.as_ref(), Some(&real));
-                assert!(home.fallback_reason.is_some());
+                assert_conflict(&home);
                 assert_no_auth_tokens(&format!("{home:?}"));
                 assert!(!target.exists());
             }
@@ -272,7 +336,7 @@ fn codex_auth_ambiguity_quarantines_without_leaking_tokens_and_persists_fallback
             );
             let next = env::prepare_codex_home(platform, &base, &parent);
             assert_eq!(next.path.as_ref(), Some(&real));
-            assert!(next.fallback_reason.is_some());
+            assert_conflict(&next);
         }
     }
 }
@@ -496,6 +560,77 @@ fn codex_shutdown_waits_for_probe_reconciliation_and_refuses_late_probes() {
     assert!(error.contains("shutting down"));
     assert_no_auth_tokens(&error);
 }
+
+#[test]
+fn session_end_signals_runs_and_tracked_probes_before_shutdown_waits() {
+    if current_platform().is_none() {
+        return;
+    }
+    let temp = TempDir::new();
+    let state = Arc::new(ExternalToolsState::for_tests());
+    let req = request(ToolId::Claude, "conversation_1");
+    let started = state
+        .start(
+            &temp.0,
+            &req,
+            rendered(&["sleep"], None),
+            &ParentEnv::new(),
+            false,
+        )
+        .unwrap();
+    let run = state.run_by_id(&started.run_id).unwrap();
+    // Claude's status check, started by the status path itself, waits once it has begun.
+    let binary = temp.0.join(if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    });
+    copy_program(stub(), &binary);
+    *state.test_candidates.lock().unwrap() = vec![binary];
+    let probe_dir = temp.0.join("probes");
+    private_dir(&probe_dir).unwrap();
+    let ready = probe_dir.join("ready");
+    fs::write(
+        probe_dir.join("version-wait"),
+        ready.to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+    let status = {
+        let (state, base) = (state.clone(), temp.0.clone());
+        let parent = test_support::fake_parent(&base);
+        thread::spawn(move || status_impl(&base, &state, ToolId::Claude, true, None, &parent))
+    };
+    wait_for_marker(
+        &ready,
+        || status.is_finished(),
+        "status check did not start",
+    );
+
+    // This is the session-end half: it only signals. The document flush need not wait for reaping.
+    let _signals = state.signal_shutdown(run::AppExitStop::KillNow);
+    assert!(run.wait_finished(HANG_GUARD));
+    assert_eq!(
+        run.status(),
+        RunStatus::Killed {
+            reason: KillReason::AppExit
+        }
+    );
+    let status = status.join().unwrap().unwrap();
+    assert!(!matches!(status.state, ToolState::Installed));
+    let checks = test_support::finished_runs(&probe_dir);
+    assert!(!checks.is_empty(), "the status check was not recorded");
+    assert!(checks.iter().all(|finished| finished.kill_now));
+    state.shutdown();
+}
+
+pub(super) fn pinned_disabled() -> Vec<&'static str> {
+    CODEX_FEATURES_DISABLE
+        .iter()
+        .filter(|feature| !CODEX_FEATURES_AFTER_PIN.contains(feature))
+        .copied()
+        .collect()
+}
+
 pub(super) fn inputs(resume_id: Option<&str>) -> ToolRunInputs<'_> {
     ToolRunInputs {
         run_dir: Path::new("/runs/conversation"),
@@ -775,7 +910,7 @@ fn run_templates_first_turn_and_resume() {
                     .filter(|pair| pair[0] == "--disable")
                     .map(|pair| pair[1].as_str())
                     .collect();
-                assert_eq!(disabled, CODEX_FEATURES_DISABLE);
+                assert_eq!(disabled, pinned_disabled());
                 for feature in ["code_mode", "code_mode_host", "code_mode_interrupt"] {
                     assert!(!disabled.contains(&feature));
                     assert!(CODEX_FEATURES_KEEP.contains(&feature));
@@ -827,6 +962,40 @@ fn run_templates_first_turn_and_resume() {
     }
 }
 #[test]
+fn every_effort_level_reaches_both_programs_and_no_other_is_read() {
+    for level in ["low", "medium", "high", "xhigh", "max"] {
+        let effort: Effort = serde_json::from_value(level.into()).unwrap();
+        for resume in [None, Some("session-123")] {
+            let mut input = inputs(resume);
+            input.effort = Some(effort);
+            let claude = render_run(&ToolId::Claude.spec(), input).unwrap();
+            assert!(claude
+                .args
+                .windows(2)
+                .any(|pair| pair == ["--effort", level]));
+
+            let mut input = inputs(resume);
+            input.effort = Some(effort);
+            let codex = render_run(&ToolId::Codex.spec(), input).unwrap();
+            let setting = format!("model_reasoning_effort=\"{level}\"");
+            assert!(codex
+                .args
+                .windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1] == setting));
+            assert_eq!(codex.args.last().unwrap(), "-");
+        }
+    }
+    let mut value = serde_json::to_value(request(ToolId::Codex, "conversation_1")).unwrap();
+    for level in ["xhigh", "max"] {
+        value["effort"] = level.into();
+        assert!(serde_json::from_value::<ExternalToolRunRequest>(value.clone()).is_ok());
+    }
+    for unknown in ["ultra", "XHigh", "minimal", ""] {
+        value["effort"] = unknown.into();
+        assert!(serde_json::from_value::<ExternalToolRunRequest>(value.clone()).is_err());
+    }
+}
+#[test]
 fn codex_feature_policy_has_no_duplicates_or_overlap() {
     let mut classified = std::collections::HashSet::new();
     for feature in CODEX_FEATURES_KEEP.iter().chain(CODEX_FEATURES_DISABLE) {
@@ -854,7 +1023,11 @@ fn print_codex_template_args() {
     spec.program = fs::canonicalize(value("binary")).unwrap();
     let mut parent: ParentEnv = serde_json::from_value(request["parentEnv"].clone()).unwrap();
     parent.insert("CODEX_HOME".into(), value("codexHome").into());
-    let rendered = render_run(
+    let listed = parity_probe(&spec, &["features", "list"], &parent, run_dir);
+    assert_eq!(listed.code, Some(0), "{}", listed.stderr);
+    let features = super::feature_probe::parse_codex_features(&listed.stdout)
+        .expect("pinned Codex must print its feature list");
+    let rendered = render_run_with_features(
         &spec,
         ToolRunInputs {
             run_dir,
@@ -869,6 +1042,7 @@ fn print_codex_template_args() {
             attachments: &[],
             block_web_fetch: false,
         },
+        Some(&features),
     )
     .unwrap();
     let mut environment = env::child_env(
@@ -896,10 +1070,14 @@ fn codex_real_home_respects_parent_and_platform() {
         Path::new("/users/a/.codex")
     );
     assert_eq!(
+        env::real_codex_home(ProbePlatform::Linux, &parent).unwrap(),
+        Path::new("/users/a/.codex")
+    );
+    assert_eq!(
         env::real_codex_home(ProbePlatform::Windows, &parent).unwrap(),
         Path::new(r"C:\Users\a\.codex")
     );
-    for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+    for platform in probe_platforms() {
         let parent = map(&[("codex_home", "custom-home")]);
         assert_eq!(
             env::real_codex_home(platform, &parent).unwrap(),
@@ -918,11 +1096,7 @@ fn codex_real_home_respects_parent_and_platform() {
 #[test]
 fn codex_home_links_auth_keeps_sessions_and_refreshes_replaced_auth() {
     // A hard link is portable, so exercise the Windows behavior on every host too.
-    let platforms = if cfg!(unix) {
-        vec![ProbePlatform::MacOS, ProbePlatform::Windows]
-    } else {
-        vec![ProbePlatform::Windows]
-    };
+    let platforms = auth_platforms();
     for platform in platforms {
         let temp = TempDir::new();
         let real = temp.0.join("user-codex");
@@ -947,7 +1121,7 @@ fn codex_home_links_auth_keeps_sessions_and_refreshes_replaced_auth() {
                 .unwrap()
                 .file_type()
                 .is_symlink(),
-            platform == ProbePlatform::MacOS
+            platform != ProbePlatform::Windows
         );
         fs::write(
             real.join("auth.json"),
@@ -989,7 +1163,7 @@ fn codex_home_links_auth_keeps_sessions_and_refreshes_replaced_auth() {
 
 #[test]
 fn codex_home_falls_back_without_copying_credentials() {
-    for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+    for platform in probe_platforms() {
         let temp = TempDir::new();
         let real = temp.0.join("user-codex");
         fs::create_dir(&real).unwrap();
@@ -997,20 +1171,14 @@ fn codex_home_falls_back_without_copying_credentials() {
         let base = temp.0.join("external-tools");
         let absent = env::prepare_codex_home(platform, &base, &parent);
         assert_eq!(absent.path.as_ref(), Some(&real));
-        assert!(absent
-            .fallback_reason
-            .unwrap()
-            .contains("auth.json is unavailable"));
+        assert_routine(&absent, "auth.json is unavailable");
         fs::write(real.join("auth.json"), "test-credential").unwrap();
         let failed = env::prepare_codex_home_with_link(platform, &base, &parent, |actual, _, _| {
             assert_eq!(actual, platform);
             Err(std::io::Error::other("cross-volume or permission failure"))
         });
         assert_eq!(failed.path.as_ref(), Some(&real));
-        assert!(failed
-            .fallback_reason
-            .unwrap()
-            .contains("Could not link Codex auth.json"));
+        assert_routine(&failed, "Could not link Codex auth.json");
         assert!(!base.join("codex-home/auth.json").exists());
         assert_eq!(
             fs::read_to_string(real.join("auth.json")).unwrap(),
@@ -1055,10 +1223,7 @@ fn codex_logout_falls_back_without_quarantine_and_recovers_after_login() {
                 assert_eq!(next.path.as_ref(), Some(&real));
                 assert_eq!(env::get(&next.apply(&parent), "CODEX_HOME"), real.to_str());
                 assert_no_auth_tokens(&format!("{next:?}"));
-                assert!(next
-                    .fallback_reason
-                    .unwrap()
-                    .contains("auth.json is unavailable"));
+                assert_routine(&next, "auth.json is unavailable");
                 assert!(!auth.is_file(), "logout was undone by write-back");
                 assert!(fs::symlink_metadata(&target).is_ok());
                 assert_eq!(fs::read_dir(&isolated).unwrap().count(), 2);
@@ -1116,10 +1281,7 @@ fn codex_relink_failure_falls_back_without_quarantine_and_retries() {
             assert_eq!(next.path.as_ref(), Some(&real));
             assert_eq!(env::get(&next.apply(&parent), "CODEX_HOME"), real.to_str());
             assert_no_auth_tokens(&format!("{next:?}"));
-            assert!(next
-                .fallback_reason
-                .unwrap()
-                .contains("Could not link Codex auth.json"));
+            assert_routine(&next, "Could not link Codex auth.json");
             assert!(fs::read_to_string(&auth).unwrap() == refreshed);
             assert_eq!(fs::read_dir(&isolated).unwrap().count(), 0);
             assert!(!real.join("auth.json.bak").exists());
@@ -1133,14 +1295,14 @@ fn codex_relink_failure_falls_back_without_quarantine_and_retries() {
 }
 
 #[test]
-fn codex_sign_in_uses_real_home_on_both_platforms() {
-    for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+fn codex_sign_in_uses_real_home_on_every_platform() {
+    for platform in probe_platforms() {
         let temp = TempDir::new();
         let real = temp.0.join("user-codex");
         fs::create_dir(&real).unwrap();
         fs::write(real.join("auth.json"), "test-credential").unwrap();
         let parent = map(&[("CODEX_HOME", real.to_str().unwrap())]);
-        terminal::launch_sign_in(
+        let result = terminal::launch_sign_in(
             platform,
             &ToolId::Codex.spec(),
             &temp.0.join("signin"),
@@ -1150,8 +1312,12 @@ fn codex_sign_in_uses_real_home_on_both_platforms() {
                 assert_eq!(env::get(&command.env, "CODEX_HOME"), real.to_str());
                 Ok(())
             },
-        )
-        .unwrap();
+        );
+        if platform == ProbePlatform::Linux {
+            assert!(result.is_err());
+        } else {
+            result.unwrap();
+        }
     }
 }
 
@@ -1159,7 +1325,7 @@ fn codex_sign_in_uses_real_home_on_both_platforms() {
 fn a_relative_codex_home_is_the_same_directory_for_a_sign_in_as_for_status_and_runs() {
     let relative = "chemdraft-test-relative/codex-home";
     let parent = map(&[("CODEX_HOME", relative)]);
-    for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+    for platform in probe_platforms() {
         let temp = TempDir::new();
         let dir = temp.0.join("signin");
         // What a status check and a run resolve it to (`CodexAuth::new`).
@@ -1168,7 +1334,7 @@ fn a_relative_codex_home_is_the_same_directory_for_a_sign_in_as_for_status_and_r
             .to_string_lossy()
             .into_owned();
         assert_ne!(expected, relative);
-        terminal::launch_sign_in(
+        let result = terminal::launch_sign_in(
             platform,
             &ToolId::Codex.spec(),
             &dir,
@@ -1181,8 +1347,12 @@ fn a_relative_codex_home_is_the_same_directory_for_a_sign_in_as_for_status_and_r
                 );
                 Ok(())
             },
-        )
-        .unwrap();
+        );
+        if platform == ProbePlatform::Linux {
+            assert!(result.is_err());
+        } else {
+            result.unwrap();
+        }
         // The browser sign-in starts with this environment.
         let environment = env::sign_in_env(platform, &parent, stub(), &dir, false);
         assert_eq!(
@@ -1249,6 +1419,222 @@ fn a_windows_sign_in_keeps_the_users_temp_folders_and_program_files() {
     );
 }
 
+#[test]
+fn linux_sign_in_environment_has_display_and_user_temp_without_appimage_paths() {
+    let appdir = absolute_appdir();
+    assert!(appdir.is_absolute());
+    let mut parent = map(&[
+        ("APPIMAGE", "/home/user/ChemDraft.AppImage"),
+        ("HOME", "/home/user"),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+        ("DISPLAY", ":0"),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+        ("XAUTHORITY", "/home/user/.Xauthority"),
+        ("DESKTOP_SESSION", "gnome"),
+        ("BROWSER", "/usr/bin/firefox"),
+        ("TMPDIR", "/home/user/temp-dir"),
+        ("TEMP", "/home/user/temp"),
+        ("TMP", "/home/user/tmp"),
+        ("GTK_MODULES", "untrusted"),
+        ("GDK_BACKEND", "x11"),
+    ]);
+    parent.insert("APPDIR".into(), appdir.to_string_lossy().into_owned());
+    parent.insert(
+        "XDG_DATA_DIRS".into(),
+        format!(
+            "/usr/share:{}:/opt/share",
+            appdir.join("usr/share").to_string_lossy()
+        ),
+    );
+    for (key, entry) in [
+        ("XDG_CONFIG_DIRS", "etc/xdg"),
+        ("XDG_DATA_HOME", "home/.local/share"),
+        ("SSL_CERT_FILE", "etc/cert.pem"),
+        ("LD_LIBRARY_PATH", "usr/lib"),
+        ("GIO_MODULE_DIR", "usr/lib/gio"),
+        ("PYTHONHOME", "usr"),
+    ] {
+        parent.insert(
+            key.into(),
+            appdir.join(entry).to_string_lossy().into_owned(),
+        );
+    }
+    let binary = Path::new("/tools/codex");
+    let run = env::child_env(
+        ProbePlatform::Linux,
+        &parent,
+        binary,
+        Path::new("run"),
+        false,
+    );
+    assert_eq!(
+        env::get(&run, "DBUS_SESSION_BUS_ADDRESS"),
+        Some("unix:path=/run/user/1000/bus")
+    );
+    assert_eq!(
+        env::get(&run, "XDG_DATA_DIRS"),
+        Some("/usr/share:/opt/share")
+    );
+    for key in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "DESKTOP_SESSION",
+        "BROWSER",
+        "XDG_CONFIG_DIRS",
+        "XDG_DATA_HOME",
+        "SSL_CERT_FILE",
+        "LD_LIBRARY_PATH",
+        "GTK_MODULES",
+        "GDK_BACKEND",
+        "GIO_MODULE_DIR",
+        "PYTHONHOME",
+    ] {
+        assert_eq!(env::get(&run, key), None, "{key}");
+    }
+    for key in ["TMPDIR", "TEMP", "TMP"] {
+        assert_eq!(env::get(&run, key), Some("run"));
+    }
+
+    let login = env::sign_in_env(
+        ProbePlatform::Linux,
+        &parent,
+        binary,
+        Path::new("run"),
+        false,
+    );
+    for (key, value) in [
+        ("DISPLAY", ":0"),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+        ("XAUTHORITY", "/home/user/.Xauthority"),
+        ("DESKTOP_SESSION", "gnome"),
+        ("BROWSER", "/usr/bin/firefox"),
+        ("TMPDIR", "/home/user/temp-dir"),
+        ("TEMP", "/home/user/temp"),
+        ("TMP", "/home/user/tmp"),
+    ] {
+        assert_eq!(env::get(&login, key), Some(value), "{key}");
+    }
+    for environment in [&run, &login] {
+        assert!(!environment
+            .values()
+            .any(|value| Path::new(value).starts_with(&appdir)));
+    }
+    let without_temp = env::sign_in_env(
+        ProbePlatform::Linux,
+        &ParentEnv::new(),
+        binary,
+        Path::new("run"),
+        false,
+    );
+    for key in ["TMPDIR", "TEMP", "TMP"] {
+        assert_eq!(env::get(&without_temp, key), None);
+    }
+    let mac = env::sign_in_env(
+        ProbePlatform::MacOS,
+        &parent,
+        binary,
+        Path::new("run"),
+        false,
+    );
+    for key in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "DESKTOP_SESSION",
+        "BROWSER",
+    ] {
+        assert_eq!(env::get(&mac, key), None);
+    }
+    for key in ["TMPDIR", "TEMP", "TMP"] {
+        assert_eq!(env::get(&mac, key), Some("run"));
+    }
+    assert_eq!(env::get(&mac, "DBUS_SESSION_BUS_ADDRESS"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_appdir_that_is_a_link_filters_entries_written_either_way_and_no_value_is_resolved() {
+    let temp = TempDir::new();
+    let real = temp.0.join("mounted").join("AppDir");
+    fs::create_dir_all(real.join("usr/bin")).unwrap();
+    fs::create_dir_all(real.join("usr/share")).unwrap();
+    let real = fs::canonicalize(&real).unwrap();
+    let appdir = temp.0.join("linked-appdir");
+    std::os::unix::fs::symlink(&real, &appdir).unwrap();
+    // A value that is itself a link into the AppDir is compared as written, so it stays.
+    let elsewhere = temp.0.join("elsewhere");
+    std::os::unix::fs::symlink(real.join("usr"), &elsewhere).unwrap();
+    fs::create_dir_all(elsewhere.join("share")).unwrap();
+    let mut parent = ParentEnv::new();
+    let image = temp.0.join("ChemDraft.AppImage");
+    parent.insert("APPIMAGE".into(), image.to_string_lossy().into_owned());
+    parent.insert("APPDIR".into(), appdir.to_string_lossy().into_owned());
+    let entries = [
+        appdir.join("usr/share"),
+        real.join("usr/share"),
+        elsewhere.join("share"),
+    ];
+    let data_dirs = entries.map(|entry| entry.to_string_lossy().into_owned());
+    parent.insert("XDG_DATA_DIRS".into(), data_dirs.join(":"));
+    parent.insert("PATH".into(), real.join("usr/bin").to_string_lossy().into());
+    let child = env::child_env(
+        ProbePlatform::Linux,
+        &parent,
+        Path::new("codex"),
+        Path::new("run"),
+        false,
+    );
+    assert_eq!(
+        env::get(&child, "XDG_DATA_DIRS"),
+        Some(data_dirs[2].as_str())
+    );
+    let dirs = probe::candidate_dirs(ProbePlatform::Linux, Path::new("ignored"), &parent, None);
+    assert!(!dirs.contains(&real.join("usr/bin")));
+}
+
+#[test]
+fn appimage_filter_matches_neither_relative_nor_non_path_values() {
+    let appdirs = [absolute_appdir()];
+    assert!(env::is_appimage_path(
+        &appdirs[0].join("usr/share"),
+        &appdirs
+    ));
+    for value in [
+        "linked-appdir/usr/share",
+        "unix:path=/run/user/1000/bus",
+        "https://example.invalid/tool",
+        "wayland-0",
+    ] {
+        assert!(!env::is_appimage_path(Path::new(value), &appdirs));
+    }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn process_parent_environment_omits_non_utf8_names_and_values() {
+    #[cfg(unix)]
+    let invalid = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(vec![b'X', 0xFF])
+    };
+    #[cfg(windows)]
+    let invalid = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[b'X' as u16, 0xD800])
+    };
+    let parent = env::parent_env_from([
+        (
+            std::ffi::OsString::from("HOME"),
+            std::ffi::OsString::from("/home/user"),
+        ),
+        (invalid.clone(), std::ffi::OsString::from("bad-name")),
+        (std::ffi::OsString::from("BAD_VALUE"), invalid),
+    ]);
+    assert_eq!(parent.len(), 1);
+    assert_eq!(env::get(&parent, "HOME"), Some("/home/user"));
+}
+
 // Deliberately opt-in: release checks must use the pins, not whichever CLI happens to be on PATH.
 // Release binaries are copied into the test root; neither vendor receives the user's home.
 fn pinned_cli(tool: ToolId, variable: &str, dir: &Path) -> Option<(catalog::ToolSpec, ParentEnv)> {
@@ -1259,10 +1645,10 @@ fn pinned_cli(tool: ToolId, variable: &str, dir: &Path) -> Option<(catalog::Tool
     let mut spec = tool.spec();
     let source = fs::canonicalize(binary).expect("pinned CLI binary must exist");
     spec.program = dir.join(source.file_name().unwrap());
-    fs::copy(&source, &spec.program).unwrap();
+    copy_program(&source, &spec.program);
     if tool == ToolId::Codex {
         let helper = probe::codex_helper_name(ProbePlatform::current());
-        fs::copy(source.with_file_name(helper), dir.join(helper)).unwrap();
+        copy_program(&source.with_file_name(helper), &dir.join(helper));
     }
     let parent = test_support::fake_parent(dir);
     let version = parity_probe(&spec, spec.version_args, &parent, dir);
@@ -1297,29 +1683,41 @@ fn parity_probe(
     .expect("pinned CLI parity probe must finish within 30 seconds and the output cap")
 }
 
+/// The production parser of `codex features list` (`feature_probe::parse_codex_feature_rows`).
 fn codex_feature_rows(output: &str) -> Vec<(&str, bool)> {
-    output
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            let mut fields = line.split_whitespace();
-            let name = fields.next().expect("feature name");
-            // The stage can contain spaces (e.g. 'under development'); the last field is the default.
-            let enabled = match fields.next_back() {
-                Some("true") => true,
-                Some("false") => false,
-                _ => panic!("Unexpected features list row: {line}"),
-            };
-            (name, enabled)
-        })
-        .collect()
+    super::feature_probe::parse_codex_feature_rows(output)
+}
+
+/// A real Codex prints only feature rows: a line the parser does not take is a format change.
+fn every_codex_feature_row(output: &str) -> Vec<(&str, bool)> {
+    let rows = codex_feature_rows(output);
+    let lines = output.lines().filter(|line| !line.trim().is_empty());
+    for line in lines.clone() {
+        let name = line.split_whitespace().next().unwrap_or_default();
+        assert!(
+            rows.iter().any(|(row, _)| *row == name),
+            "Unexpected features list row: {line}"
+        );
+    }
+    assert_eq!(rows.len(), lines.count());
+    rows
 }
 
 #[test]
-fn codex_feature_rows_parse_multiword_stages() {
+fn codex_feature_rows_parse_multiword_and_unknown_stages() {
     assert_eq!(
-        codex_feature_rows("apps stable true\nexperimental_tool under development false\n"),
-        [("apps", true), ("experimental_tool", false)]
+        every_codex_feature_row(concat!(
+            "apps stable true\n",
+            "experimental_tool under development false\n",
+            "multi_agent   deprecated   true\n",
+            "future_switch some stage codex adds later false\n",
+        )),
+        [
+            ("apps", true),
+            ("experimental_tool", false),
+            ("multi_agent", true),
+            ("future_switch", false)
+        ]
     );
 }
 
@@ -1332,9 +1730,10 @@ fn classify_codex_features_with_platform_only(
 ) -> Result<(), String> {
     for feature in keep.iter().chain(disable) {
         if !features.iter().any(|(name, _)| name == feature) {
-            if platform_only
-                .iter()
-                .any(|(name, platforms)| name == feature && !platforms.contains(&platform))
+            if CODEX_FEATURES_AFTER_PIN.contains(feature)
+                || platform_only
+                    .iter()
+                    .any(|(name, platforms)| name == feature && !platforms.contains(&platform))
             {
                 continue;
             }
@@ -1431,8 +1830,12 @@ fn pinned_codex_accepts_rendered_run() {
     };
     let output = parity_probe(&spec, &["features", "list"], &parent, &temp.0);
     assert_eq!(output.code, Some(0), "{}", output.stderr);
-    let features = codex_feature_rows(&output.stdout);
+    let features = every_codex_feature_row(&output.stdout);
     assert!(!features.is_empty(), "features list must report features");
+    let available: std::collections::BTreeSet<String> = features
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
     let platform = current_platform().expect("pinned parity runs on a supported desktop platform");
     classify_codex_features(&features, platform).unwrap_or_else(|message| panic!("{message}"));
 
@@ -1457,7 +1860,7 @@ fn pinned_codex_accepts_rendered_run() {
         if restricted {
             input.attachments = &files;
         }
-        let mut rendered = render_run(&spec, input).unwrap();
+        let mut rendered = render_run_with_features(&spec, input, Some(&available)).unwrap();
         let search = if restricted {
             "web_search=\"cached\""
         } else {
@@ -1476,7 +1879,12 @@ fn pinned_codex_accepts_rendered_run() {
             .filter(|pair| pair[0] == "--disable")
             .map(|pair| pair[1].as_str())
             .collect();
-        assert_eq!(disabled, CODEX_FEATURES_DISABLE);
+        let expected: Vec<_> = CODEX_FEATURES_DISABLE
+            .iter()
+            .filter(|name| available.contains(**name))
+            .copied()
+            .collect();
+        assert_eq!(disabled, expected);
         // An undefined provider exits before ignored-setting diagnostics are emitted. Instead use a
         // valid local provider whose required key is absent from the scrubbed environment: config
         // validation completes, then authentication fails before any model request. Disable the MCP
@@ -1805,7 +2213,7 @@ fn claude_init_restriction_assertions_reject_extra_capabilities() {
 
 #[test]
 fn pins_are_complete_and_valid() {
-    assert_eq!(pins::PINS.len(), 6);
+    assert_eq!(pins::PINS.len(), 8);
     for pin in &pins::PINS {
         assert_eq!(pin.sha256.len(), 64);
         assert!(pin.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -1833,7 +2241,7 @@ fn zip_tree_pin_binaries_are_safe_relative_paths() {
     }
 }
 #[test]
-fn environment_is_an_allowlist_for_both_platforms() {
+fn environment_is_an_allowlist_for_every_platform() {
     let parent = map(&[
         ("HOME", "/home/user"),
         ("USERPROFILE", r"C:\Users\user"),
@@ -1852,8 +2260,15 @@ fn environment_is_an_allowlist_for_both_platforms() {
         ("LD_PRELOAD", "evil"),
         ("DISABLE_UPDATES", "1"),
         ("SHELL", "/evil"),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+        ("DISPLAY", ":0"),
+        ("LD_LIBRARY_PATH", "/mount/AppDir/usr/lib"),
+        ("GTK_MODULES", "untrusted"),
+        ("GDK_BACKEND", "x11"),
+        ("GIO_MODULE_DIR", "/mount/AppDir/usr/lib/gio"),
+        ("PYTHONHOME", "/mount/AppDir/usr"),
     ]);
-    for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+    for platform in probe_platforms() {
         for managed in [false, true] {
             let binary = if platform == ProbePlatform::Windows {
                 Path::new(r"C:\Tools\codex.exe")
@@ -1871,6 +2286,12 @@ fn environment_is_an_allowlist_for_both_platforms() {
                 "DYLD_INSERT_LIBRARIES",
                 "LD_PRELOAD",
                 "SHELL",
+                "DISPLAY",
+                "LD_LIBRARY_PATH",
+                "GTK_MODULES",
+                "GDK_BACKEND",
+                "GIO_MODULE_DIR",
+                "PYTHONHOME",
             ] {
                 assert!(!child.contains_key(key));
             }
@@ -1882,14 +2303,32 @@ fn environment_is_an_allowlist_for_both_platforms() {
                 assert_eq!(child[key], "run");
             }
             assert_eq!(child.contains_key("DISABLE_UPDATES"), managed);
-            if platform == ProbePlatform::MacOS {
-                assert_eq!(child["PATH"], "/tools:/usr/bin:/bin:/usr/sbin:/sbin");
-                assert!(!child.contains_key("SystemRoot"));
-            } else {
+            if platform == ProbePlatform::Linux {
                 assert_eq!(
-                    child["PATH"],
-                    r"C:\Tools;D:\Windows\System32;D:\Windows;D:\Windows\System32\Wbem"
+                    env::get(&child, "DBUS_SESSION_BUS_ADDRESS"),
+                    Some("unix:path=/run/user/1000/bus")
                 );
+            } else {
+                assert_eq!(env::get(&child, "DBUS_SESSION_BUS_ADDRESS"), None);
+            }
+            match platform {
+                ProbePlatform::MacOS => {
+                    assert_eq!(child["PATH"], "/tools:/usr/bin:/bin:/usr/sbin:/sbin");
+                    assert!(!child.contains_key("SystemRoot"));
+                }
+                ProbePlatform::Linux => {
+                    assert_eq!(
+                        child["PATH"],
+                        "/tools:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+                    );
+                    assert!(!child.contains_key("SystemRoot"));
+                }
+                ProbePlatform::Windows => {
+                    assert_eq!(
+                        child["PATH"],
+                        r"C:\Tools;D:\Windows\System32;D:\Windows;D:\Windows\System32\Wbem"
+                    );
+                }
             }
         }
     }
@@ -1927,7 +2366,7 @@ fn windows_child_environment_always_has_system_directories() {
     }
 }
 #[test]
-fn discovery_both_platforms_and_batch_shims() {
+fn discovery_every_platform_and_batch_shims() {
     let mac = probe::candidate_paths(
         ToolId::Claude,
         ProbePlatform::MacOS,
@@ -1944,6 +2383,34 @@ fn discovery_both_platforms_and_batch_shims() {
             "/Users/a/.codex/bin/claude",
             "/Users/a/.npm-global/bin/claude",
             "/shell/bin/claude"
+        ]
+        .map(PathBuf::from)
+    );
+    let appdir = absolute_appdir();
+    assert!(appdir.is_absolute());
+    let mut linux_parent = map(&[("APPIMAGE", "/home/a/ChemDraft.AppImage")]);
+    linux_parent.insert("APPDIR".into(), appdir.to_string_lossy().into_owned());
+    linux_parent.insert(
+        "PATH".into(),
+        format!("{}:/opt/custom", appdir.join("usr/bin").to_string_lossy()),
+    );
+    let linux = probe::candidate_paths(
+        ToolId::Claude,
+        ProbePlatform::Linux,
+        Path::new("/home/a"),
+        &linux_parent,
+        Some("/login/custom:/usr/bin"),
+    );
+    assert_eq!(
+        linux,
+        [
+            "/home/a/.local/bin/claude",
+            "/usr/local/bin/claude",
+            "/usr/bin/claude",
+            "/home/a/.codex/bin/claude",
+            "/home/a/.npm-global/bin/claude",
+            "/opt/custom/claude",
+            "/login/custom/claude",
         ]
         .map(PathBuf::from)
     );
@@ -2106,11 +2573,67 @@ fn main() {
  match args.get(1).map(String::as_str).unwrap_or("") {
   "exec"=>{println!("cached-codex-stub-ok");println!("{}",env::var("CODEX_HOME").unwrap());},
   "-l"=>{println!("__CHEMDRAFT_PATH__/usr/bin:/bin");},
-  "--version"=>{println!("2.1.296 (Claude Code)");},
+  "--version"=>{
+   if let Ok(ready)=fs::read_to_string("version-wait") {fs::write(ready,"ready").unwrap();thread::sleep(Duration::from_secs(600));}
+   if let Ok(version)=fs::read_to_string("version.txt") {
+    print!("{version}");
+   } else if env::current_exe().unwrap().file_stem().unwrap().to_string_lossy().starts_with("codex") {
+    println!("codex-cli 0.179.0");
+   } else {
+    println!("2.1.296 (Claude Code)");
+   }
+  },
   "codex-version"=>{println!("codex-cli 0.163.0");},
   "codex-home-version"=>{fs::write("version-home",env::var("CODEX_HOME").unwrap()).unwrap();println!("codex-cli 0.163.0");},
   "codex-home-login"=>{fs::write("login-home",env::var("CODEX_HOME").unwrap()).unwrap();eprintln!("Logged in using ChatGPT");},
   "codex-home-run"=>{println!("{}",env::var("CODEX_HOME").unwrap());},
+  "debug"=>{
+   assert_eq!(&args[1..],["debug","models","--bundled"]);
+   let calls=fs::read_to_string("models-calls").ok().and_then(|s|s.parse::<usize>().ok()).unwrap_or(0);
+   fs::write("models-calls",(calls+1).to_string()).unwrap();
+   fs::write("models-started","ready").unwrap();
+   let mode=fs::read_to_string("models-mode").unwrap_or_else(|_|"ok".into());
+   if mode=="hold" {
+    // Holds until the test releases it, bounded by the tests' one-minute hang guard and more.
+    for _ in 0..12_000 {if fs::metadata("models-release").is_ok() {break;} thread::sleep(Duration::from_millis(10));}
+   }
+   match mode.as_str() {
+    "garbage"=>println!("not json"),
+    "error"=>std::process::exit(7),
+    "crash"=>crash(),
+    // A valid catalog in one line, longer than the 8 MiB catalog bound and than any pipe buffer:
+    // only the bound refuses it, and the program blocks until it is ended.
+    "too-much"=>println!("{{\"models\":[],\"padding\":\"{}\"}}","x".repeat(8*1024*1024+256*1024)),
+    "empty"=>println!("{{\"models\":[]}}"),
+    _=>{
+     let json=fs::read_to_string("models.json").unwrap_or_else(|_|"{\"models\":[]}".into());
+     println!("{json}");
+    }
+   }
+   fs::write("models-done","ready").unwrap();
+  },
+  "features"=>{
+   assert_eq!(&args[1..],["features","list"]);
+   let calls=fs::read_to_string("features-calls").ok().and_then(|s|s.parse::<usize>().ok()).unwrap_or(0);
+   fs::write("features-calls",(calls+1).to_string()).unwrap();
+   fs::write("features-started","ready").unwrap();
+   let mode=fs::read_to_string("features-mode").unwrap_or_else(|_|"ok".into());
+   if mode=="hold" {
+    for _ in 0..12_000 {if fs::metadata("features-release").is_ok() {break;} thread::sleep(Duration::from_millis(10));}
+   }
+   match mode.as_str() {
+    "error"=>std::process::exit(7),
+    "crash"=>crash(),
+    "garbage"=>println!("Codex feature output has no feature rows"),
+    "empty"=>{},
+    "too-much"=>println!("{}","x".repeat(128*1024)),
+    _=>{
+     let rows=fs::read_to_string("features.txt").unwrap_or_else(|_|"apps stable true\ncode_mode stable true\nmulti_agent deprecated true\nfuture_switch stage nobody knows yet false\n".into());
+     print!("{rows}");
+    }
+   }
+   fs::write("features-done","ready").unwrap();
+  },
   "codex-refresh"|"codex-refresh-probe"=>{
     let home=std::path::PathBuf::from(env::var("CODEX_HOME").unwrap());
     let refreshed=if args[1]=="codex-refresh-probe" {
@@ -2148,6 +2671,46 @@ fn main() {
     command.args(["descendant",&args[2],&args[3],&args[4]]).stdin(Stdio::null());
     #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
     let _child=command.spawn().unwrap();thread::sleep(Duration::from_secs(600));
+  },
+  "signin-group"=>{
+    // A browser can stay in the login's own process group. Do not move this child to a new one.
+    let mut command=Command::new(env::current_exe().unwrap());
+    command.args(["signin-group-child",&args[2],&args[4],&args[5]]).stdin(Stdio::null());
+    let child=command.spawn().unwrap();fs::write(&args[3],child.id().to_string()).unwrap();
+    await_file(&args[2]);
+    if args.iter().any(|arg|arg=="wait") {
+      #[cfg(unix)] unsafe { unsafe extern "C" {fn signal(sig:i32,handler:usize)->usize;} signal(2,1); }
+      thread::sleep(Duration::from_secs(600));
+    }
+  },
+  "signin-group-child"=>{
+    fs::write(&args[2],"ready").unwrap();await_file(&args[4]);fs::write(&args[3],"survived").unwrap();thread::sleep(Duration::from_secs(600));
+  },
+  "signin-wrapper"=>{
+    #[cfg(unix)] {
+      use std::sync::atomic::{AtomicI32,Ordering};
+      static CHILD:AtomicI32=AtomicI32::new(0);
+      unsafe extern "C" {fn kill(pid:i32,sig:i32)->i32;fn signal(sig:i32,handler:usize)->usize;}
+      unsafe extern "C" fn forward(sig:i32) {
+        let pid=CHILD.load(Ordering::SeqCst);
+        if pid>1 {unsafe {kill(pid,sig);}}
+      }
+      // The real login stays in this wrapper's process group, as npm's script wrapper does.
+      let mut command=Command::new(env::current_exe().unwrap());
+      command.args(["signin-wrapper-child",&args[4]]).stdin(Stdio::null());
+      let mut child=command.spawn().unwrap();
+      CHILD.store(child.id() as i32,Ordering::SeqCst);
+      for sig in [1,2,15] {unsafe {signal(sig,forward as usize);}}
+      fs::write(&args[3],child.id().to_string()).unwrap();
+      await_file(&args[4]);fs::write(&args[2],"ready").unwrap();
+      child.wait().unwrap();fs::write(&args[5],"child-ended").unwrap();
+    }
+  },
+  "signin-wrapper-child"=>{fs::write(&args[2],"ready").unwrap();thread::sleep(Duration::from_secs(600));},
+  "wait-ready"=>{fs::write(&args[2],"ready").unwrap();thread::sleep(Duration::from_secs(600));},
+  "stubborn-sleep"=>{
+    #[cfg(unix)] unsafe { unsafe extern "C" {fn signal(sig:i32,handler:usize)->usize;} signal(2,1); }
+    thread::sleep(Duration::from_secs(600));
   },
   // Outlives every test hang guard, so only a kill ends it; an orphan still exits eventually.
   "sleep"=>{thread::sleep(Duration::from_secs(600));},
@@ -2212,6 +2775,12 @@ fn echo_run(args: &[String]) {
    println!("{{\"type\":\"thread.started\",\"thread_id\":\"{id}-thread\"}}");
  }
 }
+/// Ends the program as a crash does: by SIGKILL on Unix (no crash report), by an NTSTATUS access
+/// violation code on Windows.
+fn crash() {
+ #[cfg(unix)] unsafe { unsafe extern "C" {fn raise(sig:i32)->i32;} raise(9); }
+ #[cfg(windows)] std::process::exit(0xC000_0005u32 as i32);
+}
 fn await_file(path: &str) {
  for _ in 0..60_000 { if std::path::Path::new(path).exists() {return;} thread::sleep(Duration::from_millis(10)); }
  panic!("{path} never appeared");
@@ -2255,10 +2824,25 @@ fn mcp_live(args: &[String]) {
 "#).unwrap();
         let output=Command::new("rustc").args(["--crate-name","chemdraft_external_tool_stub","--edition=2021"]).arg(&source).arg("-o").arg(&binary).output().unwrap();
         assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
-        fs::copy(&binary, root.join(probe::codex_helper_name(ProbePlatform::current()))).unwrap();
+        copy_program(&binary, &root.join(probe::codex_helper_name(ProbePlatform::current())));
         binary
     })
 }
+/// Copies a program without this process opening the copy for writing. Linux refuses to start a
+/// file while any process holds it open for writing, and a child another test thread forks holds
+/// this process's handles until it starts its own program; `cp` leaves no handle here.
+pub(super) fn copy_program(source: &Path, target: &Path) {
+    #[cfg(unix)]
+    assert!(Command::new("cp")
+        .arg(source)
+        .arg(target)
+        .status()
+        .unwrap()
+        .success());
+    #[cfg(windows)]
+    fs::copy(source, target).unwrap();
+}
+
 pub(super) fn rendered(args: &[&str], stdin: Option<&str>) -> RenderedRun {
     RenderedRun {
         program: stub().to_owned(),
@@ -2600,7 +3184,7 @@ fn codex_without_mcp_keeps_restrictions_without_a_required_server() {
     input.mcp_url = "";
     let run = render_run(&ToolId::Codex.spec(), input).unwrap();
     assert!(!run.args.iter().any(|s| s.starts_with("mcp_servers.")));
-    for feature in CODEX_FEATURES_DISABLE {
+    for feature in pinned_disabled() {
         assert!(run
             .args
             .windows(2)
@@ -2666,7 +3250,7 @@ fn codex_status_uses_injected_discovery_and_reports_missing_helper_as_broken() {
     let binary = temp
         .0
         .join(if cfg!(windows) { "codex.exe" } else { "codex" });
-    fs::copy(stub(), &binary).unwrap();
+    copy_program(stub(), &binary);
     *state.test_candidates.lock().unwrap() = vec![binary.clone()];
     let parent = test_support::fake_parent(&temp.0);
     let status = status_impl(&temp.0, &state, ToolId::Codex, true, None, &parent).unwrap();
@@ -2686,19 +3270,19 @@ fn codex_status_uses_injected_discovery_and_reports_missing_helper_as_broken() {
 }
 
 #[test]
-fn codex_helper_is_required_beside_resolved_binary_on_both_platforms() {
-    for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+fn codex_helper_is_required_beside_resolved_binary_on_every_platform() {
+    for platform in probe_platforms() {
         let temp = TempDir::new();
         let binary = temp.0.join(if platform == ProbePlatform::Windows {
             "codex.exe"
         } else {
             "codex"
         });
-        fs::copy(stub(), &binary).unwrap();
+        copy_program(stub(), &binary);
         let error = probe::require_codex_helper(&binary, platform).unwrap_err();
         assert_eq!(error, format!("Codex's code-mode helper (codex-code-mode-host) is missing next to {}; reinstall Codex from its official package or let ChemDraft install it.", binary.display()));
         let helper = binary.with_file_name(probe::codex_helper_name(platform));
-        fs::copy(stub(), &helper).unwrap();
+        copy_program(stub(), &helper);
         probe::require_codex_helper(&binary, platform).unwrap();
         #[cfg(unix)]
         {
@@ -2715,11 +3299,11 @@ fn codex_helper_is_required_beside_resolved_binary_on_both_platforms() {
         let real = temp.0.join("package");
         fs::create_dir(&real).unwrap();
         let binary = real.join("codex");
-        fs::copy(stub(), &binary).unwrap();
+        copy_program(stub(), &binary);
         let shim = temp.0.join("codex");
         std::os::unix::fs::symlink(&binary, &shim).unwrap();
         // A helper beside the shim is insufficient; it belongs beside the real executable.
-        fs::copy(stub(), temp.0.join("codex-code-mode-host")).unwrap();
+        copy_program(stub(), &temp.0.join("codex-code-mode-host"));
         let error = probe::probe_tool(
             &ToolId::Codex.spec(),
             &shim,
@@ -2966,6 +3550,36 @@ fn conversation_paths_validate_and_are_private() {
 fn terminal_scripts_and_windows_command_are_injectable() {
     let temp = TempDir::new();
     let mut spec = ToolId::Claude.spec();
+    spec.program = PathBuf::from("/Tools/a'b/claude");
+    let linux_temp = temp.0.join("linux-terminal-must-not-be-created");
+    let error = terminal::launch_sign_in(
+        ProbePlatform::Linux,
+        &spec,
+        &linux_temp,
+        &ParentEnv::new(),
+        false,
+        |_| panic!("Linux must not start a terminal"),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        r#"ChemDraft can't open a terminal on Linux. Open one yourself and run the command below, then choose "Check again".
+'/Tools/a'\''b/claude' auth login"#
+    );
+    assert!(!linux_temp.exists());
+    spec.program = PathBuf::from("/usr/bin/claude");
+    assert_eq!(
+        terminal::launch_sign_in(
+            ProbePlatform::Linux,
+            &spec,
+            &linux_temp,
+            &ParentEnv::new(),
+            false,
+            |_| panic!("Linux must not start a terminal"),
+        )
+        .unwrap_err(),
+        "ChemDraft can't open a terminal on Linux. Open one yourself and run the command below, then choose \"Check again\".\n/usr/bin/claude auth login"
+    );
     spec.program = PathBuf::from("/Tools/a'b/claude");
     terminal::launch_sign_in(
         ProbePlatform::MacOS,
@@ -3280,6 +3894,9 @@ fn codex_probes_and_run_share_prepared_home_and_log_fallback() {
         let home = auth.prepare();
         let parent = home.apply(&original);
         let notice = home.fallback_reason;
+        if let Some(notice) = notice.as_ref() {
+            assert!(notice.card_text().is_none());
+        }
         let selected = env::get(&parent, "CODEX_HOME").unwrap();
         assert_eq!(
             Path::new(selected),
@@ -3314,6 +3931,7 @@ fn codex_probes_and_run_share_prepared_home_and_log_fallback() {
             HANG_GUARD,
             None,
             Some(auth),
+            None,
         )
         .unwrap();
         let output = run
@@ -3321,10 +3939,11 @@ fn codex_probes_and_run_share_prepared_home_and_log_fallback() {
             .unwrap_or_else(|_| panic!("stub output failed"));
         assert_eq!(output.stdout.trim(), selected);
         assert_eq!(notice.is_some(), missing_auth);
-        assert_eq!(
-            output.stderr.contains("Codex home isolation unavailable"),
-            missing_auth
-        );
+        // The log keeps the whole technical reason.
+        match notice {
+            Some(notice) => assert!(output.stderr.contains(&notice.to_string())),
+            None => assert!(!output.stderr.contains("Codex home isolation unavailable")),
+        }
     }
 }
 
@@ -3355,6 +3974,7 @@ fn probe_timeout_output_cap_and_login_shell_capture() {
             status: RunStatus::Killed {
                 reason: KillReason::Timeout
             },
+            kill_now: false,
         }]
     );
     // Only a hang guard: the probe returned without waiting for the stub.
@@ -3374,7 +3994,7 @@ fn probe_timeout_output_cap_and_login_shell_capture() {
     #[cfg(unix)]
     {
         let path = probe::LoginShellPath::default()
-            .capture(stub(), &ParentEnv::new(), &temp.0)
+            .capture(stub(), &ParentEnv::new(), &temp.0, None)
             .unwrap();
         assert!(!path.is_empty());
         assert!(path.contains("/usr/bin"));
@@ -3453,7 +4073,7 @@ fn only_a_bound_rust_token_may_enter_the_child_environment() {
         ("chemdraft_other", "forbidden"),
         ("HOME", "home"),
     ]);
-    for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+    for platform in probe_platforms() {
         let child = env::child_env(
             platform,
             &inherited,

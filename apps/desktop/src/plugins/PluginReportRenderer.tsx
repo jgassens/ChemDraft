@@ -3,6 +3,7 @@ import type { PluginPanelReport, PluginPanelSection } from "@chemdraft/plugin-ap
 import { LinkedFigureView } from "./LinkedFigureView";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { writeClipboardText } from "../clipboard";
+import type { CanvasOverlayPrompt } from "./pluginCanvasOverlayControls";
 import type { PluginPanelActionHandler } from "./pluginPanelActionTypes";
 import { PluginInlineMarkdown } from "./PluginInlineMarkdown";
 import { ScrollBox } from "./ScrollBox";
@@ -219,17 +220,55 @@ export type PromptComposerOptions = {
    * the same defined value on the next render does nothing, so a caller may pass one constant while empty.
    */
   conversationEmptiedKey?: unknown;
+  /** The draft the box starts with (a chat window's copy after its page reloaded). */
+  initialDraft?: string;
+  /** Every change of the draft, for a copy that outlives the page. */
+  onDraftValue?: (draft: string) => void;
 };
+
+/** The overlay's second list: a pick is shown while its own command runs, and otherwise the plugin's value. */
+function useSecondSelect(section: PromptSection, onAction: PluginPanelActionHandler | undefined,
+  setMessage: (message: string | undefined) => void) {
+  // Only an overlay's prompt can have one; its value never travels with Send.
+  const select = (section as CanvasOverlayPrompt).secondSelect;
+  const [pick, setPick] = useState<{ id: string; value: string }>();
+  const latestPick = useRef<typeof pick>(undefined);
+  // Never on a list with another id, or on one that does not offer it.
+  const picked = pick && pick.id === select?.id && select.options.some(option => option.value === pick.value)
+    ? pick.value : undefined;
+  const change = (value: string) => {
+    if (!onAction || !select) return;
+    const mine = { id: select.id, value };
+    latestPick.current = mine;
+    setPick(mine);
+    setMessage(undefined);
+    // A "button" request is answered when its command ends; a "select" one as soon as it is accepted.
+    void onAction({ sectionId: section.id, control: "button", controlId: select.id, selected: value })
+      .then(result => result.ok ? undefined : result.message, () => "The action could not be completed.")
+      .then(failure => {
+        // An earlier pick that ends later leaves the newer one in place.
+        if (latestPick.current !== mine) return;
+        setPick(undefined);
+        if (failure !== undefined) setMessage(failure);
+      });
+  };
+  return { value: picked ?? select?.value, change };
+}
 
 /** Draft, submission and select state shared by the panel prompt and the overlay composer. */
 export function usePromptComposer(section: PromptSection, { onAction, includeSelected = false, busyMessage, disabledMessage,
   messageResetKey, requestPending = false, draftRestore, onConsumeDraftRestore, onDraftChange, onDraftRestored, blockedReason,
-  conversationEmptiedKey }: PromptComposerOptions) {
-  const [draft, setDraft] = useState("");
+  conversationEmptiedKey, initialDraft = "", onDraftValue }: PromptComposerOptions) {
+  const [draft, setDraft] = useState(initialDraft);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const draftValueRef = useRef(onDraftValue);
+  draftValueRef.current = onDraftValue;
+  useEffect(() => draftValueRef.current?.(draft), [draft]);
   // Whether the user typed, pasted, cut, dropped or deleted anything since the app last emptied the box
   // (Send, a cleared conversation) or created it. Empty, unedited and idle is `clean`: Undo and Redo there
   // belong to the drawing (`isCleanPromptComposer`); an edited box keeps its own text undo, even when empty.
-  const [edited, setEdited] = useState(false);
+  const [edited, setEdited] = useState(initialDraft.length > 0);
   const userEdits = useRef(0);
   useEffect(() => { if (conversationEmptiedKey !== undefined && draft.length === 0) setEdited(false); }, [conversationEmptiedKey]);
   const [message, setMessage] = useState<string>();
@@ -255,6 +294,7 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
   }, [draftRestore, pending, onConsumeDraftRestore]);
   const [selected, setSelected] = useState(section.select?.value);
   useEffect(() => setSelected(section.select?.value), [section.select?.value]);
+  const second = useSecondSelect(section, onAction, setMessage);
   const busy = section.disabled || pending || requestPending;
   const overLimit = draft.length > section.maxLength;
   const lengthMessage = overLimit
@@ -282,8 +322,17 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
         setDraft(currentDraft => currentDraft === submittedDraft ? "" : currentDraft);
         // The app emptied the box; one the user edited meanwhile is not the app's to call clean.
         if (userEdits.current === editsAtSubmit) setEdited(false);
+      } else {
+        setMessage(result.message);
+        // A chat window gave up waiting, but the document accepted it after all: an untouched draft was sent, so it
+        // goes, and the error with it (otherwise the user sends it twice).
+        void result.late?.then(answer => {
+          if (!answer.ok || userEdits.current !== editsAtSubmit || draftRef.current !== submittedDraft) return;
+          setDraft("");
+          setEdited(false);
+          setMessage(current => current === result.message ? undefined : current);
+        }, () => undefined);
       }
-      else setMessage(result.message);
     } catch {
       setMessage("The action could not be completed.");
     } finally {
@@ -329,6 +378,7 @@ export function usePromptComposer(section: PromptSection, { onAction, includeSel
      */
     clean: draft.length === 0 && !edited && !pending && !requestPending,
     selectValue: includeSelected ? chosen : select?.value, changeSelect,
+    secondSelectValue: second.value, changeSecondSelect: second.change,
     /** The visible inline message: the length limit first, then a refusal. */
     alert: lengthMessage ?? refusal,
     showCounter: draft.length > section.maxLength * 0.9,
