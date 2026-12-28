@@ -87,7 +87,7 @@ interface Drag {
 }
 interface Held { pointerId: number; press: LivePoint; latest: LivePoint; atom: number; click?: Click; dragged: boolean; drag?: Drag | string }
 /** A commit waiting for `record` to come back in the molecule `id`; `document`: the window's right after the commit. */
-interface Waiting { record: Model3dRecordV1; id: string; document?: ChemDraftDocument }
+interface Waiting { record: Model3dRecordV1; id: string; document?: ChemDraftDocument; follow: (click: Click) => Click }
 interface View { molecule: MoleculeObject; topology: LiveTopology; shape: LiveShape; layout: Model3DLayout; projection: Model3DProjection }
 
 const live = (shape: EditShape): LiveShape => ({ drawn: shape.drawn, hydrogens: shape.hydrogens, hydrogenParents: shape.hydrogenParents, hiddenHydrogens: [] });
@@ -130,8 +130,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
     // A settle on the screen stops here, so that the press reads the shape as it is drawn now and a drag starts from it.
     this.host.stopSettling();
     const view = this.view();
+    // While a commit comes back, the picture may still be in the numbering before it: read into the new one.
+    const click = view && this.clickOf(view, atom, pointer);
     this.held = { pointerId: pointer.pointerId, press: pointer, latest: pointer, atom, dragged: false,
-      ...(view ? { click: this.clickOf(view, atom, pointer) } : {}) };
+      ...(click ? { click: this.waiting ? this.waiting.follow(click) : click } : {}) };
     return true;
   }
 
@@ -367,7 +369,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
    * new carbon's come after them. Every click remembered in `before`, queued or held, follows; one whose hydrogen went
    * takes its atom's default place.
    */
-  private renumber(before: Numbering, after: Numbering, gone: readonly number[]): void {
+  private renumber(before: Numbering, after: Numbering, gone: readonly number[]): (click: Click) => Click {
     const follow = (click: Click): Click => {
       if ("atom" in click || !sameNumbering(click.on, before)) return click;
       const { hydrogen, ...rest } = click;
@@ -376,6 +378,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     };
     this.queue = this.queue.map(follow);
     if (this.held?.click) this.held.click = follow(this.held.click);
+    return follow;
   }
 
   /** A press on the middle of record atom `atom` in the model as it is now. */
@@ -698,9 +701,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const check = (final: ChemDraftDocument) => finalCheck(document, final, before, shift, change.declared);
     this.job = undefined;
     // What is remembered in the old numbering follows the hydrogens the edit takes, before the commit: the molecule
-    // may come back inside it. Not kept, the edit is refused, and what was remembered goes with it.
-    this.renumber(numbering(before, rest.shape), numbering(change.molecule, change.shape), change.gone ?? []);
-    const waiting: Waiting = { record, id };
+    // may come back inside it. Not kept, the edit is refused: the held press is as it was, and the queue goes.
+    const { held } = this;
+    const pressed = held?.click;
+    const follow = this.renumber(numbering(before, rest.shape), numbering(change.molecule, change.shape), change.gone ?? []);
+    const waiting: Waiting = { record, id, follow };
     this.waiting = waiting;
     this.host.land({ record, from, settleOn: change.settleOn });
     let kept: boolean | string;
@@ -714,6 +719,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (kept !== true) {
       this.host.land(undefined);
       this.waiting = undefined;
+      if (held && held === this.held && pressed) held.click = pressed;
       // A refusal the window gave has its own words already.
       return typeof kept === "string" ? notKept(kept) : this.refuse(job, undefined);
     }

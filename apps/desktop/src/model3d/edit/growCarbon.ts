@@ -11,7 +11,7 @@ import {
   createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, previewNativeMoleculeBondGrowth, type NativeMoleculeDeleteTarget, type PagePoint
 } from "../../documentWorkflow";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
-import { drawingChange } from "./drawingStereo";
+import { drawingChange, NEW_SIDE_UNSEEN } from "./drawingStereo";
 import { newAxis, openingEngine } from "./editInput";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
 import {
@@ -127,9 +127,11 @@ export function flatGrowth(molecule: MoleculeObject, atomId: string, page?: Page
  * another bond or atom. With `page`, a place whose drawing stays on it comes first, then one that fits it once moved
  * back whole; a drawing bigger than the page never comes. A place that lies on another bond or atom comes after all
  * of those: a drawing that looks bonded wrongly is worse than one that moves. A direction that made a drawing is not
- * tried again, longer or later: its side stays the same, and a drawing too big at one bond is bigger at two.
+ * tried again, longer or later: its side stays the same. A drawing too big at one bond is bigger at two, but its
+ * shorter place that lies on a bond is still tried.
+ * The wait for a moved-back place counts only the search's own time, not the caller's between two places.
  */
-function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page): Generator<FlatGrowth, { reason: string }> {
+export function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page): Generator<FlatGrowth, { reason: string }> {
   // A new atom never makes a drawing smaller, nor brings it back onto the page: nothing to look for, or nothing to wait for.
   if (page && (molecule.width > page.width || molecule.height > page.height)) return { reason: NO_ROOM_ON_PAGE };
   const past = page !== undefined && pastPage(molecule, page);
@@ -164,34 +166,45 @@ function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page): Ge
   let tooBig = false;
   let offered = false;
   // A place made, in `direction`: true when its drawing stays on the page; kept in `later` when it fits once moved back.
+  // Only a drawing that fits marks its direction done: a shorter place of one too big, lying on a bond, is still tried.
   const onPage = (direction: PagePoint, growth: FlatGrowth, later: FlatGrowth[]): boolean => {
+    if (page && (growth.molecule.width > page.width || growth.molecule.height > page.height)) {
+      tooBig = true;
+      return false;
+    }
     made.add(key(direction));
-    if (!page || !pastPage(growth.molecule, page)) return offered = true;
-    if (growth.molecule.width > page.width || growth.molecule.height > page.height) tooBig = true;
-    else if (past) return offered = true;
-    else later.push(growth);
+    if (!page || !pastPage(growth.molecule, page) || past) return offered = true;
+    later.push(growth);
     return false;
   };
   // Too big for the page with its new atom alone: no drawing need be made to say so, and longer is bigger.
   const tooBigAt = ({ x, y }: PagePoint) => page !== undefined &&
     (Math.max(molecule.x + molecule.width, x) - Math.min(molecule.x, x) > page.width ||
       Math.max(molecule.y + molecule.height, y) - Math.min(molecule.y, y) > page.height);
-  // Past this, a place that fits the page once moved back is offered at once; the search goes on after it.
-  const until = performance.now() + SEARCH_MS;
+  // Past this much search time, a place that fits the page once moved back is offered at once; the search goes on after it.
+  let spent = 0;
+  let since = performance.now();
+  const give = function* (growths: FlatGrowth[]) {
+    for (const growth of growths) {
+      spent += performance.now() - since;
+      yield growth;
+      since = performance.now();
+    }
+  };
   let longer: PagePoint[] = [];
   for (const k of [1, ...LONGER]) {
     const now = k === 1 ? [...free, ...crowdFirst([...own, ...AROUND].filter(d => !free.includes(d)), 1)] : crowdFirst(longer, k);
     const tried = new Set<number>();
     longer = [];
     for (const direction of now) {
-      if (moved.length && performance.now() > until) {
+      if (moved.length && spent + performance.now() - since > SEARCH_MS) {
         offered = true;
-        yield* moved.splice(0);
+        yield* give(moved.splice(0));
       }
       if (made.has(key(direction)) || tried.has(key(direction))) continue;
       tried.add(key(direction));
+      // Its shorter place, lying on a bond, is still tried last.
       if (tooBigAt(place(direction, k))) {
-        made.add(key(direction));
         tooBig = true;
         continue;
       }
@@ -202,7 +215,7 @@ function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page): Ge
       }
       const growth = grow(direction, k);
       if (!growth) longer.push(direction);
-      else if (onPage(direction, growth, moved)) yield growth;
+      else if (onPage(direction, growth, moved)) yield* give([growth]);
     }
   }
   if (moved.length) offered = true;
@@ -315,6 +328,8 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
     drawn.set(shape.drawn);
     drawn.set(add(from, unit(sub(at(shape.hydrogens, place), from)), length), 3 * n);
     let reason: string | undefined;
+    // A place the model did not match: a truer reason than a new double bond's side the drawing would not show.
+    let mismatch: string | undefined;
     let choice;
     // Out of time while looking, the search gets its own time once: the clock is never a reason of meaning.
     let extended = false;
@@ -335,7 +350,7 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
     let next = choices.next();
     // Every place the drawing offers, until one keeps the drawing's meaning and matches the model.
     while (!choice) {
-      if (next.done) return refused(reason ?? next.value.reason);
+      if (next.done) return refused((reason === NEW_SIDE_UNSEEN ? mismatch : undefined) ?? reason ?? next.value.reason);
       const { molecule: grown, newAtomId } = next.value;
       const wrong = checkedEdit(molecule, grown, { addedCarbons: [newAtomId], addedBonds: [[atomId, newAtomId]] }) ??
         (grown.atoms[n]?.id !== newAtomId ? "the drawing reordered its atoms" : undefined);
@@ -360,8 +375,8 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
       if (doubles) {
         grownDoubles ??= { could: original.possibleDoubles?.() ?? original.doubles, can: reading.possibleDoubles?.() ?? reading.doubles };
       }
-      const fault = drawingChange(original, reading, grown, [atomId], grownDoubles) ??
-        (problem ? `the model doesn't match the new drawing: ${problem}` : undefined);
+      if (problem) mismatch = `the model doesn't match the new drawing: ${problem}`;
+      const fault = drawingChange(original, reading, [atomId], grownDoubles) ?? (problem ? mismatch : undefined);
       if (fault) {
         reason = fault;
         next = choices.next();

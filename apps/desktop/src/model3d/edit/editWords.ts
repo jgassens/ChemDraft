@@ -4,6 +4,7 @@
  * to do where something can be done.
  */
 
+import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import type { GrowNote } from "./growCarbon";
 
 /** `back`: a let-go atom that went back to where it was. */
@@ -52,6 +53,7 @@ function plainReason(kind: EditWordsKind, reason: string, names: { atom?: string
   if (/^the model doesn't match the new drawing: .*double bond would change/.test(text)) {
     return { text: "the drawing would show a double bond the other way round from the 3D model" };
   }
+  if (text === NEW_SIDE_UNSEEN) return { text: "the drawing could not show which way round the new double bond is" };
   if (text === "the document changed") return { text: "the document changed meanwhile", hint: "Try again" };
   if (text === "the drawing would reach past the page's edge") {
     return { text: "the drawing would reach past the page", hint: "Move it in from the edge, then try again" };

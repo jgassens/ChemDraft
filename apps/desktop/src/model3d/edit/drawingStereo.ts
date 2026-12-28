@@ -55,7 +55,7 @@ function openDoubles(rdkit: RdkitMinimalModule, molecule: MoleculeObject): strin
  * read, stated or not, unless the growth made its two groups equal (nothing is left to state); one that can be E/Z
  * only through the new carbon must show its side, and the strict check makes sure it is the model's.
  */
-export function drawingChange(before: DrawingStereo, after: DrawingStereo, _molecule: MoleculeObject, edited: string[],
+export function drawingChange(before: DrawingStereo, after: DrawingStereo, edited: string[],
   grown?: { could: ReadonlySet<string>; can: ReadonlySet<string> }): string | undefined {
   for (const id of before.centers) if (!after.centers.has(id)) return "a wedge would lose its meaning";
   for (const id of after.centers) {

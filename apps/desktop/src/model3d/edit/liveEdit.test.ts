@@ -915,6 +915,62 @@ describe("the 3D editing try-out's editor", () => {
       expect(stub.growCalls.map(call => call.shape.hydrogenParents[call.place!])).toEqual([2, 1]);
     }, 60_000);
 
+    /** A ring closing held at its stand-in until `open`, with every hydrogen drawn; `pair`: the two the ring takes. */
+    async function closingHeld(t: T) {
+      let open!: () => void;
+      const closing = new Promise<void>(resolve => { open = resolve; });
+      stub.closeRing = async input => { await closing; return standInClose(input); };
+      const model = (t.live as unknown as { model: { settings: Record<string, unknown> } }).model;
+      model.settings = { ...model.settings, hydrogens: "all" };
+      t.time.frame();
+      const { at } = await snapOnto(t, 0, 3, { x: 1, y: 0 });
+      t.live.release(1, false, pointer(at.x, at.y));
+      await until(t, () => stub.closeCalls.length === 1);
+      const { hydrogens: pair, shape } = stub.closeCalls[0]!;
+      const on = (atomIndex: number) => shape.hydrogenParents.flatMap((parent, h) => parent === atomIndex ? [h] : []);
+      stub.growCarbon = async () => ({ status: "refused", reason: "not grown in this test" });
+      return { open, pair, on };
+    }
+
+    it("grows a press made while a ring closing's commit comes back on the very hydrogen it was made on (fix3 3)", async () => {
+      const t = await setup({ molecule: chain(5) });
+      const n = 5;
+      const { open, pair, on } = await closingHeld(t);
+      open();
+      await until(t, () => t.w.labels.includes("Close ring in 3D"));
+      // Stored, and not yet back in the molecule: the page still shows the picture of before.
+      t.time.frame();
+      const pressed = on(1)[1]!;
+      const there = atom(t, n + pressed);
+      t.live.hoverAt(pointer(there.x, there.y));
+      expect(t.live.press(pointer(there.x, there.y))).toBe("held");
+      t.w.sync();
+      t.live.release(1, false, pointer(there.x, there.y));
+      await until(t, () => stub.growCalls.length === 1);
+      const call = stub.growCalls[0]!;
+      expect(call.place).toBe(pressed - pair.filter(gone => gone < pressed).length);
+      expect(call.shape.hydrogenParents[call.place!]).toBe(1);
+    }, 60_000);
+
+    it("leaves a press held behind a ring closing whose commit is not kept as it was, and grows it there (fix3 3)", async () => {
+      const t = await setup({ molecule: chain(5) });
+      const n = 5;
+      const { open, on } = await closingHeld(t);
+      const pressed = on(1)[1]!;
+      const there = atom(t, n + pressed);
+      t.live.hoverAt(pointer(there.x, there.y));
+      expect(t.live.press(pointer(there.x, there.y))).toBe("held");
+      t.w.refuse = true;
+      open();
+      await idle(t);
+      expect(t.w.labels).not.toContain("Close ring in 3D");
+      t.live.release(1, false, pointer(there.x, there.y));
+      await until(t, () => stub.growCalls.length === 1);
+      const call = stub.growCalls[0]!;
+      expect(call.molecule.bonds).toHaveLength(4);
+      expect(call.place).toBe(pressed);
+    }, 60_000);
+
     it("lets go of the second target's lit pair when the snap goes from one target to another in one drag", async () => {
       const t = await setup({ molecule: chain(5) });
       stub.closeRing = standInClose;

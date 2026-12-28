@@ -3,7 +3,7 @@
 import { nativeDrawingStyleFromObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it, vi } from "vitest";
 import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
-import { previewNativeMoleculeBondGrowth } from "../../documentWorkflow";
+import { createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, previewNativeMoleculeBondGrowth, type NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { nearestHydrogens, closeRing, ringPartnerRefusal } from "./closeRing";
 import { declaredChange } from "./declaredChange";
 import { budget, engineMolecule, engineShape, whole } from "./editEngine";
@@ -11,7 +11,7 @@ import { coneShape, drawn, fakeTools } from "./editTestKit";
 import type { DrawingStereo } from "./drawingStereo";
 import { editStatus } from "./editWords";
 import { add, at, bondLength, cross, dihedral, dist, dot, editGraph, soundShape, turnSearch, sub, turnableBonds, unit, type Vec3 } from "./geometry";
-import { defaultGrowPlace, flatGrowth, growCarbon, pastPage } from "./growCarbon";
+import { defaultGrowPlace, flatChoices, flatGrowth, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
 import { farHalf, moveAtom } from "./moveAtom";
 import { snap, type SnapAtom } from "./snap";
 
@@ -681,6 +681,69 @@ describe("growCarbon after review", () => {
       expect(segment(added, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!)).toBeGreaterThan(length / 4);
     }
     for (const atom of molecule.atoms.slice(1)) expect(segment(atom, molecule.atoms[0]!, added)).toBeGreaterThan(length / 4);
+  });
+
+  it("counts only its own time before offering a moved-back place, not the caller's between two places (fix3 1)", () => {
+    // A lone atom near the page's right edge: places to its left stay on the page, the others fit it once moved back.
+    const lone = sketch([[0, 0]], []);
+    const page = { width: 425, height: 2000 };
+    let clock = 0;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
+    try {
+      const order: boolean[] = [];
+      for (const growth of flatChoices(lone, "s0", page)) {
+        order.push(pastPage(growth.molecule, page));
+        // The caller checks each place for longer than the search may wait.
+        clock += 60;
+      }
+      expect(order.filter(past => !past).length).toBeGreaterThan(1);
+      expect(order.slice(order.indexOf(true))).not.toContain(false);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("still tries a lying place whose direction was too big for the page only at a longer bond (fix3 2)", () => {
+    // An arc of atoms just past one bond round the atom, open to the right: every place at one bond on the page lies on
+    // the arc, the free places at the opening reach past the page, and every direction is too big further out.
+    const arc = Array.from({ length: 24 }, (_, k) => (k + 0.5) * 15).filter(a => a > 40 && a < 320)
+      .map(a => [1.2 * Math.cos(a * Math.PI / 180), 1.2 * Math.sin(a * Math.PI / 180)] as [number, number]);
+    const sketched = sketch([[0, 0], ...arc], arc.slice(1).map((_, i) => [i + 1, i + 2] as [number, number]));
+    const molecule = sketched;
+    // The page just holds the drawing grown straight up by one bond, onto the arc.
+    const length = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
+    const document = createPhase4Document();
+    const atom = molecule.atoms[0]!;
+    const up = nativeSingleBondHotkeyAtAtomTarget({ ...document, pages: [{ ...document.pages[0]!, objects: [molecule] }] },
+      { kind: "atom", atomId: "s0", distanceToPointer: 0, objectId: molecule.id } as NativeMoleculeDeleteTarget,
+      { newAtomPoint: { x: atom.x, y: atom.y - length }, direction: { x: 0, y: -1 } }).document.pages[0]!.objects[0] as MoleculeObject;
+    expect(up.atoms).toHaveLength(molecule.atoms.length + 1);
+    // Moved so that the app's bounds of that drawing start at the page's corner.
+    const placed = { ...molecule, x: molecule.x - up.x, y: molecule.y - up.y, atoms: molecule.atoms.map(a => ({ ...a, x: a.x - up.x, y: a.y - up.y })) };
+    const page = { width: up.width + 0.5, height: up.height + 0.5 };
+    const result = flatGrowth(placed, "s0", page);
+    expect("reason" in result ? result.reason : undefined).not.toBe(NO_ROOM_ON_PAGE);
+    if ("reason" in result) throw new Error(result.reason);
+    expect(pastPage(result.molecule, page)).toBe(false);
+  });
+
+  it("says the model's mismatch rather than a new double bond's unseen side when every place failed (fix3 4)", async () => {
+    const molecule = drawn([["C", 0, 0], ["C", 17, -10], ["C", 34, 0], ["C", 51, -10]], [[1, 2], [2, 3, 2], [3, 4]]);
+    const shape = await coneShape(molecule, zigzag(4));
+    const double = new Set([molecule.bonds[1]!.id]);
+    const none = new Set<string>();
+    const { tools } = fakeTools();
+    let call = 0;
+    // The drawing; then a place the model does not match, its side shown; then places that do not show the side.
+    tools.checkStereo = async () => {
+      const at = call++;
+      if (at === 0) return { check: () => undefined, centers: none, doubles: none, possibleDoubles: () => none };
+      if (at === 1) return { check: () => "the double bond C2=C3 would change its Z geometry", centers: none, doubles: double, possibleDoubles: () => double };
+      return { check: () => undefined, centers: none, doubles: none, possibleDoubles: () => double };
+    };
+    const result = await growCarbon({ molecule, shape, atomId: ids(molecule)[0]!, tools });
+    expect(call).toBeGreaterThan(2);
+    expect(result).toEqual({ status: "refused", reason: "the model doesn't match the new drawing: the double bond C2=C3 would change its Z geometry" });
   });
 
   it("gives the 3D shape its full time once a place is found, after a search that took most of the time (D)", async () => {

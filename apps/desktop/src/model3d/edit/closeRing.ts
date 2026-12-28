@@ -90,7 +90,7 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     if (declared) return refused(declared);
 
     const reading = await drawingCheck(tools, closed, time);
-    const change = drawingChange(original, reading, closed, [fromAtomId, toAtomId]);
+    const change = drawingChange(original, reading, [fromAtomId, toAtomId]);
     if (change) return refused(change);
     const before = engineMolecule(molecule, shape.hydrogenParents);
     const keptHydrogens = shape.hydrogenParents.flatMap((_, h) => n + h === ha || n + h === hb ? [] : [h]);
