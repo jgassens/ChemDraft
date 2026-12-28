@@ -87,18 +87,16 @@ interface Drag {
   shownSnap?: number;
 }
 /**
- * `atom`: what the press hit, read in what was painted: a drawn atom by id, or one of the hydrogens; record atom
- * `atom` where no model could be read, read when used.
+ * `atom`: what the press hit, in what was drawn: a drawn atom by id, or one of the hydrogens; record atom `atom` where
+ * no model could be read, read when used.
  */
 interface Held { pointerId: number; press: LivePoint; latest: LivePoint; atom: { atomId: string } | { hydrogen: true } | { atom: number }; click?: Click; dragged: boolean; drag?: Drag | string }
-/** A commit waiting for `record` to come back in the molecule `id`; `document`: the window's right after the commit. */
-interface Waiting { record: Model3dRecordV1; id: string; document?: ChemDraftDocument; follow: (click: Click) => Click }
+/** A commit waiting for its record to come back in the molecule; `document`: the window's right after the commit. */
+interface Waiting { document?: ChemDraftDocument; follow: (click: Click) => Click }
 interface View { molecule: MoleculeObject; topology: LiveTopology; shape: LiveShape; layout: Model3DLayout; projection: Model3DProjection }
 
 const live = (shape: EditShape): LiveShape => ({ drawn: shape.drawn, hydrogens: shape.hydrogens, hydrogenParents: shape.hydrogenParents, hiddenHydrogens: [] });
 const edit = ({ drawn, hydrogens, hydrogenParents }: LiveShape): EditShape => ({ drawn, hydrogens, hydrogenParents });
-/** The model at rest that `picture` stands on, as a picture. */
-const under = ({ rest, camera }: Picture): Picture => ({ rest, camera, molecule: rest.molecule, topology: rest.topology, shape: rest.shape });
 const point = (v: Vec3) => ({ x: v[0], y: v[1], z: v[2] });
 const own = (shape: LiveShape, index: number) => shape.hydrogenParents.flatMap((parent, h) => parent === index ? [h] : []);
 const numbering = (molecule: MoleculeObject, shape: { hydrogenParents: readonly number[] }): Numbering =>
@@ -117,12 +115,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
   /** The document the edits held, running and queued belong to: the one at the press, or the one an edit stored. */
   private base?: ChemDraftDocument;
   private queue: Click[] = [];
-  private seen?: { layout: Model3DLayout; view?: View };
-  /**
-   * What was painted last, which a press hits in until the next paint: the picture (none: the model's own), and the
-   * renumbering of an edit that landed since.
-   */
-  private painted?: { layout: Model3DLayout; picture?: Picture; follow?: (click: Click) => Click };
+  /** The model's own view for a layout drawn of it: only one found, never a miss (the model may be still since). */
+  private seen?: { layout: Model3DLayout; view: View };
   /**
    * The status line's count of writes (`statusSerial`) right after this editor said a refusal: an edit that lands with
    * nothing to say clears it, if nothing was written since.
@@ -136,20 +130,19 @@ export class LiveEdit3d implements LiveModel3dEditor {
     this.wantSpare();
   }
 
-  press(pointer: LiveModel3dPointer, atom: number): boolean {
+  press(pointer: LiveModel3dPointer, atom: number, layout: Model3DLayout): boolean {
     // A new edit belongs to the document as it is now; one pressed while another runs comes after that one's commit.
     if (!this.busy()) this.base = this.options.document();
-    // A settle on the screen stops here, so that the press reads the shape as it is drawn now and a drag starts from it.
+    // A settle on the screen stops here, so that a drag starts from the shape it reached.
     this.host.stopSettling();
-    // The atom hit in what was painted, read in it: an edit started or landed since is not on the screen yet.
-    const view = this.paintedView();
+    // `layout` is what the page drew right before the press, of the picture or the model held now: read in it.
+    const view = this.view(layout);
     const click = view && this.clickOf(view, atom, pointer);
     const engine = view?.topology.engineAtom[atom];
-    // Read in a numbering before a landed edit, it follows into the new one.
-    const follow = this.waiting?.follow ?? this.painted?.follow;
     this.held = { pointerId: pointer.pointerId, press: pointer, latest: pointer, dragged: false,
       atom: !view || engine === undefined ? { atom } : engine < view.topology.drawnCount ? { atomId: view.molecule.atoms[engine]!.id } : { hydrogen: true },
-      ...(click ? { click: follow ? follow(click) : click } : {}) };
+      // On a picture still in the numbering before a commit that comes back, it follows into the new one.
+      ...(click ? { click: this.waiting ? this.waiting.follow(click) : click } : {}) };
     return true;
   }
 
@@ -236,13 +229,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const waiting = this.waiting;
     if (waiting) {
       this.waiting = undefined;
-      if (!landed) this.host.land(undefined);
-      // Until the next paint a press hits what was painted: the picture going now, or the model under it, as it was.
-      const { painted, picture } = this;
-      if (landed && painted) {
-        this.painted = { ...painted, follow: waiting.follow, ...(!painted.picture && picture ? { picture: under(picture) } : {}) };
-      }
       this.picture = undefined;
+      if (!landed) this.host.land(undefined);
     }
     if (landed) {
       // The next queued click starts from what this edit stored.
@@ -290,7 +278,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
       moving = true;
     }
     const layout = layoutOf(picture, coords);
-    this.painted = { layout, picture: { ...picture, shape } };
     const job = this.job;
     if (job && !job.framed && picture.molecule !== job.molecule) {
       job.framed = true;
@@ -300,8 +287,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   marks(layout: Model3DLayout): LiveModel3dEditMarks | undefined {
-    // Every paint comes here: one `frame` gave nothing for is the model's own.
-    if (this.painted?.layout !== layout) this.painted = { layout };
     const drag = this.held?.drag;
     if (typeof drag === "object") return this.dragMarks(drag, layout);
     if (this.held || this.picture || this.job || !this.hovered) return undefined;
@@ -311,7 +296,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (!view || !click) return undefined;
     const index = view.molecule.atoms.findIndex(candidate => candidate.id === click.atomId);
     const h = click.hydrogen ?? defaultGrowPlace(view.molecule, edit(view.shape), click.atomId);
-    const drawn = layout.atoms.find(candidate => Number(candidate.id) === index);
+    const drawn = drawnAt(layout, index);
     if (h === undefined || !drawn) return undefined;
     const full = whole(view.shape);
     const from = at(full, index);
@@ -423,13 +408,16 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const index = engine < n ? engine : view.shape.hydrogenParents[engine - n]!;
     const atomId = view.molecule.atoms[index]!.id;
     let h = engine < n ? undefined : engine - n;
-    const drawn = view.layout.atoms.find(candidate => Number(candidate.id) === index);
+    const drawn = drawnAt(view.layout, index);
     const off = drawn && { x: pointer.x - drawn.x, y: pointer.y - drawn.y };
     if (h === undefined && drawn && off && Math.hypot(off.x, off.y) > NEAR_MIDDLE * drawn.radius) {
-      // Away from the middle: the open place whose direction on the screen is nearest the pointer's.
+      // Away from the middle: the open place whose direction on the screen is nearest the pointer's. A hydrogen drawn
+      // is judged where it is drawn (an ease shows another shape than the one it eases to); one not drawn, by the shape.
+      const middle = view.projection.project(point(at(full, index)));
       const angle = (k: number) => {
-        const page = view.projection.project(point(at(full, n + k)));
-        const [x, y] = [page.x - drawn.x, page.y - drawn.y];
+        const shown = view.layout.atoms.find(candidate => view.topology.engineAtom[Number(candidate.id)] === n + k);
+        const [from, to] = shown ? [drawn, shown] : [middle, view.projection.project(point(at(full, n + k)))];
+        const [x, y] = [to.x - from.x, to.y - from.y];
         return (x * off.x + y * off.y) / (Math.hypot(x, y) * Math.hypot(off.x, off.y) || 1);
       };
       h = own(view.shape, index).sort((a, b) => angle(b) - angle(a))[0];
@@ -737,7 +725,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const { held } = this;
     const pressed = held?.click;
     const follow = this.renumber(numbering(before, rest.shape), numbering(change.molecule, change.shape), change.gone ?? []);
-    const waiting: Waiting = { record, id, follow };
+    const waiting: Waiting = { follow };
     this.waiting = waiting;
     this.host.land({ record, from, settleOn: change.settleOn });
     let kept: boolean | string;
@@ -796,19 +784,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   /**
-   * What was painted last: its picture; or the model's own, which a picture put in place since stands on (`rest`);
-   * the model as it is now when nothing was painted.
+   * The model as it is now and the camera it is drawn with: the picture's, or the model's own at rest; `layout`: as
+   * drawn now (an ease draws the model where it is not yet).
    */
-  private paintedView(): View | undefined {
-    const painted = this.painted;
-    if (!painted) return this.view();
-    const picture = painted.picture ?? this.picture;
-    if (!picture) return this.view(painted.layout);
-    const shown = painted.picture ?? under(picture);
-    return { ...shown, layout: painted.layout, projection: cameraProjection(shown.camera, shown.rest.settings) };
-  }
-
-  /** The model as it is now and the camera it is drawn with: the picture's, or the model's own at rest. */
   private view(layout?: Model3DLayout): View | undefined {
     const picture = this.picture;
     if (picture) {
@@ -821,8 +799,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const rest = atRest && storedInDrawingOrder(atRest) ? atRest : undefined;
     const camera = rest && holdCamera(rest.molecule, rest.record, { center: rest.center, rotation: rest.place.rotation,
       unitsPerAngstrom: rest.place.unitsPerAngstrom }, rest.paper, rest.layout);
-    const view = rest && camera ? { ...rest, projection: cameraProjection(camera, rest.settings) } : undefined;
-    if (layout) this.seen = { layout, ...(view ? { view } : {}) };
+    const view = rest && camera ? { ...rest, ...(layout ? { layout } : {}), projection: cameraProjection(camera, rest.settings) } : undefined;
+    if (layout && view) this.seen = { layout, view };
     return view;
   }
 }
@@ -834,6 +812,8 @@ function snapGoal(drag: Drag, target: number): Vec3 {
   const length = bondLength(atoms[drag.index]!.element, atoms[target]!.element, "single") ?? 1.5;
   return sub(add(there, drag.snapDir ?? unit(sub(drag.from, there)), length), drag.from);
 }
+
+const drawnAt = (layout: Model3DLayout, index: number) => layout.atoms.find(candidate => Number(candidate.id) === index);
 
 /** The atom's name as the edit functions write it in a reason. */
 const nameOf = (molecule: MoleculeObject, index: number) => `${molecule.atoms[index]!.element}${index + 1}`;

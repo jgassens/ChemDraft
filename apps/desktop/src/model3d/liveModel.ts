@@ -211,8 +211,8 @@ export interface LiveModel3dEditHost {
 
 /** Takes presses on atoms first, and may draw in place of the model. */
 export interface LiveModel3dEditor {
-  /** A press on record atom `atom`; false leaves it to the model. */
-  press(pointer: LiveModel3dPointer, atom: number): boolean;
+  /** A press on record atom `atom` of `layout`, drawn right before it (`drawNow`); false leaves it to the model. */
+  press(pointer: LiveModel3dPointer, atom: number, layout: Model3DLayout): boolean;
   move(pointer: LiveModel3dPointer): void;
   /** `lost`: the pointer was lost or the window left, not let go: nothing is done. */
   release(lost: boolean): void;
@@ -813,13 +813,15 @@ export class LiveModel3d {
       this.release(pointer.pointerId);
     }
     if ((pointer.button ?? 0) !== 0) return undefined;
+    // What waits for a frame is drawn first: the atom hit, the editor's picture and its numbering are then one.
+    if (this.editor) this.drawNow();
     const part = this.hitTest(pointer);
     if (!part) return undefined;
     // A press during the opening ends it, with the shape Avogadro has reached, and takes hold.
     if (this.phase === "opening" || this.phase === "settling") this.endOpening();
     if (this.phase !== "rest" || !this.model || !this.lastLayout) return undefined;
     const atom = part === "atom" ? this.atomAt(pointer) : undefined;
-    if (atom !== undefined && this.editor?.press(pointer, atom)) {
+    if (atom !== undefined && this.editor?.press(pointer, atom, this.lastLayout)) {
       this.editHeld = pointer.pointerId;
       this.hold.holder = this;
       this.requestDraw();

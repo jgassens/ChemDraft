@@ -238,6 +238,19 @@ async function idle(t: T, rounds = 40) {
 
 const adds = (t: T) => t.w.labels.filter(label => label === ADD).length;
 
+/** Lets promises run, with no frame drawn, until `done`. */
+async function undrawn(done: () => boolean) {
+  for (let round = 0; round < 300 && !done(); round += 1) await settle();
+  expect(done()).toBe(true);
+}
+
+/** A click at a point on the page, with no frame drawn before it. */
+function clickAt(t: T, at: { x: number; y: number }) {
+  t.live.hoverAt(pointer(at.x, at.y));
+  expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+  t.live.release(1, false, pointer(at.x, at.y));
+}
+
 /** A gate on the hydrogens the edit places for its new carbon: the job waits there until `open`. */
 function gateHydrogens(t: T) {
   const place = t.tools.placeHydrogens!;
@@ -527,6 +540,21 @@ describe("the 3D editing try-out's editor", () => {
     await until(t, () => adds(t) === 1);
   }, 60_000);
 
+  it("takes a click on an atom hovered while the shape settles on the screen: the hover's miss is not the press's (review 2)", async () => {
+    const t = await setup();
+    await landForeign(t);
+    await settle();
+    t.time.frame();
+    expect(t.host.atRest()).toBeUndefined();
+    // Hovered for a frame while the model can't be read, then clicked.
+    const at = atom(t, 0);
+    t.live.hoverAt(pointer(at.x, at.y));
+    t.time.frame();
+    clickAt(t, at);
+    await until(t, () => adds(t) === 1);
+    expect(stub.growCalls[0]!.atomId).toBe("a");
+  }, 60_000);
+
   it("settles on only in the opening a landing asked for, never in a later one (finding 8)", async () => {
     let gate: Promise<void> | undefined;
     const t = await setup({ openWait: () => gate });
@@ -740,7 +768,7 @@ describe("the 3D editing try-out's editor", () => {
 
     // A hydrogen of another atom, and another hydrogen of the atom whose hydrogen it would be read as in the picture.
     it.each([["of another atom", 1, 0], ["of the same atom", 0, 1]] as const)(
-      "reads a press on a hydrogen %s made after the new carbon's picture is put in place, before it is painted, in what was painted (press 1)",
+      "reads a press on a hydrogen %s made after the new carbon's picture is put in place, before it is painted, in the picture drawn at the press (press 1)",
       async (_, index, nth) => {
         const t = await withHydrogens();
         const n = 3;
@@ -765,7 +793,7 @@ describe("the 3D editing try-out's editor", () => {
         expect(second.shape.hydrogenParents[second.place!]).toBe(index);
       }, 60_000);
 
-    it("reads a press made after the commit came back, with no frame since the edit started, in what was painted (press 1)", async () => {
+    it("reads a press made after the commit came back, with no frame since the edit started, in the model drawn at the press (press 1)", async () => {
       const t = await withHydrogens();
       const n = 3;
       const pressed = ownAtRest(t, 0)[1]!;
@@ -808,6 +836,100 @@ describe("the 3D editing try-out's editor", () => {
       expect(stub.moveCalls).toHaveLength(0);
       expect(t.statuses.at(-1)).toBe("Drag the atom itself, not one of its hydrogens.");
       expect(adds(t)).toBe(1);
+    }, 60_000);
+
+    // A growth at the last atom shown and then dropped: by Esc, or refused. Right away, before the page draws again, a
+    // click on a hydrogen of the middle atom, not its default place: the page draws the model first, and that hydrogen
+    // grows.
+    it.each(["Esc", "a refusal"] as const)("grows a click made right after %s on the hydrogen under it (review 1)", async ending => {
+      const t = await withHydrogens();
+      const rest = t.host.atRest()!;
+      const pressed = ownAtRest(t, 1).find(h => h !== defaultGrowPlace(rest.molecule, rest.shape, "b"))!;
+      expect(pressed).toBeDefined();
+      const there = atom(t, 3 + pressed);
+      let started = false;
+      let go!: () => void;
+      const held = new Promise<void>(resolve => { go = resolve; });
+      stub.growCarbon = async (input, actual) => {
+        if (stub.growCalls.length > 1) return actual(input);
+        const result = await actual({ ...input, onStart: start => { input.onStart?.(start); started = true; } });
+        await held;
+        return ending === "Esc" ? result : { status: "refused", reason: "refused for this test" };
+      };
+      const before = t.drawing.last()!.atoms.length;
+      click(t, 2);
+      await until(t, () => started);
+      t.time.frame();
+      // The picture of the growth is on the screen: a carbon and its three hydrogens for the one it took.
+      expect(t.drawing.last()!.atoms).toHaveLength(before + 3);
+      if (ending === "Esc") {
+        expect(t.live.escape()).toBe(true);
+      } else {
+        go();
+        await undrawn(() => t.statuses.some(status => status.includes("refused for this test")));
+      }
+      clickAt(t, there);
+      go();
+      await until(t, () => adds(t) === 1);
+      const call = stub.growCalls[1]!;
+      expect(call.atomId).toBe("b");
+      expect(call.place).toBe(pressed);
+    }, 60_000);
+
+    it("grows a click made after two landings the page has not drawn on the hydrogen under it at the press (review 1)", async () => {
+      const t = await withHydrogens();
+      click(t, 0);
+      click(t, 2);
+      await undrawn(() => adds(t) === 1);
+      t.w.sync();
+      await undrawn(() => adds(t) === 2);
+      t.w.sync();
+      // Past the landing's ease, the press draws the model as it is now.
+      t.time.set(t.host.clock() + 10_000);
+      const rest = t.host.atRest()!;
+      expect(rest.molecule.atoms).toHaveLength(5);
+      const n = rest.topology.drawnCount;
+      const own = rest.shape.hydrogenParents.flatMap((parent, h) => parent === 1 ? [h] : []);
+      const pressed = own.find(h => h !== defaultGrowPlace(rest.molecule, rest.shape, "b"))!;
+      const shown = rest.layout.atoms.find(each => rest.topology.engineAtom[Number(each.id)] === n + pressed)!;
+      clickAt(t, shown);
+      await until(t, () => adds(t) === 3);
+      const call = stub.growCalls[2]!;
+      expect(call.atomId).toBe("b");
+      expect(call.place).toBe(pressed);
+    }, 60_000);
+
+    // The growth ahead keeps its shape turned half round x: easing in, the model is drawn far from where it goes.
+    it.each([0, 1])("takes, for a click beside the middle atom while the model eases in, its hydrogen drawn that way (#%i) (review 3)", async nth => {
+      const t = await withHydrogens();
+      const turn = (values: Float64Array) => values.map((value, i) => i % 3 === 0 ? value : -value);
+      stub.growCarbon = async (input, actual) => {
+        const result = await actual(input);
+        if (result.status !== "grown" || stub.growCalls.length > 1) return result;
+        const settled = result.settled ?? result.shape;
+        return { ...result, settleOn: false, settled: { ...settled, drawn: turn(settled.drawn), hydrogens: turn(settled.hydrogens) } };
+      };
+      click(t, 0);
+      await until(t, () => adds(t) === 1);
+      t.w.sync();
+      // The first frame of the ease.
+      t.time.frame(0);
+      const rest = t.host.atRest()!;
+      const n = rest.topology.drawnCount;
+      const record = (engine: number) => rest.topology.engineAtom.indexOf(engine);
+      const drawn = (engine: number) => t.drawing.last()!.atoms.find(each => each.id === String(record(engine)))!;
+      const pressed = rest.shape.hydrogenParents.flatMap((parent, h) => parent === 1 ? [h] : [])[nth]!;
+      const [middle, hydrogen] = [drawn(1), drawn(n + pressed)];
+      const away = Math.hypot(hydrogen.x - middle.x, hydrogen.y - middle.y);
+      // Beside the middle (past 40 % of its radius) toward the hydrogen, and on the carbon, not the hydrogen.
+      const at = [0.42, 0.5, 0.6, 0.7, 0.8, 0.9].map(k => ({ x: middle.x + (hydrogen.x - middle.x) / away * k * middle.radius,
+        y: middle.y + (hydrogen.y - middle.y) / away * k * middle.radius })).find(each => t.host.atomAt(pointer(each.x, each.y)) === record(1));
+      expect(at).toBeDefined();
+      clickAt(t, at!);
+      await until(t, () => adds(t) === 2);
+      const call = stub.growCalls[1]!;
+      expect(call.atomId).toBe("b");
+      expect(call.place).toBe(pressed);
     }, 60_000);
 
     it("drops a press held on the picture of an edit that is then refused: that molecule never came to be (A)", async () => {

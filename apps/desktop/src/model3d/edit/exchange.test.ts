@@ -135,6 +135,34 @@ describe("equalGroupsExchanged", () => {
     expect(exchangeAt(molecule, 0, brackets(molecule.atoms))).toBeDefined();
   });
 
+  it("finds none where a bond of one of the two is brought in front at a crossing (review 4)", () => {
+    const molecule = { ...methyls(), id: "m" };
+    const other = { ...methyls(), id: "n" };
+    const crossing = (bondId: string) => {
+      const document = page(molecule, [other]);
+      const [own, theirs] = [{ objectId: "m", bondId }, { objectId: "n", bondId: other.bonds[0]!.id }];
+      return referredIn({ ...document, pages: [{ ...document.pages[0]!, crossings: [{ bonds: [own, theirs], front: own }] }] }, "m");
+    };
+    // The first methyl's bond, then the other end's.
+    expect(exchangeAt(molecule, 0, crossing(molecule.bonds[0]!.id))).toBeUndefined();
+    expect(exchangeAt(molecule, 0, crossing(molecule.bonds[3]!.id))).toBeDefined();
+  });
+
+  it("finds the match that pairs a colored bond with a colored bond, whatever the order of equal branches (review 5)", () => {
+    // CC(C)C(C(C)C)=CC: a methyl bond red on each isopropyl, the first branch of one and the second of the other.
+    const molecule = drawn([["C", 0, 0], ["C", 17, 10], ["C", 17, 30], ["C", 34, 0], ["C", 34, -20], ["C", 17, -30], ["C", 51, -30],
+      ["C", 51, 10], ["C", 68, 0]], [[1, 2], [2, 3], [2, 4], [4, 5], [5, 6], [5, 7], [4, 8, 2], [8, 9]]);
+    const red = { ...molecule, style: { bondColors: { [molecule.bonds[0]!.id]: "#d00000", [molecule.bonds[5]!.id]: "#d00000" } } };
+    const after = exchangeAt(red, 0);
+    expect(places(red, after)).toEqual([6, 4, 5, 3, 1, 2, 0, 7, 8]);
+    expect(onlyExchanged(red, after!)).toBeUndefined();
+    // Uncolored, the first match found pairs the first branches; colored so, it is the one.
+    expect(places(molecule, exchangeAt(molecule, 0))).toEqual([5, 4, 6, 3, 1, 0, 2, 7, 8]);
+    // That match on the red drawing moves a red line where a black one was: not the same picture.
+    expect(onlyExchanged(red, { ...red, atoms: red.atoms.map((atom, i) => ({ ...atom, x: red.atoms[[5, 4, 6, 3, 1, 0, 2, 7, 8][i]!]!.x,
+      y: red.atoms[[5, 4, 6, 3, 1, 0, 2, 7, 8][i]!]!.y })) })).toBe("the picture changed");
+  });
+
   it("exchanges a molecule the CDXML importer read beside a reaction scheme", () => {
     const fragment = (id: string, x: number) => `<fragment id="${id}"><n id="${id}1" p="${x} 60"/><n id="${id}2" p="${x + 15} 60" Element="8"/>
       <b id="${id}3" B="${id}1" E="${id}2"/></fragment>`;
