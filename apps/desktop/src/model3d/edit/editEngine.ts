@@ -32,6 +32,15 @@ export interface EditTools {
   transport?: () => Engine3dTransport;
   /** Passed to today's pull as it is (a test's engine status, say). */
   pull?: Partial<AtomPullOptions>;
+  /** The page's spare engine (`spareEngine.ts`), whose worker `transport` hands out: the editor says when one is wanted. */
+  spare?: EditSpare;
+}
+
+export interface EditSpare {
+  /** One could be made after the frame; `quiet`, asked then, says whether the editor and its model are still (no edit, no engine working). */
+  want(quiet: () => boolean): void;
+  /** The editor ended: with the last editor, the spare and its timers go. */
+  end(): void;
 }
 
 export type Refusal = { status: "refused"; reason: string };

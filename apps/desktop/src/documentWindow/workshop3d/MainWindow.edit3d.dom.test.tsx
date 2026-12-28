@@ -38,6 +38,8 @@ const host = vi.hoisted(() => ({
   drawnWith: [] as number[],
   atomCount: undefined as undefined | (() => number),
   tools: undefined as EditTools | undefined,
+  /** How many editors asked for their tools (each takes a lease on the window's spare engine). */
+  toolCalls: 0,
   fakes: [] as ReturnType<typeof fakeTools>["fakes"],
   closeRing: undefined as undefined | ((input: Parameters<typeof CloseRing>[0]) => ReturnType<typeof CloseRing>),
   moveAtom: undefined as undefined | ((input: Parameters<typeof MoveAtom>[0]) => ReturnType<typeof MoveAtom>),
@@ -59,7 +61,7 @@ vi.mock("../../plugins/pluginPanelInputFocus", () => ({
 }));
 vi.mock("../../plugins/pluginPanelPointerFeed", () => ({ installPluginPanelPointerFeed: () => () => undefined }));
 vi.mock("../../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
-vi.mock("../../model3d/edit/pageTools", () => ({ pageEditTools: () => host.tools! }));
+vi.mock("../../model3d/edit/pageTools", () => ({ pageEditTools: () => { host.toolCalls += 1; return host.tools!; } }));
 vi.mock("../../model3d/edit/closeRing", async original => {
   const actual = await original<typeof import("../../model3d/edit/closeRing")>();
   return { ...actual, closeRing: (input: Parameters<typeof actual.closeRing>[0]) => {
@@ -175,6 +177,7 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
   beforeEach(() => {
     host.sessions.length = host.times.length = host.models.length = host.pictures.length = host.drawnWith.length = 0;
     host.atomCount = undefined;
+    host.toolCalls = 0;
     host.closeCalls.length = host.moveCalls.length = 0;
     host.closeRing = host.moveAtom = undefined;
     const made = fakeTools();
@@ -781,5 +784,42 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     await menuCommand("tool.bond");
     expect(liveLayer()).toBeNull();
     expect(host.sessions[0]?.closed).toBe(true);
+    // No editor, so no lease on a spare engine: no worker at all.
+    expect(host.toolCalls).toBe(0);
+  });
+
+  it("wants a spare engine when the editor appears and after an edit, only while still, and ends it with the editor", async () => {
+    const quiets: (() => boolean)[] = [];
+    let ends = 0;
+    host.tools!.spare = { want: quiet => { quiets.push(quiet); }, end: () => { ends += 1; } };
+    await mount();
+    await openWorkshop();
+    expect(host.toolCalls).toBe(1);
+    expect(quiets.length).toBeGreaterThan(0);
+    expect(quiets.at(-1)!()).toBe(true);
+    const tools = host.tools!;
+    const place = tools.placeHydrogens!;
+    let open!: () => void;
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    tools.placeHydrogens = async (molfile, shape, signal) => { await gate; return place(molfile, shape, signal); };
+    const atomsBefore = object().atoms.length;
+    await click(atom(0));
+    // An edit runs: never quiet, whichever word was given last.
+    expect(quiets.at(-1)!()).toBe(false);
+    const asked = quiets.length;
+    open();
+    await until(() => object().atoms.length === atomsBefore + 1);
+    expect(quiets.length).toBeGreaterThan(asked);
+    await vi.waitFor(async () => {
+      await act(async () => { frames(); await settle(); });
+      expect(quiets.at(-1)!()).toBe(true);
+    });
+    expect(ends).toBe(0);
+    await menuCommand("tool.select");
+    expect(ends).toBe(1);
+    // An ended editor asks for nothing more.
+    const after = quiets.length;
+    await act(async () => { pointer("pointermove", atom(0)); frames(); });
+    expect(quiets.length).toBe(after);
   });
 });

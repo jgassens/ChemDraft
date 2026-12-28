@@ -101,7 +101,12 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private queue: Click[] = [];
   private seen?: { layout: Model3DLayout; view?: View };
 
-  constructor(private readonly host: LiveModel3dEditHost, private readonly options: LiveEditOptions) {}
+  private disposed = false;
+
+  constructor(private readonly host: LiveModel3dEditHost, private readonly options: LiveEditOptions) {
+    // The editor appeared on a model: a spare engine may be made after the frame, for the first edit.
+    this.wantSpare();
+  }
 
   press(pointer: LiveModel3dPointer, atom: number): boolean {
     // A new edit belongs to the document as it is now; one pressed while another runs comes after that one's commit.
@@ -162,6 +167,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     this.queue = [];
     if (!this.waiting) this.picture = undefined;
     this.host.redraw();
+    this.wantSpare();
     return had;
   }
 
@@ -186,6 +192,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   hover(pointer: LiveModel3dPointer | undefined): void {
     this.hovered = pointer;
+    // Pointing at the model may bring back a spare gone after a minute without an edit.
+    if (pointer) this.wantSpare();
   }
 
   moleculeChanged(landed: boolean): void {
@@ -202,9 +210,12 @@ export class LiveEdit3d implements LiveModel3dEditor {
     } else {
       this.cancel();
     }
+    this.wantSpare();
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.options.tools.spare?.end();
     this.cancel();
     if (this.waiting) this.host.land(undefined);
     this.waiting = undefined;
@@ -262,6 +273,17 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const to = view.projection.project(point(add(from, unit(sub(at(full, view.molecule.atoms.length + h), from)), length)));
     return { arrow: { from: { x: drawn.x, y: drawn.y }, to: { x: to.x, y: to.y } } };
   }
+
+  /**
+   * A spare engine for the next edit, made off the press path and only while nothing here works: no press held, no
+   * edit running, waiting or queued, no picture, and no engine working for the model (it would slow the settle).
+   */
+  private wantSpare(): void {
+    if (!this.disposed) this.options.tools.spare?.want(this.quiet);
+  }
+
+  private readonly quiet = (): boolean =>
+    !this.disposed && !this.held && !this.busy() && !this.picture && this.host.engineIdle();
 
   // ── Clicks: a carbon ─────────────────────────────────────────────────────
 
@@ -540,6 +562,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     } : undefined;
     this.queue = [];
     this.say(message);
+    this.wantSpare();
   }
 
   /** The record stored will not come back in the molecule: the edit's picture goes and the editor is ready again. */
@@ -636,6 +659,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (holdsRecord(now, id, record)) waiting.document = now;
     else this.giveUp();
     this.options.measured?.(job.kind, { ...(job.firstFrame === undefined ? {} : { firstFrame: job.firstFrame }), commit: performance.now() - job.started });
+    this.wantSpare();
   }
 
   /**
