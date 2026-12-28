@@ -211,7 +211,7 @@ export interface LiveModel3dEditHost {
 
 /** Takes presses on atoms first, and may draw in place of the model. */
 export interface LiveModel3dEditor {
-  /** A press on record atom `atom` of `layout`, drawn right before it (`drawNow`); false leaves it to the model. */
+  /** A press on record atom `atom` of `layout`, the frame on the screen, numbered as what is held now; false: not taken. */
   press(pointer: LiveModel3dPointer, atom: number, layout: Model3DLayout): boolean;
   move(pointer: LiveModel3dPointer): void;
   /** `lost`: the pointer was lost or the window left, not let go: nothing is done. */
@@ -219,11 +219,16 @@ export interface LiveModel3dEditor {
   /** Esc: what the edit shows goes and nothing is stored. False when there was nothing. */
   cancel(): boolean;
   hover(pointer: LiveModel3dPointer | undefined): void;
-  /** What to draw in place of the model, and whether it moves on by itself. */
-  frame(now: number): { layout: Model3DLayout; moving: boolean } | undefined;
+  /** What to draw in place of the model, through which topology, and whether it moves on by itself. */
+  frame(now: number): { layout: Model3DLayout; topology: LiveTopology; moving: boolean } | undefined;
+  /** The topology of what `frame` would draw now, if anything. */
+  pictured(): LiveTopology | undefined;
   marks(layout: Model3DLayout): LiveModel3dEditMarks | undefined;
-  /** The molecule changed; `landed`: into the record this editor stored. */
-  moleculeChanged(landed: boolean): void;
+  /**
+   * The molecule changed; `landed`: into the record this editor stored; `own`: only into a record this model stored
+   * itself (a show), with the same atoms, bonds and shape.
+   */
+  moleculeChanged(landed: boolean, own?: boolean): void;
   /** The tab's document may have changed (each sync and render of the window while an editor exists). */
   documentChanged(): void;
   dispose(): void;
@@ -364,6 +369,8 @@ export class LiveModel3d {
   private selected = false;
   private frameCancel?: () => void;
   private lastLayout?: Model3DLayout;
+  /** The topology `lastLayout` was drawn through: its record atoms, in order. */
+  private lastTopology?: LiveTopology;
   private lastPose?: LivePose;
   /** Where a moving slider is: only drawn, never reported by `settings()`, part of the model or a record. */
   private previewed: Partial<Model3dSettings> = {};
@@ -496,6 +503,10 @@ export class LiveModel3d {
     // A new shape has no record yet to carry it with the drawing: it is moved, turned and scaled here.
     if (this.model && this.opensFresh) this.rebase(this.model, before, molecule);
     const read = readModel3d(molecule);
+    // For an editor: only this model's own record came back, on the same atoms and bonds.
+    const shape = this.model?.shape;
+    const own = this.editor !== undefined && read.status === "current" && this.pending.some(entry => sameRecord(entry, read.model)) &&
+      JSON.stringify([before.atoms, before.bonds]) === JSON.stringify([molecule.atoms, molecule.bonds]);
     if (read.status === "current") {
       this.readBack(read.model);
     } else if (read.status === "none" && this.pending.length > 0 && !this.lastSeen && this.committed &&
@@ -507,7 +518,7 @@ export class LiveModel3d {
     }
     const landed = this.landedNow;
     this.landedNow = false;
-    this.editor?.moleculeChanged(landed);
+    this.editor?.moleculeChanged(landed, own && this.model?.shape === shape);
     this.requestDraw();
     this.report();
   }
@@ -813,14 +824,17 @@ export class LiveModel3d {
       this.release(pointer.pointerId);
     }
     if ((pointer.button ?? 0) !== 0) return undefined;
-    // What waits for a frame is drawn first: the atom hit, the editor's picture and its numbering are then one.
-    if (this.editor) this.drawNow();
+    // A press is read in the frame on the screen, and nothing moves for it. Only a frame whose atoms are numbered
+    // otherwise than what would be drawn now (an edit's first picture, a landing, an Undo) is drawn again first.
+    if (this.editor && this.lastLayout && !sameNumbering(this.lastTopology, this.numberingNow())) this.drawNow();
     const part = this.hitTest(pointer);
     if (!part) return undefined;
     // A press during the opening ends it, with the shape Avogadro has reached, and takes hold.
-    if (this.phase === "opening" || this.phase === "settling") this.endOpening();
+    const opening = this.phase === "opening" || this.phase === "settling";
+    if (opening) this.endOpening();
     if (this.phase !== "rest" || !this.model || !this.lastLayout) return undefined;
-    const atom = part === "atom" ? this.atomAt(pointer) : undefined;
+    // An editor takes the atom drawn under the pointer even in the opening's last frame.
+    const atom = part === "atom" || (opening && this.editor && part === "space" && !pointer.altKey) ? this.atomAt(pointer) : undefined;
     if (atom !== undefined && this.editor?.press(pointer, atom, this.lastLayout)) {
       this.editHeld = pointer.pointerId;
       this.hold.holder = this;
@@ -2058,6 +2072,7 @@ export class LiveModel3d {
       // An edit's picture stands in for the model: an ease that was under way ends under it.
       this.ease = undefined;
       this.lastLayout = edited.layout;
+      this.lastTopology = edited.topology;
       this.surface.draw(this.picture(edited.layout));
       this.report();
       return edited.moving;
@@ -2086,11 +2101,17 @@ export class LiveModel3d {
     else if (!record && pose) record = liveFrameRecord(this.molecule, model.topology, pose, this.shownSettings(model), this.shownMode());
     const layout = record ? layoutLiveRecord(this.molecule, record, this.paper ?? WHITE) : undefined;
     this.lastLayout = layout;
+    this.lastTopology = model?.topology;
     this.lastPose = pose;
     if (layout) this.surface.draw(this.picture(layout));
     else this.surface.clear();
     this.report();
     return moving;
+  }
+
+  /** The topology the next frame would be drawn through: the editor's picture's, or the model's. */
+  private numberingNow(): LiveTopology | undefined {
+    return (!this.morph && this.phase === "rest" ? this.editor?.pictured() : undefined) ?? this.model?.topology;
   }
 
   private picture(layout: Model3DLayout): LiveModel3dPicture {
@@ -2401,4 +2422,12 @@ function previewsKept(
     if (before[key] === after[key]) kept[key] = previewed[key];
   }
   return kept;
+}
+
+/** The same atoms and hydrogens in the same order: a layout drawn through one reads the same through the other. */
+function sameNumbering(a: LiveTopology | undefined, b: LiveTopology | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.drawnCount !== b.drawnCount || a.atoms.length !== b.atoms.length) return false;
+  return a.atoms.every((atom, i) => atom.id === b.atoms[i]!.id && atom.parent === b.atoms[i]!.parent && atom.element === b.atoms[i]!.element &&
+    a.engineAtom[i] === b.engineAtom[i]);
 }

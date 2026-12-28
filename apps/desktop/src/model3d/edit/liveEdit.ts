@@ -135,7 +135,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (!this.busy()) this.base = this.options.document();
     // A settle on the screen stops here, so that a drag starts from the shape it reached.
     this.host.stopSettling();
-    // `layout` is what the page drew right before the press, of the picture or the model held now: read in it.
+    // `layout` is the frame on the screen, numbered as the picture or the model held now: read in it.
     const view = this.view(layout);
     const click = view && this.clickOf(view, atom, pointer);
     const engine = view?.topology.engineAtom[atom];
@@ -225,7 +225,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (pointer) this.wantSpare();
   }
 
-  moleculeChanged(landed: boolean): void {
+  moleculeChanged(landed: boolean, own = false): void {
+    // The model's own record back (a show it stored at the press) changes nothing a held press was read in.
+    if (own && !this.busy()) return this.wantSpare();
     const waiting = this.waiting;
     if (waiting) {
       this.waiting = undefined;
@@ -252,7 +254,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
     this.base = undefined;
   }
 
-  frame(now: number): { layout: Model3DLayout; moving: boolean } | undefined {
+  pictured(): LiveTopology | undefined {
+    return this.picture?.topology;
+  }
+
+  frame(now: number): { layout: Model3DLayout; topology: LiveTopology; moving: boolean } | undefined {
     // A click waiting for the model to be still: it is now. Not inside the frame being drawn.
     if (this.queue.length && !this.job && !this.waiting && this.host.atRest()) queueMicrotask(() => this.next());
     const picture = this.picture;
@@ -283,7 +289,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       job.framed = true;
       job.firstFrame = performance.now() - job.started;
     }
-    return { layout, moving };
+    return { layout, topology: picture.topology, moving };
   }
 
   marks(layout: Model3DLayout): LiveModel3dEditMarks | undefined {

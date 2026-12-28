@@ -555,6 +555,62 @@ describe("the 3D editing try-out's editor", () => {
     expect(stub.growCalls[0]!.atomId).toBe("a");
   }, 60_000);
 
+  it("reads a press during a settle in the frame on the screen: an engine step since moves nothing first (press as seen)", async () => {
+    const t = await setup();
+    await landForeign(t);
+    await settle();
+    t.time.frame();
+    const session = t.sessions.at(-1)!;
+    expect(session.calls).toContain("optimize");
+    const at = atom(t, 0);
+    // A step of the settle comes in, 0.65 Å along x, and waits for the next frame.
+    expect(session.chunk(0.65)).toBe(true);
+    const shown = t.drawing.pictures.length;
+    clickAt(t, at);
+    const drawn = t.drawing.pictures.length;
+    await until(t, () => adds(t) === 1);
+    expect(stub.growCalls[0]!.atomId).toBe("a");
+    // The press drew no frame.
+    expect(drawn).toBe(shown);
+  }, 60_000);
+
+  // The move from 3D to Both takes 400 ms and stores its show record when it ends; the page brings that record back
+  // into the molecule (the document first) before the pointer is let go.
+  it.each([["200 ms into it", 200, 200], ["drawn at 398 ms and pressed at 403 ms", 398, 403], ["after its end", 410, 420]] as const)(
+    "adds the carbon for a click on an atom %s of the move to Both: the model's own record coming back keeps the press (press as seen 3)",
+    async (_, drawnAt, pressedAt) => {
+      const t = await setup();
+      t.live.setShow("both");
+      t.time.frame(0);
+      const start = t.host.clock();
+      t.time.frame(drawnAt);
+      const at = atom(t, 1);
+      t.live.hoverAt(pointer(at.x, at.y));
+      t.time.set(start + pressedAt);
+      expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      const read = readModel3d(t.w.molecule());
+      expect(read.status === "current" && read.model.show).toBe("both");
+      t.w.sync();
+      t.live.release(1, false, pointer(at.x + 1, at.y + 1));
+      await until(t, () => adds(t) === 1);
+      expect(stub.growCalls[0]!.atomId).toBe("b");
+    }, 60_000);
+
+  it("drops a press held at the end of the move to Both when the show record is undone before the release (press as seen 3)", async () => {
+    const t = await setup();
+    t.live.setShow("both");
+    t.time.frame(0);
+    t.time.frame(410);
+    const at = atom(t, 1);
+    expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+    t.w.undo();
+    t.w.sync();
+    t.live.release(1, false, pointer(at.x + 1, at.y + 1));
+    await idle(t);
+    expect(adds(t)).toBe(0);
+    expect(stub.growCalls).toHaveLength(0);
+  }, 60_000);
+
   it("settles on only in the opening a landing asked for, never in a later one (finding 8)", async () => {
     let gate: Promise<void> | undefined;
     const t = await setup({ openWait: () => gate });
@@ -932,6 +988,41 @@ describe("the 3D editing try-out's editor", () => {
       expect(call.place).toBe(pressed);
     }, 60_000);
 
+    it("reads a press while the model eases in in the frame on the screen, however late it comes (press as seen)", async () => {
+      const t = await withHydrogens();
+      const turn = (values: Float64Array) => values.map((value, i) => i % 3 === 0 ? value : -value);
+      stub.growCarbon = async (input, actual) => {
+        const result = await actual(input);
+        if (result.status !== "grown" || stub.growCalls.length > 1) return result;
+        const settled = result.settled ?? result.shape;
+        return { ...result, settleOn: false, settled: { ...settled, drawn: turn(settled.drawn), hydrogens: turn(settled.hydrogens) } };
+      };
+      click(t, 0);
+      await until(t, () => adds(t) === 1);
+      t.w.sync();
+      t.time.frame(40);
+      const rest = t.host.atRest()!;
+      const n = rest.topology.drawnCount;
+      const final = (id: string) => rest.layout.atoms.find(each => each.id === id)!;
+      // The hydrogen drawn farthest from where the ease takes it.
+      const shown = t.drawing.last()!.atoms.filter(each => rest.topology.engineAtom[Number(each.id)]! >= n)
+        .map(each => ({ each, away: Math.hypot(each.x - final(each.id).x, each.y - final(each.id).y) }))
+        .sort((a, b) => b.away - a.away)[0]!;
+      expect(shown.away).toBeGreaterThan(20);
+      const h = rest.topology.engineAtom[Number(shown.each.id)]! - n;
+      expect(t.host.atomAt(pointer(shown.each.x, shown.each.y))).toBe(Number(shown.each.id));
+      // The window's frames stop for a while; the ease would be over by the next one.
+      t.time.set(t.host.clock() + 5_000);
+      const pictures = t.drawing.pictures.length;
+      clickAt(t, shown.each);
+      const drawn = t.drawing.pictures.length;
+      await until(t, () => adds(t) === 2);
+      const call = stub.growCalls[1]!;
+      expect(call.atomId).toBe(rest.molecule.atoms[rest.shape.hydrogenParents[h]!]!.id);
+      expect(call.place).toBe(h);
+      expect(drawn).toBe(pictures);
+    }, 60_000);
+
     it("drops a press held on the picture of an edit that is then refused: that molecule never came to be (A)", async () => {
       const t = await withHydrogens();
       let refuse!: () => void;
@@ -1060,6 +1151,31 @@ describe("the 3D editing try-out's editor", () => {
       expect(stub.moveCalls).toHaveLength(1);
       expect(t.statuses.at(-1)).toContain("until it snaps");
       expect(t.w.molecule().bonds).toHaveLength(4);
+    }, 60_000);
+
+    it("takes, for a press during a refused ring closing's way back, the atom under the pointer in the last frame (press as seen)", async () => {
+      const t = await setup({ molecule: chain(8) });
+      stub.moveAtom = goesBack;
+      // C1 brought past C8, then let go right on it with no frame showing the snap: refused, and it eases back.
+      const [held, target] = [atom(t, 0), atom(t, 7)];
+      expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+      t.live.move(pointer(target.x + 24, target.y + 5));
+      t.time.frame();
+      t.live.release(1, false, pointer(target.x, target.y));
+      expect(t.statuses.at(-1)).toContain("until it snaps");
+      // 106 ms into the way back, C1 is drawn on its way; the pointer is on it, and presses 15 ms later, before a frame.
+      t.time.frame(106);
+      const c1 = atom(t, 0);
+      t.live.hoverAt(pointer(c1.x, c1.y));
+      expect(t.host.atomAt(pointer(c1.x, c1.y))).toBe(0);
+      t.time.set(t.host.clock() + 15);
+      const pictures = t.drawing.pictures.length;
+      clickAt(t, c1);
+      const drawn = t.drawing.pictures.length;
+      await until(t, () => adds(t) === 1);
+      expect(stub.growCalls[0]!.atomId).toBe("a");
+      expect(stub.moveCalls).toHaveLength(0);
+      expect(drawn).toBe(pictures);
     }, 60_000);
 
     it("snaps on the side the atom came from, and the two hydrogens lit are the two that leave (finding 12)", async () => {

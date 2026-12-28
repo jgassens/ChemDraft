@@ -4,6 +4,8 @@
 import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import type { ChemDraftDocument, DocumentObject, ElectronMarkObject, MoleculeObject } from "@chemdraft/chem-core";
 import { createEmptyDocument } from "@chemdraft/chem-core";
+import { moleculeFillCycleKey, planPageSvgRender } from "@chemdraft/layout-engine";
+import { elementFragments } from "@chemdraft/layout-engine/testing";
 import { describe, expect, it } from "vitest";
 import { drawn } from "./editTestKit";
 import { equalGroupsExchanged, onlyExchanged, referredIn } from "./exchange";
@@ -82,10 +84,9 @@ describe("equalGroupsExchanged", () => {
     expect(exchangeAt(amine, 0)).toBeUndefined();
   });
 
-  it("finds none where the molecule tells one group apart: a value of an atom or bond, a color, a group or label naming it", () => {
+  it("finds none where an atom or bond of one group has another value, or a superatom or R-group names one of their atoms", () => {
     const molecule = methyls();
     const [a, c] = [molecule.atoms[0]!.id, molecule.atoms[2]!.id];
-    const [ab, cb] = [molecule.bonds[0]!.id, molecule.bonds[1]!.id];
     const atom = (change: (each: MoleculeObject["atoms"][number]) => object) =>
       ({ ...molecule, atoms: molecule.atoms.map((each, i) => i === 2 ? { ...each, ...change(each) } : each) }) as MoleculeObject;
     expect(exchangeAt(atom(() => ({ labelVisible: true })), 0)).toBeUndefined();
@@ -93,20 +94,49 @@ describe("equalGroupsExchanged", () => {
     expect(exchangeAt(atom(each => ({ labelBondSide: { side: "left", atomId: each.id } })), 0)).toBeUndefined();
     expect(exchangeAt({ ...molecule, bonds: molecule.bonds.map((bond, i) => i === 0 ? { ...bond, display: { bondStyle: "bold" } } : bond) } as MoleculeObject, 0))
       .toBeUndefined();
-    // One bond of a group colored, one atom label colored: told apart. Both alike: not.
-    expect(exchangeAt({ ...molecule, style: { bondColors: { [ab]: "#d00000" } } }, 0)).toBeUndefined();
-    expect(exchangeAt({ ...molecule, style: { atomLabelColors: { [c]: "#0000d0" } } }, 0)).toBeUndefined();
-    expect(exchangeAt({ ...molecule, style: { bondColors: { [ab]: "#d00000", [cb]: "#d00000" }, atomLabelColors: { [a]: "#00f", [c]: "#00f" } } }, 0))
-      .toBeDefined();
-    // A file's record of one atom, a group, an abbreviation's atoms, an atom a file marked.
-    const unknown = (records: Record<string, unknown>) => ({ ...molecule, compatibility: { warnings: [], unknown: records } });
-    expect(exchangeAt(unknown({ cdxmlAtomStereochemistryByAtomId: { [a]: { assignment: "R", cdxmlAtomId: "7" } } }), 0)).toBeUndefined();
-    expect(exchangeAt(unknown({ cdxmlStatedHandMarkedAtomIds: [c] }), 0)).toBeUndefined();
-    expect(exchangeAt(unknown({ cdxmlAbbreviations: [{ atomIds: [a] }] }), 0)).toBeUndefined();
+    // A group or an R-group with one of the atoms, or an attachment point on one of their atoms or bonds.
+    const point = (anchor: object) => [{ kind: "atom", objectId: molecule.id, ...anchor }] as MoleculeObject["rGroups"][number]["attachmentPoints"];
     expect(exchangeAt({ ...molecule, superatoms: [{ label: "Me", atomIds: [a], attachmentPoints: [], warnings: [] }] }, 0)).toBeUndefined();
-    // Where the atoms came from never tells them apart.
-    const provenance = unknown({ cdxmlAtomIdsByAtomId: { [a]: "12", [c]: "14" }, cdxmlBondIdsByBondId: { [ab]: "13", [cb]: "15" } });
-    expect(exchangeAt({ ...provenance, atoms: provenance.atoms.map((each, i) => ({ ...each, cdxmlSourceId: String(20 + i) })) }, 0)).toBeDefined();
+    expect(exchangeAt({ ...molecule, superatoms: [{ label: "G", attachmentPoints: point({ atomId: c }), warnings: [] }] }, 0)).toBeUndefined();
+    expect(exchangeAt({ ...molecule, rGroups: [{ label: "R1", querySemantics: "unknown", attachmentPoints: point({ atomId: a }), warnings: [] }] }, 0))
+      .toBeUndefined();
+    expect(exchangeAt({ ...molecule, rGroups: [{ label: "R1", querySemantics: "unknown",
+      attachmentPoints: point({ kind: "bond", bondId: molecule.bonds[1]!.id }), warnings: [] }] }, 0)).toBeUndefined();
+    // On the other end: no matter.
+    expect(exchangeAt({ ...molecule, superatoms: [{ label: "Et", atomIds: [molecule.atoms[4]!.id], attachmentPoints: [], warnings: [] }] }, 0))
+      .toBeDefined();
+  });
+
+  it("exchanges groups that a color, a ring fill, a file's record or provenance tells apart: each stays under its own id", () => {
+    const molecule = methyls();
+    const [a, c] = [molecule.atoms[0]!.id, molecule.atoms[2]!.id];
+    const [ab] = [molecule.bonds[0]!.id];
+    const unknown = (records: Record<string, unknown>) => ({ ...molecule, compatibility: { warnings: [], unknown: records } });
+    for (const told of [
+      { ...molecule, style: { bondColors: { [ab]: "#d00000" } } },
+      { ...molecule, style: { atomLabelColors: { [c]: "#0000d0" } } },
+      unknown({ cdxmlAtomStereochemistryByAtomId: { [a]: { assignment: "R", cdxmlAtomId: "7" } } }),
+      unknown({ cdxmlStatedHandMarkedAtomIds: [c] }),
+      unknown({ cdxmlAbbreviations: [{ atomIds: [a] }] }),
+      unknown({ layers: [{ name: "one", atoms: { [a]: 1 } }, { name: "two", atoms: { [c]: 1 } }] }),
+      unknown({ cdxmlAtomIdsByAtomId: { [a]: "12", [c]: "14" }, cdxmlBondIdsByBondId: { [ab]: "13" } })
+    ] as MoleculeObject[]) {
+      const after = exchangeAt(told, 0);
+      expect(places(told, after)).toEqual([2, 1, 0, 3, 4]);
+      expect(after!.style).toBe(told.style);
+      expect(after!.compatibility).toBe(told.compatibility);
+      expect(onlyExchanged(told, after!)).toBeUndefined();
+    }
+  });
+
+  it("exchanges atoms whose ids are an element symbol or a field name like any others", () => {
+    const molecule = methyls();
+    for (const id of ["C", "order", "element"]) {
+      const c = molecule.atoms[2]!.id;
+      const renamed = { ...molecule, atoms: molecule.atoms.map(each => each.id === c ? { ...each, id } : each),
+        bonds: molecule.bonds.map(bond => ({ ...bond, fromAtomId: bond.fromAtomId === c ? id : bond.fromAtomId, toAtomId: bond.toAtomId === c ? id : bond.toAtomId })) };
+      expect(places(renamed, exchangeAt(renamed, 0)), id).toEqual([2, 1, 0, 3, 4]);
+    }
   });
 
   it("finds none where another object refers to one of the two: a mark, by any id, or a bracket around one", () => {
@@ -148,19 +178,16 @@ describe("equalGroupsExchanged", () => {
     expect(exchangeAt(molecule, 0, crossing(molecule.bonds[3]!.id))).toBeDefined();
   });
 
-  it("finds the match that pairs a colored bond with a colored bond, whatever the order of equal branches (review 5)", () => {
+  it("finds a match of equal branches whatever their colors: each color stays with its bond (review 5)", () => {
     // CC(C)C(C(C)C)=CC: a methyl bond red on each isopropyl, the first branch of one and the second of the other.
     const molecule = drawn([["C", 0, 0], ["C", 17, 10], ["C", 17, 30], ["C", 34, 0], ["C", 34, -20], ["C", 17, -30], ["C", 51, -30],
       ["C", 51, 10], ["C", 68, 0]], [[1, 2], [2, 3], [2, 4], [4, 5], [5, 6], [5, 7], [4, 8, 2], [8, 9]]);
     const red = { ...molecule, style: { bondColors: { [molecule.bonds[0]!.id]: "#d00000", [molecule.bonds[5]!.id]: "#d00000" } } };
     const after = exchangeAt(red, 0);
-    expect(places(red, after)).toEqual([6, 4, 5, 3, 1, 2, 0, 7, 8]);
+    expect(places(red, after)).toEqual(places(molecule, exchangeAt(molecule, 0)));
+    expect(after!.bonds).toBe(red.bonds);
+    expect(after!.style).toBe(red.style);
     expect(onlyExchanged(red, after!)).toBeUndefined();
-    // Uncolored, the first match found pairs the first branches; colored so, it is the one.
-    expect(places(molecule, exchangeAt(molecule, 0))).toEqual([5, 4, 6, 3, 1, 0, 2, 7, 8]);
-    // That match on the red drawing moves a red line where a black one was: not the same picture.
-    expect(onlyExchanged(red, { ...red, atoms: red.atoms.map((atom, i) => ({ ...atom, x: red.atoms[[5, 4, 6, 3, 1, 0, 2, 7, 8][i]!]!.x,
-      y: red.atoms[[5, 4, 6, 3, 1, 0, 2, 7, 8][i]!]!.y })) })).toBe("the picture changed");
   });
 
   it("exchanges a molecule the CDXML importer read beside a reaction scheme", () => {
@@ -188,6 +215,83 @@ describe("equalGroupsExchanged", () => {
   });
 });
 
+// What the page draws, read back from the layout engine: each color, fill and number stays with its own atom or bond, and
+// so shows where that atom or bond now stands.
+describe("the drawing after an exchange", () => {
+  const RED = "#d00000", GREEN = "#00a050";
+  const render = (molecule: MoleculeObject) => planPageSvgRender(page(molecule).pages[0]!).fragments.flatMap(elementFragments);
+  const at = (molecule: MoleculeObject, id: string) => molecule.atoms.find(atom => atom.id === id)!;
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+  /** Each colored bond's line lies between its own two atoms, in its color. */
+  const linesStay = (molecule: MoleculeObject, fragments: ReturnType<typeof render>) => {
+    for (const [id, color] of Object.entries(molecule.style.bondColors as Record<string, string>)) {
+      const bond = molecule.bonds.find(each => each.id === id)!;
+      const [from, to] = [at(molecule, bond.fromAtomId), at(molecule, bond.toAtomId)];
+      const lines = fragments.filter(f => f.attrs["data-bond-id"] === id && String(f.attrs.class).includes("native-bond-line"));
+      expect(lines.length, id).toBeGreaterThan(0);
+      for (const line of lines) {
+        expect(line.attrs.stroke).toBe(color);
+        expect(near((Number(line.attrs.x1) + Number(line.attrs.x2)) / 2, (from.x + to.x) / 2)).toBe(true);
+        expect(near((Number(line.attrs.y1) + Number(line.attrs.y2)) / 2, (from.y + to.y) / 2)).toBe(true);
+      }
+    }
+  };
+
+  it("keeps a ring fill, bond colors and atom numbers on their own atoms and bonds, cyclopropyl for cyclopropyl (review)", () => {
+    // C1CC1C(C2CC2)=CC: two cyclopropyls on C4; the first filled green, a bond of it and C4-C5 red, atom numbers shown.
+    const plain = drawn([["C", -40, -30], ["C", -20, -40], ["C", -17, -10], ["C", 0, 0], ["C", 0, 20], ["C", -10, 40], ["C", 12, 40],
+      ["C", 17, -10], ["C", 34, 0]], [[1, 2], [2, 3], [3, 1], [3, 4], [4, 5], [5, 6], [6, 7], [7, 5], [4, 8, 2], [8, 9]]);
+    const ring = moleculeFillCycleKey(plain.bonds.slice(0, 3).map(bond => bond.id));
+    const molecule = { ...plain, style: { ...plain.style, atomIndicatorShowAtomNumbers: true, ringStyles: { [ring]: { fillColor: GREEN, fillOpacity: 0.5 } },
+      bondColors: { [plain.bonds[1]!.id]: RED, [plain.bonds[4]!.id]: RED } } } as MoleculeObject;
+    const after = exchangeAt(molecule, 2);
+    expect(after).toBeDefined();
+    expect(onlyExchanged(molecule, after!)).toBeUndefined();
+    const [before, drawnAfter] = [render(molecule), render(after!)];
+    // The green fill is the first ring's still, around its atoms where they stand now: where the other ring was.
+    // To the path's three decimals.
+    const corner = (x: number, y: number) => `${x.toFixed(3)} ${y.toFixed(3)}`;
+    const corners = (molecule: MoleculeObject, ids: string[]) => ids.map(id => corner(at(molecule, id).x, at(molecule, id).y)).sort();
+    const fillCorners = (fragments: typeof before) => {
+      const fills = fragments.filter(f => f.attrs["data-molecule-fill-ring"] === "true" && f.attrs.fill === GREEN);
+      expect(fills).toHaveLength(1);
+      expect(fills[0]!.attrs["data-ring-key"]).toBe(ring);
+      return [...String(fills[0]!.attrs.d).matchAll(/(-?[\d.]+)[ ,](-?[\d.]+)/g)].map(([, x, y]) => corner(Number(x), Number(y))).sort();
+    };
+    const [first, second] = [plain.atoms.slice(0, 3), plain.atoms.slice(4, 7)].map(atoms => atoms.map(atom => atom.id));
+    expect(fillCorners(before)).toEqual(corners(molecule, first!));
+    expect(fillCorners(drawnAfter)).toEqual(corners(after!, first!));
+    expect(fillCorners(drawnAfter)).toEqual(corners(molecule, second!));
+    linesStay(molecule, before);
+    linesStay(after!, drawnAfter);
+    // Each atom's number, by its place in the atom list, beside it where it stands now.
+    const numbers = drawnAfter.filter(f => f.attrs["data-atom-indicator"] === "number");
+    expect(numbers).toHaveLength(after!.atoms.length);
+    after!.atoms.forEach((atom, i) => {
+      const number = numbers.find(f => f.attrs["data-atom-id"] === atom.id)!;
+      expect(number.children).toMatchObject([{ text: String(i + 1) }]);
+      expect([number.attrs.x, number.attrs.y]).toEqual([atom.x + 8, atom.y - 8]);
+    });
+    // And so the numbers of the first ring now show where the second ring's did.
+    expect(after!.atoms.slice(0, 3).map(atom => corner(atom.x, atom.y)).sort()).toEqual(corners(molecule, second!));
+  });
+
+  it("keeps one red methyl of CC(C)=CC red where it now stands", () => {
+    const plain = methyls();
+    const molecule = { ...plain, style: { ...plain.style, bondColors: { [plain.bonds[0]!.id]: RED } } } as MoleculeObject;
+    const after = exchangeAt(molecule, 0)!;
+    expect(places(molecule, after)).toEqual([2, 1, 0, 3, 4]);
+    expect(onlyExchanged(molecule, after)).toBeUndefined();
+    linesStay(molecule, render(molecule));
+    linesStay(after, render(after));
+    // The red line is drawn where the other methyl's black one was.
+    const red = render(after).find(f => f.attrs.stroke === RED && String(f.attrs.class).includes("native-bond-line"))!;
+    const [b, c] = [plain.atoms[1]!, plain.atoms[2]!];
+    expect(near((Number(red.attrs.x1) + Number(red.attrs.x2)) / 2, (b.x + c.x) / 2)).toBe(true);
+    expect(near((Number(red.attrs.y1) + Number(red.attrs.y2)) / 2, (b.y + c.y) / 2)).toBe(true);
+  });
+});
+
 describe("onlyExchanged", () => {
   it("passes the exchanged drawing: every place and every line of the picture as before", () => {
     for (const [molecule, atom] of [[methyls(), 0], [ethyls(), 0], [cyclohexylidene(), 1]] as const) {
@@ -208,12 +312,12 @@ describe("onlyExchanged", () => {
     const swap = (i: number, j: number) => ({ ...molecule, atoms: molecule.atoms.map((each, k) => k === i || k === j
       ? { ...each, x: molecule.atoms[i + j - k]!.x, y: molecule.atoms[i + j - k]!.y } : each) });
     // C1 and C5 are both carbons, but bonded to other places.
-    expect(onlyExchanged(molecule, swap(0, 4))).toBe("the picture changed");
+    expect(onlyExchanged(molecule, swap(0, 4))).toBe("the skeleton changed");
     const amine = drawn([["C", 0, 0], ["C", 17, 10], ["N", 17, 30], ["C", 34, 0], ["C", 51, 10]], [[1, 2], [2, 3], [2, 4, 2], [4, 5]]);
     expect(onlyExchanged(amine, { ...amine, atoms: amine.atoms.map((each, k) => k === 0 || k === 2
-      ? { ...each, x: amine.atoms[2 - k]!.x, y: amine.atoms[2 - k]!.y } : each) })).toBe("the picture changed");
+      ? { ...each, x: amine.atoms[2 - k]!.x, y: amine.atoms[2 - k]!.y } : each) })).toBe("the skeleton changed");
     expect(onlyExchanged(molecule, { ...molecule, atoms: molecule.atoms.map((each, k) => k === 0 ? { ...each, x: each.x + 1 } : each) }))
-      .toBe("the picture changed");
+      .toBe("the skeleton changed");
     expect(onlyExchanged(molecule, { ...molecule, atoms: molecule.atoms.map((each, k) => k === 0 ? { ...each, isotope: 13 } : each) }))
       .toBe("more than the atoms' places changed");
     expect(onlyExchanged(molecule, { ...molecule, bonds: molecule.bonds.slice(1) })).toBe("more than the atoms' places changed");
