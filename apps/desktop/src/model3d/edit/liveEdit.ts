@@ -279,6 +279,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
    * edit running, waiting or queued, no picture, and no engine working for the model (it would slow the settle).
    */
   private wantSpare(): void {
+    // A closed panel leaves this editor working on the page, so the lease stays until the editor itself goes.
     if (!this.disposed) this.options.tools.spare?.want(this.quiet);
   }
 
@@ -651,6 +652,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       this.picture = undefined;
       this.queue = [];
       this.host.redraw();
+      this.wantSpare();
       return;
     }
     // The window holds what it stored at once. One that does not hold this record (a commit that changed nothing)

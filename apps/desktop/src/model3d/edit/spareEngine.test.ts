@@ -283,7 +283,6 @@ describe("the 3D editing try-out's spare engine", () => {
     lease.want(() => true);
     frames.splice(0).forEach(run => run());
     expect(made).toBe(1);
-    expect(spares.spare).toBeUndefined();
     lease.end();
   });
 });

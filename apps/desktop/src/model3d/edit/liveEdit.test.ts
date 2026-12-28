@@ -377,6 +377,22 @@ describe("the 3D editing try-out's editor", () => {
     await until(t, () => adds(t) === 2);
   }, 60_000);
 
+  it("asks for a spare when a commit is not kept without a reason, as at the other ends of an edit", async () => {
+    const t = await setup();
+    const quiets: (() => boolean)[] = [];
+    t.tools.spare = { want: quiet => { quiets.push(quiet); }, end: () => {} };
+    let atCommit: number | undefined;
+    const commit = t.w.commit.bind(t.w);
+    t.w.commit = (...args) => { atCommit = quiets.length; return commit(...args); };
+    t.w.refuse = true;
+    click(t, 0);
+    await until(t, () => atCommit !== undefined);
+    await idle(t);
+    expect(adds(t)).toBe(0);
+    expect(quiets.length).toBeGreaterThan(atCommit!);
+    expect(quiets.at(-1)!()).toBe(true);
+  }, 60_000);
+
   it("stores a drawing moved back onto the page with every other object its very self (finding 1)", async () => {
     const other = chain(2, 300, "n");
     const t = await setup({ molecule: chain(3, 4), others: [other] });
@@ -598,6 +614,38 @@ describe("the 3D editing try-out's editor", () => {
       const leaving = hydrogens.map(h => drawnIn(picture, n + h));
       expect(leaving.map(({ x, y }) => `${x.toFixed(6)} ${y.toFixed(6)}`).sort())
         .toEqual(lit.map(({ x, y }) => `${x.toFixed(6)} ${y.toFixed(6)}`).sort());
+    }, 60_000);
+
+    it("lets go of the second target's lit pair when the snap goes from one target to another in one drag", async () => {
+      const t = await setup({ molecule: chain(5) });
+      stub.closeRing = standInClose;
+      const model = (t.live as unknown as { model: { settings: Record<string, unknown> } }).model;
+      model.settings = { ...model.settings, hydrogens: "all" };
+      t.time.frame();
+      const n = t.w.molecule().atoms.length;
+      const litIn = (picture: ReturnType<T["drawing"]["last"]>) => (picture!.edit?.rings ?? []).filter(ring => !ring.held)
+        .map(ring => Number(picture!.atoms.find(each => each.x === ring.x && each.y === ring.y)!.id) - n).sort((a, b) => a - b);
+      await snapOnto(t, 0, 3, { x: 1, y: 0 });
+      const firstLit = litIn(t.drawing.last());
+      expect(firstLit).toHaveLength(2);
+      // On to the next atom without letting go: away from the first snap, then into the second.
+      const second = atom(t, 4);
+      t.live.move(pointer(second.x + 40, second.y));
+      t.time.frame();
+      expect(t.drawing.last()!.edit?.bond).toBeUndefined();
+      const at = { x: second.x + 10, y: second.y };
+      t.live.move(pointer(at.x, at.y));
+      t.time.frame();
+      t.time.frame(200);
+      expect(t.drawing.last()!.edit?.bond).toBeDefined();
+      const lit = litIn(t.drawing.last());
+      expect(lit).toHaveLength(2);
+      expect(lit).not.toEqual(firstLit);
+      t.live.release(1, false, pointer(at.x, at.y));
+      await until(t, () => stub.closeCalls.length === 1);
+      const call = stub.closeCalls[0]!;
+      expect(call.toAtomId).toBe("e");
+      expect([...call.hydrogens].sort((a, b) => a - b)).toEqual(lit);
     }, 60_000);
   });
 

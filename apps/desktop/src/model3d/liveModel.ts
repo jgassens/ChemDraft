@@ -186,7 +186,10 @@ export interface LiveModel3dEditHost {
   atRest(): LiveModel3dAtRest | undefined;
   /** Ends a settle on the screen (and its ease) where it is, so that an edit starts from what is shown. */
   stopSettling(): void;
-  /** No engine works for this model now, and none is about to (an opening, a settle, a landing still to come). */
+  /**
+   * A model that can be edited is at rest, no engine works for it now, and none is about to (an opening of the model or
+   * of its session, a settle, a landing still to come).
+   */
   engineIdle(): boolean;
   /** The record atom under the pointer in what is drawn now. */
   atomAt(pointer: LiveModel3dPointer): number | undefined;
@@ -541,8 +544,10 @@ export class LiveModel3d {
         this.optimizing = false;
         this.session?.cancel();
       },
-      engineIdle: () => !this.disposed && (this.phase === "rest" || this.phase === "2d") && !this.morph && !this.ease &&
-        !this.landing && !this.settleWhenOpened && this.shapeAtRest(),
+      // Only a model that can be edited counts (at rest, with a model: not after a failed opening, nor a display-only
+      // record), and a session still opening is an engine at work.
+      engineIdle: () => !this.disposed && this.phase === "rest" && this.model !== undefined && !this.morph && !this.ease &&
+        !this.landing && !this.sessionOpening && !this.settleWhenOpened && this.shapeAtRest(),
       atomAt: pointer => this.atomAt(pointer),
       px: () => this.px(),
       clock: () => this.clock(),

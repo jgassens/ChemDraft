@@ -25,7 +25,7 @@ export interface SpareLease extends EditSpare {
   transport(): Engine3dTransport;
 }
 
-interface Spare { worker: Worker; switches: Record<string, string>; failed: boolean; unlisten(): void }
+interface Spare { worker: Worker; switches: Record<string, string>; unlisten(): void }
 
 function afterNextFrame(run: () => void): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -88,10 +88,10 @@ export function createSpareEngines({
       resting = true;
       return;
     }
-    const made: Spare = { worker, switches: env, failed: false, unlisten: () => {} };
+    const made: Spare = { worker, switches: env, unlisten: () => {} };
     // Before the hand-over a sound worker says nothing: any message is a `fatal`, and the spare is never handed out.
+    // So a spare whose module never loads cannot be told from a sound one; the edit that gets it refuses in its usual time.
     const failed = () => {
-      made.failed = true;
       if (spare === made) { throwAway(); resting = true; }
     };
     worker.addEventListener("message", failed);
@@ -115,13 +115,13 @@ export function createSpareEngines({
     scheduled = afterFrame(make);
   };
 
-  /** The spare, when it is sound and its `init` carried today's switches; otherwise none and it goes. */
+  /** The spare, when its `init` carried today's switches; otherwise none and it goes (a failed one is already gone). */
   const take = (): Worker | undefined => {
     const given = spare;
     if (!given) return undefined;
     spare = undefined;
     given.unlisten();
-    if (given.failed || !sameSwitches(given.switches, switches())) {
+    if (!sameSwitches(given.switches, switches())) {
       try { given.worker.terminate(); } catch { /* already gone */ }
       return undefined;
     }
@@ -150,8 +150,6 @@ export function createSpareEngines({
         }
       };
       return lease;
-    },
-    /** For tests: whether a spare exists now. */
-    get spare(): Worker | undefined { return spare?.worker; }
+    }
   };
 }
