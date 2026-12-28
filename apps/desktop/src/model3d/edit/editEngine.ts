@@ -115,7 +115,7 @@ export interface Settled { resting: boolean; shape: Float64Array; energy: number
  * on timeout only, keep the last accepted frame for further settling. Always close the session.
  */
 export async function engineShape(
-  tools: EditTools, molecule: EngineMolecule, shape: Float64Array, time: Budget, settle: boolean
+  tools: EditTools, molecule: EngineMolecule, shape: Float64Array, time: Budget, settle: boolean, accepted?: () => void
 ): Promise<Settled> {
   checkTime(time);
   const started = performance.now();
@@ -130,6 +130,7 @@ export async function engineShape(
     const taken = answer.coords && engine3dCoordsInAtomOrder(molecule.atomIds, answer.coords);
     if (!taken || taken.some((value, i) => value !== shape[i])) throw new Error("the 3D engine moved the shape it was given");
     const openMs = performance.now() - started;
+    accepted?.();
     let current = shape;
     let energy = answer.energy!;
     let iterations = Engine3DOptimizeStepMaxIterations;

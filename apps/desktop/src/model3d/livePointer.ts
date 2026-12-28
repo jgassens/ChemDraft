@@ -107,7 +107,8 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
     const { model, pointerId } = held;
     held = undefined;
     swallowClick = event.type === "pointerup";
-    model.release(pointerId);
+    // A cancel or a lost capture is not a let-go: an edit held by it does nothing.
+    model.release(pointerId, event.type !== "pointerup");
     try {
       if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId);
     } catch {
@@ -145,8 +146,11 @@ export function connectLiveModel3dPointer(options: LiveModel3dPointerOptions): (
     altUsed = false;
     event.preventDefault();
   };
-  // Alt released in another window never arrives here.
-  const blur = () => { altUsed = false; };
+  // Alt released in another window never arrives here; an edit held is given up there.
+  const blur = () => {
+    altUsed = false;
+    held?.model.blurred?.();
+  };
 
   const listeners: [EventTarget | null, string, EventListener][] = [
     [target, "pointerdown", down as EventListener],

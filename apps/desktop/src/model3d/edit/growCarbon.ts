@@ -31,8 +31,10 @@ export interface GrowCarbonInput {
   tools: EditTools;
   signal?: AbortSignal;
   timeLimitMs?: number;
-  /** Also settle off screen, for measuring: the page settles the start shape with its animation. */
+  /** Also settle off screen; the page shows the start meanwhile (`onStart`) and eases into the settled shape. */
   settle?: boolean;
+  /** The engine accepted the start shape: called before it settles. */
+  onStart?: (start: { molecule: MoleculeObject; shape: EditShape; newAtomId: string }) => void;
 }
 
 export type GrowCarbonResult =
@@ -215,7 +217,8 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
     const startProblem = check(whole(start));
     if (startProblem) return refused(startProblem);
     lap("checks");
-    const engine = await engineShape(tools, after, whole(start), time, input.settle === true);
+    const engine = await engineShape(tools, after, whole(start), time, input.settle === true,
+      () => input.onStart?.({ molecule: grown, shape: start, newAtomId }));
     times.engineOpen = engine.openMs;
     if (input.settle) {
       times.settle = engine.settleMs;

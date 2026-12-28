@@ -22,6 +22,8 @@ import {
   LiveModel3d, createSvgLiveModel3dSurface, model3dSessionSeed,
   type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dState, type LiveRect
 } from "../../model3d";
+import { LiveEdit3d } from "../../model3d/edit/liveEdit";
+import { pageEditTools } from "../../model3d/edit/pageTools";
 import { canvasPointCoveredAbove, hitToleranceForScale } from "../../interaction/hitTest";
 import { structureDrawModel3dViewCommandId, type CommandSpec } from "../../commands";
 import { isNativeMoleculeGraph } from "../documentLookup";
@@ -97,9 +99,17 @@ export interface Workshop3dSync {
   page: DocumentPage;
   nativePartObjectId?: string;
   selectToolActive: boolean;
+  /**
+   * The 3D editing try-out is switched on and its tool (Bond) is chosen: the model stays live and takes presses on
+   * its atoms as edits. Always false with the switch off.
+   */
+  editToolActive?: boolean;
   paper: Model3dPaper;
   pxPerUnit: number;
   commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string): boolean;
+  /** An edit in 3D: the window's guarded commit, with a flat click's chemistry policy for a structure change. */
+  commitEdit?(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, structure: boolean,
+    check: (final: ChemDraftDocument) => void): boolean;
   setStatus(message: string): void;
   /** Takes `text` off this tab's status line if the line still says just that. */
   clearStatus?(text: string): void;
@@ -226,7 +236,7 @@ export class Workshop3dController {
     this.syncState = next;
     this.blocked = blocked;
     const wasEnabled = this.enabled;
-    this.enabled = next.selectToolActive && !blocked;
+    this.enabled = (next.selectToolActive || next.editToolActive === true) && !blocked;
     const selected = selectedMolecule(next);
     const selectedChanged = selected?.id !== this.selectedId;
     const selectedObjectChanged = selectedChanged || selected !== this.selectedObject &&
@@ -275,6 +285,9 @@ export class Workshop3dController {
         if (next.gestureHeld?.()) this.postponed = true;
         else this.ensure(selected);
       }
+    }
+    if (next.editToolActive !== previous?.editToolActive) {
+      for (const entry of this.entries.values()) entry.live?.setEditor(this.editorFor(entry.id));
     }
     if (unfinished !== undefined) this.sayNotFinished(next, unfinished, true);
     // Said after the edit's own words: not while a label is typed or a drag previews the edit.
@@ -687,8 +700,28 @@ export class Workshop3dController {
       surroundings: () => this.surroundings(id)
     });
     entry.live.setSelected(true);
+    entry.live.setEditor(this.editorFor(id));
     this.carryOut(entry);
     this.bump();
+  }
+
+  /** The try-out's editor for the model of `id` while its tool is chosen; none otherwise. */
+  private editorFor(id: string): Parameters<LiveModel3d["setEditor"]>[0] {
+    if (!this.syncState?.editToolActive) return undefined;
+    return host => new LiveEdit3d(host, {
+      tools: pageEditTools(),
+      document: () => this.syncState!.document,
+      commit: (update, label, structure, check) => {
+        const sync = this.syncState;
+        if (!sync?.commitEdit) return false;
+        try {
+          return sync.commitEdit(update, label, structure, check);
+        } catch (error) {
+          this.say(sync, `${label} was not kept: ${withoutFullStop(error instanceof Error ? error.message : String(error))}.`, id);
+          return false;
+        }
+      }
+    });
   }
 
   private request(id: string, what: Ask | "open"): void {
@@ -1152,14 +1185,17 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
     };
   }, [gestureEnded]);
   useLayoutEffect(() => {
-    const { document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
+    const { document, page, nativePartObjectId, selectToolActive, editToolActive, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
     // A controller is made for each tab: what it says goes to its own tab, also once another is shown, so that words
     // about a shape made here never land on the tab shown next.
     const tab = latest.current.tabId;
     controller.sync({
       document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds,
+      ...(editToolActive ? { editToolActive } : {}),
       // Never into another tab's document.
       commit: (update, label) => latest.current.tabId === tab && latest.current.commit(update, label),
+      commitEdit: (update, label, structure, check) =>
+        latest.current.tabId === tab && latest.current.commitEdit?.(update, label, structure, check) === true,
       setStatus: message => {
         const { setTabStatus, setStatus } = latest.current;
         if (setTabStatus) setTabStatus(tab, message);
@@ -1174,7 +1210,7 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
       selectTool: () => latest.current.selectTool(),
       modalDialogOpen: () => latest.current.modalDialogOpen()
     });
-  }, [controller, options.document, options.page, options.nativePartObjectId, options.selectToolActive, options.paper,
+  }, [controller, options.document, options.page, options.nativePartObjectId, options.selectToolActive, options.editToolActive, options.paper,
     options.pxPerUnit, options.drawingHeld, options.movingIds, gesturesEnded]);
   useEffect(() => subscribeToModalDialogChanges(controller.dialogsChanged), [controller]);
   useEffect(() => controller.release, [controller]);
