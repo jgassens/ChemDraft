@@ -2,7 +2,8 @@ import { readModel3d, type ChemDraftDocument, type Model3dReadResult, type Molec
 import type { RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { singleMoleculeSelection } from "../../documentWorkflow";
 import {
-  DRAW_MODEL3D_VIEW_LABEL, drawModel3dView, readableModel3dReason, unexpectedError, type Spin3dFlattenOcl
+  DRAW_MODEL3D_VIEW_LABEL, drawModel3dView, model3dDrawViewMetalReason, readableModel3dReason, unexpectedError,
+  type Spin3dFlattenOcl
 } from "../../model3d/drawView";
 import { engineFailureSentence } from "../../engineFailureStatus";
 
@@ -58,7 +59,7 @@ export function drawModel3dViewTarget(
   if (!molecule) return { reason: DRAW_MODEL3D_VIEW_SELECT };
   // Before the record: a first model that is still opening has none yet.
   if (unsettled?.(molecule.id)) return { reason: DRAW_MODEL3D_VIEW_SETTLING };
-  const reason = model3dDrawViewReason(read(molecule));
+  const reason = model3dDrawViewReason(read(molecule)) ?? model3dDrawViewMetalReason(molecule);
   return reason ? { reason } : { molecule };
 }
 

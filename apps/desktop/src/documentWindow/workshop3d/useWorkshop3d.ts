@@ -15,9 +15,7 @@ import {
   type RefObject
 } from "react";
 import { engine3dMoleculeSizeLimitReason } from "../../engine3dSidecar";
-import {
-  formatElementList, nativeMoleculeUnmodeledMetalElements, singleMoleculeSelection, uncarriedMarksRefusal
-} from "../../documentWorkflow";
+import { nativeMoleculeUnmodeledMetalElements, singleMoleculeSelection, uncarriedMarksRefusal } from "../../documentWorkflow";
 import {
   LiveModel3d, createSvgLiveModel3dSurface, model3dSessionSeed,
   type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dState, type LiveRect
@@ -25,6 +23,8 @@ import {
 import { LiveEdit3d } from "../../model3d/edit/liveEdit";
 import { pageEditTools } from "../../model3d/edit/pageTools";
 import { canvasPointCoveredAbove, hitToleranceForScale } from "../../interaction/hitTest";
+import { model3dDrawViewMetalReason } from "../../model3d/drawView";
+import { model3dMetalRefusal, zincShapeNote } from "../../model3d/zinc";
 import { structureDrawModel3dViewCommandId, type CommandSpec } from "../../commands";
 import { isNativeMoleculeGraph } from "../documentLookup";
 import {
@@ -74,6 +74,8 @@ export interface Workshop3dPanelState {
   selectToolActive: boolean;
   /** Why Draw 3D View is disabled: the command's own reason. */
   drawViewReason?: string;
+  /** A quiet note while the model is shown: its shape around zinc is the force field's estimate (`zincShapeNote`). */
+  shapeNote?: string;
 }
 
 /** What a panel uses. Its state is worked out only when a subscriber reads it. */
@@ -163,6 +165,8 @@ export class Workshop3dController {
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
   private readonly menus = new WeakMap<MoleculeObject, Model3dReadResult>();
+  /** `zincShapeNote` per molecule object, worked out once. */
+  private readonly shapeNotes = new WeakMap<MoleculeObject, { note?: string }>();
   /** What each molecule with a record read last time, to say once that an edit left its model out of date. */
   private readonly readsSeen = new Map<string, { molecule: MoleculeObject; status: Model3dReadResult["status"]; seen: boolean }>();
   private statusSeen?: number;
@@ -502,7 +506,7 @@ export class Workshop3dController {
       action(WORKSHOP3D_SHOW_2D_COMMAND_ID, "2D", "2d"),
       action(WORKSHOP3D_SHOW_3D_COMMAND_ID, "3D", "3d"),
       action(WORKSHOP3D_SHOW_BOTH_COMMAND_ID, "Both", "both"),
-      drawViewAction(read, this.unsettled(id)),
+      drawViewAction(object, read, this.unsettled(id)),
       ...(read.status === "outdated" || read.status === "unreadable" || this.displayOnly(id, object, read) ? [{
         id: WORKSHOP3D_RENEW_COMMAND_ID, title: "Make a new 3D model", icon: "style" as const, source: "core" as const
       }] : [])
@@ -571,9 +575,13 @@ export class Workshop3dController {
     const sync = this.syncState;
     const drawViewReason = id && sync
       ? drawModel3dViewDisabledReason(sync.document, sync.nativePartObjectId, this.unsettled, molecule => this.readOf(molecule)) : undefined;
+    const phase = live?.state().phase;
+    const shown = molecule && show !== "2d" && (phase === "opening" || phase === "settling" || phase === "rest");
+    const shapeNote = shown ? this.shapeNoteOf(molecule) : undefined;
     return {
       ...(id ? { selectedId: id } : {}),
       ...(drawViewReason ? { drawViewReason } : {}),
+      ...(shapeNote ? { shapeNote } : {}),
       live: live?.state() ?? IDLE,
       settings: live?.settings() ?? (read?.status === "current" || read?.status === "outdated"
         ? { ...read.model.settings } : { ...defaultModel3dSettings }),
@@ -584,6 +592,12 @@ export class Workshop3dController {
       status: status !== undefined && status.molecule === molecule && status.show === show && status.selectToolActive === selectToolActive ? status.text : "",
       selectToolActive
     };
+  }
+
+  private shapeNoteOf(molecule: MoleculeObject): string | undefined {
+    let known = this.shapeNotes.get(molecule);
+    if (!known) this.shapeNotes.set(molecule, known = { note: zincShapeNote(molecule) });
+    return known.note;
   }
 
   private showOf(molecule: MoleculeObject, read = this.readOf(molecule)): Model3dShow {
@@ -1073,8 +1087,8 @@ export const MODEL_ONLY_EDIT_STATUS = "This molecule is shown as its 3D model. T
 export const MODEL_COVERS_STATUS = "A 3D model lies over the drawing here. Move the model to edit what is under it.";
 
 /** Draw 3D View in the molecule's menu: enabled for a current model on show and at rest, else disabled with the reason. */
-function drawViewAction(read: Model3dReadResult, unsettled: boolean): CommandSpec {
-  const disabledReason = unsettled ? DRAW_MODEL3D_VIEW_SETTLING : model3dDrawViewReason(read);
+function drawViewAction(molecule: MoleculeObject, read: Model3dReadResult, unsettled: boolean): CommandSpec {
+  const disabledReason = unsettled ? DRAW_MODEL3D_VIEW_SETTLING : model3dDrawViewReason(read) ?? model3dDrawViewMetalReason(molecule);
   return {
     id: structureDrawModel3dViewCommandId, title: DRAW_MODEL3D_VIEW_LABEL, icon: "style", source: "core",
     enabled: disabledReason === undefined, ...(disabledReason ? { disabledReason } : {})
@@ -1085,9 +1099,8 @@ function drawViewAction(read: Model3dReadResult, unsettled: boolean): CommandSpe
 function refusal(object: ChemDraftDocument["pages"][number]["objects"][number] | undefined): string | undefined {
   if (object?.type !== "molecule" || !isNativeMoleculeGraph(object) || object.atoms.length < 2) return NOT_EDITABLE;
   const metals = nativeMoleculeUnmodeledMetalElements(object);
-  if (metals.length) {
-    return `3D Workshop can't model ${formatElementList(metals)}: UFF has no usable parameters for coordination geometry`;
-  }
+  const metal = metals.length ? model3dMetalRefusal(object, metals) : undefined;
+  if (metal) return metal;
   const tooLarge = engine3dMoleculeSizeLimitReason(object);
   return tooLarge ? workshop3dSizeLimitStatus(tooLarge) : undefined;
 }

@@ -4,8 +4,8 @@
 // Spin 3D's flatten carries (marks, mechanism arrows, brackets, crossings, the page's edge), each through `drawModel3dView`.
 import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import {
-  MODEL3D_KEY, applyPatch, readModel3d, removeModel3d, resolveRepeatUnitAtomMembership, type ChemDraftDocument,
-  type MechanismArrowObject, type Model3dRecordV1, type MoleculeObject
+  MODEL3D_KEY, applyPatch, buildModel3dRecord, isDativeBond, readModel3d, removeModel3d, resolveRepeatUnitAtomMembership,
+  type ChemDraftDocument, type MechanismArrowObject, type Model3dBond, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { flatDrawingKey, isTilted, moleculeBeforeTilt, moleculeGeometryFromAtoms, stereoPerceptionMolfile, withFlatDrawingOfTilt } from "@chemdraft/document-workflow-core";
 import { atomDisplayLabel, layoutStoredModel3d, transformPointForObject } from "@chemdraft/layout-engine";
@@ -28,7 +28,9 @@ import {
   OCL, UPDATED_AT, axisTurn, documentWith, mirroredShape, moleculeIn, readCompound, recordFor, reversedRecord, storedDocument,
   storedShape, withRecord, type StoredShape
 } from "./drawViewTestKit";
+import { fakeShape } from "./liveModelTestKit";
 import { model3dSessionSeed } from "./record";
+import { twoZincCore } from "./zincTestKit";
 
 const LIMIT = { timeout: 120_000 };
 /** A picture to measure: every atom drawn, no perspective, no balls to hide one behind another. */
@@ -489,6 +491,28 @@ describe("refusals leave the document as it was", () => {
     }
   });
 
+  it("a molecule with a metal: its model is shown, and no view of it is drawn", LIMIT, async () => {
+    const zinc = twoZincCore();
+    const copper = { ...zinc, atoms: zinc.atoms.map(atom => atom.element === "Zn" ? { ...atom, element: "Cu" } : atom) };
+    for (const [drawing, metal] of [[zinc, "Zn"], [copper, "Cu"]] as const) {
+      const placed = documentWith(drawing);
+      const molecule = moleculeIn(placed, drawing.id);
+      const index = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
+      const document = withRecord(placed, molecule.id, buildModel3dRecord({
+        molecule, coords3d: Array.from(fakeShape(molecule)),
+        atoms: molecule.atoms.map(atom => ({ id: atom.id, element: atom.element === "NH3" ? "N" : atom.element,
+          ...(atom.formalCharge ? { formalCharge: atom.formalCharge } : {}) })),
+        bonds: molecule.bonds.map(bond => [index.get(bond.fromAtomId)!, index.get(bond.toAtomId)!, isDativeBond(bond) ? "dative" : bond.order] as Model3dBond),
+        view: { rotation: { w: 1, x: 0, y: 0, z: 0 }, unitsPerAngstrom: 20, offset: { x: 0, y: 0 } }
+      }));
+      expect(readModel3d(moleculeIn(document, molecule.id)).status).toBe("current");
+      const result = await draw(document, molecule.id);
+      expect(result).toMatchObject({ status: "refused",
+        reason: `The 3D view could not be drawn: a new drawing of a molecule with ${metal} isn't supported yet.` });
+      expect(result.document).toBe(document);
+    }
+  });
+
   it("verify refuses a document that no longer holds the compound, or the model", LIMIT, async () => {
     const rdkit = await ensureRdkit();
     const drawing = drawSmiles(rdkit, "C[C@H](O)CC=C");
@@ -680,5 +704,60 @@ describe("a tilted source drawing", () => {
     expect(readModel3d(next).status).toBe("current");
     expect(recordOf(next).graphSignature).toBe(recordOf(plain).graphSignature);
     result.verify(result.document);
+  });
+});
+
+/**
+ * F–C(Cl)=C=C(Br)–C, the F on a wedge (it marks the allene's axis), and the last carbon at the head of a chain of
+ * `links` carbons each bearing a typed Ts. With 85 links: 177 drawn atoms, 942 atoms and 1,026 bonds written out.
+ */
+function alleneOnTsylChain(links: number): MoleculeObject {
+  const atom = (id: string, element: string, x: number, y: number, extra: object = {}) => ({ id, element, x, y, formalCharge: 0, ...extra });
+  const atoms: MoleculeObject["atoms"] = [atom("c1", "C", 100, 200), atom("f", "F", 83, 170), atom("cl", "Cl", 83, 230),
+    atom("c2", "C", 134, 200), atom("c3", "C", 168, 200), atom("br", "Br", 185, 170)];
+  const bonds: MoleculeObject["bonds"] = [{ id: "c1-f", fromAtomId: "c1", toAtomId: "f", order: "single", display: { bondStyle: "wedge" } },
+    { id: "c1-cl", fromAtomId: "c1", toAtomId: "cl", order: "single" }, { id: "c1-c2", fromAtomId: "c1", toAtomId: "c2", order: "double" },
+    { id: "c2-c3", fromAtomId: "c2", toAtomId: "c3", order: "double" }, { id: "c3-br", fromAtomId: "c3", toAtomId: "br", order: "single" }];
+  for (let link = 0; link <= links; link += 1) {
+    const x = 185 + 30 * link, y = link % 2 ? 200 : 230;
+    atoms.push(atom(`k${link}`, "C", x, y));
+    bonds.push({ id: `k${link}-before`, fromAtomId: link ? `k${link - 1}` : "c3", toAtomId: `k${link}`, order: "single" });
+    if (link === 0) continue;
+    atoms.push(atom(`t${link}`, "Ts", x, y + (link % 2 ? -34 : 34), { labelLiteral: true }));
+    bonds.push({ id: `k${link}-t`, fromAtomId: `k${link}`, toAtomId: `t${link}`, order: "single" });
+  }
+  return { id: "chain", type: "molecule", x: 80, y: 160, width: 30 * links + 120, height: 110, rotation: 0, style: {},
+    structureFormat: "smiles", structure: "", superatoms: [], rGroups: [], atoms, bonds };
+}
+
+/** A record of the drawing lying flat: enough for the checks that come before any shape is read. */
+function flatShape(molecule: MoleculeObject): StoredShape {
+  return {
+    coords: Float64Array.from(molecule.atoms.flatMap(({ x, y }) => [x / 22, -y / 22, 0])), hydrogens: new Float64Array(0),
+    hydrogenParents: [], standInAtoms: molecule.atoms.flatMap((atom, index) => atom.element === "Ts" ? [index] : []),
+    rotation: { x: 0, y: 0, z: 0, w: 1 }, unitsPerAngstrom: 22
+  };
+}
+
+describe("a drawing whose groups written out are past what the axis check can read", () => {
+  it("is the specified allene axis it looks like while it is small", LIMIT, async () => {
+    const molecule = alleneOnTsylChain(1);
+    expect(prepareSpin3dFlatten(molecule, OCL).unrepresentableStereoKinds).toEqual(["allene"]);
+  });
+
+  it("says its axes could not be checked, never that it has none", () => {
+    const molecule = alleneOnTsylChain(85);
+    expect(molecule.atoms).toHaveLength(177);
+    const kinds = prepareSpin3dFlatten(molecule, OCL).unrepresentableStereoKinds;
+    expect(kinds).toEqual(["unchecked"]);
+    expect(unrepresentableStereoNote(kinds)).toContain("could not be checked");
+  });
+
+  it("is not drawn from a 3D view while a wedge may specify an axis, and says why", LIMIT, async () => {
+    const molecule = alleneOnTsylChain(85);
+    const stored = storedDocument(molecule, flatShape(molecule));
+    const result = await draw(stored.document, molecule.id);
+    expect(result.status).toBe("refused");
+    expect(result.status === "refused" && result.reason).toContain("allene or biaryl axis");
   });
 });

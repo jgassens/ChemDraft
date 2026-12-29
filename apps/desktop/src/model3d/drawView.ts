@@ -2,7 +2,7 @@ import {
   UnknownBondOrderError, attachModel3d, buildModel3dRecord, model3dDrawingCenter, readModel3d, withModel3d,
   type ChemDraftDocument, type FlattenWarning, type FlattenWarningCode, type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { moleculeBeforeTilt, moleculeGeometryFromAtoms, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { liveStereoPerceptionMolfile, moleculeBeforeTilt, moleculeGeometryFromAtoms, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { inverseTransformPointForObject, layoutStoredModel3d, storedModel3dOnPage, transformPointForObject } from "@chemdraft/layout-engine";
 import type {
   perceiveDoubleBondStereoFromMolfile, perceiveStereoCentersFromMolfile, perceiveUnrepresentableStereo, storedCoordinatesMatchStereo
@@ -13,7 +13,8 @@ import { engineFailureSentence } from "../engineFailureStatus";
 import {
   assertSpin3dDocumentIdentity, attachSpin3dModelFromConformer, carryElectronMarksWithMovedAtoms,
   clearElectronMarksOfNewBondsForCommit, committedElectronMarkAtoms, committedNormalForm, flattenSpunMolecule,
-  normalizeCommittedDocument, spin3dModelCoordsForMolecule, validSpin3dModelFor, type FlattenSpunOutcome, type StereoPerceiver
+  formatElementList, nativeMoleculeUnmodeledMetalElements, normalizeCommittedDocument, spin3dModelCoordsForMolecule,
+  validSpin3dModelFor, type FlattenSpunOutcome, type StereoPerceiver
 } from "../documentWorkflow";
 import type { DoubleBondStereoReader } from "../interaction/doubleBondStereo";
 import { quatNormalize, quatToViewMatrix, type Quaternion } from "../interaction/rotation3d";
@@ -44,7 +45,8 @@ export interface Spin3dFlattenOcl extends StereoEngine {
   storedCoordinatesMatchStereo?: typeof storedCoordinatesMatchStereo;
 }
 
-export type UnrepresentableStereoKind = "allene" | "atropisomer";
+/** "unchecked": the axes could not be read (groups written out can pass what the reader takes), so none is ruled out. */
+export type UnrepresentableStereoKind = "allene" | "atropisomer" | "unchecked";
 
 /** What Spin 3D reads from the drawing before it flattens: the options `flattenSpunMolecule` takes, and notes. */
 export interface Spin3dFlattenPreparation {
@@ -61,8 +63,10 @@ export interface Spin3dFlattenPreparation {
 /**
  * Spin 3D's reading of the drawing before a flatten, used by MainWindow's `flattenSpinView` and Draw 3D View: the
  * perception spelling the read-back uses, the true stereocenters, and axial stereo the flat drawing can't
- * show. Perception is best effort: a failure leaves every drawn wedge counted as a center. Throws
- * `UnknownBondOrderError`, which must refuse.
+ * show. The first two compare one drawing before and after, so they keep one position per drawn atom; the axes are named
+ * to the user, so they are read as the drawing means them. Perception is best effort: a failure leaves every drawn wedge
+ * counted as a center, and axes it could not read are "unchecked", never none. Throws `UnknownBondOrderError`, which must
+ * refuse.
  */
 export function prepareSpin3dFlatten(shown: MoleculeObject, ocl: Spin3dFlattenOcl | undefined): Spin3dFlattenPreparation {
   const molecule = moleculeBeforeTilt(shown);
@@ -70,6 +74,7 @@ export function prepareSpin3dFlatten(shown: MoleculeObject, ocl: Spin3dFlattenOc
   const prepared: Spin3dFlattenPreparation = {
     unrepresentableStereoKinds: [], notes, perceiveDoubleBondStereo: ocl?.perceiveDoubleBondStereoFromMolfile
   };
+  let axesRead = false;
   try {
     const molfile = stereoPerceptionMolfile(molecule, notes);
     dropKeptDashedSingleWarning(molecule, notes);
@@ -79,12 +84,17 @@ export function prepareSpin3dFlatten(shown: MoleculeObject, ocl: Spin3dFlattenOc
     if (perAtom.length === molecule.atoms.length) {
       prepared.stereoCenterAtomIds = new Set(molecule.atoms.flatMap((atom, index) => perAtom[index]?.isStereoCenter ? [atom.id] : []));
     }
-    const unrepresentable = ocl.perceiveUnrepresentableStereo(molfile);
-    if (unrepresentable.alleneAtoms.length > 0) prepared.unrepresentableStereoKinds.push("allene");
-    if (unrepresentable.atropisomerBonds.length > 0) prepared.unrepresentableStereoKinds.push("atropisomer");
+    // The user is told which axes the drawing has, so they are read from the chemical it means: each typed group as its
+    // atoms, never ranked by the placeholder or the element its letters spell. An axis inside a group is the label's own.
+    const live = liveStereoPerceptionMolfile(molecule);
+    const unrepresentable = ocl.perceiveUnrepresentableStereo(live.molfile);
+    if (unrepresentable.alleneAtoms.some(index => index < live.drawnAtomCount)) prepared.unrepresentableStereoKinds.push("allene");
+    if (unrepresentable.atropisomerBonds.some(index => index < live.drawnBondCount)) prepared.unrepresentableStereoKinds.push("atropisomer");
+    axesRead = true;
   } catch (error) {
     if (error instanceof UnknownBondOrderError) throw error;
   }
+  if (ocl && !axesRead) prepared.unrepresentableStereoKinds = ["unchecked"];
   return prepared;
 }
 
@@ -126,6 +136,9 @@ export function spin3dFlattenWarningSummary(warnings: readonly FlattenWarning[])
 
 /** The note for axial stereo the flat drawing can't show; undefined when there is none. */
 export function unrepresentableStereoNote(kinds: readonly UnrepresentableStereoKind[]): string | undefined {
+  if (kinds.includes("unchecked")) {
+    return "note: allene and atropisomer axes could not be checked; any such stereochemistry isn't captured by the flat drawing";
+  }
   return kinds.length > 0
     ? `note: ${kinds.join(" & ")} stereochemistry isn't captured by the flat drawing (kept in the 3D model; lost on export or a structural edit)`
     : undefined;
@@ -181,6 +194,16 @@ export type DrawModel3dViewResult =
   | { status: "refused"; document: ChemDraftDocument; reason: string };
 
 const COULD_NOT_DRAW = "The 3D view could not be drawn";
+
+/**
+ * Why a molecule with a metal can't be drawn from its 3D view, or undefined: Spin 3D's flatten and its checks read no
+ * coordination bonds, so a metal's model is shown and never drawn anew. The command and its button say it alike.
+ */
+export function model3dDrawViewMetalReason(molecule: MoleculeObject): string | undefined {
+  const metals = nativeMoleculeUnmodeledMetalElements(molecule);
+  return metals.length > 0 ? `${COULD_NOT_DRAW}: a new drawing of a molecule with ${formatElementList(metals)} isn't supported yet.` : undefined;
+}
+
 const NEW_MODEL = "A new 3D model can be made from the drawing.";
 
 /**
@@ -258,6 +281,8 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
     return refuse(`${read.reason.replace(/^The 3D model is damaged: The 3D model /, "The 3D model is damaged: it ")} ${NEW_MODEL}`);
   }
   if (read.status === "outdated") return refuse(`The 3D model no longer matches the drawing: ${read.reason} ${NEW_MODEL}`);
+  const metal = model3dDrawViewMetalReason(molecule);
+  if (metal) return refuse(metal);
   const record = read.model;
 
   // By id, never by position: the record's order is its own.
@@ -281,8 +306,13 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
     return refuse(cannotDraw(error));
   }
   const axes = specifiedStereoAxes(meant, prepared);
+  if (axes.includes("unchecked")) {
+    return refuse(`${COULD_NOT_DRAW}: a wedge may specify the stereochemistry of an allene or biaryl axis, which a new flat ` +
+      "drawing can't keep, and ChemDraft could not check it (with its group labels written out as atoms, a drawing of " +
+      "more than 999 atoms or bonds is too large to check).");
+  }
   if (axes.length > 0) {
-    return refuse(`${COULD_NOT_DRAW}: the drawing specifies the stereochemistry of ${axes.map(kind => AXIS_WORDS[kind]).join(" and ")
+    return refuse(`${COULD_NOT_DRAW}: the drawing specifies the stereochemistry of ${axes.map(kind => AXIS_WORDS[kind as keyof typeof AXIS_WORDS]).join(" and ")
     }, which a new flat drawing can't keep.`);
   }
   // The model's own stereochemistry, which no angle changes: a model of another stereoisomer is no view of this drawing.
@@ -399,7 +429,7 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   };
 }
 
-const AXIS_WORDS: Readonly<Record<UnrepresentableStereoKind, string>> = { allene: "an allene axis", atropisomer: "a biaryl axis" };
+const AXIS_WORDS: Readonly<Record<Exclude<UnrepresentableStereoKind, "unchecked">, string>> = { allene: "an allene axis", atropisomer: "a biaryl axis" };
 
 /**
  * The axes (allene, biaryl) whose stereochemistry the drawing specifies. OpenChemLib names every axis that could

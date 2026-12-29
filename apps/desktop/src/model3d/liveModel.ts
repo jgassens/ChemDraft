@@ -49,6 +49,7 @@ import type { LiveModel3dEditMarks, LiveModel3dPicture, LiveModel3dSurface } fro
 import { PressedHydrogens, liveAtomAt } from "./livePick";
 import { MODEL3D_ENGINE, buildModel3dRecordFromSession, model3dSessionSeed } from "./record";
 import { model3dDrawingView, storedModel3dView } from "./view";
+import { hasZinc } from "./zinc";
 
 /** At least this long, so that a small molecule does not snap into 3D. */
 export const LIVE_OPEN_MS = 750;
@@ -1164,6 +1165,8 @@ export class LiveModel3d {
         this.attachSession(opening.session, molecule);
         liveShape = shapeOfSession(opening.session, opening.session.state);
       } else {
+        // RDKit's first shape alone is no model of zinc: a new one the engine did not take is not recorded.
+        if (shape.source === "embedded" && hasZinc(meant)) throw new Error(opening.reason);
         this.refusePull(opening.reason);
         // Without the engine the record still holds the hydrogens, so that a later opening with one can pull it.
         const own = shape.givenHydrogens ? { placement: shape.givenHydrogens, hidden: [] }
@@ -2484,11 +2487,12 @@ const defaultStereoCheck: LiveModel3dStereoCheck = molecule => {
   let check = stereoChecks.get(molecule);
   if (!check) {
     check = (async () => {
-      const [{ loadRdkitWithAppLoader }, { Spin3dStereoReference }] = await Promise.all([
-        import("../plugins/rdkitAppLoader"), import("../interaction/spin3dStereo")
+      const [{ loadRdkitWithAppLoader }, { model3dStereoReference }] = await Promise.all([
+        import("../plugins/rdkitAppLoader"), import("./zincStereo")
       ]);
       const { ensureRdkit } = await loadRdkitWithAppLoader(() => import("@chemdraft/rdkit-adapter"));
-      const reference = new Spin3dStereoReference(await ensureRdkit(), moleculeBeforeTilt(molecule));
+      // A zinc complex is read without its dative bonds to zinc, once that is shown to lose no drawn stereo.
+      const reference = model3dStereoReference(await ensureRdkit(), moleculeBeforeTilt(molecule));
       return (drawn: Float64Array) => reference.checkGeometry(drawn, true);
     })();
     check.catch(() => stereoChecks.delete(molecule));

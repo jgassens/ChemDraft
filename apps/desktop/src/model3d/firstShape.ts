@@ -3,6 +3,7 @@ import type {
 } from "@chemdraft/chem-core";
 import type { ConformerInput, Generate3DConformerResult } from "@chemdraft/chemistry-adapter";
 import { moleculeBeforeTilt, readModel3d } from "@chemdraft/chem-core";
+import type { ConformerWorkOptions } from "../conformerWorkerShared";
 import { getConformerWorkerClient, type ConformerWorkerClient } from "../conformerClient";
 import { SPIN3D_EMBED_CANDIDATES } from "../chemistry3d/settings";
 import { assertPullableAtoms, atomPullStandIns } from "../atomPull/engineInput";
@@ -12,8 +13,20 @@ import { placeSpinFragments, spinBondPairs } from "../interaction/spinFragmentPl
 import type { HydrogenPlacement } from "../chemistry3d/hydrogens";
 import { model3dSessionSeed } from "./record";
 import { model3dDrawingView, storedModel3dView, type Model3dDrawingView } from "./view";
+import { hasZinc } from "./zinc";
 
-export type Model3dEmbed = (input: ConformerInput & { originalAtomCount: number }, signal: AbortSignal) => Promise<Generate3DConformerResult>;
+/**
+ * `seed`: where RDKit's candidates start; left out, `EMBED_SEED`. `fallback: false`: only RDKit may make the shape,
+ * never the worker's OpenChemLib one, which leaves out the bonds to zinc.
+ */
+export type Model3dEmbed = (
+  input: ConformerInput & { originalAtomCount: number; seed?: number; fallback?: false }, signal: AbortSignal
+) => Promise<Generate3DConformerResult>;
+
+const EMBED_SEED = 42;
+/** How many starts a molecule with zinc gets, and how long after the first one another may begin. */
+const ZINC_STARTS = 4;
+const ZINC_START_LIMIT_MS = 20_000;
 
 export interface FirstModel3dShapeOptions {
   molecule: MoleculeObject;
@@ -24,6 +37,8 @@ export interface FirstModel3dShapeOptions {
   embed?: Model3dEmbed;
   /** Leave any stored model aside and embed a new shape: the way on when a stored one can't be opened. */
   fresh?: boolean;
+  /** Milliseconds on a monotonic clock; `performance.now` unless a test supplies another. */
+  clock?: () => number;
 }
 
 /** What a stored record holds besides its shape and view, to store it again as the user left it. */
@@ -85,7 +100,32 @@ export async function firstModel3dShape(options: FirstModel3dShapeOptions): Prom
       storedNotUsed = stored.reason;
     }
     if (signal.aborted) return { status: "unavailable", reason: "the view closed" };
-    const embedded = await (options.embed ?? conformerWorkerEmbed())({ molfile, originalAtomCount: molecule.atoms.length }, signal);
+    const clock = options.clock ?? (() => performance.now());
+    const began = clock();
+    const zinc = hasZinc(molecule);
+    const start = (seed?: number) => embeddedShape(options, molecule, molfile, signal, storedNotUsed, seed, zinc);
+    const first = await start();
+    if (!zinc || first.status === "ready") return first;
+    // RDKit fails on some starts of a zinc complex and not on others; seeds the earlier candidates did not use.
+    for (let n = 1; n < ZINC_STARTS && !signal.aborted && clock() - began <= ZINC_START_LIMIT_MS; n += 1) {
+      const next = await start(EMBED_SEED + n * SPIN3D_EMBED_CANDIDATES);
+      if (next.status === "ready") return next;
+    }
+    return signal.aborted ? { status: "unavailable", reason: "the view closed" } : first;
+  } catch (error) {
+    return { status: "unavailable", reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** One embed, placed on the drawing and checked against it. */
+async function embeddedShape(
+  options: FirstModel3dShapeOptions, molecule: MoleculeObject, molfile: string, signal: AbortSignal, storedNotUsed?: string, seed?: number,
+  rdkitOnly = false
+): Promise<FirstModel3dShapeResult> {
+  try {
+    const embedded = await (options.embed ?? conformerWorkerEmbed())({
+      molfile, originalAtomCount: molecule.atoms.length, ...(seed === undefined ? {} : { seed }), ...(rdkitOnly ? { fallback: false as const } : {})
+    }, signal);
     if (signal.aborted) return { status: "unavailable", reason: "the view closed" };
     if (embedded.embed.status !== "ok") {
       return {
@@ -153,6 +193,8 @@ export function conformerWorkerEmbed(
   getClient: () => ConformerWorkerClient | null | undefined = getConformerWorkerClient
 ): Model3dEmbed {
   return (input, signal) => new Promise((resolve, reject) => {
+    // The worker keeps one shape per molfile text, so another start has its seed in the text's comment line.
+    const molfile = input.seed === undefined ? input.molfile : input.molfile.replace(/^(.*\n.*\n).*/, `$1seed ${input.seed}`);
     let done = false;
     let retried = false;
     let cancel: () => void = () => undefined;
@@ -172,9 +214,11 @@ export function conformerWorkerEmbed(
       // A failed-over request still ends (`onEnded`) after the retry has gone out.
       let spent = false;
       const spend = () => !spent && (spent = true);
-      cancel = client.generate(input.molfile, input.originalAtomCount, {
-        optimize: "none", seed: 42, embedCandidates: SPIN3D_EMBED_CANDIDATES
-      }, "rdkit", {
+      const options: ConformerWorkOptions = {
+        optimize: "none", seed: input.seed ?? EMBED_SEED, embedCandidates: SPIN3D_EMBED_CANDIDATES,
+        ...(input.fallback === false ? { fallback: false } : {})
+      };
+      cancel = client.generate(molfile, input.originalAtomCount, options, "rdkit", {
         onEmbedded: result => { if (spend()) finish(() => resolve(result)); },
         onRefined: () => undefined,
         onError: (message, info) => {

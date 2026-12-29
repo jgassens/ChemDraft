@@ -23,6 +23,7 @@ import {
 } from "./liveModelTestKit";
 import { MODEL3D_ENGINE, model3dSessionSeed } from "./record";
 import { storedModel3dView } from "./view";
+import { zincWithFourWaters } from "./zincTestKit";
 
 const LIMIT = { timeout: 60_000 };
 /** What a slider only previews on `live`: drawn, and never reported by `settings()`. */
@@ -1353,6 +1354,40 @@ describe("a record shown but not changed", () => {
 });
 
 describe("renewals and openings", () => {
+  it("records nothing, and says why, when the engine takes no new shape of a zinc complex", LIMIT, async () => {
+    const t = setup({ molecule: zincWithFourWaters(), refuse: "the starting energy is too high", refuseCode: "start-failed" });
+    t.live.setShow("3d");
+    await settle();
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS + 10);
+    expect(t.owner.records).toEqual([]);
+    expect(t.owner.statuses).toContain("No 3D model: the starting energy is too high.");
+    expect(t.live.state()).toMatchObject({ phase: "2d", show: "2d" });
+    expect(t.live.settings()).toBeUndefined();
+  });
+
+  it("records a molecule without zinc as before when the engine takes no new shape", LIMIT, async () => {
+    const t = setup({ refuse: "the starting energy is too high", refuseCode: "start-failed" });
+    await opened(t);
+    expect(t.owner.records).toHaveLength(1);
+    expect(t.owner.statuses).not.toContain("No 3D model: the starting energy is too high.");
+    expect(t.live.state().pullRefused).toBe("the starting energy is too high");
+  });
+
+  it("still shows a stored zinc model when the engine isn't there", LIMIT, async () => {
+    const made = setup({ molecule: zincWithFourWaters() });
+    const stored = withModel3d(made.molecule, await opened(made));
+    expect(readModel3d(stored).status).toBe("current");
+    const t = setup({ molecule: stored, refuse: "this build has no 3D engine" });
+    t.live.setShow("3d");
+    await settle();
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS + 10);
+    expect(t.live.state().phase).toBe("rest");
+    expect(t.owner.statuses.filter(status => status.startsWith("No 3D model"))).toEqual([]);
+    expect(t.firstCalls).toHaveLength(0);
+  });
+
   it.each(["the conformer worker is busy", "the conformer worker is busy."])("No 3D model, with %j, ends in one full stop", LIMIT, async reason => {
     const t = setup({ firstShape: async () => ({ status: "unavailable", reason }) });
     t.live.renew();

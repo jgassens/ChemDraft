@@ -10039,12 +10039,18 @@ export function applyNativeBondDisplayStyleTarget(
   if (isHydrogenBond(bond)) directedBond = { ...bond, order: "single" };
   // Query bonds cannot be perceived safely; retain the stored direction in that case.
   if (bondStyle === "wavy" && perceiveStereo && !molecule.bonds.some(candidate => candidate.order === "unknown")) {
-    // Use the same index-aligned chemical perception as wedge read-back. An unspecified
-    // centre still counts; the CIP descriptor need not already be R or S.
+    // Read the chemical the drawing means, each typed group written out as its atoms (a bonded "Ac" is acetyl, never
+    // actinium), as the right-click R/S reads it. Its first `drawnAtomCount` atoms are the drawn ones at their own
+    // indices (checked by the writer), so an end is found by its drawn index. An unspecified centre still counts; the
+    // CIP descriptor need not already be R or S.
     try {
-      const stereo = perceiveStereo(stereoPerceptionMolfile(moleculeBeforeTilt(molecule)));
-      const from = stereo[molecule.atoms.findIndex(atom => atom.id === bond.fromAtomId)]?.isStereoCenter;
-      const to = stereo[molecule.atoms.findIndex(atom => atom.id === bond.toAtomId)]?.isStereoCenter;
+      const { molfile, written, drawnAtomCount } = liveStereoPerceptionMolfile(moleculeBeforeTilt(molecule));
+      const stereo = perceiveStereo(molfile);
+      const end = (atomId: string) => {
+        const index = written.atoms.findIndex(atom => atom.id === atomId);
+        return index >= 0 && index < drawnAtomCount ? stereo[index]?.isStereoCenter : undefined;
+      };
+      const from = end(bond.fromAtomId), to = end(bond.toAtomId);
       if (from === false && to === true) directedBond = reversedNativeBond(bond);
     } catch {
       // Molfile limits or engine failures must not prevent styling the bond. Without

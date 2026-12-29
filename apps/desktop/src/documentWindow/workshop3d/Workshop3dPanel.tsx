@@ -76,6 +76,7 @@ export function Workshop3dPanelControls({ state, onAction }: Workshop3dPanelCont
             <SizeField size={state.size} enabled={enabled} onAction={send} />
             <DrawViewButton reason={state.drawViewReason} onAction={send} />
             <WorkshopStatus state={state} />
+            {state.shapeNote ? <p className="workshop3d-hint" data-workshop3d-note="true">{state.shapeNote}</p> : null}
           </div>
         </>
       )}

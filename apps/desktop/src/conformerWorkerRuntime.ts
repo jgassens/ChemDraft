@@ -523,9 +523,31 @@ async function currentEngine(preference: Spin3dEnginePreference = "auto"): Promi
 /** Whether a cached entry can serve a request resolving to `engine`. An exact engine match
  *  always qualifies; additionally an RDKit/auto request reuses a `rdkitFallback` OCL entry,
  *  since re-running RDKit on that molfile would just fail again and re-incur the OCL embed. */
-function cacheEntrySatisfies(entry: CacheEntry, engine: ConformerEngineName, ignoreInterfragInteractions?: boolean): boolean {
+function cacheEntrySatisfies(
+  entry: CacheEntry, engine: ConformerEngineName, ignoreInterfragInteractions?: boolean, allowFallback = true
+): boolean {
   return (entry.ignoreInterfragInteractions !== false) === (ignoreInterfragInteractions !== false) &&
-    (entry.engine === engine || (engine === "rdkit-wasm" && entry.rdkitFallback === true));
+    (entry.engine === engine || (allowFallback && engine === "rdkit-wasm" && entry.rdkitFallback === true));
+}
+
+/** The answer to a request that allows only RDKit when RDKit can't be used: no shape, and why. */
+function embedRefused(request: ConformerWorkRequest): Generate3DConformerResult {
+  const originalAtomCount = request.originalAtomCount ?? 0;
+  return {
+    mapping: {
+      coords3dByOriginalAtom: new Float64Array(originalAtomCount * 3),
+      originalToEngineAtom: new Array<number>(originalAtomCount).fill(-1),
+      engineToOriginalAtom: [],
+      generatedHydrogenEngineAtoms: []
+    },
+    originalAtomCount,
+    generatedAtomCount: 0,
+    hydrogens: { added: false, explicitInputHydrogensPreserved: false },
+    engine: { name: "rdkit-wasm", version: "", parameters: {} },
+    embed: { status: "failed", failureReason: "RDKit is unavailable" },
+    unsupportedFeatures: [],
+    warnings: []
+  };
 }
 
 // Best-of-K initial embedding: ask the RDKit adapter to rank a few deterministic ETKDG
@@ -571,8 +593,14 @@ async function runGenerate(request: ConformerWorkRequest): Promise<void> {
   }, (trace) => post({ id: request.id, stage: "trace", trace }));
   try {
     const engine = await currentEngine(request.enginePreference);
+    const rdkitOnly = request.options?.fallback === false;
+    if (rdkitOnly && engine !== "rdkit-wasm") {
+      if (!isPrefetch) post({ id: request.id, stage: "embedded", result: embedRefused(request) });
+      runSpan.complete({ cacheStatus: "miss" });
+      return;
+    }
     const hit = cache.get(molfile);
-    if (hit && cacheEntrySatisfies(hit, engine, request.options?.ignoreInterfragInteractions)) {
+    if (hit && cacheEntrySatisfies(hit, engine, request.options?.ignoreInterfragInteractions, !rdkitOnly)) {
       cachePut(molfile, hit); // refresh LRU position
       postTrace(request, {
         kind: "worker",
@@ -640,7 +668,7 @@ async function runGenerate(request: ConformerWorkRequest): Promise<void> {
     // cheap — they never trigger the slow, uninterruptible OCL embed speculatively; the
     // on-demand generate does the fallback when the user actually clicks. A forced
     // "openchemlib" preference is already on OCL, so there is nothing to fall back to.
-    if (embedded.embed.status !== "ok" && engine === "rdkit-wasm" && !isPrefetch) {
+    if (embedded.embed.status !== "ok" && engine === "rdkit-wasm" && !isPrefetch && !rdkitOnly) {
       postTrace(request, {
         kind: "worker",
         stage: "worker.embed.rdkit-failed-ocl-fallback",
