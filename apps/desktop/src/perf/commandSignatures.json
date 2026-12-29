@@ -184,6 +184,14 @@
     "returnType": "Result<Vec<usize>, String>"
   },
   {
+    "file": "color_picker.rs",
+    "name": "pick_screen_color",
+    "async": true,
+    "generics": "",
+    "parameters": "_app: tauri::AppHandle, window: tauri::WebviewWindow,",
+    "returnType": "PickColorOutcome"
+  },
+  {
     "file": "dialog_windows.rs",
     "name": "dialog_open",
     "async": true,

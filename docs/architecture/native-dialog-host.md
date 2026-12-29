@@ -239,6 +239,12 @@ attached. Native close/destroy is authoritative; the document's macOS hide-on-Cl
 dismisses dialogs. Quit dismisses registered sessions before asking for the final document flush.
 Late construction after owner close is discarded.
 
+WebView2's eyedropper can settle its web promise before Windows re-enables the Custom Color dialog
+and its document owner, so an internal close waits while either window is disabled, for up to two
+seconds. An external close is refused only while the dialog itself is disabled. At the deadline the
+dialog closes and the owner is explicitly re-enabled only if the dialog was disabled during that
+wait; an owner disabled alone is left in that state for the native prompt that may own it.
+
 Dialogs share the floating toolbar level on macOS: normal level would always leave them behind
 toolbars regardless of focus. Reveal, retained-window reopen, and becoming key order the dialog
 front at that level. Windows uses relative `SetWindowPos` insertion above the highest visible
@@ -709,6 +715,19 @@ and sends only normalized RGB hex on OK. The owner persists the slot without app
 drawing, and Clear invokes the slot's registered clear command. Changing slots replaces the
 previous draft; reopening the same slot retains it. Settings notifications and storage events
 refresh every palette webview. No plugin API or dialog-owner permission is broadened.
+
+### Screen color eyedropper
+
+The Custom Color form's Eyedropper uses `NSColorSampler` on macOS, the desktop portal's
+`Screenshot.PickColor` on Linux, and WebView2's EyeDropper API on Windows. ChemDraft captures no
+screen pixels and needs no Screen Recording permission. A color goes directly into the current
+Hex, RGB or CMYK fields; cancellation leaves them unchanged and failures appear in the dialog.
+The native command is granted only to `dialog-main-customColor-*` on macOS/Linux and rechecks
+that caller. Linux subscribes to the exact portal request before calling PickColor, and closing
+the dialog closes that request. On macOS and Linux, Escape in the form does nothing during a native
+pick; the picker's own Escape or answer settles it, while Cancel and Cmd/Ctrl+W still close at once.
+On KDE, some portal backend failures are reported as cancellation; the protocol provides no way to
+distinguish them.
 
 ## App handoff
 
