@@ -162,17 +162,53 @@ function zincShape(c: Coords, zinc: string, ligands: readonly string[]) {
 }
 
 describe("free complexes", () => {
-  it("keeps zinc bonds after releasing a pull from a short seed", async () => {
+  async function nitrogenComplex(kind: "pi" | "single" | "amide" | "pyrrolidinide") {
     const b = seedBuilder();
     const origin = { x: 0, y: 0, z: 0 };
     const zinc = b.atom("Zn", 0, 0, 0, 2);
-    const bound = tetrahedron.map((direction, i) => ligand(b, zinc, origin, direction, "NH3", 0.4 * i, 1.5));
+    const u = tetrahedron[0], [side] = sides(u);
+    const at = plus(origin, u, 2.08);
+    const n = point(b, "N", at, kind === "pi" ? 0 : -1);
+    b.bond(zinc, n);
+    tetrahedron.slice(1).forEach(d => ligand(b, zinc, origin, d, "Cl"));
+    if (kind === "pi" || kind === "single" || kind === "pyrrolidinide") {
+      const radius = kind === "pyrrolidinide" ? 1.28 : 1.19;
+      const center = plus(at, u, radius);
+      const ring = [n];
+      const places = [at];
+      for (let i = 1; i < 5; i++) {
+        const t = i * 2 * Math.PI / 5;
+        const p = plus(center, add(scale(u, -Math.cos(t)), scale(side, Math.sin(t))), radius);
+        places.push(p);
+        ring.push(point(b, (kind !== "pyrrolidinide" && i === 2) ? "N" : "C", p, kind === "pi" && i === 2 ? -1 : 0));
+      }
+      ring.forEach((a, i) => b.bond(a, ring[(i + 1) % 5], kind === "pi" ? (i === 0 || i === 3 ? 2 : 1) : kind === "single" ? (i === 1 || i === 3 ? 2 : 1) : 1));
+      for (let i = 1; i < 5; i++) {
+        if (kind !== "pyrrolidinide" && i === 2) continue;
+        b.bond(ring[i], point(b, "H", plus(center, minus(places[i], center), (radius + 1.08) / radius)));
+        if (kind === "pyrrolidinide") b.bond(ring[i], point(b, "H", plus(places[i], cross(u, side), 1.08)));
+      }
+    } else {
+      for (const sign of [-1, 1]) {
+        const cp = plus(at, unit(add(u, scale(side, sign))), 1.45);
+        const c = point(b, "C", cp);
+        b.bond(n, c);
+        fan(unit(minus(cp, at)), sign).forEach(d => b.bond(c, point(b, "H", plus(cp, d, 1.09))));
+      }
+    }
     const s = await opened(b.input());
     settle(s);
-    const before = s.committed();
-    s.drag(id(zinc), before[id(zinc)], [1, 0, 0], 0.3);
-    const after = s.committed();
-    for (const atom of bound) expect(Math.abs(distance(after[id(zinc)], after[id(atom)]) - 2.13)).toBeLessThan(0.05);
+    return distance(s.committed()[id(zinc)], s.committed()[id(n)]);
+  }
+
+  it("uses the pi nitrogen row for both imidazolate Kekule forms", async () => {
+    const lengths = await Promise.all([nitrogenComplex("pi"), nitrogenComplex("single")]);
+    for (const length of lengths) expect(Math.abs(length - table.piN[0])).toBeLessThan(0.03);
+    expect(Math.abs(lengths[0] - lengths[1])).toBeLessThan(0.01);
+  });
+
+  it.each(["amide", "pyrrolidinide"] as const)("uses the other N row for %s", async kind => {
+    expect(Math.abs(await nitrogenComplex(kind) - table.otherN[0])).toBeLessThan(0.03);
   });
   const cases: Ligand[][] = [
     Array(4).fill("OH2"), Array(5).fill("OH2"), Array(6).fill("OH2"),
@@ -216,6 +252,19 @@ describe("free complexes", () => {
     const c = s.committed();
     zincs.forEach((zinc, i) => expect(Math.abs(distance(c[id(zinc)], c[id(o)]) - table.bridgingO[counts[i] - 4])).toBeLessThan(0.04));
   });
+  it("keeps zinc bonds after releasing a pull from a short seed", async () => {
+    const b = seedBuilder();
+    const origin = { x: 0, y: 0, z: 0 };
+    const zinc = b.atom("Zn", 0, 0, 0, 2);
+    const bound = tetrahedron.map((direction, i) => ligand(b, zinc, origin, direction, "NH3", 0.4 * i, 1.5));
+    const s = await opened(b.input());
+    settle(s);
+    const before = s.committed();
+    s.drag(id(zinc), before[id(zinc)], [1, 0, 0], 0.3);
+    const after = s.committed();
+    for (const atom of bound) expect(Math.abs(distance(after[id(zinc)], after[id(atom)]) - table.otherN[0])).toBeLessThan(0.05);
+  });
+
 });
 
 describe("the two-zinc core", () => {
@@ -275,6 +324,27 @@ describe("the two-zinc core", () => {
 });
 
 describe("atoms without a term", () => {
+  it("leaves six chlorides at UFF's length", async () => {
+    const shape = complex(Array(6).fill("Cl"));
+    const s = await opened(shape.input);
+    settle(s);
+    // engine-main, without zinc terms.
+    expect(Math.abs(distance(s.committed()[shape.zinc], s.committed()[shape.bound[0]]) - 2.2002)).toBeLessThan(0.001);
+  });
+
+  it("adds the expected zinc bond stiffness to the created energy", async () => {
+    const baseline = [7.939600564, 13.93981546, 23.95541031]; // engine-main
+    const differences: number[] = [];
+    for (const [index, length] of [2.25, 2.30, 2.35].entries()) {
+      const b = seedBuilder();
+      const origin = { x: 0, y: 0, z: 0 };
+      const zinc = b.atom("Zn", 0, 0, 0, 2);
+      tetrahedron.forEach((d, i) => ligand(b, zinc, origin, d, "Cl", 0, i ? 2.25 : length));
+      differences.push((await opened(b.input())).created.at(-1)!.energy - baseline[index]);
+    }
+    const secondDifference = differences[2] - 2 * differences[1] + differences[0];
+    expect(Math.abs(secondDifference / (2 * 1500 * 0.05 ** 2) - 1)).toBeLessThan(0.01);
+  });
   // Settled Zn-C and Zn-Br lengths in A from the unmodified module (engine-main of fe46e075b),
   // with their Zn-N bonds in the mixed complex at 1.882 A there.
   it.each([

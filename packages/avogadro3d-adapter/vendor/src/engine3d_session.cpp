@@ -4067,7 +4067,8 @@ private:
     emitEnergyChanged(out, id, session, forceField);
   }
 
-  // Lengthen squeezed rest bonds and zinc rest bonds shorter than their covalent radii sum.
+  // A squeezed seed bond (coincident atoms or overlapping in projection) may grow to an ordinary length;
+  // a zinc bond is never taken shorter than that. The guard uses the rest length as its stretch origin.
   void lengthenShortRestBonds() {
     for (std::size_t index = 0; index < bonds.size(); ++index) {
       double natural = 0.0;
