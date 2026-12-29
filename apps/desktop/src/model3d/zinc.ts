@@ -46,20 +46,6 @@ export function zincDativeBonds(molecule: MoleculeObject): { donorAtomId: string
     : { donorAtomId: bond.toAtomId, zincAtomId: bond.fromAtomId });
 }
 
-/** Each zinc atom's partners, as pairs of atom indices: the zinc, then an atom bonded to it. */
-export function zincPartnerPairs(molecule: MoleculeObject): [number, number][] {
-  if (!hasZinc(molecule)) return [];
-  const indexById = new Map(molecule.atoms.map((atom, index) => [atom.id, index]));
-  return chemicalBonds(molecule.bonds).flatMap((bond): [number, number][] => {
-    const from = indexById.get(bond.fromAtomId)!;
-    const to = indexById.get(bond.toAtomId)!;
-    return [
-      ...(isZincAtom(molecule.atoms[from]!) ? [[from, to] as [number, number]] : []),
-      ...(isZincAtom(molecule.atoms[to]!) ? [[to, from] as [number, number]] : [])
-    ];
-  });
-}
-
 function zincIds(molecule: Pick<MoleculeObject, "atoms">): Set<string> {
   return new Set(molecule.atoms.filter(isZincAtom).map(atom => atom.id));
 }

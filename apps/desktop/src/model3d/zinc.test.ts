@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { serializeEngine3dMolfile } from "../engine3dSidecar";
 import { serializeSpin3dStoredMolfile } from "../interaction/spin3dStereo";
 import { nativeMoleculeUnmodeledMetalElements } from "../documentWorkflow";
-import { model3dMetalRefusal, withoutZincDativeBonds, zincComplexIssue, zincPartnerPairs, zincShapeNote } from "./zinc";
+import { model3dMetalRefusal, withoutZincDativeBonds, zincComplexIssue, zincShapeNote } from "./zinc";
 import { ZincDrawing, twoZincCore, zincChlorideWithPyridines, zincWith, zincWithFourWaters } from "./zincTestKit";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -25,9 +25,9 @@ describe("which molecules with a metal 3D Workshop models", () => {
     ["the two-zinc core", twoZincCore()],
     ["zinc with four waters", zincWithFourWaters()],
     ["zinc chloride with two pyridines", zincChlorideWithPyridines()],
-    ...[4, 5, 6].map(count => [`zinc with ${count} O`, zincWith("O", count)] as const),
-    ...[4, 5, 6].map(count => [`zinc with ${count} N`, zincWith("N", count)] as const),
-    ...[4, 5].map(count => [`zinc with ${count} Cl`, zincWith("Cl", count)] as const),
+    ...[4, 5, 6].map((count): [string, MoleculeObject] => [`zinc with ${count} O`, zincWith("O", count)]),
+    ...[4, 5, 6].map((count): [string, MoleculeObject] => [`zinc with ${count} N`, zincWith("N", count)]),
+    ...[4, 5].map((count): [string, MoleculeObject] => [`zinc with ${count} Cl`, zincWith("Cl", count)]),
     ["zinc with 4 S", zincWith("S", 4)],
     ["zinc with 4 I", zincWith("I", 4)],
     ["zinc with 6 typed NH3", zincWith("NH3", 6, { label: true })],
@@ -202,7 +202,6 @@ describe("the molecule without its dative bonds to zinc", () => {
     expect(molecule.bonds.length - bare.bonds.length).toBe(8);
     expect(bare.bonds.some(bond => bond.display?.bondStyle === "dashed")).toBe(false);
     expect(molecule).toEqual(before);
-    expect(zincPartnerPairs(molecule)).toHaveLength(8);
   });
 });
 

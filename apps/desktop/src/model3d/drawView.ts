@@ -13,7 +13,8 @@ import { engineFailureSentence } from "../engineFailureStatus";
 import {
   assertSpin3dDocumentIdentity, attachSpin3dModelFromConformer, carryElectronMarksWithMovedAtoms,
   clearElectronMarksOfNewBondsForCommit, committedElectronMarkAtoms, committedNormalForm, flattenSpunMolecule,
-  formatElementList, nativeMoleculeUnmodeledMetalElements, normalizeCommittedDocument, spin3dModelCoordsForMolecule, validSpin3dModelFor, type FlattenSpunOutcome, type StereoPerceiver
+  formatElementList, nativeMoleculeUnmodeledMetalElements, normalizeCommittedDocument, spin3dModelCoordsForMolecule,
+  validSpin3dModelFor, type FlattenSpunOutcome, type StereoPerceiver
 } from "../documentWorkflow";
 import type { DoubleBondStereoReader } from "../interaction/doubleBondStereo";
 import { quatNormalize, quatToViewMatrix, type Quaternion } from "../interaction/rotation3d";
@@ -249,9 +250,6 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   // A patch writes the first object with the id, so that is the molecule or there is none.
   const molecule = firstMolecule(document, objectId);
   if (!molecule) return refuse("There is no molecule to draw.");
-  // Spin 3D's flatten and its checks read no coordination bonds: a metal's model is shown, never drawn anew.
-  const metals = nativeMoleculeUnmodeledMetalElements(molecule);
-  if (metals.length > 0) return refuse(`${COULD_NOT_DRAW}: a new drawing of a molecule with ${formatElementList(metals)} isn't supported yet.`);
   const meant = moleculeBeforeTilt(molecule);
 
   const shown = input.record ? withModel3d(molecule, input.record) : molecule;
@@ -261,6 +259,9 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
     return refuse(`${read.reason.replace(/^The 3D model is damaged: The 3D model /, "The 3D model is damaged: it ")} ${NEW_MODEL}`);
   }
   if (read.status === "outdated") return refuse(`The 3D model no longer matches the drawing: ${read.reason} ${NEW_MODEL}`);
+  // Spin 3D's flatten and its checks read no coordination bonds: a metal's model is shown, never drawn anew.
+  const metals = nativeMoleculeUnmodeledMetalElements(molecule);
+  if (metals.length > 0) return refuse(`${COULD_NOT_DRAW}: a new drawing of a molecule with ${formatElementList(metals)} isn't supported yet.`);
   const record = read.model;
 
   // By id, never by position: the record's order is its own.

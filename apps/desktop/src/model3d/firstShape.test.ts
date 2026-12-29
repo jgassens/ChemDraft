@@ -10,8 +10,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConformerStageHandlers, ConformerWorkerClient } from "../conformerClient";
 import { openAtomPull } from "../atomPull/atomPullController";
 import { directHydrogenPlacer, drawSmiles, fakeEngineTransport, relabel, strictStereoCheck } from "../atomPull/atomPullTestKit";
-import { conformerWorkerEmbed, firstModel3dShape, type Model3dEmbed } from "./firstShape";
+import { serializeEngine3dMolfile } from "../engine3dSidecar";
+import { conformerWorkerEmbed, firstModel3dShape, type FirstModel3dShapeResult, type Model3dEmbed } from "./firstShape";
+import { fakeShape } from "./liveModelTestKit";
 import { buildModel3dRecordFromSession } from "./record";
+import { zincWithFourWaters } from "./zincTestKit";
 
 const LIMIT = { timeout: 120_000 };
 let placeHydrogens: Awaited<ReturnType<typeof directHydrogenPlacer>>;
@@ -173,6 +176,95 @@ describe("a fresh shape of a tilted drawing", () => {
   }, 120_000);
 });
 
+describe("another start for a zinc complex", () => {
+  const good = (molecule: MoleculeObject) => ({
+    embed: { status: "ok" }, mapping: { coords3dByOriginalAtom: fakeShape(molecule) }, warnings: [], engine: { name: "test" }
+  }) as unknown as Generate3DConformerResult;
+  const failed = (failureReason: string) => ({ embed: { status: "failed", failureReason }, warnings: [] }) as unknown as Generate3DConformerResult;
+  type Start = (molecule: MoleculeObject) => Generate3DConformerResult | Promise<Generate3DConformerResult>;
+
+  /** firstModel3dShape with an embed that answers as `starts` say, and what it was asked. */
+  async function run(molecule: MoleculeObject, starts: Start[], options: Partial<Parameters<typeof firstModel3dShape>[0]> = {}) {
+    const inputs: Parameters<Model3dEmbed>[0][] = [];
+    const result = await firstModel3dShape({
+      molecule, checkStereo: () => undefined,
+      embed: async input => { inputs.push(input); return starts[inputs.length - 1]!(molecule); }, ...options
+    });
+    return { result, inputs, seeds: inputs.map(input => input.seed) };
+  }
+  const fails = (reason: string): Start => () => failed(reason);
+
+  it("takes the first start that can be used, asked for as any molecule's", async () => {
+    const molecule = zincWithFourWaters();
+    const { result, inputs } = await run(molecule, [good]);
+    expect(result.status).toBe("ready");
+    expect(inputs).toEqual([{ molfile: serializeEngine3dMolfile(molecule, []), originalAtomCount: 5 }]);
+  });
+
+  it("goes on after an embed that fails and one that throws, from seeds not used yet", async () => {
+    const { result, seeds } = await run(zincWithFourWaters(), [fails("no shape"), () => { throw new Error("the worker broke"); }, good]);
+    expect(result.status).toBe("ready");
+    expect(seeds).toEqual([undefined, 46, 50]);
+  });
+
+  it("goes on after a start that contradicts the drawing", async () => {
+    let checks = 0;
+    const { result, seeds } = await run(zincWithFourWaters(), [good, good], { checkStereo: () => (checks += 1) === 1 ? "C1 is mirrored" : undefined });
+    expect(result.status).toBe("ready");
+    expect(seeds).toEqual([undefined, 46]);
+  });
+
+  it("gives the first start's reason when four can't be used", async () => {
+    const { result, seeds } = await run(zincWithFourWaters(), ["first", "second", "third", "fourth"].map(fails));
+    expect(result).toEqual({ status: "unavailable", reason: "first" });
+    expect(seeds).toEqual([undefined, 46, 50, 54]);
+  });
+
+  it("takes the worker's fallback shape, which has no bonds to zinc, only when RDKit gives none", async () => {
+    const fallback: Start = molecule => ({ ...good(molecule), engine: { name: "openchemlib" } }) as Generate3DConformerResult;
+    const engineOf = (result: FirstModel3dShapeResult) => result.status === "ready" ? result.shape.engine?.name : result.reason;
+    const better = await run(zincWithFourWaters(), [fallback, good]);
+    expect([engineOf(better.result), better.seeds]).toEqual(["test", [undefined, 46]]);
+    const only = await run(zincWithFourWaters(), [fails("first"), fallback, fails("third"), fails("fourth")]);
+    expect([engineOf(only.result), only.seeds]).toEqual(["openchemlib", [undefined, 46, 50, 54]]);
+    const plain = await run(drawSmiles(await ensureRdkit(), "CCO"), [fallback]);
+    expect([engineOf(plain.result), plain.seeds]).toEqual(["openchemlib", [undefined]]);
+  });
+
+  it("begins none later than 20 seconds after the first", async () => {
+    let now = 5_000;
+    const slow = (ms: number, reason: string): Start => () => { now += ms; return failed(reason); };
+    const { result, seeds } = await run(zincWithFourWaters(), [slow(14_000, "first"), slow(6_000, "second"), slow(1, "third")], { clock: () => now });
+    expect(result).toEqual({ status: "unavailable", reason: "first" });
+    expect(seeds).toEqual([undefined, 46, 50]);
+  });
+
+  it("ends when the view closes", async () => {
+    const closing = new AbortController();
+    const { result, seeds } = await run(zincWithFourWaters(), [fails("first"), () => { closing.abort(); throw new Error("stopped"); }],
+      { signal: closing.signal });
+    expect(result).toEqual({ status: "unavailable", reason: "the view closed" });
+    expect(seeds).toEqual([undefined, 46]);
+  });
+
+  it("a molecule without zinc gets one embed, whether it can be used or not", LIMIT, async () => {
+    const molecule = drawSmiles(await ensureRdkit(), "CCO");
+    const asked = [{ molfile: serializeEngine3dMolfile(molecule, []), originalAtomCount: 3 }];
+    const contradicted = { checkStereo: () => "C1 is mirrored" };
+    const cases: [Start, object, FirstModel3dShapeResult | undefined][] = [
+      [good, {}, undefined], [fails("no shape"), {}, { status: "unavailable", reason: "no shape" }],
+      [() => { throw new Error("the worker broke"); }, {}, { status: "unavailable", reason: "the worker broke" }],
+      [good, contradicted, { status: "unavailable", reason: "the shape doesn't match the drawing: C1 is mirrored" }]
+    ];
+    for (const [start, options, expected] of cases) {
+      const { result, inputs } = await run(molecule, [start], options);
+      if (expected) expect(result).toEqual(expected);
+      else expect(result.status).toBe("ready");
+      expect(inputs).toStrictEqual(asked);
+    }
+  });
+});
+
 describe("the embed in the shared conformer worker", () => {
   type Attempt = (handlers: ConformerStageHandlers) => void;
   const crashed: Attempt = handlers => {
@@ -205,6 +297,18 @@ describe("the embed in the shared conformer worker", () => {
     expect(result.status).toBe("ready");
     expect(calls).toHaveLength(2);
     expect(calls[1]!.slice(0, 4)).toEqual(calls[0]!.slice(0, 4));
+  });
+
+  it("embeds from seed 42 unless asked for another", async () => {
+    const embedded = { embed: { status: "ok" } } as unknown as Generate3DConformerResult;
+    const answer: Attempt = handlers => handlers.onEmbedded(embedded);
+    const { client: worker, calls } = client([answer, answer]);
+    const molfile = "\n  ChemDraft\n\n  0  0\nM  END\n";
+    await conformerWorkerEmbed(() => worker)({ ...input, molfile }, signal);
+    await conformerWorkerEmbed(() => worker)({ ...input, molfile, seed: 46 }, signal);
+    // The worker keeps a shape per text, so the second one's differs, in its comment line alone.
+    expect(calls.map(call => call[0])).toEqual([molfile, "\n  ChemDraft\nseed 46\n  0  0\nM  END\n"]);
+    expect(calls.map(call => call[2])).toEqual([42, 46].map(seed => ({ optimize: "none", seed, embedCandidates: 4 })));
   });
 
   it("gives up after the second restart", async () => {

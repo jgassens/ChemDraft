@@ -24,7 +24,7 @@ export function model3dStereoReference(rdkit: RdkitMinimalModule, molecule: Mole
  * read as Spin 3D reads a drawing (groups written out, one-element labels spelled, Kekulé orders of the whole). Stereo
  * only `bare` has is allowed: the reference then holds more than it must, never less.
  */
-export function assertZincBondsHoldNoStereo(rdkit: RdkitMinimalModule, molecule: MoleculeObject, bare: MoleculeObject): void {
+function assertZincBondsHoldNoStereo(rdkit: RdkitMinimalModule, molecule: MoleculeObject, bare: MoleculeObject): void {
   const { molecule: whole, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
   const kept = new Set(bare.bonds.map(bond => bond.id));
   const without = { ...whole, bonds: whole.bonds.filter(bond => kept.has(bond.id) || !molecule.bonds.some(drawn => drawn.id === bond.id)) };
