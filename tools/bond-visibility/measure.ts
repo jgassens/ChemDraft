@@ -1,11 +1,9 @@
 import { createEmptyDocument, type DocumentPage, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   atomLabelRunClipShapes,
-  nativeAtomLabelReading,
-  nativeElementFromAtomLabel,
+  isCentredUnreadLabel,
   planMoleculeAtomLabels,
   planPageSvgRender,
-  splitDrawnAtomLabelCharge,
   type AtomLabelLayoutRun,
   type AtomLabelPlan,
   type LayoutBounds,
@@ -174,12 +172,9 @@ function assertFinalLabelsMatch(drawingCase: DrawingCase, planElements: readonly
 
 /**
  * Whether the app clips this label's bond against its brackets' own ink (`atomLabelRunClipShapes(..., bracketInk)`):
- * layout-engine's private `isCentredUnreadLabel`, as `bondLineSegments` applies it, restated here because it is not
- * exported. That path turns bracket ink on for a label the program does not read as a group ("N(CH3)2", "CONH2"),
- * centred on its atom, with one bond that is not level (`Math.abs(unit.y) < 1e-3` is "level"). Its font conditions
- * (regular upright sans-serif) are left out: `atomLabelRunClipShapes` uses glyph ink, and so bracket ink, only under
- * those same conditions. The same reading is applied to every run, the charge sign's too: bracket ink changes only
- * "(" and ")" (`atomLabelGlyphInkShapes`), which a sign run never holds.
+ * layout-engine's `isCentredUnreadLabel`, which `bondLineSegments` applies to a bond that is not level
+ * (`Math.abs(unit.y) < 1e-3` is "level"; a level bond is cut as any other). The same reading is applied to every run,
+ * the charge sign's too: bracket ink changes only "(" and ")" (`atomLabelGlyphInkShapes`), which a sign run never holds.
  */
 function centredUnreadLabel(molecule: MoleculeObject, plan: AtomLabelPlan): boolean {
   const atom = plan.atom;
@@ -190,13 +185,7 @@ function centredUnreadLabel(molecule: MoleculeObject, plan: AtomLabelPlan): bool
   if (!other) return false;
   const full = Math.hypot(other.x - atom.x, other.y - atom.y);
   if (full === 0 || Math.abs((other.y - atom.y) / full) < 1e-3) return false;
-  if (!plan.layout.runs.some((run) => run.script === "normal" && run.textAnchor === "middle" && run.x === 0)) return false;
-  if (nativeElementFromAtomLabel(atom.element)) return false;
-  const { kind } = nativeAtomLabelReading(splitDrawnAtomLabelCharge(atom.element.trim() || "C").body, {
-    bonded: true, typed: atom.labelLiteral === true, labelAsGroup: atom.labelAsGroup === true,
-    schemeAbbreviation: atom.schemeAbbreviation
-  });
-  return kind === "formula" || kind === "unrecognized";
+  return isCentredUnreadLabel(atom, molecule, plan.drawingStyle, plan.layout);
 }
 
 interface Ink {

@@ -9610,7 +9610,7 @@ function atomLabelSetBondClearancePx(object: MoleculeObject, atomId: string): nu
  * Arial or Helvetica: a bond runs on toward its letters, which lie over it (`labelEndpointClearance`,
  * `options.centredUnread`). Not in bold or italic or another typeface: the letter shapes read here do not fit them.
  */
-function isCentredUnreadLabel(
+export function isCentredUnreadLabel(
   atom: MoleculeAtom,
   object: MoleculeObject,
   labelStyle: NativeDrawingStyle,
