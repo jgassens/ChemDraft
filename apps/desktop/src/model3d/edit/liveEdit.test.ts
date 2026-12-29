@@ -154,6 +154,8 @@ vi.mock("./moveAtom", async original => {
 
 const UNITS = 20;
 const ADD = "Add atom in 3D";
+/** Screen pixels per page unit, as the window says; 1 again at each setup. */
+let zoom = 1;
 
 /**
  * A zigzag chain of `count` carbons (ids a, b, c, ...), 26 page units apart, its left end at `x`; its keys in the
@@ -287,7 +289,7 @@ async function setup(options: Setup = {}) {
       record: (record, label) => w.store(record, label), status: message => { statuses.push(message); }, clicked: () => {},
       statusSerial: () => statuses.length
     },
-    surface: drawing.surface, clock: time.clock, scheduleFrame: time.schedule, reducedMotion: () => false, pxPerUnit: () => 1,
+    surface: drawing.surface, clock: time.clock, scheduleFrame: time.schedule, reducedMotion: () => false, pxPerUnit: () => zoom,
     firstShape: options.firstShape ?? coneFirstShape, openPull: fakeOpenPull(sessions, { wait: () => options.openWait?.() }), stereoCheck: async () => () => undefined
   });
   w.live = live;
@@ -312,6 +314,7 @@ async function setup(options: Setup = {}) {
   stub.closeRing = stub.moveAtom = stub.growCarbon = undefined;
   stub.orderCalls.length = stub.nextCalls.length = stub.mirrorCalls.length = stub.declaredSeen.length = 0;
   stub.setBondOrder = stub.nextBondOrder = stub.mirrorProblem = undefined;
+  zoom = 1;
   return { w, live, time, drawing, sessions, statuses, tools, fakes, host, editor };
 }
 type T = Awaited<ReturnType<typeof setup>>;
@@ -1419,8 +1422,12 @@ describe("the 3D editing try-out's editor", () => {
       expect(drawn).toBe(pictures);
     }, 60_000);
 
-    it("drops a press held on the picture of an edit that is then refused: that molecule never came to be (A)", async () => {
+    it.each([
+      ["a hydrogen that was there before it, taken back into the numbering from before", 2],
+      ["a hydrogen of its new carbon, dropped: it never came to be", 3]
+    ] as const)("holds on the picture of an edit that is then refused %s (A)", async (_, parent) => {
       const t = await withHydrogens();
+      const before = t.host.atRest()!.shape.hydrogenParents;
       let refuse!: () => void;
       const held = new Promise<void>(resolve => { refuse = resolve; });
       let parents: readonly number[] | undefined;
@@ -1433,16 +1440,23 @@ describe("the 3D editing try-out's editor", () => {
       click(t, 0);
       await until(t, () => parents !== undefined);
       t.time.frame();
-      // A hydrogen of the last atom as the picture numbers them, with the new carbon's.
-      const at = atom(t, 4 + parents!.indexOf(2));
+      // A hydrogen as the picture numbers them: of the last old atom, or of the new carbon.
+      const at = atom(t, 4 + parents!.indexOf(parent));
       t.live.hoverAt(pointer(at.x, at.y));
       expect(t.live.press(pointer(at.x, at.y))).toBe("held");
       refuse();
       await idle(t);
       t.live.release(1, false, pointer(at.x, at.y));
       await idle(t);
-      expect(stub.growCalls).toHaveLength(1);
-      expect(adds(t)).toBe(0);
+      if (parent === 2) {
+        const call = stub.growCalls[1]!;
+        expect(call.atomId).toBe("c");
+        expect(call.place).toBe(before.indexOf(2));
+      } else {
+        expect(stub.growCalls).toHaveLength(1);
+        expect(adds(t)).toBe(0);
+        expect(t.statuses.at(-1)).toBe("Can't add a carbon: the edit was refused for this test.");
+      }
     }, 60_000);
 
     it("clears an old refusal only while the status line still shows it (F)", async () => {
@@ -2667,5 +2681,433 @@ describe("a click on a bond of the model raises its order", () => {
     t.w.sync();
     await idle(t, 5);
     expect(t.statuses.at(-1)).toBe("Changed. The 3D engine could not settle it there: the shape may be strained. Click for a single bond.");
+  }, 60_000);
+});
+
+describe("a click means only what was on the screen", () => {
+  const ORDER = "Change bond order in 3D";
+  const orders = (t: T) => t.w.labels.filter(label => label === ORDER).length;
+  const turns = (t: T) => t.w.labels.filter(label => label === "Turn 3D model").length;
+  /** A point on the middle part of the bond between record atoms `a` and `b` that the frame on the screen gives it. */
+  function bondSpot(t: T, a = 0, b = 1, parts = [0.5, 0.45, 0.55, 0.4, 0.6]) {
+    const [p, q] = [atom(t, a), atom(t, b)];
+    for (const k of parts) {
+      const spot = { x: p.x + k * (q.x - p.x), y: p.y + k * (q.y - p.y) };
+      if (t.host.hit(pointer(spot.x, spot.y))?.bondId !== undefined) return spot;
+    }
+    throw new Error("the bond can't be hit");
+  }
+  /** A point inside the box where a press turns. */
+  function emptySpot(t: T) {
+    const box = t.live.box()!;
+    for (let i = 1; i < 20; i += 1) {
+      for (const at of [{ x: box.x + i, y: box.y + i }, { x: box.x + box.width - i, y: box.y + box.height - i }]) {
+        if (t.live.hitTest(pointer(at.x, at.y)) === "space") return at;
+      }
+    }
+    throw new Error("no empty spot in the box");
+  }
+  async function withHydrogens(molecule?: MoleculeObject) {
+    const t = await setup({ molecule });
+    t.live.setSetting("hydrogens", "all");
+    t.time.frame();
+    t.w.sync();
+    t.time.frame();
+    return t;
+  }
+  /** Shape hydrogen `h` of `atomId` as drawn on a frame with `n` drawn atoms: the point to click it. */
+  function hydrogenAt(t: T, n: number, h: number, atomId: string) {
+    const at = atom(t, n + h);
+    const hit = t.host.hit(pointer(at.x, at.y));
+    expect([hit?.atomId, hit?.hydrogen === undefined]).toEqual([atomId, false]);
+    return at;
+  }
+  const finger = (at: { x: number; y: number }): LiveModel3dPointer => ({ ...pointer(at.x, at.y), pointerType: "touch" });
+  /** setBondOrder shows its picture at once and answers when `open` is called, with what `result` gives. */
+  function pictureOrders(result?: SetBondOrderResult) {
+    let open!: () => void;
+    const opened = new Promise<void>(resolve => { open = resolve; });
+    stub.setBondOrder = async input => {
+      const raised = stub.raise(input);
+      await opened;
+      stub.setBondOrder = undefined;
+      return result ?? raised;
+    };
+    return open;
+  }
+  const refused: SetBondOrderResult = { status: "refused", reason: "refused for this test" };
+  /** The hydrogen of atom `c` that a click in the middle of `c` would not take: a wrong place would show. */
+  function notDefault(t: T) {
+    const { molecule, shape } = t.host.atRest()!;
+    const usual = defaultGrowPlace(molecule, shape, "c")!;
+    return shape.hydrogenParents.findIndex((parent, h) => parent === 2 && h !== usual);
+  }
+
+  it("takes a queued hydrogen click on the picture of a refused order back to its number before, at the final check too", async () => {
+    const t = await withHydrogens();
+    const old = t.host.atRest()!.shape;
+    const chosen = notDefault(t);
+    const open = pictureOrders();
+    // The first commit is one change too many; the next is as asked.
+    t.w.tweak = final => {
+      t.w.tweak = undefined;
+      return replaced(final, { ...(final.pages[0]!.objects[0] as MoleculeObject),
+        atoms: (final.pages[0]!.objects[0] as MoleculeObject).atoms.map(each => each.id === "a" ? { ...each, x: each.x + 1 } : each) });
+    };
+    clickAt(t, bondSpot(t));
+    await settle();
+    t.time.frame();
+    // The picture: a and b lost a hydrogen each, both before c's.
+    clickAt(t, hydrogenAt(t, 3, chosen - 2, "c"));
+    open();
+    await until(t, () => adds(t) === 1);
+    expect(orders(t)).toBe(0);
+    const grow = stub.growCalls[0]!;
+    expect(grow.atomId).toBe("c");
+    expect(grow.place).toBe(chosen);
+    expect([...grow.shape.hydrogens.slice(3 * chosen, 3 * chosen + 3)]).toEqual([...old.hydrogens.slice(3 * chosen, 3 * chosen + 3)]);
+  }, 60_000);
+
+  it("drops a queued hydrogen click that a refused order's picture can't name, and keeps one of an untouched atom", async () => {
+    const t = await withHydrogens();
+    const chosen = notDefault(t);
+    const open = pictureOrders(refused);
+    clickAt(t, bondSpot(t));
+    await settle();
+    t.time.frame();
+    // b has one hydrogen left of two: nobody says which. c has its three.
+    clickAt(t, hydrogenAt(t, 3, 2, "b"));
+    clickAt(t, hydrogenAt(t, 3, chosen - 2, "c"));
+    open();
+    await until(t, () => adds(t) === 1);
+    t.w.sync();
+    await idle(t);
+    expect(stub.growCalls.map(call => [call.atomId, call.place])).toEqual([["c", chosen]]);
+  }, 60_000);
+
+  it("drops a queued click on a hydrogen that a refused order would have added, and keeps the ones that were there", async () => {
+    const molecule = chain(3);
+    molecule.bonds[0] = { ...molecule.bonds[0]!, order: "triple" };
+    const t = await withHydrogens(molecule);
+    // [a, c, c, c] before; [a, c, c, c, a, a, b, b] in the picture of the single bond.
+    expect(t.host.atRest()!.shape.hydrogenParents).toEqual([0, 2, 2, 2]);
+    const open = pictureOrders(refused);
+    clickAt(t, bondSpot(t));
+    await settle();
+    t.time.frame();
+    clickAt(t, hydrogenAt(t, 3, 6, "b"));
+    clickAt(t, hydrogenAt(t, 3, 4, "a"));
+    clickAt(t, hydrogenAt(t, 3, 0, "a"));
+    open();
+    await until(t, () => adds(t) === 1);
+    t.w.sync();
+    await idle(t);
+    expect(stub.growCalls.map(call => [call.atomId, call.place])).toEqual([["a", 0]]);
+  }, 60_000);
+
+  /** After a growth took `last[0]` of c's three: which of the two left in its picture is not the plain click's own. */
+  function telling(t: T, last: readonly number[]) {
+    const { molecule, shape } = t.host.atRest()!;
+    return last[1] === defaultGrowPlace(molecule, shape, "c") ? 1 : 0;
+  }
+
+  it("takes queued hydrogen clicks on the picture of a refused growth back the same way", async () => {
+    const t = await withHydrogens();
+    const old = t.host.atRest()!.shape;
+    const last = old.hydrogenParents.flatMap((parent, h) => parent === 2 ? [h] : []);
+    const k = telling(t, last);
+    let open!: () => void;
+    const opened = new Promise<void>(resolve => { open = resolve; });
+    let grown: { hydrogenParents: readonly number[] } | undefined;
+    stub.growCarbon = async (input, actual) => {
+      if (stub.growCalls.length > 1) return actual(input);
+      await actual({ ...input, onStart: start => { input.onStart?.(start); grown = start.shape; } });
+      await opened;
+      return { status: "refused", reason: "refused for this test" };
+    };
+    // The growth takes c's first hydrogen: the others move down one in its picture.
+    clickAt(t, hydrogenAt(t, 3, last[0]!, "c"));
+    await until(t, () => grown !== undefined);
+    t.time.frame();
+    const own = grown!.hydrogenParents.flatMap((parent, h) => parent === 2 ? [h] : []);
+    expect(own).toHaveLength(2);
+    // Of the new carbon: dropped.
+    const added = grown!.hydrogenParents.indexOf(3);
+    const there = atom(t, 4 + added);
+    t.live.press(pointer(there.x, there.y));
+    t.live.release(1);
+    clickAt(t, hydrogenAt(t, 4, own[k]!, "c"));
+    open();
+    await until(t, () => adds(t) === 1);
+    t.w.sync();
+    await idle(t);
+    expect(stub.growCalls.slice(1).map(call => [call.atomId, call.place])).toEqual([["c", last[k + 1]]]);
+  }, 60_000);
+
+  it.each(["Esc", "a late refusal"] as const)("reads a hydrogen pressed on the frame still shown after %s in the numbering from before", async ending => {
+    const t = await withHydrogens();
+    const last = t.host.atRest()!.shape.hydrogenParents.flatMap((parent, h) => parent === 2 ? [h] : []);
+    const k = telling(t, last);
+    let open!: () => void;
+    const opened = new Promise<void>(resolve => { open = resolve; });
+    let grown: { hydrogenParents: readonly number[] } | undefined;
+    stub.growCarbon = async (input, actual) => {
+      if (stub.growCalls.length > 1) return actual(input);
+      await actual({ ...input, onStart: start => { input.onStart?.(start); grown = start.shape; } });
+      await opened;
+      return { status: "refused", reason: "refused for this test" };
+    };
+    clickAt(t, hydrogenAt(t, 3, last[0]!, "c"));
+    await until(t, () => grown !== undefined);
+    t.time.frame();
+    const own = grown!.hydrogenParents.flatMap((parent, h) => parent === 2 ? [h] : []);
+    const [added, kept] = [atom(t, 4 + grown!.hydrogenParents.indexOf(3)), hydrogenAt(t, 4, own[k]!, "c")];
+    if (ending === "Esc") t.live.escape();
+    else {
+      open();
+      await undrawn(() => t.statuses.some(status => status.includes("refused for this test")));
+    }
+    // Both still on the screen: the new carbon's hydrogen never was, the other is one of c's.
+    for (const there of [added, kept]) {
+      expect(t.live.press(pointer(there.x, there.y))).toBe("held");
+      t.live.release(1);
+    }
+    open();
+    await until(t, () => adds(t) === 1);
+    t.w.sync();
+    await idle(t);
+    expect(stub.growCalls.slice(1).map(call => [call.atomId, call.place])).toEqual([["c", last[k + 1]]]);
+    // Nothing was made of the other press, not even words.
+    expect(t.statuses.filter(status => status.includes("gone"))).toEqual([]);
+  }, 60_000);
+
+  it.each(["Esc", "a late refusal"] as const)("does nothing with a press on a bond that only the frame still shows, after %s", async ending => {
+    const t = await setup();
+    let open!: () => void;
+    const opened = new Promise<void>(resolve => { open = resolve; });
+    let started = false;
+    stub.growCarbon = async (input, actual) => {
+      await actual({ ...input, onStart: start => { input.onStart?.(start); started = true; } });
+      await opened;
+      return { status: "refused", reason: "refused for this test" };
+    };
+    click(t, 2);
+    await until(t, () => started);
+    t.time.frame();
+    // The new carbon is record atom 3 of the picture, and its bond to c is on the screen only.
+    const spot = bondSpot(t, 2, 3);
+    if (ending === "Esc") t.live.escape();
+    else {
+      open();
+      await undrawn(() => t.statuses.some(status => status.includes("refused for this test")));
+    }
+    // Taken, so that no atom gets it, and no turn from a drag.
+    expect(t.live.press(pointer(spot.x, spot.y))).toBe("held");
+    t.live.move(pointer(spot.x + 30, spot.y + 12));
+    expect(t.live.cursorAt()).toBe("grabbing");
+    t.live.release(1, false, pointer(spot.x + 30, spot.y + 12));
+    open();
+    await idle(t);
+    expect(stub.growCalls).toHaveLength(1);
+    expect(stub.orderCalls).toHaveLength(0);
+    expect(turns(t)).toBe(0);
+    expect(adds(t)).toBe(0);
+  }, 60_000);
+
+  it("does nothing with a press on a bond the frame shows in another order than the molecule has, after Esc", async () => {
+    const t = await setup();
+    const open = pictureOrders();
+    const spot = bondSpot(t);
+    clickAt(t, spot);
+    await settle();
+    t.time.frame();
+    const shown = bondSpot(t);
+    t.live.escape();
+    // The double bond is still on the screen: a click on it must not be what makes it double again.
+    clickAt(t, shown);
+    open();
+    await idle(t);
+    expect(stub.orderCalls).toHaveLength(1);
+    expect(stub.growCalls).toHaveLength(0);
+    expect(orders(t)).toBe(0);
+    // Once the model is painted again, the same spot is read as ever.
+    clickAt(t, bondSpot(t));
+    await until(t, () => orders(t) === 1);
+  }, 60_000);
+
+  it("lights a bond by its atoms' names when the record holds them in another order than the drawing", async () => {
+    const t = await setup();
+    storeSwapped(t);
+    t.w.sync();
+    await idle(t, 5);
+    // The record is b, a, c: its atoms 0 and 2 are the bond b-c.
+    const spot = bondSpot(t, 0, 2);
+    expect(t.host.hit(pointer(spot.x, spot.y))?.bondId).toBe("bc");
+    t.live.hoverAt(pointer(spot.x, spot.y));
+    t.time.frame();
+    expect(t.drawing.last()!.edit?.bond).toEqual({ from: atom(t, 0), to: atom(t, 2), lit: true });
+  }, 60_000);
+
+  it.each(["from another bond", "beside the model"] as const)("lets a drag %s do nothing while an edit's picture is on the screen", async from => {
+    const t = await setup();
+    const open = pictureOrders();
+    clickAt(t, bondSpot(t));
+    await settle();
+    t.time.frame();
+    const at = from === "from another bond" ? bondSpot(t, 1, 2) : emptySpot(t);
+    const rotation = () => (t.live as unknown as { model: { place: { rotation: unknown } } }).model.place.rotation;
+    const before = rotation();
+    expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+    t.live.move(pointer(at.x + 30, at.y + 12));
+    t.live.move(pointer(at.x + 40, at.y + 20));
+    expect(rotation()).toEqual(before);
+    t.live.release(1, false, pointer(at.x + 40, at.y + 20));
+    open();
+    await until(t, () => orders(t) === 1);
+    t.w.sync();
+    await idle(t);
+    expect(turns(t)).toBe(0);
+    // With the model back, the same drag turns it.
+    const again = emptySpot(t);
+    expect(t.live.press(pointer(again.x, again.y))).toBe("held");
+    t.live.move(pointer(again.x + 30, again.y + 12));
+    t.live.release(1);
+    expect(turns(t)).toBe(1);
+  }, 60_000);
+
+  it("reaches the edit with the Bond tool where the model's own pulls can't work", async () => {
+    const t = await setup();
+    (t.live as unknown as { pullRefused: string }).pullRefused = "the engine can't take this molecule";
+    clickAt(t, bondSpot(t));
+    await until(t, () => orders(t) === 1);
+    t.w.sync();
+    await idle(t, 5);
+    (t.live as unknown as { pullRefused: string }).pullRefused = "the engine can't take this molecule";
+    click(t, 2);
+    await until(t, () => adds(t) === 1);
+  }, 60_000);
+
+  /** The bond ab raised by a finger, its ends moved 1.5 Å away from where they were tapped; where. */
+  async function tapped() {
+    const t = await setup();
+    stub.setBondOrder = async input => stub.raise({ ...input, onStart: undefined }, { moved: [0, 1], by: [0, 1.5, 0], settleOn: true });
+    const spot = bondSpot(t);
+    const tap = async () => {
+      expect(t.live.press(finger(spot))).toBe("held");
+      t.live.release(1, false, finger(spot));
+    };
+    await tap();
+    await until(t, () => orders(t) === 1);
+    t.w.sync();
+    await idle(t, 5);
+    return { t, spot, tap, hit: () => t.host.hit(finger(spot))?.bondId };
+  }
+
+  it("goes single, double, triple, single for taps that wait for each edit, the shape settled away each time", async () => {
+    const { t, tap } = await tapped();
+    for (const k of [2, 3]) {
+      await tap();
+      await until(t, () => orders(t) === k);
+      t.w.sync();
+      await idle(t, 5);
+    }
+    expect(stub.orderCalls.map(call => call.bondId)).toEqual(["ab", "ab", "ab"]);
+    expect(t.w.molecule().bonds[0]!.order).toBe("single");
+    expect(stub.growCalls).toHaveLength(0);
+  }, 60_000);
+
+  it.each([
+    ["the model is moved by a finger on its box", (t: T) => {
+      t.live.setSelected(true);
+      t.time.frame();
+      const box = t.live.box()!;
+      const edge = finger({ x: box.x, y: box.y + box.height / 2 });
+      expect(t.live.hitTest(edge)).toBe("outline");
+      t.live.press(edge);
+      t.live.move({ ...edge, x: edge.x + 9, y: edge.y + 9 });
+      t.live.release(1);
+    }],
+    ["the model is scaled", (t: T) => t.live.setSize(1.3)],
+    ["the model is drawn with other hydrogens", (t: T) => t.live.setSetting("hydrogens", "all")],
+    ["the zoom changes", () => { zoom = 1.1; }],
+    ["Esc is pressed", (t: T) => { t.live.escape(); }],
+    // Redo brings the same shape back: only the changes themselves can have ended it.
+    ["Undo and Redo change the document", (t: T) => { t.w.undo(); t.w.sync(); t.time.frame(); t.w.redo(); t.w.sync(); }],
+    ["the drawing is moved on the page", (t: T) => {
+      const molecule = t.w.molecule();
+      t.w.write(replaced(t.w.doc, { ...molecule, x: molecule.x + 40, atoms: molecule.atoms.map(each => ({ ...each, x: each.x + 40 })) }), "Move");
+      t.w.sync();
+    }]
+  ] as const)("ends the bond a tap took when %s, with no hover to say so", async (_, change) => {
+    const { t, hit } = await tapped();
+    // The bond has left the spot, and is still what a tap there means.
+    expect(hit()).toBe("ab");
+    change(t);
+    t.time.frame();
+    expect(hit()).toBeUndefined();
+  }, 60_000);
+
+  it("says a refusal of the bond clicked, not of the one lit by then, and that one's words once the pointer moves", async () => {
+    const t = await setup();
+    stub.nextBondOrder = (_molecule, _shape, bondId) =>
+      ({ status: "next", from: "single", order: "double", ...(bondId === "bc" ? { side: "cis" as const } : {}) });
+    const open = pictureOrders(refused);
+    const ab = bondSpot(t);
+    const hover = async (at: { x: number; y: number }) => {
+      t.live.hoverAt(pointer(at.x, at.y));
+      await idle(t, 5);
+    };
+    await hover(ab);
+    clickAt(t, ab);
+    await settle();
+    t.time.frame();
+    const [near, far] = [bondSpot(t, 1, 2, [0.33]), bondSpot(t, 1, 2, [0.67])];
+    await hover(near);
+    open();
+    await idle(t);
+    const refusal = "Can't raise this bond: refused for this test.";
+    expect(t.statuses.at(-1)).toBe(refusal);
+    // A tremble is no move; along the same bond past a click is.
+    await hover({ x: near.x + 0.5, y: near.y });
+    expect(t.statuses.at(-1)).toBe(refusal);
+    expect(Math.hypot(far.x - near.x, far.y - near.y)).toBeGreaterThan(6);
+    await hover(far);
+    expect(t.statuses.at(-1)).toBe("Click for a double bond (cis, as the model shows it).");
+  }, 60_000);
+
+  it("tells a finger at its press what the click will do", async () => {
+    const t = await setup();
+    const spot = bondSpot(t);
+    expect(t.live.press(finger(spot))).toBe("held");
+    t.time.frame();
+    await settle();
+    expect(t.statuses.at(-1)).toBe("Click for a double bond.");
+    expect(stub.orderCalls).toHaveLength(0);
+    t.live.release(1, true);
+  }, 60_000);
+
+  it("orders a bond of a drawing bigger than the page, keeping its center, mirrored or not", async () => {
+    // Wider than the page as it is: stored where it is.
+    const small = await setup({ molecule: chain(4), page: { width: 60, height: 400 }, show: "both" });
+    const places = small.w.molecule().atoms.map(each => [each.x, each.y]);
+    clickAt(small, bondSpot(small));
+    await until(small, () => orders(small) === 1);
+    expect(small.w.molecule().atoms.map(each => [each.x, each.y])).toEqual(places);
+    // Mirrored, it grows taller than the page: its center stays.
+    const t = await setup({ molecule: chain(4), page: { width: 400, height: 130 }, show: "both" });
+    stub.setBondOrder = async input => {
+      const mirrored = { ...input.molecule, height: 165, atoms: input.molecule.atoms.map(each => each.id === "d" ? { ...each, y: 250 } : each) };
+      const result = stub.raise({ ...input, molecule: mirrored });
+      return result.status === "set" ? { ...result, mirrored: { molecule: mirrored, over: ["bc"] } } : result;
+    };
+    const middle = (molecule: MoleculeObject) => [molecule.x + molecule.width / 2, molecule.y + molecule.height / 2];
+    const before = middle(t.w.molecule());
+    clickAt(t, bondSpot(t));
+    await until(t, () => orders(t) === 1);
+    const stored = t.w.molecule();
+    expect(middle(stored)).toEqual(before);
+    const ys = stored.atoms.map(each => each.y);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(250 - 85, 6);
+    expect(Math.max(...ys)).toBeGreaterThan(130);
   }, 60_000);
 });
