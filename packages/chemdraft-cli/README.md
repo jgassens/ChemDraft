@@ -147,6 +147,10 @@ atom (for example, `C1 has unsupported valence 5.`), even when its canvas badge 
 If the structure cannot be parsed, that molecule reports `chemistryStatus: "unverified"` and
 `null` for `canonicalSmiles`, `stereoCenters`, `unspecifiedStereoCenters` and
 `unspecifiedDoubleBonds`; those nulls are not zero counts or verified chemical identity.
+A radical on an atom whose label spells its hydrogens ("CH2" with a radical electron) is also written
+unverified, whether or not the drawing is otherwise sound: the stated hydrogen count cannot be kept beside
+the radical, so no SMILES is written for it. The result carries an `export.smiles_radical_loss` warning
+naming the atom. It is not refused, and its nulls are not a verified answer. A hydrogen count the label cannot have beside its bonds, charge and radicals (a lone "CH3" with two radical electrons) is refused, with no output (exit 1), only when nothing else has flagged the drawing (for example a label read from a file); a typed label is written unverified instead (exit 0). Two cases are always refused, with no output (exit 1): a bond of unknown order, and more than two radical electrons on an atom.
 SMILES-input export commands retain their identity-preserving refusals.
 
 A molecule that was tilted out of the page in the app is drawn as it is on the page. Its `canonicalSmiles`
