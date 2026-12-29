@@ -896,7 +896,12 @@ describe("the floating panels in the demo window", () => {
     expect(panel("core.main")).not.toBeNull();
   });
 
-  it("does not start a drag of the panel, which the rest of the title bar still does", async () => {
+  it.each([true, false])("does not start a drag of the panel in demo=%s, which the rest of the title bar still does", async isDemo => {
+    demo.on = isDemo;
+    if (!isDemo) {
+      window.history.replaceState(null, "", "/");
+      localStorage.removeItem("chemdraft.agentBridge");
+    }
     await mount(createPhase4Document(), "macos", "floating");
     await toggle(molecularInspectorToolsetId);
     const start = place(molecularInspectorToolsetId);
@@ -976,7 +981,7 @@ describe("the floating panels in the demo window", () => {
     expect(place(molecularInspectorToolsetId)[0]).toBe("232px");
   });
 
-  it("is not there in the ordinary build, whose title bar holds only the name", async () => {
+  it("closes ordinary floating toolbars and restores them from the menu", async () => {
     demo.on = false;
     // Without the demo nothing closes the automation bridge, so the address and the stored flag must not open it.
     window.history.replaceState(null, "", "/");
@@ -984,11 +989,17 @@ describe("the floating panels in the demo window", () => {
     await mount(createPhase4Document(), "macos", "floating");
     await toggle(molecularInspectorToolsetId);
     await toggle("core.structure");
-    expect(panels().map(shown => shown.dataset.toolsetId)).toEqual(expect.arrayContaining(["core.main", molecularInspectorToolsetId, "core.structure"]));
-    expect(container.querySelector(".web-demo-palette-close")).toBeNull();
-    for (const shown of panels()) {
-      const bar = shown.querySelector(".palette-title")!;
-      expect([...bar.children].map(child => child.className), shown.dataset.toolsetId).toEqual(["palette-title-label"]);
+    expect(panels().find(p => p.dataset.toolsetId === "core.main")!.querySelector("button.web-palette-close")).toBeNull();
+    for (const shown of panels().filter(p => p.dataset.toolsetId !== "core.main")) {
+      const id = shown.dataset.toolsetId!;
+      const button = shown.querySelector<HTMLButtonElement>("button.web-palette-close");
+      expect(button, id).not.toBeNull();
+      const others = panels().map(p => p.dataset.toolsetId).filter(other => other !== id);
+      await act(async () => button!.click());
+      expect(panels().some(p => p.dataset.toolsetId === id)).toBe(false);
+      expect(panels().map(p => p.dataset.toolsetId)).toEqual(others);
+      await toggle(id);
+      expect(panels().some(p => p.dataset.toolsetId === id)).toBe(true);
     }
   });
 });
