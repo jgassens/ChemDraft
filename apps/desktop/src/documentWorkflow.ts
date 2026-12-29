@@ -132,6 +132,7 @@ import {
   adoptDerivedDocument,
   toEngineDocument,
   copyNativeObjectExtensions,
+  nativeExtensionObjectScope,
   preservedNativeChemistryValues,
   readDocument,
   serializeDocument,
@@ -29225,11 +29226,9 @@ function reservedForPageMolecules(document: ChemDraftDocument, pageId: string, m
   const objectIds = new Set(molecules.map((molecule) => molecule.id));
   const kept: unknown[] = [];
   for (const extension of document.compatibility?.nativeExtensions ?? []) {
-    const [pages, page, objects, object] = extension.path;
-    const scoped = pages === "pages" && typeof page === "object" && "id" in page
-      && objects === "objects" && typeof object === "object" && "id" in object;
+    const scope = nativeExtensionObjectScope(extension);
     // A field of another page or object is not read; one whose path names no page and object by id is.
-    if (scoped && (page.id !== pageId || !objectIds.has(object.id))) continue;
+    if (scope && (scope.pageId !== pageId || !objectIds.has(scope.objectId))) continue;
     kept.push(extension.path, extension.originalValue, extension.fallbackValue);
   }
   // `reservedPartIds` walks any value, so the kept entries pass as one (a list is read item by item).

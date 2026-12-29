@@ -210,7 +210,7 @@ export {
   type NativeDocumentReadWarning,
   type NativeDocumentWarningCode
 } from "./documentRead";
-export { compareNativeVersions, type NativeDocumentWriteWarning } from "./nativeCompatibilityState";
+export { compareNativeVersions, nativeExtensionObjectScope, type NativeDocumentWriteWarning } from "./nativeCompatibilityState";
 export {
   nextObjectId,
   renumberDuplicatePageObjectIds,
