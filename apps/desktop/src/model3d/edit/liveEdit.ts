@@ -8,8 +8,8 @@
  * storing its own record (a settled pull, a turn) is no such change to a press or a queued click.
  */
 import {
-  attachModel3d, model3dDrawingCenter, moleculeBeforeTilt, readModel3d, withoutModel3d, type ChemDraftDocument, type Model3dReadonly,
-  type Model3dRecordV1, type MoleculeObject
+  attachModel3d, model3dDrawingCenter, moleculeBeforeTilt, readModel3d, withModel3d, withoutModel3d, type ChemDraftDocument,
+  type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import type { Model3DLayout, Model3DProjection } from "@chemdraft/layout-engine/model3d";
 import { moveDocumentObject } from "../../documentWorkflow";
@@ -106,7 +106,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private waiting?: Waiting;
   /** The document the edits held, running and queued belong to: the one at the press, or the one an edit stored. */
   private base?: ChemDraftDocument;
-  /** The newest of the model's own records seen in the document. */
+  /** The newest of the model's own records that was seen in the document, or was handed out before this editor. */
   private seenStored?: Model3dReadonly<Model3dRecordV1>;
   private queue: Click[] = [];
   /**
@@ -118,6 +118,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private disposed = false;
 
   constructor(private readonly host: LiveModel3dEditHost, private readonly options: LiveEditOptions) {
+    // An earlier record is on its way only while the document holds it: undone before the page drew it, it never comes.
+    this.seenStored = host.unsaved();
     // The editor appeared on a model: a spare engine may be made after the frame, for the first edit.
     this.wantSpare();
   }
@@ -199,7 +201,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
       this.giveUp();
       return;
     }
-    if (document === this.base) return;
+    // With nothing held or queued nothing is compared: the next press takes `base` anew.
+    if (document === this.base || (!this.held && !this.busy())) return;
     if (!this.job && this.onlySaved(document)) {
       // A press and queued clicks go on from what was stored. A drag's picture is of the shape before: the drag goes.
       if (this.held?.dragged) {
@@ -211,16 +214,20 @@ export class LiveEdit3d implements LiveModel3dEditor {
       return;
     }
     // Undo, Esc or any other change: what is held, running or queued was meant for the document before. No words.
-    if (this.held || this.busy()) this.cancel();
+    this.cancel();
   }
 
   /** `document` is `base` with the model's newest record stored in its molecule, and nothing else changed. */
   private onlySaved(document: ChemDraftDocument): boolean {
+    const base = this.base;
     const { id } = this.host.molecule();
-    const molecule = document.pages.flatMap(page => page.objects).find(object => object.id === id);
-    // Every patch stamps the document's time: that alone is no change.
-    return this.base !== undefined && molecule?.type === "molecule" && this.host.savedIn(molecule) &&
-      sameContent({ ...withObject(this.base, molecule), updatedAt: document.updatedAt }, document);
+    const before = base && moleculeIn(base, id);
+    const molecule = moleculeIn(document, id);
+    if (!base || !before || !molecule || !this.host.savedIn(molecule)) return false;
+    // Of the molecule only the record may differ. Every patch stamps the document's time: that alone is no change.
+    return sameContent(withModel3d(before, this.host.unsaved()!), molecule) && othersAsBefore(base, document, id) &&
+      sameFields(base, document, ["pages", "updatedAt"]) &&
+      base.pages.every((page, p) => page === document.pages[p] || sameFields(page, document.pages[p]!, ["objects"]));
   }
 
   hover(pointer: LiveModel3dPointer | undefined): void {
@@ -332,7 +339,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   /**
    * The model's own record is still on its way to the molecule: put off by the window, or stored and not drawn yet. One
-   * seen in the document and gone again (an Undo before the page drew it) never comes.
+   * seen in the document and gone again (an Undo before the page drew it) never comes, nor is one from before this
+   * editor waited for unless the document holds it.
    */
   private comingBack(): boolean {
     const unsaved = this.host.unsaved();
@@ -869,10 +877,20 @@ function othersAsBefore(before: ChemDraftDocument, after: ChemDraftDocument, id:
   });
 }
 
+/** The same content in every field but `skip`. */
+function sameFields(a: object, b: object, skip: readonly string[]): boolean {
+  return Object.keys({ ...a, ...b }).every(key => skip.includes(key) || sameContent(Reflect.get(a, key), Reflect.get(b, key)));
+}
+
+function moleculeIn(document: ChemDraftDocument, id: string): MoleculeObject | undefined {
+  const found = document.pages.flatMap(page => page.objects).find(object => object.id === id);
+  return found?.type === "molecule" ? found : undefined;
+}
+
 /** The molecule `id` in `document` holds `record`. */
 function holdsRecord(document: ChemDraftDocument, id: string, record: Model3dReadonly<Model3dRecordV1>): boolean {
-  const molecule = document.pages.flatMap(page => page.objects).find(object => object.id === id);
-  if (molecule?.type !== "molecule") return false;
+  const molecule = moleculeIn(document, id);
+  if (!molecule) return false;
   const read = readModel3d(molecule);
   return read.status === "current" && sameRecord(read.model, record);
 }
