@@ -1,14 +1,19 @@
-import { createEmptyDocument, type DocumentPage } from "@chemdraft/chem-core";
+import { createEmptyDocument, type DocumentPage, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   atomLabelRunClipShapes,
+  nativeAtomLabelReading,
+  nativeElementFromAtomLabel,
   planMoleculeAtomLabels,
   planPageSvgRender,
+  splitDrawnAtomLabelCharge,
+  type AtomLabelLayoutRun,
+  type AtomLabelPlan,
   type LayoutBounds,
   type LayoutPoint,
   type PageSvgElementFragment,
   type PageSvgFragment
 } from "@chemdraft/layout-engine";
-import type { DrawingCase } from "./cases";
+import type { BondKind, DrawingCase } from "./cases";
 
 export const POINTS_PER_UNIT = 72 / 96;
 const EPSILON = 1e-8;
@@ -167,6 +172,33 @@ function assertFinalLabelsMatch(drawingCase: DrawingCase, planElements: readonly
   }
 }
 
+/**
+ * Whether the app clips this label's bond against its brackets' own ink (`atomLabelRunClipShapes(..., bracketInk)`):
+ * layout-engine's private `isCentredUnreadLabel`, as `bondLineSegments` applies it, restated here because it is not
+ * exported. That path turns bracket ink on for a label the program does not read as a group ("N(CH3)2", "CONH2"),
+ * centred on its atom, with one bond that is not level (`Math.abs(unit.y) < 1e-3` is "level"). Its font conditions
+ * (regular upright sans-serif) are left out: `atomLabelRunClipShapes` uses glyph ink, and so bracket ink, only under
+ * those same conditions. The same reading is applied to every run, the charge sign's too: bracket ink changes only
+ * "(" and ")" (`atomLabelGlyphInkShapes`), which a sign run never holds.
+ */
+function centredUnreadLabel(molecule: MoleculeObject, plan: AtomLabelPlan): boolean {
+  const atom = plan.atom;
+  const own = molecule.bonds.filter((bond) => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
+  if (own.length !== 1) return false;
+  const otherId = own[0]!.fromAtomId === atom.id ? own[0]!.toAtomId : own[0]!.fromAtomId;
+  const other = molecule.atoms.find((candidate) => candidate.id === otherId);
+  if (!other) return false;
+  const full = Math.hypot(other.x - atom.x, other.y - atom.y);
+  if (full === 0 || Math.abs((other.y - atom.y) / full) < 1e-3) return false;
+  if (!plan.layout.runs.some((run) => run.script === "normal" && run.textAnchor === "middle" && run.x === 0)) return false;
+  if (nativeElementFromAtomLabel(atom.element)) return false;
+  const { kind } = nativeAtomLabelReading(splitDrawnAtomLabelCharge(atom.element.trim() || "C").body, {
+    bonded: true, typed: atom.labelLiteral === true, labelAsGroup: atom.labelAsGroup === true,
+    schemeAbbreviation: atom.schemeAbbreviation
+  });
+  return kind === "formula" || kind === "unrecognized";
+}
+
 interface Ink {
   readonly bondLines: ReadonlyMap<string, Line[]>;
   readonly bondPolygons: ReadonlyMap<string, LayoutPoint[][]>;
@@ -175,14 +207,21 @@ interface Ink {
   readonly capsules: readonly Capsule[];
 }
 
-function collectInk(drawingCase: DrawingCase, page: DocumentPage): { fragments: PageSvgElementFragment[]; ink: Ink } {
-  const roots = planPageSvgRender({ ...page, objects: [...drawingCase.objects] }).fragments;
-  const fragments = roots.flatMap(elements);
+function planFragments(drawingCase: DrawingCase, page: DocumentPage): { roots: PageSvgElementFragment[]; fragments: PageSvgElementFragment[] } {
+  const roots = planPageSvgRender({ ...page, objects: [...drawingCase.objects] }).fragments
+    .filter((fragment): fragment is PageSvgElementFragment => fragment.kind === "element");
+  return { roots, fragments: roots.flatMap(elements) };
+}
+
+function collectInk(drawingCase: DrawingCase, page: DocumentPage, options: MeasureOptions): { fragments: PageSvgElementFragment[]; ink: Ink } {
+  const { roots, fragments } = planFragments(drawingCase, page);
   assertFinalLabelsMatch(drawingCase, fragments);
   const boxes: LayoutBounds[] = [];
   for (const label of planMoleculeAtomLabels(drawingCase.molecule)) {
-    // The plan's glyph-ink boxes (or its run box where glyph metrics are unavailable), translated to the page.
-    const shapes = atomLabelRunClipShapes(label.layout.runs, label.drawingStyle) ?? [{ box: label.layout.bounds, round: false }];
+    // The plan's glyph-ink boxes (or its run box where glyph metrics are unavailable), translated to the page, with
+    // brackets clipped at their own ink exactly where the app's bond shortening clips them so (`centredUnreadLabel`).
+    const bracketInk = centredUnreadLabel(drawingCase.molecule, label);
+    const shapes = atomLabelRunClipShapes(label.layout.runs, label.drawingStyle, bracketInk) ?? [{ box: label.layout.bounds, round: false }];
     boxes.push(...shapes.map((shape) => ({
       ...shape.box, x: shape.box.x + label.anchor.x, y: shape.box.y + label.anchor.y
     })));
@@ -208,7 +247,7 @@ function collectInk(drawingCase: DrawingCase, page: DocumentPage): { fragments: 
       bondPolygons.set(ownBond!, own);
     }
     const markKind = fragment.attrs["data-mark-kind"];
-    if (markKind === "charge" || markKind === "radical-dot") {
+    if (options.markOcclusion && (markKind === "charge" || markKind === "radical-dot")) {
       if (fragment.tag === "circle") {
         circles.push({ centre: { x: Number(fragment.attrs.cx), y: Number(fragment.attrs.cy) }, radius: Number(fragment.attrs.r) });
       } else if (fragment.tag === "line") {
@@ -271,10 +310,19 @@ function measureBond(drawingCase: DrawingCase, bondId: string, ink: Ink): BondMe
   };
 }
 
-export function measureCases(cases: readonly DrawingCase[]): BondMeasurement[] {
-  const page = createEmptyDocument({ title: "bond visibility baseline", now: "2026-12-28T00:00:00.000Z" }).pages[0]!;
+export interface MeasureOptions {
+  /** Off only to prove the separate-mark fixtures depend on it (the test's mark occlusion check). */
+  readonly markOcclusion: boolean;
+}
+
+function baselinePage(): DocumentPage {
+  return createEmptyDocument({ title: "bond visibility baseline", now: "2026-12-28T00:00:00.000Z" }).pages[0]!;
+}
+
+export function measureCases(cases: readonly DrawingCase[], options: MeasureOptions = { markOcclusion: true }): BondMeasurement[] {
+  const page = baselinePage();
   return cases.flatMap((item) => {
-    const { fragments, ink } = collectInk(item, page);
+    const { fragments, ink } = collectInk(item, page, options);
     return item.molecule.bonds.map((bond) => {
       const measurement = measureBond(item, bond.id, ink);
       if (!(measurement.drawnPt > 0) || measurement.visiblePt < -1e-6 || measurement.visiblePt > measurement.drawnPt + 1e-6
@@ -284,4 +332,53 @@ export function measureCases(cases: readonly DrawingCase[]): BondMeasurement[] {
       return measurement;
     });
   });
+}
+
+/** What a fixture actually renders in the final page plan, in the terms of its `FixtureExpectation`. */
+export interface RenderedFixture {
+  /** Each drawn atom label in run notation, by atom id. */
+  readonly labels: Readonly<Record<string, string>>;
+  /** Each bond's drawn kind, or a description of ink that is none of the kinds. */
+  readonly bonds: Readonly<Record<string, BondKind | string>>;
+  readonly marks: { readonly charge: number; readonly radical: number };
+}
+
+/** A label's runs as `FixtureExpectation.label` writes them: "H_{3}N^{+}". */
+export function runNotation(runs: readonly Pick<AtomLabelLayoutRun, "text" | "script">[]): string {
+  return runs.map((run) => run.script === "subscript" ? `_{${run.text}}` : run.script === "superscript" ? `^{${run.text}}` : run.text).join("");
+}
+
+function drawnBondKind(bondId: string, fragments: readonly PageSvgElementFragment[]): BondKind | string {
+  const own = fragments.filter((fragment) => fragment.attrs["data-bond-id"] === bondId
+    && String(fragment.attrs.class ?? "").split(/\s+/).includes("native-bond-line"));
+  const order = new Set(own.map((fragment) => String(fragment.attrs["data-bond-order"])));
+  const style = new Set(own.map((fragment) => String(fragment.attrs["data-bond-style"] ?? "")));
+  const lines = own.filter((fragment) => fragment.tag === "line");
+  const segments = lines.map((fragment) => String(fragment.attrs["data-bond-segment"])).sort().join(",");
+  const polygons = own.filter((fragment) => fragment.tag === "polygon");
+  const arrowheads = polygons.filter((fragment) => String(fragment.attrs.class).includes("native-bond-dative-arrowhead"));
+  const hashBars = own.filter((fragment) => fragment.tag === "g")
+    .flatMap((group) => group.children.flatMap(elements))
+    .filter((fragment) => fragment.tag === "line" && String(fragment.attrs.class ?? "").includes("native-bond-hash"));
+  const one = (values: Set<string>, value: string) => values.size === 1 && values.has(value);
+  if (one(order, "single") && one(style, "") && segments === "primary" && polygons.length === 0) return "single";
+  if (one(order, "double") && one(style, "") && segments === "primary,secondary" && polygons.length === 0) return "double";
+  if (one(order, "triple") && one(style, "") && segments === "outer,outer,primary" && polygons.length === 0) return "triple";
+  if (one(order, "single") && one(style, "wedge") && lines.length === 0 && polygons.length === 1) return "wedge";
+  if (one(order, "single") && one(style, "hashed") && hashBars.length >= 2 && polygons.length === 0) return "hash";
+  if (one(order, "single") && one(style, "dashed") && segments === "primary" && arrowheads.length === 1 && polygons.length === 1
+    && own.every((fragment) => fragment.attrs["data-dative-arrow"] === "true")) return "dative";
+  return `unrecognized: order ${[...order].join("/")}, style ${[...style].join("/") || "none"}, lines ${segments || "none"}, `
+    + `polygons ${polygons.length} (arrowheads ${arrowheads.length}), hash bars ${hashBars.length}`;
+}
+
+export function renderedFixture(drawingCase: DrawingCase): RenderedFixture {
+  const { fragments } = planFragments(drawingCase, baselinePage());
+  assertFinalLabelsMatch(drawingCase, fragments);
+  const labels = Object.fromEntries(planMoleculeAtomLabels(drawingCase.molecule)
+    .map((plan) => [plan.atom.id, runNotation(plan.layout.runs)]));
+  const bonds = Object.fromEntries(drawingCase.molecule.bonds.map((bond) => [bond.id, drawnBondKind(bond.id, fragments)]));
+  const marksOf = (kind: string) => new Set(fragments.filter((fragment) => fragment.attrs["data-mark-kind"] === kind)
+    .map((fragment) => String(fragment.attrs["data-object-id"]))).size;
+  return { labels, bonds, marks: { charge: marksOf("charge"), radical: marksOf("radical-dot") } };
 }
