@@ -373,10 +373,13 @@ describe("a living atom keeps its records when molecules are joined", () => {
     }
     const [, part, other] = moleculesOf(both), before = marks(other!);
     const { document: joined, molecule } = join(both, part!, other!);
-    // The joined atoms get the very ids they had in the molecule the part was copied from.
+    // The joined atoms skip every id either molecule names, the absorbed molecule's own atom_002 and atom_003 included
+    // (they were the very ids these atoms had), so they follow on atom_004 and atom_005.
     const [group, chlorine] = molecule.atoms.slice(1);
-    expect([group!.id, chlorine!.id]).toEqual([atom(document, "CONH").id, atom(document, "Cl").id]);
-    expect(recordsOf(molecule)).toEqual(recordsOf(other!));
+    expect([group!.id, chlorine!.id]).toEqual(["atom_004", "atom_005"]);
+    expect(other!.atoms.map(({ id }) => id)).toEqual([atom(document, "CONH").id, atom(document, "Cl").id]);
+    // The record is the absorbed molecule's, now naming the group on its new id.
+    expect(recordsOf(molecule)).toEqual(recordsOf(other!).map((record) => ({ ...record, atomIds: [group!.id] })));
     expectTwoGroups(joined, molecule, 1);
     expect(marks(molecule).stereo).toEqual({ [chlorine!.id]: before.stereo[other!.atoms[1]!.id] });
     expect(marks(molecule).atomColors).toEqual(Object.fromEntries(molecule.atoms.map(({ id }) => [id, RED])));

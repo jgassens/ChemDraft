@@ -3,8 +3,9 @@ import {
   applyPatch, createEmptyDocument, serializeDocument, type ChemDraftDocument, type MoleculeAtom, type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
-  applyFreeformSingleBondToolAtPoint, applyNativeMoleculePartsDelete, commitNativeAtomLabelTarget, nativeSingleBondHotkeyAtAtomTarget,
-  normalizeCommittedDocument, openNativeDocument
+  applyEditorSaveResultWithLabelWarnings, applyFreeformSingleBondToolAtPoint, applyNativeMoleculePartsDelete, commitNativeAtomLabelTarget,
+  EDITOR_SAVE_UNMAPPABLE_REFUSAL, nativeRingHotkeyAttachAtAtomTarget, nativeSingleBondHotkeyAtAtomTarget, normalizeCommittedDocument,
+  openNativeDocument, selectDocumentObject
 } from "./documentWorkflow";
 
 /**
@@ -56,8 +57,18 @@ describe("a number of a deleted part is not given to a new atom or bond while a 
     const deleted = normalizeCommittedDocument(applyNativeMoleculePartsDelete(document, { objectId: "m", atomIds: ["atom_003"], bondIds: [] }));
     expect(idsOf(moleculeOf(deleted))).toEqual({ atoms: ["atom_001", "atom_002"], bonds: ["bond_001"] });
 
+    // The plugin's records are not ones deletion cleans: they survive it, still naming the deleted atom and bond.
+    const surviving = moleculeOf(deleted).compatibility!.unknown as Record<string, Record<string, string>>;
+    expect(surviving.pluginNotesByAtomId).toEqual({ atom_003: "kept for the plugin" });
+    expect(surviving.pluginNotesByBondId).toEqual({ bond_002: "kept too" });
+
     const grown = grow(deleted, "atom_002", { x: 20, y: -20 });
     const after = moleculeOf(grown);
+    // Counting from the two atoms alive would give atom_003 and bond_002: the surviving records hold them, so the next free are these.
+    expect(idsOf(after)).toEqual({ atoms: ["atom_001", "atom_002", "atom_004"], bonds: ["bond_001", "bond_003"] });
+    expect(after.bonds.map(({ id, fromAtomId, toAtomId }) => [id, fromAtomId, toAtomId])).toEqual([
+      ["bond_001", "atom_001", "atom_002"], ["bond_003", "atom_002", "atom_004"]
+    ]);
     expect(after.atoms).toHaveLength(3);
     const added = after.atoms.find(({ id }) => !["atom_001", "atom_002"].includes(id))!;
     const addedBond = after.bonds.find(({ id }) => id !== "bond_001")!;
@@ -68,6 +79,20 @@ describe("a number of a deleted part is not given to a new atom or bond while a 
     expect(after.chemistry?.stereochemistry ?? []).not.toContain(`${added.id}:R`);
     // The plugin's records are still under the numbers they were written for.
     expect((after.compatibility!.unknown as Record<string, Record<string, string>>).pluginNotesByAtomId).toEqual({ atom_003: "kept for the plugin" });
+  });
+
+  it("with no surviving record naming it, the number of a deleted atom is free again", () => {
+    // The control of the test above: deletion cleans the colour, the stereo entry and the bond colour, so nothing holds atom_003.
+    const document = opened([molecule("m", {
+      atoms: [atom("atom_001", 200, 200), atom("atom_002", 230, 200), atom("atom_003", 260, 200)],
+      bonds: [bond("bond_001", "atom_001", "atom_002"), bond("bond_002", "atom_002", "atom_003")],
+      style: { atomLabelColors: { atom_003: "#ff0000" }, bondColors: { bond_002: "#00ff00" } },
+      chemistry: { isotopeLabels: [], stereochemistry: ["atom_003:R"], warnings: [] }
+    })]);
+    const deleted = normalizeCommittedDocument(applyNativeMoleculePartsDelete(document, { objectId: "m", atomIds: ["atom_003"], bondIds: [] }));
+    expect(idsOf(moleculeOf(grow(deleted, "atom_002", { x: 20, y: -20 })))).toEqual({
+      atoms: ["atom_001", "atom_002", "atom_003"], bonds: ["bond_001", "bond_002"]
+    });
   });
 
   it("a newer-version field naming atom_003, with only atom_001 and atom_002 alive: a new atom gets atom_004", () => {
@@ -94,11 +119,45 @@ describe("a number of a deleted part is not given to a new atom or bond while a 
     const joined = applyFreeformSingleBondToolAtPoint(document, "host", "atom_002", { x: 300, y: 200 });
     const molecules = moleculesOf(joined);
     expect(molecules, "the two molecules are one").toHaveLength(1);
-    const ids = idsOf(molecules[0]!);
-    expect(ids.atoms).toHaveLength(4);
+    const joinedMolecule = molecules[0]!;
+    const ids = idsOf(joinedMolecule);
     expect(ids.atoms).not.toContain("atom_003");
     expect(ids.bonds).not.toContain("bond_002");
-    expect(new Set(ids.atoms).size).toBe(4);
+    // The absorbed atoms (at x 300 and 330) come on atom_004 and atom_005 and its bond on bond_003; the joining bond follows.
+    expect(ids).toEqual({ atoms: ["atom_001", "atom_002", "atom_004", "atom_005"], bonds: ["bond_001", "bond_003", "bond_004"] });
+    expect(new Set(ids.bonds).size).toBe(3);
+    expect(joinedMolecule.bonds.map(({ id, fromAtomId, toAtomId }) => [id, fromAtomId, toAtomId])).toEqual([
+      ["bond_001", "atom_001", "atom_002"], ["bond_003", "atom_004", "atom_005"], ["bond_004", "atom_002", "atom_004"]
+    ]);
+    expect(joinedMolecule.atoms.map(({ id, x }) => [id, x])).toEqual([["atom_001", 200], ["atom_002", 230], ["atom_004", 300], ["atom_005", 330]]);
+  });
+
+  it("joining: a record that names an absorbed atom inside its value still points at that atom, not at the atom it is kept for", () => {
+    // The host holds a note under atom_003. The absorbed molecule has atom_001 and atom_004 (no atom_002, no atom_003), and a
+    // plugin's link kept for atom_001 names atom_004 as its partner. The style merger renames the link's key, never the
+    // id inside its value, so no joined atom may take the number atom_004: the record would then point at itself.
+    const document = opened([
+      molecule("host", { compatibility: { warnings: [], unknown: { pluginNotesByAtomId: { atom_003: "kept for the plugin" } } } }),
+      molecule("other", {
+        atoms: [atom("atom_001", 300, 200), atom("atom_004", 330, 200)], bonds: [bond("bond_001", "atom_001", "atom_004")],
+        style: { pluginLinksByAtomId: { atom_001: { partnerAtomId: "atom_004" } } }
+      })
+    ]);
+    expect(moleculeOf(document, "other").style.pluginLinksByAtomId, "the file keeps the link").toEqual({ atom_001: { partnerAtomId: "atom_004" } });
+    const joined = applyFreeformSingleBondToolAtPoint(document, "host", "atom_002", { x: 300, y: 200 });
+    expect(moleculesOf(joined), "the two molecules are one").toHaveLength(1);
+    const after = moleculeOf(joined);
+    // atom_003 (the host's note) and atom_004 (the absorbed atom, and the link's value) are both skipped.
+    expect(after.atoms.map(({ id, x }) => [id, x])).toEqual([["atom_001", 200], ["atom_002", 230], ["atom_005", 300], ["atom_006", 330]]);
+    const links = after.style.pluginLinksByAtomId as Record<string, { partnerAtomId: string }>;
+    // The link moved with the atom that was atom_001 (now atom_005 at x 300) ...
+    expect(Object.keys(links)).toEqual(["atom_005"]);
+    // ... and still names the number it named: no atom of the molecule is atom_004, so it names no atom, least of all its own.
+    expect(links.atom_005!.partnerAtomId).toBe("atom_004");
+    expect(after.atoms.map(({ id }) => id)).not.toContain("atom_004");
+    expect(after.bonds.map(({ id, fromAtomId, toAtomId }) => [id, fromAtomId, toAtomId])).toEqual([
+      ["bond_001", "atom_001", "atom_002"], ["bond_002", "atom_005", "atom_006"], ["bond_003", "atom_002", "atom_005"]
+    ]);
   });
 
   it("the page-wide path (a chlorine typed on a carbon with two bonds) skips ids reserved by any molecule on the page", () => {
@@ -110,15 +169,122 @@ describe("a number of a deleted part is not given to a new atom or bond while a 
       }),
       molecule("second", {
         atoms: [atom("atom_001", 400, 400), atom("atom_002", 430, 400)], bonds: [bond("bond_001", "atom_001", "atom_002")],
-        compatibility: { warnings: [], unknown: { pluginNotesByAtomId: { atom_006: "kept for the plugin" }, pluginNotesByBondId: { bond_004: "kept too" } } }
+        compatibility: { warnings: [], unknown: {
+          pluginNotesByAtomId: { atom_006: "a", atom_007: "b", atom_008: "c" }, pluginNotesByBondId: { bond_004: "d", bond_005: "e" } } }
       })
     ]);
     const typed = commitNativeAtomLabelTarget(document, atomTarget(document, "atom_002", "first"), "Cl", { replaceElement: true });
     const after = moleculeOf(typed.document, "first");
     expect(after.atoms.length, JSON.stringify([typed.message, typed.refusal])).toBe(4);
-    const added = after.atoms.find(({ id }) => !["atom_001", "atom_002", "atom_003"].includes(id))!;
-    const addedBond = after.bonds.find(({ id }) => !["bond_001", "bond_002"].includes(id))!;
-    expect(added.id).not.toBe("atom_006");
-    expect(addedBond.id).not.toBe("bond_004");
+    // Three atom numbers and two bond numbers are held by the second molecule's records: the first free are atom_009 and bond_006.
+    expect(idsOf(after)).toEqual({ atoms: ["atom_001", "atom_002", "atom_003", "atom_009"], bonds: ["bond_001", "bond_002", "bond_006"] });
+    expect(after.bonds.at(-1)).toMatchObject({ fromAtomId: "atom_002", toAtomId: "atom_009" });
+  });
+
+  it("the page-wide path also skips what a newer-version field of any molecule on the page names", () => {
+    // The field is kept by the document outside the first molecule; the second one holds three atom numbers itself.
+    const document = opened([
+      molecule("first", {
+        atoms: [atom("atom_001", 100, 100), atom("atom_002", 130, 100), atom("atom_003", 160, 100)],
+        bonds: [bond("bond_001", "atom_001", "atom_002"), bond("bond_002", "atom_002", "atom_003")]
+      }),
+      molecule("second", {
+        atoms: [atom("atom_001", 400, 400), atom("atom_002", 430, 400)], bonds: [bond("bond_001", "atom_001", "atom_002")],
+        compatibility: { warnings: [], unknown: { pluginNotesByAtomId: { atom_006: "a", atom_007: "b", atom_008: "c" } } }
+      })
+    ], { futureAtomNotes: { atom_009: "a note", bond_004: "another" } });
+    expect(document.compatibility.nativeExtensions).toHaveLength(1);
+    const typed = commitNativeAtomLabelTarget(document, atomTarget(document, "atom_002", "first"), "Cl", { replaceElement: true });
+    const after = moleculeOf(typed.document, "first");
+    expect(idsOf(after)).toEqual({ atoms: ["atom_001", "atom_002", "atom_003", "atom_010"], bonds: ["bond_001", "bond_002", "bond_005"] });
+  });
+
+  it("a ring attached to an atom skips the numbers a record names", () => {
+    // Four atoms alive, atom_005 to atom_007 named by a plugin's note: the five new ring atoms follow on atom_008 ... atom_012.
+    const document = opened([molecule("m", {
+      atoms: [atom("atom_001", 200, 200), atom("atom_002", 230, 200), atom("atom_003", 260, 200), atom("atom_004", 290, 200)],
+      bonds: [bond("bond_001", "atom_001", "atom_002"), bond("bond_002", "atom_002", "atom_003"), bond("bond_003", "atom_003", "atom_004")],
+      compatibility: { warnings: [], unknown: { pluginNotesByAtomId: { atom_005: "a", atom_006: "b", atom_007: "c" }, pluginNotesByBondId: { bond_004: "d" } } }
+    })]);
+    const result = nativeRingHotkeyAttachAtAtomTarget(document, atomTarget(document, "atom_004", "m"), "cyclopentane");
+    expect(result.refusal).toBeUndefined();
+    const after = idsOf(moleculeOf(result.document, "m"));
+    expect(after.atoms).toEqual(["atom_001", "atom_002", "atom_003", "atom_004", "atom_008", "atom_009", "atom_010", "atom_011"]);
+    expect(after.bonds).toEqual(["bond_001", "bond_002", "bond_003", "bond_005", "bond_006", "bond_007", "bond_008", "bond_009"]);
+  });
+});
+
+/** A V3000 molfile of a chain of `count` carbons, as the structure editor returns one. */
+const chainV3000 = (count: number, extra: { bonds?: string[]; atoms?: string[] } = {}): string => [
+  "", "  ChemDraft", "", "  0  0  0     0  0            999 V3000", "M  V30 BEGIN CTAB", `M  V30 COUNTS ${count} ${count - 1} 0 0 0`, "M  V30 BEGIN ATOM",
+  ...(extra.atoms ?? Array.from({ length: count }, (_, index) => `M  V30 ${index + 1} C ${(index * 1.5).toFixed(4)} 0.0000 0.0000 0`)),
+  "M  V30 END ATOM", "M  V30 BEGIN BOND",
+  ...(extra.bonds ?? Array.from({ length: count - 1 }, (_, index) => `M  V30 ${index + 1} 1 ${index + 1} ${index + 2}`)),
+  "M  V30 END BOND", "M  V30 END CTAB", "M  END"
+].join("\n");
+
+describe("a structure-editor save never gives two atoms or two bonds one id, or bonds an atom to itself", () => {
+  /** After a join: atoms 001, 002, 004, 005 and bonds 001, 003, 004, with the numbers of 003 and 002 skipped. */
+  const joinedChain = () => {
+    const document = opened([molecule("m", {
+      atoms: [atom("atom_001", 200, 200), atom("atom_002", 230, 200), atom("atom_004", 260, 200), atom("atom_005", 290, 200)],
+      bonds: [bond("bond_001", "atom_001", "atom_002"), bond("bond_003", "atom_002", "atom_004"), bond("bond_004", "atom_004", "atom_005")]
+    })]);
+    return selectDocumentObject(document, "m");
+  };
+  const save = (document: ChemDraftDocument, structure: string) =>
+    applyEditorSaveResultWithLabelWarnings(document, { object: { ...moleculeOf(document, "m"), structureFormat: "molfile-v3000", structure }, warnings: [] });
+  const endpoints = (one: MoleculeObject) => one.bonds.map(({ id, fromAtomId, toAtomId }) => [id, fromAtomId, toAtomId]);
+
+  it("a five-carbon chain saved over the four-atom molecule: the added atom and bond take new numbers", () => {
+    const document = joinedChain();
+    const applied = save(document, chainV3000(5));
+    expect(applied.refusal).toBeUndefined();
+    const after = moleculeOf(applied.document, "m");
+    // The four entries the save keeps keep their ids by position; the fifth atom and the fourth bond are numbered fresh.
+    expect(idsOf(after)).toEqual({ atoms: ["atom_001", "atom_002", "atom_004", "atom_005", "atom_006"], bonds: ["bond_001", "bond_003", "bond_004", "bond_005"] });
+    expect(endpoints(after)).toEqual([
+      ["bond_001", "atom_001", "atom_002"], ["bond_003", "atom_002", "atom_004"], ["bond_004", "atom_004", "atom_005"], ["bond_005", "atom_005", "atom_006"]
+    ]);
+  });
+
+  it("a record that names the next number is skipped by the added atom too", () => {
+    const base = joinedChain();
+    const document = applyPatch(base, { op: "updateObject", objectId: "m", changes: {
+      compatibility: { warnings: [], unknown: { pluginNotesByAtomId: { atom_006: "kept" }, pluginNotesByBondId: { bond_005: "kept" } } } } });
+    const after = moleculeOf(save(document, chainV3000(5)).document, "m");
+    expect(idsOf(after)).toEqual({ atoms: ["atom_001", "atom_002", "atom_004", "atom_005", "atom_007"], bonds: ["bond_001", "bond_003", "bond_004", "bond_006"] });
+  });
+
+  it("several added atoms and bonds are numbered in one batch, with no id twice and no atom bonded to itself", () => {
+    const document = joinedChain();
+    const after = moleculeOf(save(document, chainV3000(8)).document, "m");
+    expect(idsOf(after)).toEqual({
+      atoms: ["atom_001", "atom_002", "atom_004", "atom_005", "atom_006", "atom_007", "atom_008", "atom_009"],
+      bonds: ["bond_001", "bond_003", "bond_004", "bond_005", "bond_006", "bond_007", "bond_008"]
+    });
+    expect(new Set(after.atoms.map(({ id }) => id)).size).toBe(after.atoms.length);
+    expect(new Set(after.bonds.map(({ id }) => id)).size).toBe(after.bonds.length);
+    expect(after.bonds.every(({ fromAtomId, toAtomId }) => fromAtomId !== toAtomId)).toBe(true);
+    expect(endpoints(after).slice(3)).toEqual([
+      ["bond_005", "atom_005", "atom_006"], ["bond_006", "atom_006", "atom_007"], ["bond_007", "atom_007", "atom_008"], ["bond_008", "atom_008", "atom_009"]
+    ]);
+  });
+
+  it("a save that is smaller than the molecule leaves no added id and no repeat either", () => {
+    const after = moleculeOf(save(joinedChain(), chainV3000(3)).document, "m");
+    expect(idsOf(after)).toEqual({ atoms: ["atom_001", "atom_002", "atom_004"], bonds: ["bond_001", "bond_003"] });
+  });
+
+  it("a save whose result cannot be mapped safely is refused with a specific message and leaves the document as it was", () => {
+    const document = joinedChain();
+    // A bond from atom 2 to itself.
+    const selfBond = save(document, chainV3000(5, { bonds: ["M  V30 1 1 1 2", "M  V30 2 1 2 2", "M  V30 3 1 3 4", "M  V30 4 1 4 5"] }));
+    expect(selfBond.refusal).toBe(`${EDITOR_SAVE_UNMAPPABLE_REFUSAL} It holds a bond from an atom to itself.`);
+    expect(selfBond.document).toBe(document);
+    // Two atoms with the same number in the editor's result.
+    const twinAtoms = save(document, chainV3000(5, { atoms: [1, 2, 3, 3, 5].map((number, index) => `M  V30 ${number} C ${index}.0000 0.0000 0.0000 0`) }));
+    expect(twinAtoms.refusal).toBe(`${EDITOR_SAVE_UNMAPPABLE_REFUSAL} Two of its atoms carry the same number.`);
+    expect(twinAtoms.document).toBe(document);
   });
 });

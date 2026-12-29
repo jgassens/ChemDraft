@@ -4423,7 +4423,9 @@ function attachNativeTemplateRingToAtomOnPage(
   templateId: NativeMoleculeTemplateId,
   page: ChemDraftDocument["pages"][number]
 ): { molecule?: MoleculeObject; refusal?: "sprout-page-edge" } {
-  const preferred = attachNativeTemplateRingToAtom(molecule, atomId, point, templateId);
+  // The reservation scan is the same for every candidate ring: once per edit, not once per rotation tried.
+  const reserved = reservedForNewParts(molecule);
+  const preferred = attachNativeTemplateRingToAtom(molecule, atomId, point, templateId, reserved);
   if (!preferred) return {};
 
   const existingAtomIds = new Set(molecule.atoms.map((atom) => atom.id));
@@ -4444,7 +4446,7 @@ function attachNativeTemplateRingToAtomOnPage(
   // Turn the ring about the atom; keep each turn that fits the page and is clear of the drawing.
   const turns = ringAttachmentRotationAims({ sourceAtom, centerAngle, aimDistance: bondLength * 2 })
     .flatMap(({ rotationDegrees, point: aim }) => {
-      const candidate = attachNativeTemplateRingToAtom(molecule, atomId, aim, templateId);
+      const candidate = attachNativeTemplateRingToAtom(molecule, atomId, aim, templateId, reserved);
       if (!candidate || !fits(candidate)) return [];
       const layout = {
         atoms: molecule.atoms,
@@ -4465,7 +4467,8 @@ function attachNativeTemplateRingToAtom(
   molecule: MoleculeObject,
   atomId: string,
   point: PagePoint,
-  templateId: NativeMoleculeTemplateId
+  templateId: NativeMoleculeTemplateId,
+  reserved: ReservedPartIds = reservedForNewParts(molecule)
 ): MoleculeObject | undefined {
   const size = nativeTemplateRingSize(templateId);
   const sharedAtom = molecule.atoms.find((atom) => atom.id === atomId);
@@ -4478,7 +4481,8 @@ function attachNativeTemplateRingToAtom(
       molecule,
       sharedAtom,
       point,
-      templateId === "chairCyclohexaneB"
+      templateId === "chairCyclohexaneB",
+      reserved
     );
   }
 
@@ -4487,7 +4491,6 @@ function attachNativeTemplateRingToAtom(
     return undefined;
   }
 
-  const reserved = reservedForNewParts(molecule);
   const nextAtomIds = nextIndexedIds("atom", molecule.atoms.map((atom) => atom.id), size - 1, reserved.atoms);
   const newAtoms = vertices.slice(1).map((vertex, index) => ({
     id: nextAtomIds[index] ?? nextIndexedId("atom", molecule.atoms.map((atom) => atom.id), reserved.atoms),
@@ -4653,7 +4656,8 @@ function attachNativeChairTemplateToAtom(
   molecule: MoleculeObject,
   sharedAtom: MoleculeAtom,
   point: PagePoint,
-  reflected: boolean
+  reflected: boolean,
+  reserved: ReservedPartIds = reservedForNewParts(molecule)
 ): MoleculeObject | undefined {
   const basePoints = nativeChairCyclohexaneBasePoints(reflected, nativeTemplateBondLength(molecule));
   const desiredDirection = nativeTemplateDirectionForAtom(molecule, sharedAtom, point);
@@ -4686,7 +4690,6 @@ function attachNativeChairTemplateToAtom(
   }
 
   const newBaseIndices = candidate.points.map((_, index) => index).filter((index) => index !== candidate.sharedIndex);
-  const reserved = reservedForNewParts(molecule);
   const nextAtomIds = nextIndexedIds("atom", molecule.atoms.map((atom) => atom.id), newBaseIndices.length, reserved.atoms);
   const atomIdByBaseIndex = new Map<number, string>([[candidate.sharedIndex, sharedAtom.id]]);
   const newAtoms = newBaseIndices.map((baseIndex, index) => {
@@ -14038,16 +14041,16 @@ export function commitNativeAtomLabelTarget(
   // left of its ring atom is still cyano, recorded so, and drawn turned ("NC", "NCS").
   const typedSide = nativeLabelReadingDependsOnBondSide(normalized) ? { atomId: atom.id, side: "left" as const } : undefined;
   // The ids are numbered across the page, so they skip what every molecule on it reserves.
-  const pageReserved = pageMolecules.map(m => reservedPartIdsInDocument(document, m, { pageId: page.id, objectId: m.id }));
+  const pageReserved = reservedForPageMolecules(document, page.id, pageMolecules);
   const newAtom: MoleculeAtom = {
     ...nativeAtomWithElement({
-      id: nextIndexedIds("atom", pageMolecules.flatMap(m => m.atoms.map(a => a.id)), 1, new Set(pageReserved.flatMap(r => [...r.atoms])))[0]!,
+      id: nextIndexedIds("atom", pageMolecules.flatMap(m => m.atoms.map(a => a.id)), 1, pageReserved.atoms)[0]!,
       element: "C", formalCharge: 0, ...placement.newAtomPoint
     }, normalized, false, options.literal === true),
     ...(typedSide ? { labelBondSide: typedSide } : {})
   };
   const bond: MoleculeBond = {
-    id: nextIndexedIds("bond", pageMolecules.flatMap(m => m.bonds.map(b => b.id)), 1, new Set(pageReserved.flatMap(r => [...r.bonds])))[0]!,
+    id: nextIndexedIds("bond", pageMolecules.flatMap(m => m.bonds.map(b => b.id)), 1, pageReserved.bonds)[0]!,
     fromAtomId: atom.id, toAtomId: newAtom.id, order: "single"
   };
   // These maps are consumed by layout-engine's per-atom label style resolver. The
@@ -26153,7 +26156,17 @@ export function applyEditorSaveResultWithLabelWarnings(
     throw new Error(`Cannot apply editor save result: saved object is "${result.object.type}", not a molecule.`);
   }
 
-  const synced = syncMoleculePreviewFromEditorSave(selectedMolecule, result.object);
+  // New atoms and bonds of the save are numbered against the document too: its newer-version fields name ids as well.
+  const releasePartIdDocument = scopePartIdDocument(document);
+  let synced: ReturnType<typeof syncMoleculePreviewFromEditorSave>;
+  try {
+    synced = syncMoleculePreviewFromEditorSave(selectedMolecule, result.object);
+  } finally {
+    releasePartIdDocument();
+  }
+  if (synced.refusal !== undefined) {
+    return { document, labelWarnings: [], refusal: synced.refusal };
+  }
   // 1.2.2 fallback: a molecule with charge or radical marks is never rewritten from the structure
   // editor, whatever the save contains: every Apply is refused and the document is left untouched.
   // The carry and refusal logic below stays in place but is unreachable for a marked molecule.
@@ -26189,6 +26202,9 @@ export function applyEditorSaveResultWithLabelWarnings(
     ? { document, labelWarnings: [], refusal: applied.refusal }
     : { document: applied.document, labelWarnings: synced.labelWarnings };
 }
+
+export const EDITOR_SAVE_UNMAPPABLE_REFUSAL =
+  "The structure editor's result cannot be matched to this molecule's atoms and bonds safely, so nothing was changed; edit it on the canvas instead.";
 
 export const EDITOR_SAVE_LOST_BOND_REFUSAL =
   "The structure editor cannot keep this molecule's hydrogen or dative bonds; edit it on the canvas instead.";
@@ -27999,15 +28015,14 @@ function mergeNativeMoleculeObjects(
 function mergedNativeGraph(host: MoleculeObject, absorbed: MoleculeObject): {
   atoms: MoleculeAtom[]; bonds: MoleculeBond[]; atomIdMap: ReadonlyMap<string, string>; bondIdMap: ReadonlyMap<string, string>;
 } {
-  // Neither molecule's records may pass to a joined part: skip what the host reserves and what the absorbed one reserves
-  // beyond its own atoms and bonds. Those follow the join through the id maps, with the records kept for them, so their
-  // old numbers are free; a record naming any other id stays where it is and its number stays taken.
+  // No new number may equal any id either molecule's data mentions: skip the host's whole set and the absorbed molecule's
+  // whole set, living and reserved. Recognised references follow the join through the id maps, but an id nested inside a
+  // record's value (a plugin link's partner, say) is not renamed, so a new number equal to it would point the record at
+  // the wrong atom.
   const reserved = reservedForNewParts(host);
   const absorbedReserved = reservedForNewParts(absorbed);
-  const absorbedAtomIds = new Set(absorbed.atoms.map((atom) => atom.id));
-  const absorbedBondIds = new Set(absorbed.bonds.map((bond) => bond.id));
-  absorbedReserved.atoms.forEach((id) => { if (!absorbedAtomIds.has(id)) reserved.atoms.add(id); });
-  absorbedReserved.bonds.forEach((id) => { if (!absorbedBondIds.has(id)) reserved.bonds.add(id); });
+  absorbedReserved.atoms.forEach((id) => reserved.atoms.add(id));
+  absorbedReserved.bonds.forEach((id) => reserved.bonds.add(id));
   const atomIds = nextIndexedIds("atom", host.atoms.map((atom) => atom.id), absorbed.atoms.length, reserved.atoms);
   const bondIds = nextIndexedIds("bond", host.bonds.map((bond) => bond.id), absorbed.bonds.length, reserved.bonds);
   const atomIdMap = new Map(absorbed.atoms.map((atom, index) => [atom.id, atomIds[index]!]));
@@ -28659,7 +28674,7 @@ function nativeMoleculeAfterPartDelete(
 function syncMoleculePreviewFromEditorSave(
   previous: MoleculeObject,
   saved: MoleculeObject
-): { molecule: MoleculeObject; labelWarnings: EditorSaveLabelWarning[] } {
+): { molecule: MoleculeObject; labelWarnings: EditorSaveLabelWarning[]; refusal?: string } {
   if (saved.structureFormat !== "molfile-v3000") {
     return { molecule: saved, labelWarnings: [] };
   }
@@ -28667,6 +28682,9 @@ function syncMoleculePreviewFromEditorSave(
   const graph = parseV3000MoleculeGraph(saved.structure, previous);
   if (!graph) {
     return { molecule: saved, labelWarnings: [] };
+  }
+  if ("refusal" in graph) {
+    return { molecule: saved, labelWarnings: [], refusal: graph.refusal };
   }
 
   const styleWithoutPrimitive = { ...saved.style };
@@ -28691,7 +28709,7 @@ function syncMoleculePreviewFromEditorSave(
 function parseV3000MoleculeGraph(
   molfile: string,
   previous: MoleculeObject
-): (Pick<MoleculeObject, "atoms" | "bonds"> & { labelWarnings: EditorSaveLabelWarning[] }) | undefined {
+): (Pick<MoleculeObject, "atoms" | "bonds"> & { labelWarnings: EditorSaveLabelWarning[] }) | { refusal: string } | undefined {
   const rawAtoms: Array<{
     sourceId: string; element: string; isotope?: number; x: number; y: number; formalCharge: number
   }> = [];
@@ -28763,13 +28781,25 @@ function parseV3000MoleculeGraph(
     y: previous.y + previous.height / 2
   };
   const scale = previewScaleFromV3000Graph(rawAtoms, rawBonds, previous);
+  // The entries the save keeps keep their ids by position. Every added atom and bond is numbered in one batch against all
+  // the previous ids, living and reserved, so a skipped number (a deleted part's, one a record names) is never reached by
+  // counting from the position.
+  const reserved = reservedForNewParts(previous);
+  const addedAtomIds = nextIndexedIds("atom", previous.atoms.map((atom) => atom.id),
+    Math.max(0, rawAtoms.length - previous.atoms.length), reserved.atoms);
+  const addedBondIds = nextIndexedIds("bond", previous.bonds.map((bond) => bond.id),
+    Math.max(0, rawBonds.length - previous.bonds.length), reserved.bonds);
+  const sourceIds = new Set(rawAtoms.map((atom) => atom.sourceId));
+  if (sourceIds.size !== rawAtoms.length) {
+    return { refusal: EDITOR_SAVE_UNMAPPABLE_REFUSAL + " Two of its atoms carry the same number." };
+  }
   const atomIdBySourceId = new Map<string, string>();
   const placed = rawAtoms.map((atom) => ({
     x: targetCenter.x + (atom.x - sourceCenter.x) * scale,
     y: targetCenter.y - (atom.y - sourceCenter.y) * scale
   }));
   const atoms: MoleculeAtom[] = rawAtoms.map((atom, index) => {
-    const id = previous.atoms[index]?.id ?? nextOrdinalId("atom", index);
+    const id = previous.atoms[index]?.id ?? addedAtomIds[index - previous.atoms.length]!;
     atomIdBySourceId.set(atom.sourceId, id);
 
     return {
@@ -28789,7 +28819,7 @@ function parseV3000MoleculeGraph(
     }
 
     return [{
-      id: previous.bonds[index]?.id ?? nextOrdinalId("bond", index),
+      id: previous.bonds[index]?.id ?? addedBondIds[index - previous.bonds.length]!,
       fromAtomId,
       toAtomId,
       order: bond.order,
@@ -28797,6 +28827,14 @@ function parseV3000MoleculeGraph(
       ...(bond.dative ? { display: { bondStyle: "dashed" as const } } : {})
     } satisfies MoleculeBond];
   });
+
+  // Never hand back a graph that is not one: a repeated id or a bond from an atom to itself would corrupt the molecule.
+  if (new Set(atoms.map((atom) => atom.id)).size !== atoms.length || new Set(bonds.map((bond) => bond.id)).size !== bonds.length) {
+    return { refusal: EDITOR_SAVE_UNMAPPABLE_REFUSAL + " It would give two atoms or two bonds the same id." };
+  }
+  if (bonds.some((bond) => bond.fromAtomId === bond.toAtomId)) {
+    return { refusal: EDITOR_SAVE_UNMAPPABLE_REFUSAL + " It holds a bond from an atom to itself." };
+  }
 
   const labelWarnings = carryLabelBondSidesThroughEditorSave(previous, atoms, bonds);
   return { atoms, bonds, labelWarnings };
@@ -29043,10 +29081,6 @@ function bondOrderFromV3000(value: string): MoleculeBond["order"] {
   return "unknown";
 }
 
-function nextOrdinalId(prefix: string, index: number): string {
-  return `${prefix}_${String(index + 1).padStart(3, "0")}`;
-}
-
 function nativeMoleculePartBondIds(
   molecule: MoleculeObject,
   target: NativeMoleculePartReorderTarget
@@ -29178,6 +29212,29 @@ function scopePartIdDocument(document: ChemDraftDocument): () => void {
 /** Every atom and bond id of `molecule` that no new part may take: see `reservedPartIds` in chem-core. */
 function reservedForNewParts(molecule: MoleculeObject): ReservedPartIds {
   return partIdDocument ? reservedPartIdsInDocument(partIdDocument, molecule) : reservedPartIds(molecule);
+}
+
+/**
+ * What every molecule of one page reserves, for ids numbered across the page: each molecule's own names, and the
+ * newer-version fields the document keeps for the page's molecules, read in one pass. The same set as the union of
+ * `reservedPartIdsInDocument` over the molecules, without searching the pages and scanning the extensions for each.
+ */
+function reservedForPageMolecules(document: ChemDraftDocument, pageId: string, molecules: readonly MoleculeObject[]): ReservedPartIds {
+  const atoms = new Set<string>();
+  for (const molecule of molecules) reservedPartIds(molecule).atoms.forEach((id) => atoms.add(id));
+  const objectIds = new Set(molecules.map((molecule) => molecule.id));
+  const kept: unknown[] = [];
+  for (const extension of document.compatibility?.nativeExtensions ?? []) {
+    const [pages, page, objects, object] = extension.path;
+    const scoped = pages === "pages" && typeof page === "object" && "id" in page
+      && objects === "objects" && typeof object === "object" && "id" in object;
+    // A field of another page or object is not read; one whose path names no page and object by id is.
+    if (scoped && (page.id !== pageId || !objectIds.has(object.id))) continue;
+    kept.push(extension.path, extension.originalValue, extension.fallbackValue);
+  }
+  // `reservedPartIds` walks any value, so the kept entries pass as one (a list is read item by item).
+  if (kept.length) reservedPartIds(kept as unknown as MoleculeObject).atoms.forEach((id) => atoms.add(id));
+  return { atoms, bonds: new Set(atoms) };
 }
 
 function nextIndexedId(prefix: string, ids: readonly string[], reserved?: ReadonlySet<string>): string {
