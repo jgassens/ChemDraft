@@ -1,4 +1,4 @@
-{"kind":"header","version":2,"units":"pt","rule":"visible >= min(full, max(3, full/5)); detail every break and visible <= required+1","coverage":"final plan primary ink minus glyph-ink boxes (bracket ink as the app clips bonds) and separate sign/dot geometry; hash/wedge use axial span","rounding":"0.1 pt; rest lines hold [drawn, visible] for every other bond of the drawing","drawings":386,"bonds":471,"breaks":35,"near":7}
+{"kind":"header","version":2,"units":"pt","rule":"visible >= min(full, max(3, full/5)); detail every break and visible <= required+1","coverage":"final plan primary ink minus glyph-ink boxes (bracket ink as the app clips bonds) and separate sign/dot geometry; hash/wedge use axial span; dative bonds include the arrowhead (shaft pieces once, then to the arrow tip)","rounding":"0.1 pt; rest lines hold [drawn, visible] for every other bond of the drawing","drawings":386,"bonds":471,"breaks":33,"near":9}
 {"kind":"bond","case":"NH3+/end/acs/single/345","label":"NH3+","bond":"b0","drawn":3.9,"visible":3.9,"share":0.271,"full":14.4,"required":3,"status":"near"}
 {"kind":"bond","case":"NH3+/end/default/single/345","label":"NH3+","bond":"b0","drawn":4.2,"visible":4.2,"share":0.255,"full":16.5,"required":3.3,"status":"near"}
 {"kind":"bond","case":"CONH2/end/acs/single/000","label":"CONH2","bond":"b0","drawn":0.1,"visible":0.1,"share":0.01,"full":14.4,"required":3,"status":"break"}
@@ -28,11 +28,11 @@
 {"kind":"bond","case":"15NH2/end/default/single/000","label":"15NH2","bond":"b0","drawn":3.3,"visible":3.3,"share":0.2,"full":16.5,"required":3.3,"status":"near"}
 {"kind":"bond","case":"15NH2/end/default/single/045","label":"15NH2","bond":"b0","drawn":3.3,"visible":3.3,"share":0.2,"full":16.5,"required":3.3,"status":"near"}
 {"kind":"bond","case":"15NH2/end/default/single/180","label":"15NH2","bond":"b0","drawn":0.1,"visible":0.1,"share":0.009,"full":16.5,"required":3.3,"status":"break"}
-{"kind":"bond","case":"15NH2/end/default/single/225","label":"15NH2","bond":"b0","drawn":3.3,"visible":3.3,"share":0.198,"full":16.5,"required":3.3,"status":"break"}
+{"kind":"bond","case":"15NH2/end/default/single/225","label":"15NH2","bond":"b0","drawn":3.3,"visible":3.3,"share":0.2,"full":16.5,"required":3.3,"status":"near"}
 {"kind":"bond","case":"13CH3/end/default/single/000","label":"13CH3","bond":"b0","drawn":3.3,"visible":3.3,"share":0.2,"full":16.5,"required":3.3,"status":"near"}
 {"kind":"bond","case":"13CH3/end/default/single/045","label":"13CH3","bond":"b0","drawn":3.3,"visible":3.3,"share":0.2,"full":16.5,"required":3.3,"status":"near"}
 {"kind":"bond","case":"13CH3/end/default/single/180","label":"13CH3","bond":"b0","drawn":0.1,"visible":0.1,"share":0.009,"full":16.5,"required":3.3,"status":"break"}
-{"kind":"bond","case":"13CH3/end/default/single/225","label":"13CH3","bond":"b0","drawn":3.1,"visible":3.1,"share":0.186,"full":16.5,"required":3.3,"status":"break"}
+{"kind":"bond","case":"13CH3/end/default/single/225","label":"13CH3","bond":"b0","drawn":3.3,"visible":3.3,"share":0.2,"full":16.5,"required":3.3,"status":"near"}
 {"kind":"bond","case":"Si(CH3)3/end/default/single/000","label":"Si(CH3)3","bond":"b0","drawn":0.1,"visible":0,"share":0,"full":16.5,"required":3.3,"status":"break"}
 {"kind":"bond","case":"Si(CH3)3/end/default/single/180","label":"Si(CH3)3","bond":"b0","drawn":0.1,"visible":0,"share":0,"full":16.5,"required":3.3,"status":"break"}
 {"kind":"bond","case":"CONH2/between/default/single/0-120","label":"CONH2","bond":"b0","drawn":0.1,"visible":0.1,"share":0.009,"full":16.5,"required":3.3,"status":"break"}

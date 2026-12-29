@@ -11,7 +11,7 @@ import { Acs1996StylePreset, ChemDraftSyntheticStylePreset } from "@chemdraft/ch
 import { describe, expect, it } from "vitest";
 import { compareBaseline, formatBaseline, UPDATE_COMMAND, UPDATE_ENV } from "./baseline";
 import { buildCases, type DrawingCase } from "./cases";
-import { measureCases, renderedFixture, type BondMeasurement } from "./measure";
+import { dativeSpanLines, measureCases, renderedFixture, type BondMeasurement, type Line } from "./measure";
 
 const baselineUrl = new URL("baseline.jsonl", import.meta.url);
 
@@ -77,6 +77,24 @@ describe("bond visibility baseline for 1.2.7", () => {
       "NH[.]/end/default/separate-over-bond/045",
       "O[-]/end/default/separate-over-bond/090"
     ]);
+  });
+
+  it("counts a dative bond's shaft pieces once each and its arrowhead once, also where a crossing gap splits the shaft", () => {
+    // No fixture splits a dative shaft today; a synthetic one along x: a shaft from 0 to 10 and a head reaching on to 13.
+    const span = (lines: readonly Line[]) => lines.reduce((sum, line) => sum + Math.hypot(line.b.x - line.a.x, line.b.y - line.a.y), 0);
+    const head = [[{ x: 9, y: -1 }, { x: 13, y: 0 }, { x: 9, y: 1 }]];
+    const whole: Line[] = [{ a: { x: 0, y: 0 }, b: { x: 10, y: 0 } }];
+    const split: Line[] = [{ a: { x: 0, y: 0 }, b: { x: 4, y: 0 } }, { a: { x: 6, y: 0 }, b: { x: 10, y: 0 } }];
+    expect(span(dativeSpanLines(whole, head))).toBeCloseTo(13, 9);
+    // Each piece as drawn (4 and 4: the gap is no ink) and the head beyond the shaft once (3); extending every piece to the tip
+    // counted 13 + 7.
+    expect(span(dativeSpanLines(split, head))).toBeCloseTo(11, 9);
+    expect(dativeSpanLines(split, head)).toHaveLength(3);
+    // A head at the start is counted before the shaft's first end, once.
+    const atStart = [[{ x: 1, y: -1 }, { x: -3, y: 0 }, { x: 1, y: 1 }]];
+    expect(span(dativeSpanLines(split, atStart))).toBeCloseTo(11, 9);
+    // Without a head, the shaft pieces alone.
+    expect(span(dativeSpanLines(split, []))).toBeCloseTo(8, 9);
   });
 
   it("records every bond closely enough that a 0.2 pt change to any one of them changes the file and names it", () => {

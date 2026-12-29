@@ -28,6 +28,8 @@ import {
   atomLabelRunAdvance,
   atomLabelRunClipShapes,
   bandReachIntoClipShape,
+  hydrogenSideFloorKept,
+  hydrogenSideFloorPlaceReadings,
   nativeAtomLabelHydrogensHitBoxes,
   nonElementAtomLabelPlacement,
   planMoleculeAtomLabels,
@@ -499,6 +501,19 @@ const hydrogenDirection: Record<Place, number> = { centered: 0, right: 0, left: 
 const placeOf = (plan: AtomLabelPlan): Place => plan.labelAnchor?.hydrogens ?? (plan.labelAnchor ? "right" : "centered");
 
 /**
+ * The places the bond floor leaves (P1 of 1.2.7, `hydrogenSideFloorPlacement`): where some place keeps every bond of the atom at
+ * least its floor visible (3 pt or a fifth of the bond, whichever is more), only those, since a place that leaves a bond less is
+ * out while another keeps it; where none does, every place, and the label stays where the rules before the floor put it. The
+ * rules these tests check choose among the places the floor leaves.
+ */
+function floorPlaces(molecule: MoleculeObject, atomId = "n"): Place[] {
+  const readings = hydrogenSideFloorPlaceReadings(molecule, atomId);
+  if (!readings) return [...places];
+  const kept = places.filter((place) => readings[place] && hydrogenSideFloorKept(readings[place]!));
+  return kept.length ? kept : [...places];
+}
+
+/**
  * How much nearer to the element's ink than to its hydrogens' a bond leaving at each of `degrees` would end, in em,
  * were the label's hydrogens at `place`: worked out here from the glyph ink alone, one line a stroke wide per bond, ended
  * where its band stops (a mass number's ink stops it; only the element's own letters count as the element).
@@ -555,7 +570,11 @@ describe("the hydrogens go where they are farthest from the bonds", () => {
             const plan = planOf(molecule);
             const inside = (direction: number) => ((direction - first) % 360 + 360) % 360 > 0 && ((direction - first) % 360 + 360) % 360 < spread;
             if (!inside(hydrogenDirection[placeOf(plan)])) continue;
-            for (const other of places.filter((place) => !inside(hydrogenDirection[place]))) {
+            // Only among the places the bond floor leaves: an H outside that leaves a bond below its floor (the 2x bold OH+ with its
+            // bonds at 28 and 136 degrees: below it, the sign left 0.15 pt of the bond at 28) is out where the place taken keeps it.
+            const allowed = floorPlaces(molecule);
+            expect(allowed, `${placeOf(plan)} between ${first}/${first + spread}, ${element}H${hydrogens} ${charge}, x${factor}`).toContain(placeOf(plan));
+            for (const other of places.filter((place) => !inside(hydrogenDirection[place]) && allowed.includes(place))) {
               expect(marginAtPlace(plan, other, [first, first + spread]),
                 `${placeOf(plan)} between ${first}/${first + spread}, ${other} outside, ${element}H${hydrogens} ${charge}, x${factor}`).toBeLessThan(margin - 1e-6);
             }
@@ -711,8 +730,12 @@ describe("a mass number stops a bond but is not the element", () => {
           const plan = planOf(molecule);
           expect(plan.labelAnchor?.hydrogens).not.toBe("left");
           const chosen = marginAtPlace(plan, placeOf(plan), [first, first + spread], true);
+          // Only among the places the bond floor leaves: with its bonds at 136 and 256 degrees 15NH's H to the right leaves the bond
+          // at 136 3.29 pt of its 3.30 pt floor, so the H above is taken, a bond ending at it.
+          const allowed = floorPlaces(molecule);
+          expect(allowed, `${isotope}${element}H: bonds ${first}/${first + spread}`).toContain(placeOf(plan));
           if (chosen >= margin - 1e-6) continue;
-          for (const other of places.filter((place) => place !== "left")) {
+          for (const other of places.filter((place) => place !== "left" && allowed.includes(place))) {
             expect(marginAtPlace(plan, other, [first, first + spread], true),
               `${isotope}${element}H: ${placeOf(plan)} at ${chosen.toFixed(3)}, ${other}, bonds ${first}/${first + spread}`).toBeLessThan(margin + 1e-6);
           }
@@ -1306,7 +1329,12 @@ describe("the H is kept off a line another bond draws and another atom's label",
       // Where some place's H would meet more lines of other bonds than the centered label's H does: the places the rule rules out.
       if (places.some((place) => meetsAt(molecule, plan, place).lines > was.lines)) linesOut++;
       // The places surely not out: judged a little more strictly than the planner, so that this one never names a place it kept out.
-      const surely = places.filter((place) => noMoreThan(molecule, plan, place, 0.13) && signNoWorse(molecule, plan, place, 0.03));
+      // A place the bond floor rules out is out too: turned 237 degrees the H to the left, the best for the N's own bonds by their
+      // margin, leaves b0 1.73 pt of its 3 pt floor, where the centered label keeps every bond.
+      const allowedByFloor = floorPlaces(molecule);
+      expect(allowedByFloor, name).toContain(chosen);
+      const surely = places.filter((place) => noMoreThan(molecule, plan, place, 0.13) && signNoWorse(molecule, plan, place, 0.03)
+        && allowedByFloor.includes(place));
       expect(ownMargin(chosen), name).toBeGreaterThanOrEqual(Math.max(...surely.map(ownMargin)) - margin / 2 - 0.005);
       if (chosen === "centered") kept++; else moved++;
     }
@@ -1636,7 +1664,7 @@ describe("the sign of a label whose hydrogens were moved stands near its element
     const ions: CationName[] = ["imidazolium", "pyridinium", "histidinium", "pyrrolidinium", "piperidinium", "methylguanidinium", "tropinonium"];
     for (const [index, name] of ions.entries()) {
       const offences: string[] = [];
-      let moved = 0, largest = 0, largestAt = 0;
+      let moved = 0, floorKept = 0, largest = 0, largestAt = 0;
       // Each cation turns from a start of its own in each style, so that the 33 turns of one lie between those of the others.
       const turns = [...new Set([...turnsFrom(11, shift + 2 * index), ...namedTurns().filter(([cation, styleOfTurn]) => cation === name && styleOfTurn === styleName).map(([, , degrees]) => degrees)])];
       for (const degrees of turns) {
@@ -1644,7 +1672,11 @@ describe("the sign of a label whose hydrogens were moved stands near its element
         const plans = planMoleculeAtomLabels(molecule);
         const plan = plans.find(({ atom }) => atom.id === cations[name].pivot)!;
         expect(plan.label, `${name} turned ${degrees}`).toMatch(/^NH2?\+$/u);
-        if (!plan.labelAnchor?.hydrogens) continue;
+        if (!plan.labelAnchor?.hydrogens) {
+          // Kept centered where the bond floor rules out a place the hydrogens could move to (a bond left below its floor there).
+          if (floorPlaces(molecule, cations[name].pivot).length < places.length) floorKept++;
+          continue;
+        }
         moved++;
         const { nearerToAnH, onLines, onLetters, gap } = signReading(molecule, plans, plan);
         if (nearerToAnH) offences.push(`${degrees}: nearer an H than the N`);
@@ -1654,8 +1686,9 @@ describe("the sign of a label whose hydrogens were moved stands near its element
       }
       expect(offences, name).toEqual([]);
       expect(largest, `${name}: the largest gap is at ${largestAt} degrees`).toBeLessThanOrEqual(0.45);
-      // The hydrogens stand beside or on a line of their own at about two turns of three: the rule is read at most of them.
-      expect(moved, name).toBeGreaterThan(turns.length * 0.55);
+      // The hydrogens stand beside or on a line of their own at about two turns of three: the rule is read at most of them. Where the
+      // bond floor keeps the label centered (some turns of bold tropinonium), the rules are read as well.
+      expect(moved + floorKept, name).toBeGreaterThan(turns.length * 0.55);
     }
   });
 
@@ -1907,7 +1940,9 @@ describe("a charge sign stands on no more lines and letters than the centered la
   const signOnACageBond = [
     { name: "ACS 1996", degrees: 90, place: "centered" }, { name: "the handwriting style", degrees: 90, place: "centered" },
     { name: "the document style", degrees: 90, place: "centered" }, { name: "the default style", degrees: 90, place: "centered" },
-    { name: "the document style", degrees: 0, place: "left" }, { name: "the document style", degrees: 62, place: "centered" },
+    // Turned by 0 degrees the H to the left, the next place, leaves b1 3.02 pt of its 3.13 pt floor (the bond floor, P1 of 1.2.7):
+    // the centered label keeps every bond.
+    { name: "the document style", degrees: 0, place: "centered" }, { name: "the document style", degrees: 62, place: "centered" },
     { name: "the document style", degrees: 84, place: "below" }, { name: "the document style", degrees: 100, place: "above" },
     // Where the sign beside the H is clear of every line, the H stays there.
     { name: "the handwriting style", degrees: 62, place: "right" }

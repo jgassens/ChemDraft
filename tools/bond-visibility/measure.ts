@@ -18,7 +18,7 @@ export const POINTS_PER_UNIT = 72 / 96;
 const EPSILON = 1e-8;
 
 type Interval = [number, number];
-interface Line { a: LayoutPoint; b: LayoutPoint }
+export interface Line { a: LayoutPoint; b: LayoutPoint }
 interface Circle { centre: LayoutPoint; radius: number }
 interface Capsule extends Line { radius: number }
 
@@ -157,6 +157,11 @@ function assertFinalLabelsMatch(drawingCase: DrawingCase, planElements: readonly
     if (!translate || Math.abs(Number(translate[1]) - label.anchor.x) > 0.0011 || Math.abs(Number(translate[2]) - label.anchor.y) > 0.0011) {
       throw new Error(`${drawingCase.id}: final label anchor differs from its AtomLabelPlan`);
     }
+    // The label's own size, which every normal run inherits and every sub- and superscript run's size is checked below it: a
+    // label drawn at another size than its plan's would be measured against glyph ink of the wrong size.
+    if (Number(group.attrs["font-size"]) !== label.fontSizePx) {
+      throw new Error(`${drawingCase.id}: final label font size ${String(group.attrs["font-size"])} differs from its AtomLabelPlan's ${label.fontSizePx}`);
+    }
     const runs = group.children.filter((fragment): fragment is PageSvgElementFragment =>
       fragment.kind === "element" && fragment.attrs.class === "native-atom-label-run");
     if (runs.length !== label.layout.runs.length) throw new Error(`${drawingCase.id}: final label run count differs`);
@@ -279,19 +284,29 @@ function collectInk(drawingCase: DrawingCase, page: DocumentPage, options: Measu
 
 /**
  * A dative bond is drawn as a dashed shaft that stops inside a filled arrowhead. The arrowhead is bond ink the reader
- * sees, so what is counted here is the drawn span from the shaft's start to the arrow tip: the shaft extended along
- * its own axis to the arrowhead's farthest point (or back to its nearest, were the head at the start), minus every
- * label box and separate mark covering that span. A bond with no arrowhead is returned as its shaft.
+ * sees, so what is counted here is the drawn span from the shaft's start to the arrow tip: every piece of the shaft as
+ * drawn (a crossing gap can split it), each once, and once the stretch along the shaft's axis from its last end to the
+ * arrowhead's farthest point (or from its nearest point to the shaft's first end, were the head at the start). Each is
+ * then measured less every label box and separate mark covering it. A bond with no arrowhead is its shaft pieces alone.
  */
-function shaftToArrowTip(shaft: Line, heads: readonly LayoutPoint[][]): Line {
-  const total = length(shaft);
-  if (heads.length === 0 || total <= EPSILON) return shaft;
-  const ux = (shaft.b.x - shaft.a.x) / total;
-  const uy = (shaft.b.y - shaft.a.y) / total;
-  const projections = heads.flat().map((point) => (point.x - shaft.a.x) * ux + (point.y - shaft.a.y) * uy);
-  const low = Math.min(0, ...projections);
-  const high = Math.max(total, ...projections);
-  return { a: { x: shaft.a.x + ux * low, y: shaft.a.y + uy * low }, b: { x: shaft.a.x + ux * high, y: shaft.a.y + uy * high } };
+export function dativeSpanLines(shaft: readonly Line[], heads: readonly LayoutPoint[][]): Line[] {
+  const first = shaft.find((line) => length(line) > EPSILON);
+  if (heads.length === 0 || !first) return [...shaft];
+  const total = length(first);
+  const origin = first.a;
+  const ux = (first.b.x - first.a.x) / total;
+  const uy = (first.b.y - first.a.y) / total;
+  const along = (point: LayoutPoint) => (point.x - origin.x) * ux + (point.y - origin.y) * uy;
+  const at = (distance: number): LayoutPoint => ({ x: origin.x + ux * distance, y: origin.y + uy * distance });
+  const shaftEnds = shaft.flatMap((line) => [along(line.a), along(line.b)]);
+  const headPoints = heads.flat().map(along);
+  const [shaftLow, shaftHigh] = [Math.min(...shaftEnds), Math.max(...shaftEnds)];
+  const [headLow, headHigh] = [Math.min(...headPoints), Math.max(...headPoints)];
+  return [
+    ...shaft,
+    ...(headLow < shaftLow ? [{ a: at(headLow), b: at(shaftLow) }] : []),
+    ...(headHigh > shaftHigh ? [{ a: at(shaftHigh), b: at(headHigh) }] : [])
+  ];
 }
 
 function measureMainLine(main: Line, ink: Ink): { drawn: number; visible: number } {
@@ -309,8 +324,8 @@ function measureBond(drawingCase: DrawingCase, bondId: string, ink: Ink): BondMe
   if (lines.length > 0 && bond.display?.bondStyle !== "hashed") {
     const heads = ink.arrowheads.get(bondId) ?? [];
     if (bond.display?.dativeArrow && heads.length === 0) throw new Error(`${drawingCase.id}/${bondId}: dative bond has no arrowhead in final page plan`);
-    for (const line of lines) {
-      const measured = measureMainLine(shaftToArrowTip(line, heads), ink);
+    for (const line of dativeSpanLines(lines, heads)) {
+      const measured = measureMainLine(line, ink);
       drawn += measured.drawn;
       visible += measured.visible;
     }

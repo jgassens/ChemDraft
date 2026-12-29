@@ -66,7 +66,7 @@ export function formatBaseline(measurements: readonly BondMeasurement[], drawing
   const header: BaselineHeader = {
     kind: "header", version: 2, units: "pt",
     rule: "visible >= min(full, max(3, full/5)); detail every break and visible <= required+1",
-    coverage: "final plan primary ink minus glyph-ink boxes (bracket ink as the app clips bonds) and separate sign/dot geometry; hash/wedge use axial span",
+    coverage: "final plan primary ink minus glyph-ink boxes (bracket ink as the app clips bonds) and separate sign/dot geometry; hash/wedge use axial span; dative bonds include the arrowhead (shaft pieces once, then to the arrow tip)",
     rounding: "0.1 pt; rest lines hold [drawn, visible] for every other bond of the drawing",
     drawings, bonds: measurements.length,
     breaks: measurements.filter((item) => item.status === "break").length,
