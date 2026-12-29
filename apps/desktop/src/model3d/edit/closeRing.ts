@@ -90,7 +90,10 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     if (declared) return refused(declared);
 
     const reading = await drawingCheck(tools, closed, time);
-    const change = drawingChange(original, reading, [fromAtomId, toAtomId]);
+    // A wedge elsewhere that states a side only now must state the model's: no start could turn that atom over.
+    const stated = reading.check(shape.drawn);
+    const change = drawingChange(original, reading) ??
+      (stated?.startsWith("the stereocenter") ? `the model doesn't match the new drawing: ${stated}` : undefined);
     if (change) return refused(change);
     const before = engineMolecule(molecule, shape.hydrogenParents);
     const keptHydrogens = shape.hydrogenParents.flatMap((_, h) => n + h === ha || n + h === hb ? [] : [h]);

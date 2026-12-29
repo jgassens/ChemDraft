@@ -394,7 +394,7 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
         grownDoubles ??= { could: original.possibleDoubles?.() ?? original.doubles, can: reading.possibleDoubles?.() ?? reading.doubles };
       }
       if (problem) mismatch = `the model doesn't match the new drawing: ${problem}`;
-      const fault = drawingChange(original, reading, [atomId], grownDoubles) ?? (problem ? mismatch : undefined);
+      const fault = drawingChange(original, reading, grownDoubles) ?? (problem ? mismatch : undefined);
       if (fault) {
         reason = fault;
         next = choices.next();

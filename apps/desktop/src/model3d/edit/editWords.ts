@@ -35,6 +35,14 @@ export const CHANGED_NOTE: Record<GrowNote, string> = {
   tight: "Changed. It is very tight there: the shape may be strained."
 };
 
+const MARK_DROPPED = "A wedge or hashed bond elsewhere was removed: it showed the opposite of the 3D model.";
+
+/** Said after a bond's order changed with something to tell: what the shape lacks, a mark that was taken out, or both. */
+export function changedNote(note: GrowNote | undefined, markDropped?: boolean): string | undefined {
+  const shape = note && CHANGED_NOTE[note];
+  return markDropped ? `${shape ?? "Changed."} ${MARK_DROPPED}` : shape;
+}
+
 /** What a click on a lit bond will do, said once when it lights up. */
 export function bondClickWords(next: NextBondOrder): string {
   if (next.status === "refused") return editStatus("order", next.reason);
@@ -70,6 +78,9 @@ function plainReason(kind: EditWordsKind, reason: string, names: { atom?: string
   if (text === "the model can't be held still on this page") return { text: "this model can't be edited in 3D here yet" };
   if (/^the model doesn't match the new drawing: .*double bond would change/.test(text)) {
     return { text: "the drawing would show a double bond the other way round from the 3D model" };
+  }
+  if (/^the model doesn't match the new drawing: the stereocenter /.test(text)) {
+    return { text: "a wedge or hashed bond elsewhere would then show the opposite of the 3D model" };
   }
   if (text === NEW_SIDE_UNSEEN) return { text: "the drawing could not show which way round the new double bond is" };
   if (text === "the document changed") return { text: "the document changed meanwhile", hint: "Try again" };

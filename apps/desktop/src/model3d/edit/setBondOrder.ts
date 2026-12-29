@@ -63,6 +63,8 @@ export type SetBondOrderResult =
     status: "set"; molecule: MoleculeObject; order: BondOrderValue; side?: BondSide;
     /** The start shown first, and what is kept once settled, as in growCarbon. In both: the hydrogens that stay in their old order, then the new ones. */
     shape: EditShape; settled?: EditShape; resting: boolean; settleOn: boolean; note?: GrowNote; times: EditTimes;
+    /** A mark elsewhere was taken out: it came to state a side the model doesn't show. */
+    markDropped?: boolean;
     /** The added hydrogens of the input's shape that the edit took, by index. */
     gone: readonly number[];
     /** What changed, for the final check (`declaredChange`), against the input's drawing or, when mirrored, against `mirrored.molecule`. */
@@ -265,6 +267,7 @@ interface OrderDrawing {
   /** The model's side of a new double bond, for the start shape; `said` also says "either". */
   side?: SideSign;
   said?: BondSide;
+  markDropped?: boolean;
   mirrored?: { molecule: MoleculeObject; over: readonly string[] };
 }
 
@@ -281,9 +284,10 @@ function openedSides(molecule: MoleculeObject, ids: readonly string[]): Molecule
 }
 
 /**
- * The drawing after the change, read by RDKit: the marks of an atom that stops or starts being a center gone, the new
- * double bond and every other that can be E or Z only now drawn as the model shows them, or as open where it shows no
- * side; all else read as before.
+ * The drawing after the change, read by RDKit: the marks at the bond's own ends gone where their atom stops or starts
+ * being a center, the new double bond and every other that can be E or Z only now drawn as the model shows them, or as
+ * open where it shows no side; all else read as before. A mark elsewhere stays, meaning something or not, but for one
+ * that comes to state a side and states another than the model's.
  */
 async function orderDrawing(
   { molecule, shape, referred }: SetBondOrderInput, open: Bond, { order, drawn }: { order: BondOrderValue; drawn: MoleculeObject },
@@ -301,13 +305,14 @@ async function orderDrawing(
   const unmarked = (drawing: MoleculeObject) => marksGone.length
     ? { ...drawing, bonds: drawing.bonds.map(each => marksGone.includes(each.id) ? withoutMark(each) : each) } : drawing;
   let reading = await read(unmarked(drawn));
-  // Anywhere else, the change can give an atom's groups another meaning: a wedge on what stops being a center, or a meaningless
-  // one on what becomes one, goes. A center that stays one keeps its mark, and must read as before.
-  const turned = marked.filter(({ id, fromAtomId }) => !marksGone.includes(id) && original.centers.has(fromAtomId) !== reading.centers.has(fromAtomId)).map(({ id }) => id);
-  if (turned.length) {
-    marksGone.push(...turned);
+  /** The wedges not gone yet whose atoms are centers only now. */
+  const newly = () => marked.filter(({ id, fromAtomId }) => !marksGone.includes(id) && !original.centers.has(fromAtomId) && reading.centers.has(fromAtomId));
+  const atEnds = newly().filter(each => ends.includes(each.fromAtomId)).map(({ id }) => id);
+  if (atEnds.length) {
+    marksGone.push(...atEnds);
     reading = await read(unmarked(drawn));
   }
+  let markDropped = false;
 
   const could = new Set(doublesOf(original));
   const can = new Set(doublesOf(reading));
@@ -353,27 +358,34 @@ async function orderDrawing(
       after = all;
       reading = await read(after);
     }
+    // RDKit's check names, one at a time, an atom whose center the model shows otherwise.
+    const fresh = newly();
+    const named = fresh.length ? /^the stereocenter at [A-Za-z*]+(\d+) would /.exec(reading.check(shape.drawn) ?? "") : null;
+    const wrong = named ? fresh.filter(each => each.fromAtomId === molecule.atoms[Number(named[1]) - 1]?.id).map(({ id }) => id) : [];
+    if (wrong.length) {
+      marksGone.push(...wrong);
+      markDropped = true;
+      return final(side);
+    }
     const stated = reading.doubles.has(bond.id);
     if (sided && side && !stated && !ringThrough(engine.graph, open.a, open.b).length) return final(undefined);
     if (sided && stated !== (side !== undefined)) return refused(NEW_SIDE_UNSEEN);
     const declared: DeclaredChange = { addedCarbons: [], addedBonds: [], changedBond: { id: bond.id, order, either, marksGone, ...(opened.length ? { opened } : {}) } };
     const seen = new Set([...can].filter(id => could.has(id) || !after.bonds.some(each => each.id === id && each.stereo === "either")));
-    const goneAtoms = marksGone.map(id => molecule.bonds.find(each => each.id === id)!.fromAtomId);
-    const fault = checkedEdit(base, after, declared) ?? othersAsBefore(original, reading, bond.id, [...ends, ...goneAtoms], could, seen);
+    const fault = checkedEdit(base, after, declared) ?? othersAsBefore(original, reading, bond.id, could, seen);
     if (fault) return refused(fault);
     return {
-      molecule: after, reading, declared, ...(side ? { side } : {}), ...(sided ? { said: sideName(side) } : {}),
+      molecule: after, reading, declared, ...(side ? { side } : {}), ...(sided ? { said: sideName(side) } : {}), ...(markDropped ? { markDropped } : {}),
       ...(over.length ? { mirrored: { molecule: base, over } } : {})
     };
   };
   return final(sided?.side);
 }
 
-/** `drawingChange` for all but the edited bond's own side and the centers (`ends`: the bond's own, and those whose marks go) it ended. */
-function othersAsBefore(before: DrawingStereo, after: DrawingStereo, bondId: string, ends: string[], could: ReadonlySet<string>, can: ReadonlySet<string>) {
-  const but = (ids: ReadonlySet<string>, ...left: string[]) => new Set([...ids].filter(id => !left.includes(id)));
-  return drawingChange({ ...before, centers: but(before.centers, ...ends), doubles: but(before.doubles, bondId) },
-    { ...after, doubles: but(after.doubles, bondId) }, [], { could: but(could, bondId), can: but(can, bondId) });
+/** `drawingChange` for all but the edited bond's own side. */
+function othersAsBefore(before: DrawingStereo, after: DrawingStereo, bondId: string, could: ReadonlySet<string>, can: ReadonlySet<string>) {
+  const but = (ids: ReadonlySet<string>) => new Set([...ids].filter(id => id !== bondId));
+  return drawingChange({ ...before, doubles: but(before.doubles) }, { ...after, doubles: but(after.doubles) }, { could: but(could), can: but(can) });
 }
 
 /** Changes the order of one bond of the model; see the head of this file. */
@@ -400,7 +412,7 @@ export async function setBondOrder(input: SetBondOrderInput): Promise<SetBondOrd
       return drawingCheck(tools, each, readTime, opening);
     });
     if ("status" in drawing) return drawing;
-    const { molecule: changed, reading, declared, side, said, mirrored } = drawing;
+    const { molecule: changed, reading, declared, side, said, mirrored, markDropped } = drawing;
     timer.lap("flat");
 
     // The shape has its full time, whatever the drawing took, and the clock only shortens the settle.
@@ -473,7 +485,8 @@ export async function setBondOrder(input: SetBondOrderInput): Promise<SetBondOrd
     return {
       status: "set", molecule: changed, order, ...(said ? { side: said } : {}), shape: split(shown.shown ?? plain, n, parents),
       ...(input.settle ? { settled: split(shown.keep, n, parents) } : {}), resting: shown.resting, settleOn: shown.clean && !shown.resting,
-      ...(shown.note ? { note: shown.note } : {}), times: timer.times, gone, declared, ...(mirrored ? { mirrored } : {})
+      ...(shown.note ? { note: shown.note } : {}), times: timer.times, gone, declared, ...(mirrored ? { mirrored } : {}),
+      ...(markDropped ? { markDropped } : {})
     };
   } catch (error) {
     if (taken && !time.canceled) throw error;

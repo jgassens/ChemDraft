@@ -160,11 +160,11 @@ function slid(input: OrderShapeInput): { full: Float64Array; moving: number[] } 
 
 /**
  * The torsion in degrees of the ring neighbors across the bond `a`-`b`, through the smallest ring it is in: 0 outside a
- * ring, and in a ring of three, whose one other atom is both neighbors.
+ * ring, in a ring of three, whose one other atom is both neighbors, and in a ring past `TRANS_RING`, which may be trans.
  */
 export function ringTorsion(graph: EditGraph, full: ArrayLike<number>, a: number, b: number): number {
   const ring = ringThrough(graph, a, b);
-  return ring.length < 4 ? 0 : Math.abs(dihedral(full, ring.at(-2)!, a, b, ring[1]!)) * 180 / Math.PI;
+  return ring.length < 4 || ring.length > TRANS_RING ? 0 : Math.abs(dihedral(full, ring.at(-2)!, a, b, ring[1]!)) * 180 / Math.PI;
 }
 
 /** Whether a double bond in a ring is turned past what the reading calls cis: no frame with that is kept. */

@@ -28,7 +28,7 @@ import { add, at, bondLength, norm, sub, unit, type Vec3 } from "./geometry";
 import { defaultGrowPlace, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
 import { cameraProjection, frozenLayout, holdCamera, type EditCamera } from "./liveEditView";
 import { bondAt } from "./editPick";
-import { asStatusSentence, bondClickWords, CHANGED_NOTE, editStatus, GROWN_NOTE, type EditWordsKind } from "./editWords";
+import { asStatusSentence, bondClickWords, changedNote, editStatus, GROWN_NOTE, type EditWordsKind } from "./editWords";
 import { moveAtom } from "./moveAtom";
 import { mirrorProblem, nextBondOrder, setBondOrder } from "./setBondOrder";
 import { snap, SNAP_ON_PX, type SnapState } from "./snap";
@@ -104,7 +104,7 @@ interface Drag {
 /** `atom`: what the press hit in the frame on the screen, by name: a drawn atom, or one of its hydrogens; none on a bond. */
 interface Held { press: LiveModel3dPointer; atom?: { atomId: string; hydrogen: boolean }; click: Queued; dragged: boolean; drag?: Drag | string }
 /** A commit waiting for its record to come back in the molecule; `document`: the window's right after the commit. */
-interface Waiting { document?: ChemDraftDocument; follow: (click: Queued) => Queued }
+interface Waiting { document?: ChemDraftDocument; follow: (click: Queued) => Queued | undefined }
 /**
  * The bond a press took, by id, where, and the zoom then: the next press within a click of there means it again,
  * though the edit moved the shape under the pointer (5.7). `touch`: a finger, which leaves no hover to end it.
@@ -134,7 +134,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   /** A dropped edit's picture is on the screen until the next frame: how a press on it reads in the model. */
   private stale?: (click: Queued) => Queued | undefined;
   /** An edit landed: until the next frame, the page may still show the numbering before it, which a press there follows into the new one. */
-  private landedFollow?: (click: Queued) => Queued;
+  private landedFollow?: (click: Queued) => Queued | undefined;
   /** The lit bond, for the words said of it after the frame. */
   private lit?: string;
   private speaking = false;
@@ -183,12 +183,13 @@ export class LiveEdit3d implements LiveModel3dEditor {
     }
     if (click && this.stale) click = this.stale(click);
     if (click && this.landedFollow) click = this.landedFollow(click);
+    // On a frame still in the numbering before a commit that comes back, it follows into the new one.
+    if (click && this.waiting) click = this.waiting.follow(click);
     // Taken all the same: it must not fall through to another atom or to a turn.
     if (!click) return true;
     this.held = { press: pointer, dragged: false,
       ...(hit.atomId === undefined ? {} : { atom: { atomId: hit.atomId, hydrogen: hit.hydrogen !== undefined } }),
-      // On a frame still in the numbering before a commit that comes back, it follows into the new one.
-      click: this.waiting ? this.waiting.follow(click) : click };
+      click };
     return true;
   }
 
@@ -604,11 +605,12 @@ export class LiveEdit3d implements LiveModel3dEditor {
       if (!this.current(job)) return;
       if (result.status === "refused") return this.refuse(job, editStatus("order", result.reason));
       job.gone = result.gone;
+      const note = changedNote(result.note, result.markDropped);
       this.land(job, rest, {
         label: "Change bond order in 3D", structure: true, molecule: result.molecule, shape: live(result.settled ?? result.shape),
         from: live(result.shape), anchors: unmoved(rest.shape, result.shape), settleOn: result.settleOn, gone: result.gone,
         declared: result.declared, ...(result.mirrored ? { mirrored: result.mirrored } : {}),
-        ...(result.note ? { note: CHANGED_NOTE[result.note] } : {})
+        ...(note ? { note } : {})
       });
     }).catch(error => this.failed(job, "order", error));
   }
@@ -627,19 +629,24 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   /**
    * An edit landed that took the added hydrogens `gone` of the numbering `before`: the others keep their order, and a
-   * new carbon's come after them. Every click remembered in `before`, queued or held, follows; one whose hydrogen went
-   * takes its atom's default place.
+   * new carbon's come after them. Every click remembered in `before`, queued or held, follows. One whose hydrogen went
+   * takes its atom's default place (after a carbon: a second one there, on purpose); with `drop` (after a new order,
+   * where that place may be another side of the atom) it goes.
    */
-  private renumber(before: Click["on"], after: Click["on"], gone: readonly number[]): (click: Queued) => Queued {
-    const follow = (click: Queued): Queued => {
+  private renumber(before: Click["on"], after: Click["on"], gone: readonly number[], drop: boolean): (click: Queued) => Queued | undefined {
+    const follow = (click: Queued): Queued | undefined => {
       if (!sameAtoms(click.on, before)) return click;
       if (onBond(click)) return { ...click, on: after };
       const { hydrogen, ...rest } = click;
-      const kept = hydrogen === undefined || gone.includes(hydrogen) ? undefined : hydrogen - gone.filter(h => h < hydrogen).length;
-      return { ...rest, on: after, ...(kept === undefined ? {} : { hydrogen: kept }) };
+      if (hydrogen !== undefined && gone.includes(hydrogen)) return drop ? undefined : { ...rest, on: after };
+      return { ...rest, on: after, ...(hydrogen === undefined ? {} : { hydrogen: hydrogen - gone.filter(h => h < hydrogen).length }) };
     };
-    this.queue = this.queue.map(follow);
-    if (this.held) this.held.click = follow(this.held.click);
+    this.queue = this.queue.flatMap(click => follow(click) ?? []);
+    if (this.held) {
+      const click = follow(this.held.click);
+      if (click) this.held.click = click;
+      else this.held = undefined;
+    }
     return follow;
   }
 
@@ -1015,7 +1022,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     // may come back inside it. Not kept, the edit is refused: restore the press and queue.
     const { held, queue } = this;
     const pressed = held?.click;
-    const follow = this.renumber(rest.topology.atoms, record.atoms, change.gone ?? []);
+    const follow = this.renumber(rest.topology.atoms, record.atoms, change.gone ?? [], job.kind === "order");
     const waiting: Waiting = { follow };
     this.waiting = waiting;
     this.host.land({ record, from, settleOn: change.settleOn });
@@ -1030,7 +1037,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (kept !== true) {
       this.host.land(undefined);
       this.waiting = undefined;
-      if (this.ticket === job.ticket) this.queue = queue;
+      if (this.ticket === job.ticket) {
+        this.queue = queue;
+        this.held = held;
+      }
       if (held && held === this.held && pressed) held.click = pressed;
       // A refusal the window gave has its own words already.
       return typeof kept === "string" ? notKept(kept) : this.refuse(job, undefined);

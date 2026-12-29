@@ -1,6 +1,6 @@
 // A trial of bond orders in the model on the real engine module: random clicks on random bonds, each from the shape the
 // last one left, with the default time limit. Printed as a Markdown table: what was refused and why, the notes, every
-// side in the model that changed, a new double bond in a ring and how far it is turned, the closest two atoms, whether what
+// side in the model that changed, a wedge or hashed bond lost, a new double bond in a ring and how far it is turned, the closest two atoms, whether what
 // the preview announced is what the click did, and the time of a whole click. Opt-in, about a minute: EDIT3D_BENCHMARK=1.
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
@@ -30,7 +30,7 @@ afterAll(() => { if (RUN) resetRdkitForTesting(); });
 const LARGE = branchedAlkane(72, 4);
 const CASES: { smiles: string; name?: string; seeds: number; clicks: number; coords?: () => Float64Array }[] = [
   ...["CCc1cccc(c1)C(=O)CN(C(C)(C)C)CC(C)C", "CCCCCC", "CC(C)Cc1ccc(cc1)C(C)C(=O)O", "C1CCCCC1", "c1ccc2ccccc2c1", "Cc1ccccc1",
-    "CC(C)N(C(C)C)C(=O)C(C)(C)C", "CC(C)N(C(C)C)C(=O)c1c(C)cccc1C", "C1CCNCCC1", "C1CCCCCC1"].map(smiles => ({ smiles, seeds: 4, clicks: 14 })),
+    "CC(C)N(C(C)C)C(=O)C(C)(C)C", "CC(C)N(C(C)C)C(=O)c1c(C)cccc1C", "C1CCNCCC1", "C1CCCCCC1", "C=C[C@H](F)CC", "C[C@H]1CC[C@@H](C)CC1"].map(smiles => ({ smiles, seeds: 4, clicks: 14 })),
   { ...LARGE, name: "branched alkane, 272 atoms", seeds: 1, clicks: 20 }
 ];
 
@@ -59,6 +59,15 @@ function sidesChanged(before: MoleculeObject, shape: EditShape, after: MoleculeO
   const ended = rowsEnded(graph, next, a, b, gone.map(h => n + h));
   const changed = [...sides(graph, whole(shape))].filter(([row, side]) => !ended.has(row) && now.get(row) !== side);
   return { read: changed.filter(([, side]) => side !== "unreadable"), unread: changed.filter(([, side]) => side === "unreadable") };
+}
+
+/** The wedges and hashed bonds of `before` that `after` no longer has: at the clicked bond's own ends (itself too), and elsewhere. */
+function marksLost(before: MoleculeObject, after: MoleculeObject, bondId: string): { atEnds: number; elsewhere: number } {
+  const marked = ({ display }: MoleculeObject["bonds"][number]) => ["wedge", "hashed"].includes(display?.bondStyle ?? "");
+  const clicked = before.bonds.find(each => each.id === bondId)!;
+  const lost = before.bonds.filter(bond => marked(bond) && !marked(after.bonds.find(each => each.id === bond.id)!));
+  const atEnds = lost.filter(bond => [clicked.fromAtomId, clicked.toAtomId].includes(bond.fromAtomId)).length;
+  return { atEnds, elsewhere: lost.length - atEnds };
 }
 
 /** The size of the ring a clicked bond is in (three to twelve) and the torsion in degrees across it of its ring neighbors, measured here. */
@@ -97,12 +106,13 @@ const table = (head: string[], rows: (string | number)[][]) =>
 describe.runIf(RUN)("bond orders, a trial", () => {
   it("random clicks on random bonds", LIMIT, async () => {
     const rows: (string | number)[][] = [];
-    const wrong: string[] = [];
+    // A mark elsewhere goes only with a note, when the model shows the other side: listed, not a failure.
+    const wrong: string[] = [], removed: string[] = [];
     for (const { smiles, name = smiles, seeds, clicks, coords } of CASES) {
       const opening = await workshopModel(tools, rdkit, smiles, coords);
       const taken: string[] = [], chemistry: string[] = [], others: string[] = [], notes: string[] = [], changed: string[] = [], unread: string[] = [];
       const times: number[] = [], ringTwists: number[] = [], turned: string[] = [], disagreements: string[] = [];
-      let closest = Infinity;
+      let closest = Infinity, atEnds = 0, elsewhere = 0;
       for (let seed = 1; seed <= seeds; seed++) {
         const next = random(seed);
         let { molecule, shape } = opening;
@@ -139,17 +149,21 @@ describe.runIf(RUN)("bond orders, a trial", () => {
           const { read, unread: opened } = sidesChanged(molecule, shape, result.molecule, kept, result.gone, bondId);
           for (const [row, side] of read) { changed.push(row); wrong.push(`${at}: ${row} was ${side}`); }
           unread.push(...opened.map(([row]) => row.split(" ")[0]!));
+          const lost = marksLost(molecule, result.molecule, bondId);
+          atEnds += lost.atEnds;
+          elsewhere += lost.elsewhere;
+          if (lost.elsewhere) (result.markDropped ? removed : wrong).push(`${at}: ${lost.elsewhere} marks lost elsewhere${result.markDropped ? ", the model showing otherwise" : " without a note"}`);
           ({ molecule } = result);
           shape = kept;
         }
       }
-      rows.push([name, seeds * clicks, counted(taken), counted(chemistry), counted(others), counted(notes), changed.length, counted(unread),
+      rows.push([name, seeds * clicks, counted(taken), counted(chemistry), counted(others), counted(notes), changed.length, atEnds, elsewhere, counted(unread),
         `${ringTwists.length}: ${counted(turned)}${ringTwists.length ? `, most ${Math.max(...ringTwists).toFixed(0)}°` : ""}`, disagreements.length,
         closest.toFixed(2), median(times).toFixed(0), Math.max(...times).toFixed(0)]);
     }
     console.log(`\nBond orders, random clicks\n${table(["molecule", "clicks", "taken", "refused as chemistry", "refused for anything else", "notes",
-      "sides that changed", "sides unreadable before, readable after", "new ring double bonds: between 30° and 150°", "preview and click differ",
-      "closest atoms Å", "median ms", "slowest ms"], rows)}${wrong.length ? `\n${wrong.join("\n")}` : ""}`);
+      "sides that changed", "marks lost at the bond's ends", "marks lost elsewhere", "sides unreadable before, readable after", "new ring double bonds: between 30° and 150°", "preview and click differ",
+      "closest atoms Å", "median ms", "slowest ms"], rows)}${removed.length ? `\n${removed.join("\n")}` : ""}${wrong.length ? `\n${wrong.join("\n")}` : ""}`);
     expect(wrong).toEqual([]);
   });
 });

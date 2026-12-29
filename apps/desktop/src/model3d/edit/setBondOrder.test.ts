@@ -38,6 +38,18 @@ const next = async (parts: ReturnType<typeof model>, k: number) => {
 };
 const isobutene: [Atoms, Bonds] = [[["C", 0, 0], ["C", 17, -10], ["C", 34, 0], ["C", 17, -30]], [[1, 2, 2], [2, 3], [2, 4]]];
 
+describe("equal groups and wedges", () => {
+  it("counts a wedge as a stated center only where its atom has no two equal groups", async () => {
+    // CC=C=C(iPr)2 with a wedge to a methyl of one isopropyl: two equal methyls there, so C4's groups stay equal.
+    const atoms: Atoms = [["C", 0, 0], ["C", 17, -10], ["C", 34, 0], ["C", 51, -10], ["C", 68, 0], ["C", 85, -10], ["C", 68, 20], ["C", 51, -30], ["C", 68, -40], ["C", 34, -40]];
+    const bonds: Bonds = [[1, 2], [2, 3, 2], [3, 4, 2], [4, 5], [5, 6, 1, 1], [5, 7], [4, 8], [8, 9], [8, 10]];
+    expect(await next(model(atoms, bonds), 1)).toMatchObject({ status: "next", order: "single" });
+    // With a fluorine for the other methyl the wedge states a center: the run's far end has two different groups.
+    const stated = atoms.map((atom, i) => i === 6 ? ["F", atom[1], atom[2]] : atom) as Atoms;
+    expect(await next(model(stated, bonds), 1)).toEqual({ status: "refused", reason: "a chain of double bonds whose two ends give it a side can't be edited in 3D" });
+  });
+});
+
 describe("nextBondOrder", () => {
   it("goes single, double, triple and around, skipping what does not fit", async () => {
     expect(await next(model(line("C", "C"), chain(2)), 0)).toEqual({ status: "next", from: "single", order: "double" });
@@ -614,19 +626,22 @@ describe("the hydrogens a lowered triple bond gives back, on a fake engine", () 
 });
 
 describe("a mark elsewhere or the clock never refuses a click", () => {
-  it("lets a meaningless wedge go when the change would give it a meaning, and says so", async () => {
-    // 3-Fluoropentane's wedge at C3 has no meaning; with C1=C2 raised, C3 is a center and the wedge would state one.
+  it("keeps a wedge that means something only now when RDKit finds the model shows it, and takes it out when not", async () => {
+    // 3-Fluoropentane's wedge at C3 has no meaning; with C1=C2 raised, C3 is a center and the wedge states one.
     const before = drawn([...line("C", "C", "C", "C", "C"), ["F", 34, 20]], [...chain(5), [3, 6, 1, 1]]);
     const shape = await coneShape(before, [...zigzag(5), 2.5, 2.2, 0.8]);
-    const tools = fakeTools().tools;
-    let reads = 0;
-    tools.checkStereo = async () => ({ check: () => undefined, centers: new Set(reads++ === 1 ? [before.atoms[2]!.id] : []), doubles: new Set() });
-    const result = await setBond(before, shape, 0, { tools });
-    expect(result.declared.changedBond!.marksGone).toEqual([bondId(before, 4)]);
-    expect(result.molecule.bonds[4]!.display?.bondStyle).toBeUndefined();
-    expect(declaredChange(before, result.molecule, result.declared)).toBeUndefined();
-    // Not for a mark whose atom the change left as it was.
-    expect(declaredChange(before, result.molecule, { ...result.declared, changedBond: { ...result.declared.changedBond!, marksGone: [bondId(before, 4), bondId(before, 3)] } })).toMatch(/no mark to lose|not one of/);
+    for (const agrees of [true, false]) {
+      const tools = fakeTools().tools;
+      tools.checkStereo = async molecule => {
+        const stated = molecule.bonds[0]!.order === "double" && molecule.bonds[4]!.display?.bondStyle !== undefined;
+        return { check: () => stated && !agrees ? "the stereocenter at C3 would invert" : undefined, centers: new Set(stated ? [before.atoms[2]!.id] : []), doubles: new Set() };
+      };
+      const result = await setBond(before, shape, 0, { tools });
+      expect(result.declared.changedBond!.marksGone).toEqual(agrees ? [] : [bondId(before, 4)]);
+      expect(result.molecule.bonds[4]!.display?.bondStyle).toBe(agrees ? "wedge" : undefined);
+      expect(result.markDropped).toBe(agrees ? undefined : true);
+      expect(declaredChange(before, result.molecule, result.declared)).toBeUndefined();
+    }
   });
 
   it("lets a wedge that stays a center keep its mark", async () => {
@@ -670,6 +685,36 @@ describe("a mark elsewhere or the clock never refuses a click", () => {
       await vi.advanceTimersByTimeAsync(READING_LIMIT_MS + 1);
       expect(await timed).toEqual({ status: "refused", reason: "no answer in time" });
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe("a mark elsewhere in declaredChange", () => {
+  /** Why the mark of bond `mark` can't be declared gone beside the new order of bond `k`, or undefined. */
+  function gone(before: MoleculeObject, k: number, order: "single" | "double", mark: number) {
+    const after = { ...before, bonds: before.bonds.map((bond, i) => i === k ? { ...bond, order }
+      : i === mark ? { ...bond, display: undefined } : bond) };
+    return declaredChange(before, after, { addedCarbons: [], addedBonds: [], changedBond: { id: bondId(before, k), order, either: false, marksGone: [bondId(before, mark)] } });
+  }
+
+  it("may go on an atom that has become a center, not on one that has stopped being one", () => {
+    // 3-Fluoropent-1-ene: C3 with C1=C2, F and an ethyl; raising C4-C5 gives it two vinyls.
+    const pentene = (order: number) => drawn([...line("C", "C", "C", "C", "C"), ["F", 34, 20]], [...chain(5, { 0: 2, 3: order }), [3, 6, 1, 1]]);
+    expect(gone(pentene(1), 3, "double", 4)).toMatch(/nor on an atom that has become a center/);
+    expect(gone(pentene(2), 3, "single", 4)).toBeUndefined();
+  });
+
+  it("may go on a ring's paired center when its partner becomes one, or its own ring paths come to differ", () => {
+    // 4,4-Diethyl-1-methylcyclohexane with a wedge to the methyl at C2: raising one ethyl makes C5, and so C2, a center.
+    const atoms: Atoms = [["C", -40, 0], ["C", -20, 0], ["C", -10, -17], ["C", 10, -17], ["C", 20, 0], ["C", 10, 17], ["C", -10, 17],
+      ["C", 40, -10], ["C", 55, -5], ["C", 40, 10], ["C", 55, 5]];
+    const bonds: Bonds = [[2, 1, 1, 1], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 2], [5, 8], [8, 9], [5, 10], [10, 11]];
+    const diethyl = drawn(atoms, bonds);
+    expect(gone(diethyl, 8, "double", 0)).toBeUndefined();
+    // C3=C4 raised: C2's two ring paths differ by themselves.
+    expect(gone(diethyl, 2, "double", 0)).toBeUndefined();
+    // Nothing in its ring becomes one by a change in an ethyl that stays equal to nothing new.
+    const vinyl = drawn(atoms, bonds.map((bond, k) => k === 8 ? [8, 9, 2] : bond) as Bonds);
+    expect(gone(vinyl, 10, "double", 0)).toMatch(/nor on an atom that has become a center/);
   });
 });
 
