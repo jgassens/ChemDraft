@@ -2148,11 +2148,12 @@ const defaultStereoCheck: LiveModel3dStereoCheck = molecule => {
   let check = stereoChecks.get(molecule);
   if (!check) {
     check = (async () => {
-      const [{ loadRdkitWithAppLoader }, { Spin3dStereoReference }] = await Promise.all([
-        import("../plugins/rdkitAppLoader"), import("../interaction/spin3dStereo")
+      const [{ loadRdkitWithAppLoader }, { model3dStereoReference }] = await Promise.all([
+        import("../plugins/rdkitAppLoader"), import("./zincStereo")
       ]);
       const { ensureRdkit } = await loadRdkitWithAppLoader(() => import("@chemdraft/rdkit-adapter"));
-      const reference = new Spin3dStereoReference(await ensureRdkit(), moleculeBeforeTilt(molecule));
+      // A zinc complex is read without its dative bonds to zinc, once that is shown to lose no drawn stereo.
+      const reference = model3dStereoReference(await ensureRdkit(), moleculeBeforeTilt(molecule));
       return (drawn: Float64Array) => reference.checkGeometry(drawn, true);
     })();
     check.catch(() => stereoChecks.delete(molecule));
