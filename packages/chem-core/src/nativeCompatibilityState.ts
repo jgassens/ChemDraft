@@ -181,7 +181,8 @@ export function restoreNativeExtensions(root: unknown, allExtensions: NativeExte
   return { restored, warnings };
 }
 
-function canonicalJson(value: unknown): string {
+/** Exact JSON of a value with its keys sorted: equal for equal values whatever order their keys were written in. */
+export function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   if (isNativeRecord(value)) return `{${Object.keys(value).filter((key) => value[key] !== undefined).sort()
     .map((key) => `${JSON.stringify(key)}:${canonicalJson(ownNativeValue(value, key))}`).join(",")}}`;

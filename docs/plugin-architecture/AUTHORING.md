@@ -1770,6 +1770,24 @@ only objects selected when that command started plus its accepted insertions. Fl
 1–256 operations are atomic. The direct write is one undo entry labeled with the plugin and command;
 it does not open the proposal review tray/window. Assistant writes join one transaction per request.
 
+**Records of atoms and bonds.** Atom and bond ids are local to their molecule and are given out
+again after a deletion. So a molecule never keeps a record of an atom or bond it no longer has: a
+colour, a font size or any other per-part style, a query, a reaction role, stereo, or what an opened
+CDXML or CDX file said about the part. A new part given a deleted part's id starts with none of them.
+The host applies this rule once, at the end of each patch, a batch included, and never between its
+operations. The order of a batch's operations therefore never decides what is kept:
+
+- A record the batch writes for an atom or bond stays when the part is there at the end of the
+  batch, whether the record comes before or after the operation that adds the part.
+- A record from before the batch goes when an operation of the batch removed its part, even if a
+  later operation adds a part with the same id. Sending the old map back unchanged does not keep it.
+  To give the new part a record, write it in the batch with a new value.
+- A record naming a part that is not there at the end of the batch is dropped, without an error.
+
+Typing an element over a closed group label opened from CDXML or CDX (a label that hides a
+structure, such as CONH) retires that group's source record. Typing the group again makes a new
+group, without the hidden structure of the old one.
+
 The host also refuses indirect changes outside that scope. For example, removing a selected molecule
 is refused if it would remove membership references from an unselected bracket; select the bracket
 as well. After a write passes these scope checks, the host may remove the original glyphs of a

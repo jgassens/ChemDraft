@@ -6103,20 +6103,32 @@ function importFragment(
       }
     }
     // A warning names only bonds the molecule keeps: a skipped bond was never imported, so a warning
-    // about it alone is about the molecule.
+    // about it alone is about the molecule. One saying that the order of skipped bonds alone is kept
+    // would be untrue: nothing of a skipped bond is kept (the records noted for it are retired below).
+    const untrue = new Set<CompatibilityConversionWarning>();
     for (const item of warnings) {
       if (item.sourceObjectId === objectId && item.bondIds) {
         const keptIds = item.bondIds.filter((bondId) => keptBondIds.has(bondId));
         if (keptIds.length > 0) {
           item.bondIds = keptIds;
+        } else if (item.code === "cdxml.bond_order_import_unsupported") {
+          untrue.add(item);
         } else {
           delete item.bondIds;
         }
       }
     }
+    if (untrue.size) {
+      let kept = 0;
+      for (const item of warnings) if (!untrue.has(item)) warnings[kept++] = item;
+      warnings.length = kept;
+    }
+    const skipped = bonds.filter((bond) => !keptBondIds.has(bond.id)).map((bond) => cdxmlIdByBondId.get(bond.id) ?? bond.id);
+    const one = skipped.length === 1;
     warnings.push({
       code: "cdxml.bond_endpoints_invalid",
-      message: `Skipped ${bonds.length - joinedBonds.length} ${context.sourceFormat} bond${bonds.length - joinedBonds.length === 1 ? "" : "s"} that did not join two different atoms of the fragment.`,
+      message: `Skipped ${skipped.length} ${context.sourceFormat} bond${one ? "" : "s"} (id${one ? "" : "s"} ${skipped.slice(0, 20).join(", ")}${skipped.length > 20 ? ", …" : ""}) ` +
+        `that did not join two different atoms of the fragment; nothing the file says about ${one ? "it" : "them"}, such as an order or a colour, was kept.`,
       sourceObjectId: objectId
     });
   }
