@@ -8,6 +8,7 @@
 import {
   Acs1996StylePreset,
   ChemDraftSyntheticStylePreset,
+  createEmptyDocument,
   DocumentStylePreset,
   nativeDrawingStyleFromObjectStyle,
   RscJournalStylePreset,
@@ -22,20 +23,22 @@ import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   atomLabelBondDirections,
+  atomLabelAnchorOffset,
   atomLabelBondGapPx,
   atomLabelInkBoxes,
   atomLabelLayout,
   atomLabelRunAdvance,
   atomLabelRunClipShapes,
   bandReachIntoClipShape,
-  hydrogenSideFloorKept,
-  hydrogenSideFloorPlaceReadings,
   nativeAtomLabelHydrogensHitBoxes,
   nonElementAtomLabelPlacement,
   planMoleculeAtomLabels,
+  planPageSvgRender,
+  splitAtomLabelCharge,
   type AtomLabelClipShape,
   type AtomLabelLayoutRun,
-  type AtomLabelPlan
+  type AtomLabelPlan,
+  type PageSvgElementFragment
 } from "./index";
 import { atomLabelPlanningWorkForTesting, boxStrokeGap, chargeSignShapesOnPage, plannedBondStrokes, pointShapeGap, strokeShapesGap, type DrawnBondStroke } from "./testing";
 
@@ -500,16 +503,79 @@ type Place = (typeof places)[number];
 const hydrogenDirection: Record<Place, number> = { centered: 0, right: 0, left: 180, below: 270, above: 90 };
 const placeOf = (plan: AtomLabelPlan): Place => plan.labelAnchor?.hydrogens ?? (plan.labelAnchor ? "right" : "centered");
 
+const floorPage = createEmptyDocument({ title: "bond floor places", now: "2026-12-29T00:00:00.000Z" }).pages[0]!;
+
 /**
- * The places the bond floor leaves (P1 of 1.2.7, `hydrogenSideFloorPlacement`): where some place keeps every bond of the atom at
- * least its floor visible (3 pt or a fifth of the bond, whichever is more), only those, since a place that leaves a bond less is
- * out while another keeps it; where none does, every place, and the label stays where the rules before the floor put it. The
- * rules these tests check choose among the places the floor leaves.
+ * Whether every bond of the atom keeps its floor (3 pt or a fifth of the bond, whichever is more, never more than the bond)
+ * with its label's hydrogens at `place`, measured here and read from none of the floor's own readings: the label laid out at
+ * the place, its sign kept off the molecule's bonds, the bonds drawn for it by the page renderer (`planPageSvgRender`, given
+ * these label plans), and what stays of each bond's primary lines past every label's glyph ink.
+ */
+function placeKeepsFloor(molecule: MoleculeObject, atomId: string, place: Place): boolean {
+  const plans = planMoleculeAtomLabels(molecule);
+  const plan = plans.find(({ atom }) => atom.id === atomId)!;
+  const { atom, drawingStyle } = plan;
+  const symbol = atom.element, mass = `${atom.isotope ?? ""}`;
+  const charge = plan.charge ?? splitAtomLabelCharge(plan.label).charge ?? "";
+  const hydrogens = plan.label.slice(mass.length, plan.label.length - charge.length).replace(symbol, "");
+  const label = `${mass}${symbol}${hydrogens}${charge}`;
+  const anchor = place === "centered" ? undefined
+    : { side: "start" as const, length: symbol.length, ...(place === "right" ? (mass ? { massNumber: true as const } : {}) : { hydrogens: place }) };
+  const atomById = new Map(molecule.atoms.map((each) => [each.id, each]));
+  const layout = atomLabelLayout(label, drawingStyle, anchor, atomLabelBondDirections(atom, molecule.bonds, atomById, drawingStyle, { molecule }),
+    undefined, plan.charge);
+  const offset = atomLabelAnchorOffset(atom, label, drawingStyle, layout);
+  const placed: AtomLabelPlan = { ...plan, label, labelAnchor: anchor, layout, anchorOffset: offset, anchor: { x: atom.x + offset.x, y: atom.y + offset.y } };
+  const drawn = plans.map((each) => each === plan ? placed : each);
+  const ink = drawn.flatMap((each) => (atomLabelRunClipShapes(each.layout.runs, each.drawingStyle) ?? [{ box: each.layout.bounds }])
+    .map(({ box }) => ({ x: box.x + each.anchor.x, y: box.y + each.anchor.y, width: box.width, height: box.height })));
+  const visible = new Map<string, number>();
+  const visit = (fragment: PageSvgElementFragment, bondId?: string, segment?: string) => {
+    const own = fragment.attrs["data-bond-id"] === undefined ? bondId : String(fragment.attrs["data-bond-id"]);
+    const part = fragment.attrs["data-bond-segment"] === undefined ? segment : String(fragment.attrs["data-bond-segment"]);
+    if (own !== undefined && part === "primary" && fragment.tag === "line" && String(fragment.attrs.class ?? "").includes("native-bond-line")) {
+      const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map((key) => Number(fragment.attrs[key])) as [number, number, number, number];
+      const length = Math.hypot(x2 - x1, y2 - y1);
+      // Each box's span of the line, then the length no span covers.
+      const spans = ink.flatMap((box): [number, number][] => {
+        let [low, high] = [0, 1];
+        for (const [from, step, min, max] of [[x1, x2 - x1, box.x, box.x + box.width], [y1, y2 - y1, box.y, box.y + box.height]] as const) {
+          if (Math.abs(step) < 1e-9) {
+            if (from < min || from > max) return [];
+            continue;
+          }
+          const [first, second] = [(min - from) / step, (max - from) / step];
+          [low, high] = [Math.max(low, Math.min(first, second)), Math.min(high, Math.max(first, second))];
+        }
+        return high > low ? [[low, high]] : [];
+      }).sort((left, right) => left[0] - right[0]);
+      let [covered, end] = [0, 0];
+      for (const [low, high] of spans) {
+        if (high > Math.max(end, low)) covered += high - Math.max(end, low);
+        end = Math.max(end, high);
+      }
+      visible.set(own, (visible.get(own) ?? 0) + length * (1 - covered));
+    }
+    for (const child of fragment.children) if (child.kind === "element") visit(child, own, part);
+  };
+  const rendered = planPageSvgRender({ ...floorPage, objects: [molecule] }, { atomLabelPlans: new Map([[molecule.id, drawn]]) });
+  for (const fragment of rendered.fragments) if (fragment.kind === "element") visit(fragment);
+  return molecule.bonds.filter((bond) => bond.fromAtomId === atomId || bond.toAtomId === atomId).every((bond) => {
+    const [from, to] = [atomById.get(bond.fromAtomId)!, atomById.get(bond.toAtomId)!];
+    const full = Math.hypot(to.x - from.x, to.y - from.y);
+    return (visible.get(bond.id) ?? 0) + 1e-7 >= Math.min(full, Math.max(4, full / 5));
+  });
+}
+
+/**
+ * The places the bond floor leaves (P1 of 1.2.7): where some place keeps every bond of the atom at its floor, only those,
+ * since a place that leaves a bond less is out while another keeps it; where none does, every place, and the label stays
+ * where the rules before the floor put it. The rules these tests check choose among the places the floor leaves. Measured
+ * from the page (`placeKeepsFloor`), so a planner that read a place wrongly is not taken at its word.
  */
 function floorPlaces(molecule: MoleculeObject, atomId = "n"): Place[] {
-  const readings = hydrogenSideFloorPlaceReadings(molecule, atomId);
-  if (!readings) return [...places];
-  const kept = places.filter((place) => readings[place] && hydrogenSideFloorKept(readings[place]!));
+  const massed = molecule.atoms.find((atom) => atom.id === atomId)!.isotope !== undefined;
+  const kept = places.filter((place) => !(massed && place === "left") && placeKeepsFloor(molecule, atomId, place));
   return kept.length ? kept : [...places];
 }
 
@@ -1656,6 +1722,12 @@ describe("the sign of a label whose hydrogens were moved stands near its element
     ...changed.map(([name, styleName, degrees]): [CationName, string, number] => [name, `the ${styleName} style`, degrees])
   ];
 
+  // The turns at which the bond floor (P1 of 1.2.7) keeps a tropinonium's H on its N where the rules before it moved it (the
+  // places those rules gave, read from the code before the floor): each is checked below against the page before it counts.
+  const floorCentered: [string, number, Place][] = [["ACS 1996", 124, "left"], ["the default style", 125, "left"],
+    ["the document style", 122, "left"], ["the document style in bold", 90, "above"], ["the document style in bold", 123, "left"],
+    ["the document style in bold", 178, "left"], ["the document style in bold", 211, "below"], ["the document style in bold", 299, "left"]];
+
   it.each(presetStyles)("puts the + of seven protonated rings and cages nearer its N than any H, on no line or letter, within 0.45 em of the N, turned in steps of 11 degrees and at the turns named above: $name", ({ name: styleName, style, bondLength, shift }) => {
     // The sign of a label whose H stands left of the N or above or below it goes by one rule: of the four corners and the places straight over
     // and under the N, each with its moves, those that touch a letter or a bond are out, then those nearer an H than the N; the nearest the N
@@ -1664,7 +1736,7 @@ describe("the sign of a label whose hydrogens were moved stands near its element
     const ions: CationName[] = ["imidazolium", "pyridinium", "histidinium", "pyrrolidinium", "piperidinium", "methylguanidinium", "tropinonium"];
     for (const [index, name] of ions.entries()) {
       const offences: string[] = [];
-      let moved = 0, floorKept = 0, largest = 0, largestAt = 0;
+      let moved = 0, floorMoved = 0, largest = 0, largestAt = 0;
       // Each cation turns from a start of its own in each style, so that the 33 turns of one lie between those of the others.
       const turns = [...new Set([...turnsFrom(11, shift + 2 * index), ...namedTurns().filter(([cation, styleOfTurn]) => cation === name && styleOfTurn === styleName).map(([, , degrees]) => degrees)])];
       for (const degrees of turns) {
@@ -1672,11 +1744,14 @@ describe("the sign of a label whose hydrogens were moved stands near its element
         const plans = planMoleculeAtomLabels(molecule);
         const plan = plans.find(({ atom }) => atom.id === cations[name].pivot)!;
         expect(plan.label, `${name} turned ${degrees}`).toMatch(/^NH2?\+$/u);
-        if (!plan.labelAnchor?.hydrogens) {
-          // Kept centered where the bond floor rules out a place the hydrogens could move to (a bond left below its floor there).
-          if (floorPlaces(molecule, cations[name].pivot).length < places.length) floorKept++;
-          continue;
+        const floored = name === "tropinonium" ? floorCentered.find(([style, turn]) => style === styleName && turn === degrees) : undefined;
+        if (floored) {
+          const { pivot } = cations[name];
+          expect([placeOf(plan), placeKeepsFloor(molecule, pivot, floored[2]), placeKeepsFloor(molecule, pivot, "centered")],
+            `${name} turned ${degrees}: the floor keeps the H on the N`).toEqual(["centered", false, true]);
+          floorMoved++;
         }
+        if (!plan.labelAnchor?.hydrogens) continue;
         moved++;
         const { nearerToAnH, onLines, onLetters, gap } = signReading(molecule, plans, plan);
         if (nearerToAnH) offences.push(`${degrees}: nearer an H than the N`);
@@ -1686,9 +1761,11 @@ describe("the sign of a label whose hydrogens were moved stands near its element
       }
       expect(offences, name).toEqual([]);
       expect(largest, `${name}: the largest gap is at ${largestAt} degrees`).toBeLessThanOrEqual(0.45);
-      // The hydrogens stand beside or on a line of their own at about two turns of three: the rule is read at most of them. Where the
-      // bond floor keeps the label centered (some turns of bold tropinonium), the rules are read as well.
-      expect(moved + floorKept, name).toBeGreaterThan(turns.length * 0.55);
+      // The hydrogens stand beside or on a line of their own at about two turns of three: the rule is read at most of them. The
+      // signs read are counted on their own, at least every other turn; the turns the bond floor took from them (some of bold
+      // tropinonium's), each checked above, make up the rest.
+      expect(moved, `${name}: signs read`).toBeGreaterThan(turns.length * 0.5);
+      expect(moved + floorMoved, name).toBeGreaterThan(turns.length * 0.55);
     }
   });
 

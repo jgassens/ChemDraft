@@ -8,6 +8,7 @@
 // bond's primary lines less what the labels' glyph-ink boxes (`atomLabelRunClipShapes`, the sign's included) cover, in document
 // units (1 pt is 4/3 of a unit), none of the floor's own helpers.
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   Acs1996StylePreset,
   ChemDraftSyntheticStylePreset,
@@ -24,6 +25,7 @@ import {
   atomLabelLayout,
   atomLabelRunClipShapes,
   HYDROGEN_SIDE_PLACE_NAMES,
+  hydrogenSideFloorKept,
   hydrogenSideFloorPlaceReadings,
   hydrogenSideFloorUnkeptCases,
   isCentredUnreadLabel,
@@ -306,5 +308,140 @@ describe("a charged label's sign is placed against the letters chosen", () => {
     expect(sign).not.toEqual(atomLabelLayout(before, plan.drawingStyle, undefined, bonds, undefined, plan.charge).runs.at(-1));
     // Every bond keeps its floor with the sign's ink counted, as the page draws it.
     expect(belowFloor(molecule)).toEqual([]);
+  });
+});
+
+/** Atom "a" (`atom`) bonded to one atom "c0" (`other`) `length` px away at `degrees`, in the default style, `style` over the
+ * molecule's own. */
+function pair(atom: Partial<MoleculeAtom>, other: Partial<MoleculeAtom>, degrees: number, length = 22, style: Record<string, unknown> = {}): MoleculeObject {
+  const molecule = star(atom, "default", [degrees]);
+  return {
+    ...molecule,
+    style: { ...molecule.style, ...style },
+    atoms: [molecule.atoms[0]!, { ...molecule.atoms[1]!, ...other,
+      x: 260 + length * Math.cos(degrees * Math.PI / 180), y: 260 + length * Math.sin(degrees * Math.PI / 180) }]
+  };
+}
+
+/** Every bond of the molecule left below its floor on the page, both its labels counted. */
+const allBelowFloor = (molecule: MoleculeObject) => [...drawnBonds(molecule)].filter(([, { visible, floor }]) => visible + 1e-7 < floor)
+  .map(([id, { visible, floor }]) => `${id} ${(visible * 0.75).toFixed(2)} of ${(floor * 0.75).toFixed(2)} pt`);
+const listedAtoms = (molecule: MoleculeObject) => hydrogenSideFloorUnkeptCases(molecule).map(({ atomId }) => atomId);
+const planAt = (molecule: MoleculeObject, id: string) => planMoleculeAtomLabels(molecule).find((plan) => plan.atom.id === id)!;
+
+/** The floor's reading of the place the atom is drawn at is what the page draws. */
+function expectReadingsDrawn(molecule: MoleculeObject): void {
+  const readings = hydrogenSideFloorPlaceReadings(molecule, "a")!;
+  const drawn = drawnBonds(molecule);
+  for (const { bondId, visiblePx } of readings[placeOf(planOf(molecule))]!) expect(visiblePx, bondId).toBeCloseTo(drawn.get(bondId)!.visible, 3);
+}
+
+describe("the bond floor judges a place by what the finished plan draws", () => {
+  const isotope = { element: "N", isotope: 15 } as const;
+  const bigF = { atomLabelFontSizes: { c0: 24 } };
+
+  it("places two movable labels together: 15NH2-NH2 at 20 degrees", () => {
+    // Each placed against the other where it was first drawn, no bond showed and both were listed.
+    const molecule = pair(isotope, { element: "N" }, 20);
+    expect(allBelowFloor(molecule)).toEqual([]);
+    expect(listedAtoms(molecule)).toEqual([]);
+    expect(drawnBonds(molecule).get("b0")!.visible * 0.75).toBeGreaterThan(3.3 - 1e-7);
+  });
+
+  it("does not list a label whose bond passes once its neighbor has moved: NH2-OH at 30 degrees", () => {
+    const molecule = pair({ element: "N" }, { element: "O" }, 30);
+    expect(allBelowFloor(molecule)).toEqual([]);
+    expect(listedAtoms(molecule)).toEqual([]);
+  });
+
+  it("reads each end at its own atom's style: NH2-F at 160 degrees with the F at 24 px", () => {
+    const molecule = pair({ element: "N" }, { element: "F" }, 160, 22, bigF);
+    expect(planAt(molecule, "c0").fontSizePx).toBe(24);
+    expect(allBelowFloor(molecule)).toEqual([]);
+    expect(listedAtoms(molecule)).toEqual([]);
+    expect(placeOf(planOf(molecule))).toBe("right");
+    expectReadingsDrawn(molecule);
+  });
+
+  it("moves nothing and lists the label where every place fails at those styles: 15NH2-F at 45 degrees with the F at 24 px", () => {
+    const molecule = pair(isotope, { element: "F" }, 45, 22, bigF);
+    const readings = hydrogenSideFloorPlaceReadings(molecule, "a")!;
+    expect(Object.values(readings).filter((bonds) => hydrogenSideFloorKept(bonds))).toEqual([]);
+    expect([planOf(molecule).label, planOf(molecule).labelAnchor]).toEqual(["15NH2", undefined]);
+    expect(listedAtoms(molecule)).toEqual(["a"]);
+    expect(belowFloor(molecule)).toHaveLength(1);
+  });
+
+  it("reads the bond at its own stroke: 15NH2-C at 15 degrees with a 3 px bond", () => {
+    const molecule = pair(isotope, { element: "C" }, 15, 22, { bondStrokeWidths: { b0: 3 } });
+    expectReadingsDrawn(molecule);
+    expect(listedAtoms(molecule)).toEqual(belowFloor(molecule).length ? ["a"] : []);
+    // A place that keeps the floor is taken where there is one.
+    const readings = hydrogenSideFloorPlaceReadings(molecule, "a")!;
+    if (Object.values(readings).some((bonds) => hydrogenSideFloorKept(bonds))) expect(belowFloor(molecule)).toEqual([]);
+  });
+
+  it("reads the far sign where the plan finally puts it: NH2-O- at 150 degrees, 20 px", () => {
+    // The minus moves off the NH2's letters in the finished plan; read before that, the case was listed with 1.11 pt showing.
+    const molecule = pair({ element: "N" }, { element: "O", formalCharge: -1 }, 150, 20);
+    expect(allBelowFloor(molecule)).toEqual([]);
+    expect(listedAtoms(molecule)).toEqual([]);
+    expect(placeOf(planOf(molecule))).toBe("right");
+    expectReadingsDrawn(molecule);
+  });
+
+  it("reads a bond to an explicit H as any bond: NH2-H at 0 degrees", () => {
+    const molecule = pair({ element: "N" }, { element: "H" }, 0);
+    expect(belowFloor(molecule)).toEqual([]);
+    expect(placeOf(planOf(molecule))).toBe("left");
+    expect(characters(planOf(molecule).label)).toBe(characters("NH2"));
+    expect(listedAtoms(molecule)).toEqual([]);
+  });
+
+  it("lists exactly the labels the page draws with a bond below its floor, over pairs of element labels", () => {
+    const labels: Partial<MoleculeAtom>[] = [{ element: "N" }, { element: "O" }, { element: "N", isotope: 15 },
+      { element: "O", formalCharge: -1 }, { element: "H" }, { element: "F" }];
+    const wrong: string[] = [];
+    for (const [index, atom] of labels.slice(0, 3).entries()) for (const other of labels) {
+      for (let degrees = 0; degrees < 360; degrees += 30) {
+        const molecule = pair(atom, other, degrees);
+        const below = allBelowFloor(molecule).length > 0;
+        const listed = hydrogenSideFloorUnkeptCases(molecule).length > 0;
+        if (below !== listed) wrong.push(`${index}/${other.element}${other.formalCharge ?? ""} at ${degrees}: below ${below}, listed ${listed}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+  }, 60_000);
+});
+
+describe("the record of what the bond floor changed in the label corpus", () => {
+  it("states the corpus's coverage as the fixture holds it: how many entries have six layouts and how many four", () => {
+    const read = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
+    const { entries } = JSON.parse(read("labelDrawingBaseline.json")) as { entries: { drawn: Record<string, string> }[] };
+    const having = (count: number) => entries.filter(({ drawn }) => Object.keys(drawn).length === count).length;
+    const drawings = entries.reduce((sum, { drawn }) => sum + Object.keys(drawn).length, 0);
+    const notes = read("labelDrawingBaseline.changes.md").replace(/\s+/gu, " ");
+    expect(having(6) + having(4)).toBe(entries.length);
+    const number = (value: number) => value.toLocaleString("en-US");
+    expect(notes).toContain(`0 of ${number(drawings)}`);
+    expect(notes).toContain(`${number(entries.length)} label × charge entries: ${having(6)} have six layouts and ${having(4)} have four`);
+  });
+});
+
+describe("the bond floor's choice does not depend on which labels are planned", () => {
+  it("places each label of a subset as the plan of the whole molecule does", () => {
+    // Two pairs that each need a move, and a third atom bonded to one of them, planned one at a time.
+    const first = pair({ element: "N", isotope: 15 }, { element: "N" }, 20);
+    const second = pair({ element: "N" }, { element: "H" }, 0);
+    const molecule: MoleculeObject = {
+      ...first,
+      atoms: [...first.atoms, ...second.atoms.map((atom) => ({ ...atom, id: `z${atom.id}`, x: atom.x + 120 }))],
+      bonds: [...first.bonds, ...second.bonds.map((bond) => ({ ...bond, id: `z${bond.id}`, fromAtomId: `z${bond.fromAtomId}`, toAtomId: `z${bond.toAtomId}` }))]
+    };
+    const whole = planMoleculeAtomLabels(molecule);
+    expect(allBelowFloor(molecule)).toEqual([]);
+    for (const plan of [...whole].reverse()) {
+      expect(planMoleculeAtomLabels(molecule, undefined, new Set([plan.atom.id])), plan.atom.id).toEqual([plan]);
+    }
   });
 });
