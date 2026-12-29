@@ -1,8 +1,8 @@
 import { applyPatch, applyPatches, nativeDrawingStyleFromObjectStyle,
   type ChemDraftDocument, type DocumentObject, type DocumentPage, type DocumentPatch, type ElectronMarkObject, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { atomDisplayLabel, transformPointForObject } from "@chemdraft/layout-engine";
-import { documentDrawingDefaults, nativeAtomChargeSupportsValence, nativeAtomExternalValence, nativeChargeAssociationRadiusPx,
-  nativeElectronMarkAssignments, nativeElectronMarkAtomKey, nativeElementFromAtomLabel, phase4Timestamp, type PagePoint } from "@chemdraft/document-workflow-core";
+import { documentDrawingDefaults, moleculeDrawingHidden, nativeAtomChargeSupportsValence, nativeAtomExternalValence,
+  nativeChargeAssociationRadiusPx, nativeElectronMarkAssignments, nativeElectronMarkAtomKey, nativeElementFromAtomLabel, phase4Timestamp, type PagePoint } from "@chemdraft/document-workflow-core";
 import { committedElectronMarkAssignments, committedElectronMarkAtoms, electronMarkAtomContribution, electronMarkChemistryChanges, findDocumentObject,
   followElectronMarksWithMovedAtoms, isEditableNativeMoleculeGraph, type ElectronMarkFollowOptions, moveDocumentObject, moveDocumentObjects, nativeChargeMarkCenter,
   nativeChargePlacementPointForAtom, normalizeCommittedDocument, resolveGroupedDocumentObjectIds, type NativeMoleculeDeleteTarget } from "./documentWorkflow";
@@ -41,7 +41,8 @@ function nearestElectronMarkAtom(
 ): NativeMoleculeDeleteTarget | undefined {
   let nearest: NativeMoleculeDeleteTarget | undefined;
   for (const object of document.pages.find(page => page.id === pageId)?.objects ?? []) {
-    if (object.type !== "molecule" || !isEditableNativeMoleculeGraph(object)) continue;
+    // A drawing shown as its 3D model alone takes no drop.
+    if (object.type !== "molecule" || !isEditableNativeMoleculeGraph(object) || moleculeDrawingHidden(object)) continue;
     // Atom coordinates precede the molecule's SVG rotation. Invert that same frame transform
     // for both preview and commit, so the target is the atom drawn under the pointer.
     const localPoint = transformPointForObject({ ...object, rotation: -object.rotation }, point);

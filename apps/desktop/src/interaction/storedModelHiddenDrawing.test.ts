@@ -1,12 +1,18 @@
 // A drawing shown as its stored 3D model alone is not on the page: no hover lights it, no region or eraser takes its
 // parts, no bond joins it, and a mechanism arrow from it is edited where it is painted. Pages without models: as before.
 
-import { createEmptyDocument, withoutModel3d, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject,
+import { applyPatches, createEmptyDocument, withoutModel3d, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject,
   type MechanismArrowObject, type MoleculeObject } from "@chemdraft/chem-core";
 import { mechanismArrowGeometry, storedModel3dOnPage } from "@chemdraft/layout-engine";
 import { storedModel3dMolecule as stored, storedModel3dPage } from "@chemdraft/layout-engine/testing";
 import { describe, expect, it } from "vitest";
-import { applyFreeformSingleBondToolAtPoint, applyMechanismArrowControlPoint, mechanismArrowHandlePoints } from "../documentWorkflow";
+import {
+  applyChargeToolAtPoint, applyFreeformSingleBondToolAtPoint, applyMechanismArrowControlPoint, convertNativeTextObjectToAtomLabel,
+  findNativeMoleculeAtomHit, findNativeMoleculeDeleteHit, findNativeMoleculeTemplateHit, insertNativeTextObject,
+  mechanismArrowHandlePoints, nativeBondDragSourceAtomId, nativeSingleBondToolAtPoint, normalizeCommittedDocument,
+  selectDocumentObject
+} from "../documentWorkflow";
+import { storedModelHiddenMarkIds } from "@chemdraft/document-workflow-core";
 import { chargeMarkEndpointAtPoint } from "../documentWindow/commands/toolCommandSpecs";
 import {
   eraserSweepInSelectionRect, selectionInSelectionLasso, selectionInSelectionRect
@@ -108,6 +114,84 @@ describe("drawing tools beside a hidden drawing", () => {
     expect(chargeMarkEndpointAtPoint(documentOf(hidden, mark), middle)).toBeUndefined();
     expect(chargeMarkEndpointAtPoint(documentOf(plain, { ...mark, anchor: { ...mark.anchor, objectId: plain.id } }), middle))
       .toBeDefined();
+  });
+});
+
+describe("lookups by a point and a hidden drawing", () => {
+  const molecules = (document: ChemDraftDocument) =>
+    document.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
+
+  it("find no atom or bond to grow, erase or fuse on, and do on one shown", () => {
+    const { hidden, both, plain } = shows();
+    const atom = hidden.atoms[0]!;
+    for (const [molecule, found] of [[hidden, false], [both, true], [plain, true]] as const) {
+      expect(findNativeMoleculeAtomHit(molecule, atom) !== undefined, "atom").toBe(found);
+      expect(findNativeMoleculeDeleteHit(molecule, atom) !== undefined, "delete").toBe(found);
+      expect(findNativeMoleculeTemplateHit(molecule, atom) !== undefined, "template").toBe(found);
+      expect(nativeBondDragSourceAtomId(molecule, atom) !== undefined, "drag source").toBe(found);
+    }
+  });
+
+  it("the bond tool on the selected molecule draws apart from a hidden drawing and extends a shown one", () => {
+    const { hidden, both, plain } = shows();
+    for (const [molecule, count] of [[hidden, 2], [both, 1], [plain, 1]] as const) {
+      const selected = selectDocumentObject(documentOf(molecule), molecule.id);
+      const next = nativeSingleBondToolAtPoint(selected, molecule.atoms[0]!).document;
+      expect(molecules(next), molecule.id).toHaveLength(count);
+    }
+  });
+
+  it("a text box on a hidden atom does not relabel it", () => {
+    for (const [molecule, relabeled] of [[shows().hidden, false], [shows().plain, true]] as const) {
+      const atom = molecule.atoms[0]!;
+      const typed = insertNativeTextObject(documentOf(molecule), atom, "N");
+      const textId = typed.selection.objectIds[0]!;
+      const next = convertNativeTextObjectToAtomLabel(typed, textId, undefined, atom).document;
+      expect(molecules(next)[0]!.atoms[0]!.element === "N" && next !== typed).toBe(relabeled);
+    }
+  });
+
+  describe("a charge or radical placed by a point", () => {
+    const specs = [{ kind: "charge", charge: 1 }, { kind: "radical-dot" }, { kind: "lone-pair" }] as const;
+    const marks = (document: ChemDraftDocument) =>
+      document.pages[0]!.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark");
+
+    it("floats over a hidden atom, and stays floating when the drawing is shown", () => {
+      for (const spec of specs) {
+        const { hidden } = shows();
+        const atom = hidden.atoms[0]!;
+        const placed = normalizeCommittedDocument(applyChargeToolAtPoint(documentOf(hidden), spec, atom));
+        expect(molecules(placed)[0], spec.kind).toEqual(hidden);
+        expect(marks(placed)[0]!.anchor.kind).toBe("point");
+        expect(storedModelHiddenMarkIds(placed.pages[0]!.objects).size).toBe(0);
+        const shownAgain = normalizeCommittedDocument(applyPatches(placed, [{ op: "updateObject", objectId: hidden.id,
+          changes: withoutModel3d(hidden) }]));
+        expect(molecules(shownAgain)[0]!.atoms, spec.kind).toEqual(hidden.atoms);
+      }
+    });
+
+    it("over a hidden atom goes to a shown atom in reach, as if the hidden drawing were not there", () => {
+      const { hidden, plain } = shows();
+      const atom = hidden.atoms[0]!;
+      // A shown atom a little farther from the click than the hidden one under it.
+      const other = { ...plain, id: "other", atoms: plain.atoms.map(at => ({ ...at, x: at.x + 6 })) };
+      const placed = normalizeCommittedDocument(applyChargeToolAtPoint(documentOf(hidden, other), specs[0], atom));
+      expect(molecules(placed)[0]).toEqual(hidden);
+      expect(marks(placed)[0]!.anchor).toMatchObject({ kind: "atom", objectId: "other" });
+    });
+
+    it("still counts on a shown atom, and a charge already on a hidden one stays", () => {
+      const { plain, hidden } = shows();
+      const atom = plain.atoms[0]!;
+      const charged = normalizeCommittedDocument(applyChargeToolAtPoint(documentOf(plain), specs[0], atom));
+      expect(molecules(charged)[0]!.atoms[0]!.formalCharge).toBe(1);
+      // Shown as its model alone afterwards: the mark keeps its atom, whether linked to it or still at a point.
+      const molecule = { ...hidden, atoms: molecules(charged)[0]!.atoms };
+      for (const anchor of [marks(charged)[0]!.anchor, { kind: "point" as const, point: atom }]) {
+        const after = normalizeCommittedDocument(documentOf(molecule, { ...marks(charged)[0]!, anchor }));
+        expect(molecules(after)[0]!.atoms[0]!.formalCharge, anchor.kind).toBe(1);
+      }
+    });
   });
 });
 

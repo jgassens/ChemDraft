@@ -38,7 +38,7 @@ import { nativeMoleculeLayoutQuality } from "./depiction2d/layoutQuality";
 import { planObjectArrangement, moleculeAnchorForArrangement, moleculeVisualBoundsForArrangement, textVisualBoundsForArrangement, type ArrangementLayout, type ArrangementOptions, type ArrangementItem, type LayoutBounds } from "@chemdraft/layout-engine";
 import { combinedLayoutBounds, planObjectAlignment, planObjectDistribution, type ObjectAlignMode, type ObjectDistributeAxis, type ObjectDistributeMode } from "@chemdraft/layout-engine";
 import { nativeFormattedTextObjectSize, reconcileReactionArrowAttachments } from "@chemdraft/document-workflow-core";
-import { STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingModelBounds, holdsStoredModel3d, moleculeDrawingHidden,
+import { STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingModelBounds, hiddenDrawingMoleculeIds, holdsStoredModel3d, moleculeDrawingHidden,
   pageShowsStoredModels, storedModelAtPoint } from "@chemdraft/document-workflow-core";
 import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, storedModel3dOnPage, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import {
@@ -5818,7 +5818,7 @@ function nativeTextObjectToAtomLabelTarget(
     return undefined;
   }
   const nearest = page.objects.flatMap((object, layerIndex) => {
-    if (object.type !== "molecule") return [];
+    if (object.type !== "molecule" || moleculeDrawingHidden(object)) return [];
     const hit = findNearestAtomAtPoint({ atoms: object.atoms, point: placementPoint ?? text, hitRadius });
     return hit ? [{ object, hit, layerIndex }] : [];
   }).sort((left, right) => left.hit.distance - right.hit.distance || right.layerIndex - left.layerIndex)[0];
@@ -11789,7 +11789,58 @@ export function committedElectronMarkAtoms(page: DocumentPage, mark: ElectronMar
   return owners;
 }
 
-function reconcileNativeChargeMarksOnPage(page: DocumentPage, options: CommittedDocumentNormalizationOptions): DocumentPage {
+/**
+ * The page with no mark newly taken, by nearness, by an atom of a drawing shown as its 3D model alone: the user cannot
+ * see that atom. Such a mark goes to a shown atom in reach, as if the hidden drawing were not there, or else floats for
+ * good, so that showing the drawing later does not charge it. An atom keeps the charge or radical it already stores.
+ */
+function withMarksOffHiddenDrawings(page: DocumentPage, options: CommittedDocumentNormalizationOptions): DocumentPage {
+  const hidden = hiddenDrawingMoleculeIds(page.objects);
+  const marks = page.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark");
+  if (!hidden.size || !marks.length) return page;
+  const { anchorByMarkId } = nativeElectronMarkAssignments(page, options);
+  // What each hidden atom stores beyond its linked marks: a mark still at a point, or on a bond, may be that charge.
+  const spare = new Map<string, { charge: number; radicals: number }>();
+  for (const molecule of page.objects) {
+    if (molecule.type !== "molecule" || !hidden.has(molecule.id)) continue;
+    for (const atom of molecule.atoms) {
+      spare.set(nativeElectronMarkAtomKey(molecule.id, atom.id), { charge: atom.markCharge ?? 0, radicals: atom.markRadicals ?? 0 });
+    }
+  }
+  const taken: ElectronMarkObject[] = [];
+  const takeSpare = (mark: ElectronMarkObject, owner: { objectId: string; atomId: string }) => {
+    const left = spare.get(nativeElectronMarkAtomKey(owner.objectId, owner.atomId));
+    const { charge, radicals } = electronMarkAtomContribution(mark);
+    if (!left || (!charge && !radicals) || left.radicals < radicals ||
+      (charge && (Math.sign(left.charge) !== Math.sign(charge) || Math.abs(left.charge) < Math.abs(charge)))) return false;
+    left.charge -= charge;
+    left.radicals -= radicals;
+    return true;
+  };
+  // Linked marks take their share first.
+  const unlinked = marks.filter((mark) => {
+    const owner = anchorByMarkId.get(mark.id);
+    if (!owner || !hidden.has(owner.objectId)) return false;
+    const linked = mark.anchor.kind === "atom" && mark.anchor.objectId === owner.objectId && mark.anchor.atomId === owner.atomId;
+    if (linked) takeSpare(mark, owner);
+    return !linked;
+  });
+  for (const mark of unlinked) {
+    if (!takeSpare(mark, anchorByMarkId.get(mark.id)!) && (mark.anchor.kind === "atom" || mark.anchor.kind === "point")) taken.push(mark);
+  }
+  if (!taken.length) return page;
+  const shown = nativeElectronMarkAssignments({ ...page, objects: page.objects.filter((object) => !hidden.has(object.id)) }, options);
+  const moved = new Map<string, ElectronMarkObject>(taken.map((mark) => {
+    const owner = shown.anchorByMarkId.get(mark.id);
+    return [mark.id, owner
+      ? { ...mark, atomAssociation: undefined, anchor: { kind: "atom", ...owner } }
+      : { ...mark, atomAssociation: "explicit", anchor: { kind: "point", point: nativeChargeMarkCenter(mark) } }];
+  }));
+  return { ...page, objects: page.objects.map((object) => moved.get(object.id) ?? object) };
+}
+
+function reconcileNativeChargeMarksOnPage(stored: DocumentPage, options: CommittedDocumentNormalizationOptions): DocumentPage {
+  const page = withMarksOffHiddenDrawings(stored, options);
   const electronMarks = page.objects.filter((object): object is ElectronMarkObject =>
     object.type === "electron-mark" &&
     (object.markKind === "lone-pair" ||
@@ -12137,11 +12188,19 @@ export function electronMarkChemistryChanges(
   return changes;
 }
 
+/**
+ * Whether a point can find an atom or bond of `molecule`: its graph is editable and the page draws it. Shown as its 3D
+ * model alone, the drawing is blank page to every tool, the molecule selected or not.
+ */
+function hasPickableDrawing(molecule: MoleculeObject): boolean {
+  return isEditableNativeMoleculeGraph(molecule) && !moleculeDrawingHidden(molecule);
+}
+
 export function findNativeMoleculeAtomHit(
   molecule: MoleculeObject,
   point: PagePoint
 ): { atomId: string; degree: number; availableBonds: number; distance: number } | undefined {
-  if (!isEditableNativeMoleculeGraph(molecule)) {
+  if (!hasPickableDrawing(molecule)) {
     return undefined;
   }
 
@@ -12185,7 +12244,7 @@ export function findNativeMoleculeDeleteHit(
   point: PagePoint,
   tolerance?: NativeMoleculeHitTolerance
 ): NativeMoleculeDeleteHit | undefined {
-  if (!isEditableNativeMoleculeGraph(molecule)) {
+  if (!hasPickableDrawing(molecule)) {
     return undefined;
   }
 
@@ -12600,7 +12659,7 @@ export function findNativeMoleculeTemplateHit(
   point: PagePoint,
   tolerance?: NativeMoleculeHitTolerance
 ): NativeMoleculeDeleteHit | undefined {
-  if (!isEditableNativeMoleculeGraph(molecule)) {
+  if (!hasPickableDrawing(molecule)) {
     return undefined;
   }
 

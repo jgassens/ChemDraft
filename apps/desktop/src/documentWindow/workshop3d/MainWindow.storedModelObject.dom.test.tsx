@@ -271,6 +271,132 @@ describe("a molecule shown as its 3D model on the page", () => {
     }
   });
 
+  // ── A drawing that is not shown is blank page to every drawing tool and key ──
+
+  /** The page as it stands after `act` with `tool`, every object of it, with `molecule` selected. */
+  async function afterTool(tool: string, list: DocumentObject[], act_: () => Promise<unknown>, selectedIds: string[]) {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await mount({ ...pageOf(list), selection: { pageId: "page_1", objectIds: selectedIds } }, tool);
+    await act_();
+    return objects();
+  }
+
+  /** What a click adds to a page with a hidden drawing is what it adds to the same page without that molecule. */
+  async function likeBlankPage(tool: string, act_: () => Promise<unknown>, molecule: MoleculeObject) {
+    const added = (await afterTool(tool, [molecule], act_, [molecule.id])).filter(object => object.id !== molecule.id);
+    expect(objects().find(object => object.id === molecule.id), "the hidden drawing").toEqual(molecule);
+    // Object ids count the page's objects; a mark beside a hidden atom is also stored as floating, which looks no different.
+    const seen = ({ id: _id, ...object }: DocumentObject) => ({ ...object, atomAssociation: undefined, pairId: undefined });
+    expect(added.map(seen)).toEqual((await afterTool(tool, [], act_, [])).map(seen));
+    return added;
+  }
+
+  const hiddenCaffeine = () => stored("caffeine", { settings: { hydrogens: "none" } });
+
+  it.each(["tool.bond", "tool.doubleBond", "tool.tripleBond", "tool.wedgeBond", "tool.hashedBond", "tool.wavyBond",
+    "tool.boldBond", "tool.dashedBond", "tool.dativeBond"])(
+    "%s clicked at or beside a hidden atom of the selected molecule draws a new separate bond", async tool => {
+      const molecule = hiddenCaffeine();
+      for (const atom of [molecule.atoms[0]!, molecule.atoms.at(-1)!]) {
+        for (const at of [atom, { x: atom.x + 5, y: atom.y + 3 }]) {
+          const added = await likeBlankPage(tool, () => click(at), molecule);
+          expect(added, `${tool} at ${atom.id}`).toHaveLength(1);
+          expect((added[0] as MoleculeObject).atoms).toHaveLength(2);
+        }
+      }
+    });
+
+  it.each(["tool.bond", "tool.wedgeBond", "tool.chain", "tool.chainFlexible", "tool.benzene", "tool.cyclohexane", "tool.eraser", "tool.atom",
+    "tool.plus", "tool.minus", "tool.radical", "tool.radicalCation", "tool.lonePair", "tool.mechanismArrow",
+    "tool.sOrbital", "tool.pOrbital", "tool.lobe", "tool.squareBracket", "tool.reactionArrow", "tool.symbol"])(
+    "%s treats a hidden drawing as blank page: click, drag from it and drag onto it", async tool => {
+      const molecule = hiddenCaffeine();
+      const atom = molecule.atoms[0]!;
+      const bond = molecule.bonds[0]!;
+      const ends = [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.find(candidate => candidate.id === id)!);
+      const middle = { x: (ends[0]!.x + ends[1]!.x) / 2, y: (ends[0]!.y + ends[1]!.y) / 2 };
+      const away = { x: atom.x - 70, y: atom.y + 60 };
+      const hover = (at: { x: number; y: number }) => act(async () => { bridge().pointerMove({ page: at }); });
+      const drag = (from: { x: number; y: number }, to: { x: number; y: number }) =>
+        act(async () => { await bridge().drag({ from: { page: from }, to: { page: to }, steps: 4 }); });
+      for (const gesture of [
+        async () => { await hover(atom); await click(atom); },
+        async () => { await hover(middle); await click(middle); },
+        async () => { await hover(atom); await drag(atom, away); },
+        async () => { await hover(away); await drag(away, atom); }
+      ]) await likeBlankPage(tool, gesture, molecule);
+    });
+
+  it("leaves a hidden drawing to the hover keys, with its molecule selected", async () => {
+    const molecule = hiddenCaffeine();
+    const atom = molecule.atoms[0]!;
+    const bond = molecule.bonds[0]!;
+    const ends = [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.find(candidate => candidate.id === id)!);
+    const middle = { x: (ends[0]!.x + ends[1]!.x) / 2, y: (ends[0]!.y + ends[1]!.y) / 2 };
+    for (const tool of ["tool.select", "tool.bond"]) {
+      for (const [at, keys] of [[atom, ["n", "o", "1", "2", "+", "-", "."]], [middle, ["1", "2", "3", "w", "h", "a"]]] as const) {
+        for (const key of keys) {
+          await afterTool(tool, [molecule], async () => {
+            await act(async () => { bridge().pointerMove({ page: at }); });
+            await act(async () => {
+              window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+            });
+          }, [molecule.id]);
+          expect(objects().find(object => object.id === molecule.id), `${tool} ${key}`).toEqual(molecule);
+        }
+      }
+    }
+  });
+
+  it.each(["Delete", "Backspace"])("%s over a hidden atom takes the selected molecule whole, never an atom", async key => {
+    const molecule = hiddenCaffeine();
+    const left = await afterTool("tool.select", [molecule], async () => {
+      await act(async () => { bridge().pointerMove({ page: molecule.atoms[0]! }); });
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+    }, [molecule.id]);
+    expect(left).toEqual([]);
+  });
+
+  it("types an element beside a hidden atom as a new atom, not as that atom's label", async () => {
+    const molecule = hiddenCaffeine();
+    const atom = molecule.atoms[0]!;
+    await mount({ ...pageOf([molecule]), selection: { pageId: "page_1", objectIds: [molecule.id] } }, "tool.text");
+    await click(atom);
+    const editor = container.querySelector<HTMLTextAreaElement>(".text-object-editor")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "N");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await command("tool.select");
+    await act(async () => { editor.blur(); await Promise.resolve(); });
+    expect(objects().find(object => object.id === molecule.id)).toEqual(molecule);
+    const added = objects().filter(object => object.id !== molecule.id);
+    expect(added.map(object => object.type === "molecule" ? object.atoms.map(a => a.element) : object.type)).toEqual([["N"]]);
+  });
+
+  it("leaves a mark dragged onto a hidden atom floating there", async () => {
+    const molecule = hiddenCaffeine();
+    const atom = molecule.atoms[0]!;
+    const mark: ElectronMarkObject = { id: "plus", type: "electron-mark", markKind: "charge", charge: 1, x: 80, y: 420,
+      width: 12, height: 12, rotation: 0, style: {}, anchor: { kind: "point", point: { x: 86, y: 426 } } };
+    await mount(pageOf([molecule, mark]));
+    const dispatch = (target: Element, type: string, x: number, y: number) => act(async () => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1,
+        clientX: x, clientY: y });
+      Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+      target.dispatchEvent(event);
+    });
+    await dispatch(container.querySelector('[data-object-id="plus"]')!, "pointerdown", 86, 426);
+    await dispatch(page(), "pointermove", 160, 400);
+    await dispatch(page(), "pointermove", atom.x + 2, atom.y);
+    await dispatch(page(), "pointerup", atom.x + 2, atom.y);
+    const moved = objects().find(object => object.id === "plus") as ElectronMarkObject;
+    expect(moved.x + moved.width / 2).toBeCloseTo(atom.x + 2, 0);
+    expect(moved.anchor.kind).toBe("point");
+    expect(objects().find(object => object.id === molecule.id)).toEqual(molecule);
+  });
+
   it("in Both keeps the drawing as always and takes the whole molecule from its model", async () => {
     const molecule = stored("caffeine", { show: "both", settings: { hydrogens: "none" } });
     // What a click on each of the drawing's atoms and bonds picks without any model.
