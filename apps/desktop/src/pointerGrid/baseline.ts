@@ -5,7 +5,8 @@
  * the target disagree (`disagree`) and whether a lit target was not acted on (`litButRefused`); outcomes.ts holds those
  * rules, and `surface` names the event surface the pointer reaches the point through (planParts.ts). Outcomes and event
  * routing are counted apart from the disagreements and are never added to them; lit-but-refused is a kind of its own,
- * with its own totals per drawing and tool, beside them.
+ * with its own totals per drawing and tool, beside them; so is `unresolved`, the presses that cannot say which of several
+ * bonds a ring used while the lit bond is one of them.
  *
  * A baseline file is JSON Lines: the first line a summary of the file, then the records in recording order. After-change
  * and selection files hold one plain record per line. Grid and ring files are compact (thousands of records each): a
@@ -23,7 +24,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DISAGREEMENT_KINDS, OUTCOMES, disagreements, litButRefused, routing, type Answers, type DisagreementKind, type Outcome } from "./outcomes";
+import { DISAGREEMENT_KINDS, OUTCOMES, disagreements, litButRefused, routing, unresolvedLit, type Answers, type DisagreementKind, type Outcome } from "./outcomes";
 
 export interface PointRecord extends Answers {
   section: string;
@@ -86,7 +87,8 @@ export function summarize(records: readonly BaselineRecord[], unobservable = 0) 
   const byDrawing: Record<string, Record<string, number>> = {};
   const byTool: Record<string, Record<string, number>> = {};
   const refusedByOutcome: Record<string, number> = {}, refusedByDrawing: Record<string, number> = {}, refusedByTool: Record<string, number> = {};
-  let refused = 0, withReason = 0;
+  const unresolvedByDrawing: Record<string, number> = {}, unresolvedByTool: Record<string, number> = {};
+  let refused = 0, withReason = 0, unresolved = 0;
   let pointRecords = 0, presses = 0, remounts = 0, restoreFailures = 0;
   const count = (into: Record<string, number>, key: string) => { into[key] = (into[key] ?? 0) + 1; };
   for (const record of records) {
@@ -103,6 +105,11 @@ export function summarize(records: readonly BaselineRecord[], unobservable = 0) 
       if (record.refusal) withReason += 1;
       count(refusedByDrawing, record.drawing);
       count(refusedByTool, record.tool);
+    }
+    if (unresolvedLit(record)) {
+      unresolved += 1;
+      count(unresolvedByDrawing, record.drawing);
+      count(unresolvedByTool, record.tool);
     }
     for (const kind of record.disagree) {
       count(disagreements, kind);
@@ -129,7 +136,10 @@ export function summarize(records: readonly BaselineRecord[], unobservable = 0) 
     byDrawing: nested(byDrawing),
     byTool: nested(byTool),
     litButRefusedByDrawing: sortKeys(refusedByDrawing),
-    litButRefusedByTool: sortKeys(refusedByTool)
+    litButRefusedByTool: sortKeys(refusedByTool),
+    unresolved,
+    unresolvedByDrawing: sortKeys(unresolvedByDrawing),
+    unresolvedByTool: sortKeys(unresolvedByTool)
   };
 }
 

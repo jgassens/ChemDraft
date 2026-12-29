@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { BASELINE_DIR, compareKeys, parseBaselineText, sortKeys, summarize, UPDATE_BASELINE, type BaselineRecord } from "./baseline";
 import { pointerGridDrawings } from "./drawings";
+import { FAST_GRID_CASES, fastDrawingNames } from "./fastCase";
 import { GRID_PARTS, RING_DRAWINGS } from "./tools";
 
 const expected = [
@@ -36,4 +37,9 @@ it.skipIf(UPDATE_BASELINE)("the baseline files are all there, each adds up, and 
   })));
   if (process.env.POINTER_GRID_TOTALS === "1") process.stdout.write(`${JSON.stringify(totals, null, 1)}\n`);
   expect(Object.keys(totals)).toEqual(["after-change", "grid", "rings", "selection"]);
+});
+
+it("every drawing the fast case names exists", () => {
+  expect(fastDrawingNames()).toEqual(FAST_GRID_CASES.map(testCase => testCase.drawing));
+  for (const name of fastDrawingNames()) expect(pointerGridDrawings.map(drawing => drawing.name)).toContain(name);
 });

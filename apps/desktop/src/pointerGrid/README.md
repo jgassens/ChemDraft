@@ -28,8 +28,9 @@ and, when a press made something new or did nothing, the reason the app's status
 Points are *targeted* (atom centres, bond middles and visible pieces, every label run, digit and sign, just inside and
 just outside each label box and bond catcher, half way between close bonds of two molecules, ring interiors, the grab
 area of a mark, the head and catcher of an arrow, text centres, blank paper) and a regular *grid* of 10 px. Every tool
-presses every targeted point. The first tool of each family hovers and presses the whole grid, the others hover a
-quarter of it, each from its own offset. Points where jsdom cannot tell what a browser hits (the edge of a text's glyph
+presses every targeted point. The first tool of each family hovers the whole grid and presses it, except the first tool of the art
+family, which hovers the whole grid but does not press it (art tools draw new art and act on no molecule part). The
+other tools hover a quarter of the grid, each from its own offset, and press none of it. Points where jsdom cannot tell what a browser hits (the edge of a text's glyph
 cells) are listed beside the points as *unobservable*, never answered.
 
 The records are in `baseline/`, one file per drawing and half of the tools (`grid-<drawing>-<part>of2.jsonl`), the ring
@@ -48,7 +49,10 @@ so nothing they ask layout-engine for is kept under an id the mounted window use
 
 **Outcome of a press:** `target` (it acted on a part), `foreground` (on the text, arrow or mark that owns the pointer),
 `new` (it made something new, such as a ring or an arrow), `none` (nothing), `unresolved` (the document does not say
-which of several bonds a ring was placed on).
+which of several bonds a ring was placed on). An unresolved press names its candidate bonds. Where HOVER (or FRESH)
+names a target that is not among them, it counts as a `hover-press` (or `press-fresh`) disagreement. Where the lit
+target is among them, it stays unresolved and is no disagreement and no refusal; the summary keeps it in its own
+`unresolved` total, per drawing and tool, so a change that turns a counted press into an unresolved one changes a total.
 
 Three counts, kept apart in the summary:
 
@@ -58,10 +62,13 @@ Three counts, kept apart in the summary:
      foreground object or a molecule part was acted on.
    - `hover-visible`: nothing is lit, or something else, on the visible ink of an atom (label letter, digit, sign,
      carbon junction) or a bond, where the tool's own rule (`toolRule`) acts on that kind of part. FRESH is not
-     consulted.
+     consulted. It is skipped where a text, arrow or mark is in front of the point.
 2. **Lit but refused**, its own kind: HOVER names a target and the press did not act on it (the tool refused, did
    nothing, or made something new instead, such as a ring tool placing a separate ring beside the bond it will not fuse
-   onto). No tool is excused: a tool must not light what it will not act on, so a tool that stops acting shows up here.
+   onto). No tool is excused: a tool must not light what it will not act on, so a tool that stops acting shows up here. It is
+   measured only at pressed points: the targeted points, and the grid points of each family's first tool (not the art
+   family's). Lit grid records that are never pressed (the sampled tools' grid points and the art family's) are not
+   measured; today that is about 4,637 records, so a refusal there is not seen.
    The summary gives its total, and totals per outcome, drawing and tool. Where the app said why on its status line, the
    record keeps the reason.
 3. **Routing**, counted apart: where the transparent catchers send the event (`catcherNotHover`,
@@ -75,15 +82,16 @@ Two runs, because the full grid is too heavy for every pull request.
 
 **Ordinary run** (`pnpm vitest run apps/desktop/src/pointerGrid --maxWorkers=4`, and the whole suite): the harness's own
 unit tests (naming, the outcome rules, the baseline comparison, tool-registry coverage, the drawings, the config split)
-and the **fast case** (`fast.dom.test.tsx`): five drawing and tool sets on a 20 px grid, a ring pass and one
-after-change case, recorded with exactly the code of the full grid and compared with its own small baseline in
+and the **fast case** (`fast.dom.test.tsx`): four drawing and tool sets on a 20 px grid, a ring pass (the fused-rings drawing with the ring inspector open,
+targeted points only, no grid) and one after-change case, recorded with exactly the code of the full grid and compared with its own small baseline in
 `baseline-fast/`. It takes about 15 to 20 seconds on this machine. A break in the harness itself (recorder, plan model,
 outcome rules, baseline format) fails here on every pull request. It does not stand for the pointer code.
 
 **Full grid** (`pnpm test:pointer-grid`): everything above, with the shards in parallel (`vitest.pointer-grid.config.ts`,
 `--maxWorkers=4`). On this machine (Apple silicon, 4 workers) it takes about 5 minutes. Each shard may take 5 minutes
 (10 on CI), the whole run 10 minutes (20 on CI); a run over its budget fails even when every shard passed
-(`budgetReporter.ts`, numbers in `budget.ts`). Each worker has a 3 GB heap limit; four of them stay inside 16 GB.
+(`budgetReporter.ts`, numbers in `budget.ts`). Each worker has a 3 GB limit on its JavaScript heap (`--max-old-space-size`); that limits only the heap, not the
+worker's whole memory (native and external memory come on top).
 
 To record the baseline again, on purpose, after a change that is meant to move answers:
 

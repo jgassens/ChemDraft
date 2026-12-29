@@ -10,7 +10,7 @@ import { atomLabelInkBoxes, planMoleculeAtomLabels, planPageSvgRender, type Page
 import { createPhase4Document } from "../documentWorkflow";
 import { diffRecords, judge, parseBaselineText, serializeCompact, summarize, type GridPointInfo, type PointRecord } from "./baseline";
 import { independentCopy } from "./independent";
-import { disagreements, EITHER, litButRefused, outcomeOf, routing, targets, type Answers } from "./outcomes";
+import { disagreements, EITHER, litButRefused, outcomeOf, routing, targets, unresolvedLit, type Answers } from "./outcomes";
 import { buildPlanModel, labelRunPart, parseStraightPath, partOwner } from "./planParts";
 import { drawingByName } from "./drawings";
 import { documentChange, refusalReason } from "./harness";
@@ -218,6 +218,18 @@ describe("what a press did, and what counts as a disagreement", () => {
     // A press that cannot say which target it used is never an agreement and never a disagreement.
     expect(outcomeOf(`bond m1:b1${EITHER}bond m1:b7`, "")).toBe("unresolved");
     expect(disagreements(answers({ ...bondLit, tool: "tool.benzene", press: `bond m1:b1${EITHER}bond m1:b7` }))).toEqual([]);
+    expect(unresolvedLit(answers({ ...bondLit, tool: "tool.benzene", press: `bond m1:b1${EITHER}bond m1:b7` }))).toBe(true);
+    // Lit target NOT among the candidates: counted as a hover-press disagreement (and press-fresh, if FRESH is outside too).
+    const outside = { hover: "bond m1:b2", visible: "bond m1:b2", tool: "tool.benzene", press: `bond m1:b10${EITHER}bond m1:b8${EITHER}bond m1:b9` };
+    expect(disagreements(answers({ ...outside, fresh: "bond m1:b2" }))).toEqual(["hover-press", "press-fresh"]);
+    expect(disagreements(answers({ ...outside, fresh: "bond m1:b8" }))).toEqual(["hover-press", "hover-fresh"]);
+    expect(unresolvedLit(answers({ ...outside, fresh: "bond m1:b2" }))).toBe(false);
+    // Lit target among the candidates: no disagreement, kept in the unresolved total.
+    const among = { ...outside, hover: "bond m1:b8", fresh: "bond m1:b8", visible: "bond m1:b8" };
+    expect(disagreements(answers(among))).toEqual([]);
+    expect(unresolvedLit(answers(among))).toBe(true);
+    expect(unresolvedLit(answers({ ...among, hover: "none" }))).toBe(false);
+    expect(unresolvedLit(answers({ ...among, press: "bond m1:b8" }))).toBe(false);
     // `judge` fills in both.
     const judged = judge({ ...record({}), tool: "tool.select", hover: "bond m1:b1", fresh: "bond m1:b1", press: "none", outcome: "none", visible: "bond m1:b1" });
     expect(judged).toMatchObject({ disagree: [], litButRefused: true });

@@ -14,5 +14,5 @@ export const SHARD_TIMEOUT_MS = 300_000 * (onCi ? 2 : 1);
 export const FOLDER_BUDGET_MS = Number(process.env.POINTER_GRID_BUDGET_MS) || 600_000 * (onCi ? 2 : 1);
 
 /** Each worker's old-space heap limit. A shard peaked near 3.6 GB without a limit; with one the collector works harder
- * before the heap grows, and four workers stay inside 16 GB. */
+ * before the heap grows. It limits only the JavaScript heap, not the worker's whole memory. */
 export const WORKER_HEAP_MB = 3072;

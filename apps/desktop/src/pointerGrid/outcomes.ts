@@ -23,7 +23,8 @@
  * refused, did nothing, or made something new instead (a ring tool placing a separate ring beside the lit bond it would
  * not fuse onto). A tool must not light what it will not act on, so every such point counts, per tool, with no "may
  * refuse" allowance: a tool that stops acting shows up here. A press that cannot say which target it used (`unresolved`)
- * is neither a refusal nor a disagreement.
+ * is no refusal; it is a disagreement only where the lit (or fresh) target is not among the targets it may have used, and
+ * otherwise counted apart as `unresolvedLit`.
  *
  * Where the browser routes the event (the transparent catchers) is measured apart, as `routing`, and is no disagreement.
  */
@@ -71,6 +72,15 @@ export function outcomeOf(press: string, front: string): Outcome {
   return press.split(",").some(part => part.startsWith("new ")) ? "new" : "none";
 }
 
+/** The targets an unresolved press may have used: each part it names, sorted (empty for any other press). */
+export function candidateTargets(press: string | undefined): string[] {
+  if (!press || !press.includes(EITHER)) return [];
+  return [...new Set(press.split(EITHER).flatMap(part => targets(part)))].sort();
+}
+
+/** Every target `side` names is one of the unresolved press's candidates. */
+const amongCandidates = (side: readonly string[], candidates: readonly string[]) => side.every(target => candidates.includes(target));
+
 const same = (left: readonly string[], right: readonly string[]) => left.join(",") === right.join(",");
 const inMolecule = (target: string) => /^(atom|bond|ring|molecule) /.test(target);
 
@@ -89,6 +99,13 @@ export function disagreements(answers: Answers): DisagreementKind[] {
       if (differs(hover)) found.add("hover-press");
       if (differs(fresh)) found.add("press-fresh");
     }
+    // An unresolved press cannot say which candidate it used: a lit (or fresh) target outside the candidates is still a
+    // disagreement; one among them is not, and is counted as `unresolvedLit` instead.
+    if (outcome === "unresolved") {
+      const candidates = candidateTargets(answers.press);
+      if (hover.length && !amongCandidates(hover, candidates)) found.add("hover-press");
+      if (fresh.length && !amongCandidates(fresh, candidates)) found.add("press-fresh");
+    }
   }
   const visible = partOwner(answers.visible);
   if (!answers.front && visible && /^(atom|bond) /.test(visible)) {
@@ -106,6 +123,14 @@ export function litButRefused(answers: Pick<Answers, "hover" | "press" | "front"
   if (answers.press === undefined) return false;
   const outcome = outcomeOf(answers.press, answers.front);
   return (outcome === "new" || outcome === "none") && targets(answers.hover).length > 0;
+}
+
+/** True when HOVER names a target and the press is unresolved with that target among its candidates: no disagreement, no
+ * refusal, but kept in a total of its own so that a change turning a counted press into an unresolved one shows. */
+export function unresolvedLit(answers: Pick<Answers, "hover" | "press">): boolean {
+  if (answers.press === undefined || !answers.press.includes(EITHER)) return false;
+  const hover = targets(answers.hover);
+  return hover.length > 0 && amongCandidates(hover, candidateTargets(answers.press));
 }
 
 /** The lit part meets the visible one at a joint: an atom on its own bond's ink, or a bond on its atom's junction. */
