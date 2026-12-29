@@ -26165,9 +26165,6 @@ export function applyEditorSaveResultWithLabelWarnings(
   } finally {
     releasePartIdDocument();
   }
-  if (synced.refusal !== undefined) {
-    return { document, labelWarnings: [], refusal: synced.refusal };
-  }
   // 1.2.2 fallback: a molecule with charge or radical marks is never rewritten from the structure
   // editor, whatever the save contains: every Apply is refused and the document is left untouched.
   // The carry and refusal logic below stays in place but is unreachable for a marked molecule.
@@ -26203,9 +26200,6 @@ export function applyEditorSaveResultWithLabelWarnings(
     ? { document, labelWarnings: [], refusal: applied.refusal }
     : { document: applied.document, labelWarnings: synced.labelWarnings };
 }
-
-export const EDITOR_SAVE_UNMAPPABLE_REFUSAL =
-  "The structure editor's result cannot be matched to this molecule's atoms and bonds safely, so nothing was changed; edit it on the canvas instead.";
 
 export const EDITOR_SAVE_LOST_BOND_REFUSAL =
   "The structure editor cannot keep this molecule's hydrogen or dative bonds; edit it on the canvas instead.";
@@ -28675,7 +28669,7 @@ function nativeMoleculeAfterPartDelete(
 function syncMoleculePreviewFromEditorSave(
   previous: MoleculeObject,
   saved: MoleculeObject
-): { molecule: MoleculeObject; labelWarnings: EditorSaveLabelWarning[]; refusal?: string } {
+): { molecule: MoleculeObject; labelWarnings: EditorSaveLabelWarning[] } {
   if (saved.structureFormat !== "molfile-v3000") {
     return { molecule: saved, labelWarnings: [] };
   }
@@ -28684,10 +28678,6 @@ function syncMoleculePreviewFromEditorSave(
   if (!graph) {
     return { molecule: saved, labelWarnings: [] };
   }
-  if ("refusal" in graph) {
-    return { molecule: saved, labelWarnings: [], refusal: graph.refusal };
-  }
-
   const styleWithoutPrimitive = { ...saved.style };
   delete styleWithoutPrimitive.drawingPrimitive;
 
@@ -28710,7 +28700,7 @@ function syncMoleculePreviewFromEditorSave(
 function parseV3000MoleculeGraph(
   molfile: string,
   previous: MoleculeObject
-): (Pick<MoleculeObject, "atoms" | "bonds"> & { labelWarnings: EditorSaveLabelWarning[] }) | { refusal: string } | undefined {
+): (Pick<MoleculeObject, "atoms" | "bonds"> & { labelWarnings: EditorSaveLabelWarning[] }) | undefined {
   const rawAtoms: Array<{
     sourceId: string; element: string; isotope?: number; x: number; y: number; formalCharge: number
   }> = [];
@@ -28790,18 +28780,23 @@ function parseV3000MoleculeGraph(
     Math.max(0, rawAtoms.length - previous.atoms.length), reserved.atoms);
   const addedBondIds = nextIndexedIds("bond", previous.bonds.map((bond) => bond.id),
     Math.max(0, rawBonds.length - previous.bonds.length), reserved.bonds);
-  const sourceIds = new Set(rawAtoms.map((atom) => atom.sourceId));
-  if (sourceIds.size !== rawAtoms.length) {
-    return { refusal: EDITOR_SAVE_UNMAPPABLE_REFUSAL + " Two of its atoms carry the same number." };
-  }
+  // A bond that names a number two atoms carry joins the first of them.
   const atomIdBySourceId = new Map<string, string>();
+  const repeatedSourceIds = new Set<string>();
   const placed = rawAtoms.map((atom) => ({
     x: targetCenter.x + (atom.x - sourceCenter.x) * scale,
     y: targetCenter.y - (atom.y - sourceCenter.y) * scale
   }));
+  const atomIds = withoutRepeatedPartIds("atom",
+    rawAtoms.map((_, index) => previous.atoms[index]?.id ?? addedAtomIds[index - previous.atoms.length]!),
+    previous.atoms.map((atom) => atom.id), reserved.atoms);
   const atoms: MoleculeAtom[] = rawAtoms.map((atom, index) => {
-    const id = previous.atoms[index]?.id ?? addedAtomIds[index - previous.atoms.length]!;
-    atomIdBySourceId.set(atom.sourceId, id);
+    const id = atomIds.ids[index]!;
+    if (atomIdBySourceId.has(atom.sourceId)) {
+      repeatedSourceIds.add(atom.sourceId);
+    } else {
+      atomIdBySourceId.set(atom.sourceId, id);
+    }
 
     return {
       id,
@@ -28812,15 +28807,22 @@ function parseV3000MoleculeGraph(
       formalCharge: atom.formalCharge
     } satisfies MoleculeAtom;
   });
-  const bonds = rawBonds.flatMap((bond, index) => {
+  const selfBonds: Array<{ id: string; atomId: string }> = [];
+  const joinedBonds = rawBonds.flatMap((bond, index) => {
     const fromAtomId = atomIdBySourceId.get(bond.fromSourceId);
     const toAtomId = atomIdBySourceId.get(bond.toSourceId);
     if (!fromAtomId || !toAtomId) {
       return [];
     }
+    const id = previous.bonds[index]?.id ?? addedBondIds[index - previous.bonds.length]!;
+    // Dropped before the ids are told apart, so that it does not take an id from a bond that stays.
+    if (fromAtomId === toAtomId) {
+      selfBonds.push({ id, atomId: fromAtomId });
+      return [];
+    }
 
     return [{
-      id: previous.bonds[index]?.id ?? addedBondIds[index - previous.bonds.length]!,
+      id,
       fromAtomId,
       toAtomId,
       order: bond.order,
@@ -28829,16 +28831,72 @@ function parseV3000MoleculeGraph(
     } satisfies MoleculeBond];
   });
 
-  // Never hand back a graph that is not one: a repeated id or a bond from an atom to itself would corrupt the molecule.
-  if (new Set(atoms.map((atom) => atom.id)).size !== atoms.length || new Set(bonds.map((bond) => bond.id)).size !== bonds.length) {
-    return { refusal: EDITOR_SAVE_UNMAPPABLE_REFUSAL + " It would give two atoms or two bonds the same id." };
-  }
-  if (bonds.some((bond) => bond.fromAtomId === bond.toAtomId)) {
-    return { refusal: EDITOR_SAVE_UNMAPPABLE_REFUSAL + " It holds a bond from an atom to itself." };
-  }
+  const bondIds = withoutRepeatedPartIds("bond", joinedBonds.map((bond) => bond.id),
+    previous.bonds.map((bond) => bond.id), reserved.bonds);
+  const bonds = joinedBonds.map((bond, index) => ({ ...bond, id: bondIds.ids[index]! }));
 
   const labelWarnings = carryLabelBondSidesThroughEditorSave(previous, atoms, bonds);
-  return { atoms, bonds, labelWarnings };
+  const repair = editorSaveRepairWarning(previous, {
+    atoms: atomIds.renumbered, bonds: bondIds.renumbered, selfBonds,
+    repeatedNumbers: [...repeatedSourceIds].map((number) => ({ number, atomId: atomIdBySourceId.get(number)! }))
+  });
+  return { atoms, bonds, labelWarnings: repair ? [...labelWarnings, repair] : labelWarnings };
+}
+
+/** `ids` with the first use of each id kept and every later use given a fresh one, and what was renumbered. */
+function withoutRepeatedPartIds(
+  prefix: "atom" | "bond",
+  ids: readonly string[],
+  previousIds: readonly string[],
+  reserved: ReadonlySet<string>
+): { ids: string[]; renumbered: Array<{ from: string; to: string }> } {
+  const seen = new Set<string>();
+  const repeated = ids.flatMap((id, index) => {
+    if (seen.has(id)) return [index];
+    seen.add(id);
+    return [];
+  });
+  const added = ids.filter((id) => !previousIds.includes(id));
+  const fresh = nextIndexedIds(prefix, [...previousIds, ...added], repeated.length, reserved);
+  const result = [...ids];
+  const renumbered = repeated.map((index, position) => {
+    result[index] = fresh[position]!;
+    return { from: ids[index]!, to: fresh[position]! };
+  });
+  return { ids: result, renumbered };
+}
+
+/** Whether a colour or a note is kept under this atom's id: by the molecule, or by the document for it. */
+function hasRecordUnderAtomId(molecule: MoleculeObject, atomId: string): boolean {
+  const keyed = (value: unknown): boolean => typeof value === "object" && value !== null &&
+    ((!Array.isArray(value) && Object.hasOwn(value, atomId)) || Object.values(value).some(keyed));
+  return keyed(molecule.style) || keyed(molecule.compatibility?.unknown) ||
+    (partIdDocument?.compatibility?.nativeExtensions ?? []).some((extension) =>
+      nativeExtensionObjectScope(extension)?.objectId === molecule.id && keyed(extension.originalValue));
+}
+
+/** The one warning for what a structure-editor save had to change to give a sound graph; undefined if nothing. */
+function editorSaveRepairWarning(
+  previous: MoleculeObject,
+  repairs: {
+    atoms: ReadonlyArray<{ from: string; to: string }>;
+    bonds: ReadonlyArray<{ from: string; to: string }>;
+    selfBonds: ReadonlyArray<{ id: string; atomId: string }>;
+    repeatedNumbers: ReadonlyArray<{ number: string; atomId: string }>;
+  }
+): EditorSaveLabelWarning | undefined {
+  const sentences = [
+    ...repairs.repeatedNumbers.map(({ number, atomId }) =>
+      `Two atoms carried the number ${number}; bonds naming it join ${atomId}.`),
+    ...repairs.atoms.map(({ from, to }) => `A second atom ${from} is now ${to}.`),
+    ...repairs.bonds.map(({ from, to }) => `A second bond ${from} is now ${to}.`),
+    ...repairs.selfBonds.map(({ id, atomId }) => `Bond ${id}, from ${atomId} to itself, was dropped.`),
+    ...repairs.atoms.filter(({ from }) => hasRecordUnderAtomId(previous, from)).map(({ from, to }) =>
+      `Atom ${to} lost its colour or notes, which stay with ${from}.`)
+  ];
+  if (sentences.length === 0) return undefined;
+  const reason = `The structure-editor save of molecule ${previous.id} was applied with changes. ${sentences.join(" ")}`;
+  return { label: "", reading: "", reason, detail: reason, repair: true };
 }
 
 /**
@@ -28852,13 +28910,20 @@ export interface EditorSaveLabelWarning {
   reading: string;
   reason: string;
   detail: string;
+  /** Not about a label (`label` and `reading` are empty): what the save had to change in the graph. */
+  repair?: boolean;
 }
 
 /**
  * The status line for a save's label warnings: the one reason, or one line naming each label and its
- * reading (the log has each atom). Undefined when there are none.
+ * reading (the log has each atom), then the graph repair warning. Undefined when there are none.
  */
 export function editorSaveLabelWarningsStatus(warnings: readonly EditorSaveLabelWarning[]): string | undefined {
+  const repairs = warnings.filter((warning) => warning.repair);
+  if (repairs.length) {
+    const labels = editorSaveLabelWarningsStatus(warnings.filter((warning) => !warning.repair));
+    return [labels, ...repairs.map((warning) => warning.reason)].filter(Boolean).join(" ");
+  }
   if (warnings.length === 0) return undefined;
   if (warnings.length === 1) return warnings[0]!.reason;
   const readings = warnings.map((warning) => `${warning.label} as ${warning.reading}`).join(", ");

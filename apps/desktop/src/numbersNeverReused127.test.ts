@@ -4,7 +4,7 @@ import {
 } from "@chemdraft/chem-core";
 import {
   applyEditorSaveResultWithLabelWarnings, applyFreeformSingleBondToolAtPoint, applyNativeMoleculePartsDelete, commitNativeAtomLabelTarget,
-  EDITOR_SAVE_UNMAPPABLE_REFUSAL, nativeRingHotkeyAttachAtAtomTarget, nativeSingleBondHotkeyAtAtomTarget, normalizeCommittedDocument,
+  editorSaveLabelWarningsStatus, nativeRingHotkeyAttachAtAtomTarget, nativeSingleBondHotkeyAtAtomTarget, normalizeCommittedDocument,
   openNativeDocument, selectDocumentObject
 } from "./documentWorkflow";
 
@@ -276,15 +276,49 @@ describe("a structure-editor save never gives two atoms or two bonds one id, or 
     expect(idsOf(after)).toEqual({ atoms: ["atom_001", "atom_002", "atom_004"], bonds: ["bond_001", "bond_003"] });
   });
 
-  it("a save whose result cannot be mapped safely is refused with a specific message and leaves the document as it was", () => {
-    const document = joinedChain();
-    // A bond from atom 2 to itself.
-    const selfBond = save(document, chainV3000(5, { bonds: ["M  V30 1 1 1 2", "M  V30 2 1 2 2", "M  V30 3 1 3 4", "M  V30 4 1 4 5"] }));
-    expect(selfBond.refusal).toBe(`${EDITOR_SAVE_UNMAPPABLE_REFUSAL} It holds a bond from an atom to itself.`);
-    expect(selfBond.document).toBe(document);
-    // Two atoms with the same number in the editor's result.
-    const twinAtoms = save(document, chainV3000(5, { atoms: [1, 2, 3, 3, 5].map((number, index) => `M  V30 ${number} C ${index}.0000 0.0000 0.0000 0`) }));
-    expect(twinAtoms.refusal).toBe(`${EDITOR_SAVE_UNMAPPABLE_REFUSAL} Two of its atoms carry the same number.`);
-    expect(twinAtoms.document).toBe(document);
+  const bondLines = (...pairs: Array<[number, number]>) => pairs.map(([from, to], index) => `M  V30 ${index + 1} 1 ${from} ${to}`);
+  const applied127 = "The structure-editor save of molecule m was applied with changes. ";
+  /** The save went through, with unique ids, every bond between two different living atoms, and exactly this warning. */
+  const expectRepaired = (result: ReturnType<typeof save>, sentences: string) => {
+    expect(result.refusal).toBeUndefined();
+    const after = moleculeOf(result.document, "m");
+    const atomIds = after.atoms.map(({ id }) => id);
+    expect(new Set(atomIds).size).toBe(atomIds.length);
+    expect(new Set(after.bonds.map(({ id }) => id)).size).toBe(after.bonds.length);
+    expect(after.bonds.every(({ fromAtomId, toAtomId }) =>
+      fromAtomId !== toAtomId && atomIds.includes(fromAtomId) && atomIds.includes(toAtomId))).toBe(true);
+    expect(result.labelWarnings.map(({ reason }) => reason)).toEqual([applied127 + sentences]);
+    expect(editorSaveLabelWarningsStatus(result.labelWarnings)).toBe(applied127 + sentences);
+    return after;
+  };
+
+  it("a bond from an atom to itself is dropped, and only that bond", () => {
+    const result = save(joinedChain(), chainV3000(5, { bonds: bondLines([1, 2], [2, 2], [3, 4], [4, 5]) }));
+    const after = expectRepaired(result, "Bond bond_003, from atom_002 to itself, was dropped.");
+    expect(idsOf(after).atoms).toEqual(["atom_001", "atom_002", "atom_004", "atom_005", "atom_006"]);
+    expect(endpoints(after)).toEqual([["bond_001", "atom_001", "atom_002"], ["bond_004", "atom_004", "atom_005"], ["bond_005", "atom_005", "atom_006"]]);
+  });
+
+  it("two atoms with one number in the editor's result are both kept, and bonds naming it join the first", () => {
+    const atoms = [1, 2, 3, 3, 5].map((number, index) => `M  V30 ${number} C ${index}.0000 0.0000 0.0000 0`);
+    const result = save(joinedChain(), chainV3000(5, { atoms, bonds: bondLines([1, 2], [2, 3], [3, 5]) }));
+    const after = expectRepaired(result, "Two atoms carried the number 3; bonds naming it join atom_004.");
+    expect(idsOf(after).atoms).toEqual(["atom_001", "atom_002", "atom_004", "atom_005", "atom_006"]);
+    expect(endpoints(after)).toEqual([["bond_001", "atom_001", "atom_002"], ["bond_003", "atom_002", "atom_004"], ["bond_004", "atom_004", "atom_006"]]);
+  });
+
+  it("atoms and bonds that would share an id get fresh unreserved ids, and the warning names a lost colour or note", () => {
+    const base = joinedChain();
+    const document = applyPatch(base, { op: "updateObject", objectId: "m", changes: {
+      atoms: [atom("atom_001", 200, 200), atom("atom_002", 230, 200), atom("atom_002", 260, 200), atom("atom_005", 290, 200)],
+      bonds: [bond("bond_001", "atom_001", "atom_002"), bond("bond_001", "atom_002", "atom_005")],
+      style: { atomLabelColors: { atom_002: "#ff0000" } },
+      compatibility: { warnings: [], unknown: { pluginNotesByAtomId: { atom_006: "kept" }, pluginNotesByBondId: { bond_002: "kept" } } } } });
+    const result = save(document, chainV3000(4));
+    const after = expectRepaired(result, "A second atom atom_002 is now atom_007. A second bond bond_001 is now bond_004. " +
+      "Atom atom_007 lost its colour or notes, which stay with atom_002.");
+    expect(idsOf(after).atoms).toEqual(["atom_001", "atom_002", "atom_007", "atom_005"]);
+    // The third bond of the result is new: it is numbered in the first batch, so the repeat takes the number after it.
+    expect(endpoints(after)).toEqual([["bond_001", "atom_001", "atom_002"], ["bond_004", "atom_002", "atom_007"], ["bond_003", "atom_007", "atom_005"]]);
   });
 });
