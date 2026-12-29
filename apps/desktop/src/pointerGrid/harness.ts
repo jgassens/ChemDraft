@@ -61,6 +61,19 @@ export interface PressResult {
   press: AnswerName;
   /** How the window was put back: "clean" (nothing to undo), "undo", "escape", or "remount" when neither restored it. */
   restore: "clean" | "undo" | "escape" | "remount";
+  /** The reason the app's own status line gave for not acting (see `refusalReason`), read before the window was restored. */
+  refusal?: string;
+}
+
+/**
+ * The reason the app's status line gives for a press that did not act on what was lit: "Placed <ring> separately: that
+ * bond cannot accept a ring" (a ring tool that could not fuse or spiro onto the lit part and made a separate ring) and
+ * "Cannot add <thing> here: <reason>" or "... to hovered atom: <reason>". Undefined for any other status.
+ */
+export function refusalReason(status: string): string | undefined {
+  const separately = /^Placed .+ separately: (.+)$/.exec(status);
+  if (separately) return separately[1];
+  return /^Cannot add .+?(?: here| to hovered atom): (.+)$/.exec(status)?.[1];
 }
 
 /** The window `document.elementFromPoint` answers for (one is mounted at a time). */
@@ -448,8 +461,15 @@ export class MountedWindow {
    * and put the window back exactly as it was. */
   async press(point: Point, init: { shiftKey?: boolean } = {}): Promise<PressResult> {
     const answer = await this.pressNoRestore(point, init);
+    const refusal = this.refusal();
     const restore = await this.restore();
-    return { press: answer, restore };
+    return { press: answer, restore, ...(refusal ? { refusal } : {}) };
+  }
+
+  /** The reason the app gave, on its status line, for the press just made not acting on what was lit; read before the
+   * window is restored (Undo and Escape write the status line too). */
+  refusal(): string | undefined {
+    return refusalReason(this.status());
   }
 
   /** Press and release at `point` on what the plan of the picture showing now puts there; returns what it acted on. */

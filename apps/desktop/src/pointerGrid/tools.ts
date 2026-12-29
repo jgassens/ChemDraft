@@ -57,10 +57,6 @@ export const GRID_PARTS = 2;
 /** The drawings also measured with the ring inspector open: those with rings. */
 export const RING_DRAWINGS = ["benzene-chain", "fused-rings"] as const;
 
-/** The harness's budget: the whole folder in under about six minutes at --maxWorkers=4. A shard is a small part of that,
- * and fails when it takes longer than this; a slower shared CI host is allowed twice as long. */
-export const SHARD_TIMEOUT_MS = 150_000 * (process.env.CI ? 2 : 1);
-
 export const GRID_SAMPLE_STRIDE = 4;
 
 export interface GridTool {
@@ -101,20 +97,21 @@ export function gridTools(definitions: readonly DrawingToolDefinition[] = coreDr
 }
 
 /** What a tool's own press acts on: a lit atom, a lit bond, or neither (it draws something new wherever it is pressed,
- * or does nothing on a click), and whether it may refuse such a part (chemistry it will not draw, a bond already as the
- * tool would make it). Where it acts on the lit kind, a press that makes something new, or that does nothing although the
- * tool never refuses, disagrees with the highlight. */
-export interface ToolRule { actsOn: ReadonlyArray<"atom" | "bond">; mayRefuse: boolean }
+ * or does nothing on a click). It decides which ink a tool must light (`hover-visible`: a tool that acts on atoms must
+ * light the atom under a label letter, digit or sign, or a carbon junction; one that acts on bonds, the bond under its
+ * ink). It never excuses a refusal: a tool that lights a part and does not act on it is counted as `lit-but-refused`
+ * whatever tool it is (outcomes.ts). */
+export interface ToolRule { actsOn: ReadonlyArray<"atom" | "bond"> }
 
 export function toolRule(commandId: string): ToolRule {
   const id = canonicalCommandId(commandId);
-  if (["tool.select", "tool.lasso", "tool.art.directEdit", "tool.eraser"].includes(id)) return { actsOn: ["atom", "bond"], mayRefuse: false };
-  if (id === "tool.text") return { actsOn: ["atom"], mayRefuse: false };
-  if (nativeTemplateForToolCommand(id) || nativeBondStyleForToolCommand(id)) return { actsOn: ["atom", "bond"], mayRefuse: true };
+  if (["tool.select", "tool.lasso", "tool.art.directEdit", "tool.eraser"].includes(id)) return { actsOn: ["atom", "bond"] };
+  if (id === "tool.text") return { actsOn: ["atom"] };
+  if (nativeTemplateForToolCommand(id) || nativeBondStyleForToolCommand(id)) return { actsOn: ["atom", "bond"] };
   if (id === "tool.atom" || id === "tool.chain" || id === "tool.chainFlexible" || chargeValueForToolCommand(id) || mechanismArrowKindForToolCommand(id)) {
-    return { actsOn: ["atom"], mayRefuse: true };
+    return { actsOn: ["atom"] };
   }
-  return { actsOn: [], mayRefuse: true };
+  return { actsOn: [] };
 }
 
 /** Which of a drawing's points a tool hovers, and whether it presses there; null where the tool does not take the point.

@@ -8,12 +8,13 @@ import { describe, expect, it } from "vitest";
 import type { ChemDraftDocument, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { atomLabelInkBoxes, planMoleculeAtomLabels, planPageSvgRender, type PageSvgElementFragment, type PageSvgRenderPlan } from "@chemdraft/layout-engine";
 import { createPhase4Document } from "../documentWorkflow";
-import { diffRecords, parseBaselineText, serializeCompact, summarize, type GridPointInfo, type PointRecord } from "./baseline";
+import { diffRecords, judge, parseBaselineText, serializeCompact, summarize, type GridPointInfo, type PointRecord } from "./baseline";
 import { independentCopy } from "./independent";
-import { disagreements, EITHER, outcomeOf, routing, targets, type Answers } from "./outcomes";
+import { disagreements, EITHER, litButRefused, outcomeOf, routing, targets, type Answers } from "./outcomes";
 import { buildPlanModel, labelRunPart, parseStraightPath, partOwner } from "./planParts";
 import { drawingByName } from "./drawings";
-import { documentChange } from "./harness";
+import { documentChange, refusalReason } from "./harness";
+import { freshView } from "./afterChange";
 
 const element = (tag: string, key: string, attrs: PageSvgElementFragment["attrs"], children: PageSvgElementFragment[] = []): PageSvgElementFragment =>
   ({ kind: "element", tag, key, attrs, children });
@@ -54,7 +55,7 @@ describe("plan-part namer on a synthetic plan", () => {
     // The atom circle is painted after the bond catcher, so it wins where both reach.
     expect(model.plan({ x: 36, y: 2 }).part).toBe("atom m1:a1");
     expect(model.plan({ x: 52, y: 0 }).part).toBe("sign m1:a2");
-    expect(model.plan({ x: 200, y: 200 })).toEqual({ part: "blank", target: { kind: "page" } });
+    expect(model.plan({ x: 200, y: 200 })).toEqual({ part: "blank", target: { kind: "page" }, surface: "page" });
   });
 
   it("lets the atom catcher's stroke catch: pointer-events all takes the outer half of it", () => {
@@ -64,6 +65,17 @@ describe("plan-part namer on a synthetic plan", () => {
     expect(model.plan({ x: 48.6, y: 0 }).part).not.toBe("atom m1:a1");
     // The sign's box, 50..56 by -5..5, takes half a pixel more on every side.
     expect(model.plan({ x: 56.4, y: 0 }).part).toBe("sign m1:a2");
+  });
+
+  it("names the event surface of each answer: the atom catcher's body or its stroke, a bond, a ring, the page", () => {
+    const model = buildPlanModel(document, syntheticPlan(), { ringCatchersLive: true });
+    expect(model.plan({ x: 40, y: 7 }).surface).toBe("atom-catcher");
+    expect(model.plan({ x: 40, y: 8.4 }).surface).toBe("atom-catcher-stroke");
+    expect(model.plan({ x: 52, y: 0 }).surface).toBe("atom-catcher");
+    expect(model.plan({ x: 56.4, y: 0 }).surface).toBe("atom-catcher-stroke");
+    expect(model.plan({ x: 20, y: 0 }).surface).toBe("bond-catcher");
+    expect(model.plan({ x: 20, y: 40 }).surface).toBe("ring-catcher");
+    expect(model.plan({ x: 200, y: 200 }).surface).toBe("page");
   });
 
   it("models the bond catcher as a 20 px stroke with butt caps", () => {
@@ -151,11 +163,11 @@ describe("plan-part naming rules", () => {
 
 const record = (overrides: Partial<PointRecord>): PointRecord => {
   const base: PointRecord = { section: "grid", drawing: "d", tool: "tool.select", point: "p", x: 1, y: 2,
-    catcher: "atom m1:a1", visible: "blank", front: "", incident: "", inside: "",
+    catcher: "atom m1:a1", surface: "atom-catcher", visible: "blank", front: "", incident: "", inside: "",
     hover: "atom m1:a1", press: "atom m1:a1", fresh: "atom m1:a1", disagree: [] };
   const merged = { ...base, ...overrides };
   if (merged.press === undefined) delete merged.press; else merged.outcome = outcomeOf(merged.press, merged.front);
-  return { ...merged, disagree: disagreements(merged) };
+  return judge(merged);
 };
 
 const answers = (overrides: Partial<Answers>): Answers =>
@@ -176,23 +188,39 @@ describe("what a press did, and what counts as a disagreement", () => {
     expect(targets("ring m1:b1|b2|b3")).toEqual(["ring m1:b1|b2|b3"]);
   });
 
-  it("counts a new item or a refusal only where the tool's own rule acts on the lit part", () => {
+  it("counts a lit target the press did not act on as lit-but-refused, for every tool, and as no target disagreement", () => {
     const bondLit = { hover: "bond m1:b1", fresh: "bond m1:b1", visible: "bond m1:b1" };
     const atomLit = { hover: "atom m1:a1", fresh: "atom m1:a1" };
-    const both = ["hover-press", "press-fresh"];
-    // Drawing new art, or an atom tool refusing a bond, is by design; so is a bond tool refusing a bond it will not redraw.
-    expect(disagreements(answers({ ...bondLit, tool: "tool.art.line", press: "new graphic" }))).toEqual([]);
-    expect(disagreements(answers({ ...bondLit, tool: "tool.atom", press: "none" }))).toEqual([]);
-    expect(disagreements(answers({ ...bondLit, tool: "tool.plus", press: "new electron-mark [associated atom m1:a1]" }))).toEqual([]);
-    expect(disagreements(answers({ ...bondLit, tool: "tool.wavyBond", press: "none" }))).toEqual([]);
-    // Select and Eraser act on whatever is lit and never refuse; a bond tool that draws elsewhere has missed it.
-    expect(disagreements(answers({ ...bondLit, tool: "tool.select", press: "none" }))).toEqual(both);
-    expect(disagreements(answers({ ...atomLit, tool: "tool.eraser", press: "none" }))).toEqual(both);
-    expect(disagreements(answers({ ...bondLit, tool: "tool.bond", press: "new molecule" }))).toEqual(both);
-    expect(disagreements(answers({ ...atomLit, tool: "tool.plus", press: "new electron-mark [associated atom m1:a1]" }))).toEqual(both);
+    // No tool is excused: drawing new art, an atom tool refusing a bond, a mark placed beside an atom, Select or Eraser doing
+    // nothing, a bond tool drawing elsewhere. Each lit a part and did not act on it.
+    const refused: Array<[string, Partial<Answers>, string]> = [
+      ["tool.art.line", bondLit, "new graphic"],
+      ["tool.atom", bondLit, "none"],
+      ["tool.plus", bondLit, "new electron-mark [associated atom m1:a1]"],
+      ["tool.wavyBond", bondLit, "none"],
+      ["tool.select", bondLit, "none"],
+      ["tool.eraser", atomLit, "none"],
+      ["tool.bond", bondLit, "new molecule"],
+      ["tool.plus", atomLit, "new electron-mark [associated atom m1:a1]"],
+      ["tool.benzene", bondLit, "new molecule"]
+    ];
+    for (const [tool, lit, press] of refused) {
+      const given = answers({ ...lit, tool, press });
+      expect(disagreements(given), `${tool} ${press}`).toEqual([]);
+      expect(litButRefused(given), `${tool} ${press}`).toBe(true);
+    }
+    // Nothing lit, nothing refused; a press that acted on its target refused nothing; neither did one that cannot say.
+    expect(litButRefused(answers({ tool: "tool.bond", press: "new molecule" }))).toBe(false);
+    expect(litButRefused(answers({ ...bondLit, press: "bond m1:b1" }))).toBe(false);
+    expect(litButRefused(answers({ ...bondLit, press: "atom m1:a2" }))).toBe(false);
+    expect(litButRefused(answers({ ...bondLit, tool: "tool.benzene", press: `bond m1:b1${EITHER}bond m1:b7` }))).toBe(false);
+    expect(litButRefused(answers({ ...bondLit }))).toBe(false);
     // A press that cannot say which target it used is never an agreement and never a disagreement.
     expect(outcomeOf(`bond m1:b1${EITHER}bond m1:b7`, "")).toBe("unresolved");
     expect(disagreements(answers({ ...bondLit, tool: "tool.benzene", press: `bond m1:b1${EITHER}bond m1:b7` }))).toEqual([]);
+    // `judge` fills in both.
+    const judged = judge({ ...record({}), tool: "tool.select", hover: "bond m1:b1", fresh: "bond m1:b1", press: "none", outcome: "none", visible: "bond m1:b1" });
+    expect(judged).toMatchObject({ disagree: [], litButRefused: true });
   });
 
   it("counts a press on another target, and a press into a molecule where nothing was lit", () => {
@@ -228,8 +256,13 @@ describe("what a press did, and what counts as a disagreement", () => {
     expect(disagreements(answers({ visible: "digit m1:a1 1", hover: "bond m1:b1", fresh: "bond m1:b1" }))).toEqual(["hover-visible"]);
     expect(disagreements(answers({ visible: "digit m1:a1 1", fresh: "atom m1:a1" }))).toEqual(["hover-fresh", "hover-visible"]);
     expect(disagreements(answers({ visible: "digit m1:a1 1", hover: "atom m1:a1", fresh: "atom m1:a1" }))).toEqual([]);
-    // Where the tool's own rule names nothing on a visible part, none is expected.
-    expect(disagreements(answers({ visible: "bond m1:b1" }))).toEqual([]);
+    // Where the tool's own rule acts on that kind of part, lighting nothing on its ink counts, whatever FRESH says; a tool
+    // that acts on neither, or only on the other kind, is not expected to light it.
+    expect(disagreements(answers({ visible: "bond m1:b1" }))).toEqual(["hover-visible"]);
+    expect(disagreements(answers({ visible: "bond m1:b1", tool: "tool.text" }))).toEqual([]);
+    expect(disagreements(answers({ visible: "digit m1:a1 1", tool: "tool.text" }))).toEqual(["hover-visible"]);
+    expect(disagreements(answers({ visible: "label-run m1:a1 0", tool: "tool.eraser" }))).toEqual(["hover-visible"]);
+    expect(disagreements(answers({ visible: "sign m1:a1", tool: "tool.art.line" }))).toEqual([]);
     const joint = answers({ visible: "bond m1:b1", incident: "atom m1:a1,atom m1:a2", hover: "atom m1:a2", fresh: "atom m1:a2", catcher: "atom m1:a2" });
     expect(disagreements(joint)).toEqual([]);
     expect(routing(joint)).toEqual(["catcherNotVisible", "atomOnOwnBondInk"]);
@@ -251,6 +284,30 @@ describe("the independent copy", () => {
     expect(copy.original(`bond ${copy.id("m1")}:b1,object ${copy.id("q1")}`)).toBe("bond m1:b1,object q1");
     expect(independentCopy(document).id("m1")).not.toBe(copy.id("m1"));
     expect(mark!.id).toBe("q1");
+  });
+});
+
+describe("the after-change point finders' views", () => {
+  it("are copies with ids no other copy and no mounted document has, translated back by the case's own ids", () => {
+    const document = drawingByName("subscript-labels").build();
+    const [first, second] = [freshView(document), freshView(document)];
+    const original = document.pages[0]!.objects[0]!;
+    expect(first.document.pages[0]!.objects[0]).not.toBe(original);
+    expect(first.document.pages[0]!.objects[0]!.id).toBe(first.id("m1"));
+    expect([first.id("m1"), second.id("m1")]).not.toContain("m1");
+    expect(first.id("m1")).not.toBe(second.id("m1"));
+    expect(new Set([original.id, first.id("m1"), second.id("m1")]).size).toBe(3);
+  });
+});
+
+describe("the app's own reason for not acting", () => {
+  it("is read from its status line: a ring placed apart, or a thing it cannot add", () => {
+    expect(refusalReason("Placed benzene separately: that bond cannot accept a ring")).toBe("that bond cannot accept a ring");
+    expect(refusalReason("Cannot add a double bond here: that atom has no free valence")).toBe("that atom has no free valence");
+    expect(refusalReason("Cannot add carbonyl or oxo to hovered atom: that structure cannot be edited")).toBe("that structure cannot be edited");
+    expect(refusalReason("Fused benzene template")).toBeUndefined();
+    expect(refusalReason("Cannot add a bond here")).toBeUndefined();
+    expect(refusalReason("")).toBeUndefined();
   });
 });
 
@@ -301,9 +358,10 @@ describe("plan parts of text and arrows", () => {
     expect(model.uncertain({ x: text.x + 20, y: text.y + 10 })).toMatch(/glyph cells of text text_002/);
   });
 
+  const charged = drawingByName("charged-labels").build();
+  const marks = buildPlanModel(charged, planPageSvgRender(charged.pages[0]!));
+
   it("tells a mark's painted ink from its grab area, and an arrow's head and shaft from its catcher", () => {
-    const charged = drawingByName("charged-labels").build();
-    const marks = buildPlanModel(charged, planPageSvgRender(charged.pages[0]!));
     expect(marks.plan({ x: 335, y: 335 }).target).toMatchObject({ kind: "object", objectId: "q1", surface: "mark-ink" });
     expect(marks.plan({ x: 347, y: 347 }).target).toEqual({ kind: "object", objectId: "q1", surface: "grab" });
     expect([marks.ink({ x: 335, y: 335 }), marks.ink({ x: 347, y: 347 })]).toEqual(["object q1", "blank"]);
@@ -314,6 +372,21 @@ describe("plan parts of text and arrows", () => {
     // Only the catcher reaches there: what is drawn under the pointer is the bond below the arrow.
     expect(model.ink({ x: 307.36, y: 293.73 })).toBe("bond m1:b2");
     expect(model.plan({ x: 358.56, y: 315.03 }).target).toMatchObject({ objectId: arrow.id, surface: "head" });
+    // The recorded event surface names which of them it is.
+    expect([{ x: 309.69, y: 289.31 }, { x: 307.36, y: 293.73 }, { x: 358.56, y: 315.03 }].map(point => model.plan(point).surface))
+      .toEqual(["arrow-shaft", "arrow-catcher", "arrow-head"]);
+    expect([{ x: 347, y: 347 }, { x: 335, y: 335 }].map(point => marks.plan(point).surface)).toEqual(["mark-grab", "mark-ink"]);
+  });
+
+  it("strokes the arrow shaft with round caps, as the stylesheet does", () => {
+    // The shaft starts at (292, 280), running towards (309.69, 289.31): 0.6 px behind that end lies inside its round cap
+    // (the stroke is 2 px wide) and outside a butt cap; 2 px behind lies outside both.
+    const along = { x: 17.69 / Math.hypot(17.69, 9.31), y: 9.31 / Math.hypot(17.69, 9.31) };
+    const behind = (distance: number) => ({ x: 292 - along.x * distance, y: 280 - along.y * distance });
+    expect(model.ink(behind(0.6))).toBe("object art_arrow_003");
+    expect(model.plan(behind(0.6)).surface).toBe("arrow-shaft-cap");
+    expect(model.plan(behind(2)).surface).toBe("arrow-catcher");
+    expect(model.ink(behind(2))).not.toBe("object art_arrow_003");
   });
 
   it("hits an arrow on its head beyond the shaft's catcher", () => {
@@ -332,6 +405,25 @@ describe("the baseline comparison", () => {
     expect(differences.join("\n")).toMatch(/hover was "bond m1:b1", now "atom m1:a1"/);
   });
 
+  it("counts lit-but-refused as a kind of its own, per drawing, tool and outcome, apart from the disagreements", () => {
+    const refused = (overrides: Partial<PointRecord>) => record({ hover: "bond m1:b1", fresh: "bond m1:b1", ...overrides });
+    const records = [
+      refused({ point: "a", tool: "tool.benzene", press: "new molecule", refusal: "that bond cannot accept a ring" }),
+      refused({ point: "b", tool: "tool.atom", press: "none" }),
+      refused({ point: "c", tool: "tool.atom", drawing: "e", press: "none" }),
+      refused({ point: "d", tool: "tool.atom", press: "bond m1:b1" }),
+      record({ point: "e", hover: "bond m1:b1", press: "atom m1:a2" })
+    ];
+    const summary = summarize(records);
+    expect(summary).toMatchObject({
+      litButRefused: 3, litButRefusedByOutcome: { new: 1, none: 2 }, litButRefusedWithAppReason: 1,
+      litButRefusedByDrawing: { d: 2, e: 1 }, litButRefusedByTool: { "tool.atom": 2, "tool.benzene": 1 },
+      disagreements: { "hover-fresh": 1, "hover-press": 1, "press-fresh": 1 }
+    });
+    // None of them is in the disagreement totals by drawing and tool.
+    expect(summary.byTool).toEqual({ "tool.select": { "hover-fresh": 1, "hover-press": 1, "press-fresh": 1 } });
+  });
+
   it("fails on a changed, missing, extra or reordered record", () => {
     const a = record({ point: "a" }), b = record({ point: "b" });
     expect(diffRecords([a, b], [a, b])).toEqual([]);
@@ -344,11 +436,12 @@ describe("the baseline comparison", () => {
 
   it("round-trips the compact form, a tool that skips points included, and refuses records that are not the points in order", () => {
     const points: GridPointInfo[] = ["p1", "p2"].map((point, index) =>
-      ({ point, x: index, y: index, catcher: "atom m1:a1", visible: "blank", front: "", incident: "", inside: "" }));
+      ({ point, x: index, y: index, catcher: "atom m1:a1", surface: "atom-catcher", visible: "blank", front: "", incident: "", inside: "" }));
     const [p1, p2] = points as [GridPointInfo, GridPointInfo];
     const records = [
       record({ ...p1 }), record({ ...p2, hover: "bond m1:b1", restoreFailed: true, remounts: 1 }),
-      record({ ...p2, tool: "tool.bond", press: undefined })
+      record({ ...p2, tool: "tool.bond", press: undefined }),
+      record({ ...p1, tool: "tool.benzene", hover: "bond m1:b1", fresh: "bond m1:b1", press: "new molecule", refusal: "that bond cannot accept a ring" })
     ];
     const unobservable = [{ point: "p3", x: 3, y: 3, reason: "not known here" }];
     const parsed = parseBaselineText(serializeCompact(records, { points, notes: ["note"], unobservable }));
@@ -359,5 +452,8 @@ describe("the baseline comparison", () => {
     expect(() => serializeCompact([records[1]!, records[0]!], { points })).toThrow(/not the next point/);
     expect(() => serializeCompact([records[0]!, records[2]!, records[1]!], { points })).toThrow(/not together/);
     expect(() => serializeCompact([{ ...records[0]!, catcher: "blank" }], { points })).toThrow(/another catcher/);
+    expect(() => serializeCompact([{ ...records[0]!, surface: "bond-catcher" }], { points })).toThrow(/another surface/);
+    // The refused one keeps its flag and the app's reason through the compact form.
+    expect(parsed.records.at(-1)).toMatchObject({ litButRefused: true, refusal: "that bond cannot accept a ring", outcome: "new" });
   });
 });

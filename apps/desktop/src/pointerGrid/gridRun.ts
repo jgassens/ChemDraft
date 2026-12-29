@@ -4,10 +4,10 @@
  * resolvers on a new copy of the document, and PRESS from what a press and release there did. With `ringInspector` the
  * window is mounted with the ring inspector open, so ring interiors catch the pointer; only targeted points are taken.
  */
-import type { GridPointInfo, PointRecord, UnobservablePoint } from "./baseline";
+import { judge, type GridPointInfo, type PointRecord, type UnobservablePoint } from "./baseline";
 import type { PointerGridDrawing } from "./drawings";
 import { MountedWindow } from "./harness";
-import { disagreements, outcomeOf } from "./outcomes";
+import { outcomeOf } from "./outcomes";
 import { drawingPoints, incidentParts } from "./points";
 import { gridTools, pointPlan, type GridTool } from "./tools";
 
@@ -26,15 +26,15 @@ export interface Recording {
 }
 
 export async function recordGrid(drawing: PointerGridDrawing, tools: readonly GridTool[] = gridTools(),
-  options: { ringInspector?: boolean } = {}): Promise<Recording> {
+  options: { ringInspector?: boolean; spacing?: number } = {}): Promise<Recording> {
   const window = new MountedWindow();
   const document = drawing.build();
-  await window.mount(document, "tool.select", options);
+  await window.mount(document, "tool.select", { ringInspector: options.ringInspector });
   const section = options.ringInspector ? "rings" : "grid";
   const model = window.planModel();
   const notes = new Set<string>(model.approximations);
   const unobservable: UnobservablePoint[] = [];
-  const measured = drawingPoints(document, GRID_SPACING_PX)
+  const measured = drawingPoints(document, options.spacing ?? GRID_SPACING_PX)
     .filter(point => !options.ringInspector || point.tier === "targeted")
     .filter(point => {
       const reason = model.uncertain(point);
@@ -58,7 +58,7 @@ export async function recordGrid(drawing: PointerGridDrawing, tools: readonly Gr
         const target = window.element(plan.target);
         const visible = model.ink(point);
         const info: GridPointInfo = {
-          point: point.name, x: point.x, y: point.y, catcher: plan.part, visible, front: window.front(target),
+          point: point.name, x: point.x, y: point.y, catcher: plan.part, surface: plan.surface, visible, front: window.front(target),
           incident: incidentParts(window.document(), visible), inside: window.ringsAround(point)
         };
         const known = points.get(point.name);
@@ -70,11 +70,11 @@ export async function recordGrid(drawing: PointerGridDrawing, tools: readonly Gr
         const hover = window.readHover();
         const fresh = window.fresh(point, target);
         const pressed = taken.press ? await window.press(point) : undefined;
-        const record: PointRecord = {
+        const record = judge({
           section, drawing: drawing.name, tool: tool.commandId, ...info, hover, fresh,
           ...(pressed ? { press: pressed.press, outcome: outcomeOf(pressed.press, info.front) } : {}), disagree: []
-        };
-        record.disagree = disagreements(record);
+        });
+        if (pressed?.refusal && (record.outcome === "new" || record.outcome === "none")) record.refusal = pressed.refusal;
         if (pressed?.restore === "remount") record.restoreFailed = true;
         if (window.remounts > remounted) record.remounts = window.remounts - remounted;
         records.push(record);

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, it, vi } from "vitest";
 import { AFTER_CHANGE_CASES, recordAfterChange } from "./afterChange";
 import { checkBaseline, formatDifferences, type PointRecord } from "./baseline";
 import { installGlobals, setClockAdvance, uninstallGlobals } from "./harness";
-import { SHARD_TIMEOUT_MS } from "./tools";
+import { SHARD_TIMEOUT_MS } from "./budget";
 
 vi.mock("../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 vi.mock("@scena/react-ruler", () => ({ default: () => null }));

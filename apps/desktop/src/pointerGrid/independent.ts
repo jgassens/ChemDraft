@@ -54,7 +54,7 @@ export function independentPlanModel(document: ChemDraftDocument, options: { rin
   return {
     plan: point => {
       const answer = model.plan(point);
-      return { part: copy.original(answer.part), target: target(answer.target) };
+      return { part: copy.original(answer.part), target: target(answer.target), surface: answer.surface };
     },
     ink: point => copy.original(model.ink(point)),
     uncertain: point => {

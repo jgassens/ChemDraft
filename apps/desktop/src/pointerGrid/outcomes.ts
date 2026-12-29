@@ -2,7 +2,9 @@
  * What a recorded point's answers mean: WHICH TARGET each side names, WHAT THE PRESS DID, and where two sides
  * disagree. Pure functions of one record.
  *
- * A disagreement is counted only between two answers about which target is under the pointer:
+ * Two kinds of count, kept apart and both reported in the summary:
+ *
+ * TARGET DISAGREEMENTS (`disagree`), between two answers about which target is under the pointer:
  *
  * - `hover-fresh`: what the canvas lit and what the same lookup, with no kept state, would light. Both follow the same
  *   rule, so a target on one side and nothing on the other counts.
@@ -11,13 +13,17 @@
  *   must be what the press acted on (compared with `front`); otherwise the press must not have reached into a molecule.
  *   A ring is agreed with by the point lying inside it (`inside`): the canvas lights no ring, and a neighbouring bond's
  *   wide catcher over the interior is routing, not another target.
- * - `hover-press` and `press-fresh`, where the press named no target: only where the tool's own rule (`toolRule`) says it
- *   acts on the part that is lit, and yet it made something new, or did nothing though that tool never refuses. Otherwise
- *   a new item or a refusal is an outcome of its own, never a disagreement, and so is a press that cannot say which
- *   target it used (`unresolved`), which agrees with nothing either.
  * - `hover-visible`: the drawn atom or bond under the pointer and the part lit. Blank paper beside a part is not a
  *   target (the lit part is within tolerance, counted by itself as `highlightOverBlankInk`), and an atom lit on the ink
- *   of its own bond, or a bond lit on an atom's junction ink, is its joint (`atomOnOwnBondInk`).
+ *   of its own bond, or a bond lit on an atom's junction ink, is its joint (`atomOnOwnBondInk`). Where nothing is lit on
+ *   the ink of an atom (a label letter, digit or sign, or a carbon junction) or of a bond, it counts whenever the tool's
+ *   own rule (`toolRule`) acts on that kind of part, whatever FRESH says: a tool that acts on atoms must light them.
+ *
+ * LIT BUT REFUSED (`litButRefused`), a count of its own: HOVER names a target and the press did not act on it. The tool
+ * refused, did nothing, or made something new instead (a ring tool placing a separate ring beside the lit bond it would
+ * not fuse onto). A tool must not light what it will not act on, so every such point counts, per tool, with no "may
+ * refuse" allowance: a tool that stops acting shows up here. A press that cannot say which target it used (`unresolved`)
+ * is neither a refusal nor a disagreement.
  *
  * Where the browser routes the event (the transparent catchers) is measured apart, as `routing`, and is no disagreement.
  */
@@ -78,23 +84,28 @@ export function disagreements(answers: Answers): DisagreementKind[] {
       if (answers.front) return !same(pressed, [answers.front]);
       return pressed.some(target => inMolecule(target) && !(target.startsWith("ring ") && answers.inside.split(",").includes(target)));
     };
+    // A press that made something new or did nothing is no target to compare: where a target was lit it is a refusal.
     if (outcome === "target" || outcome === "foreground") {
       if (differs(hover)) found.add("hover-press");
       if (differs(fresh)) found.add("press-fresh");
-    } else if (outcome === "new" || outcome === "none") {
-      const rule = toolRule(answers.tool);
-      const expected = (side: readonly string[]) => side.length === 1 && rule.actsOn.some(kind => side[0]!.startsWith(`${kind} `));
-      if (outcome === "new" || !rule.mayRefuse) {
-        if (expected(hover)) found.add("hover-press");
-        if (expected(fresh)) found.add("press-fresh");
-      }
     }
   }
   const visible = partOwner(answers.visible);
   if (!answers.front && visible && /^(atom|bond) /.test(visible)) {
-    if (hover.length ? !same(hover, [visible]) && !onOwnJoint(answers) : fresh.length > 0) found.add("hover-visible");
+    if (hover.length) {
+      if (!same(hover, [visible]) && !onOwnJoint(answers)) found.add("hover-visible");
+    } else if (toolRule(answers.tool).actsOn.some(kind => visible.startsWith(`${kind} `))) {
+      found.add("hover-visible");
+    }
   }
   return DISAGREEMENT_KINDS.filter(kind => found.has(kind));
+}
+
+/** True when HOVER names a target and the press did not act on it: the tool refused, did nothing, or made something new. */
+export function litButRefused(answers: Pick<Answers, "hover" | "press" | "front">): boolean {
+  if (answers.press === undefined) return false;
+  const outcome = outcomeOf(answers.press, answers.front);
+  return (outcome === "new" || outcome === "none") && targets(answers.hover).length > 0;
 }
 
 /** The lit part meets the visible one at a joint: an atom on its own bond's ink, or a bond on its atom's junction. */

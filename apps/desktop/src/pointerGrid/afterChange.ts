@@ -20,11 +20,11 @@ import { atomLabelInkBoxes, planMoleculeAtomLabels } from "@chemdraft/layout-eng
 import { applyNativeAtomLabelClearTarget, commitNativeAtomLabelTarget, moveDocumentObjects, refreshNativeSingleBondGraph, selectDocumentObjects } from "../documentWorkflow";
 import { commitUserEditForTests } from "../testing/userEditCommit";
 import { canonicalCommandId } from "../renamedCommands";
-import type { PointRecord } from "./baseline";
+import { judge, type PointRecord } from "./baseline";
 import { drawingByName } from "./drawings";
 import { MountedWindow } from "./harness";
-import { independentPlanModel } from "./independent";
-import { disagreements, outcomeOf } from "./outcomes";
+import { independentCopy, independentPlanModel } from "./independent";
+import { outcomeOf } from "./outcomes";
 import { labelRunPart, type Point } from "./planParts";
 import { bondHitSegments, incidentParts } from "./points";
 
@@ -33,8 +33,23 @@ export interface AfterChangeCase {
   drawing: string;
   label: string;
   edit(document: ChemDraftDocument): ChemDraftDocument;
-  /** Points of interest, from the picture before and after the edit. */
-  points(before: ChemDraftDocument, after: ChemDraftDocument): AfterChangePoint[];
+  /** Points of interest, from the picture before and after the edit. Both pictures are `View`s: independent copies of the
+   * documents with ids of their own, so that nothing the point finders ask layout-engine for is kept under an id the
+   * mounted window also uses; the case names parts by the drawing's own ids and the view translates. */
+  points(before: View, after: View): AfterChangePoint[];
+}
+
+/** A picture a point finder reads: an independent copy of a document (independent.ts) and its ids for the drawing's own. */
+export interface View {
+  document: ChemDraftDocument;
+  /** The copy's id for one of the drawing's own object ids. */
+  id(originalId: string): string;
+}
+
+/** A new copy of `document` with ids no earlier copy had. */
+export function freshView(document: ChemDraftDocument): View {
+  const copy = independentCopy(document);
+  return { document: copy.document, id: copy.id };
 }
 
 export interface AfterChangePoint extends Point {
@@ -58,9 +73,9 @@ const modelOf = (document: ChemDraftDocument) => independentPlanModel(document);
 
 /** A point whose ink the edit changes from one kind to another, found by scanning the drawing: the middle one in reading
  * order. */
-function inkChange(name: string, before: ChemDraftDocument, after: ChemDraftDocument, from: InkKind, to: InkKind): AfterChangePoint {
-  const was = modelOf(before), now = modelOf(after), found: Point[] = [];
-  const object = before.pages[0]!.objects[0]!;
+function inkChange(name: string, before: View, after: View, from: InkKind, to: InkKind): AfterChangePoint {
+  const was = modelOf(before.document), now = modelOf(after.document), found: Point[] = [];
+  const object = before.document.pages[0]!.objects[0]!;
   for (let y = Math.floor(object.y) - 20; y <= object.y + object.height + 20; y += 0.5) {
     for (let x = Math.floor(object.x) - 20; x <= object.x + object.width + 20; x += 0.5) {
       const point = { x, y };
@@ -71,14 +86,16 @@ function inkChange(name: string, before: ChemDraftDocument, after: ChemDraftDocu
   return at(name, found[Math.floor(found.length / 2)]!, from, to);
 }
 
-function molecule(document: ChemDraftDocument, objectId: string): MoleculeObject {
-  const found = document.pages[0]!.objects.find(object => object.id === objectId);
+/** The molecule of a plain document (the edits work on the drawing's own) or of a view (by the drawing's own id). */
+function molecule(of: ChemDraftDocument | View, objectId: string): MoleculeObject {
+  const [document, id] = "document" in of ? [of.document, of.id(objectId)] : [of, objectId];
+  const found = document.pages[0]!.objects.find(object => object.id === id);
   if (found?.type !== "molecule") throw new Error(`pointer-grid after-change: no molecule ${objectId}`);
   return found;
 }
 
 /** The centre of the first label run of `atomId` whose part kind is `kind` (label-run, digit or sign). */
-function runCentre(document: ChemDraftDocument, objectId: string, atomId: string, kind: "label-run" | "digit" | "sign"): Point {
+function runCentre(document: View, objectId: string, atomId: string, kind: "label-run" | "digit" | "sign"): Point {
   const plan = planMoleculeAtomLabels(molecule(document, objectId)).find(candidate => candidate.atom.id === atomId);
   if (!plan) throw new Error(`pointer-grid after-change: ${objectId}:${atomId} has no label`);
   const boxes = atomLabelInkBoxes(plan);
@@ -90,21 +107,21 @@ function runCentre(document: ChemDraftDocument, objectId: string, atomId: string
 }
 
 /** The middle of the longest drawn piece of a bond (its catcher segment). */
-function bondVisible(document: ChemDraftDocument, objectId: string, bondId: string): Point {
-  const piece = bondHitSegments(document).filter(segment => segment.objectId === objectId && segment.bondId === bondId)
+function bondVisible(view: View, objectId: string, bondId: string): Point {
+  const piece = bondHitSegments(view.document).filter(segment => segment.objectId === view.id(objectId) && segment.bondId === bondId)
     .sort((a, b) => Math.hypot(b.b.x - b.a.x, b.b.y - b.a.y) - Math.hypot(a.b.x - a.a.x, a.b.y - a.a.y))[0];
   if (!piece) throw new Error(`pointer-grid after-change: bond ${objectId}:${bondId} is not drawn`);
   return { x: (piece.a.x + piece.b.x) / 2, y: (piece.a.y + piece.b.y) / 2 };
 }
 
-function atomCentre(document: ChemDraftDocument, objectId: string, atomId: string): Point {
+function atomCentre(document: View, objectId: string, atomId: string): Point {
   const atom = molecule(document, objectId).atoms.find(candidate => candidate.id === atomId);
   if (!atom) throw new Error(`pointer-grid after-change: no atom ${objectId}:${atomId}`);
   return atom;
 }
 
 /** A point `distance` px off the middle of a bond, perpendicular to it (where a second line is drawn). */
-function besideBond(document: ChemDraftDocument, objectId: string, bondId: string, distance: number): Point {
+function besideBond(document: View, objectId: string, bondId: string, distance: number): Point {
   const object = molecule(document, objectId);
   const bond = object.bonds.find(candidate => candidate.id === bondId)!;
   const [a, b] = [bond.fromAtomId, bond.toAtomId].map(id => object.atoms.find(atom => atom.id === id)!);
@@ -242,7 +259,8 @@ export async function recordAfterChange(testCase: AfterChangeCase, tools: readon
   const drawing = drawingByName(testCase.drawing);
   const original = drawing.build();
   const edited = testCase.edit(original);
-  const points = testCase.points(original, edited);
+  // The points are found on copies of both pictures with ids of their own (see `View`), never on the mounted document.
+  const points = testCase.points(freshView(original), freshView(edited));
   const was = modelOf(original), now = modelOf(edited);
   for (const point of points) {
     const ink = [was.ink(point).split(" ")[0], now.ink(point).split(" ")[0]];
@@ -287,12 +305,13 @@ export async function recordAfterChange(testCase: AfterChangeCase, tools: readon
           const visible = model.ink(point);
           const inside = window.ringsAround(point);
           const pressed = await window.pressNoRestore(point);
-          const record: PointRecord = {
+          const refusal = window.refusal();
+          const record = judge({
             section: "after-change", drawing: testCase.drawing, tool, point: `${testCase.name} | ${stage} | ${point.name}`,
-            x: point.x, y: point.y, catcher: plan.part, visible, front, incident: incidentParts(changedTo, visible), inside,
+            x: point.x, y: point.y, catcher: plan.part, surface: plan.surface, visible, front, incident: incidentParts(changedTo, visible), inside,
             hoverBefore, hover, fresh, press: pressed, outcome: outcomeOf(pressed, front), disagree: []
-          };
-          record.disagree = disagreements(record);
+          });
+          if (refusal && (record.outcome === "new" || record.outcome === "none")) record.refusal = refusal;
           records.push(record);
           if (!await restoreTo(window, changedTo.pages, tool)) record.restoreFailed = true;
           // Back to the original picture for the next stage.

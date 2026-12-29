@@ -1,11 +1,12 @@
 /**
  * The points a drawing is probed at: targeted points named for what they aim at (atom centres, bond midpoints and
  * visible bond pieces, every label run, digit and sign, just inside and just outside each label box and each bond
- * catcher, ring interiors, the grab area of a mark, the head and catcher of an arrow, text centres, blank paper), then a
- * regular grid over the drawing's bounds plus a margin. Coordinates are rounded to 0.01 px and the order is stable, so
- * the recording is deterministic. Worked out on an independent copy of the drawing (see independent.ts).
+ * catcher, half way between bonds of two molecules that lie close (a tie the app breaks by layer), ring interiors, the
+ * grab area of a mark, the head and catcher of an arrow, text centres, blank paper), then a regular grid over the
+ * drawing's bounds plus a margin. Coordinates are rounded to 0.01 px and the order is stable, so the recording is
+ * deterministic. Worked out on an independent copy of the drawing (see independent.ts).
  */
-import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
+import type { ChemDraftDocument, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import {
   atomLabelInkBoxes,
   planMoleculeAtomLabels,
@@ -75,6 +76,23 @@ function ringOutlines(document: ChemDraftDocument): Array<{ objectId: string; co
   return rings;
 }
 
+/** Bonds of two molecules nearer than this to each other (page px) get a tie point between them. */
+const TIE_NEAR_PX = 16;
+
+/** The closest pair of points between two segments, found by sampling the first along its length. */
+function closestPair(a: { a: Point; b: Point }, b: { a: Point; b: Point }): { distance: number; from: Point; to: Point } {
+  let best: { distance: number; from: Point; to: Point } | undefined;
+  for (let step = 0; step <= 40; step++) {
+    const from = between(a.a, a.b, step / 40);
+    const dx = b.b.x - b.a.x, dy = b.b.y - b.a.y, lengthSquared = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((from.x - b.a.x) * dx + (from.y - b.a.y) * dy) / lengthSquared));
+    const to = { x: b.a.x + t * dx, y: b.a.y + t * dy };
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    if (!best || distance < best.distance - 1e-9) best = { distance, from, to };
+  }
+  return best!;
+}
+
 const between = (from: Point, to: Point, fraction: number): Point =>
   ({ x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction });
 
@@ -117,6 +135,22 @@ export function targetedPoints(drawn: ChemDraftDocument): NamedPoint[] {
       add(`label-edge-in ${tag} right`, box.right - 1, cy); add(`label-edge-out ${tag} right`, box.right + 1, cy);
       add(`label-edge-in ${tag} top`, cx, box.y + 1); add(`label-edge-out ${tag} top`, cx, box.y - 1);
       add(`label-edge-in ${tag} bottom`, cx, box.bottom - 1); add(`label-edge-out ${tag} bottom`, cx, box.bottom + 1);
+    }
+  }
+  // Where two molecules' bonds lie close, the point half way between them is as near one as the other: the app breaks
+  // that tie by layer (nativeMoleculeCanvasHoverTarget), which no other point shows.
+  for (const [first, left] of molecules.entries()) {
+    for (const right of molecules.slice(first + 1)) {
+      for (const bond of left.bonds) {
+        for (const other of right.bonds) {
+          const ends = (molecule: MoleculeObject, candidate: MoleculeBond) =>
+            ({ a: molecule.atoms.find(atom => atom.id === candidate.fromAtomId)!, b: molecule.atoms.find(atom => atom.id === candidate.toAtomId)! });
+          const pair = closestPair(ends(left, bond), ends(right, other));
+          if (pair.distance > TIE_NEAR_PX || pair.distance < 0.01) continue;
+          const middle = between(pair.from, pair.to, 0.5);
+          add(`bond-tie ${left.id}:${bond.id} ${right.id}:${other.id}`, middle.x, middle.y);
+        }
+      }
     }
   }
   ringOutlines(document).forEach((ring, index) => {

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, it, vi } from "vitest";
 import { checkBaseline, formatDifferences } from "./baseline";
 import { installGlobals, setClockAdvance, uninstallGlobals } from "./harness";
 import { recordSelectionCoverage, type ClipboardCapture } from "./selectionCoverage";
-import { SHARD_TIMEOUT_MS } from "./tools";
+import { SHARD_TIMEOUT_MS } from "./budget";
 
 const capture = vi.hoisted((): ClipboardCapture => ({ writes: [] }));
 

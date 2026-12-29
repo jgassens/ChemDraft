@@ -9,7 +9,8 @@ import { checkBaseline, formatDifferences } from "./baseline";
 import { drawingByName } from "./drawings";
 import { recordGrid } from "./gridRun";
 import { installGlobals, setClockAdvance, uninstallGlobals } from "./harness";
-import { GRID_PARTS, gridTools, SHARD_TIMEOUT_MS, type GridTool } from "./tools";
+import { SHARD_TIMEOUT_MS } from "./budget";
+import { GRID_PARTS, gridTools, type GridTool } from "./tools";
 
 function registerShard(name: string, drawingName: string, tools: () => GridTool[], ringInspector: boolean) {
   beforeAll(() => {

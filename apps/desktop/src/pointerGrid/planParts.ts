@@ -18,6 +18,10 @@
  *   from `atomLabelInkBoxes`, named `label-run`, `digit` for a run of digits only, `sign` for the charge run), bond ink
  *   lines (their own stroke width), carbon junctions, and the painted parts of non-molecule objects.
  *
+ * Every `plan` answer also names the event surface it is (`PlanAnswer.surface`): the atom catcher's body or its stroke,
+ * a mark's grab area or its ink, an arrow's catcher, shaft (round caps included) or head. The baseline stores it with
+ * each point, so a later change of what a point is hit through shows up even where the part named stays the same.
+ *
  * Where the plan cannot say what a browser hits (the edge of a text object's glyph cells, mark ink drawn in a way not
  * modelled), `uncertain` gives the reason and the point is recorded as unobservable instead of answered.
  *
@@ -58,11 +62,19 @@ interface Shape {
   part: PartName;
   contains(point: Point): boolean;
   target?: DispatchTarget;
+  /** The event surface a pointer-receiving shape is, where the point lies: a fixed name, or one that depends on where in
+   * the shape. Ink shapes have none. */
+  surface?: string | ((point: Point) => string);
 }
 
+/** The event surfaces the plan tells apart (`PlanAnswer.surface`), recorded with every point: `atom-catcher` (the circle
+ * or box), `atom-catcher-stroke` (the outer half of its 1 px stroke), `bond-catcher`, `ring-catcher`, `text-glyphs`,
+ * `mark-grab` (the transparent grab area), `mark-ink`, `arrow-catcher` (the wide transparent stroke), `arrow-shaft`,
+ * `arrow-shaft-cap` (the shaft's round cap beyond its end), `arrow-head`, and `page`. */
 export interface PlanAnswer {
   part: PartName;
   target: DispatchTarget;
+  surface: string;
 }
 
 export interface PlanModel {
@@ -206,14 +218,14 @@ export function buildPlanModel(
         if (cls.includes("native-molecule-ring-hit-target")) {
           const key = String(element.attrs["data-ring-hit-key"]);
           const polygons = parseStraightPath(String(element.attrs.d));
-          const shape = { part: `ring ${object.id}:${key}`, contains: (p: Point) => polygons.some(polygon => polygonContains(p, polygon)) };
+          const shape = { part: `ring ${object.id}:${key}`, surface: "ring-catcher", contains: (p: Point) => polygons.some(polygon => polygonContains(p, polygon)) };
           const target = catcher(`path.native-molecule-ring-hit-target[data-ring-hit-key="${key}"]`);
           if (options.ringCatchersLive) pointer.push({ ...shape, target });
         } else if (cls.includes("native-bond-hit-target")) {
           const bondId = String(element.attrs["data-bond-id"]);
           const a = { x: num(element.attrs.x1), y: num(element.attrs.y1) }, b = { x: num(element.attrs.x2), y: num(element.attrs.y2) };
           pointer.push({
-            part: `bond ${object.id}:${bondId}`,
+            part: `bond ${object.id}:${bondId}`, surface: "bond-catcher",
             contains: p => strokeContains(p, a, b, BOND_HIT_CATCHER_HALF_WIDTH_PX, "butt"),
             target: catcher(`line.native-bond-hit-target[data-bond-id="${bondId}"]`)
           });
@@ -224,13 +236,21 @@ export function buildPlanModel(
           const outset = num(element.attrs["stroke-width"] ?? SVG_DEFAULT_STROKE_PX) / 2;
           if (element.tag === "circle") {
             const c = { x: num(element.attrs.cx), y: num(element.attrs.cy) }, r = num(element.attrs.r) + outset;
-            pointer.push({ part: `atom ${object.id}:${atomId}`, contains: p => Math.hypot(p.x - c.x, p.y - c.y) <= r, target: catcher(selector) });
+            const core = Number(element.attrs.r);
+            pointer.push({
+              part: `atom ${object.id}:${atomId}`, contains: p => Math.hypot(p.x - c.x, p.y - c.y) <= r, target: catcher(selector),
+              surface: p => Math.hypot(p.x - c.x, p.y - c.y) <= core ? "atom-catcher" : "atom-catcher-stroke"
+            });
           } else if (element.tag === "rect") {
             const box = { x: num(element.attrs.x) - outset, y: num(element.attrs.y) - outset,
               width: num(element.attrs.width) + 2 * outset, height: num(element.attrs.height) + 2 * outset };
             // The charge sign's own box is the sign; a hydrogens box is the atom.
             const part = element.key.startsWith("atom-charge-hit-") ? `sign ${object.id}:${atomId}` : `atom ${object.id}:${atomId}`;
-            pointer.push({ part, contains: p => boxContains(p, box), target: catcher(selector) });
+            const inner = { x: num(element.attrs.x), y: num(element.attrs.y), width: num(element.attrs.width), height: num(element.attrs.height) };
+            pointer.push({
+              part, contains: p => boxContains(p, box), target: catcher(selector),
+              surface: p => boxContains(p, inner) ? "atom-catcher" : "atom-catcher-stroke"
+            });
           } else {
             throw new Error(`pointer-grid: atom catcher <${element.tag}> is not modelled`);
           }
@@ -299,7 +319,7 @@ export function buildPlanModel(
         x: num(text.attrs.x), y: num(text.attrs.y) - ARIAL_ASCENT_EM * size,
         width: advances.reduce<number>((sum, advance) => sum + advance!, 0) * size, height: (ARIAL_ASCENT_EM + ARIAL_DESCENT_EM) * size
       };
-      const shape = { part, contains: (p: Point) => boxContains(p, cell), target: surface("text") };
+      const shape = { part, surface: "text-glyphs", contains: (p: Point) => boxContains(p, cell), target: surface("text") };
       pointer.push(shape); ink.push(shape);
       const grown = (by: number) => ({ x: cell.x - by, y: cell.y - by, width: cell.width + 2 * by, height: cell.height + 2 * by });
       uncertain.push({
@@ -310,7 +330,7 @@ export function buildPlanModel(
       // The page draws one transparent catcher per mark (PageSvgSurface: the mark's frame, grown to 36 px), and the
       // mark's painted ink over it. MainWindow tells them apart (`pointerIsOnElectronMarkGrabArea`).
       const frame = electronMarkInteractionFrames(object, 1).move;
-      pointer.push({ part, contains: p => boxContains(p, frame), target: surface("grab") });
+      pointer.push({ part, surface: "mark-grab", contains: p => boxContains(p, frame), target: surface("grab") });
       fragments.forEach((fragment, index) => {
         const painted = markInk(fragment);
         if (!painted) {
@@ -318,7 +338,7 @@ export function buildPlanModel(
             contains: p => boxContains(p, frame) });
           return;
         }
-        const shape = { part, contains: painted, target: surface("mark-ink", index) };
+        const shape = { part, surface: "mark-ink", contains: painted, target: surface("mark-ink", index) };
         pointer.push(shape); ink.push(shape);
       });
     } else if (object.type === "graphic") {
@@ -337,12 +357,17 @@ export function buildPlanModel(
       }
       const along = (p: Point, width: number, caps: "butt" | "round") =>
         polylines.some(line => line.slice(1).some((to, index) => strokeContains(p, line[index]!, to, width, caps)));
-      // Paint order (GraphicGlyph): the wide transparent catcher, the painted shaft, then each painted head.
-      pointer.push({ part, contains: p => along(p, half, "round"), target: surface("catcher") });
-      const shaft = { part, contains: (p: Point) => along(p, strokeWidth / 2, "butt"), target: surface("shaft") };
+      // Paint order (GraphicGlyph): the wide transparent catcher, the painted shaft, then each painted head. The shaft is
+      // stroked with round caps: App.css gives `.graphic-glyph-stroke` `stroke-linecap: round`, which wins over the
+      // attribute the glyph also carries.
+      pointer.push({ part, surface: "arrow-catcher", contains: p => along(p, half, "round"), target: surface("catcher") });
+      const shaft = {
+        part, target: surface("shaft"), contains: (p: Point) => along(p, strokeWidth / 2, "round"),
+        surface: (p: Point) => along(p, strokeWidth / 2, "butt") ? "arrow-shaft" : "arrow-shaft-cap"
+      };
       pointer.push(shaft); ink.push(shaft);
       heads.forEach((polygon, index) => {
-        const head = { part, contains: (p: Point) => polygonContains(p, polygon), target: surface("head", index) };
+        const head = { part, surface: "arrow-head", contains: (p: Point) => polygonContains(p, polygon), target: surface("head", index) };
         pointer.push(head); ink.push(head);
       });
     } else {
@@ -379,7 +404,8 @@ export function buildPlanModel(
   return {
     plan(point) {
       const shape = topmost(pointer, point);
-      return shape ? { part: shape.part, target: shape.target! } : { part: "blank", target: { kind: "page" } };
+      if (!shape) return { part: "blank", target: { kind: "page" }, surface: "page" };
+      return { part: shape.part, target: shape.target!, surface: typeof shape.surface === "function" ? shape.surface(point) : shape.surface! };
     },
     ink(point) {
       return topmost(ink, point)?.part ?? "blank";

@@ -1,18 +1,21 @@
 /**
  * Records, summaries and the checked-in baseline.
  *
- * Every point record names its answers by plan part and says what the press did (`outcome`) and where two answers about
- * the target disagree (`disagree`); outcomes.ts holds those rules. Outcomes and event routing are counted apart from the
- * disagreements and are never added to them.
+ * Every point record names its answers by plan part and says what the press did (`outcome`), where two answers about
+ * the target disagree (`disagree`) and whether a lit target was not acted on (`litButRefused`); outcomes.ts holds those
+ * rules, and `surface` names the event surface the pointer reaches the point through (planParts.ts). Outcomes and event
+ * routing are counted apart from the disagreements and are never added to them; lit-but-refused is a kind of its own,
+ * with its own totals per drawing and tool, beside them.
  *
  * A baseline file is JSON Lines: the first line a summary of the file, then the records in recording order. After-change
  * and selection files hold one plain record per line. Grid and ring files are compact (thousands of records each): a
- * string table, then the points with what does not depend on the tool (catcher, visible part, front object, joint, the
- * rings around the point), then
+ * string table, then the points with what does not depend on the tool (catcher, event surface, visible part, front
+ * object, joint, the rings around the point), then
  * one line per tool holding, for each point in order, null where the tool did not take the point, else the indices of its
  * HOVER, FRESH and PRESS (-1: not pressed) answers, the outcome (-1: not pressed), the disagreement bits (hover-press 1,
- * hover-fresh 2, press-fresh 4, hover-visible 8) and, when the window had to be remounted or could not be restored, how
- * often and a 1. Points where the plan cannot say what a browser hits are listed beside the points with the reason, and
+ * hover-fresh 2, press-fresh 4, hover-visible 8, lit-but-refused 16) and, when the app gave a reason for not acting or
+ * the window had to be remounted or could not be restored, the index of that reason (-1: none), how often it was
+ * remounted and a 1. Points where the plan cannot say what a browser hits are listed beside the points with the reason, and
  * have no records. The comparison is exact and names drawing, tool, point and both answers for every difference, a
  * disagreement that disappears included. `POINTER_GRID_UPDATE=1` rewrites a file instead (atomically); no other path
  * writes one. No totals are checked in: `summary.test.ts` adds the files up when every one of them is in place.
@@ -20,7 +23,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DISAGREEMENT_KINDS, OUTCOMES, routing, type Answers, type DisagreementKind, type Outcome } from "./outcomes";
+import { DISAGREEMENT_KINDS, OUTCOMES, disagreements, litButRefused, routing, type Answers, type DisagreementKind, type Outcome } from "./outcomes";
 
 export interface PointRecord extends Answers {
   section: string;
@@ -31,7 +34,13 @@ export interface PointRecord extends Answers {
   y: number;
   /** What the press did; present exactly when `press` is. */
   outcome?: Outcome;
+  /** The event surface the browser delivers the pointer to here (a `PlanAnswer.surface`). */
+  surface: string;
   disagree: DisagreementKind[];
+  /** Set when HOVER names a target and the press did not act on it (outcomes.ts). */
+  litButRefused?: true;
+  /** For a press that made something new or nothing: the reason the app's own status line gave (harness.ts `refusalReason`). */
+  refusal?: string;
   /** After-change records: what the canvas lit at the point before the edit (the pointer then stayed still). */
   hoverBefore?: string;
   /** How often the window had to be remounted to measure or restore this record. */
@@ -40,8 +49,15 @@ export interface PointRecord extends Answers {
   restoreFailed?: true;
 }
 
+/** Fills in what a record's answers say: its target disagreements and whether a lit target was refused. */
+export function judge(record: PointRecord): PointRecord {
+  record.disagree = disagreements(record);
+  if (litButRefused(record)) record.litButRefused = true;
+  return record;
+}
+
 /** What a grid point is, whatever tool is in hand. */
-export interface GridPointInfo { point: string; x: number; y: number; catcher: string; visible: string; front: string; incident: string; inside: string }
+export interface GridPointInfo { point: string; x: number; y: number; catcher: string; surface: string; visible: string; front: string; incident: string; inside: string }
 
 /** A point no answer is recorded for, because jsdom cannot tell what a browser hits there; never a made-up answer. */
 export interface UnobservablePoint { point: string; x: number; y: number; reason: string }
@@ -69,6 +85,8 @@ export function summarize(records: readonly BaselineRecord[], unobservable = 0) 
   const disagreements: Record<string, number> = {}, outcomes: Record<string, number> = {}, routes: Record<string, number> = {};
   const byDrawing: Record<string, Record<string, number>> = {};
   const byTool: Record<string, Record<string, number>> = {};
+  const refusedByOutcome: Record<string, number> = {}, refusedByDrawing: Record<string, number> = {}, refusedByTool: Record<string, number> = {};
+  let refused = 0, withReason = 0;
   let pointRecords = 0, presses = 0, remounts = 0, restoreFailures = 0;
   const count = (into: Record<string, number>, key: string) => { into[key] = (into[key] ?? 0) + 1; };
   for (const record of records) {
@@ -79,6 +97,13 @@ export function summarize(records: readonly BaselineRecord[], unobservable = 0) 
     remounts += record.remounts ?? 0;
     if (record.restoreFailed) restoreFailures += 1;
     for (const kind of routing(record)) count(routes, kind);
+    if (record.litButRefused) {
+      refused += 1;
+      count(refusedByOutcome, record.outcome ?? "?");
+      if (record.refusal) withReason += 1;
+      count(refusedByDrawing, record.drawing);
+      count(refusedByTool, record.tool);
+    }
     for (const kind of record.disagree) {
       count(disagreements, kind);
       count(byDrawing[record.drawing] ??= {}, kind);
@@ -96,26 +121,36 @@ export function summarize(records: readonly BaselineRecord[], unobservable = 0) 
     restoreFailures,
     unobservablePoints: unobservable,
     disagreements: sortKeys(disagreements),
+    litButRefused: refused,
+    litButRefusedByOutcome: sortKeys(refusedByOutcome),
+    litButRefusedWithAppReason: withReason,
     outcomes: sortKeys(outcomes),
     routing: sortKeys(routes),
     byDrawing: nested(byDrawing),
-    byTool: nested(byTool)
+    byTool: nested(byTool),
+    litButRefusedByDrawing: sortKeys(refusedByDrawing),
+    litButRefusedByTool: sortKeys(refusedByTool)
   };
 }
 
 export const BASELINE_DIR = join(dirname(fileURLToPath(import.meta.url)), "baseline");
 
-export function baselinePath(name: string): string {
-  return join(BASELINE_DIR, `${name}.jsonl`);
+/** The small baseline of the fast case, which runs with the ordinary tests (see fastCase.ts). */
+export const FAST_BASELINE_DIR = join(dirname(fileURLToPath(import.meta.url)), "baseline-fast");
+
+export function baselinePath(name: string, dir = BASELINE_DIR): string {
+  return join(dir, `${name}.jsonl`);
 }
 
 export function serialize(records: readonly BaselineRecord[]): string {
   return [JSON.stringify(summarize(records)), ...records.map(record => JSON.stringify(record))].join("\n") + "\n";
 }
 
-const COMPACT_FORMAT = "pointer-grid-compact-3";
+const COMPACT_FORMAT = "pointer-grid-compact-4";
 const bit = (kind: DisagreementKind) => 1 << DISAGREEMENT_KINDS.indexOf(kind);
-const POINT_FIELDS = ["point", "x", "y", "catcher", "visible", "front", "incident", "inside"] as const;
+/** The bit after the disagreement kinds: lit but refused. */
+const REFUSED_BIT = 1 << DISAGREEMENT_KINDS.length;
+const POINT_FIELDS = ["point", "x", "y", "catcher", "surface", "visible", "front", "incident", "inside"] as const;
 
 export interface CompactExtras {
   /** Every point of the file, in recording order. */
@@ -131,8 +166,8 @@ export function serializeCompact(records: readonly PointRecord[], extras: Compac
   if (!first) throw new Error("pointer-grid: nothing recorded");
   const { points, notes = [], unobservable = [] } = extras;
   const strings = [...new Set([
-    ...points.flatMap(point => [point.catcher, point.visible, point.front, point.incident, point.inside]),
-    ...records.flatMap(record => [record.hover, record.fresh, record.press ?? ""])
+    ...points.flatMap(point => [point.catcher, point.surface, point.visible, point.front, point.incident, point.inside]),
+    ...records.flatMap(record => [record.hover, record.fresh, record.press ?? "", record.refusal ?? ""])
   ])].sort();
   const index = new Map(strings.map((value, position) => [value, position]));
   const positionOf = new Map(points.map((point, position) => [point.point, position]));
@@ -154,16 +189,17 @@ export function serializeCompact(records: readonly PointRecord[], extras: Compac
     if (differing || record.section !== first.section || record.drawing !== first.drawing) {
       throw new Error(`pointer-grid: ${tool} ${record.point} says another ${differing ?? "section or drawing"} than its point`);
     }
-    const mask = record.disagree.reduce((sum, kind) => sum + bit(kind), 0);
+    const mask = record.disagree.reduce((sum, kind) => sum + bit(kind), 0) + (record.litButRefused ? REFUSED_BIT : 0);
     const cells = [index.get(record.hover)!, index.get(record.fresh)!,
       record.press === undefined ? -1 : index.get(record.press)!, record.outcome === undefined ? -1 : OUTCOMES.indexOf(record.outcome), mask];
-    tools.get(tool)![position] = record.remounts || record.restoreFailed ? [...cells, record.remounts ?? 0, record.restoreFailed ? 1 : 0] : cells;
+    tools.get(tool)![position] = record.refusal || record.remounts || record.restoreFailed
+      ? [...cells, record.refusal === undefined ? -1 : index.get(record.refusal)!, record.remounts ?? 0, record.restoreFailed ? 1 : 0] : cells;
   }
   const lines = [
     JSON.stringify(summarize(records, unobservable.length)),
     JSON.stringify({ format: COMPACT_FORMAT, section: first.section, drawing: first.drawing, notes, strings }),
     JSON.stringify({ points: points.map(point => [point.point, point.x, point.y,
-      index.get(point.catcher), index.get(point.visible), index.get(point.front), index.get(point.incident), index.get(point.inside)]), unobservable }),
+      index.get(point.catcher), index.get(point.surface), index.get(point.visible), index.get(point.front), index.get(point.incident), index.get(point.inside)]), unobservable }),
     ...[...tools].map(([name, row]) => JSON.stringify({ tool: name, r: row }))
   ];
   return lines.join("\n") + "\n";
@@ -171,20 +207,22 @@ export function serializeCompact(records: readonly PointRecord[], extras: Compac
 
 function decodeCompact(header: { section: string; drawing: string; strings: string[] }, lines: readonly string[]): PointRecord[] {
   const [pointsLine, ...toolLines] = lines;
-  const points = (JSON.parse(pointsLine!) as { points: Array<[string, number, number, number, number, number, number, number]> }).points;
+  const points = (JSON.parse(pointsLine!) as { points: Array<[string, number, number, number, number, number, number, number, number]> }).points;
   const text = (position: number) => header.strings[position]!;
   return toolLines.flatMap(line => {
     const { tool, r } = JSON.parse(line) as { tool: string; r: Array<number[] | null> };
     return r.flatMap((cells, position) => {
       if (!cells) return [];
-      const [name, x, y, catcher, visible, front, incident, inside] = points[position]!;
-      const [hover, fresh, press, outcome, mask, remounts, failed] = cells;
+      const [name, x, y, catcher, surface, visible, front, incident, inside] = points[position]!;
+      const [hover, fresh, press, outcome, mask, refusal, remounts, failed] = cells;
       const record: PointRecord = {
         section: header.section, drawing: header.drawing, tool, point: name, x, y,
-        catcher: text(catcher), visible: text(visible), front: text(front), incident: text(incident), inside: text(inside),
+        catcher: text(catcher), surface: text(surface), visible: text(visible), front: text(front), incident: text(incident), inside: text(inside),
         hover: text(hover!), fresh: text(fresh!), ...(press! >= 0 ? { press: text(press!), outcome: OUTCOMES[outcome!]! } : {}),
-        disagree: DISAGREEMENT_KINDS.filter(kind => (mask! & bit(kind)) !== 0)
+        disagree: DISAGREEMENT_KINDS.filter(kind => (mask! & bit(kind)) !== 0),
+        ...((mask! & REFUSED_BIT) !== 0 ? { litButRefused: true as const } : {})
       };
+      if (refusal !== undefined && refusal >= 0) record.refusal = text(refusal);
       if (remounts) record.remounts = remounts;
       if (failed === 1) record.restoreFailed = true;
       return [record];
@@ -235,8 +273,8 @@ export function parseBaselineText(text: string): { summary: unknown; records: Ba
   return { summary: JSON.parse(summaryLine!), records: lines.map(line => JSON.parse(line) as BaselineRecord), notes: [], unobservable: [] };
 }
 
-export function readBaseline(name: string): ReturnType<typeof parseBaselineText> | undefined {
-  const path = baselinePath(name);
+export function readBaseline(name: string, dir = BASELINE_DIR): ReturnType<typeof parseBaselineText> | undefined {
+  const path = baselinePath(name, dir);
   return existsSync(path) ? parseBaselineText(readFileSync(path, "utf8")) : undefined;
 }
 
@@ -254,15 +292,15 @@ function writeAtomically(path: string, text: string) {
  * POINTER_GRID_UPDATE=1 writes the file and returns none. A missing baseline is a difference. `compact` is given for a
  * grid or ring file.
  */
-export function checkBaseline(name: string, records: readonly BaselineRecord[], compact?: CompactExtras): string[] {
+export function checkBaseline(name: string, records: readonly BaselineRecord[], compact?: CompactExtras, dir = BASELINE_DIR): string[] {
   const unobservable = compact?.unobservable ?? [];
   if (UPDATE_BASELINE) {
-    mkdirSync(BASELINE_DIR, { recursive: true });
-    writeAtomically(baselinePath(name), compact ? serializeCompact(records as PointRecord[], compact) : serialize(records));
+    mkdirSync(dir, { recursive: true });
+    writeAtomically(baselinePath(name, dir), compact ? serializeCompact(records as PointRecord[], compact) : serialize(records));
     return [];
   }
-  const baseline = readBaseline(name);
-  if (!baseline) return [`no baseline at ${baselinePath(name)}; generate it with POINTER_GRID_UPDATE=1`];
+  const baseline = readBaseline(name, dir);
+  if (!baseline) return [`no baseline at ${baselinePath(name, dir)}; generate it with POINTER_GRID_UPDATE=1`];
   const differences = diffRecords(baseline.records, records);
   if (compact && JSON.stringify(baseline.notes) !== JSON.stringify(compact.notes ?? [])) {
     differences.push(`approximation notes differ: baseline ${JSON.stringify(baseline.notes)}, now ${JSON.stringify(compact.notes ?? [])}`);
