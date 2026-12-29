@@ -1776,14 +1776,23 @@ a reaction role, stereo, what an opened CDXML or CDX file said about the part, a
 or a newer version keeps under ids.
 
 *The reservation rule.* ChemDraft does not give out an id again while anything in the molecule's data
-names it. The rule does not depend on where or how a record keeps an id. ChemDraft reads every object
-key and every string anywhere in the molecule (the atoms and bonds themselves, `style`,
-`compatibility`, `chemistry`, groups, R-groups, and any field a newer version added), and each word
-of a string split at white space, `|`, `:`, `,` and parentheses, and treats all of them as taken, for
-atoms and bonds alike. The core's numbering of new atoms and bonds (`nextFreePartIds` over
-`reservedPartIds`) and the reader's renumbering of an id that a file repeats follow it. It reserves
-more than it needs, and skips a number rather than risk a record passing to a part it was not written
-for. Nothing more is promised: an id that appears nowhere in the molecule's data is free. When your plugin picks atom or bond ids itself,
+names it, or the data a document keeps for the molecule from a newer version. The rule does not
+depend on where or how a record keeps an id. `reservedPartIds(molecule)` reads every object key and
+every string anywhere in the molecule (the atoms and bonds themselves, `style`, `compatibility`,
+`chemistry`, groups, R-groups, and any field a newer version added that the molecule still holds) and
+treats as taken, for atoms and bonds alike: the whole string, each word of it split at white space,
+`|`, `:`, `,` and parentheses, and every run of letters, digits and `_` in it (also with `-` and `.`
+kept inside a run), so ids joined by `;`, `>`, `/`, `=`, brackets, quotes or braces, or held in JSON
+inside a string, are found too. When a file of a newer version is opened, its fields that this
+version does not know (ones its `ignorableFields` allow) are kept by the document, outside the
+molecule, and written back at save. `reservedPartIdsInDocument(document, molecule)` reserves
+everything `reservedPartIds` does, plus every key, string and word in the kept fields of that
+molecule's own page and object; a kept field whose path does not name a page and object by id is read
+for every molecule, and when the molecule is not found in the document, all kept fields are read. Pass
+its sets to `nextFreePartIds(prefix, ids, count, reserved)`. The reader's renumbering of an id that a
+file repeats reads the file's molecule as written, newer fields included. All of it reserves more than
+it needs, and skips a number rather than risk a record passing to a part it was not written for.
+Nothing more is promised: an id that appears nowhere in this data is free. When your plugin picks atom or bond ids itself,
 pick ids that no atom, bond or record of the molecule holds; ids the molecule has never seen are
 always safe.
 

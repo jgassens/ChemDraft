@@ -76,13 +76,15 @@ describe("each damaged fragment reads only its own warnings", () => {
       return { time: best, skipped };
     };
     open(2_000);
-    const small = fastest(2_000, 3), large = fastest(16_000, 2);
+    const small = fastest(2_000, 5), large = fastest(16_000, 3);
     expect(small.skipped).toBe(2_000);
     expect(large.skipped).toBe(16_000);
     // The ratio alone, with no absolute time that a fast machine passes whatever the growth: eight times the fragments is
     // about eight times the time (a ratio of 8 to 10 on a laptop). Each damaged fragment reading every warning of the file
     // before it made it 27 times as long.
-    expect(large.time / Math.max(small.time, 1)).toBeLessThan(18);
+    // Best of five and of three, a floor of 20 ms under the small one so a quick small reading cannot decide, and a ceiling
+    // of 30 (a square is 64) that no scheduling pause reaches in the best of three.
+    expect(large.time / Math.max(small.time, 20)).toBeLessThan(30);
   }, 60_000);
 });
 

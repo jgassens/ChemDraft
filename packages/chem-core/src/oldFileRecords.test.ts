@@ -327,12 +327,15 @@ describe("7. a newer file is checked as it was written, before any record of a d
     expect(retiring!.originalValue).toBe(13);
   });
 
-  it("declared ignorable, the field is preserved as for any group; the group goes, and the warning says its field went with it", () => {
+  it("declared ignorable, the field is read as for any group; the group goes, and the warning says its field was lost with it, naming the object", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const read = readDocument(file(dead, ["pages.*.objects.*[type=molecule].superatoms.*.futureIsotope"]));
     expect(moleculeOf(read.document).superatoms).toEqual([]);
-    expect(read.warnings).toContainEqual(expect.objectContaining({ code: "NATIVE_UNKNOWN_FIELD_PRESERVED",
-      path: ["pages", 0, "objects", 0, "superatoms", 0, "futureIsotope"], message: expect.stringMatching(/retired, so this was not kept\.$/) }));
+    const lost = read.warnings.find(({ code }) => code === "NATIVE_FIELD_LOST_WITH_RETIRED_RECORD");
+    expect(lost).toMatchObject({ path: ["pages", 0, "objects", 0, "superatoms", 0, "futureIsotope"] });
+    // Nothing was preserved, so it does not say "Preserved"; it names the field, the object and the reason.
+    expect(lost!.message).toBe("The field pages.0.objects.0.superatoms.0.futureIsotope of a newer version in object m was not kept: it belonged to a record naming an atom, bond or group that the molecule no longer has, and that record was retired.");
+    expect(read.warnings.map(({ code }) => code)).not.toContain("NATIVE_UNKNOWN_FIELD_PRESERVED");
     expect(serializeDocumentWithWarnings(read.document).warnings).toEqual([]);
   });
 
@@ -437,18 +440,22 @@ describe("9. a batch keeps what it noted by page, then by object: an id may hold
     const colours = { atomLabelColors: { c: "red" } };
     const first = molecule({ style: colours }), second = { ...molecule({ style: colours }), id: "x\u0000m" };
     const document = { ...base, pages: [{ ...page, id: "p\u0000x", objects: [first] }, { ...page, id: "p", objects: [second] }] };
-    // The first removes c and gives it out again; the second changes only a bond's colour, and so is cleaned too.
+    // The first molecule loses c and gets it back, so the old colour of c is retired. The second molecule only changes a bond's
+    // colour: c is still its atom, so its colour stays. Were the batch to file both under one key (the page and the object
+    // joined with a NUL give "p<NUL>x<NUL>m" for both), the second would be cleaned of c as the first was.
     const after = applyPatches(document, [update(withoutC, "m"), update(withC, "m"), update({ style: { ...colours, bondColors: { ab: "blue" } } }, "x\u0000m")]);
     expect((after.pages[0]!.objects[0] as MoleculeObject).style).toEqual({});
     expect((after.pages[1]!.objects[0] as MoleculeObject).style).toEqual({ ...colours, bondColors: { ab: "blue" } });
   });
 
   it("a molecule is remembered as it was when the batch first met it, whatever patches follow", () => {
-    // The first patch recolours, the second removes c and the third gives it out again: the colour of c written by the
-    // first patch is the batch's own, and stays; the one from before the batch does not pass to the new c.
+    // Before the batch c is green. The first patch writes c as purple (the batch's own colour), the second removes c and the
+    // third gives it out again. Measured from where the batch first met the molecule, the green of c was there before and
+    // is retired, and what the batch wrote for c stays. Measured from the molecule as the second patch found it, the purple
+    // would be taken for an old record and retired.
     const before = drawn(molecule({ style: { atomLabelColors: { a: "blue", c: "green" } } }));
-    const after = applyPatches(before, [update({ style: { atomLabelColors: { a: "blue", c: "green", b: "red" } } }), update(withoutC), update(withC)]);
-    expect(moleculeOf(after).style).toEqual({ atomLabelColors: { a: "blue", b: "red" } });
+    const after = applyPatches(before, [update({ style: { atomLabelColors: { a: "blue", c: "purple", b: "red" } } }), update(withoutC), update(withC)]);
+    expect(moleculeOf(after).style).toEqual({ atomLabelColors: { a: "blue", b: "red", c: "purple" } });
   });
 });
 

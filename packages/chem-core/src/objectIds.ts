@@ -163,6 +163,8 @@ function renumberMoleculeItems(root: unknown, pages: readonly unknown[], renumbe
   });
   if (!lists.length) return;
 
+  // The file is read as written: a field of a newer version is still in its molecule here (the document keeps those outside
+  // the molecule only after reading), so `reservedPartIds` sees it and no document-aware reservation is needed.
   // After object renumbering, so these ids also avoid the object ids just issued. A record names a part by its id as a
   // key too, which no string value shows: the ids each molecule reserves are avoided as well.
   const taken = fileStrings(root);

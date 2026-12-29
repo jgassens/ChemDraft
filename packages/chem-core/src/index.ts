@@ -371,4 +371,4 @@ export { isTableAbbreviationLabel } from "./abbreviationLabels";
 export { drawnLabelBondSide } from "./labelBondSide";
 export { PART_RECORD_KINDS, isGroupSourceRecord, retiredChemistryMessage, withoutDeletedPartRecords, type PartRecordCleaning, type PartRecordKind,
   type RetiredPartRecord } from "./deletedPartRecords";
-export { nextFreePartId, nextFreePartIds, reservedPartIds, type ReservedPartIds } from "./reservedPartIds";
+export { nextFreePartId, nextFreePartIds, reservedPartIds, reservedPartIdsInDocument, type ReservedPartIds } from "./reservedPartIds";

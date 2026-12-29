@@ -89,7 +89,7 @@ describe("storedStructureChemistry reads each format by its fields", () => {
   it("SMILES: 50,000 '[' with no ']', and 50,000 brackets that close, are read in one pass each", () => {
     const time = (text: string) => {
       let found: string | undefined, best = Infinity;
-      for (let run = 0; run < 3; run += 1) {
+      for (let run = 0; run < 5; run += 1) {
         const start = performance.now();
         found = storedStructureChemistry(text, "smiles");
         best = Math.min(best, performance.now() - start);
@@ -102,8 +102,9 @@ describe("storedStructureChemistry reads each format by its fields", () => {
     // Linear: milliseconds. A pattern that looked for the closing bracket from each opening one took about 3 s here.
     expect(open.time).toBeLessThan(500);
     expect(closed.time).toBeLessThan(500);
-    // Four times the text, about four times the time, not sixteen (a floor of 1 ms keeps a too-quick first reading from deciding).
-    expect(wide.time / Math.max(open.time, 1)).toBeLessThan(14);
+    // Four times the text must not cost sixteen times: a ceiling of its own, no ratio of two clock readings (best of five
+    // each, so a pause cannot decide). Linear is a few milliseconds; the square would be tens of seconds at this size.
+    expect(wide.time).toBeLessThan(2_000);
   });
 
   it("CDXML: an aromatic bond is a known order, in either case; a list of orders is a query", () => {

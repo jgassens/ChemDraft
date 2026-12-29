@@ -19,7 +19,9 @@ export type NativeDocumentWarningCode =
   | "NATIVE_BRACKET_USAGE_PRESERVED"
   | "NATIVE_VISUAL_ENUM_FALLBACK"
   | "NATIVE_DUPLICATE_OBJECT_IDS_RENUMBERED"
-  | "NATIVE_DELETED_PART_RECORDS_RETIRED";
+  | "NATIVE_DELETED_PART_RECORDS_RETIRED"
+  /** A field of a newer version that was read, then lost because the record holding it named a part the molecule no longer has. */
+  | "NATIVE_FIELD_LOST_WITH_RETIRED_RECORD";
 
 export interface NativeDocumentReadWarning {
   code: NativeDocumentWarningCode;
@@ -156,7 +158,17 @@ export function readNativeDocument(
     }));
     retireDeletedPartRecordsInDocument(document, warnings, stable);
     stable.forEach((extension, index) => {
-      if (!extension) extensionWarnings[index]!.message += " It belonged to a record of an atom, bond or group that is no longer there; that record was retired, so this was not kept.";
+      if (extension) return;
+      const given = extensionWarnings[index]!;
+      if (extensions[index]!.kind !== "field") {
+        // An unsupported value already says it was replaced by a default; it only adds that the original went with its record.
+        given.message += " It belonged to a record of an atom, bond or group that is no longer there; that record was retired, so the original value was not kept.";
+        return;
+      }
+      // Its own warning, not the one for a preserved field with a sentence added: nothing was preserved.
+      const objectId = ownNativeValue(valueAtPath(working, given.path.slice(0, 4)), "id");
+      given.code = "NATIVE_FIELD_LOST_WITH_RETIRED_RECORD";
+      given.message = `The field ${given.path.join(".")} of a newer version${typeof objectId === "string" ? ` in object ${objectId}` : ""} was not kept: it belonged to a record naming an atom, bond or group that the molecule no longer has, and that record was retired.`;
     });
     const kept = stable.filter((extension): extension is NativeExtension => extension !== undefined);
     if (kept.length) document.compatibility.nativeExtensions = kept;
