@@ -2878,9 +2878,9 @@ private:
   static constexpr double kZincLengths[][3] = {
       {1.96, 2.03, 2.08},  // O bound to one zinc
       {2.00, 2.04, 2.16},  // O bound to two or more zincs
-      {2.03, 2.08, 2.15},  // pi-bonded N or N in a conjugated ring: pyridine, imine, imidazolate
+      {2.03, 2.08, 2.15},  // N with a double or aromatic bond, or two other neighbors of which one has a pi bond
       {2.00, 2.03, 0.0},   // N with a triple bond, or one other neighbor and a double bond: nitrile, azide, NCS
-      {2.13, 2.20, 2.20},  // any other N: ammonia, amine, amide
+      {2.13, 2.20, 2.20},  // N with three other neighbors: ammonia, amine
       {2.25, 2.26, 0.0},   // Cl
       {2.29, 0.0, 0.0},    // S
       {2.55, 0.0, 0.0},    // I
@@ -2899,14 +2899,14 @@ private:
       return kZincI;
     }
     int zincs = 0, others = 0;
-    bool pi = false, doubleBond = false, tripleBond = false, conjugatedRing = true;
+    bool pi = false, doubleBond = false, tripleBond = false, piNeighbor = false;
     for (const auto& next : table.ligands_[ligand]) {
       if (elements[next.atom] == "Zn") {
         ++zincs;
         continue;
       }
       ++others;
-      conjugatedRing &= table.isInRing(ligand, next.atom) && table.hasPiBond(next.atom);
+      piNeighbor |= table.hasPiBond(next.atom);
       pi |= next.order == 2 || next.aromatic;
       doubleBond |= next.order == 2;
       tripleBond |= next.order == 3;
@@ -2918,7 +2918,10 @@ private:
       if (tripleBond || (others == 1 && doubleBond)) {
         return kZincLinearN;
       }
-      return pi || (others == 2 && conjugatedRing) ? kZincPiN : kZincOtherN;
+      if (pi || (others == 2 && piNeighbor)) {
+        return kZincPiN;
+      }
+      return others == 3 ? kZincOtherN : -1;
     }
     return -1;
   }
