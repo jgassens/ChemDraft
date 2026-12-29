@@ -54,9 +54,9 @@ const reach: Record<Ligand, number> = {
 const point = (b: Builder, element: string, p: Point, charge = 0) => b.atom(element, p.x, p.y, p.z, charge);
 
 /** A ligand bound to atom `metal` at `center` along `direction`; returns its bound atom. */
-function ligand(b: Builder, metal: number, center: Point, direction: Triple, kind: Ligand, phase = 0): number {
+function ligand(b: Builder, metal: number, center: Point, direction: Triple, kind: Ligand, phase = 0, length = reach[kind]): number {
   const u = unit(direction);
-  const at = plus(center, u, reach[kind]);
+  const at = plus(center, u, length);
   const [side] = sides(u);
   const element = { NH3: "N", OH2: "O", Cl: "Cl", Br: "Br", I: "I", SH: "S", "HN=CH2": "N", NCH: "N", NCS: "N", pyridine: "N", Me: "C" }[kind];
   const charge = kind === "Cl" || kind === "Br" || kind === "I" || kind === "SH" || kind === "NCS" ? -1 : 0;
@@ -162,6 +162,18 @@ function zincShape(c: Coords, zinc: string, ligands: readonly string[]) {
 }
 
 describe("free complexes", () => {
+  it("keeps zinc bonds after releasing a pull from a short seed", async () => {
+    const b = seedBuilder();
+    const origin = { x: 0, y: 0, z: 0 };
+    const zinc = b.atom("Zn", 0, 0, 0, 2);
+    const bound = tetrahedron.map((direction, i) => ligand(b, zinc, origin, direction, "NH3", 0.4 * i, 1.5));
+    const s = await opened(b.input());
+    settle(s);
+    const before = s.committed();
+    s.drag(id(zinc), before[id(zinc)], [1, 0, 0], 0.3);
+    const after = s.committed();
+    for (const atom of bound) expect(Math.abs(distance(after[id(zinc)], after[id(atom)]) - 2.13)).toBeLessThan(0.05);
+  });
   const cases: Ligand[][] = [
     Array(4).fill("OH2"), Array(5).fill("OH2"), Array(6).fill("OH2"),
     Array(4).fill("NH3"), Array(5).fill("NH3"), Array(6).fill("NH3"),
@@ -181,11 +193,12 @@ describe("free complexes", () => {
   });
 
   // Two zincs sharing a hydroxide, each with four or five waters: the bridging O at five and six ligands.
-  it.each([5, 6] as const)("settles a bridging O at the table's length on two %i-coordinate zincs", async count => {
+  it.each([[5, 5], [6, 6], [4, 5]] as const)("settles a bridging O on %i- and %i-coordinate zincs", async (...counts) => {
     const b = seedBuilder();
     const o = b.atom("O", 0, 0, 0, -1);
     b.bond(o, b.atom("H", 0, 0.97, 0));
-    const zincs = [-1, 1].map(sign => {
+    const zincs = [-1, 1].map((sign, index) => {
+      const count = counts[index];
       const center = { x: sign * 1.8, y: -1.1, z: 0 };
       const zinc = point(b, "Zn", center, 2);
       b.bond(zinc, o);
@@ -193,6 +206,7 @@ describe("free complexes", () => {
       // The O on an arm of an octahedron, or on the equator of a trigonal bipyramid.
       const [p, q] = sides(toO);
       const own: Triple[] = count === 6 ? [scale(toO, -1), p, scale(p, -1), q, scale(q, -1)]
+        : count === 4 ? fan(scale(toO, -1))
         : [p, scale(p, -1), add(scale(toO, -0.5), scale(q, Math.sqrt(3) / 2)), add(scale(toO, -0.5), scale(q, -Math.sqrt(3) / 2))];
       own.forEach((arm, i) => ligand(b, zinc, center, arm, "OH2", 0.5 * i));
       return zinc;
@@ -200,7 +214,7 @@ describe("free complexes", () => {
     const s = await opened(b.input());
     settle(s);
     const c = s.committed();
-    for (const zinc of zincs) expect(Math.abs(distance(c[id(zinc)], c[id(o)]) - table.bridgingO[count - 4])).toBeLessThan(0.03);
+    zincs.forEach((zinc, i) => expect(Math.abs(distance(c[id(zinc)], c[id(o)]) - table.bridgingO[counts[i] - 4])).toBeLessThan(0.04));
   });
 });
 

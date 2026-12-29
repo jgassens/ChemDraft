@@ -2826,11 +2826,8 @@ public:
     for (const ZincBond& bond : zinc_) {
       const Avogadro::Vector3 d = x.segment<3>(3 * bond.ligand) - x.segment<3>(3 * bond.zinc);
       const double r = d.norm();
-      if (r < 1e-3) {
-        continue;
-      }
       energy += kZinc * (r - bond.r0) * (r - bond.r0);
-      if (gradient) {
+      if (gradient && r >= 1e-3) {
         const Avogadro::Vector3 g = (2 * kZinc * (r - bond.r0) / r) * d;
         gradient->segment<3>(3 * bond.ligand) += g;
         gradient->segment<3>(3 * bond.zinc) -= g;
@@ -2881,7 +2878,7 @@ private:
   static constexpr double kZincLengths[][3] = {
       {1.96, 2.03, 2.08},  // O bound to one zinc
       {2.00, 2.04, 2.16},  // O bound to two or more zincs
-      {2.03, 2.08, 2.15},  // N with a double or aromatic bond of its own: pyridine, imine, imidazole
+      {2.03, 2.08, 2.15},  // pi-bonded N or N in a conjugated ring: pyridine, imine, imidazolate
       {2.00, 2.03, 0.0},   // N with a triple bond, or one other neighbor and a double bond: nitrile, azide, NCS
       {2.13, 2.20, 2.20},  // any other N: ammonia, amine, amide
       {2.25, 2.26, 0.0},   // Cl
@@ -2902,13 +2899,14 @@ private:
       return kZincI;
     }
     int zincs = 0, others = 0;
-    bool pi = false, doubleBond = false, tripleBond = false;
+    bool pi = false, doubleBond = false, tripleBond = false, conjugatedRing = true;
     for (const auto& next : table.ligands_[ligand]) {
       if (elements[next.atom] == "Zn") {
         ++zincs;
         continue;
       }
       ++others;
+      conjugatedRing &= table.isInRing(ligand, next.atom) && table.hasPiBond(next.atom);
       pi |= next.order == 2 || next.aromatic;
       doubleBond |= next.order == 2;
       tripleBond |= next.order == 3;
@@ -2920,7 +2918,7 @@ private:
       if (tripleBond || (others == 1 && doubleBond)) {
         return kZincLinearN;
       }
-      return pi ? kZincPiN : kZincOtherN;
+      return pi || (others == 2 && conjugatedRing) ? kZincPiN : kZincOtherN;
     }
     return -1;
   }
@@ -4069,8 +4067,7 @@ private:
     emitEnergyChanged(out, id, session, forceField);
   }
 
-  // A bond the seed squeezes (its atoms in one place, or one above the other in a projection) is let grow to
-  // the length of an ordinary one: the guard takes the rest length for what a bond may stretch from.
+  // Lengthen squeezed rest bonds and zinc rest bonds shorter than their covalent radii sum.
   void lengthenShortRestBonds() {
     for (std::size_t index = 0; index < bonds.size(); ++index) {
       double natural = 0.0;
@@ -4078,7 +4075,9 @@ private:
         natural += Avogadro::Core::Elements::radiusCovalent(
             Avogadro::Core::Elements::atomicNumberFromSymbol(elements[static_cast<std::size_t>(atom)]));
       }
-      if (restBondLengths[index] < kSqueezedBondShare * natural) {
+      const bool zinc = elements[static_cast<std::size_t>(bonds[index].from)] == "Zn" ||
+                        elements[static_cast<std::size_t>(bonds[index].to)] == "Zn";
+      if (restBondLengths[index] < (zinc ? natural : kSqueezedBondShare * natural)) {
         restBondLengths[index] = natural;
       }
     }
