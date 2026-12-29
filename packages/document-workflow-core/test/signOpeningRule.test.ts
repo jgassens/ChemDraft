@@ -167,10 +167,69 @@ describe("rule 1: who is owned, free on purpose, undecided, and the candidates",
     }
   });
 
-  it("an object anchor naming a live non-molecule is loose and recorded as such (RULE-QUESTION 1)", () => {
+  it("an anchor naming something live never falls back to the radius: a text, a bracket, an empty molecule, a bond without ends", () => {
     const text: DocumentObject = { id: "t", type: "text", x: 300, y: 300, width: 10, height: 10, rotation: 0, style: {}, text: "x", spans: [] };
-    const page = pageOf([molecule("m", [N("n", 100, 100, 1)]), text, sign("s", 110, 100, { charge: 1, anchor: { kind: "object", objectId: "t" } })]);
-    expect(signOf(signOpeningDecisions(page), "s")).toMatchObject({ anchorState: "non-molecule", deadAnchor: false, loose: true, status: "adopted" });
+    const bracket: DocumentObject = {
+      id: "br", type: "bracket", bracketKind: "square", x: 300, y: 400, width: 4, height: 10, containedObjectIds: [], rotation: 0, style: {}
+    };
+    const empty: MoleculeObject = { ...molecule("empty", [atom("x", 0, 0)]), atoms: [] };
+    const page = pageOf([
+      // Every sign sits beside this N, which would take it if the radius were searched.
+      molecule("m", [N("n", 100, 100, 1)]),
+      molecule("broken", [atom("c", 600, 600)], [bond("b", "gone1", "gone2")]),
+      empty, text, bracket,
+      sign("onText", 110, 100, { charge: 1, anchor: { kind: "object", objectId: "t" } }),
+      sign("onBracket", 90, 100, { charge: 1, anchor: { kind: "object", objectId: "br" } }),
+      sign("onEmpty", 100, 110, { charge: 1, anchor: { kind: "object", objectId: "empty" } }),
+      sign("onBond", 100, 90, { charge: 1, anchor: { kind: "bond", objectId: "broken", bondId: "b" } })
+    ]);
+    const result = signOpeningDecisions(page);
+    for (const id of ["onText", "onBracket", "onEmpty", "onBond"]) {
+      expect(signOf(result, id)).toMatchObject({ loose: false, deadAnchor: false, candidates: [], pile: "C", reason: "NO-CANDIDATE" });
+    }
+    expect(signOf(result, "onText").anchorState).toBe("non-molecule");
+    expect(signOf(result, "onBracket").anchorState).toBe("non-molecule");
+    expect(signOf(result, "onEmpty").anchorState).toBe("live");
+    expect(signOf(result, "onBond").anchorState).toBe("live");
+    // None of them could be N's, so N's share is drawn.
+    expect(actionsOf(result, "m", "n")).toEqual([{ action: "DRAW-CHARGE", charge: 1, radicals: undefined }]);
+  });
+
+  it("a loose sign reaches as far as the molecule's own bonds make its radius", () => {
+    const long = molecule("m", [atom("c", 0, 0), N("n", 66, 0, 1)], [bond("b", "c", "n")], { style: { bondLengthPx: 66 } });
+    const reach = electronMarkAssociationRadiusPx(long);
+    expect(reach).toBeGreaterThan(2 * R);
+    // Beyond the default radius, within this molecule's.
+    const page = pageOf([long, sign("s", 66 + 0.6 * reach, 0, { charge: 1 })]);
+    expect(0.6 * reach).toBeGreaterThan(R);
+    expect(signOf(signOpeningDecisions(page), "s")).toMatchObject({ loose: true, status: "adopted", owner: { objectId: "m", atomId: "n" } });
+  });
+
+  it("a mark beyond ±9 is ordinary chemistry: it is taken, and an explicit one reduces its owner's share", () => {
+    const page = pageOf([
+      molecule("a", [N("n", 100, 100, 10)]),
+      molecule("b", [N("k", 300, 100, 11)]),
+      sign("ten", 112, 100, { charge: 10 }),
+      sign("own", 300, 85, { charge: 10, anchor: onAtom("b", "k"), explicit: true }),
+      sign("one", 312, 100, { charge: 1 })
+    ]);
+    const result = signOpeningDecisions(page);
+    expect(signOf(result, "ten")).toMatchObject({ contribution: { charge: 10, radicals: 0 }, reason: "ADOPTED" });
+    expect(signOf(result, "own")).toMatchObject({ contribution: { charge: 10, radicals: 0 }, reason: "OWNED" });
+    expect(atomOf(result, "b", "k")).toMatchObject({ open: { charge: 1, radicals: 0 } });
+    expect(signOf(result, "one").reason).toBe("ADOPTED");
+  });
+
+  it("atom ids that would join to the same text stay two atoms, whatever the page order", () => {
+    const objects = [
+      molecule("m\nx", [N("y", 100, 100, 1)]),
+      molecule("m", [N("x\ny", 300, 100, 2)]),
+      sign("s", 112, 100, { charge: 1 })
+    ];
+    const result = signOpeningDecisions(pageOf(objects));
+    expect(signOf(result, "s")).toMatchObject({ reason: "ADOPTED", owner: { objectId: "m\nx", atomId: "y" } });
+    expect(atomOf(result, "m", "x\ny")).toMatchObject({ stored: { charge: 2, radicals: 0 } });
+    expect(signOpeningDecisions(pageOf([...objects].reverse()))).toEqual(result);
   });
 });
 
@@ -268,6 +327,18 @@ describe("rule 2: takers, ONLY, MAYBE, settled, adopted", () => {
 });
 
 describe("rule 3: unresolved reasons", () => {
+  it("never cancels a + against a -: two + and one - beside an N storing +1 stay unresolved", () => {
+    const page = pageOf([
+      molecule("m", [N("n", 100, 100, 1)]),
+      sign("p1", 115, 100, { charge: 1 }),
+      sign("p2", 85, 100, { charge: 1 }),
+      sign("minus", 100, 115, { charge: -1 })
+    ]);
+    const result = signOpeningDecisions(page);
+    expect(result.signs.map(entry => entry.reason)).toEqual(["NO-TAKER", "AMOUNT", "AMOUNT"]);
+    expect(atomOf(result, "m", "n")).toMatchObject({ adopted: { charge: 0, radicals: 0 } });
+  });
+
   it("RIVAL: a + between two atoms that both store +1", () => {
     const page = pageOf([
       molecule("a", [N("n1", 100, 100, 1)]),
@@ -315,14 +386,12 @@ describe("rule 3: unresolved reasons", () => {
       molecule("m", [N("n", 100, 100, 1)]),
       sign("lp", 110, 100, { kind: "lone-pair" }),
       sign("unk", 90, 100, { kind: "unknown" }),
-      sign("zero", 100, 110, { charge: 0 }),
-      sign("big", 100, 90, { charge: 12 })
+      sign("zero", 100, 110, { charge: 0 })
     ]);
     const result = signOpeningDecisions(page);
     expect(signOf(result, "lp")).toMatchObject({ pile: "C", reason: "LONE-PAIR" });
     expect(signOf(result, "unk")).toMatchObject({ pile: "C", reason: "UNKNOWN-KIND" });
     expect(signOf(result, "zero")).toMatchObject({ pile: "C", reason: "NO-CHEMISTRY" });
-    expect(signOf(result, "big")).toMatchObject({ pile: "C", reason: "NO-CHEMISTRY" });
     // None of them can explain N's share, so it is drawn.
     expect(actionsOf(result, "m", "n")).toEqual([{ action: "DRAW-CHARGE", charge: 1, radicals: undefined }]);
   });
@@ -359,6 +428,11 @@ describe("MAYBE-FREE (pile B)", () => {
   it.each(nearer)("%s: an object closer to the adopted sign than its atom", (test, object) => {
     const page = pageOf([molecule("a", [N("n", 100, 100, 1)]), object, sign("s", 114, 100, { charge: 1 })]);
     expect(signOf(signOpeningDecisions(page), "s")).toMatchObject({ status: "adopted", pile: "B", reason: "MAYBE-FREE", maybeFreeTests: [test] });
+  });
+
+  it("an anchor-named sign is flagged too when an object is nearer to it than its atom", () => {
+    const page = pageOf([molecule("a", [N("n", 100, 100, 1)]), nearer[1]![1], sign("s", 114, 100, { charge: 1, anchor: onAtom("a", "n") })]);
+    expect(signOf(signOpeningDecisions(page), "s")).toMatchObject({ loose: false, pile: "B", maybeFreeTests: ["NEARER-TEXT"] });
   });
 
   it("an object farther than the atom flags nothing", () => {
@@ -403,7 +477,7 @@ describe("rule 5: uncovered shares", () => {
     ]);
     const result = signOpeningDecisions(page);
     expect(signOf(result, "plus2").reason).toBe("NO-TAKER");
-    expect(actionsOf(result, "a", "n")).toEqual([{ action: "UNCOVERED-BESIDE-UNRESOLVED", charge: 1, radicals: undefined }]);
+    expect(actionsOf(result, "a", "n")).toEqual([{ action: "UNCOVERED-BESIDE-SIGN", charge: 1, radicals: undefined }]);
     expect(actionsOf(result, "b", "m2")).toEqual([{ action: "DRAW-CHARGE", charge: 1, radicals: undefined }]);
   });
 
@@ -416,10 +490,10 @@ describe("rule 5: uncovered shares", () => {
       sign("dot", 312, 100, {})
     ]);
     const result = signOpeningDecisions(page);
-    expect(actionsOf(result, "a", "n1")).toEqual([{ action: "UNCOVERED-BESIDE-UNRESOLVED", charge: 1, radicals: undefined }]);
-    expect(actionsOf(result, "b", "n2")).toEqual([{ action: "UNCOVERED-BESIDE-UNRESOLVED", charge: 1, radicals: undefined }]);
+    expect(actionsOf(result, "a", "n1")).toEqual([{ action: "UNCOVERED-BESIDE-SIGN", charge: 1, radicals: undefined }]);
+    expect(actionsOf(result, "b", "n2")).toEqual([{ action: "UNCOVERED-BESIDE-SIGN", charge: 1, radicals: undefined }]);
     expect(signOf(result, "dot").reason).toBe("AMOUNT");
-    expect(actionsOf(result, "c", "r")).toEqual([{ action: "UNCOVERED-BESIDE-UNRESOLVED", charge: undefined, radicals: 2 }]);
+    expect(actionsOf(result, "c", "r")).toEqual([{ action: "UNCOVERED-BESIDE-SIGN", charge: undefined, radicals: 2 }]);
   });
 
   it("draws nothing for a charge the label's letters already show", () => {
@@ -452,18 +526,58 @@ describe("rule 5: uncovered shares", () => {
     expect(actionsOf(result, "c", "k")).toEqual([{ action: "DRAW-CHARGE", charge: 9, radicals: undefined }]);
   });
 
-  it("owned signs beyond the stored share: a sign against it is drawn and flagged, extra dots are recorded (RULE-QUESTION 4)", () => {
+  it("owned signs that hold more than the atom stores: nothing is drawn for it, the excess is recorded", () => {
     const page = pageOf([
       molecule("m", [N("n", 100, 100, 1)]),
       sign("o1", 100, 85, { charge: 1, anchor: onAtom("m", "n"), explicit: true }),
       sign("o2", 100, 115, { charge: 1, anchor: onAtom("m", "n"), explicit: true }),
-      sign("dot", 115, 100, { anchor: onAtom("m", "n"), explicit: true })
+      sign("dot", 115, 100, { anchor: onAtom("m", "n"), explicit: true }),
+      // An owned - beside a stored +1 leaves +2 open, more than the atom stores: not drawn either.
+      molecule("k", [N("q", 300, 100, 1)]),
+      sign("o3", 300, 85, { charge: -1, anchor: onAtom("k", "q"), explicit: true })
     ]);
     const result = signOpeningDecisions(page);
     expect(atomOf(result, "m", "n")?.actions).toEqual([
-      { action: "DRAW-CHARGE", pile: "D", charge: -1, againstStoredShare: true },
+      { action: "SIGNS-EXCEED-SHARE", pile: "D", charge: -1 },
       { action: "RADICALS-EXCEED-SHARE", pile: "D", radicals: -1 }
     ]);
+    expect(atomOf(result, "k", "q")?.actions).toEqual([{ action: "SIGNS-EXCEED-SHARE", pile: "D", charge: 2 }]);
+  });
+
+  it("an ADOPTED sign that could also be another atom's withholds that atom's sign", () => {
+    // Only a can take the +2; it is within reach of b, whose +1 it could explain part of.
+    const page = pageOf([
+      molecule("a", [N("n", 100, 100, 2)]),
+      molecule("b", [N("m2", 130, 100, 1)]),
+      sign("two", 115, 100, { charge: 2 })
+    ]);
+    const result = signOpeningDecisions(page);
+    expect(signOf(result, "two")).toMatchObject({ status: "adopted", owner: { objectId: "a", atomId: "n" } });
+    expect(actionsOf(result, "b", "m2")).toEqual([{ action: "UNCOVERED-BESIDE-SIGN", charge: 1, radicals: undefined }]);
+  });
+
+  it("an OWNED sign of the same sign withholds a further sign from its own atom only", () => {
+    const page = pageOf([
+      molecule("a", [N("n", 100, 100, 2)]),
+      molecule("b", [N("m2", 115, 100, 1)]),
+      sign("own", 100, 85, { charge: 1, anchor: onAtom("a", "n"), explicit: true })
+    ]);
+    const result = signOpeningDecisions(page);
+    expect(actionsOf(result, "a", "n")).toEqual([{ action: "UNCOVERED-BESIDE-SIGN", charge: 1, radicals: undefined }]);
+    expect(actionsOf(result, "b", "m2")).toEqual([{ action: "DRAW-CHARGE", charge: 1, radicals: undefined }]);
+  });
+
+  it("a share beyond ±9 beside an unresolved sign is withheld, not converted", () => {
+    const page = pageOf([molecule("a", [N("n", 100, 100, 10)]), sign("s", 112, 100, { charge: 1 })]);
+    const result = signOpeningDecisions(page);
+    expect(signOf(result, "s").reason).toBe("AMOUNT");
+    expect(actionsOf(result, "a", "n")).toEqual([{ action: "UNCOVERED-BESIDE-SIGN", charge: 10, radicals: undefined }]);
+  });
+
+  it("reads the label's letters as the renderer draws them: \"Fe1+\" with its own + draws nothing for the mark's +1", () => {
+    // Drawn "Fe1++": the letters' "1+" is not the atom's own "+", so both are written.
+    const page = pageOf([molecule("m", [atom("fe", 100, 100, { element: "Fe1+", formalCharge: 2, markCharge: 1 })])]);
+    expect(actionsOf(signOpeningDecisions(page), "m", "fe")).toEqual([{ action: "LABEL-SHOWS-CHARGE", charge: 1, radicals: undefined }]);
   });
 });
 

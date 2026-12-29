@@ -12,10 +12,18 @@ node --import tsx tools/sign-opening-report/cli.ts report --out results
 
 ## collect
 
-`paths.txt` holds one absolute CDX or CDXML path per line. Each file is copied to a private read-only
-temporary copy and opened with the ChemDraft code of the checkout given by `--decoder-root`: a child process
-starts in that checkout, so tsx reads its `tsconfig.json` and its modules resolve their own dependencies.
-The child loads that checkout's modules by absolute path and imports nothing from this one.
+`paths.txt` holds one absolute CDX or CDXML path per line. `--list`, `--out` and `--decoder-root` may be
+relative to the working directory. Each file is copied to a private read-only temporary copy and opened with
+the ChemDraft code of the checkout given by `--decoder-root`: a child process starts in that checkout, with
+tsx pinned to its `tsconfig.json`, so its modules resolve their own dependencies. The child loads that
+checkout's modules by absolute path and imports nothing from this one. It gets only the environment Node
+needs (path, home, temporary folder, locale): loader variables such as `TSX_TSCONFIG_PATH`, `NODE_OPTIONS`
+and `NODE_PATH` are not passed on.
+
+Name a new `--out` folder each time: `collect` refuses one whose `private/` already holds files.
+
+- Bytes become text or CDX bytes by that checkout's `apps/desktop/src/documentText.ts` `decodeDocumentBytes`,
+  as the app does it (a UTF-8 or UTF-16 byte-order mark is honoured). A checkout without it is refused.
 
 - Decoder (`--decoder auto`, the default): the app's `apps/desktop/src/documentWorkflow.ts`
   `openNativeDocument`, then the step MainWindow ran on an opened document before showing it
@@ -34,6 +42,10 @@ Standard output names the decoder, the passes, the writer and the decoder checko
 A file whose open returns a conflict (the edited-visible-CDXML question) fails: the tool never chooses
 between two candidate documents. A file that fails to decode, fails a pass, takes longer than
 `--timeout-ms` (default 120000; the worker is restarted) or exceeds 64 MB also fails, with a fixed code.
+A worker that cannot be started (`DECODER_SPAWN`), does not load within `--startup-timeout-ms` (default
+120000; `DECODER_TIMEOUT`) or cannot load the checkout's modules ends the run with a non-zero exit.
+
+Exit codes of both commands: 0 all read, 1 a file or the run failed, 2 a refusal or bad arguments.
 
 Output: `<out>/private/chemdraft/<id>.chemdraft`, id being the first 12 hex digits of the original content's
 SHA-256 (identical files collapse to one), `<out>/private/index.tsv` (id, original path, status; the only
@@ -41,14 +53,18 @@ place paths are kept) and `<out>/private/collect.jsonl` (id and status).
 
 ## report
 
-Reads every `<out>/private/chemdraft/<id>.chemdraft` from a private read-only copy with this checkout's
+Reads exactly the files that `<out>/private/index.tsv` marks as collected (other `<id>.chemdraft` files are
+ignored), each `<out>/private/chemdraft/<id>.chemdraft` from a private read-only copy with this checkout's
 document reader only (chem-core `readSerializedDocument`: parse and migrate; no open-time passes, no mark
 resolution, no layout), runs `signOpeningDecisions` on each page, and writes one JSON line per file to
 `<out>/private/signs.jsonl`: `{ id, pages: [{ pageId, ambiguousIds, signs: { <signId>: decision }, atoms: { <moleculeId>: { <atomId>: decision } } }] }`.
 Two marks of one page sharing an id are kept as `id` and `id#2`.
 
+`report` refuses a folder with no finished collection (no index, or no `private/chemdraft`) and one holding a
+`.chemdraft` file that is not named by a 12-hex id. A collection in which nothing could be read exits 1.
+
 Standard output: files read and failed, signs per pile and reason, atoms per pile D action, extra detail
-counts (MAYBE-FREE tests, loose signs, dead anchors, draws against the stored share), and the same tally
+counts (MAYBE-FREE tests, loose signs, dead anchors, non-molecule anchors, ambiguous ids), and the same tally
 for the subset of files that hold at least one charge sign and no atom with a non-zero `formalCharge`.
 
 ## Piles
@@ -58,7 +74,21 @@ for the subset of files that hold at least one charge sign and no atom with a no
 | A settled | ADOPTED, OWNED, FREE-ON-PURPOSE | |
 | B debatable | RIVAL, AMOUNT, MAYBE-FREE | |
 | C nothing to decide | NO-TAKER, NO-CANDIDATE, LONE-PAIR, UNKNOWN-KIND, NO-CHEMISTRY | |
-| D owner-decided actions | | DRAW-CHARGE, DRAW-RADICAL, UNCOVERED-BESIDE-UNRESOLVED, CONVERT-TO-OWN, LABEL-SHOWS-CHARGE, RADICALS-EXCEED-SHARE |
+| D owner-decided actions | | DRAW-CHARGE, DRAW-RADICAL, UNCOVERED-BESIDE-SIGN, CONVERT-TO-OWN, LABEL-SHOWS-CHARGE, SIGNS-EXCEED-SHARE, RADICALS-EXCEED-SHARE |
+
+### How the rule reads the doubtful cases
+
+- A sign whose anchor names something live gets candidates only from it. An empty molecule, a bond whose end
+  atoms are gone, or a text or bracket gives none (NO-CANDIDATE). Only a point anchor, or an anchor naming
+  nothing on the page, is loose (candidates within the radius).
+- An existing sign of any size is decided like any other. The ±9 limit applies only to drawing a new one.
+- UNCOVERED-BESIDE-SIGN: nothing is drawn where a sign that could be this atom's (owned by it, or with it as
+  a candidate, adopted or unresolved) has a part of the same sign as the share. So an atom with one OWNED +
+  and a saved +2 gets no second sign.
+- LABEL-SHOWS-CHARGE follows the renderer: the label's letters count unless their sign text is the atom's
+  own charge suffix (`Fe1+` with its own + is drawn `Fe1++`, so the letters show the other +1).
+- SIGNS-EXCEED-SHARE: what is left is opposite to, or larger than, the atom's stored `markCharge`, because
+  its OWNED signs do not fit it. No sign is drawn. RADICALS-EXCEED-SHARE is the same for dots.
 
 ### MAYBE-FREE tests (an ADOPTED sign moves to pile B when any fires)
 
@@ -77,8 +107,11 @@ split MAYBE-FREE signs into loose and anchored.
 ## Privacy
 
 The inputs are someone's private drawings. Both streams carry counts and fixed messages only: never a
-file name, path, id, element, label, SMILES or coordinate, errors included. The decode worker's own output
-is discarded, every failure crossing the process boundary is a fixed code, console output is silenced in both
+file name, path, id, element, label, SMILES or coordinate, errors included. Both commands refuse to run when
+`NODE_DEBUG` or `NODE_DEBUG_NATIVE` is set, because Node's diagnostics print what passes through its streams.
+The decode worker's own output is discarded, every failure crossing the process boundary is a fixed code, console output is silenced in both
 processes, and unknown arguments are not echoed. Output safety is the CDX compatibility harness's
 (`tools/cdx-compat-harness/safety.ts`, `io.ts`): private 0700 output, no symlinks or hardlinks in it, output
-outside every original's folder, inputs copied before reading. Tests use synthetic fixtures only.
+outside every original's folder, inputs copied before reading. On macOS and Linux an existing `--out` folder
+that others can open is refused, and what already lies under `<out>/private` is tightened to 0700 and 0600
+before anything is written (`output.ts`). Tests use synthetic fixtures only.

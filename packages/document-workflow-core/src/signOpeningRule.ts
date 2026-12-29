@@ -8,9 +8,11 @@
 // 1. A sign is OWNED (`atomAssociation: "explicit"` and an atom anchor naming a live atom) or
 //    FREE-ON-PURPOSE (`atomAssociation: "explicit"` and a point anchor): both are left alone. Every other
 //    charge or radical-dot sign is UNDECIDED. Its CANDIDATES are the atom its anchor names, a named bond's
-//    two ends, or a named molecule's atoms; a sign whose anchor names nothing live, or a point, is LOOSE
-//    and its candidates are the atoms within `electronMarkAssociationRadiusPx(molecule)` of its centre,
-//    measured to each atom's displayed position (`transformPointForObject`).
+//    two ends, or a named molecule's atoms. A sign whose anchor names something live gets candidates only
+//    from it, so an empty molecule, a bond whose end atoms are gone or a live text or bracket gives none.
+//    A sign whose anchor names nothing live, or a point, is LOOSE and its candidates are the atoms within
+//    `electronMarkAssociationRadiusPx(molecule)` of its centre, measured to each atom's displayed position
+//    (`transformPointForObject`).
 // 2. TAKERS are the candidates whose OPEN SHARE (`markCharge`/`markRadicals` less the OWNED signs on the
 //    atom) covers the sign's contribution, charge and radicals each judged on its own. ONLY(a) is the
 //    signs whose takers are exactly {a}; MAYBE(a) the signs with a among two or more takers. a is settled
@@ -20,8 +22,11 @@
 // 3. Every other undecided sign is UNRESOLVED (RIVAL, AMOUNT, NO-TAKER or NO-CANDIDATE).
 // 4. UNCOVERED SHARE: what an atom's open share still holds after its OWNED and ADOPTED signs gets one
 //    new sign for the whole charge and one dot per radical, except the part the label's letters already
-//    show, a share an unresolved sign could explain (UNCOVERED-BESIDE-UNRESOLVED), and a charge beyond
-//    ±9 (CONVERT-TO-OWN).
+//    show, a share that any sign which could be this atom's under rule 1 (owned, adopted or unresolved)
+//    could explain part of (UNCOVERED-BESIDE-SIGN), and a charge beyond ±9 (CONVERT-TO-OWN). ±9 limits
+//    only the drawing of a new sign: an existing sign of any size is decided like every other. Where the
+//    signs do not fit the saved share (the OWNED ones hold more than the atom stores) nothing is drawn:
+//    SIGNS-EXCEED-SHARE, or RADICALS-EXCEED-SHARE for dots.
 import type {
   DocumentObject,
   DocumentPage,
@@ -32,10 +37,11 @@ import type {
 import {
   electronMarkAssociationRadiusPx,
   inverseTransformPointForObject,
+  nonElementAtomLabelPlacement,
   splitDrawnAtomLabelCharge,
   transformPointForObject
 } from "@chemdraft/layout-engine";
-import { electronMarkAtomContribution, nativeChargeMarkCenter, nativeChargeMarkMaxMagnitude } from "./electronMarks";
+import { nativeChargeMarkCenter, nativeChargeMarkMaxMagnitude } from "./electronMarks";
 import { distance, type PagePoint } from "./shared";
 
 export type SignOpeningPile = "A" | "B" | "C" | "D";
@@ -51,17 +57,18 @@ export type SignOpeningSignReason =
 
 /** What would be done for an atom's uncovered share. Every action is pile D. */
 export type SignOpeningAtomAction =
-  | "DRAW-CHARGE" | "DRAW-RADICAL" | "UNCOVERED-BESIDE-UNRESOLVED" | "CONVERT-TO-OWN" | "LABEL-SHOWS-CHARGE"
-  | "RADICALS-EXCEED-SHARE";
+  | "DRAW-CHARGE" | "DRAW-RADICAL" | "UNCOVERED-BESIDE-SIGN" | "CONVERT-TO-OWN" | "LABEL-SHOWS-CHARGE"
+  | "SIGNS-EXCEED-SHARE" | "RADICALS-EXCEED-SHARE";
 
 /** Which MAYBE-FREE test fired for an adopted sign (`maybeFreeTests`). */
 export type SignOpeningMaybeFreeTest =
   | "FAR" | "NEARER-BRACKET" | "NEARER-ARROW" | "NEARER-PLUS" | "NEARER-TEXT" | "SCHEME-PLUS";
 
 /**
- * What the sign's anchor named. "live" for an atom, bond or molecule that exists; "point" for a point
- * anchor; "dead" for an id that names nothing on the page; "unnamed" for a non-point anchor that names
- * no id; "non-molecule" for an object anchor naming a live object that is not a molecule.
+ * What the sign's anchor named. "live" for an atom, bond or molecule that exists (even a molecule with no
+ * atom, or a bond whose end atoms are gone); "point" for a point anchor; "dead" for an id that names
+ * nothing on the page; "unnamed" for a non-point anchor that names no id; "non-molecule" for an object
+ * anchor naming a live object that is not a molecule. Only "point", "dead" and "unnamed" are loose.
  */
 export type SignOpeningAnchorState = "live" | "point" | "dead" | "unnamed" | "non-molecule";
 
@@ -92,13 +99,11 @@ export interface SignOpeningSignDecision {
 export interface SignOpeningAtomActionRecord {
   action: SignOpeningAtomAction;
   pile: "D";
-  /** The charge this action is about (DRAW-CHARGE, CONVERT-TO-OWN, LABEL-SHOWS-CHARGE, a charge part of UNCOVERED-BESIDE-UNRESOLVED). */
+  /** The charge this action is about (DRAW-CHARGE, CONVERT-TO-OWN, LABEL-SHOWS-CHARGE, SIGNS-EXCEED-SHARE,
+   * a charge part of UNCOVERED-BESIDE-SIGN). */
   charge?: number;
-  /** The radicals this action is about (DRAW-RADICAL, RADICALS-EXCEED-SHARE, a radical part of UNCOVERED-BESIDE-UNRESOLVED). */
+  /** The radicals this action is about (DRAW-RADICAL, RADICALS-EXCEED-SHARE, a radical part of UNCOVERED-BESIDE-SIGN). */
   radicals?: number;
-  /** DRAW-CHARGE only: the drawn sign is opposite to, or larger than, the atom's stored `markCharge`
-   * (the atom's OWNED signs already hold more than it stores). RULE-QUESTION 4. */
-  againstStoredShare?: true;
 }
 
 export interface SignOpeningAtomDecision {
@@ -134,17 +139,29 @@ export const SIGN_OPENING_FAR_FRACTION = 0.9;
 /** MAYBE-FREE test (SCHEME-PLUS): a scheme plus of the adopted molecule's reaction within this many radii of the sign. */
 export const SIGN_OPENING_SCHEME_PLUS_RADII = 2;
 
-type LiveAtom = { ref: SignOpeningAtomRef; key: string; molecule: MoleculeObject; atom: MoleculeAtom; shown: PagePoint };
+type LiveAtom = { ref: SignOpeningAtomRef; molecule: MoleculeObject; atom: MoleculeAtom; shown: PagePoint };
 
 type Working = {
   mark: ElectronMarkObject;
   decision: SignOpeningSignDecision;
-  candidateKeys: string[];
-  takerKeys: string[];
+  /** Rule 1's candidates of an undecided sign. */
+  candidates: LiveAtom[];
+  takers: LiveAtom[];
 };
 
-const atomKeyOf = (objectId: string, atomId: string) => `${objectId}\n${atomId}`;
+const byId = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
+/** Molecule id, then atom id, compared apart: ids may hold any character, so they are never joined. */
+const byAtom = (left: LiveAtom, right: LiveAtom) =>
+  byId(left.ref.objectId, right.ref.objectId) || byId(left.ref.atomId, right.ref.atomId);
 const refOf = (live: LiveAtom): SignOpeningAtomRef => ({ objectId: live.ref.objectId, atomId: live.ref.atomId });
+
+/** What a sign brings. Any whole charge counts: ±9 limits only the drawing of a new sign. */
+function contributionOf(mark: ElectronMarkObject): SignOpeningContribution {
+  if (mark.markKind === "charge") {
+    return { charge: Number.isSafeInteger(mark.charge) ? mark.charge! : 0, radicals: mark.radical === true ? 1 : 0 };
+  }
+  return { charge: 0, radicals: mark.markKind === "radical-dot" ? 1 : 0 };
+}
 
 /** The open share covers a contribution: each nonzero part on its own (same sign and at least the charge; at least the radicals). */
 function covers(open: SignOpeningContribution, contribution: SignOpeningContribution): boolean {
@@ -154,9 +171,16 @@ function covers(open: SignOpeningContribution, contribution: SignOpeningContribu
   return charge && radicals;
 }
 
-/** The charge a label's letters show (`splitDrawnAtomLabelCharge`, the grammar the drawn label uses), as a number. */
+/**
+ * The charge a label's letters show for the sign share: what the renderer writes before the atom's own
+ * charge suffix (`nonElementAtomLabelPlacement`, which writes the letters' charge unless its text is that
+ * suffix). With no neighbours it keeps the stored order. An element symbol has no letters of its own.
+ */
 function labelLetterCharge(atom: MoleculeAtom): number {
-  const { charge } = splitDrawnAtomLabelCharge(atom.element.trim());
+  const drawn = nonElementAtomLabelPlacement(atom, []);
+  if (!drawn) return 0;
+  const letters = drawn.charge ? drawn.label.slice(0, -drawn.charge.length) : drawn.label;
+  const { charge } = splitDrawnAtomLabelCharge(letters);
   if (!charge) return 0;
   // The grammar returns the drawn sign text: "+", "-", or one digit and a sign ("2+").
   const digits = charge.slice(0, -1);
@@ -164,9 +188,6 @@ function labelLetterCharge(atom: MoleculeAtom): number {
   if (!Number.isInteger(magnitude) || magnitude <= 0) return 0;
   return charge.endsWith("-") ? -magnitude : magnitude;
 }
-
-/** The charge suffix the label draws for the atom's own charge, read as a number (0 when none). */
-const ownCharge = (atom: MoleculeAtom) => atom.formalCharge - (atom.markCharge ?? 0);
 
 /** Distance from a point to an object's frame, turned with the object. */
 function distanceToFrame(object: DocumentObject, point: PagePoint): number {
@@ -214,74 +235,82 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
   for (const object of page.objects) objectCount.set(object.id, (objectCount.get(object.id) ?? 0) + 1);
   let ambiguousIds = 0;
   const molecules = new Map<string, MoleculeObject>();
-  const atoms = new Map<string, LiveAtom>();
+  const atomsByMolecule = new Map<string, Map<string, LiveAtom>>();
+  const atoms: LiveAtom[] = [];
   for (const object of page.objects) {
     if (object.type !== "molecule") continue;
     if ((objectCount.get(object.id) ?? 0) > 1) { ambiguousIds += 1; continue; }
     molecules.set(object.id, object);
+    const byAtomId = new Map<string, LiveAtom>();
+    atomsByMolecule.set(object.id, byAtomId);
     const atomIdCount = new Map<string, number>();
     for (const atom of object.atoms) atomIdCount.set(atom.id, (atomIdCount.get(atom.id) ?? 0) + 1);
     for (const atom of object.atoms) {
       if ((atomIdCount.get(atom.id) ?? 0) > 1) { ambiguousIds += 1; continue; }
-      const key = atomKeyOf(object.id, atom.id);
-      atoms.set(key, { ref: { objectId: object.id, atomId: atom.id }, key, molecule: object, atom, shown: transformPointForObject(object, atom) });
+      const live = { ref: { objectId: object.id, atomId: atom.id }, molecule: object, atom, shown: transformPointForObject(object, atom) };
+      byAtomId.set(atom.id, live);
+      atoms.push(live);
     }
   }
   const objectsById = new Map<string, DocumentObject>();
   for (const object of page.objects) if (objectCount.get(object.id) === 1) objectsById.set(object.id, object);
 
+  atoms.sort(byAtom);
+  const atomAt = (objectId: string, atomId: string) => atomsByMolecule.get(objectId)?.get(atomId);
+
   const marks = page.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark");
   const zero = (): SignOpeningContribution => ({ charge: 0, radicals: 0 });
 
   // Rule 1: classify each sign and find an undecided sign's candidates.
-  const open = new Map<string, SignOpeningContribution>();
-  for (const live of atoms.values()) open.set(live.key, { charge: live.atom.markCharge ?? 0, radicals: live.atom.markRadicals ?? 0 });
-  const ownedOn = new Map<string, SignOpeningContribution>();
+  const open = new Map<LiveAtom, SignOpeningContribution>();
+  for (const live of atoms) open.set(live, { charge: live.atom.markCharge ?? 0, radicals: live.atom.markRadicals ?? 0 });
+  const ownedOn = new Map<LiveAtom, SignOpeningContribution>();
+  /** Every sign that could be an atom's under rule 1: owned by it, or undecided with it as a candidate. */
+  const signsAt = new Map<LiveAtom, SignOpeningContribution[]>();
+  const couldBe = (live: LiveAtom, contribution: SignOpeningContribution) =>
+    signsAt.set(live, [...(signsAt.get(live) ?? []), contribution]);
   const working: Working[] = [];
   for (const mark of marks) {
-    const contribution = electronMarkAtomContribution(mark);
+    const contribution = contributionOf(mark);
     const anchor = mark.anchor;
     const decision: SignOpeningSignDecision = {
       signId: mark.id, markKind: mark.markKind, status: "no-chemistry", pile: "C", reason: "NO-CHEMISTRY",
-      contribution: { charge: contribution.charge, radicals: contribution.radicals },
+      contribution,
       anchorKind: anchor.kind, anchorState: "unnamed", loose: false, deadAnchor: false, candidates: [], takers: []
     };
-    const entry: Working = { mark, decision, candidateKeys: [], takerKeys: [] };
+    const entry: Working = { mark, decision, candidates: [], takers: [] };
     working.push(entry);
 
-    // What the anchor names, by the live index only.
+    // What the anchor names, by the live index only. `named` stays undefined only when it names nothing
+    // live; a live thing with no atom to offer is an empty list, which is not loose.
     let named: LiveAtom[] | undefined;
     if (anchor.kind === "point") {
       decision.anchorState = "point";
     } else if (anchor.objectId === undefined) {
       decision.anchorState = "unnamed";
     } else if (anchor.kind === "atom") {
-      const live = anchor.atomId === undefined ? undefined : atoms.get(atomKeyOf(anchor.objectId, anchor.atomId));
-      decision.anchorState = live ? "live" : "dead";
+      const live = anchor.atomId === undefined ? undefined : atomAt(anchor.objectId, anchor.atomId);
       if (live) named = [live];
+      decision.anchorState = live ? "live" : "dead";
     } else if (anchor.kind === "bond") {
       const molecule = molecules.get(anchor.objectId);
       const bonds = molecule?.bonds.filter(bond => bond.id === anchor.bondId) ?? [];
       // A bond id that occurs twice is ambiguous like a duplicate atom id: it names nothing live.
-      const ends = bonds.length === 1
-        ? [atoms.get(atomKeyOf(molecule!.id, bonds[0]!.fromAtomId)), atoms.get(atomKeyOf(molecule!.id, bonds[0]!.toAtomId))]
-          .filter((live): live is LiveAtom => live !== undefined)
-        : [];
-      decision.anchorState = ends.length ? "live" : "dead";
-      if (ends.length) named = ends;
+      if (bonds.length === 1) {
+        named = [atomAt(molecule!.id, bonds[0]!.fromAtomId), atomAt(molecule!.id, bonds[0]!.toAtomId)]
+          .filter((live): live is LiveAtom => live !== undefined);
+      }
+      decision.anchorState = named ? "live" : "dead";
     } else {
       const molecule = molecules.get(anchor.objectId);
       if (molecule) {
-        named = molecule.atoms.flatMap(atom => {
-          const live = atoms.get(atomKeyOf(molecule.id, atom.id));
-          return live ? [live] : [];
-        });
-        decision.anchorState = named.length ? "live" : "dead";
-        if (!named.length) named = undefined;
+        named = [...(atomsByMolecule.get(molecule.id)?.values() ?? [])];
+        decision.anchorState = "live";
+      } else if (objectsById.has(anchor.objectId)) {
+        named = [];
+        decision.anchorState = "non-molecule";
       } else {
-        // RULE-QUESTION 1: an object anchor that names a live object which is not a molecule (a text, a
-        // bracket) names no atom: the narrowest reading treats the sign as LOOSE, recorded as "non-molecule".
-        decision.anchorState = objectsById.has(anchor.objectId) ? "non-molecule" : "dead";
+        decision.anchorState = "dead";
       }
     }
     decision.deadAnchor = decision.anchorState === "dead";
@@ -296,33 +325,33 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
     if (mark.atomAssociation === "explicit" && anchor.kind === "atom" && named) {
       const owner = named[0]!;
       Object.assign(decision, { status: "owned", pile: "A", reason: "OWNED", owner: refOf(owner) });
-      const sum = ownedOn.get(owner.key) ?? zero();
+      const sum = ownedOn.get(owner) ?? zero();
       sum.charge += contribution.charge;
       sum.radicals += contribution.radicals;
-      ownedOn.set(owner.key, sum);
+      ownedOn.set(owner, sum);
+      couldBe(owner, contribution);
       continue;
     }
-    // RULE-QUESTION 2: a charge mark whose charge is not a drawable value (absent, 0, beyond ±9, not an
-    // integer) and that is not a radical ion contributes nothing; like a lone pair it decides nothing.
+    // A charge mark with no charge (absent or 0) that is not a radical ion brings nothing; like a lone
+    // pair it decides nothing.
     if (contribution.charge === 0 && contribution.radicals === 0) continue;
 
     decision.status = "unresolved";
     if (named) {
-      entry.candidateKeys = [...new Set(named.map(live => live.key))];
+      entry.candidates = [...new Set(named)];
     } else {
       decision.loose = true;
       const center = nativeChargeMarkCenter(mark);
-      for (const live of atoms.values()) {
-        if (distance(center, live.shown) <= electronMarkAssociationRadiusPx(live.molecule)) entry.candidateKeys.push(live.key);
-      }
+      entry.candidates = atoms.filter(live => distance(center, live.shown) <= electronMarkAssociationRadiusPx(live.molecule));
     }
-    entry.candidateKeys.sort();
-    decision.candidates = entry.candidateKeys.map(key => refOf(atoms.get(key)!));
+    entry.candidates.sort(byAtom);
+    decision.candidates = entry.candidates.map(refOf);
+    for (const live of entry.candidates) couldBe(live, contribution);
   }
 
   // The open share: stored less OWNED signs.
-  for (const [key, owned] of ownedOn) {
-    const share = open.get(key)!;
+  for (const [live, owned] of ownedOn) {
+    const share = open.get(live)!;
     share.charge -= owned.charge;
     share.radicals -= owned.radicals;
   }
@@ -330,50 +359,50 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
   // Rule 2: takers, ONLY and MAYBE, settledness, adoption. Every set is built from all signs before any
   // decision is taken, so no decision depends on another's order.
   const undecided = working.filter(entry => entry.decision.status === "unresolved");
-  const only = new Map<string, Working[]>();
-  const maybe = new Map<string, Working[]>();
+  const only = new Map<LiveAtom, Working[]>();
+  const maybe = new Map<LiveAtom, Working[]>();
   for (const entry of undecided) {
-    entry.takerKeys = entry.candidateKeys.filter(key => covers(open.get(key)!, entry.decision.contribution));
-    entry.decision.takers = entry.takerKeys.map(key => refOf(atoms.get(key)!));
-    const target = entry.takerKeys.length === 1 ? only : maybe;
-    for (const key of entry.takerKeys) target.set(key, [...(target.get(key) ?? []), entry]);
+    entry.takers = entry.candidates.filter(live => covers(open.get(live)!, entry.decision.contribution));
+    entry.decision.takers = entry.takers.map(refOf);
+    const target = entry.takers.length === 1 ? only : maybe;
+    for (const live of entry.takers) target.set(live, [...(target.get(live) ?? []), entry]);
   }
-  const settled = new Map<string, { charge: boolean; radicals: boolean }>();
-  const settledAt = (key: string) => {
-    let state = settled.get(key);
+  const settled = new Map<LiveAtom, { charge: boolean; radicals: boolean }>();
+  const settledAt = (live: LiveAtom) => {
+    let state = settled.get(live);
     if (!state) {
-      const share = open.get(key)!;
-      const solo = only.get(key) ?? [];
-      const rivals = maybe.get(key) ?? [];
+      const share = open.get(live)!;
+      const solo = only.get(live) ?? [];
+      const rivals = maybe.get(live) ?? [];
       state = {
         charge: !rivals.some(entry => entry.decision.contribution.charge !== 0) &&
           solo.reduce((sum, entry) => sum + entry.decision.contribution.charge, 0) === share.charge,
         radicals: !rivals.some(entry => entry.decision.contribution.radicals !== 0) &&
           solo.reduce((sum, entry) => sum + entry.decision.contribution.radicals, 0) === share.radicals
       };
-      settled.set(key, state);
+      settled.set(live, state);
     }
     return state;
   };
-  const adoptedOn = new Map<string, SignOpeningContribution>();
+  const adoptedOn = new Map<LiveAtom, SignOpeningContribution>();
   for (const entry of undecided) {
     const { decision } = entry;
-    if (entry.takerKeys.length === 1) {
-      const key = entry.takerKeys[0]!;
-      const state = settledAt(key);
+    if (entry.takers.length === 1) {
+      const taker = entry.takers[0]!;
+      const state = settledAt(taker);
       if ((decision.contribution.charge === 0 || state.charge) && (decision.contribution.radicals === 0 || state.radicals)) {
-        Object.assign(decision, { status: "adopted", pile: "A", reason: "ADOPTED", owner: refOf(atoms.get(key)!) });
-        const sum = adoptedOn.get(key) ?? zero();
+        Object.assign(decision, { status: "adopted", pile: "A", reason: "ADOPTED", owner: refOf(taker) });
+        const sum = adoptedOn.get(taker) ?? zero();
         sum.charge += decision.contribution.charge;
         sum.radicals += decision.contribution.radicals;
-        adoptedOn.set(key, sum);
+        adoptedOn.set(taker, sum);
         continue;
       }
       // Rule 3: a taker exists but the sum does not add up, or a MAYBE sign blocks it.
       Object.assign(decision, { pile: "B", reason: "AMOUNT" });
-    } else if (entry.takerKeys.length > 1) {
+    } else if (entry.takers.length > 1) {
       Object.assign(decision, { pile: "B", reason: "RIVAL" });
-    } else if (entry.candidateKeys.length) {
+    } else if (entry.candidates.length) {
       Object.assign(decision, { pile: "C", reason: "NO-TAKER" });
     } else {
       Object.assign(decision, { pile: "C", reason: "NO-CANDIDATE" });
@@ -397,7 +426,7 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
   for (const entry of undecided) {
     const { decision } = entry;
     if (decision.status !== "adopted") continue;
-    const owner = atoms.get(entry.takerKeys[0]!)!;
+    const owner = entry.takers[0]!;
     const center = nativeChargeMarkCenter(entry.mark);
     const toAtom = distance(center, owner.shown);
     const radius = electronMarkAssociationRadiusPx(owner.molecule);
@@ -418,56 +447,54 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
   }
 
   // Rule 5: uncovered shares.
-  const unresolved = undecided.filter(entry => entry.decision.status === "unresolved");
-  const besideUnresolved = (key: string, part: "charge" | "radicals", sign: number) => unresolved.some(entry =>
-    entry.candidateKeys.includes(key) && Math.sign(entry.decision.contribution[part]) === sign);
-  const takerKeys = new Set(undecided.flatMap(entry => entry.takerKeys));
+  const couldExplain = (live: LiveAtom, part: "charge" | "radicals", sign: number) =>
+    (signsAt.get(live) ?? []).some(contribution => Math.sign(contribution[part]) === sign);
+  const takerAtoms = new Set(undecided.flatMap(entry => entry.takers));
   const atomDecisions: SignOpeningAtomDecision[] = [];
-  for (const live of atoms.values()) {
+  for (const live of atoms) {
     const stored = { charge: live.atom.markCharge ?? 0, radicals: live.atom.markRadicals ?? 0 };
-    const share = open.get(live.key)!;
-    const adopted = adoptedOn.get(live.key) ?? zero();
-    if (stored.charge === 0 && stored.radicals === 0 && !ownedOn.has(live.key) && !adoptedOn.has(live.key) && !takerKeys.has(live.key)) continue;
+    const share = open.get(live)!;
+    const adopted = adoptedOn.get(live) ?? zero();
+    if (stored.charge === 0 && stored.radicals === 0 && !ownedOn.has(live) && !adoptedOn.has(live) && !takerAtoms.has(live)) continue;
     const uncovered = { charge: share.charge - adopted.charge, radicals: share.radicals - adopted.radicals };
     const actions: SignOpeningAtomActionRecord[] = [];
 
     if (uncovered.charge !== 0) {
-      // Exception (a): the part the label's letters already show. The drawn label writes the letters' own
-      // sign once when it equals the atom's own-charge suffix, so then the letters show the atom's own
-      // charge and nothing of the mark share. RULE-QUESTION 5.
-      const letters = labelLetterCharge(live.atom);
-      const own = ownCharge(live.atom);
-      const forMarks = own !== 0 && letters === own ? 0 : letters;
-      const shown = forMarks !== 0 && Math.sign(forMarks) === Math.sign(uncovered.charge)
-        ? Math.sign(forMarks) * Math.min(Math.abs(forMarks), Math.abs(uncovered.charge))
-        : 0;
-      if (shown !== 0) actions.push({ action: "LABEL-SHOWS-CHARGE", pile: "D", charge: shown });
-      const rest = uncovered.charge - shown;
-      if (rest !== 0) {
-        // Exception (b) is checked before (c): an unresolved sign beside the atom may yet explain part of
-        // the share, so it is neither drawn nor converted. RULE-QUESTION 6.
-        if (besideUnresolved(live.key, "charge", Math.sign(rest))) {
-          actions.push({ action: "UNCOVERED-BESIDE-UNRESOLVED", pile: "D", charge: rest });
-        } else if (Math.abs(rest) > nativeChargeMarkMaxMagnitude) {
-          actions.push({ action: "CONVERT-TO-OWN", pile: "D", charge: rest });
-        } else {
-          // RULE-QUESTION 4: OWNED signs that hold more than the atom stores leave an open share opposite to
-          // (or beyond) `markCharge`. The literal rule draws it; the record says so.
-          const against = Math.sign(rest) !== Math.sign(stored.charge) || Math.abs(rest) > Math.abs(stored.charge);
-          actions.push({ action: "DRAW-CHARGE", pile: "D", charge: rest, ...(against ? { againstStoredShare: true as const } : {}) });
+      // The signs do not fit the saved share (the OWNED ones hold more than it, or run against it): what
+      // is left is opposite to, or larger than, what the atom stores. No sign is ever drawn for that.
+      if (Math.sign(uncovered.charge) !== Math.sign(stored.charge) || Math.abs(uncovered.charge) > Math.abs(stored.charge)) {
+        actions.push({ action: "SIGNS-EXCEED-SHARE", pile: "D", charge: uncovered.charge });
+      } else {
+        // Exception (a): the part the label's letters already show.
+        const letters = labelLetterCharge(live.atom);
+        const shown = Math.sign(letters) === Math.sign(uncovered.charge)
+          ? Math.sign(letters) * Math.min(Math.abs(letters), Math.abs(uncovered.charge))
+          : 0;
+        if (shown !== 0) actions.push({ action: "LABEL-SHOWS-CHARGE", pile: "D", charge: shown });
+        const rest = uncovered.charge - shown;
+        if (rest !== 0) {
+          // Exception (b) is checked before (c): a sign that could be this atom's may yet explain part of
+          // the share, so it is neither drawn nor converted. RULE-QUESTION 6.
+          if (couldExplain(live, "charge", Math.sign(rest))) {
+            actions.push({ action: "UNCOVERED-BESIDE-SIGN", pile: "D", charge: rest });
+          } else if (Math.abs(rest) > nativeChargeMarkMaxMagnitude) {
+            actions.push({ action: "CONVERT-TO-OWN", pile: "D", charge: rest });
+          } else {
+            actions.push({ action: "DRAW-CHARGE", pile: "D", charge: rest });
+          }
         }
       }
     }
     if (uncovered.radicals > 0) {
-      actions.push(besideUnresolved(live.key, "radicals", 1)
-        ? { action: "UNCOVERED-BESIDE-UNRESOLVED", pile: "D", radicals: uncovered.radicals }
+      actions.push(couldExplain(live, "radicals", 1)
+        ? { action: "UNCOVERED-BESIDE-SIGN", pile: "D", radicals: uncovered.radicals }
         : { action: "DRAW-RADICAL", pile: "D", radicals: uncovered.radicals });
     } else if (uncovered.radicals < 0) {
-      // RULE-QUESTION 4: OWNED dots beyond `markRadicals`; no dot can be drawn for a negative count.
+      // OWNED dots beyond `markRadicals`; no dot can be drawn for a negative count.
       actions.push({ action: "RADICALS-EXCEED-SHARE", pile: "D", radicals: uncovered.radicals });
     }
 
-    const state = settledAt(live.key);
+    const state = settledAt(live);
     atomDecisions.push({
       objectId: live.ref.objectId, atomId: live.ref.atomId, formalCharge: live.atom.formalCharge,
       stored, open: { ...share }, adopted: { ...adopted }, uncovered,
@@ -475,13 +502,12 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
     });
   }
 
-  const byId = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
   return {
     pageId: page.id,
     // Two marks sharing an id are told apart by their whole decision, so the order is canonical too.
     signs: working.map(entry => entry.decision)
       .sort((left, right) => byId(left.signId, right.signId) || byId(JSON.stringify(left), JSON.stringify(right))),
-    atoms: atomDecisions.sort((left, right) => byId(left.objectId, right.objectId) || byId(left.atomId, right.atomId)),
+    atoms: atomDecisions,
     ambiguousIds
   };
 }

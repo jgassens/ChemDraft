@@ -5,7 +5,7 @@ export type DecoderChoice = "auto" | "app" | "cdx-compat";
 
 export const decodeFailureCodes = [
   "copy-error", "too-large", "read-error", "decode-error", "conflict", "no-document", "pass-error", "serialize-error",
-  "write-error", "timeout", "worker-exit"
+  "write-error", "timeout", "worker-exit", "worker-start"
 ] as const;
 export type DecodeFailureCode = typeof decodeFailureCodes[number];
 

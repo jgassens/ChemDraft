@@ -12,7 +12,10 @@ export const reasonsByPile: Readonly<Record<SignOpeningPile, readonly (SignOpeni
   A: ["ADOPTED", "OWNED", "FREE-ON-PURPOSE"],
   B: ["RIVAL", "AMOUNT", "MAYBE-FREE"],
   C: ["NO-TAKER", "NO-CANDIDATE", "LONE-PAIR", "UNKNOWN-KIND", "NO-CHEMISTRY"],
-  D: ["DRAW-CHARGE", "DRAW-RADICAL", "UNCOVERED-BESIDE-UNRESOLVED", "CONVERT-TO-OWN", "LABEL-SHOWS-CHARGE", "RADICALS-EXCEED-SHARE"]
+  D: [
+    "DRAW-CHARGE", "DRAW-RADICAL", "UNCOVERED-BESIDE-SIGN", "CONVERT-TO-OWN", "LABEL-SHOWS-CHARGE", "SIGNS-EXCEED-SHARE",
+    "RADICALS-EXCEED-SHARE"
+  ]
 };
 const maybeFreeTests: readonly SignOpeningMaybeFreeTest[] = ["FAR", "NEARER-BRACKET", "NEARER-ARROW", "NEARER-PLUS", "NEARER-TEXT", "SCHEME-PLUS"];
 
@@ -35,8 +38,6 @@ export interface Tally {
     deadAnchors: number;
     /** Signs whose object anchor names a live object that is not a molecule. */
     nonMoleculeAnchors: number;
-    /** DRAW-CHARGE atoms whose sign would be opposite to, or larger than, the stored share. */
-    drawChargeAgainstStoredShare: number;
     /** Molecules or atoms skipped because their id occurs twice on a page. */
     ambiguousIds: number;
   };
@@ -52,7 +53,7 @@ export function emptyTally(): Tally {
     atoms: zeroes(reasonsByPile.D),
     details: {
       maybeFreeTests: zeroes(maybeFreeTests), maybeFreeLoose: 0, maybeFreeAnchored: 0, looseSigns: 0, deadAnchors: 0,
-      nonMoleculeAnchors: 0, drawChargeAgainstStoredShare: 0, ambiguousIds: 0
+      nonMoleculeAnchors: 0, ambiguousIds: 0
     }
   };
 }
@@ -78,7 +79,6 @@ export function addFile(tally: Tally, pages: readonly SignOpeningPageDecisions[]
     }
     for (const atom of page.atoms) {
       for (const action of new Set(atom.actions.map(record => record.action))) tally.atoms[action] = (tally.atoms[action] ?? 0) + 1;
-      if (atom.actions.some(record => record.againstStoredShare)) tally.details.drawChargeAgainstStoredShare += 1;
     }
   }
 }

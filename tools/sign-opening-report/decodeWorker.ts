@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import type { DecodeReply, DecodeRequest, DecoderChoice, WorkerMessage } from "./protocol";
 
 type OpenResult = { document?: unknown; conflict?: unknown };
+type Contents = string | Uint8Array;
 type Decoder = {
   name: string;
   passes: string[];
@@ -62,17 +63,22 @@ async function cdxDecoder(root: string): Promise<Decoder> {
   };
 }
 
-async function load(root: string, choice: DecoderChoice): Promise<{ decoder: Decoder; serialize: (document: unknown) => string }> {
+type Loaded = { decoder: Decoder; decodeBytes: (bytes: Uint8Array) => Contents; serialize: (document: unknown) => string };
+
+async function load(root: string, choice: DecoderChoice): Promise<Loaded> {
   const chemCore = await moduleAt(root, "packages/chem-core/src/index.ts");
   const serialize = chemCore.serializeDocument;
   if (!isFunction(serialize)) throw new Error("decoder-unavailable");
+  // How that release's app turns a file's bytes into what it opens: CDX stays bytes, text follows its BOM.
+  const decodeBytes = (await moduleAt(root, "apps/desktop/src/documentText.ts")).decodeDocumentBytes;
+  if (!isFunction(decodeBytes)) throw new Error("decoder-unavailable");
   let decoder: Decoder | undefined;
   if (choice !== "cdx-compat") {
     try { decoder = await appDecoder(root, chemCore); } catch { decoder = undefined; }
     if (!decoder && choice === "app") throw new Error("decoder-unavailable");
   }
   decoder ??= await cdxDecoder(root);
-  return { decoder, serialize: serialize as (document: unknown) => string };
+  return { decoder, decodeBytes: decodeBytes as (bytes: Uint8Array) => Contents, serialize: serialize as (document: unknown) => string };
 }
 
 /** The decoder checkout's app version, as its Tauri config states it (a version string only). */
@@ -82,9 +88,6 @@ async function releaseVersion(root: string): Promise<string | undefined> {
     return typeof version === "string" && /^[0-9A-Za-z.+-]{1,40}$/.test(version) ? version : undefined;
   } catch { return undefined; }
 }
-
-/** CDX files begin "VjCD0100"; anything else is read as text (CDXML). */
-const isCdx = (bytes: Uint8Array) => bytes.length >= 8 && Buffer.from(bytes.subarray(0, 8)).toString("latin1") === "VjCD0100";
 
 async function main() {
   // Nothing the decoder logs may leave this process: the parent discards these streams as well.
@@ -106,7 +109,7 @@ async function main() {
     try { bytes = await readFile(message.path); } catch { reply({ ok: false, code: "read-error" }); return; }
     let result: OpenResult;
     try {
-      result = loaded.decoder.open(isCdx(bytes) ? bytes : Buffer.from(bytes).toString("utf8"));
+      result = loaded.decoder.open(loaded.decodeBytes(bytes));
     } catch { reply({ ok: false, code: "decode-error" }); return; }
     // A visible-layer conflict asks the user to choose: never choose for them.
     if (result.conflict) { reply({ ok: false, code: "conflict" }); return; }

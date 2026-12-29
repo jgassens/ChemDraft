@@ -6,14 +6,16 @@
 // PRIVACY: the inputs are someone's private drawings. Standard output carries counts only, and neither
 // stream ever carries a file name, path, id, element, label, SMILES or coordinate, errors included.
 import { parseArgs } from "node:util";
+import { UsageError } from "./output";
 import type { DecoderChoice } from "./protocol";
 
 const usage = `Usage:
-  sign-opening-report collect --list <paths.txt> --out <dir> --decoder-root <checkout> [--decoder auto|app|cdx-compat] [--timeout-ms <ms>]
+  sign-opening-report collect --list <paths.txt> --out <dir> --decoder-root <checkout> [--decoder auto|app|cdx-compat]
+                              [--timeout-ms <ms>] [--startup-timeout-ms <ms>]
   sign-opening-report report --out <dir>
 `;
 
-/** Messages that name no path or content: the harness's output guards and this tool's usage errors. */
+/** Messages that name no path or content: the harness's output guards. This tool's own are `UsageError`s. */
 const printableMessages = new Set([
   "Output must not contain symlinks.",
   "Output must not contain hardlinked files.",
@@ -21,12 +23,11 @@ const printableMessages = new Set([
   "List entries must be absolute paths without tabs or newlines.",
   "Output must be outside every original's directory.",
   "Output must not contain an original.",
-  "Output must have a valid private index.",
-  "The decoder checkout could not be loaded.",
-  "--decoder-root must be an existing directory.",
-  "--decoder must be auto, app or cdx-compat.",
-  "--timeout-ms must be a positive whole number."
+  "Output must have a valid private index."
 ]);
+
+/** Node writes what passes through its streams, paths and file contents among it, when these are set. */
+const diagnosticVariables = ["NODE_DEBUG", "NODE_DEBUG_NATIVE"] as const;
 
 const fail = (message: string, code: number): never => {
   process.stderr.write(`sign-opening-report: ${message}\n`);
@@ -36,12 +37,19 @@ const fail = (message: string, code: number): never => {
 /** What may be printed about an error: a fixed message, or an errno-style code, never the error's own text. */
 function printableError(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
-  if (printableMessages.has(message)) return message;
+  if (error instanceof UsageError || printableMessages.has(message)) return message;
   const code = (error as NodeJS.ErrnoException)?.code;
   return typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? `failed (${code})` : "failed";
 }
 
+/** 2 for a refusal the user can act on, 1 for a failure. */
+const exitCodeFor = (error: unknown) => (error instanceof UsageError || printableMessages.has((error as Error)?.message) ? 2 : 1);
+
 async function main(argv: string[]): Promise<number> {
+  // Before anything private is read.
+  if (diagnosticVariables.some(name => process.env[name])) {
+    return fail("unset NODE_DEBUG and NODE_DEBUG_NATIVE: Node's diagnostics can print drawing data.", 2);
+  }
   // Nothing loaded here may print: a reader or decoder warning can quote a drawing.
   for (const method of ["log", "info", "warn", "error", "debug", "trace"] as const) console[method] = () => {};
   process.removeAllListeners("warning");
@@ -56,7 +64,7 @@ async function main(argv: string[]): Promise<number> {
       strict: true,
       options: {
         list: { type: "string" }, out: { type: "string" }, "decoder-root": { type: "string" },
-        decoder: { type: "string" }, "timeout-ms": { type: "string" }
+        decoder: { type: "string" }, "timeout-ms": { type: "string" }, "startup-timeout-ms": { type: "string" }
       }
     }) as { values: Record<string, string | undefined> });
   } catch {
@@ -68,19 +76,25 @@ async function main(argv: string[]): Promise<number> {
     if (!values.list || !values.out || !values["decoder-root"]) return fail(`collect needs --list, --out and --decoder-root.\n${usage}`, 2);
     const decoder = (values.decoder ?? "auto") as DecoderChoice;
     if (!["auto", "app", "cdx-compat"].includes(decoder)) return fail("--decoder must be auto, app or cdx-compat.", 2);
-    const timeoutMs = values["timeout-ms"] === undefined ? undefined : Number(values["timeout-ms"]);
-    if (timeoutMs !== undefined && !(Number.isSafeInteger(timeoutMs) && timeoutMs > 0)) return fail("--timeout-ms must be a positive whole number.", 2);
-    const { collect, UsageError } = await import("./collect");
+    const milliseconds = (name: "timeout-ms" | "startup-timeout-ms") => {
+      if (values[name] === undefined) return undefined;
+      const value = Number(values[name]);
+      return Number.isSafeInteger(value) && value > 0 ? value : fail(`--${name} must be a positive whole number.`, 2);
+    };
+    const timeoutMs = milliseconds("timeout-ms"), startupTimeoutMs = milliseconds("startup-timeout-ms");
+    const { collect } = await import("./collect");
     try {
-      const { summary, exitCode } = await collect({ list: values.list, out: values.out, decoderRoot: values["decoder-root"], decoder, timeoutMs });
+      const { summary, exitCode } = await collect({
+        list: values.list, out: values.out, decoderRoot: values["decoder-root"], decoder, timeoutMs, startupTimeoutMs
+      });
       process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
       return exitCode;
     } catch (error) {
-      return fail(`collect ${printableError(error)}`, error instanceof UsageError || printableMessages.has((error as Error)?.message) ? 2 : 1);
+      return fail(`collect ${printableError(error)}`, exitCodeFor(error));
     }
   }
   if (command === "report") {
-    if (!values.out || values.list || values["decoder-root"] || values.decoder || values["timeout-ms"]) {
+    if (!values.out || Object.keys(values).some(name => name !== "out")) {
       return fail(`report takes --out only.\n${usage}`, 2);
     }
     const { report } = await import("./report");
@@ -89,10 +103,12 @@ async function main(argv: string[]): Promise<number> {
       process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
       return exitCode;
     } catch (error) {
-      return fail(`report ${printableError(error)}`, printableMessages.has((error as Error)?.message) ? 2 : 1);
+      return fail(`report ${printableError(error)}`, exitCodeFor(error));
     }
   }
   return fail(`unknown command.\n${usage}`, 2);
 }
 
+// Until the command says otherwise: a run that ends with work still unfinished is a failure.
+process.exitCode = 1;
 main(process.argv.slice(2)).then(code => { process.exitCode = code; }, () => fail("failed", 1));

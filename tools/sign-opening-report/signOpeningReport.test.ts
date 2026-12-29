@@ -1,9 +1,9 @@
 // Synthetic fixtures only: CDXML built here, native documents built here, and a fake decoder checkout.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -23,10 +23,10 @@ const LONG = 180_000;
 
 type Run = { code: number | null; stdout: string; stderr: string };
 
-function cli(args: string[]): Promise<Run> {
+function cli(args: string[], env: Record<string, string> = {}): Promise<Run> {
   return new Promise((done, failed) => {
     const child = spawn(process.execPath, ["--import", "tsx", join("tools", "sign-opening-report", "cli.ts"), ...args], {
-      cwd: repo, stdio: ["ignore", "pipe", "pipe"], windowsHide: true
+      cwd: repo, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: { ...process.env, ...env }
     });
     let stdout = "", stderr = "";
     child.stdout.on("data", chunk => { stdout += chunk; });
@@ -71,6 +71,64 @@ async function inputs(name: string, files: Record<string, string>): Promise<{ li
   await writeFile(list, `${paths.join("\n")}\n`);
   return { list, paths };
 }
+
+/** An output folder as `collect` leaves it: the native files and the private index that marks them. */
+async function collection(name: string, files: Record<string, string | undefined>, statuses: Record<string, string> = {}) {
+  const out = join(root, name);
+  const sources = join(root, `${name}-sources`);
+  await mkdir(sources, { recursive: true });
+  await mkdir(join(out, "private", "chemdraft"), { recursive: true, mode: 0o700 });
+  for (const [id, contents] of Object.entries(files)) {
+    if (contents !== undefined) await writeFile(join(out, "private", "chemdraft", `${id}.chemdraft`), contents, { mode: 0o600 });
+  }
+  const rows = Object.keys(files).map(id => `${id}\t${join(sources, id)}\t${statuses[id] ?? "ok"}\n`);
+  await writeFile(join(out, "private", "index.tsv"), rows.join(""), { mode: 0o600 });
+  return out;
+}
+
+/** A decoder checkout with just the modules `collect` loads. */
+async function standIn(name: string, modules: Record<string, string>): Promise<string> {
+  const checkout = join(root, name);
+  const files: Record<string, string> = {
+    "apps/desktop/src-tauri/tauri.conf.json": JSON.stringify({ version: "9.8.7" }),
+    "apps/desktop/src/documentText.ts": `
+export const decodeDocumentBytes = (bytes: Uint8Array) => "ROOT-DECODED:" + new TextDecoder().decode(bytes);
+`,
+    "packages/chem-core/src/index.ts": `
+export const admitParsedDocument = (document: object) => ({ ...document, admitted: true });
+export const serializeDocument = (document: object) => JSON.stringify(document);
+`,
+    // Its failures quote the file, as a real decoder's might: none of it may be printed.
+    "apps/desktop/src/documentWorkflow.ts": `
+export function openNativeDocument(contents: string | Uint8Array) {
+  const text = typeof contents === "string" ? contents : "binary";
+  console.error("decoder log: " + text);
+  if (text.includes("CONFLICT")) return { conflict: { embeddedDocument: {}, visibleDocument: {} }, warnings: [] };
+  if (text.includes("THROW")) throw new Error("cannot read " + text);
+  if (text.includes("HANG")) for (;;) {}
+  return { document: { decodedBy: "fake-app", text }, warnings: [] };
+}
+export const normalizeCommittedDocument = (document: object, options: { preserveElectronMarks?: boolean }) =>
+  ({ ...document, installed: options.preserveElectronMarks === true });
+`,
+    "packages/cdx-compat/src/index.ts": `
+export const openChemDraftPayload = (contents: string) => ({ document: { decodedBy: "fake-cdx", contents }, warnings: [] });
+export const importCdx = (bytes: Uint8Array) => ({ document: { decodedBy: "fake-cdx", size: bytes.length }, warnings: [] });
+`,
+    ...modules
+  };
+  for (const [path, contents] of Object.entries(files)) {
+    await mkdir(dirname(join(checkout, path)), { recursive: true });
+    await writeFile(join(checkout, path), contents);
+  }
+  return checkout;
+}
+
+const nativeFiles = async (out: string) => Promise.all((await readdir(join(out, "private", "chemdraft"))).sort()
+  .map(async name => JSON.parse(await readFile(join(out, "private", "chemdraft", name), "utf8"))));
+const mode = async (path: string) => (await stat(path)).mode & 0o777;
+const posix = process.platform !== "win32";
+const emptyDrawing = () => serializeDocument(createEmptyDocument({ pageId: "p", now: new Date("2026-01-01T00:00:00.000Z") }));
 
 function expectNoMarker(...runs: Run[]) {
   for (const run of runs) {
@@ -165,35 +223,7 @@ describe("collect and report with this checkout as the decoder", () => {
 
 describe("collect against a stand-in decoder checkout", () => {
   let fake: string;
-  beforeAll(async () => {
-    fake = join(root, "fake-checkout");
-    await mkdir(join(fake, "packages", "chem-core", "src"), { recursive: true });
-    await mkdir(join(fake, "packages", "cdx-compat", "src"), { recursive: true });
-    await mkdir(join(fake, "apps", "desktop", "src-tauri"), { recursive: true });
-    await mkdir(join(fake, "apps", "desktop", "src"), { recursive: true });
-    await writeFile(join(fake, "apps", "desktop", "src-tauri", "tauri.conf.json"), JSON.stringify({ version: "9.8.7" }));
-    await writeFile(join(fake, "packages", "chem-core", "src", "index.ts"), `
-export const admitParsedDocument = (document: object) => ({ ...document, admitted: true });
-export const serializeDocument = (document: object) => JSON.stringify(document);
-`);
-    // Its failures quote the file, as a real decoder's might: none of it may be printed.
-    await writeFile(join(fake, "apps", "desktop", "src", "documentWorkflow.ts"), `
-export function openNativeDocument(contents: string | Uint8Array) {
-  const text = typeof contents === "string" ? contents : "binary";
-  console.error("decoder log: " + text);
-  if (text.includes("CONFLICT")) return { conflict: { embeddedDocument: {}, visibleDocument: {} }, warnings: [] };
-  if (text.includes("THROW")) throw new Error("cannot read " + text);
-  if (text.includes("HANG")) for (;;) {}
-  return { document: { decodedBy: "fake-app", text }, warnings: [] };
-}
-export const normalizeCommittedDocument = (document: object, options: { preserveElectronMarks?: boolean }) =>
-  ({ ...document, installed: options.preserveElectronMarks === true });
-`);
-    await writeFile(join(fake, "packages", "cdx-compat", "src", "index.ts"), `
-export const openChemDraftPayload = (contents: string) => ({ document: { decodedBy: "fake-cdx", contents }, warnings: [] });
-export const importCdx = (bytes: Uint8Array) => ({ document: { decodedBy: "fake-cdx", size: bytes.length }, warnings: [] });
-`);
-  });
+  beforeAll(async () => { fake = await standIn("fake-checkout", {}); });
 
   it("uses that checkout's code and passes, never chooses in a conflict, and survives a failing and a hanging file", async () => {
     const { list } = await inputs("fake", {
@@ -216,6 +246,8 @@ export const importCdx = (bytes: Uint8Array) => ({ document: { decodedBy: "fake-
     const written = await Promise.all((await readdir(directory)).map(async name => JSON.parse(await readFile(join(directory, name), "utf8"))));
     expect(written).toHaveLength(2);
     for (const document of written) expect(document).toMatchObject({ decodedBy: "fake-app", admitted: true, installed: true });
+    // The bytes were turned into text by that checkout's own decodeDocumentBytes.
+    for (const document of written) expect(document.text).toMatch(/^ROOT-DECODED:OK /);
     expectNoMarker(run);
   }, LONG);
 
@@ -260,16 +292,14 @@ describe("report counts", () => {
   };
 
   it("counts piles, actions, and the subset with charge signs and no formal charge", async () => {
-    const out = join(root, "counts-out");
-    const directory = join(out, "private", "chemdraft");
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    // In the subset: a + beside a neutral N (no atom has a formal charge).
-    await writeFile(join(directory, "aaaaaaaaaaaa.chemdraft"), nativeFile([molecule("m", [N("n", 100, 0)]), plus("s", 110)]), { mode: 0o600 });
-    // Not in it: N+ (formal charge) with its + adopted, and an uncovered N+ elsewhere.
-    await writeFile(join(directory, "bbbbbbbbbbbb.chemdraft"),
-      nativeFile([molecule("m", [N("n", 100, 1, 1)]), plus("s", 110), molecule("k", [N("q", 400, 1, 1)])]), { mode: 0o600 });
-    // Not a document: counted as failed, never printed.
-    await writeFile(join(directory, "cccccccccccc.chemdraft"), `{"${MARKER}": `, { mode: 0o600 });
+    const out = await collection("counts-out", {
+      // In the subset: a + beside a neutral N (no atom has a formal charge).
+      aaaaaaaaaaaa: nativeFile([molecule("m", [N("n", 100, 0)]), plus("s", 110)]),
+      // Not in it: N+ (formal charge) with its + adopted, and an uncovered N+ elsewhere.
+      bbbbbbbbbbbb: nativeFile([molecule("m", [N("n", 100, 1, 1)]), plus("s", 110), molecule("k", [N("q", 400, 1, 1)])]),
+      // Not a document: counted as failed, never printed.
+      cccccccccccc: `{"${MARKER}": `
+    });
     const run = await cli(["report", "--out", out]);
     expect(run.code).toBe(1);
     const summary = JSON.parse(run.stdout);
@@ -299,4 +329,230 @@ describe("report counts", () => {
     expect(tally.signs.A.ADOPTED).toBe(2);
     expect(Object.keys(fileRecord("x", pages).pages[0]!.signs).sort()).toEqual(["s", "s#2"]);
   });
+
+  it("tallies signs that hold more than the atom stores", () => {
+    const document = createEmptyDocument({ pageId: "p", now: new Date("2026-01-01T00:00:00.000Z") });
+    const owned = { ...plus("s", 110), atomAssociation: "explicit" as const, anchor: { kind: "atom" as const, objectId: "m", atomId: "n" } };
+    document.pages[0]!.objects = [molecule("m", [N("n", 100, 0)]), owned as DocumentObject];
+    const tally = emptyTally();
+    addFile(tally, document.pages.map(page => signOpeningDecisions(page)));
+    expect(tally.atoms["SIGNS-EXCEED-SHARE"]).toBe(1);
+    expect(tally.atoms["DRAW-CHARGE"]).toBe(0);
+  });
+
+  it("keeps ids such as __proto__ and constructor in the written record, and pollutes nothing", () => {
+    // Molecule and atom ids on one page, sign ids on another: an id used twice on one page names nothing.
+    const pageWith = (objects: DocumentObject[]) => {
+      const document = createEmptyDocument({ pageId: "p", now: new Date("2026-01-01T00:00:00.000Z") });
+      document.pages[0]!.objects = objects;
+      return document.pages[0]!;
+    };
+    const pages = [
+      pageWith([molecule("__proto__", [N("polluted-atom", 100, 1, 1)]), molecule("constructor", [N("__proto__", 400, 1, 1)])]),
+      pageWith([plus("__proto__", 110), plus("constructor", 410)])
+    ];
+    try {
+      const record = JSON.parse(JSON.stringify(fileRecord("x", pages.map(page => signOpeningDecisions(page)))));
+      expect(Object.keys(record.pages[0].atoms).sort()).toEqual(["__proto__", "constructor"]);
+      expect(Object.keys(record.pages[0].atoms.constructor)).toEqual(["__proto__"]);
+      expect(Object.keys(record.pages[1].signs).sort()).toEqual(["__proto__", "constructor"]);
+      expect(Object.hasOwn(Object.prototype, "polluted-atom")).toBe(false);
+    } finally {
+      delete (Object.prototype as Record<string, unknown>)["polluted-atom"];
+    }
+  });
+});
+
+describe("private output, paths and collections", () => {
+  it.skipIf(!posix)("tightens a loose private folder, index and results before writing into them", async () => {
+    const out = await collection("loose-private", { aaaaaaaaaaaa: emptyDrawing() });
+    const inside = join(out, "private"), results = join(inside, "signs.jsonl");
+    await writeFile(results, "old\n");
+    for (const directory of [inside, join(inside, "chemdraft")]) await chmod(directory, 0o755);
+    for (const file of [results, join(inside, "index.tsv")]) await chmod(file, 0o644);
+    expect((await cli(["report", "--out", out])).code).toBe(0);
+    expect([await mode(inside), await mode(join(inside, "chemdraft"))]).toEqual([0o700, 0o700]);
+    expect([await mode(results), await mode(join(inside, "index.tsv"))]).toEqual([0o600, 0o600]);
+  }, LONG);
+
+  it.skipIf(!posix)("refuses an output folder that others can read, and writes nothing into it", async () => {
+    const reportOut = await collection("loose-out", { aaaaaaaaaaaa: emptyDrawing() });
+    await chmod(reportOut, 0o755);
+    const reported = await cli(["report", "--out", reportOut]);
+    expect(reported.code).toBe(2);
+    expect(await readdir(join(reportOut, "private"))).toEqual(["chemdraft", "index.tsv"]);
+
+    const collectOut = join(root, "loose-empty");
+    await mkdir(collectOut);
+    await chmod(collectOut, 0o755);
+    const { list } = await inputs("loose", { "1.cdxml": "OK" });
+    const fake = await standIn("loose-checkout", {});
+    const collected = await cli(["collect", "--list", list, "--out", collectOut, "--decoder-root", fake]);
+    expect(collected.code).toBe(2);
+    expect(await readdir(collectOut)).toEqual([]);
+    expectNoMarker(reported, collected);
+  }, LONG);
+
+  it("takes --list and --out relative to the working directory", async () => {
+    const { list } = await inputs("relative", { "a.cdxml": cdxml() });
+    const out = relative(repo, join(root, "relative-out"));
+    const collected = await cli(["collect", "--list", relative(repo, list), "--out", out, "--decoder-root", repo]);
+    expect(collected.code).toBe(0);
+    const reported = await cli(["report", "--out", out]);
+    expect(reported.code).toBe(0);
+    expect(JSON.parse(reported.stdout).files).toEqual({ read: 1, failed: 0 });
+  }, LONG);
+
+  it("collect refuses a folder that already holds a collection, and leaves it as it was", async () => {
+    const fake = await standIn("reuse-checkout", {});
+    const out = join(root, "reuse-out");
+    const first = await inputs("reuse-a", { "a.cdxml": "OK first" });
+    const second = await inputs("reuse-b", { "b.cdxml": "OK second" });
+    expect((await cli(["collect", "--list", first.list, "--out", out, "--decoder-root", fake])).code).toBe(0);
+    const index = await readFile(join(out, "private", "index.tsv"), "utf8");
+    const again = await cli(["collect", "--list", second.list, "--out", out, "--decoder-root", fake]);
+    expect(again.code).toBe(2);
+    expect(await readdir(join(out, "private", "chemdraft"))).toHaveLength(1);
+    expect(await readFile(join(out, "private", "index.tsv"), "utf8")).toBe(index);
+    expectNoMarker(again);
+  }, LONG);
+
+  it("report reads exactly the files the index marks as collected", async () => {
+    const out = await collection("marked",
+      { aaaaaaaaaaaa: emptyDrawing(), bbbbbbbbbbbb: emptyDrawing(), cccccccccccc: undefined },
+      { bbbbbbbbbbbb: "decode-error" });
+    // Left over from some other run: not in the index.
+    await writeFile(join(out, "private", "chemdraft", "dddddddddddd.chemdraft"), emptyDrawing(), { mode: 0o600 });
+    const run = await cli(["report", "--out", out]);
+    expect(run.code).toBe(1);
+    // aaaa is read; cccc is marked collected but is gone, so it failed.
+    expect(JSON.parse(run.stdout).files).toEqual({ read: 1, failed: 1 });
+    const lines = (await readFile(join(out, "private", "signs.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    expect(lines.map(line => line.id)).toEqual(["aaaaaaaaaaaa", "cccccccccccc"]);
+  }, LONG);
+
+  it("report fails loudly on a missing collection, a stray .chemdraft name, or nothing to read", async () => {
+    const missing = join(root, `missing-${MARKER}`);
+    const none = await cli(["report", "--out", missing]);
+    expect(none.code).toBe(2);
+    await expect(stat(missing)).rejects.toThrow();
+
+    const unfinished = await collection("unfinished", { aaaaaaaaaaaa: emptyDrawing() });
+    await rm(join(unfinished, "private", "index.tsv"));
+    expect((await cli(["report", "--out", unfinished])).code).toBe(2);
+
+    const stray = await collection("stray", { aaaaaaaaaaaa: emptyDrawing() });
+    await writeFile(join(stray, "private", "chemdraft", `${MARKER}.chemdraft`), emptyDrawing(), { mode: 0o600 });
+    const named = await cli(["report", "--out", stray]);
+    expect(named.code).toBe(2);
+    expect(await readdir(join(stray, "private"))).not.toContain("signs.jsonl");
+
+    const nothing = await collection("nothing", { aaaaaaaaaaaa: undefined }, { aaaaaaaaaaaa: "decode-error" });
+    expect((await cli(["report", "--out", nothing])).code).toBe(1);
+    expectNoMarker(none, named);
+  }, LONG);
+
+  it.skipIf(!posix)("refuses a symlinked output folder named with a trailing slash", async () => {
+    // No index behind the link: nothing else would look at the folder's own name.
+    const real = join(root, "linked-real");
+    await mkdir(real, { mode: 0o700 });
+    const link = join(root, "linked");
+    await symlink(real, link);
+    const run = await cli(["report", "--out", `${link}${sep}`]);
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain("symlinks");
+    expect(await readdir(real)).toEqual([]);
+  }, LONG);
+});
+
+describe("the decode worker and Node diagnostics", () => {
+  it("opens UTF-16 CDXML of either byte order, as the app does", async () => {
+    const text = `\ufeff${cdxml().replace('encoding="UTF-8"', 'encoding="UTF-16"')}`;
+    const little = Buffer.from(text, "utf16le");
+    const big = Buffer.from(little).swap16();
+    const folder = join(root, `wide-${MARKER}`);
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "le.cdxml"), little);
+    await writeFile(join(folder, "be.cdxml"), big);
+    const list = join(root, "wide-list.txt");
+    await writeFile(list, `${join(folder, "le.cdxml")}\n${join(folder, "be.cdxml")}\n`);
+    const run = await cli(["collect", "--list", list, "--out", join(root, "wide-out"), "--decoder-root", repo]);
+    expect(run.code).toBe(0);
+    expect(JSON.parse(run.stdout).files).toMatchObject({ collected: 2, failed: 0 });
+    expectNoMarker(run);
+  }, LONG);
+
+  it("loads only the decoder checkout's modules, whatever loader variables it inherits", async () => {
+    const fake = await standIn("pinned-checkout", {
+      "tsconfig.json": JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "@chemdraft/chem-core": ["./packages/chem-core/src/index.ts"] } } }),
+      "packages/chem-core/src/index.ts": `
+export const origin = "decoder-root";
+export const serializeDocument = (document: object) => JSON.stringify(document);
+`,
+      "apps/desktop/src/documentWorkflow.ts": `
+import { origin } from "@chemdraft/chem-core";
+export const openNativeDocument = () => ({ document: { origin, variables: Object.keys(process.env) }, warnings: [] });
+`
+    });
+    const rogue = join(root, "rogue");
+    await mkdir(rogue, { recursive: true });
+    await writeFile(join(rogue, "tsconfig.json"), JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "@chemdraft/chem-core": ["./rogue.ts"] } } }));
+    await writeFile(join(rogue, "rogue.ts"), `export const origin = "another-checkout";\n`);
+    const { list } = await inputs("pinned", { "1.cdxml": "OK" });
+    const out = join(root, "pinned-out");
+    const run = await cli(["collect", "--list", list, "--out", out, "--decoder-root", fake], {
+      TSX_TSCONFIG_PATH: join(rogue, "tsconfig.json"), NODE_PATH: rogue, NODE_OPTIONS: "--no-deprecation"
+    });
+    expect(run.code).toBe(0);
+    const [document] = await nativeFiles(out);
+    expect(document.origin).toBe("decoder-root");
+    expect(document.variables).not.toContain("NODE_PATH");
+    expect(document.variables).not.toContain("NODE_OPTIONS");
+  }, LONG);
+
+  it.skipIf(!posix || process.getuid?.() === 0)("fails with a code when the decode worker cannot be started", async () => {
+    const fake = await standIn("closed-checkout", {});
+    const { list } = await inputs("closed", { "1.cdxml": "OK" });
+    await chmod(fake, 0o600);
+    try {
+      const run = await cli(["collect", "--list", list, "--out", join(root, "closed-out"), "--decoder-root", fake]);
+      expect(run.code).toBe(1);
+      expect(run.stderr).toContain("DECODER_SPAWN");
+      expectNoMarker(run);
+    } finally {
+      await chmod(fake, 0o700);
+    }
+  }, LONG);
+
+  it("fails with a code when the decoder checkout takes too long to load", async () => {
+    const fake = await standIn("slow-checkout", {
+      // Far past the limit given below, but not for ever.
+      "packages/chem-core/src/index.ts": `
+const end = Date.now() + 20_000;
+while (Date.now() < end) {}
+export const serializeDocument = (document: object) => JSON.stringify(document);
+`
+    });
+    const { list } = await inputs("slow", { "1.cdxml": "OK" });
+    const run = await cli(["collect", "--list", list, "--out", join(root, "slow-out"), "--decoder-root", fake, "--startup-timeout-ms", "3000"]);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("DECODER_TIMEOUT");
+    expectNoMarker(run);
+  }, LONG);
+
+  it.each(["NODE_DEBUG", "NODE_DEBUG_NATIVE"])("refuses to run under %s, before reading anything", async variable => {
+    const fake = await standIn(`debug-checkout-${variable}`, {});
+    const { list } = await inputs(`debug-${variable}`, { "1.cdxml": `OK ${MARKER}` });
+    const out = join(root, `debug-out-${variable}`);
+    const collected = await cli(["collect", "--list", list, "--out", out, "--decoder-root", fake], { [variable]: "stream" });
+    const reported = await cli(["report", "--out", await collection(`debug-report-${variable}`, { aaaaaaaaaaaa: emptyDrawing() })], { [variable]: "stream" });
+    for (const run of [collected, reported]) {
+      expect(run.code).toBe(2);
+      expect(run.stderr).toContain("NODE_DEBUG");
+      // Node's stream diagnostics write buffers in hexadecimal.
+      expect(run.stderr).not.toContain("<Buffer");
+    }
+    expectNoMarker(collected, reported);
+    await expect(stat(out)).rejects.toThrow();
+  }, LONG);
 });
