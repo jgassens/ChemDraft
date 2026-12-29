@@ -7,6 +7,8 @@ import { assertExpectationConsistency } from "./expectationGuard";
 import {
   ELEMENT_MEASUREMENT_GAPS, ELEMENT_METAL_MEASUREMENT_GAPS, FILE_BOND_GAPS, KNOWN_GAPS, METAL_MEASUREMENT_GAPS, PRESENTATION_GAPS
 } from "./knownGaps";
+import { expectedLabelText, readLabelRow, structureText } from "./labelReaders";
+import { buildLabelReadingRows, LABEL_READER_IDS, type LabelReaderId, type LabelReadingRow } from "./labelRows";
 import { readRow, valenceBadges, writtenMolfile } from "./readers";
 import { rawCdxBondOrder } from "./rawCdx";
 import { buildRows } from "./rows";
@@ -46,8 +48,14 @@ radical P on one carbon | radical S on one carbon
 typed bare P with an oxo and two carbons | typed bare S with an oxo and one carbon | Ph3P bonded to palladium
 Me2S bonded to palladium | thiolate C-S(-) bonded to palladium | dative Me3P to palladium | dative Me2P(=O) to palladium`.split(/ \| |\n/);
 
+/** Every label-reading row by name. */
+const LABEL_ROW_NAMES = ["typed Ac on a wedged stereocenter", "typed Pr on a wedged stereocenter", "typed Ts on a wedged stereocenter",
+  "actinium on a wedged stereocenter", "praseodymium on a wedged stereocenter", "typed Ac beside a CH2 radical label",
+  "typed Ac beside a CH3 radical label"];
+
 let engine: RdkitMinimalModule;
 let answers: RowAnswers[];
+let labelAnswers: { row: LabelReadingRow; answers: Record<LabelReaderId, string> }[];
 const row = (id: string) => {
   const found = answers.find((candidate) => candidate.row.id === id);
   if (!found) throw new Error(`Missing test row ${id}`);
@@ -59,9 +67,32 @@ beforeAll(async () => {
   const rows = await buildRows();
   answers = [];
   for (const item of rows) answers.push(await readRow(item, engine));
-}, 60_000);
+  labelAnswers = [];
+  for (const row of buildLabelReadingRows()) labelAnswers.push({ row, answers: await readLabelRow(engine, row) });
+}, 90_000);
 
 afterAll(() => resetRdkitForTesting());
+
+describe("one reading of a typed label on a stereocenter", () => {
+  it("asks about exactly the listed drawings", () => {
+    expect(labelAnswers.map(({ row }) => row.id)).toEqual(LABEL_ROW_NAMES);
+  });
+
+  it("states each drawing consistently by hand: its SMILES has the stated formula and R or S", () => {
+    for (const { row } of labelAnswers) {
+      const [formula, smilesAndCentre] = structureText(engine, row.smiles).split(": ");
+      expect([formula, smilesAndCentre!.split("; ")[1]], row.id).toEqual([row.formula, row.descriptor ?? "no centre"]);
+    }
+  });
+
+  it("gets the drawing's own answer from every reader it reaches: the group where typed, the element where it is one", () => {
+    const failures = labelAnswers.flatMap(({ row, answers: read }) => LABEL_READER_IDS.flatMap((reader) => {
+      const expected = expectedLabelText(engine, row, reader);
+      return read[reader] === expected ? [] : [`${row.id} / ${reader}\n  answer today: ${read[reader]}\n  expected:     ${expected}`];
+    }));
+    expect(failures).toEqual([]);
+  });
+});
 
 describe("chemistry agreement", () => {
   it("asks about exactly the listed drawings", () => {

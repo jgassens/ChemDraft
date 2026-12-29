@@ -75,7 +75,7 @@ function checkConnectivity(row: DrawingRow, atoms: readonly AtomState[], bonds: 
 
 function readBonds(row: DrawingRow, atomCount: number, failures: string[]): ExpectedBond[] {
   const seen = new Set<string>();
-  return expectedFileBonds(row).flatMap((text) => {
+  return expectedFileBonds(row).flatMap((text): ExpectedBond[] => {
     const match = /^(\d+)-(\d+):([^:]+)(?::.*)?$/.exec(text);
     if (!match) {
       failures.push(`Row "${row.id}" has an unreadable expected bond "${text}".`);

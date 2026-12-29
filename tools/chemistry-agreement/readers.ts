@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 import {
   atomImpliedRadicalCount, atomStatedHydrogenCount, elementSymbolForAtomicNumber, isDativeBond, moleculeToMolfileV3000,
-  type MoleculeAtom, type MoleculeBond
+  type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { exportDocumentToCdx, exportDocumentToCdxml, importCdx, openChemDraftPayload } from "@chemdraft/cdx-compat";
 import type { ExportWarning } from "@chemdraft/export-engine";

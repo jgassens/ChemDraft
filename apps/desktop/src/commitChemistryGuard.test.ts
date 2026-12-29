@@ -549,7 +549,7 @@ describe("typed labels in the stereo read-back", () => {
     expect([was!.descriptor, now!.descriptor].sort()).toEqual(["E", "Z"]);
     expect(flatten(before, after, liveUnreadable())).toEqual([
       `Cannot apply "Flatten Spin 3D" without changing the chemistry of molecule "${LABELLED}": ` +
-      `its double bond between atoms "c1" and "c2" would read ${now!.descriptor} instead of ${was!.descriptor}.`
+      `the stereochemistry of its double bond between atoms "c1" and "c2" would read differently.`
     ]);
   });
 
