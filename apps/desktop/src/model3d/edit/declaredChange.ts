@@ -1,7 +1,7 @@
 import { isDativeBond, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { doubleBondRuns } from "./ledger";
-import { bondSided, classedGraph, groupsAt } from "./setBondOrderGroups";
+import { becameCenter, bondSided, classedGraph } from "./setBondOrderGroups";
 
 /** What an edit means to change, and nothing else. */
 export interface DeclaredChange {
@@ -11,8 +11,8 @@ export interface DeclaredChange {
   addedBonds: readonly (readonly [string, string])[];
   /**
    * One bond's new order (`setBondOrder`): `either` when its side is stated as unknown, and the other bonds whose wedge,
-   * hashed or wavy mark goes: at its ends, or (wedge and hashed only) on an atom whose groups the change made equal or
-   * different, because that atom stops being a center or would become one. `opened`: other double bonds, without a side
+   * hashed or wavy mark goes: at its ends, or (wedge and hashed only) on an atom that has become a center, where the mark
+   * says other than the model shows. `opened`: other double bonds, without a side
    * until now, that are stated as unknown too, because the model shows none for them: only a bond whose side can be there
    * only since the change, which is read from the two molecules here.
    */
@@ -110,13 +110,13 @@ function orderChange(old: MoleculeBond, now: MoleculeBond | undefined, declared:
 
 /**
  * Why `now` is not `old`, a marked bond, with only its mark gone; or undefined. Its narrow end is one of `ends`, or (a wedge
- * or hashed bond) an atom whose groups are not the same as before: only that gives the mark another meaning.
+ * or hashed bond) an atom that has become a center: only there can a mark that stayed come to say something wrong.
  */
 function markGone(old: MoleculeBond, now: MoleculeBond | undefined, ends: readonly string[], before: MoleculeObject, after: MoleculeObject): string | undefined {
   const style = old.display?.bondStyle ?? "";
   if (!MARKS.includes(style)) return "it had no mark to lose";
-  if (!ends.includes(old.fromAtomId) && (style === "wavy" || groupsAt(before, old.fromAtomId) === groupsAt(after, old.fromAtomId))) {
-    return "its mark is not one of the edited bond's ends, nor on an atom whose groups the change made equal or different";
+  if (!ends.includes(old.fromAtomId) && (style === "wavy" || !becameCenter(before, after, old.fromAtomId))) {
+    return "its mark is not one of the edited bond's ends, nor on an atom that has become a center";
   }
   return same(withoutMark(old), now) ? undefined : "more than its mark changed";
 }

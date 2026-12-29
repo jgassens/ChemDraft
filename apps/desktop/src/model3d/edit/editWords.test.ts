@@ -16,6 +16,13 @@ describe("edit status words", () => {
       .toBe("Can't close the ring: this atom has a triple bond or two double bonds.");
   });
 
+  it("says plainly that a wedge elsewhere would contradict the model", () => {
+    for (const [kind, lead] of [["grow", "Can't add a carbon"], ["close", "Can't close the ring"]] as const) {
+      expect(editStatus(kind, "the model doesn't match the new drawing: the stereocenter at C3 would invert"))
+        .toBe(`${lead}: a wedge or hashed bond elsewhere would then show the opposite of the 3D model.`);
+    }
+  });
+
   it("leaves the details in brackets to the log and says what to try", () => {
     expect(editStatus("back", "it found no resting place nearer to where it was let go (turned: C2 and C5 would lie on top of each other)"))
       .toBe("The atom went back: it found no resting place there. Try a shorter drag or another direction.");

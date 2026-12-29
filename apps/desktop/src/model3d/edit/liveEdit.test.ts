@@ -17,6 +17,7 @@ import type { DeclaredChange } from "./declaredChange";
 import type { EditShape } from "./editEngine";
 import type { growCarbon as GrowCarbon } from "./growCarbon";
 import type { BondOrderValue, NextBondOrder, SetBondOrderInput, SetBondOrderResult } from "./setBondOrder";
+import { changedNote } from "./editWords";
 import { fakeEngineTransport, relabel, sameSide } from "../../atomPull/atomPullTestKit";
 import { coneShape, fakeTools } from "./editTestKit";
 import { defaultGrowPlace } from "./growCarbon";
@@ -2549,6 +2550,35 @@ describe("a click on a bond of the model raises its order", () => {
     // The last hydrogens of a and b went, both before c's.
     expect(grow.place).toBe(h - 2);
     [0, 1, 2].forEach(axis => expect(grow.shape.hydrogens[3 * grow.place! + axis]!).toBeCloseTo(at[axis]!, 3));
+  }, 60_000);
+
+  it("drops a queued click and a held press on a hydrogen that the order edit ahead took", async () => {
+    const { t, there } = await hydrogenClick(chain(3), 0);
+    const open = gateOrders(t);
+    clickAt(t, bondSpot(t));
+    await settle();
+    // One queued, one held across the landing: a's last hydrogen is one of the two the double bond takes.
+    clickAt(t, there);
+    expect(t.live.press(pointer(there.x, there.y))).toBe("held");
+    open();
+    await until(t, () => orders(t) === 1);
+    t.live.release(1, false, pointer(there.x, there.y));
+    t.w.sync();
+    await idle(t, 5);
+    expect(stub.growCalls).toHaveLength(0);
+    expect(adds(t)).toBe(0);
+    expect(t.live.state().held).toBe(false);
+  }, 60_000);
+
+  it("says under the model that a wedge elsewhere was taken out, with the shape's own note where there is one", async () => {
+    for (const note of [undefined, "tight"] as const) {
+      const t = await setup();
+      stub.setBondOrder = async input => ({ ...stub.raise(input) as Extract<SetBondOrderResult, { status: "set" }>, markDropped: true, ...(note ? { note } : {}) });
+      clickAt(t, bondSpot(t));
+      await until(t, () => orders(t) === 1);
+      expect(t.statuses.at(-1)).toBe(changedNote(note, true));
+      expect(t.statuses.at(-1)).toMatch(note ? /^Changed\. It is very tight there.* A wedge or hashed bond elsewhere was removed/ : /^Changed\. A wedge or hashed bond elsewhere was removed/);
+    }
   }, 60_000);
 
   it("gives a triple bond made single two hydrogens at each end, after the others, and a queued hydrogen keeps its own", async () => {

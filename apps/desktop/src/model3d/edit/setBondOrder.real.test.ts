@@ -381,6 +381,27 @@ describe("a new double bond in a ring", () => {
     }
   });
 
+  it("settles a new double bond in a ring of thirteen or more at rest without a note, cis or trans as the model has it", LIMIT, async () => {
+    let trans = 0;
+    for (const size of [13, 14, 16]) {
+      const start = await model(ringOf(size, false));
+      for (const k of [1, 4, 11]) {
+        const label = `ring of ${size}, bond ${k + 1}-${k + 2}`;
+        const bondId = bondOf(start.molecule, k, k + 1).id;
+        const result = await setBondOrder({ ...start, bondId, tools, settle: true, timeLimitMs: SLOW });
+        if (result.status === "refused") {
+          expect(result.reason, label).toMatch(/other way round from the drawing/);
+          continue;
+        }
+        const turn = across(full({ ...result, shape: result.settled! }), size, k, k + 1);
+        expect(turn < 30 || turn > 150, `${label}: ${turn}`).toBe(true);
+        if (turn > 150) trans += 1;
+        expect({ note: result.note, resting: result.resting }, label).toEqual({ note: undefined, resting: true });
+      }
+    }
+    expect(trans).toBeGreaterThan(0);
+  });
+
   it("keeps a bridgehead double bond that its rings can't make flat, and says it is tight", LIMIT, async () => {
     // Norbornane's C2-C3 is at a bridgehead: it settles near 36 degrees, past flat and well short of trans.
     const result = await change(await model("C1CC2CCC1C2"), 1, 2);
@@ -457,32 +478,79 @@ describe("what the preview says and the click does", () => {
 });
 
 describe("marks elsewhere in the molecule", () => {
-  const marks = (molecule: MoleculeObject) => molecule.bonds.flatMap(({ id, display }) => display?.bondStyle ? [id] : []);
+  const marks = (molecule: MoleculeObject) => molecule.bonds.flatMap(({ id, display }) => display?.bondStyle ? [`${id} ${display.bondStyle}`] : []);
+  /** The handedness the model holds at an atom, a center by the drawing or not. */
+  const handed = (now: Model, atom: number) => sides(engineMolecule(now.molecule, now.shape.hydrogenParents).graph, full(now)).get(`center C${atom + 1}`);
+  /** A click that takes no mark elsewhere. */
+  async function click(now: Model, a: number, b: number, order: string) {
+    const next = await change(now, a, b);
+    expect(next.order).toBe(order);
+    expect(next.markDropped).toBeUndefined();
+    expect(declaredChange(now.molecule, next.molecule, next.declared)).toBeUndefined();
+    agrees(next);
+    return next;
+  }
 
-  it("lets a wedge go that loses its meaning, and declares it", LIMIT, async () => {
-    // C3's two vinyl groups are equal after the click: it is no center any more.
-    const start = await model("C=C[C@H](F)CC");
-    const result = await change(start, 4, 5);
-    expect(smiles(result.molecule)).toBe(canonical("C=CC(F)C=C"));
-    expect(result.declared.changedBond!.marksGone).toEqual(marks(start.molecule));
-    expect(marks(result.molecule)).toEqual([]);
-    expect(declaredChange(start.molecule, result.molecule, result.declared)).toBeUndefined();
-    agrees(result);
+  it.each(["C=C[C@H](F)CC", "C=C[C@@H](F)CC"])("goes all the way round beside the wedge of %s and gives back the very molecule", LIMIT, async text => {
+    // C3's two vinyl groups are equal after the first click: it is no center until the third bond.
+    const start = await model(text);
+    let now: Model = start;
+    for (const order of ["double", "triple", "single"]) {
+      now = await click(now, 4, 5, order);
+      expect(marks(now.molecule), order).toEqual(marks(start.molecule));
+      expect(handed(now, 2), order).toBe(handed(start, 2));
+    }
+    expect(marks(start.molecule)).toHaveLength(1);
+    expect(smiles(now.molecule)).toBe(smiles(start.molecule));
   });
 
-  it("lets a meaningless wedge go that would gain a meaning, and declares it", LIMIT, async () => {
-    // C3 has two ethyls, so its wedge says nothing; one becomes vinyl and C3 would be a center.
+  it("goes round beside the two wedges of a ring's paired centers and gives back the very molecule", LIMIT, async () => {
+    // Two ethyls at C5 after the third click: neither ring atom is a center then.
+    const start = await model("C[C@H]1CC[C@](CC)(C=C)CC1");
+    let now: Model = start;
+    for (const order of ["triple", "single", "double"]) {
+      now = await click(now, 7, 8, order);
+      expect(marks(now.molecule), order).toEqual(marks(start.molecule));
+      expect([handed(now, 1), handed(now, 4)], order).toEqual([handed(start, 1), handed(start, 4)]);
+    }
+    expect(marks(start.molecule)).toHaveLength(2);
+    expect(smiles(now.molecule)).toBe(smiles(start.molecule));
+  });
+
+  it.each([["C[C@H]1CC[C@@H](C)CC1", 4, 5], ["C[C@H]1C[C@@H](C)C1", 3, 4], ["O[C@H]1CC[C@@H](CC)CC1", 4, 5]] as const)(
+    "takes a double bond at one of %s's paired centers, the other's wedge as it was", LIMIT, async (text, a, b) => {
+      const start = await model(text);
+      const end = start.molecule.atoms[a]!.id;
+      // The wedge at the changed bond's own end goes, as ever; the other stays.
+      const other = marks(start.molecule).filter(mark => start.molecule.bonds.find(bond => mark.startsWith(`${bond.id} `))!.fromAtomId !== end);
+      expect(other).toHaveLength(1);
+      const raised = await click(start, a, b, "double");
+      expect(marks(raised.molecule)).toEqual(other);
+      expect(handed(raised, 1)).toBe(handed(start, 1));
+      const back = await click(raised, a, b, "single");
+      expect(marks(back.molecule)).toEqual(other);
+      expect(handed(back, 1)).toBe(handed(start, 1));
+    });
+
+  it("keeps a wedge that means something only now when the model shows it, and takes out one that says otherwise", LIMIT, async () => {
+    // C3 has two ethyls, so its wedge says nothing; one becomes vinyl and C3 is a center.
     const plain = await model("CCC(F)CC");
     const k = plain.molecule.bonds.findIndex(bond => [bond.fromAtomId, bond.toAtomId].includes(plain.molecule.atoms[3]!.id));
     const [center, fluorine] = [plain.molecule.atoms[2]!.id, plain.molecule.atoms[3]!.id];
-    const start = { ...plain, molecule: { ...plain.molecule, bonds: plain.molecule.bonds.map((bond, i) => i === k
-      ? { ...bond, fromAtomId: center, toAtomId: fluorine, display: { bondStyle: "wedge" as const } } : bond) } };
-    const result = await change(start, 0, 1);
-    expect(smiles(result.molecule)).toBe(canonical("C=CC(F)CC"));
-    expect(result.declared.changedBond!.marksGone).toEqual([start.molecule.bonds[k]!.id]);
-    expect(marks(result.molecule)).toEqual([]);
-    expect(declaredChange(start.molecule, result.molecule, result.declared)).toBeUndefined();
-    agrees(result);
+    const dropped: boolean[] = [];
+    for (const bondStyle of ["wedge", "hashed"] as const) {
+      const start = { ...plain, molecule: { ...plain.molecule, bonds: plain.molecule.bonds.map((bond, i) => i === k
+        ? { ...bond, fromAtomId: center, toAtomId: fluorine, display: { bondStyle } } : bond) } };
+      const result = await change(start, 0, 1);
+      expect(smiles(result.molecule).replace(/\[C@+H\]/g, "C")).toBe(canonical("C=CC(F)CC"));
+      dropped.push(result.markDropped === true);
+      expect(result.declared.changedBond!.marksGone).toEqual(result.markDropped ? [start.molecule.bonds[k]!.id] : []);
+      expect(marks(result.molecule)).toEqual(result.markDropped ? [] : marks(start.molecule));
+      expect(drawingStereo(rdkit, result.molecule).centers.has(center)).toBe(!result.markDropped);
+      expect(declaredChange(start.molecule, result.molecule, result.declared)).toBeUndefined();
+      agrees(result);
+    }
+    expect(dropped.sort()).toEqual([false, true]);
   });
 
   it("keeps the mark of a center that stays one, and its side in the model", LIMIT, async () => {

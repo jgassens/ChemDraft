@@ -395,15 +395,41 @@ async function opened(start: MoleculeObject, shape: EditShape, editTools: EditTo
   return { live, time, drawing, statuses: owner.statuses, adds: () => adds };
 }
 
-it("checks both methyl extensions against a newly meaningful 2-propanol wedge", async () => {
+it("takes a methyl beside a newly meaningful 2-propanol wedge only where the model shows what it says", async () => {
   const model = await workshopModel(tools, rdkit, "CC(O)C");
   for (const i of [0, 3]) {
+    const results = [];
     for (const bondStyle of ["wedge", "hashed"] as const) {
       const molecule: MoleculeObject = { ...model.molecule, bonds: model.molecule.bonds.map((bond, j) =>
         j === 1 ? { ...bond, display: { bondStyle } } : bond) };
       const result = await growCarbon({ molecule, shape: model.shape, atomId: molecule.atoms[i]!.id, tools, settle: true });
-      expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/wedge/) });
+      if (result.status === "grown") expect(result.molecule.bonds[1]!.display?.bondStyle).toBe(bondStyle);
+      results.push(result.status === "grown" ? "grown" : result.reason);
     }
+    expect(results.sort()).toEqual(["grown", expect.stringMatching(/^the model doesn't match the new drawing: the stereocenter/)]);
+  }
+});
+
+it("takes a carbon that ends a center elsewhere and the one that makes it a center again, the wedge as it was", LIMIT, async () => {
+  const made = await workshopModel(tools, rdkit, "C[C@H](F)CC");
+  // RDKit's layout wedges the bond to C1; here the wedge goes to F, so that C1 carries none.
+  const [c2, f] = [made.molecule.atoms[1]!.id, made.molecule.atoms[2]!.id];
+  const model = (["wedge", "hashed"] as const).map((bondStyle): typeof made => ({ ...made, molecule: { ...made.molecule, bonds: made.molecule.bonds.map(bond =>
+    [bond.fromAtomId, bond.toAtomId].includes(f) ? { ...bond, fromAtomId: c2, toAtomId: f, display: { bondStyle } }
+      : { ...bond, display: undefined }) } })).find(each => !drawingStereo(rdkit, each.molecule).check(each.shape.drawn))!;
+  const handed = (molecule: MoleculeObject, shape: EditShape) => sides(engineMolecule(molecule, shape.hydrogenParents).graph, whole(shape)).get("center C2");
+  const center = model.molecule.atoms[1]!.id;
+  let { molecule, shape } = model;
+  let atomId = molecule.atoms[0]!.id;
+  for (const meaningful of [false, true]) {
+    const result = await growCarbon({ molecule, shape, atomId, tools, settle: true, timeLimitMs: SLOW });
+    if (result.status !== "grown") throw new Error(result.reason);
+    ({ molecule, newAtomId: atomId } = result);
+    shape = result.settled!;
+    expect(molecule.bonds.slice(0, model.molecule.bonds.length)).toEqual(model.molecule.bonds);
+    expect(handed(molecule, shape)).toBe(handed(model.molecule, model.shape));
+    expect(drawingStereo(rdkit, molecule).centers.has(center)).toBe(meaningful);
+    expect(drawingStereo(rdkit, molecule).check(shape.drawn)).toBeUndefined();
   }
 });
 
@@ -722,14 +748,19 @@ it("gives the first of at most 16 starts a quarter of the remaining time on a lo
   }
 });
 
-it("refuses closing a ring that would give an old wedge a meaning", async () => {
+it("closes a ring that gives an old wedge a meaning only where the model shows what it says", async () => {
   const model = await workshopModel(tools, rdkit, "CC(C)(O)COCC");
   const { shape } = model;
-  const molecule: MoleculeObject = { ...model.molecule, bonds: model.molecule.bonds.map((bond, j) =>
-    j === 2 ? { ...bond, display: { bondStyle: "wedge" } } : bond) };
-  const result = await closeRing({ molecule, shape, tools, hydrogens: nearestHydrogens(shape, 0, 7)!,
-    fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[7]!.id });
-  expect(result).toMatchObject({ status: "refused", reason: expect.stringMatching(/wedge/) });
+  const results = [];
+  for (const bondStyle of ["wedge", "hashed"] as const) {
+    const molecule: MoleculeObject = { ...model.molecule, bonds: model.molecule.bonds.map((bond, j) =>
+      j === 2 ? { ...bond, display: { bondStyle } } : bond) };
+    const result = await closeRing({ molecule, shape, tools, hydrogens: nearestHydrogens(shape, 0, 7)!,
+      fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[7]!.id });
+    if (result.status === "closed") expect(result.molecule.bonds[2]!.display?.bondStyle).toBe(bondStyle);
+    results.push(result.status === "closed" ? "closed" : result.reason);
+  }
+  expect(results.sort()).toEqual(["closed", expect.stringMatching(/^the model doesn't match the new drawing: the stereocenter/)]);
 });
 
 it.each([
