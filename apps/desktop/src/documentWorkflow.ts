@@ -1,6 +1,9 @@
 import { isNmrSpectrumSelection, scaleNmrSpectrumSelection } from "./plugins/nmrSpectrumSelection";
 import { bondDrawingToolCommandId } from "./bondToolCommands";
-import { mergeMoleculeLabelBackgroundStyle, withoutDeletedPartRecords } from "@chemdraft/chem-core";
+import {
+  mergeMoleculeLabelBackgroundStyle, nextFreePartId, nextFreePartIds, reservedPartIds, reservedPartIdsInDocument, withoutDeletedPartRecords,
+  type ReservedPartIds
+} from "@chemdraft/chem-core";
 import { canvasFontFallback } from "./canvasHandwritingFont";
 import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
@@ -1319,6 +1322,9 @@ export function nativeSingleBondPlacementDrag(
   altKey: boolean,
   options: NativeBondToolOptions & { startDocument?: ChemDraftDocument; previous?: NativeSingleBondPlacement } = {}
 ): NativeSingleBondPlacement {
+  // New atom and bond ids in this edit also skip what the document's newer-version fields name.
+  const releasePartIdDocument = scopePartIdDocument(document);
+  try {
   const { startDocument, previous } = options;
   const page = firstPage(document);
   const molecule = page.objects.find((object): object is MoleculeObject =>
@@ -1372,6 +1378,9 @@ export function nativeSingleBondPlacementDrag(
     op: "updateObject", objectId,
     changes: normalizeNativeMoleculeGeometry({ ...molecule, ...moleculeGeometryFromAtoms(atoms), atoms })
   }], { now: phase4Timestamp }) };
+  } finally {
+    releasePartIdDocument();
+  }
 }
 
 export interface NativeChainAnchor {
@@ -1802,6 +1811,9 @@ export function applyNativeChainTool(
   anchor?: NativeChainAnchor,
   options: NativeChainToolOptions = {}
 ): ChemDraftDocument {
+  // New atom and bond ids in this edit also skip what the document's newer-version fields name.
+  const releasePartIdDocument = scopePartIdDocument(document);
+  try {
   const page = firstPage(document);
   // Only a drag has an end; a click joins nothing.
   const endLabel = dragPoint && dragEndLabel(page.objects, dragPoint);
@@ -2015,6 +2027,9 @@ export function applyNativeChainTool(
     ],
     { now: phase4Timestamp }
   );
+  } finally {
+    releasePartIdDocument();
+  }
 }
 
 export function nativeBondOrderForToolCommand(commandId: string): NativeBondOrderValue {
@@ -3792,6 +3807,9 @@ export function nativeTemplatePlacementResult(
   placement: { point: PagePoint; target?: NativeMoleculeDeleteTarget },
   templateId: NativeMoleculeTemplateId
 ): { plan?: NativeTemplatePlacementPlan; refusal?: "sprout-page-edge" | "bond-cannot-accept" } {
+  // New atom and bond ids in this edit also skip what the document's newer-version fields name.
+  const releasePartIdDocument = scopePartIdDocument(document);
+  try {
   const { point, target } = placement;
   if (target) {
     const molecule = firstPage(document).objects.find((object): object is MoleculeObject =>
@@ -3856,6 +3874,9 @@ export function nativeTemplatePlacementResult(
     addedAtomIds: molecule.atoms.map((atom) => atom.id),
     addedBondIds: molecule.bonds.map((bond) => bond.id)
   } };
+  } finally {
+    releasePartIdDocument();
+  }
 }
 
 function standaloneNativeTemplateFallbackPlan(
@@ -4277,7 +4298,8 @@ function fuseNativeTemplateRingVerticesToBond(
   }
 
   const newVertexCount = resolvedSlots.filter((slot): slot is { vertex: PagePoint } => "vertex" in slot).length;
-  const newAtomIds = nextIndexedIds("atom", molecule.atoms.map((atom) => atom.id), newVertexCount);
+  const reserved = reservedForNewParts(molecule);
+  const newAtomIds = nextIndexedIds("atom", molecule.atoms.map((atom) => atom.id), newVertexCount, reserved.atoms);
   const newAtoms: MoleculeAtom[] = [];
   const ringAtomIds: string[] = [fromAtom.id, toAtom.id];
   for (const slot of resolvedSlots) {
@@ -4285,7 +4307,7 @@ function fuseNativeTemplateRingVerticesToBond(
       ringAtomIds.push(slot.id);
       continue;
     }
-    const id = newAtomIds[newAtoms.length] ?? nextIndexedId("atom", [...molecule.atoms.map((atom) => atom.id), ...newAtoms.map((atom) => atom.id)]);
+    const id = newAtomIds[newAtoms.length] ?? nextIndexedId("atom", [...molecule.atoms.map((atom) => atom.id), ...newAtoms.map((atom) => atom.id)], reserved.atoms);
     newAtoms.push({ id, element: "C", x: slot.vertex.x, y: slot.vertex.y, formalCharge: 0 } satisfies MoleculeAtom);
     ringAtomIds.push(id);
   }
@@ -4332,13 +4354,13 @@ function fuseNativeTemplateRingVerticesToBond(
   const keptBonds = replacedHydrogenBondIds.size
     ? molecule.bonds.filter((bond) => !replacedHydrogenBondIds.has(bond.id))
     : molecule.bonds;
-  const newBondIds = nextIndexedIds("bond", molecule.bonds.map((bond) => bond.id), newBonds.length);
+  const newBondIds = nextIndexedIds("bond", molecule.bonds.map((bond) => bond.id), newBonds.length, reserved.bonds);
   newBonds.forEach((bond, index) => {
     // newBondIds is sized to newBonds.length, so the index is always present and the fallback is
     // effectively dead — but mirror the atom path and draw from the already-assigned new bonds too,
     // so it can never mint a colliding id even if it somehow fired.
     bond.id = newBondIds[index]
-      ?? nextIndexedId("bond", [...molecule.bonds, ...newBonds.slice(0, index)].map((candidate) => candidate.id));
+      ?? nextIndexedId("bond", [...molecule.bonds, ...newBonds.slice(0, index)].map((candidate) => candidate.id), reserved.bonds);
   });
 
   if (newAtoms.length === 0 && newBonds.length === 0) {
@@ -4465,9 +4487,10 @@ function attachNativeTemplateRingToAtom(
     return undefined;
   }
 
-  const nextAtomIds = nextIndexedIds("atom", molecule.atoms.map((atom) => atom.id), size - 1);
+  const reserved = reservedForNewParts(molecule);
+  const nextAtomIds = nextIndexedIds("atom", molecule.atoms.map((atom) => atom.id), size - 1, reserved.atoms);
   const newAtoms = vertices.slice(1).map((vertex, index) => ({
-    id: nextAtomIds[index] ?? nextIndexedId("atom", molecule.atoms.map((atom) => atom.id)),
+    id: nextAtomIds[index] ?? nextIndexedId("atom", molecule.atoms.map((atom) => atom.id), reserved.atoms),
     element: "C",
     x: vertex.x,
     y: vertex.y,
@@ -4476,13 +4499,13 @@ function attachNativeTemplateRingToAtom(
   const ringAtoms = [sharedAtom, ...newAtoms];
   const ringAtomIds = [sharedAtom.id, ...newAtoms.map((atom) => atom.id)];
   const ringCenter = centroidOfPoints(vertices);
-  const newBondIds = nextIndexedIds("bond", molecule.bonds.map((bond) => bond.id), size);
+  const newBondIds = nextIndexedIds("bond", molecule.bonds.map((bond) => bond.id), size, reserved.bonds);
   const newBonds = ringAtomIds.map((fromAtomId, index) => {
     const toAtomId = ringAtomIds[(index + 1) % ringAtomIds.length] ?? sharedAtom.id;
     const sourceAtom = ringAtoms[index] ?? sharedAtom;
     const destinationAtom = ringAtoms[(index + 1) % ringAtoms.length] ?? sharedAtom;
     return {
-      id: newBondIds[index] ?? nextIndexedId("bond", molecule.bonds.map((bond) => bond.id)),
+      id: newBondIds[index] ?? nextIndexedId("bond", molecule.bonds.map((bond) => bond.id), reserved.bonds),
       fromAtomId,
       toAtomId,
       ...nativeTemplateRingBondDisplay(
@@ -4588,14 +4611,15 @@ function fuseNativeChairTemplateToBond(
   const newBaseIndices = candidate.points
     .map((_, index) => index)
     .filter((index) => index !== candidate.sharedFromIndex && index !== candidate.sharedToIndex);
-  const nextAtomIds = nextIndexedIds("atom", molecule.atoms.map((atom) => atom.id), newBaseIndices.length);
+  const reserved = reservedForNewParts(molecule);
+  const nextAtomIds = nextIndexedIds("atom", molecule.atoms.map((atom) => atom.id), newBaseIndices.length, reserved.atoms);
   const atomIdByBaseIndex = new Map<number, string>([
     [candidate.sharedFromIndex, fromAtom.id],
     [candidate.sharedToIndex, toAtom.id]
   ]);
   const newAtoms = newBaseIndices.map((baseIndex, index) => {
     const pointForAtom = candidate.points[baseIndex] ?? fromAtom;
-    const id = nextAtomIds[index] ?? nextIndexedId("atom", molecule.atoms.map((atom) => atom.id));
+    const id = nextAtomIds[index] ?? nextIndexedId("atom", molecule.atoms.map((atom) => atom.id), reserved.atoms);
     atomIdByBaseIndex.set(baseIndex, id);
     return {
       id,
@@ -4610,9 +4634,9 @@ function fuseNativeChairTemplateToBond(
     .filter(([fromIndex, toIndex]) => (
       !nativeChairTemplateEdgeIsShared(fromIndex, toIndex, candidate.sharedFromIndex, candidate.sharedToIndex)
     ));
-  const newBondIds = nextIndexedIds("bond", molecule.bonds.map((bond) => bond.id), newBondEdges.length);
+  const newBondIds = nextIndexedIds("bond", molecule.bonds.map((bond) => bond.id), newBondEdges.length, reserved.bonds);
   const newBonds = newBondEdges.map(([fromIndex, toIndex], index) => ({
-    id: newBondIds[index] ?? nextIndexedId("bond", molecule.bonds.map((bond) => bond.id)),
+    id: newBondIds[index] ?? nextIndexedId("bond", molecule.bonds.map((bond) => bond.id), reserved.bonds),
     fromAtomId: atomIdByBaseIndex.get(fromIndex) ?? fromAtom.id,
     toAtomId: atomIdByBaseIndex.get(toIndex) ?? toAtom.id,
     order: "single"
@@ -4662,11 +4686,12 @@ function attachNativeChairTemplateToAtom(
   }
 
   const newBaseIndices = candidate.points.map((_, index) => index).filter((index) => index !== candidate.sharedIndex);
-  const nextAtomIds = nextIndexedIds("atom", molecule.atoms.map((atom) => atom.id), newBaseIndices.length);
+  const reserved = reservedForNewParts(molecule);
+  const nextAtomIds = nextIndexedIds("atom", molecule.atoms.map((atom) => atom.id), newBaseIndices.length, reserved.atoms);
   const atomIdByBaseIndex = new Map<number, string>([[candidate.sharedIndex, sharedAtom.id]]);
   const newAtoms = newBaseIndices.map((baseIndex, index) => {
     const pointForAtom = candidate.points[baseIndex] ?? sharedAtom;
-    const id = nextAtomIds[index] ?? nextIndexedId("atom", molecule.atoms.map((atom) => atom.id));
+    const id = nextAtomIds[index] ?? nextIndexedId("atom", molecule.atoms.map((atom) => atom.id), reserved.atoms);
     atomIdByBaseIndex.set(baseIndex, id);
     return {
       id,
@@ -4676,9 +4701,9 @@ function attachNativeChairTemplateToAtom(
       formalCharge: 0
     } satisfies MoleculeAtom;
   });
-  const newBondIds = nextIndexedIds("bond", molecule.bonds.map((bond) => bond.id), candidate.points.length);
+  const newBondIds = nextIndexedIds("bond", molecule.bonds.map((bond) => bond.id), candidate.points.length, reserved.bonds);
   const newBonds = candidate.points.map((_, index) => ({
-    id: newBondIds[index] ?? nextIndexedId("bond", molecule.bonds.map((bond) => bond.id)),
+    id: newBondIds[index] ?? nextIndexedId("bond", molecule.bonds.map((bond) => bond.id), reserved.bonds),
     fromAtomId: atomIdByBaseIndex.get(index) ?? sharedAtom.id,
     toAtomId: atomIdByBaseIndex.get((index + 1) % candidate.points.length) ?? sharedAtom.id,
     order: "single"
@@ -9820,6 +9845,9 @@ export function nativeSingleBondToolAtPoint(
   options: NativeBondToolOptions = {},
   source?: NativeChainAnchor
 ): { document: ChemDraftDocument; refusal?: NativeAtomSproutRefusal } {
+  // New atom and bond ids in this edit also skip what the document's newer-version fields name.
+  const releasePartIdDocument = scopePartIdDocument(document);
+  try {
   // A click joins no two atoms: the hydrogen bond tool draws only by a drag from one atom to another.
   if (options.bondStyle === "hydrogen") {
     options.onRefusal?.(nativeHydrogenBondNeedsAtomsSentence);
@@ -9867,6 +9895,9 @@ export function nativeSingleBondToolAtPoint(
     ],
     { now: phase4Timestamp }
   ) };
+  } finally {
+    releasePartIdDocument();
+  }
 }
 
 export function applyFreeformSingleBondToolAtPoint(
@@ -9891,6 +9922,9 @@ export function nativeFreeformSingleBondToolAtPoint(
   point: PagePoint,
   options: NativeFreeformBondGrowthOptions = {}
 ): { document: ChemDraftDocument; refusal?: NativeAtomSproutRefusal } {
+  // New atom and bond ids in this edit also skip what the document's newer-version fields name.
+  const releasePartIdDocument = scopePartIdDocument(document);
+  try {
   const page = firstPage(document);
   const molecule = page.objects.find((object): object is MoleculeObject =>
     object.id === objectId && object.type === "molecule"
@@ -9970,6 +10004,9 @@ export function nativeFreeformSingleBondToolAtPoint(
     ],
     { now: phase4Timestamp }
   ) };
+  } finally {
+    releasePartIdDocument();
+  }
 }
 
 /**
@@ -11121,6 +11158,9 @@ export function nativeSingleBondHotkeyAtAtomTarget(
   target: NativeMoleculeDeleteTarget,
   plan?: NativeBondGrowthPlan
 ): NativeAtomSproutHotkeyResult {
+  // New atom and bond ids in this edit also skip what the document's newer-version fields name.
+  const releasePartIdDocument = scopePartIdDocument(document);
+  try {
   if (target.kind !== "atom") {
     return { document, refusal: "target-unavailable" };
   }
@@ -11168,6 +11208,9 @@ export function nativeSingleBondHotkeyAtAtomTarget(
     ],
     { now: phase4Timestamp }
   ) };
+  } finally {
+    releasePartIdDocument();
+  }
 }
 
 export function applyNativeCarbonylAtAtomTarget(
@@ -11184,6 +11227,9 @@ export function nativeCarbonylHotkeyAtAtomTarget(
   target: NativeMoleculeDeleteTarget,
   plan?: NativeBondGrowthPlan
 ): NativeAtomSproutHotkeyResult {
+  // New atom and bond ids in this edit also skip what the document's newer-version fields name.
+  const releasePartIdDocument = scopePartIdDocument(document);
+  try {
   if (target.kind !== "atom") {
     return { document, refusal: "target-unavailable" };
   }
@@ -11210,6 +11256,9 @@ export function nativeCarbonylHotkeyAtAtomTarget(
     ],
     { now: phase4Timestamp }
   ) };
+  } finally {
+    releasePartIdDocument();
+  }
 }
 
 /** ChemDraw-style numeric sprout hotkeys: what pressing 4/5/8/9/0 over an atom builds. */
@@ -11271,6 +11320,9 @@ export function nativeAtomSproutHotkeyTarget(
   kind: NativeAtomSproutKind,
   plan?: NativeBondGrowthPlan
 ): NativeAtomSproutHotkeyResult {
+  // New atom and bond ids in this edit also skip what the document's newer-version fields name.
+  const releasePartIdDocument = scopePartIdDocument(document);
+  try {
   if (target.kind !== "atom") {
     return { document, refusal: "target-unavailable" };
   }
@@ -11416,6 +11468,9 @@ export function nativeAtomSproutHotkeyTarget(
   return closure
     ? nativeCyclicClosurePatched(document, page, molecule, target, closure.id)
     : nativeSproutPatched(document, page, molecule, target.atomId, extendNativeCarbonGraph(molecule, target.atomId, nextPoint));
+  } finally {
+    releasePartIdDocument();
+  }
 }
 
 /** Close the cyclic-bond chain, preserving the requested graph even when it is invalid. */
@@ -11523,6 +11578,9 @@ export function nativeRingHotkeyAttachAtAtomTarget(
   templateId: NativeMoleculeTemplateId,
   plan?: NativeBondGrowthPlan
 ): NativeRingHotkeyResult {
+  // New atom and bond ids in this edit also skip what the document's newer-version fields name.
+  const releasePartIdDocument = scopePartIdDocument(document);
+  try {
   if (target.kind !== "atom") {
     return { document, refusal: "target-unavailable" };
   }
@@ -11561,6 +11619,9 @@ export function nativeRingHotkeyAttachAtAtomTarget(
     };
   }
   return nativeRingHotkeyPatched(document, page, molecule, attached);
+  } finally {
+    releasePartIdDocument();
+  }
 }
 
 /** Commit the requested ring graph; validation supplies badges without changing it. */
@@ -11589,6 +11650,9 @@ export function nativeRingHotkeyFuseAtBondTarget(
   target: NativeMoleculeDeleteTarget,
   templateId: NativeMoleculeTemplateId
 ): NativeRingHotkeyResult {
+  // New atom and bond ids in this edit also skip what the document's newer-version fields name.
+  const releasePartIdDocument = scopePartIdDocument(document);
+  try {
   if (target.kind !== "bond") {
     return { document, refusal: "target-unavailable" };
   }
@@ -11610,6 +11674,9 @@ export function nativeRingHotkeyFuseAtBondTarget(
   if ("refusal" in fused) return { document, refusal: fused.refusal };
   const patched = nativeRingHotkeyPatched(document, page, molecule, fused.molecule);
   return fused.fusionWarning ? { ...patched, fusionWarning: fused.fusionWarning } : patched;
+  } finally {
+    releasePartIdDocument();
+  }
 }
 
 function addChargeMarkAtPoint(
@@ -13970,15 +14037,17 @@ export function commitNativeAtomLabelTarget(
   // whichever side the open position puts its bond: a cyano label ("CN", "SCN") placed to the
   // left of its ring atom is still cyano, recorded so, and drawn turned ("NC", "NCS").
   const typedSide = nativeLabelReadingDependsOnBondSide(normalized) ? { atomId: atom.id, side: "left" as const } : undefined;
+  // The ids are numbered across the page, so they skip what every molecule on it reserves.
+  const pageReserved = pageMolecules.map(m => reservedPartIdsInDocument(document, m, { pageId: page.id, objectId: m.id }));
   const newAtom: MoleculeAtom = {
     ...nativeAtomWithElement({
-      id: nextIndexedIds("atom", pageMolecules.flatMap(m => m.atoms.map(a => a.id)), 1)[0]!,
+      id: nextIndexedIds("atom", pageMolecules.flatMap(m => m.atoms.map(a => a.id)), 1, new Set(pageReserved.flatMap(r => [...r.atoms])))[0]!,
       element: "C", formalCharge: 0, ...placement.newAtomPoint
     }, normalized, false, options.literal === true),
     ...(typedSide ? { labelBondSide: typedSide } : {})
   };
   const bond: MoleculeBond = {
-    id: nextIndexedIds("bond", pageMolecules.flatMap(m => m.bonds.map(b => b.id)), 1)[0]!,
+    id: nextIndexedIds("bond", pageMolecules.flatMap(m => m.bonds.map(b => b.id)), 1, new Set(pageReserved.flatMap(r => [...r.bonds])))[0]!,
     fromAtomId: atom.id, toAtomId: newAtom.id, order: "single"
   };
   // These maps are consumed by layout-engine's per-atom label style resolver. The
@@ -27601,9 +27670,9 @@ function nativeAtomPointIsTaken(molecule: MoleculeObject, point: PagePoint): boo
 }
 
 /** The carbon a bond tool adds at `point`, on the molecule's next free atom id. */
-function newNativeCarbon(molecule: MoleculeObject, point: PagePoint): MoleculeAtom {
+function newNativeCarbon(molecule: MoleculeObject, point: PagePoint, reserved = reservedForNewParts(molecule)): MoleculeAtom {
   return {
-    id: nextIndexedId("atom", molecule.atoms.map((atom) => atom.id)), element: "C", x: point.x, y: point.y, formalCharge: 0
+    id: nextIndexedId("atom", molecule.atoms.map((atom) => atom.id), reserved.atoms), element: "C", x: point.x, y: point.y, formalCharge: 0
   };
 }
 
@@ -27632,7 +27701,8 @@ function extendNativeCarbonGraph(
     return undefined;
   }
 
-  const newAtom = newNativeCarbon(molecule, newAtomPoint);
+  const reserved = reservedForNewParts(molecule);
+  const newAtom = newNativeCarbon(molecule, newAtomPoint, reserved);
   const atoms = [...molecule.atoms, newAtom];
   const [firstAtomId, secondAtomId] = fromNewAtom ? [newAtom.id, sourceAtomId] : [sourceAtomId, newAtom.id];
   const dativeEnds = options.bondStyle === "dative"
@@ -27640,7 +27710,7 @@ function extendNativeCarbonGraph(
   const bonds = [
     ...molecule.bonds,
     {
-      id: nextIndexedId("bond", molecule.bonds.map((bond) => bond.id)),
+      id: nextIndexedId("bond", molecule.bonds.map((bond) => bond.id), reserved.bonds),
       fromAtomId: dativeEnds?.donorAtomId ?? firstAtomId,
       toAtomId: dativeEnds?.acceptorAtomId ?? secondAtomId,
       order: "single" as const,
@@ -27706,8 +27776,9 @@ function appendNativeCarbonVertices(
 ): MoleculeObject | undefined {
   // Allocated up front. `nextIndexedId` rescans every existing id, so calling it per vertex is
   // quadratic in the molecule being extended — the same cost the batched refresh below avoids.
-  const atomIds = nextIndexedIds("atom", molecule.atoms.map((atom) => atom.id), vertices.length);
-  const bondIds = nextIndexedIds("bond", molecule.bonds.map((bond) => bond.id), vertices.length);
+  const reserved = reservedForNewParts(molecule);
+  const atomIds = nextIndexedIds("atom", molecule.atoms.map((atom) => atom.id), vertices.length, reserved.atoms);
+  const bondIds = nextIndexedIds("bond", molecule.bonds.map((bond) => bond.id), vertices.length, reserved.bonds);
   const atoms = [...molecule.atoms];
   const bonds = [...molecule.bonds];
   let attachAtomId = sourceAtomId;
@@ -27801,8 +27872,9 @@ function addCarbonylOxygenToAtom(
     return undefined;
   }
 
+  const reserved = reservedForNewParts(molecule);
   const oxygenAtom: MoleculeAtom = {
-    id: nextIndexedId("atom", molecule.atoms.map((atom) => atom.id)),
+    id: nextIndexedId("atom", molecule.atoms.map((atom) => atom.id), reserved.atoms),
     element: "O",
     x: 0,
     y: 0,
@@ -27823,7 +27895,7 @@ function addCarbonylOxygenToAtom(
     y: oxygenPoint.y
   };
   const newBond: MoleculeBond = {
-    id: nextIndexedId("bond", molecule.bonds.map((bond) => bond.id)),
+    id: nextIndexedId("bond", molecule.bonds.map((bond) => bond.id), reserved.bonds),
     fromAtomId: sourceAtomId,
     toAtomId: newAtom.id,
     order: "double"
@@ -27927,8 +27999,17 @@ function mergeNativeMoleculeObjects(
 function mergedNativeGraph(host: MoleculeObject, absorbed: MoleculeObject): {
   atoms: MoleculeAtom[]; bonds: MoleculeBond[]; atomIdMap: ReadonlyMap<string, string>; bondIdMap: ReadonlyMap<string, string>;
 } {
-  const atomIds = nextIndexedIds("atom", host.atoms.map((atom) => atom.id), absorbed.atoms.length);
-  const bondIds = nextIndexedIds("bond", host.bonds.map((bond) => bond.id), absorbed.bonds.length);
+  // Neither molecule's records may pass to a joined part: skip what the host reserves and what the absorbed one reserves
+  // beyond its own atoms and bonds. Those follow the join through the id maps, with the records kept for them, so their
+  // old numbers are free; a record naming any other id stays where it is and its number stays taken.
+  const reserved = reservedForNewParts(host);
+  const absorbedReserved = reservedForNewParts(absorbed);
+  const absorbedAtomIds = new Set(absorbed.atoms.map((atom) => atom.id));
+  const absorbedBondIds = new Set(absorbed.bonds.map((bond) => bond.id));
+  absorbedReserved.atoms.forEach((id) => { if (!absorbedAtomIds.has(id)) reserved.atoms.add(id); });
+  absorbedReserved.bonds.forEach((id) => { if (!absorbedBondIds.has(id)) reserved.bonds.add(id); });
+  const atomIds = nextIndexedIds("atom", host.atoms.map((atom) => atom.id), absorbed.atoms.length, reserved.atoms);
+  const bondIds = nextIndexedIds("bond", host.bonds.map((bond) => bond.id), absorbed.bonds.length, reserved.bonds);
   const atomIdMap = new Map(absorbed.atoms.map((atom, index) => [atom.id, atomIds[index]!]));
   const bondIdMap = new Map(absorbed.bonds.map((bond, index) => [bond.id, bondIds[index]!]));
   return {
@@ -28197,7 +28278,7 @@ function connectNativeCarbonAtoms(
   const hydrogen = options.bondStyle === "hydrogen";
   const dativeEnds = options.bondStyle === "dative" ? nativeDativeEnds(molecule, sourceAtomId, targetAtomId) : undefined;
   const drawn: MoleculeBond = {
-    id: nextIndexedId("bond", molecule.bonds.map((bond) => bond.id)),
+    id: nextIndexedId("bond", molecule.bonds.map((bond) => bond.id), reservedForNewParts(molecule).bonds),
     fromAtomId: dativeEnds?.donorAtomId ?? sourceAtomId,
     toAtomId: dativeEnds?.acceptorAtomId ?? targetAtomId,
     order: hydrogen ? "hydrogen" as const : "single" as const,
@@ -29081,32 +29162,30 @@ function atomDegreeMap(
   return degrees;
 }
 
-function nextIndexedId(prefix: string, ids: readonly string[]): string {
-  const existing = new Set(ids);
-  let index = ids.length + 1;
-  let id = `${prefix}_${String(index).padStart(3, "0")}`;
-  while (existing.has(id)) {
-    index += 1;
-    id = `${prefix}_${String(index).padStart(3, "0")}`;
-  }
-  return id;
+/**
+ * The document an edit runs in, while one runs (see {@link scopePartIdDocument}), so that a new atom or bond also skips
+ * the ids the document's newer-version fields name. Without one, only what the molecule itself holds is reserved.
+ */
+let partIdDocument: ChemDraftDocument | undefined;
+
+/** Makes `document` the one new atom and bond ids are numbered against until the returned function is called. */
+function scopePartIdDocument(document: ChemDraftDocument): () => void {
+  const before = partIdDocument;
+  partIdDocument = document;
+  return () => { partIdDocument = before; };
 }
 
-function nextIndexedIds(prefix: string, ids: readonly string[], count: number): string[] {
-  const existing = new Set(ids);
-  const nextIds: string[] = [];
-  let index = ids.length + 1;
+/** Every atom and bond id of `molecule` that no new part may take: see `reservedPartIds` in chem-core. */
+function reservedForNewParts(molecule: MoleculeObject): ReservedPartIds {
+  return partIdDocument ? reservedPartIdsInDocument(partIdDocument, molecule) : reservedPartIds(molecule);
+}
 
-  while (nextIds.length < count) {
-    const id = `${prefix}_${String(index).padStart(3, "0")}`;
-    index += 1;
-    if (!existing.has(id)) {
-      existing.add(id);
-      nextIds.push(id);
-    }
-  }
+function nextIndexedId(prefix: string, ids: readonly string[], reserved?: ReadonlySet<string>): string {
+  return nextFreePartId(prefix, ids, reserved);
+}
 
-  return nextIds;
+function nextIndexedIds(prefix: string, ids: readonly string[], count: number, reserved?: ReadonlySet<string>): string[] {
+  return nextFreePartIds(prefix, ids, count, reserved);
 }
 
 function angularDistance(left: number, right: number): number {
