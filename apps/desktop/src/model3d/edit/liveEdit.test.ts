@@ -104,6 +104,8 @@ class FakeWindow {
   throwWith?: string;
   /** What the window's own steps make of the final document before the edit's check sees it. */
   tweak?: (final: ChemDraftDocument) => ChemDraftDocument;
+  /** While set, the model's own records wait, as the Workshop puts them off while a gesture is held. */
+  putOff?: { record: Model3dRecordV1; label: string }[];
   constructor(public doc: ChemDraftDocument) {}
   object(id = "m") {
     return this.doc.pages[0]!.objects.find(object => object.id === id)!;
@@ -113,7 +115,14 @@ class FakeWindow {
   }
   /** The live model's own record, stored as the Workshop stores it. */
   store(record: Model3dRecordV1, label: string) {
+    if (this.putOff) return void this.putOff.push({ record, label });
     this.write(replaced(this.doc, withModel3d(this.molecule(), record)), label);
+  }
+  /** What was put off is stored now. */
+  flush() {
+    const waiting = this.putOff!;
+    this.putOff = undefined;
+    for (const { record, label } of waiting) this.store(record, label);
   }
   commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, _structure: boolean,
     check: (final: ChemDraftDocument) => void): boolean {
@@ -193,14 +202,15 @@ async function setup(options: Setup = {}) {
   expect(readModel3d(w.molecule()).status).toBe("current");
   const { tools, fakes } = fakeTools();
   let host!: LiveModel3dEditHost;
-  live.setEditor(given => {
+  const editor = (given: LiveModel3dEditHost) => {
     host = given;
     return new LiveEdit3d(given, { tools, document: () => w.doc, commit: (...args) => w.commit(...args) });
-  });
+  };
+  live.setEditor(editor);
   time.frame();
   stub.closeCalls.length = stub.moveCalls.length = stub.growCalls.length = 0;
   stub.closeRing = stub.moveAtom = stub.growCarbon = undefined;
-  return { w, live, time, drawing, sessions, statuses, tools, fakes, host };
+  return { w, live, time, drawing, sessions, statuses, tools, fakes, host, editor };
 }
 type T = Awaited<ReturnType<typeof setup>>;
 
@@ -621,6 +631,197 @@ describe("the 3D editing try-out's editor", () => {
     expect(adds(t)).toBe(0);
     expect(stub.growCalls).toHaveLength(0);
   }, 60_000);
+
+  describe("a click that waits while the model stores its own record", () => {
+    /** An atom pulled with the Select tool and let go; the Bond tool is chosen while the released model settles. */
+    async function pullThenBond(t: T): Promise<FakeSession> {
+      t.live.setEditor(undefined);
+      const at = atom(t, 0);
+      expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      t.live.move(pointer(at.x + 15, at.y));
+      const session = t.sessions.at(-1)!;
+      expect(session.frame(0.15)).toBe(true);
+      expect(t.live.release(1)).toBe(true);
+      expect(session.state.phase).toBe("settling");
+      t.live.setEditor(t.editor);
+      t.time.frame();
+      return session;
+    }
+
+    /** The one carbon the click on atom `id` adds, grown from the pull as stored (`pulled`), which Undo gives back. */
+    async function addsOnPulled(t: T, pulled: ChemDraftDocument, id: string) {
+      await until(t, () => adds(t) === 1);
+      t.w.sync();
+      await idle(t);
+      expect(stub.growCalls).toHaveLength(1);
+      const stored = pulled.pages[0]!.objects.find(object => object.id === "m") as MoleculeObject;
+      const read = readModel3d(stored);
+      if (read.status !== "current") throw new Error("no record");
+      expect(stub.growCalls[0]!.molecule).toBe(stored);
+      stub.growCalls[0]!.shape.drawn.forEach((value, i) => expect(value).toBeCloseTo(read.model.coords3d[i]!, 3));
+      expect(bondTo(t)).toEqual([t.w.molecule().atoms.at(-1)!.id, id]);
+      t.w.undo();
+      expect(t.w.doc).toBe(pulled);
+    }
+
+    it.each(["let go before the pull is stored", "still down when the pull is stored"] as const)(
+      "runs once, on the stored shape: the button %s", async when => {
+        const t = await setup();
+        const session = await pullThenBond(t);
+        const at = atom(t, 2);
+        expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+        if (when === "let go before the pull is stored") t.live.release(1, false, pointer(at.x, at.y));
+        expect(session.answer()).toBe(true);
+        expect(t.w.labels.at(-1)).toBe("Pull atom in 3D");
+        const pulled = t.w.doc;
+        // The page has not drawn the stored pull yet: nothing starts from the molecule without it.
+        await idle(t, 5);
+        expect(stub.growCalls).toHaveLength(0);
+        t.w.sync();
+        if (when === "still down when the pull is stored") t.live.release(1, false, pointer(at.x, at.y));
+        await addsOnPulled(t, pulled, "c");
+      }, 60_000);
+
+    it.each(["let go before the pull is handed out", "let go after it, before it is stored"] as const)(
+      "runs once when the window puts the store off: the button %s", async when => {
+        const t = await setup();
+        const session = await pullThenBond(t);
+        const at = atom(t, 2);
+        expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+        if (when === "let go before the pull is handed out") t.live.release(1, false, pointer(at.x, at.y));
+        const before = t.w.doc;
+        t.w.putOff = [];
+        expect(session.answer()).toBe(true);
+        expect(t.w.doc).toBe(before);
+        if (when === "let go after it, before it is stored") t.live.release(1, false, pointer(at.x, at.y));
+        await idle(t, 5);
+        expect(stub.growCalls).toHaveLength(0);
+        t.w.flush();
+        const pulled = t.w.doc;
+        t.w.sync();
+        await addsOnPulled(t, pulled, "c");
+      }, 60_000);
+
+    it("keeps two clicks, each run in turn", async () => {
+      const t = await setup();
+      const session = await pullThenBond(t);
+      click(t, 0);
+      click(t, 2);
+      expect(session.answer()).toBe(true);
+      t.w.sync();
+      await until(t, () => adds(t) === 1);
+      t.w.sync();
+      await until(t, () => adds(t) === 2);
+      t.w.sync();
+      await idle(t);
+      expect(adds(t)).toBe(2);
+      expect(stub.growCalls.map(call => call.atomId)).toEqual(["a", "c"]);
+      expect(t.w.molecule().atoms).toHaveLength(5);
+    }, 60_000);
+
+    it("keeps the click when a drag, refused while the pull settles, is still held at the store", async () => {
+      const t = await setup();
+      const session = await pullThenBond(t);
+      click(t, 2);
+      const at = atom(t, 1);
+      expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      t.live.move(pointer(at.x + 10, at.y));
+      expect(session.answer()).toBe(true);
+      t.w.sync();
+      t.live.release(1, false, pointer(at.x + 10, at.y));
+      await until(t, () => adds(t) === 1);
+      expect(stub.growCalls[0]!.atomId).toBe("c");
+      expect(stub.moveCalls).toHaveLength(0);
+    }, 60_000);
+
+    it("drops a drag under way when the put off pull is stored, as at any change of its shape", async () => {
+      const t = await setup();
+      const session = await pullThenBond(t);
+      t.w.putOff = [];
+      expect(session.answer()).toBe(true);
+      t.time.frame(300);
+      const at = atom(t, 1);
+      expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      t.live.move(pointer(at.x + 30, at.y));
+      t.time.frame();
+      expect(atom(t, 1).x).toBeCloseTo(at.x + 30, 3);
+      t.w.flush();
+      t.w.sync();
+      t.time.frame();
+      // The atom is back where the stored shape has it, before the pointer is let go.
+      expect(Math.abs(atom(t, 1).x - at.x)).toBeLessThan(10);
+      t.live.release(1, false, pointer(at.x + 30, at.y));
+      await idle(t);
+      expect(stub.moveCalls).toHaveLength(0);
+    }, 60_000);
+
+    it("keeps a click whose own press stores a turn made while an edit's shape settled", async () => {
+      const t = await setup();
+      await landForeign(t);
+      await settle();
+      t.time.frame();
+      t.time.frame(300);
+      expect(t.sessions.at(-1)!.calls).toContain("optimize");
+      // A turn during the settle: its record waits for the shape to come to rest, which the next press brings.
+      const from = atom(t, 1);
+      expect(t.live.press({ ...pointer(from.x, from.y), altKey: true })).toBe("held");
+      t.live.move({ ...pointer(from.x + 25, from.y + 10), altKey: true });
+      t.live.release(1);
+      t.time.frame();
+      expect(t.w.labels).not.toContain("Turn 3D model");
+      click(t, 0);
+      expect(t.w.labels.at(-1)).toBe("Turn 3D model");
+      t.w.sync();
+      await until(t, () => adds(t) === 1);
+      expect(stub.growCalls[0]!.atomId).toBe("a");
+    }, 60_000);
+
+    it.each([
+      "Undo after the page drew the pull", "Undo before the page drew the pull", "another object's change after the pull",
+      "another object's change stored with the put off pull", "another object's change before the pull", "Esc", "another tool"
+    ] as const)("is dropped by %s", async end => {
+      const other = chain(2, 300, "n");
+      const t = await setup({ others: [other] });
+      const session = await pullThenBond(t);
+      click(t, 2);
+      const move = () => t.w.write(replaced(t.w.doc, { ...other, x: 310 }), "Move");
+      if (end === "another object's change before the pull") {
+        move();
+        t.w.sync();
+      } else if (end === "Esc") {
+        expect(t.live.escape()).toBe(true);
+      } else if (end === "another tool") {
+        t.live.setEditor(undefined);
+      } else if (end === "another object's change stored with the put off pull") {
+        t.w.putOff = [];
+      }
+      expect(session.answer()).toBe(true);
+      if (end === "Undo after the page drew the pull") {
+        t.w.sync();
+        t.w.undo();
+      } else if (end === "Undo before the page drew the pull") {
+        t.w.undo();
+      } else if (end === "another object's change after the pull") {
+        t.w.sync();
+        move();
+      } else if (end === "another object's change stored with the put off pull") {
+        // The gesture's own change lands first, then the record that waited for it; the page draws both at once.
+        const waiting = t.w.putOff!;
+        t.w.putOff = undefined;
+        move();
+        for (const { record, label } of waiting) t.w.store(record, label);
+      }
+      t.w.sync();
+      await idle(t);
+      expect(stub.growCalls).toHaveLength(0);
+      expect(adds(t)).toBe(0);
+      // Nothing is left waiting: the next click is stored.
+      if (end === "another tool") t.live.setEditor(t.editor);
+      t.time.frame();
+      click(t, 0);
+      await until(t, () => adds(t) === 1);
+    }, 60_000);
+  });
 
   it("settles on only in the opening a landing asked for, never in a later one (finding 8)", async () => {
     let gate: Promise<void> | undefined;

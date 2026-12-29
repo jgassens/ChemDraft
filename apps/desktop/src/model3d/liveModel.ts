@@ -190,6 +190,10 @@ export interface LiveModel3dHit { atomId: string; hydrogen?: number; frame: { la
 /** What the live model lets an editor (the 3D editing try-out, `edit/liveEdit.ts`) see and do. */
 export interface LiveModel3dEditHost {
   molecule(): MoleculeObject;
+  /** The newest record this model handed out, while it is not back in its molecule. */
+  unsaved(): Model3dReadonly<Model3dRecordV1> | undefined;
+  /** `molecule` holds that record, on the atoms and bonds of `molecule()`. */
+  savedIn(molecule: MoleculeObject): boolean;
   /** Undefined while the model opens, closes, is held, pulled or settles on the screen. */
   atRest(): LiveModel3dAtRest | undefined;
   /** Ends a settle on the screen (and its ease) where it is, so that an edit starts from what is shown. */
@@ -501,15 +505,14 @@ export class LiveModel3d {
   /** The molecule as it is now (after an edit, undo or redo). Never produces a record. */
   update(molecule: MoleculeObject): void {
     if (this.disposed || molecule === this.molecule) return;
+    // For an editor: only this model's own record came back, on the same atoms and bonds.
+    const own = this.editor !== undefined && this.cameBack(molecule, this.pending);
     const before = this.molecule;
     this.molecule = molecule;
     // A new shape has no record yet to carry it with the drawing: it is moved, turned and scaled here.
     if (this.model && this.opensFresh) this.rebase(this.model, before, molecule);
     const read = readModel3d(molecule);
-    // For an editor: only this model's own record came back, on the same atoms and bonds.
     const shape = this.model?.shape;
-    const own = this.editor !== undefined && read.status === "current" && this.pending.some(entry => sameRecord(entry, read.model)) &&
-      JSON.stringify([before.atoms, before.bonds]) === JSON.stringify([molecule.atoms, molecule.bonds]);
     if (read.status === "current") {
       this.readBack(read.model);
     } else if (read.status === "none" && this.pending.length > 0 && !this.lastSeen && this.committed &&
@@ -524,6 +527,13 @@ export class LiveModel3d {
     this.editor?.moleculeChanged(landed, own && this.model?.shape === shape);
     this.requestDraw();
     this.report();
+  }
+
+  /** `molecule` holds one of `records`, on the same atoms and bonds as the molecule here. */
+  private cameBack(molecule: MoleculeObject, records: readonly Model3dReadonly<Model3dRecordV1>[]): boolean {
+    const read = readModel3d(molecule);
+    return read.status === "current" && records.some(entry => sameRecord(entry, read.model)) &&
+      JSON.stringify([this.molecule.atoms, this.molecule.bonds]) === JSON.stringify([molecule.atoms, molecule.bonds]);
   }
 
   /** The tab's document may have changed: an editor drops what belonged to the document before. */
@@ -549,6 +559,8 @@ export class LiveModel3d {
   private editHost(): LiveModel3dEditHost {
     return {
       molecule: () => this.molecule,
+      unsaved: () => this.pending.at(-1),
+      savedIn: molecule => this.cameBack(molecule, this.pending.slice(-1)),
       atRest: () => this.atRest(),
       stopSettling: () => {
         // A settle asked of a session still opening ends here too: it would start under the press or the edit.
@@ -1584,6 +1596,8 @@ export class LiveModel3d {
     this.pending.push(record);
     this.restIsCommitted = this.restMatches();
     this.owner.record(record, label);
+    // An editor sees its own save at once (unless the window put it off), so an Undo right after is not taken for it.
+    this.editor?.documentChanged();
   }
 
   private recordOf(model: ModelState): Model3dRecordV1 {
