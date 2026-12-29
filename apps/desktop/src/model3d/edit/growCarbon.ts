@@ -21,8 +21,9 @@ import {
 } from "./editEngine";
 import {
   add, at, bondLength, bondsAway, bondsAwayWithin, bondThroughRing, cross, dihedral, dist, ringThrough, soundShape, sub, turnableBonds, turnSearch,
-  unit, VDW, type EditGraph, type TurnableBond, type Vec3
+  unit, VDW, withoutDativeToZinc, type EditGraph, type TurnableBond, type Vec3
 } from "./geometry";
+import { zincAtomRefusal, zincChange } from "./zincEdit";
 
 /** Milliseconds: the flat place, the 3D place with hydrogens, the start's checks, the engine's acceptance, the settle and its checks. */
 export interface EditTimes { flat?: number; shape?: number; checks?: number; engineOpen?: number; settle?: number; settledChecks?: number }
@@ -77,6 +78,8 @@ export function editedAtomRefusal(molecule: MoleculeObject, engine: EngineMolecu
   const atom = molecule.atoms[index]!;
   const name = `${atom.element}${index + 1}`;
   if (molecule.rotation) return "a tilted drawing can't be edited in 3D yet";
+  const zinc = zincAtomRefusal(molecule, atom.id);
+  if (zinc) return zinc;
   if (engine.standIns.includes(index) || atom.labelLiteral || atom.labelAsGroup) return `${name} is a typed label`;
   if (atom.formalCharge) return `${name} has a charge`;
   if (atom.hydrogenCount !== undefined) return `${name} has a stated hydrogen count`;
@@ -351,11 +354,12 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
     // and not at all when none may have a side: each ends in a lone O or S (a carbonyl) or lies in a ring of fewer than
     // eight. Unread, no side may come or go.
     const ids = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
-    const lone = (i: number) => ["O", "S"].includes(before.graph.elements[i]!) && before.graph.neighbors[i]!.length === 1;
+    const read = withoutDativeToZinc(before.graph);
+    const lone = (i: number) => ["O", "S"].includes(read.elements[i]!) && read.neighbors[i]!.length === 1;
     const doubles = molecule.bonds.some(bond => {
       if (bond.order !== "double") return false;
       const [a, b] = [ids.get(bond.fromAtomId)!, ids.get(bond.toAtomId)!];
-      const ring = ringThrough(before.graph, a, b).length;
+      const ring = ringThrough(read, a, b).length;
       return !lone(a) && !lone(b) && (ring === 0 || ring >= 8);
     });
     let grownDoubles: { could: ReadonlySet<string>; can: ReadonlySet<string> } | undefined;
@@ -438,16 +442,21 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
 
     // The gate is passed: the bond is taken. Chemistry is checked on every shape kept; room and strain are not.
     taken = true;
-    const right = (full: Float64Array) => usableShape(after.graph, full) && !(strict(full.slice(0, drawn.length)) ?? sides(full) ?? bondThroughRing(after.graph, full));
+    const zinc = (full: Float64Array) => zincChange(after.graph, full, opening, n);
+    const right = (full: Float64Array) => usableShape(after.graph, full) &&
+      !(strict(full.slice(0, drawn.length)) ?? sides(full) ?? zinc(full) ?? bondThroughRing(after.graph, full));
     const methylAtoms = new Set([n, ...parents.flatMap((parent, h) => parent === n ? [n + 1 + h] : [])]);
     let relieved: Float64Array | undefined;
     const kept3 = await settleAndKeep({
       tools, after, plain, time, settle: input.settle === true, timer, right,
       onStart: begin => input.onStart?.({ molecule: grown, shape: split(begin, n + 1, parents), newAtomId }),
-      threaded: full => bondThroughRing(after.graph, full, new Set([index, ...methylAtoms])) !== undefined,
+      threaded: full => (zinc(full) ?? bondThroughRing(after.graph, full, new Set([index, ...methylAtoms]))) !== undefined,
       relief: () => relieved ??= relievedStart(after.graph, plain, index, n, methylAtoms, performance.now() + Math.min(100, time.left() / 4))
     });
     if (!kept3) return refused("the edit was canceled");
+    // Never stored, not even as the start that is kept when the engine fails: an atom as near the zinc as a partner.
+    const changed = zinc(kept3.keep);
+    if (changed) return refused(changed);
     return {
       status: "grown", molecule: grown, shape: split(kept3.shown ?? plain, n + 1, parents), newAtomId, resting: kept3.resting,
       settleOn: kept3.clean && !kept3.resting, times,
@@ -490,7 +499,7 @@ export interface KeepInput {
   mend?: (full: Float64Array) => Float64Array;
   /** The engine accepted the start: the page shows it. What this throws is a defect, never a reason. */
   onStart: (begin: Float64Array) => void;
-  /** A start that may not be settled as it is (growCarbon: the new bond through a ring), and the one tried first then. */
+  /** A start that may not be settled as it is (the new bond through a ring, an atom too near the zinc), and the one tried first then. */
   threaded?: (full: Float64Array) => boolean;
   relief?: () => Float64Array;
   /** The kept shape is strained in a way `soundShape` can't see: it is noted as tight. */

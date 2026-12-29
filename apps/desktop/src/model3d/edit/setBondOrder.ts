@@ -19,7 +19,7 @@ import {
   type EditShape, type EditTools, type EngineMolecule, type Refusal
 } from "./editEngine";
 import { newAxis, openingEngine, transRing } from "./editInput";
-import { at, bondThroughRing, editGraph, onOnePoint, orderOf, protectedAxis, ringThrough, sideOf, sub, unit, type EditGraph, type Vec3 } from "./geometry";
+import { at, bondThroughRing, editGraph, onOnePoint, orderOf, protectedAxis, ringThrough, sideOf, sub, unit, withoutDativeToZinc, type EditGraph, type Vec3 } from "./geometry";
 import { checkedEdit, editTimer, settleAndKeep, usableShape, type EditTimes, type GrowNote } from "./growCarbon";
 import { doubleBondRuns, ledgerChange, rowsEnded, runRow, sides } from "./ledger";
 import { mirroredOver, type Referred } from "./mirror";
@@ -28,6 +28,7 @@ import {
   hydrogensApart, inLine, loweredHeavy, loweredShape, openPlaces, planeBeyond, raisedShape, ringBent, ringTwisted, shownSide, squaredRuns, staggered, STRAIGHT_RING, TRANS_RING,
   type BondOrderValue, type OrderShapeInput, type SideSign
 } from "./setBondOrderShape";
+import { ZINC_HYDROGEN, zincBondRefusal, zincChange } from "./zincEdit";
 
 export { mirrorProblem } from "./mirror";
 export type { BondOrderValue } from "./setBondOrderShape";
@@ -98,6 +99,8 @@ function openBond(molecule: MoleculeObject, shape: EditShape, bondId: string): B
   if (isDativeBond(bond)) return refused("a dative bond can't change its order in 3D");
   if (!linesOf(bond.order)) return refused(`a bond stored as ${bond.order} can't change its order in 3D`);
   const [a, b] = [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
+  const zinc = zincBondRefusal(engine.graph, a, b);
+  if (zinc) return refused(zinc);
   for (const i of [a, b]) {
     const atom = molecule.atoms[i]!;
     const name = `${atom.element}${i + 1}`;
@@ -161,6 +164,8 @@ function fitting(molecule: MoleculeObject, shape: EditShape, { bond, a, b, engin
   if ("status" in drawn) return drawn;
   const [was, now] = [drawnHydrogenCounts(molecule), drawnHydrogenCounts(drawn)];
   const wrong = [a, b].find(i => now[i] === undefined || now[i] !== was[i]! - lines);
+  // A nitrogen on the zinc that comes to stand between two double bonds is drawn without its hydrogen.
+  if (engine.graph.zincs && wrong === undefined && now.some((count, i) => i !== a && i !== b && count !== was[i])) return refused(ZINC_HYDROGEN);
   return wrong === undefined ? drawn : refused(`${name(wrong)} would not have the right number of hydrogens`);
 }
 
@@ -230,8 +235,10 @@ function newSide(molecule: MoleculeObject, shape: EditShape, { bond, a, b, left,
   const ring = ringThrough(engine.graph, a, b);
   if (!ring.length) return model && drawing ? { side: model, mirror: model !== drawing } : { mirror: false };
   // What counts for a small ring is how its own atoms stand, whatever bigger branch hangs on an end.
-  const own = [left, right].filter(([first]) => !ring.includes(first!)).length % 2 ? -1 : 1;
-  if (model && model * own === -1 && ring.length <= TRANS_RING) return refused(RING_TRANS);
+  // One that only a dative bond to zinc closes is as small as it is by its shape alone.
+  const closed = ringThrough(withoutDativeToZinc(engine.graph), a, b);
+  const own = [left, right].filter(([first]) => !closed.includes(first!)).length % 2 ? -1 : 1;
+  if (model && model * own === -1 && closed.length && closed.length <= TRANS_RING) return refused(RING_TRANS);
   if (model && model !== drawing) return refused(RING_SIDE);
   return { ...(model ? { side: model } : {}), mirror: false };
 }
@@ -354,7 +361,7 @@ async function orderDrawing(
       reading = await read(after);
     }
     const stated = reading.doubles.has(bond.id);
-    if (sided && side && !stated && !ringThrough(engine.graph, open.a, open.b).length) return final(undefined);
+    if (sided && side && !stated && !ringThrough(withoutDativeToZinc(engine.graph), open.a, open.b).length) return final(undefined);
     if (sided && stated !== (side !== undefined)) return refused(NEW_SIDE_UNSEEN);
     const declared: DeclaredChange = { addedCarbons: [], addedBonds: [], changedBond: { id: bond.id, order, either, marksGone, ...(opened.length ? { opened } : {}) } };
     const seen = new Set([...can].filter(id => could.has(id) || !after.bonds.some(each => each.id === id && each.stereo === "either")));
@@ -449,13 +456,14 @@ export async function setBondOrder(input: SetBondOrderInput): Promise<SetBondOrd
     timer.lap("checks");
 
     taken = true;
+    const zinc = (full: Float64Array) => zincChange(after.graph, full, opening, n);
     const already = bondThroughRing(before.graph, opening) !== undefined;
     let unturned: Float64Array | undefined;
-    const threaded = (full: Float64Array) => !already && bondThroughRing(after.graph, full) !== undefined;
+    const threaded = (full: Float64Array) => (zinc(full) ?? (already ? undefined : bondThroughRing(after.graph, full))) !== undefined;
     const shown = await settleAndKeep({
       tools, after, plain, time, settle: input.settle === true, timer,
       // A new double bond in a ring is kept cis or not at all: its start, which stands, may be bent, and says so (the note).
-      right: full => usableShape(after.graph, full) && !onOnePoint(full) && !(wrong(full) ?? bondThroughRing(after.graph, full)) &&
+      right: full => usableShape(after.graph, full) && !onOnePoint(full) && !(wrong(full) ?? zinc(full) ?? bondThroughRing(after.graph, full)) &&
         !(order === "double" && ringBent(after.graph, full, a, b)),
       ...(long.length ? { mend: full => squaredRuns(after.graph, long, plain, full) } : {}),
       strained: full => order === "double" && ringTwisted(after.graph, full, a, b),
@@ -470,6 +478,9 @@ export async function setBondOrder(input: SetBondOrderInput): Promise<SetBondOrd
       }
     });
     if (!shown) return refused("the edit was canceled");
+    // As with a new carbon: never stored with an atom as near the zinc as a partner.
+    const zincProblem = zinc(shown.keep);
+    if (zincProblem) return refused(zincProblem);
     return {
       status: "set", molecule: changed, order, ...(said ? { side: said } : {}), shape: split(shown.shown ?? plain, n, parents),
       ...(input.settle ? { settled: split(shown.keep, n, parents) } : {}), resting: shown.resting, settleOn: shown.clean && !shown.resting,

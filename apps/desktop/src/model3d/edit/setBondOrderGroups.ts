@@ -5,6 +5,7 @@
  */
 import type { MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
+import { withoutZincDativeBonds } from "../zinc";
 import { atomClasses, editGraph, ringThrough, type EditGraph } from "./geometry";
 import { doubleBondRuns } from "./ledger";
 import { STRAIGHT_RING } from "./setBondOrderShape";
@@ -16,7 +17,8 @@ const MARKS = ["wedge", "hashed"];
 /**
  * A molecule's graph with every hydrogen as an atom, drawn or not, and each atom's class: equal groups are in one class.
  * With `stereo`, an atom that holds a stated center (the narrow end of a wedge or hashed bond) or a stated double bond is
- * told from every other: such groups may differ in their stereo whatever their atoms are.
+ * told from every other: such groups may differ in their stereo whatever their atoms are. The dative bonds to zinc are left
+ * out, as RDKit reads the drawing (`drawingStereo.ts`).
  */
 export function classedGraph(molecule: MoleculeObject, stereo = false): Classed {
   const own = ({ element, formalCharge, isotope, markRadicals }: Partial<MoleculeObject["atoms"][number]>) =>
@@ -24,7 +26,7 @@ export function classedGraph(molecule: MoleculeObject, stereo = false): Classed 
   const parents = drawnHydrogenCounts(molecule).flatMap((count, i) => Array<number>(count ?? 0).fill(i));
   const index = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
   const graph = editGraph([...molecule.atoms.map(atom => atom.element), ...parents.map(() => "H")], [
-    ...molecule.bonds.filter(bond => bond.order !== "hydrogen").map(bond => ({ a: index.get(bond.fromAtomId)!, b: index.get(bond.toAtomId)!, order: bond.order })),
+    ...withoutZincDativeBonds(molecule).bonds.filter(bond => bond.order !== "hydrogen").map(bond => ({ a: index.get(bond.fromAtomId)!, b: index.get(bond.toAtomId)!, order: bond.order })),
     ...parents.map((a, h) => ({ a, b: molecule.atoms.length + h, order: "single" }))
   ]);
   const seeds = [...molecule.atoms.map(own), ...parents.map(() => own({ element: "H" }))];

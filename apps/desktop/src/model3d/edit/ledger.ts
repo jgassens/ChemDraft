@@ -19,9 +19,12 @@ function projection(shape: ArrayLike<number>, a: number, b: number, p: number, q
 
 function centerKind(graph: EditGraph, i: number): "center" | "nitrogen" | undefined {
   const neighbors = graph.neighbors[i]!;
+  // Zinc's partners are held by `zincChange`, and a nitrogen's third bond, to zinc, gives it no side of its own.
+  if (graph.zincs?.includes(i)) return;
   if (neighbors.length === 4) return "center";
   if (neighbors.length !== 3) return;
   const element = graph.elements[i]!;
+  if (graph.zincs && element === "N" && neighbors.some(n => graph.zincs!.includes(n))) return;
   if (element !== "N") return ["S", "Se", "P", "As", "Sb"].includes(element) ? "center" : undefined;
 
   // A flat intermediate must not hide a small-ring inversion across two edits.

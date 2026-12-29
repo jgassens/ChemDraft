@@ -9,6 +9,7 @@ import { openAtomPull } from "../../atomPull/atomPullController";
 import { openingEngine } from "./editInput";
 import { budget, checkTime, drawingCheck, engineShape, failure, split, stereoChange, whole, type Budget, type EditShape, type EditTools } from "./editEngine";
 import { at, bondsAway, norm, soundShape, sub, turnableBonds, turnSearch, type Vec3 } from "./geometry";
+import { zincChange } from "./zincEdit";
 
 /** How far the far half of the molecule may move for a shape to count as leaving the rest where it was. */
 export const REST_LIMIT_ANGSTROM = 0.5;
@@ -62,7 +63,8 @@ export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
     const n = molecule.atoms.length;
     const rest = farHalf(bondsAway(graph, index).slice(0, n));
     const judged = (settled: Float64Array): Omit<MoveCandidate, "name" | "ms"> => {
-      const refusal = strict(settled.slice(0, 3 * n)) ?? soundShape(graph, settled) ?? stereoChange(engine, full, settled);
+      const refusal = strict(settled.slice(0, 3 * n)) ?? soundShape(graph, settled) ?? zincChange(graph, settled, full, n) ??
+        stereoChange(engine, full, settled);
       if (refusal) return { refusal };
       const restMoved = Math.max(...rest.map(i => norm(sub(at(settled, i), at(full, i)))));
       return { distance: norm(sub(at(settled, index), release)), restMoved, shape: split(settled, n, shape.hydrogenParents) };

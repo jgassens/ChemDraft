@@ -12,6 +12,7 @@ import { assertPullableAtoms, atomPullEngineInput, atomPullStandIns, coordsByAto
 import { bounded, DeadlinePassed, EngineLink } from "../../atomPull/engineLink";
 import type { HydrogenPlacement } from "../../chemistry3d/hydrogens";
 import { createDefaultEngine3dTransport, engine3dCoordsInAtomOrder, serializeEngine3dMolfile, type Engine3dTransport } from "../../engine3dSidecar";
+import { zincDativeBonds } from "../zinc";
 import type { DrawingStereo } from "./drawingStereo";
 import { ledgerChange, sides } from "./ledger";
 import { editGraph, type EditGraph } from "./geometry";
@@ -103,9 +104,12 @@ export function engineMolecule(molecule: MoleculeObject, hydrogenParents: readon
   const placement: HydrogenPlacement = { coords: new Float64Array(hydrogenParents.length * 3), parents: [...hydrogenParents] };
   const { input, atomIds } = atomPullEngineInput(standIn.molecule, standIn.molfile, placement);
   const index = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
+  const zinc = zincDativeBonds(molecule).map(({ donorAtomId, zincAtomId }) => `${donorAtomId} ${zincAtomId}`);
+  const toZinc = ({ fromAtomId: a, toAtomId: b }: MoleculeObject["bonds"][number]) => zinc.includes(`${a} ${b}`) || zinc.includes(`${b} ${a}`);
   const bonds = [
     ...chemicalBonds(molecule.bonds).map(bond => ({ a: index.get(bond.fromAtomId)!, b: index.get(bond.toAtomId)!, order: bond.order,
-      marked: !!bond.stereo || ["wedge", "hashed"].includes(bond.display?.bondStyle ?? "") })),
+      marked: !!bond.stereo || ["wedge", "hashed"].includes(bond.display?.bondStyle ?? ""),
+      ...(zinc.length && toZinc(bond) ? { dativeToZinc: true as const } : {}) })),
     ...hydrogenParents.map((parent, h) => ({ a: parent, b: molecule.atoms.length + h, order: "single" }))
   ];
   const elements = [...molfileAtomSymbols(standIn.molfile), ...hydrogenParents.map(() => "H")];

@@ -4,7 +4,7 @@
  * or tetrahedral atom has them. Every other atom keeps its place within its side to the digit: the engine does the rest.
  */
 import {
-  add, at, BOND_TOLERANCE, bondLength, cross, dihedral, dist, dot, norm, orderOf, ringThrough, sideOf, sub, turned, unit, type EditGraph, type Vec3
+  add, at, BOND_TOLERANCE, bondLength, cross, dihedral, dist, dot, norm, orderOf, ringThrough, sideOf, sub, turned, unit, withoutDativeToZinc, type EditGraph, type Vec3
 } from "./geometry";
 
 export type BondOrderValue = "single" | "double" | "triple";
@@ -167,10 +167,10 @@ export function ringTorsion(graph: EditGraph, full: ArrayLike<number>, a: number
   return ring.length < 4 ? 0 : Math.abs(dihedral(full, ring.at(-2)!, a, b, ring[1]!)) * 180 / Math.PI;
 }
 
-/** Whether a double bond in a ring is turned past what the reading calls cis: no frame with that is kept. */
-export const ringBent = (graph: EditGraph, full: ArrayLike<number>, a: number, b: number) => ringTorsion(graph, full, a, b) > ONE_SIDE;
+/** Whether a double bond in a ring is turned past what the reading calls cis: no frame with that is kept. A ring only zinc closes is none. */
+export const ringBent = (graph: EditGraph, full: ArrayLike<number>, a: number, b: number) => ringTorsion(withoutDativeToZinc(graph), full, a, b) > ONE_SIDE;
 /** Whether it is turned past flat enough: a ring that can't be flat keeps it, noted as tight. */
-export const ringTwisted = (graph: EditGraph, full: ArrayLike<number>, a: number, b: number) => ringTorsion(graph, full, a, b) > FLAT;
+export const ringTwisted = (graph: EditGraph, full: ArrayLike<number>, a: number, b: number) => ringTorsion(withoutDativeToZinc(graph), full, a, b) > FLAT;
 
 /** Up to this size a ring with a trans double bond is out of reach: nothing here can hold its side (`transRing`). */
 export const TRANS_RING = 12;

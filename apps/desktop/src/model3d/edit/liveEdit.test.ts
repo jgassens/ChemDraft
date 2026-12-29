@@ -12,6 +12,7 @@ import type { NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dEditHost, type LiveModel3dPointer } from "../liveModel";
 import { fakeOpenPull, manualTime, recordingSurface, settle, type FakeSession } from "../liveModelTestKit";
 import { model3dDrawingView } from "../view";
+import { withoutZincDativeBonds } from "../zinc";
 import type { closeRing as CloseRing } from "./closeRing";
 import type { DeclaredChange } from "./declaredChange";
 import type { EditShape } from "./editEngine";
@@ -2781,6 +2782,43 @@ describe("a click on a bond of the model raises its order", () => {
     expect(t.statuses.at(-1)).toBe("Click for a double bond (trans, as the model shows it).");
     t.live.setEditor(undefined);
     expect(t.statuses.at(-1)).toBe("");
+  }, 60_000);
+
+  it("says on the hover that no carbon goes on the zinc or an atom that holds it, with no arrow; the words go with the pointer", async () => {
+    // Zn with four waters, one of them a methanol: O2 holds the zinc and has a hydrogen, C6 is free.
+    const at = [[200, 100], [230, 100], [170, 100], [200, 130], [200, 70], [256, 85]] as const;
+    const molecule: MoleculeObject = {
+      ...chain(1), x: 170, y: 70, width: 86, height: 60,
+      atoms: at.map(([x, y], i) => ({ id: "zabcde"[i]!, element: ["Zn", "O", "O", "O", "O", "C"][i]!, x, y, formalCharge: i ? 0 : 2 })),
+      bonds: [
+        ...["a", "b", "c", "d"].map(id => ({ id: `${id}z`, fromAtomId: id, toAtomId: "z", order: "single" as const, display: { bondStyle: "dashed" as const } })),
+        { id: "ae", fromAtomId: "a", toAtomId: "e", order: "single" }
+      ]
+    };
+    // The cones know no coordination bond.
+    const t = await setup({ molecule, firstShape: asked => coneFirstShape({ molecule: withoutZincDativeBonds(asked.molecule) }) });
+    const hover = async (spot: { x: number; y: number }) => {
+      t.live.hoverAt(pointer(spot.x, spot.y));
+      t.time.frame();
+      await settle();
+    };
+    await hover(atom(t, 1));
+    expect(t.statuses.at(-1)).toBe("Can't add a carbon: this atom holds the zinc.");
+    expect(t.drawing.last()!.edit?.arrow).toBeUndefined();
+    const said = t.statuses.length;
+    await hover({ x: atom(t, 1).x + 0.5, y: atom(t, 1).y });
+    expect(t.statuses).toHaveLength(said);
+    await hover(atom(t, 0));
+    expect(t.statuses.at(-1)).toBe("Can't add a carbon: this atom is the zinc.");
+    // A free atom: the words go, and its arrow shows where the carbon would come.
+    await hover(atom(t, 5));
+    expect(t.statuses.at(-1)).toBe("");
+    expect(t.drawing.last()!.edit?.arrow).toBeDefined();
+    // The click says the same, and nothing is made.
+    click(t, 1);
+    await idle(t);
+    expect(t.statuses.at(-1)).toBe("Can't add a carbon: this atom holds the zinc.");
+    expect(adds(t)).toBe(0);
   }, 60_000);
 
   it("lights a bond for a finger only at its press, and after the click the light and the words follow to the next order", async () => {

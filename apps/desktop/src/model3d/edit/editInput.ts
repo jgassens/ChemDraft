@@ -2,7 +2,7 @@ import { chemicalBonds, type MoleculeObject } from "@chemdraft/chem-core";
 import { moleculeSourceHasAtomMaps } from "@chemdraft/document-workflow-core";
 import { nativeBondOrderResolution, nativeEnhancedStereoAtomIndicators } from "@chemdraft/layout-engine";
 import { assertDrawnHydrogenCounts } from "../../atomPull/engineInput";
-import { dihedral, orderOf, protectedAxis, ringThrough, type EditGraph } from "./geometry";
+import { dihedral, orderOf, protectedAxis, ringThrough, withoutDativeToZinc, type EditGraph } from "./geometry";
 import { engineMolecule, whole, type EditShape } from "./editEngine";
 
 function hasGroups(molecule: MoleculeObject): boolean {
@@ -43,7 +43,8 @@ export function openingEngine(molecule: MoleculeObject, shape: EditShape, change
 }
 
 /** Test both ring ligands even when a shorter path around a fused ring exists. */
-export function transRing(graph: EditGraph, shape: Float64Array): string | undefined {
+export function transRing(whole: EditGraph, shape: Float64Array): string | undefined {
+  const graph = withoutDativeToZinc(whole);
   for (const { a, b, order } of graph.bonds) {
     if (order !== "double") continue;
     const ring = ringThrough(graph, a, b);

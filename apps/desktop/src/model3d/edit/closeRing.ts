@@ -13,6 +13,7 @@ import { drawingChange } from "./drawingStereo";
 import { newAxis, openingEngine, transRing } from "./editInput";
 import { add, at, bondLength, bondsAway, dihedral, dist, editGraph, orderOf, ringThrough, sideOf, soundShape, sub, turnableBonds, turned, turnSearch, unit } from "./geometry";
 import { checkedEdit, editedAtomRefusal } from "./growCarbon";
+import { zincChange } from "./zincEdit";
 
 export interface CloseRingInput {
   molecule: MoleculeObject;
@@ -166,6 +167,7 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
       try {
         const settled = await engineShape(tools, after, withoutPair(start), limit, true);
         const problem = reading.check(settled.shape.slice(0, n * 3)) ?? soundShape(after.graph, settled.shape) ??
+          zincChange(after.graph, settled.shape, full, n) ??
           transRing(after.graph, settled.shape) ??
           stereoChange(before, full, asBefore(settled.shape));
         if (problem) { lastProblem = problem; continue; }

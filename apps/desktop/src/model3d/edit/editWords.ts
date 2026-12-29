@@ -71,6 +71,9 @@ function plainReason(kind: EditWordsKind, reason: string, names: { atom?: string
   if (/^the model doesn't match the new drawing: .*double bond would change/.test(text)) {
     return { text: "the drawing would show a double bond the other way round from the 3D model" };
   }
+  if (text.includes("depends on the dative bonds to zinc")) {
+    return { text: "the zinc alone would tell apart the groups at a wedge or a double bond, which can't be checked yet" };
+  }
   if (text === NEW_SIDE_UNSEEN) return { text: "the drawing could not show which way round the new double bond is" };
   if (text === "the document changed") return { text: "the document changed meanwhile", hint: "Try again" };
   if (text === "the drawing would reach past the page's edge") {

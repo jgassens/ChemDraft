@@ -3,7 +3,8 @@ import type { RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { atomPullStandIns } from "../../atomPull/engineInput";
 import { stereoGraph, unspecifiedDoubleBondIndices } from "../../chemistry3d/stereo";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
-import { Spin3dStereoReference } from "../../interaction/spin3dStereo";
+import { withoutZincDativeBonds } from "../zinc";
+import { model3dStereoReference } from "../zincStereo";
 
 export interface DrawingStereo {
   check: (drawn: Float64Array) => string | undefined;
@@ -15,8 +16,10 @@ export interface DrawingStereo {
   differs?: (molecule: MoleculeObject) => string | undefined;
 }
 
-export function drawingStereo(rdkit: RdkitMinimalModule, molecule: MoleculeObject): DrawingStereo {
-  const reference = new Spin3dStereoReference(rdkit, molecule);
+export function drawingStereo(rdkit: RdkitMinimalModule, drawn: MoleculeObject): DrawingStereo {
+  const reference = model3dStereoReference(rdkit, drawn);
+  // A zinc complex as the reference reads it, everywhere below: without its dative bonds to zinc.
+  const molecule = reference.source;
   // Removing wedges reveals which ones actually stated a side.
   const bonds = molecule.bonds.map(bond => ["wedge", "hashed"].includes(bond.display?.bondStyle ?? "")
     ? { ...bond, display: { ...bond.display, bondStyle: undefined } } : bond);
@@ -30,7 +33,7 @@ export function drawingStereo(rdkit: RdkitMinimalModule, molecule: MoleculeObjec
   return {
     check: drawn => reference.checkGeometry(drawn, true), centers, doubles: reference.specifiedDoubleBondIds,
     possibleDoubles: () => possible ??= new Set([...reference.specifiedDoubleBondIds, ...openDoubles(rdkit, molecule)]),
-    differs: other => reference.compare(other)[0]?.message
+    differs: other => reference.compare(withoutZincDativeBonds(other))[0]?.message
   };
 }
 

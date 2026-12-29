@@ -20,6 +20,7 @@ import {
   sameAtoms, sameRecord, type LiveModel3dAtRest, type LiveModel3dEditHost, type LiveModel3dEditor, type LiveModel3dHit, type LiveModel3dPointer
 } from "../liveModel";
 import type { LiveModel3dEditMarks } from "../livePaint";
+import { hasZinc } from "../zinc";
 import { closeRing, nearestHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
 import { messageOf, whole, type EditShape, type EditTools } from "./editEngine";
@@ -32,6 +33,7 @@ import { asStatusSentence, bondClickWords, CHANGED_NOTE, editStatus, GROWN_NOTE,
 import { moveAtom } from "./moveAtom";
 import { mirrorProblem, nextBondOrder, setBondOrder } from "./setBondOrder";
 import { snap, SNAP_ON_PX, type SnapState } from "./snap";
+import { zincAtomRefusal } from "./zincEdit";
 
 /** Screen pixels a press may wander and still be a click, as in the flat drawing. */
 export const EDIT_CLICK_PX = 6;
@@ -135,7 +137,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private stale?: (click: Queued) => Queued | undefined;
   /** An edit landed: until the next frame, the page may still show the numbering before it, which a press there follows into the new one. */
   private landedFollow?: (click: Queued) => Queued;
-  /** The lit bond, for the words said of it after the frame. */
+  /** The lit bond (or `hoveredZinc`), for the words said of it after the frame. */
   private lit?: string;
   private speaking = false;
   /** What the status line says of the lit bond, and its count of writes right after. */
@@ -394,8 +396,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const { layout } = frame;
     const drag = this.held?.drag;
     const lit = typeof drag === "object" ? undefined : this.litBond();
-    if (lit !== this.lit || lit !== undefined) {
-      this.lit = lit;
+    const zinc = lit === undefined && typeof drag !== "object" ? this.hoveredZinc() : undefined;
+    const spoken = lit ?? zinc;
+    if (spoken !== this.lit || spoken !== undefined) {
+      this.lit = spoken;
       // Words after the frame, not inside it.
       if (!this.speaking) {
         this.speaking = true;
@@ -404,6 +408,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     }
     if (typeof drag === "object") return this.dragMarks(drag, layout);
     if (lit !== undefined) return this.bondMarks(lit, frame);
+    if (zinc !== undefined) return undefined;
     if (this.held || this.picture || this.job || !this.hovered) return undefined;
     const hit = this.host.hit(this.hovered);
     const view = hit?.atomId !== undefined && this.view();
@@ -446,6 +451,14 @@ export class LiveEdit3d implements LiveModel3dEditor {
     return this.host.hit(pointer)?.bondId;
   }
 
+  /** Under the hover, the zinc or an atom that holds it, as `ZINC_ATOM` and its id: no carbon can be added, and the words say so. */
+  private hoveredZinc(): string | undefined {
+    const molecule = this.host.molecule();
+    if (this.held || !this.hovered || !hasZinc(molecule)) return undefined;
+    const atomId = this.host.hit(this.hovered)?.atomId;
+    return atomId !== undefined && zincAtomRefusal(molecule, atomId) ? ZINC_ATOM + atomId : undefined;
+  }
+
   /** The whole bond lit, and no atom ring or growth arrow: a click takes the bond. */
   private bondMarks(bondId: string, { layout, atoms, bonds }: LiveModel3dHit["frame"]): LiveModel3dEditMarks {
     const bond = bonds.find(candidate => candidate.id === bondId);
@@ -485,10 +498,12 @@ export class LiveEdit3d implements LiveModel3dEditor {
       return;
     }
     const rest = this.host.atRest();
-    if (!rest || !rest.molecule.bonds.some(bond => bond.id === bondId)) return;
+    const zinc = rest && zincWords(rest.molecule, bondId);
+    if (!rest || (!zinc && !rest.molecule.bonds.some(bond => bond.id === bondId))) return;
     const asked = this.asked;
     let words: string;
-    if (asked?.bondId === bondId && asked.molecule === rest.molecule && asked.shape === rest.shape) {
+    if (zinc) words = zinc;
+    else if (asked?.bondId === bondId && asked.molecule === rest.molecule && asked.shape === rest.shape) {
       words = asked.words;
     } else {
       try {
@@ -943,7 +958,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   /** The words just said are not to be written over by what a click on the lit bond does. */
   private keepWords(clicked?: string): void {
     this.said = undefined;
-    const lit = this.litBond();
+    const lit = this.litBond() ?? this.hoveredZinc();
     // Lit is another bond than the one refused: its own words are due once the pointer moves.
     this.refused = { lit, ...(lit !== undefined && lit !== clicked && this.hovered ? { at: this.hovered } : {}) };
   }
@@ -1133,6 +1148,14 @@ const unsure = (click: Click, { topology }: Pick<View, "topology">) => click.hyd
 /** The place `click` takes in `view`: the hydrogen it named, else the atom's default one. Not for an `unsure` click. */
 const placeIn = (click: Click, { molecule, shape }: Pick<View, "molecule" | "shape">) =>
   click.hydrogen ?? defaultGrowPlace(molecule, edit(shape), click.atomId);
+
+const ZINC_ATOM = "zinc atom ";
+/** What the status line says of a `hoveredZinc`; undefined for a bond, or an atom that no longer holds the zinc. */
+function zincWords(molecule: MoleculeObject, spoken: string): string | undefined {
+  const atomId = spoken.startsWith(ZINC_ATOM) ? spoken.slice(ZINC_ATOM.length) : undefined;
+  const reason = atomId === undefined ? undefined : zincAtomRefusal(molecule, atomId);
+  return reason && editStatus("grow", reason, { atom: nameOf(molecule, molecule.atoms.findIndex(atom => atom.id === atomId)) });
+}
 
 const drawnAt = (layout: Model3DLayout, index: number) => layout.atoms.find(candidate => Number(candidate.id) === index);
 

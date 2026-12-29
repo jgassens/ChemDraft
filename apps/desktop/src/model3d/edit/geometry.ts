@@ -3,14 +3,18 @@
  * added hydrogens), normal bond lengths, the soundness check of a shape, and turning single bonds.
  * Angstrom throughout; no engine, RDKit or page here.
  */
+import { zincBondRange } from "./zincEdit";
+
 export type Vec3 = [number, number, number];
 
 export interface EditGraph {
   /** Element of each engine atom: the engine's own (a stand-in's element for a group label), then "H". */
   elements: readonly string[];
   /** Bonds between engine atoms with their order; added hydrogens are single bonds to their parents. */
-  bonds: readonly { a: number; b: number; order: string; marked?: boolean }[];
+  bonds: readonly { a: number; b: number; order: string; marked?: boolean; dativeToZinc?: true }[];
   neighbors: readonly number[][];
+  /** The zinc atoms; left out where there are none. */
+  zincs?: readonly number[];
 }
 
 export function editGraph(elements: readonly string[], bonds: EditGraph["bonds"]): EditGraph {
@@ -19,7 +23,20 @@ export function editGraph(elements: readonly string[], bonds: EditGraph["bonds"]
     neighbors[a]!.push(b);
     neighbors[b]!.push(a);
   }
-  return { elements, bonds, neighbors };
+  const zincs = elements.flatMap((element, i) => element === "Zn" ? [i] : []);
+  return { elements, bonds, neighbors, ...(zincs.length ? { zincs } : {}) };
+}
+
+const bare = new WeakMap<EditGraph, EditGraph>();
+/**
+ * The graph as the drawing's stereo is read, without the dative bonds to zinc: a ring that closes only through one is
+ * no ring for cis and trans. The same graph when there are none.
+ */
+export function withoutDativeToZinc(graph: EditGraph): EditGraph {
+  if (!graph.zincs) return graph;
+  let made = bare.get(graph);
+  if (!made) bare.set(graph, made = graph.bonds.some(bond => bond.dativeToZinc) ? editGraph(graph.elements, graph.bonds.filter(bond => !bond.dativeToZinc)) : graph);
+  return made;
 }
 
 export const at = (shape: ArrayLike<number>, i: number): Vec3 => [shape[3 * i]!, shape[3 * i + 1]!, shape[3 * i + 2]!];
@@ -55,7 +72,7 @@ export const BOND_TOLERANCE = 0.25;
 // van der Waals radii in Å.
 export const VDW: Record<string, number> = {
   H: 1.2, D: 1.2, T: 1.2, B: 1.92, C: 1.7, N: 1.55, O: 1.52, F: 1.47, Si: 2.1, P: 1.8, S: 1.8,
-  Cl: 1.75, Ge: 2.11, As: 1.85, Se: 1.9, Br: 1.85, Sb: 2.06, Te: 2.06, I: 1.98
+  Cl: 1.75, Ge: 2.11, As: 1.85, Se: 1.9, Br: 1.85, Sb: 2.06, Te: 2.06, I: 1.98, Zn: 1.39
 };
 const hydrogen = (e: string) => ["H", "D", "T"].includes(e);
 
@@ -63,6 +80,8 @@ export function angleFloor(graph: EditGraph, center: number, a: number, b: numbe
   // Two-coordinate cumulenes are linear. A sulfone also has two double bonds.
   const orders = graph.neighbors[center]!.map(n => orderOf(graph, center, n));
   if (orders.includes("triple") || (["C", "N"].includes(graph.elements[center]!) && orders.length === 2 && orders.every(order => order === "double"))) return 140;
+  // Zinc's chelate angles go down to about 65 degrees, and one atom that holds it with two others to about 60.
+  if (graph.zincs && [center, a, b].some(i => graph.zincs!.includes(i))) return 50;
   const near = graph.neighbors[a]!;
   if (near.includes(b)) return 38;
   return near.some(n => n !== center && graph.neighbors[b]!.includes(n)) ? 65 : 80;
@@ -78,6 +97,9 @@ export function soundShape(graph: EditGraph, shape: ArrayLike<number>): string |
   for (const { a, b, order } of graph.bonds) {
     const normal = bondLength(graph.elements[a]!, graph.elements[b]!, order);
     const length = dist(shape, a, b);
+    const range = normal === undefined && order === "single" ? zincBondRange(graph.elements[a]!, graph.elements[b]!) : undefined;
+    if (range && length >= range[0] && length <= range[1]) continue;
+    if (range) return `the bond ${name(a)}-${name(b)} would be ${length.toFixed(2)} Å long instead of ${range.join(" to ")} Å`;
     if (normal === undefined) return `the bond ${name(a)}-${name(b)} has no known length`;
     if (Math.abs(length - normal) > BOND_TOLERANCE) {
       return `the bond ${name(a)}-${name(b)} would be ${length.toFixed(2)} Å long instead of about ${normal.toFixed(2)} Å`;
