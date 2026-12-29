@@ -1581,7 +1581,22 @@ type StereoReading = {
   allenes: MoleculeAtom[];
   /** The drawn atom whose group label holds each perceived axis or allene centre that lies inside one. */
   groupOwners: Map<string, string>;
+  /** Whether the molfile holds a pseudo-atom (an R-group, or a placeholder the writer made), whose rank is no real atom's. */
+  placeholders: boolean;
 };
+
+/**
+ * Whether a V2000 molfile holds a pseudo-atom: an R-group or "*" atom, or an R-group line. The live spelling writes one for
+ * every label it cannot read as atoms (a typed "Ac" with a second bond to carbon, a placeholder, unknown text), so a
+ * successful live reading can hold one too, and CIP over it ranks a pseudo-atom, not a chemical ligand.
+ */
+function molfileHasPlaceholder(molfile: string): boolean {
+  const lines = molfile.split(/\r?\n/);
+  const count = Number(lines[3]?.slice(0, 3));
+  if (!Number.isInteger(count)) return true;
+  return lines.slice(4, 4 + count).some((line) => ["R#", "*", "R", "A", "Q"].includes(line.slice(31, 34).trim())) ||
+    lines.some((line) => line.startsWith("M  RGP"));
+}
 
 /**
  * How the read-back spells the molecule for OpenChemLib. `live`: as its atoms mean it
@@ -1677,7 +1692,7 @@ function readStereo(scan: StereoScan, engine: CommitStereoEngine, which: string,
         doubleCounts.set(atomId, count);
       }
     }
-    return { molfile, centres, doubleBonds, axes, allenes, groupOwners };
+    return { molfile, centres, doubleBonds, axes, allenes, groupOwners, placeholders: molfileHasPlaceholder(molfile) };
   }
   try {
     const unrepresentable = engine.perceiveUnrepresentableStereo(molfile);
@@ -1706,7 +1721,7 @@ function readStereo(scan: StereoScan, engine: CommitStereoEngine, which: string,
   } catch (error) {
     return { unreadable: `the atropisomer perceiver failed on ${drawing} (${errorText(error)})` };
   }
-  return { molfile, centres, doubleBonds, axes, allenes, groupOwners };
+  return { molfile, centres, doubleBonds, axes, allenes, groupOwners, placeholders: molfileHasPlaceholder(molfile) };
 }
 
 const centreReading = (value: string | undefined) => value === undefined ? "no stereocentre"
@@ -1724,7 +1739,8 @@ const doubleBondReading = (value: string | undefined) => value === undefined ? "
  * two labels naming the same group ("CH3", "Me", a drawn methyl) are the same ligand and an alkene
  * end or a centre carrying two of them has no E/Z or R/S to change; when either drawing cannot be
  * read that way, both are read in the R-group spelling instead (`stereoPerceptionMolfile`), which
- * ranks every distinct label apart: never "unchanged" by default. The adapter reports axes and allene
+ * ranks every distinct label apart: never "unchanged" by default. That spelling ranks a label as a pseudo-atom, not as
+ * what it means, so a change read there is refused without naming R, S, E or Z. The adapter reports axes and allene
  * centres but not their configuration one by one (an
  * allene centre always reads as an unspecified stereocentre), so axial stereo is
  * compared as OpenChemLib's canonical identity (idcode, which carries every stereo parity) of the
@@ -1744,21 +1760,30 @@ function stereoReadBackChanges(scanBefore: StereoScan, scanAfter: StereoScan, en
     return { readBefore, readAfter };
   };
   let readings = read("live");
-  if ("unreadable" in readings) readings = read("rgroup");
+  // The R-group spelling ranks labels as pseudo-atoms, so what it reads can't be named to the user, only compared.
+  let nameDescriptors = !("unreadable" in readings);
+  if (!nameDescriptors) readings = read("rgroup");
   if ("unreadable" in readings) return readings;
   const { readBefore, readAfter } = readings;
+  // A live reading that wrote a pseudo-atom for a label it could not read as atoms ranks that, not a ligand: still compared,
+  // never named, as the right-click menu declines to name it.
+  if (readBefore.placeholders || readAfter.placeholders) nameDescriptors = false;
   const changes: MoleculeInvariantChange[] = [];
   for (const atom of before.atoms) {
     const was = readBefore.centres.get(atom.id);
     const now = readAfter.centres.get(atom.id);
-    if (was !== now) changes.push({ atomId: atom.id, place: atom.id, detail: `its atom "${atom.id}" would read as ${centreReading(now)} instead of ${centreReading(was)}` });
+    if (was !== now) changes.push({ atomId: atom.id, place: atom.id, detail: nameDescriptors
+      ? `its atom "${atom.id}" would read as ${centreReading(now)} instead of ${centreReading(was)}`
+      : `the stereochemistry at its atom "${atom.id}" would read differently` });
   }
   for (const key of new Set([...readBefore.doubleBonds.keys(), ...readAfter.doubleBonds.keys()])) {
     const was = readBefore.doubleBonds.get(key);
     const now = readAfter.doubleBonds.get(key);
     if (was === now) continue;
     const [from, to] = JSON.parse(key) as [string, string];
-    changes.push({ place: key, detail: `its double bond between atoms "${from}" and "${to}" would read ${doubleBondReading(now)} instead of ${doubleBondReading(was)}` });
+    changes.push({ place: key, detail: nameDescriptors
+      ? `its double bond between atoms "${from}" and "${to}" would read ${doubleBondReading(now)} instead of ${doubleBondReading(was)}`
+      : `the stereochemistry of its double bond between atoms "${from}" and "${to}" would read differently` });
   }
   const axisIds = new Set([...readBefore.axes, ...readAfter.axes].map((bond) => bond.id));
   const axes = before.bonds.filter((bond) => axisIds.has(bond.id));
