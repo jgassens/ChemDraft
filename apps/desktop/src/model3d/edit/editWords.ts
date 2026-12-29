@@ -6,14 +6,16 @@
 
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import type { GrowNote } from "./growCarbon";
+import type { NextBondOrder } from "./setBondOrder";
 
-/** `back`: a let-go atom that went back to where it was. */
-export type EditWordsKind = "grow" | "move" | "back" | "close";
+/** `back`: a let-go atom that went back to where it was. `order`: a click on a bond. */
+export type EditWordsKind = "grow" | "move" | "back" | "close" | "order";
 
 const LEAD: Record<EditWordsKind, string> = {
-  grow: "Can't add a carbon", move: "Can't move the atom", back: "The atom went back", close: "Can't close the ring"
+  grow: "Can't add a carbon", move: "Can't move the atom", back: "The atom went back", close: "Can't close the ring",
+  order: "Can't raise this bond"
 };
-/** What to try when the shape the engine came to is not sound; nothing for a new carbon, which takes its place always. */
+/** What to try when the shape the engine came to is not sound; nothing for a new carbon or order, which is taken always. */
 const UNSOUND_HINT: Partial<Record<EditWordsKind, string>> = {
   move: "Try a shorter drag", back: "Try a shorter drag or another direction",
   close: "Bring the two ends closer first"
@@ -25,6 +27,22 @@ export const GROWN_NOTE: Record<GrowNote, string> = {
   engine: "Added. The 3D engine could not settle it there: the shape may be strained.",
   tight: "Added. It is very tight there: the shape may be strained."
 };
+
+/** Said after a bond's order changed whose shape still lacks something: nothing was added. */
+export const CHANGED_NOTE: Record<GrowNote, string> = {
+  threaded: "Changed. The 3D engine could not pull a bond out of a ring there: the shape is not right yet.",
+  engine: "Changed. The 3D engine could not settle it there: the shape may be strained.",
+  tight: "Changed. It is very tight there: the shape may be strained."
+};
+
+/** What a click on a lit bond will do, said once when it lights up. */
+export function bondClickWords(next: NextBondOrder): string {
+  if (next.status === "refused") return editStatus("order", next.reason);
+  const side = next.order !== "double" || !next.side ? ""
+    : next.side === "either" ? " (cis or trans left open)" : ` (${next.side}, as the model shows it)`;
+  const skipped = next.skipped ? ` A ${next.skipped.order} bond doesn't fit here: ${plainReason("order", next.skipped.reason, {}).text}.` : "";
+  return `Click for a ${next.order} bond${side}.${skipped}`;
+}
 
 /** Atom names as the edit functions write them: element and number. */
 const ATOM_NAME = /\b[A-Z][a-z]?\d+\b/g;

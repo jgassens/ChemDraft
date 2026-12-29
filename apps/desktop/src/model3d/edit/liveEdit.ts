@@ -1,14 +1,14 @@
 /**
  * The Bond tool on a live 3D model, a try-out behind a switch (`shouldEnableEdit3dTryout`). A click on an atom adds a
- * carbon (`growCarbon`), a drag moves the atom (`moveAtom`), and a drag let go while snapped onto another atom closes
- * a ring (`closeRing`). Until one guarded commit stores structure, drawing and 3D record as one Undo step, all of it
+ * carbon (`growCarbon`), a drag moves the atom (`moveAtom`), a drag let go while snapped onto another atom closes
+ * a ring (`closeRing`), and a click on the middle of a bond raises its order (`setBondOrder`). Until one guarded commit stores structure, drawing and 3D record as one Undo step, all of it
  * is picture, drawn through the camera held at the press so that what the edit does not move stays put on the
  * screen. An edit belongs to the document as it was at its press: Esc, Undo, another tool or any other change of the
  * document but the edit's own commit drops what is held, running or queued (`ticket`, `documentChanged`).
  */
 import {
-  attachModel3d, model3dDrawingCenter, moleculeBeforeTilt, readModel3d, withoutModel3d, type ChemDraftDocument, type Model3dRecordV1,
-  type MoleculeObject
+  attachModel3d, model3dDrawingCenter, moleculeBeforeTilt, readModel3d, withoutModel3d, type ChemDraftDocument, type Model3dQuaternion,
+  type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import type { Model3DLayout, Model3DProjection } from "@chemdraft/layout-engine/model3d";
 import { moveDocumentObject } from "../../documentWorkflow";
@@ -25,8 +25,10 @@ import { onlyExchanged, referredIn } from "./exchange";
 import { add, at, bondLength, norm, sub, unit, type Vec3 } from "./geometry";
 import { defaultGrowPlace, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
 import { cameraProjection, frozenLayout, holdCamera, type EditCamera } from "./liveEditView";
-import { asStatusSentence, editStatus, GROWN_NOTE, type EditWordsKind } from "./editWords";
+import { bondAt } from "./editPick";
+import { asStatusSentence, bondClickWords, CHANGED_NOTE, editStatus, GROWN_NOTE, type EditWordsKind } from "./editWords";
 import { moveAtom } from "./moveAtom";
+import { mirrorProblem, nextBondOrder, setBondOrder } from "./setBondOrder";
 import { snap, SNAP_ON_PX, type SnapState } from "./snap";
 
 /** Screen pixels a press may wander and still be a click, as in the flat drawing. */
@@ -37,7 +39,7 @@ const BACK_MS = 200;
 /** A click this near the middle of an atom (a part of its drawn radius) takes its default place. */
 const NEAR_MIDDLE = 0.4;
 
-export type EditKind = "grow" | "move" | "close";
+export type EditKind = "grow" | "move" | "close" | "order";
 
 export interface LiveEditOptions {
   tools: EditTools;
@@ -68,6 +70,10 @@ interface Job { kind: EditKind; ticket: number; abort: AbortController; molecule
  * hit, the editor's view for a direction. A landed edit carries the index forward (`renumber`).
  */
 interface Click { atomId: string; hydrogen?: number; on: LiveTopology["atoms"] }
+/** A click on a drawn bond, by id: its order goes to the next one that fits. */
+interface BondClick { bondId: string; on: LiveTopology["atoms"] }
+type Queued = Click | BondClick;
+const onBond = (click: Queued): click is BondClick => "bondId" in click;
 interface Drag {
   picture: Picture; projection: Model3DProjection; index: number; moving: number[]; depth: number; from: Vec3; grab: LivePoint;
   others: { index: number; x: number; y: number }[]; possible: Map<number, string | undefined>; snap: SnapState;
@@ -84,10 +90,15 @@ interface Drag {
   /** The snap target drawn in a frame since the snap last changed: only a snap that was seen closes a ring. */
   shownSnap?: number;
 }
-/** `atom`: what the press hit in the frame on the screen, by name: a drawn atom, or one of its hydrogens. */
-interface Held { press: LivePoint; atom: { atomId: string; hydrogen: boolean }; click: Click; dragged: boolean; drag?: Drag | string }
+/** `atom`: what the press hit in the frame on the screen, by name: a drawn atom, or one of its hydrogens; none on a bond. */
+interface Held { press: LiveModel3dPointer; atom?: { atomId: string; hydrogen: boolean }; click: Queued; dragged: boolean; drag?: Drag | string }
 /** A commit waiting for its record to come back in the molecule; `document`: the window's right after the commit. */
-interface Waiting { document?: ChemDraftDocument; follow: (click: Click) => Click }
+interface Waiting { document?: ChemDraftDocument; follow: (click: Queued) => Queued }
+/**
+ * The bond a press took, by id, where, and the model's turn then: the next press within a click of there means it
+ * again, though the shape moved under the pointer (5.7). `touch`: a finger, which leaves no hover to end it.
+ */
+interface Target { bondId: string; at: LivePoint; rotation?: Model3dQuaternion; touch: boolean }
 interface View { molecule: MoleculeObject; topology: LiveTopology; shape: LiveShape; projection: Model3DProjection }
 
 const live = (shape: EditShape): LiveShape => ({ drawn: shape.drawn, hydrogens: shape.hydrogens, hydrogenParents: shape.hydrogenParents, hiddenHydrogens: [] });
@@ -105,7 +116,17 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private waiting?: Waiting;
   /** The document the edits held, running and queued belong to: the one at the press, or the one an edit stored. */
   private base?: ChemDraftDocument;
-  private queue: Click[] = [];
+  private queue: Queued[] = [];
+  private target?: Target;
+  /** The lit bond, for the words said of it after the frame. */
+  private lit?: string;
+  private speaking = false;
+  /** What the status line says of the lit bond, and its count of writes right after. */
+  private said?: { bondId: string; words: string; serial: number | undefined };
+  /** `nextBondOrder` asked once per bond, molecule and shape. */
+  private asked?: { bondId: string; molecule: MoleculeObject; shape: LiveShape; words: string };
+  /** A changed bond's note, said at its commit: the words for the next click follow it while it stands. */
+  private noted?: { note: string; serial: number | undefined };
   /**
    * The status line's count of writes (`statusSerial`) right after this editor said a refusal: an edit that lands with
    * nothing to say clears it, if nothing was written since.
@@ -124,18 +145,40 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (!this.busy()) this.base = this.options.document();
     // A settle on the screen stops here, so that a drag starts from the shape it reached.
     this.host.stopSettling();
-    const click = this.clickOf(hit, pointer);
+    let click: Queued;
+    if (hit.bondId === undefined) {
+      click = this.clickOf(hit, pointer);
+      this.target = undefined;
+    } else {
+      click = { bondId: hit.bondId, on: hit.frame.atoms };
+      this.target = { bondId: hit.bondId, at: { x: pointer.x, y: pointer.y }, rotation: this.host.atRest()?.place.rotation,
+        touch: pointer.pointerType === "touch" };
+    }
     this.held = { press: pointer, dragged: false,
-      atom: { atomId: hit.atomId, hydrogen: hit.hydrogen !== undefined },
+      ...(hit.atomId === undefined ? {} : { atom: { atomId: hit.atomId, hydrogen: hit.hydrogen !== undefined } }),
       // On a frame still in the numbering before a commit that comes back, it follows into the new one.
       click: this.waiting ? this.waiting.follow(click) : click };
     return true;
+  }
+
+  bondAt(pointer: LiveModel3dPointer, frame: LiveModel3dHit["frame"]): string | undefined {
+    const target = this.targetAt(pointer);
+    if (target !== undefined) return target;
+    // An edit's picture shows its own molecule: a new carbon's bond is there only.
+    const picture = this.picture;
+    const molecule = picture && sameAtoms(frame.atoms, picture.topology.atoms) ? picture.molecule : this.host.molecule();
+    return bondAt(frame.layout, frame.atoms, molecule.bonds, pointer, 1 / this.host.px());
   }
 
   move(pointer: LiveModel3dPointer): void {
     const held = this.held;
     if (!held) return;
     if (!held.dragged && Math.hypot(pointer.x - held.press.x, pointer.y - held.press.y) / this.host.px() < EDIT_CLICK_PX) return;
+    if (!held.dragged && onBond(held.click)) {
+      // A drag from a bond turns the model, as one beside it does: the model takes the press from where it was.
+      this.held = this.target = undefined;
+      return this.host.turn(held.press, pointer);
+    }
     if (!held.dragged) {
       held.dragged = true;
       held.drag = this.startDrag(held);
@@ -201,6 +244,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   hover(pointer: LiveModel3dPointer | undefined): void {
     this.hovered = pointer;
+    // The bond a click took stays the target until the pointer moves on; a finger has no hover to say so.
+    if (pointer) this.targetAt(pointer);
+    else if (!this.target?.touch) this.target = undefined;
     // Pointing at the model may bring back a spare gone after a minute without an edit.
     if (pointer) this.wantSpare();
   }
@@ -225,6 +271,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   dispose(): void {
+    // Another tool or tab: the words of a lit bond go with its light, if still the line's own.
+    this.lit = undefined;
+    this.speak();
+    this.target = undefined;
     this.disposed = true;
     this.options.tools.spare?.end();
     this.cancel();
@@ -270,12 +320,22 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   marks(layout: Model3DLayout): LiveModel3dEditMarks | undefined {
     const drag = this.held?.drag;
+    const lit = typeof drag === "object" ? undefined : this.litBond();
+    if (lit !== this.lit || lit !== undefined) {
+      this.lit = lit;
+      // Words after the frame, not inside it.
+      if (!this.speaking) {
+        this.speaking = true;
+        queueMicrotask(() => { this.speaking = false; this.speak(); });
+      }
+    }
     if (typeof drag === "object") return this.dragMarks(drag, layout);
+    if (lit !== undefined) return this.bondMarks(lit, layout);
     if (this.held || this.picture || this.job || !this.hovered) return undefined;
     const hit = this.host.hit(this.hovered);
-    const view = hit && this.view();
+    const view = hit?.atomId !== undefined && this.view();
     if (!view || view.shape.hiddenHydrogens.length || !sameAtoms(hit.frame.atoms, view.topology.atoms)) return undefined;
-    const click = this.clickOf(hit, this.hovered, view);
+    const click = this.clickOf(hit as AtomHit, this.hovered, view);
     const index = view.molecule.atoms.findIndex(candidate => candidate.id === click.atomId);
     const h = placeIn(click, view);
     const drawn = drawnAt(layout, index);
@@ -285,6 +345,75 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const length = bondLength(view.molecule.atoms[index]!.element, "C", "single") ?? 1.5;
     const to = view.projection.project(point(add(from, unit(sub(at(full, view.molecule.atoms.length + h), from)), length)));
     return { arrow: { from: { x: drawn.x, y: drawn.y }, to: { x: to.x, y: to.y } } };
+  }
+
+  // ── Bonds: the target, its light and its words ───────────────────────────
+
+  /** The bond a press took, while the pointer stays within a click of there, the model is not turned and the bond is there. */
+  private targetAt(pointer: LivePoint): string | undefined {
+    const target = this.target;
+    if (!target) return undefined;
+    const rotation = this.host.atRest()?.place.rotation;
+    const turned = rotation && target.rotation && Math.abs(dot(rotation, target.rotation)) < 1 - 1e-6;
+    const there = [this.picture?.molecule, this.host.molecule()].some(molecule => molecule?.bonds.some(bond => bond.id === target.bondId));
+    if (!turned && there && Math.hypot(pointer.x - target.at.x, pointer.y - target.at.y) / this.host.px() <= EDIT_CLICK_PX) return target.bondId;
+    this.target = undefined;
+    return undefined;
+  }
+
+  /** The bond pressed, the target, or the bond under the hover; never during a drag. */
+  private litBond(): string | undefined {
+    const held = this.held;
+    if (held) return !held.dragged && onBond(held.click) ? held.click.bondId : undefined;
+    const pointer = this.hovered;
+    if (!pointer) return this.target?.bondId;
+    return this.host.hit(pointer)?.bondId;
+  }
+
+  /** The whole bond lit, and no atom ring or growth arrow: a click takes the bond. */
+  private bondMarks(bondId: string, layout: Model3DLayout): LiveModel3dEditMarks {
+    const molecule = this.picture?.molecule ?? this.host.molecule();
+    const bond = molecule.bonds.find(candidate => candidate.id === bondId);
+    const [from, to] = bond ? [bond.fromAtomId, bond.toAtomId].map(id => drawnAt(layout, molecule.atoms.findIndex(atom => atom.id === id))) : [];
+    if (!from || !to) return { rings: [] };
+    return { bond: { from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y }, ...(this.held ? {} : { lit: true as const }) }, rings: [] };
+  }
+
+  /**
+   * The status line says once what a click on the lit bond will do, when the bond or that changes, and only of the
+   * model at rest: after a click the words follow to the next order once it is stored. They go with the light, if
+   * nobody wrote since.
+   */
+  private speak(): void {
+    const said = this.said;
+    const bondId = this.lit;
+    if (bondId === undefined) {
+      this.said = undefined;
+      if (said && said.serial === this.host.statusSerial?.()) this.host.status("");
+      return;
+    }
+    if (this.disposed || this.busy() || this.picture || this.held) return;
+    const rest = this.host.atRest();
+    if (!rest || !rest.molecule.bonds.some(bond => bond.id === bondId)) return;
+    const asked = this.asked;
+    let words: string;
+    if (asked?.bondId === bondId && asked.molecule === rest.molecule && asked.shape === rest.shape) {
+      words = asked.words;
+    } else {
+      try {
+        words = bondClickWords(nextBondOrder(rest.molecule, edit(rest.shape), bondId));
+      } catch (error) {
+        words = editStatus("order", messageOf(error));
+      }
+      this.asked = { bondId, molecule: rest.molecule, shape: rest.shape, words };
+    }
+    if (said?.bondId === bondId && said.words === words) return;
+    const noted = this.noted;
+    this.noted = undefined;
+    const serial = this.host.statusSerial?.();
+    // A changed bond's note still standing stays in front.
+    this.host.status(noted && noted.serial === serial ? `${noted.note} ${words}` : words);
+    this.said = { bondId, words, serial: this.host.statusSerial?.() };
   }
 
   /**
@@ -309,7 +438,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private next(): void {
     if (this.job || this.waiting) return;
     const click = this.queue.shift();
-    if (click) this.grow(click);
+    if (click && onBond(click)) this.order(click);
+    else if (click) this.grow(click);
   }
 
   private grow(click: Click): void {
@@ -331,16 +461,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       // A place whose drawing stays on the page comes first, then one that fits it once moved back whole.
       ...(page ? { page } : {}),
       referred: referredIn(job.document, rest.molecule.id),
-      onStart: start => {
-        if (!this.current(job)) return;
-        try {
-          const shape = live(start.shape);
-          this.picture = { rest, camera, molecule: start.molecule, topology: liveTopology(start.molecule, shape, rest.place), shape };
-          this.host.redraw();
-        } catch {
-          // Not drawable as a record: the commit below says why.
-        }
-      }
+      onStart: start => this.show(job, rest, camera, start)
     }).then(result => {
       if (!this.current(job)) return;
       if (result.status === "refused") return this.refuse(job, editStatus("grow", result.reason, names));
@@ -354,14 +475,53 @@ export class LiveEdit3d implements LiveModel3dEditor {
     }).catch(error => this.failed(job, "grow", error));
   }
 
+  /** The bond's order goes to the next one that fits, and the shape settles again; only chemistry refuses. */
+  private order(click: BondClick): void {
+    const begun = this.begin("order");
+    if (typeof begun === "string") {
+      if (begun === STILL_MOVING) return void this.queue.unshift(click);
+      this.say(editStatus("order", begun));
+      return this.next();
+    }
+    const { job, rest, camera } = begun;
+    if (!rest.molecule.bonds.some(bond => bond.id === click.bondId)) return this.refuse(job, editStatus("order", "the bond is gone"));
+    void setBondOrder({
+      molecule: rest.molecule, shape: edit(rest.shape), bondId: click.bondId, tools: this.options.tools, signal: job.abort.signal,
+      timeLimitMs: this.options.timeLimitMs, settle: true, referred: referredIn(job.document, rest.molecule.id),
+      onStart: start => this.show(job, rest, camera, start)
+    }).then(result => {
+      if (!this.current(job)) return;
+      if (result.status === "refused") return this.refuse(job, editStatus("order", result.reason));
+      this.land(job, rest, {
+        label: "Change bond order in 3D", structure: true, molecule: result.molecule, shape: live(result.settled ?? result.shape),
+        from: live(result.shape), anchors: unmoved(rest.shape, result.shape), settleOn: result.settleOn, gone: result.gone,
+        declared: result.declared, ...(result.mirrored ? { mirrored: result.mirrored } : {}),
+        ...(result.note ? { note: CHANGED_NOTE[result.note] } : {})
+      });
+    }).catch(error => this.failed(job, "order", error));
+  }
+
+  /** The edit's start, accepted by the engine, in place of the model until it is stored. */
+  private show(job: Job, rest: LiveModel3dAtRest, camera: EditCamera, start: { molecule: MoleculeObject; shape: EditShape }): void {
+    if (!this.current(job)) return;
+    try {
+      const shape = live(start.shape);
+      this.picture = { rest, camera, molecule: start.molecule, topology: liveTopology(start.molecule, shape, rest.place), shape };
+      this.host.redraw();
+    } catch {
+      // Not drawable as a record: the commit below says why.
+    }
+  }
+
   /**
    * An edit landed that took the added hydrogens `gone` of the numbering `before`: the others keep their order, and a
    * new carbon's come after them. Every click remembered in `before`, queued or held, follows; one whose hydrogen went
    * takes its atom's default place.
    */
-  private renumber(before: Click["on"], after: Click["on"], gone: readonly number[]): (click: Click) => Click {
-    const follow = (click: Click): Click => {
+  private renumber(before: Click["on"], after: Click["on"], gone: readonly number[]): (click: Queued) => Queued {
+    const follow = (click: Queued): Queued => {
       if (!sameAtoms(click.on, before)) return click;
+      if (onBond(click)) return { ...click, on: after };
       const { hydrogen, ...rest } = click;
       const kept = hydrogen === undefined || gone.includes(hydrogen) ? undefined : hydrogen - gone.filter(h => h < hydrogen).length;
       return { ...rest, on: after, ...(kept === undefined ? {} : { hydrogen: kept }) };
@@ -372,7 +532,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   /** Measure the press in the frame on screen. A direction chooses a place in the view the editor can read now. */
-  private clickOf(hit: LiveModel3dHit, pointer: LivePoint, view?: View): Click {
+  private clickOf(hit: AtomHit, pointer: LivePoint, view?: View): Click {
     const { atomId, frame: { atoms: on, layout } } = hit;
     const pressed = on.findIndex(atom => atom.id === atomId);
     if (hit.hydrogen !== undefined) {
@@ -412,9 +572,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (typeof ready === "string") return editStatus("move", ready);
     const { rest, camera } = ready;
     const n = rest.topology.drawnCount;
-    if (held.atom.hydrogen) return "Drag the atom itself, not one of its hydrogens.";
+    if (!held.atom || held.atom.hydrogen) return "Drag the atom itself, not one of its hydrogens.";
+    const pressed = held.atom.atomId;
     // The atom pressed, found again in the model now: an edit may have landed while it was held.
-    const index = rest.molecule.atoms.findIndex(atom => atom.id === held.atom.atomId);
+    const index = rest.molecule.atoms.findIndex(atom => atom.id === pressed);
     if (index === -1) return editStatus("move", "the atom is gone");
     const projection = cameraProjection(camera, rest.settings);
     const full = whole(rest.shape);
@@ -591,7 +752,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private jobFor(kind: EditKind, molecule: MoleculeObject): Job {
     this.job = {
       kind, ticket: this.ticket, abort: new AbortController(), molecule, document: this.base ?? this.options.document(),
-      started: performance.now(), framed: kind !== "grow"
+      started: performance.now(), framed: kind !== "grow" && kind !== "order"
     };
     return this.job;
   }
@@ -606,17 +767,19 @@ export class LiveEdit3d implements LiveModel3dEditor {
     return false;
   }
 
-  /** A refused growth leaves the molecule unchanged. Drop clicks on atoms that never came to be. */
+  /** A refused growth or order leaves the molecule unchanged. Drop clicks on atoms and bonds that never came to be. */
   private refuse(job: Job | undefined, message: string | undefined, back = false): void {
     if (job && this.job === job) this.job = undefined;
     const picture = this.picture;
     const click = this.held?.dragged ? undefined : this.held?.click;
-    if (picture && click && !sameAtoms(click.on, picture.rest.topology.atoms)) this.held = undefined;
+    const still = (next: Queued) => job !== undefined && (onBond(next) ? job.molecule.bonds.some(bond => bond.id === next.bondId)
+      : job.molecule.atoms.some(atom => atom.id === next.atomId));
+    if (picture && click && !sameAtoms(click.on, picture.rest.topology.atoms) && !(job?.kind === "order" && still(click))) this.held = undefined;
     this.picture = back && picture ? {
       ...picture, molecule: picture.rest.molecule, topology: picture.rest.topology, shape: picture.rest.shape,
       back: { from: recordCoords(picture.shape, picture.topology), start: this.host.clock() }
     } : undefined;
-    this.queue = job?.kind === "grow" ? this.queue.filter(next => job.molecule.atoms.some(atom => atom.id === next.atomId)) : [];
+    this.queue = job?.kind === "grow" || job?.kind === "order" ? this.queue.filter(still) : [];
     if (message) this.say(message);
     else this.host.redraw();
     this.next();
@@ -635,7 +798,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private failed(job: Job, kind: EditWordsKind, error: unknown): void {
     if (this.job !== job) return;
     this.queue = [];
-    this.refuse(job, editStatus(kind, messageOf(error)), kind !== "grow");
+    this.refuse(job, editStatus(kind, messageOf(error)), kind !== "grow" && kind !== "order");
   }
 
   /** A refusal, or why nothing could be done. */
@@ -656,19 +819,22 @@ export class LiveEdit3d implements LiveModel3dEditor {
     gone?: readonly number[];
     /** The drawing grown from, when not the document's: two equal groups exchanged in their flat places. */
     grownFrom?: MoleculeObject;
+    /** The drawing changed from, when not the document's: its smaller side mirrored over these bonds. */
+    mirrored?: { molecule: MoleculeObject; over: readonly string[] };
   }): void {
     const { document, molecule: before } = job;
     const { label } = change;
     const id = before.id;
-    const notKept = (reason: string) => this.refuse(job, editStatus(job.kind, reason), job.kind !== "grow");
+    // The picture of a new carbon or order has other hydrogens than the model: it does not ease back.
+    const notKept = (reason: string) => this.refuse(job, editStatus(job.kind, reason), job.kind === "move" || job.kind === "close");
     const page = document.pages.find(candidate => candidate.objects.includes(before));
     if (!page) return notKept("the molecule is not on a page");
     if (objectsWithId(document, id) !== 1) return notKept(SAME_ID);
     let molecule = change.molecule;
     if (pastPage(molecule, page)) {
       // The drawing moves back onto the page whole: hidden in 3D; in Both only for a new atom, which looked for a place
-      // on the page first and found none, and took one that fits the page once moved.
-      if (rest.show !== "3d" && job.kind !== "grow") return notKept("the drawing would reach past the page's edge");
+      // on the page first and found none, and took one that fits the page once moved, and a new order, which is taken.
+      if (rest.show !== "3d" && job.kind !== "grow" && job.kind !== "order") return notKept("the drawing would reach past the page's edge");
       const moved = moveDocumentObject(withObject(document, molecule), id, { x: molecule.x, y: molecule.y }, { clampToPage: true });
       // Only the drawing may move: a mark the move takes along (or anything else it changes) refuses the edit.
       if (!othersAsBefore(document, moved, id)) return notKept("moving the drawing back onto the page would move other objects too");
@@ -695,7 +861,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
     // The ticket, right before the commit: Esc, Undo, another tool or any other change since the press drops it.
     if (!this.current(job)) return;
     if (this.options.document() !== document) return notKept("the document changed");
-    const check = (final: ChemDraftDocument) => finalCheck(document, final, before, shift, change.declared, change.grownFrom);
+    const { grownFrom, mirrored } = change;
+    const basis = grownFrom ? { molecule: grownFrom, problem: () => onlyExchanged(before, grownFrom) }
+      : mirrored ? { molecule: mirrored.molecule, problem: () => mirrorProblem(before, mirrored) } : undefined;
+    const check = (final: ChemDraftDocument) => finalCheck(document, final, before, shift, change.declared, basis);
     this.job = undefined;
     // What is remembered in the old numbering follows the hydrogens the edit takes, before the commit: the molecule
     // may come back inside it. Not kept, the edit is refused: restore the press and queue.
@@ -729,6 +898,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     this.options.measured?.(job.kind, { ...(job.firstFrame === undefined ? {} : { firstFrame: job.firstFrame }), commit: performance.now() - job.started });
     // Added, with what the shape still lacks; or nothing to say, and a refusal said before, still shown, is no longer true.
     if (change.note || (this.told && this.told.serial === this.host.statusSerial?.())) this.host.status(change.note ?? "");
+    this.noted = job.kind === "order" && change.note ? { note: change.note, serial: this.host.statusSerial?.() } : undefined;
     this.told = undefined;
     this.wantSpare();
   }
@@ -779,6 +949,17 @@ function snapGoal(drag: Drag, target: number): Vec3 {
   const atoms = drag.picture.molecule.atoms;
   const length = bondLength(atoms[drag.index]!.element, atoms[target]!.element, "single") ?? 1.5;
   return sub(add(there, drag.snapDir ?? unit(sub(drag.from, there)), length), drag.from);
+}
+
+type AtomHit = Extract<LiveModel3dHit, { atomId: string }>;
+
+const dot = (a: Model3dQuaternion, b: Model3dQuaternion) => a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
+
+/** The drawn atoms an edit left where they were (the same coordinates in `start`), or all of them if none: held still on the screen. */
+function unmoved(opening: LiveShape, start: EditShape): number[] {
+  const all = Array.from({ length: opening.drawn.length / 3 }, (_, i) => i);
+  const same = all.filter(i => [0, 1, 2].every(axis => opening.drawn[3 * i + axis] === start.drawn[3 * i + axis]));
+  return same.length ? same : all;
 }
 
 /** The place `click` takes in `view`: its hydrogen, if remembered in the same record atoms, or the atom's default one. */
@@ -857,25 +1038,25 @@ function storedProblem(rest: LiveModel3dAtRest): string | undefined {
 /**
  * The final document, as it will be stored, holds the declared change and nothing else: the record reads back as
  * current, the molecule differs only as declared (and by the whole move onto the page), it is the only object with
- * its id, and every other object is as it was when the edit started. A growth from another drawing (`grownFrom`) is
- * compared with that one, which must differ from the document's in nothing but which atom stands where.
+ * its id, and every other object is as it was when the edit started. An edit from another drawing (`from`: two equal
+ * groups exchanged, or a side mirrored) is compared with that one, once `problem` finds it made right from the document's.
  */
 function finalCheck(document: ChemDraftDocument, final: ChemDraftDocument, before: MoleculeObject, shift: LivePoint,
-  declared: DeclaredChange, grownFrom?: MoleculeObject): void {
+  declared: DeclaredChange, from?: { molecule: MoleculeObject; problem: () => string | undefined }): void {
   if (objectsWithId(final, before.id) !== 1) throw new Error(SAME_ID);
   const after = final.pages.flatMap(page => page.objects).find(object => object.id === before.id);
   if (after?.type !== "molecule") throw new Error("the molecule would be gone");
   const read = readModel3d(after);
   if (read.status !== "current") throw new Error(`the 3D model would read back as ${read.status}`);
-  const exchanged = grownFrom && onlyExchanged(before, grownFrom);
-  if (exchanged) throw new Error(`the edit would change more than it should: ${exchanged}`);
-  const old = new Map((grownFrom ?? before).atoms.map(atom => [atom.id, atom]));
+  const problem = from?.problem();
+  if (problem) throw new Error(`the edit would change more than it should: ${problem}`);
+  const old = new Map((from?.molecule ?? before).atoms.map(atom => [atom.id, atom]));
   const unshifted = withoutModel3d({ ...after, atoms: after.atoms.map(atom => {
     const was = old.get(atom.id);
     const [x, y] = [atom.x - shift.x, atom.y - shift.y];
     return was && Math.abs(x - was.x) < 1e-9 && Math.abs(y - was.y) < 1e-9 ? { ...atom, x: was.x, y: was.y } : { ...atom, x, y };
   }) });
-  const reason = declaredChange(withoutModel3d(grownFrom ?? before), unshifted, declared);
+  const reason = declaredChange(withoutModel3d(from?.molecule ?? before), unshifted, declared);
   if (reason) throw new Error(`the edit would change more than it should: ${reason}`);
   if (final.pages.length !== document.pages.length) throw new Error("the edit would change the pages");
   document.pages.forEach((page, p) => {

@@ -20,10 +20,13 @@ export interface LiveModel3dPicture {
   edit?: LiveModel3dEditMarks;
 }
 
-/** Where a click adds a carbon (the growth arrow), the bond a release would make, and the atoms lit with it. */
+/**
+ * Where a click adds a carbon (the growth arrow), the bond a release would make, and the atoms lit with it; or a bond
+ * a click takes (`lit`), in the lit ring's color.
+ */
 export interface LiveModel3dEditMarks {
   arrow?: { from: LivePoint; to: LivePoint };
-  bond?: { from: LivePoint; to: LivePoint };
+  bond?: { from: LivePoint; to: LivePoint; lit?: true };
   /** In place of the model's own lit ring. */
   rings?: readonly { x: number; y: number; radius: number; held: boolean }[];
 }
@@ -131,7 +134,8 @@ function editElements({ arrow, bond, rings }: LiveModel3dEditMarks, make: Make):
   const line = (from: LivePoint, to: LivePoint) => ({ x1: fixed(from.x), y1: fixed(from.y), x2: fixed(to.x), y2: fixed(to.y) });
   if (bond) {
     out.push(make("line", { ...line(bond.from, bond.to), ...thin, stroke: "#ffffff", "stroke-opacity": "0.7", "stroke-width": "5" }));
-    out.push(make("line", { ...line(bond.from, bond.to), ...thin, stroke: HELD, "stroke-width": "2.5", "data-live-model3d-bond": "true" }));
+    out.push(make("line", { ...line(bond.from, bond.to), ...thin, stroke: bond.lit ? ACCENT : HELD, "stroke-width": "2.5",
+      "data-live-model3d-bond": bond.lit ? "lit" : "true" }));
   }
   if (arrow) {
     const length = Math.hypot(arrow.to.x - arrow.from.x, arrow.to.y - arrow.from.y);

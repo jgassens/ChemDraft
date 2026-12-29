@@ -1,6 +1,6 @@
 // The status line's words for the 3D editing try-out: short, no atom numbers, and what to do where something can be done.
 import { describe, expect, it } from "vitest";
-import { asStatusSentence, editStatus } from "./editWords";
+import { asStatusSentence, bondClickWords, CHANGED_NOTE, editStatus, GROWN_NOTE } from "./editWords";
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import { NO_ROOM_ON_PAGE } from "./growCarbon";
 
@@ -38,6 +38,28 @@ describe("edit status words", () => {
       expect(editStatus("grow", reason, { atom: "C1" })).not.toMatch(/\b[A-Z][a-z]?\d+\b/);
     }
     expect(editStatus("grow", "the bond C1-C2 has no known length", { atom: "C1" })).toBe("Can't add a carbon: a bond has no known length.");
+  });
+
+  it("says what a click on a bond will do, the side the model shows, and what does not fit, without atom numbers", () => {
+    expect(bondClickWords({ status: "next", from: "single", order: "double" })).toBe("Click for a double bond.");
+    expect(bondClickWords({ status: "next", from: "single", order: "double", side: "trans" }))
+      .toBe("Click for a double bond (trans, as the model shows it).");
+    expect(bondClickWords({ status: "next", from: "single", order: "double", side: "cis" }))
+      .toBe("Click for a double bond (cis, as the model shows it).");
+    expect(bondClickWords({ status: "next", from: "single", order: "double", side: "either" }))
+      .toBe("Click for a double bond (cis or trans left open).");
+    expect(bondClickWords({ status: "next", from: "double", order: "single", skipped: { order: "triple", reason: "C3 would be straight in a ring of six atoms" } }))
+      .toBe("Click for a single bond. A triple bond doesn't fit here: an atom would be straight in a ring of six atoms.");
+    expect(bondClickWords({ status: "next", from: "double", order: "triple" })).toBe("Click for a triple bond.");
+    expect(bondClickWords({ status: "refused", reason: "C2 already has all its bonds (it has four)" }))
+      .toBe("Can't raise this bond: an atom already has all its bonds.");
+    expect(editStatus("order", "the bond is gone")).toBe("Can't raise this bond: the bond is gone.");
+  });
+
+  it("never says a changed bond was added", () => {
+    for (const note of Object.values(CHANGED_NOTE)) expect(note).toMatch(/^Changed\. /);
+    expect(CHANGED_NOTE.engine).toBe("Changed. The 3D engine could not settle it there: the shape may be strained.");
+    expect(Object.keys(CHANGED_NOTE).sort()).toEqual(Object.keys(GROWN_NOTE).sort());
   });
 
   it("makes a clause a sentence", () => {

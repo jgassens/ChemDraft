@@ -1,7 +1,7 @@
 // The live model with a fake clock, fake display frames and a fake engine session: the animations, the pointer in
 // every order, one record per finished action and none otherwise, and nothing left after dispose().
 import {
-  createEmptyDocument, readModel3d, withModel3d, withoutModel3d, type DocumentPage, type Model3dRecordV1, type Model3dSettings,
+  createEmptyDocument, model3dGraphSignature, readModel3d, withModel3d, withoutModel3d, type DocumentPage, type Model3dRecordV1, type Model3dSettings,
   type MoleculeObject
 } from "@chemdraft/chem-core";
 import { moleculeDrawnBounds, planPageSvgRender, transformPointForObject, type PageSvgFragment } from "@chemdraft/layout-engine";
@@ -618,6 +618,34 @@ describe("records from outside", () => {
     store(t, restyled);
     expect(t.owner.records).toHaveLength(1);
     expectSamePicture(t.drawing.last()!.model, layoutLiveRecord(t.molecule, restyled, { color: "#ffffff", dark: false })!.fragments);
+  });
+
+  it("one of other bond orders on the very same shape opens a new engine session: none is taken over from the order before", LIMIT, async () => {
+    const t = setup();
+    const record = await opened(t);
+    store(t, record);
+    const first = t.sessions.at(-1)!;
+    // Another style on the same shape and bonds (an Undo of a setting): the engine goes on.
+    store(t, { ...structuredClone(record), settings: { ...record.settings, style: "wireframe" as const } });
+    expect(first.closed).toBe(false);
+    // The same shape, hydrogens and all, with the C-N bond double: an Undo or Redo of a bond order.
+    const bond = t.molecule.bonds.find(each => [each.fromAtomId, each.toAtomId].some(id => t.molecule.atoms.find(atom => atom.id === id)!.element === "N"))!;
+    const other = withoutModel3d({ ...t.molecule, bonds: t.molecule.bonds.map(each => each.id === bond.id ? { ...each, order: "double" as const } : each) });
+    const ends = [bond.fromAtomId, bond.toAtomId].map(id => record.atoms.findIndex(atom => atom.id === id)).sort().join();
+    const changed: Model3dRecordV1 = { ...structuredClone(record), graphSignature: model3dGraphSignature(other),
+      bonds: record.bonds.map(([a, b, order]) => [a, b, [a, b].sort().join() === ends ? "double" : order]) };
+    t.molecule = withModel3d(other, changed);
+    expect(readModel3d(t.molecule).status).toBe("current");
+    t.live.update(t.molecule);
+    t.time.frame();
+    expect(first.closed).toBe(true);
+    // A pull opens its own session, for the bonds the drawing has now.
+    const pulls = t.pulls.length;
+    drag(t, atomSpot(t, 0), { x: 20, y: 0 });
+    await settle();
+    expect(t.pulls).toHaveLength(pulls + 1);
+    expect(t.pulls.at(-1)!.molecule.bonds.find(each => each.id === bond.id)?.order).toBe("double");
+    t.live.release(1);
   });
 
   it("an undo during the animation back to the drawing ends it and shows the record, recording nothing", LIMIT, async () => {

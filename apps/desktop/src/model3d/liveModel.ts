@@ -183,9 +183,10 @@ export interface LiveModel3dAtRest {
 
 /**
  * What the pointer is on in the frame on the screen, by name: the drawn atom `atomId`, or its `hydrogen`-th added
- * hydrogen; `frame`: that frame and the atoms of the very record it was drawn from, in that record's order.
+ * hydrogen, or a drawn bond an editor takes; `frame`: that frame and the atoms of the very record it was drawn from, in that record's order.
  */
-export interface LiveModel3dHit { atomId: string; hydrogen?: number; frame: { layout: Model3DLayout; atoms: readonly Model3dAtom[] } }
+export type LiveModel3dHit = { frame: { layout: Model3DLayout; atoms: readonly Model3dAtom[] } } &
+  ({ atomId: string; hydrogen?: number; bondId?: undefined } | { bondId: string; atomId?: undefined; hydrogen?: undefined });
 
 /** What the live model lets an editor (the 3D editing try-out, `edit/liveEdit.ts`) see and do. */
 export interface LiveModel3dEditHost {
@@ -213,12 +214,16 @@ export interface LiveModel3dEditHost {
   recordFor(molecule: MoleculeObject, shape: LiveShape, place: LivePlace): Model3dRecordV1;
   /** When `record` comes back in the molecule, the model eases in from `from` (its record order), then settles on if asked. */
   land(landing: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean } | undefined): void;
+  /** The press this editor holds turns the model instead, from where it was pressed (as with Option) to `to`. */
+  turn(from: LiveModel3dPointer, to: LiveModel3dPointer): void;
 }
 
 /** Takes presses on atoms first, and may draw in place of the model. */
 export interface LiveModel3dEditor {
   /** A press on what `hit` names, read in the frame on the screen before anything moved; false: not taken. */
   press(pointer: LiveModel3dPointer, hit: LiveModel3dHit): boolean;
+  /** The drawn bond under the pointer in `frame` that this editor takes, before any atom there. */
+  bondAt?(pointer: LiveModel3dPointer, frame: LiveModel3dHit["frame"]): string | undefined;
   move(pointer: LiveModel3dPointer): void;
   /** `lost`: the pointer was lost or the window left, not let go: nothing is done. */
   release(lost: boolean): void;
@@ -352,6 +357,8 @@ export class LiveModel3d {
   private opening?: AbortController;
   private openingSignature?: string;
   private session?: AtomPullSession;
+  /** The chemistry the session was opened for: one of another bond order or element is never taken up again. */
+  private sessionSignature?: string;
   private unsubscribe?: () => void;
   private sessionOpening?: AbortController;
   /** The session runs the opening's optimization. */
@@ -578,7 +585,11 @@ export class LiveModel3d {
         view: model3dDrawingView(placeOf(place)), show: this.model!.show, settings: this.model!.settings, extra: this.model!.extra,
         engine: MODEL3D_ENGINE
       }),
-      land: landing => { this.landing = landing; }
+      land: landing => { this.landing = landing; },
+      turn: (from, to) => {
+        if (this.editHeld !== undefined) this.release(this.editHeld, true);
+        if (this.press({ ...from, altKey: true }) === "held") this.move(to);
+      }
     };
   }
 
@@ -780,7 +791,7 @@ export class LiveModel3d {
     if (!part) return undefined;
     if (pointer.altKey) return "space";
     if (part !== "inside") return part;
-    return this.atomAt(pointer) !== undefined ? "atom" : "space";
+    return this.atomAt(pointer) !== undefined || (this.onScreen && this.editor?.bondAt?.(pointer, this.onScreen)) ? "atom" : "space";
   }
 
   /** The pointer over the page, or undefined when it left: the atom a press would take lights up. */
@@ -923,6 +934,8 @@ export class LiveModel3d {
   release(pointerId: number, lost = false, at?: LiveModel3dPointer): boolean {
     if (!this.disposed && this.editHeld !== undefined && this.editHeld === pointerId) {
       if (at && !lost) this.move(at);
+      // The editor may have handed the press back as a turn on that last move: the turn ends here.
+      if (this.editHeld === undefined) return this.release(pointerId, lost);
       this.editHeld = undefined;
       if (this.hold.holder === this) this.hold.holder = undefined;
       this.editor?.release(lost);
@@ -1103,7 +1116,7 @@ export class LiveModel3d {
       const place = placeOf(shape.view);
       let liveShape: LiveShape;
       if (opening.status === "ready") {
-        this.attachSession(opening.session);
+        this.attachSession(opening.session, molecule);
         liveShape = shapeOfSession(opening.session, opening.session.state);
       } else {
         this.refusePull(opening.reason);
@@ -1702,7 +1715,7 @@ export class LiveModel3d {
       this.sayStatus(withReason("This 3D model can be shown but not changed here: ", messageOf(error)));
     }
     const session = this.session;
-    if (session && model && this.pull === "none" && session.state.phase === "ready" &&
+    if (session && model && this.pull === "none" && session.state.phase === "ready" && this.sessionSignature === model3dGraphSignature(this.molecule) &&
         sameHeldShape(shapeOfSession(session, session.state), model.shape)) {
       // The engine has this very shape (an undo of a setting, say): it goes on, in its own atom order.
       model.shape = shapeOfSession(session, session.state);
@@ -1838,12 +1851,12 @@ export class LiveModel3d {
         ...this.options.pullOptions, molecule, coords: shape.drawn, checkStereo, signal: abort.signal, scheduleFrame: this.scheduleFrame,
         givenHydrogens: { coords: Float64Array.from(given.coords), parents: given.parents }
       }), abort.signal), abort.signal);
-    })().then(opening => this.sessionOpened(abort, shape, opening), error => this.sessionOpened(abort, shape, {
+    })().then(opening => this.sessionOpened(abort, shape, opening, molecule), error => this.sessionOpened(abort, shape, {
       status: "unavailable", code: "start-failed", reason: messageOf(error)
-    }));
+    }, molecule));
   }
 
-  private sessionOpened(abort: AbortController, shape: LiveShape, opening: AtomPullOpening): void {
+  private sessionOpened(abort: AbortController, shape: LiveShape, opening: AtomPullOpening, molecule: MoleculeObject): void {
     // A settle asked of this opening ends with it, whether it opened, failed or was dropped.
     const settle = this.settleWhenOpened === abort;
     if (settle) this.settleWhenOpened = undefined;
@@ -1868,7 +1881,7 @@ export class LiveModel3d {
       this.report();
       return;
     }
-    this.attachSession(opening.session);
+    this.attachSession(opening.session, molecule);
     const model = this.model!;
     // The same atoms in the session's order: stand-in hydrogens come after the given ones.
     model.shape = shapeOfSession(opening.session, opening.session.state);
@@ -1883,9 +1896,10 @@ export class LiveModel3d {
     this.requestDraw();
   }
 
-  private attachSession(session: AtomPullSession): void {
+  private attachSession(session: AtomPullSession, molecule: MoleculeObject): void {
     this.closeSession();
     this.session = session;
+    this.sessionSignature = model3dGraphSignature(molecule);
     this.endedSeen = session.state.endedPulls ?? 0;
     this.letGoAnswered = false;
     this.unsubscribe = session.subscribe(state => this.sessionState(session, state));
@@ -2168,6 +2182,8 @@ export class LiveModel3d {
   /** The atom under the pointer, named by the record the frame on the screen was drawn from. */
   private hitAt(pointer: LiveModel3dPointer): LiveModel3dHit | undefined {
     const frame = this.onScreen;
+    const bondId = frame && this.editor?.bondAt?.(pointer, frame);
+    if (bondId) return { bondId, frame };
     const index = this.atomAt(pointer, true);
     const atom = index === undefined ? undefined : frame?.atoms[index];
     if (!frame || !atom) return undefined;
