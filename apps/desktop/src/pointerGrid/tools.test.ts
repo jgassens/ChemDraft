@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 import { coreDrawingToolDefinitions, isCompatOnlyArtVariantCommandId, isDrawingToolCommand } from "../drawingTools";
 import { canonicalCommandId } from "../renamedCommands";
 import { desktopToolsetRegistry, getToolsetCommandSpecs } from "../toolsets";
-import { EXCLUDED_POINTER_TOOLS, GRID_PARTS, NON_POINTER_TOOL_COMMANDS, gridTools, uncoveredPointerTools } from "./tools";
-import { readBaseline, UPDATE_BASELINE } from "./baseline";
+import { EXCLUDED_POINTER_TOOLS, GRID_PARTS, GRID_SAMPLE_STRIDE, NON_POINTER_TOOL_COMMANDS, RING_DRAWINGS, gridTools, pointPlan, uncoveredPointerTools } from "./tools";
+import { readBaseline, UPDATE_BASELINE, type PointRecord } from "./baseline";
 import { pointerGridDrawings } from "./drawings";
 
 const shippedCommandIds = new Set(getToolsetCommandSpecs(desktopToolsetRegistry).map(command => command.id));
@@ -71,14 +71,38 @@ describe("pointer-grid tool coverage", () => {
     }
   });
 
-  it("gives every covered tool a press tier and one representative per family", () => {
+  it("presses every targeted point with every tool, and samples the grid without leaving a point out", () => {
     const tools = gridTools();
     const families = new Set(tools.map(tool => tool.family));
     expect(tools.filter(tool => tool.representative).length).toBe(families.size);
-    for (const tool of tools) expect(["all", "core", "sentinel"]).toContain(tool.pressTier);
-    // The tools that act on molecule parts press everywhere: selection, bond, atom, ring, charge and arrow families.
+    const targeted = { name: "bond-visible m1:b1", tier: "targeted" as const, x: 0, y: 0 };
+    const grid = { name: "grid 0,0", tier: "grid" as const, x: 0, y: 0 };
+    for (const tool of tools) expect(pointPlan(tool, targeted, 0), tool.commandId).toEqual({ press: true });
+    // Every grid point is hovered by every representative tool, and by others between them in each shard.
+    for (let part = 0; part < GRID_PARTS; part++) {
+      const shard = tools.filter((_, index) => index % GRID_PARTS === part);
+      expect(shard.some(tool => tool.representative)).toBe(true);
+    }
+    for (let index = 0; index < 2 * GRID_SAMPLE_STRIDE; index++) {
+      expect(tools.some(tool => !tool.representative && pointPlan(tool, grid, index) !== null), `grid point ${index}`).toBe(true);
+      for (const tool of tools.filter(tool => tool.representative)) expect(pointPlan(tool, grid, index)).not.toBeNull();
+    }
+    // The tools that act on molecule parts press at the grid too: selection, bond, atom, ring, charge and arrow families.
     for (const id of ["tool.select", "tool.lasso", "tool.eraser", "tool.bond", "tool.chain", "tool.atom", "tool.cyclopropane", "tool.text", "tool.charge", "tool.mechanismArrow"]) {
-      expect(tools.find(tool => tool.commandId === id)?.pressTier, id).toBe("all");
+      expect(tools.find(tool => tool.commandId === id)?.pressGrid, id).toBe(true);
+    }
+  });
+
+  it("measures every drawing with a ring with the ring inspector open too", () => {
+    const ringed = pointerGridDrawings.filter(drawing => drawing.claims.some(claim => claim.kind === "ring")).map(drawing => drawing.name);
+    expect([...RING_DRAWINGS]).toEqual(ringed);
+    if (UPDATE_BASELINE) return;
+    for (const name of RING_DRAWINGS) {
+      const records = Array.from({ length: GRID_PARTS }, (_, part) => readBaseline(`rings-${name}-${part + 1}of${GRID_PARTS}`)!.records)
+        .flat() as PointRecord[];
+      expect([...new Set(records.map(record => record.tool))].sort(), name).toEqual(gridTools().map(tool => tool.commandId).sort());
+      expect(records.some(record => record.catcher.startsWith("ring ")), `${name}: no ring catcher measured`).toBe(true);
+      expect(records.some(record => record.press?.startsWith("ring ")), `${name}: no press names a ring`).toBe(true);
     }
   });
 });

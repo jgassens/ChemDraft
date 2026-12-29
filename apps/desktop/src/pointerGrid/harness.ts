@@ -3,22 +3,27 @@
  *
  * Each pointer event is dispatched on the element a browser would hit, chosen from the render plan's geometry in
  * paint order (`planParts.ts`): jsdom has no layout, so `elementFromPoint` cannot answer. The plan names a fragment
- * (an atom or bond catcher, a ring catcher, the glyph of a text box, arrow or charge mark, or nothing, i.e. the page);
+ * (an atom or bond catcher, a ring catcher, a surface of a text box, arrow or charge mark, or nothing, i.e. the page);
  * the harness finds that fragment's element in the rendered DOM (catchers by tag, class and data attributes, the
  * n-th of its kind within its molecule's wrapper, as the DOM keeps the plan's order) and dispatches there with the
- * point's client coordinates. The page is mapped 1:1 to client pixels (its bounding box is pinned to 0,0 792x612 at
- * zoom 1), so page points and client points are the same numbers.
+ * point's client coordinates. Pointer capture, which jsdom lacks too, is kept as a browser keeps it: while an element
+ * holds the pointer, its moves and its release go to that element. The page is mapped 1:1 to client pixels (its
+ * bounding box is pinned to 0,0 792x612 at zoom 1), so page points and client points are the same numbers.
  *
  * HOVER is read from the rendered DOM: the `data-delete-hover-*` attributes the canvas draws its hover highlight from
  * (`DocumentObjectView`, fed by `highlightedNativeTarget`). PRESS is read from what the press did: the document change
  * it made (atoms and bonds added, changed or removed, objects added or removed), else the atom whose label editor it
- * opened, else the selection it left. FRESH calls the app's own resolvers on the current document with no kept state.
+ * opened, else the selection it left. FRESH is the highlight the app's own resolvers and its own rule give for the
+ * point with no kept state, on a newly built copy of the document (`independent.ts`).
  *
- * Three presses need more than the document change to name what they acted on:
+ * How a press is named where the document change alone would mislead:
  * - The Eraser drops a carbon left without a bond, so erasing a terminal bond and erasing its end atom leave the same
  *   document. The app's own status line ("Erased bond" / "Erased atom") tells them apart.
  * - A ring placed on a bond can also land on neighbouring atoms, and then shares several bonds with the drawing. The
- *   document does not say which of them was pressed: the answer names them all, `bond m1:b1|bond m1:b7` ("one of").
+ *   document does not say which of them was pressed: the answer names them all (`EITHER`) and is unresolved.
+ * - A mark placed AT the pressed point is a new object, not a press on an atom, even where the document then assigns it
+ *   to an atom and charges that atom: `new electron-mark [associated atom m1:a1]`. A mark placed beside an atom, at the
+ *   app's own spot, was placed on that atom.
  * - An electron-pushing arrow does nothing on a click. Its press is followed by a drag to a fixed atom, and the answer is
  *   the end the arrow starts from. A press the tool refuses to start from is "none".
  *
@@ -29,7 +34,6 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { isDeepStrictEqual } from "node:util";
 import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
-import { planPageSvgRender } from "@chemdraft/layout-engine";
 import { STORED_MODEL_HIT_SCREEN_PX } from "@chemdraft/document-workflow-core";
 import { mechanismArrowKindForToolCommand } from "../documentWindow/commands/toolCommandSpecs";
 import { MainWindow } from "../MainWindow";
@@ -40,7 +44,12 @@ import { hitToleranceForScale, nativeMoleculeCanvasHoverTarget, nativeMoleculeTe
 import { saveKeybindingSettings } from "../keybindingSettings";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT } from "../window-manager";
-import { buildPlanModel, type DispatchTarget, type PlanModel, type Point } from "./planParts";
+import { isNativeMoleculeGraph } from "../documentWindow/documentLookup";
+import { toggleRingInspectorCommandId } from "../commands";
+import { independentCopy, independentPlanModel, type IndependentCopy } from "./independent";
+import { EITHER } from "./outcomes";
+import { toolRule } from "./tools";
+import type { DispatchTarget, ObjectSurface, PlanModel, Point } from "./planParts";
 
 const PAGE_RECT = { x: 0, y: 0, left: 0, top: 0, right: 792, bottom: 612, width: 792, height: 612, toJSON: () => ({}) } as DOMRect;
 const POINTER_ID = 7;
@@ -60,6 +69,49 @@ let originalPlatform: PropertyDescriptor | undefined;
 
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 
+/** Pointer capture as a browser keeps it: per pointer, taken only while a button is down, given up by the call or by the
+ * pointer's release, each loss told with `lostpointercapture`. */
+const captures = new Map<number, Element>();
+let lostCaptures: Array<{ element: Element; pointerId: number }> = [];
+let buttonDown = false;
+
+function loseCapture(pointerId: number) {
+  const element = captures.get(pointerId);
+  if (!element) return;
+  captures.delete(pointerId);
+  lostCaptures.push({ element, pointerId });
+}
+
+function tellLostCaptures() {
+  while (lostCaptures.length) {
+    const { element, pointerId } = lostCaptures.shift()!;
+    const event = new Event("lostpointercapture", { bubbles: true });
+    Object.defineProperty(event, "pointerId", { value: pointerId });
+    (element.isConnected ? element : globalThis.document).dispatchEvent(event);
+  }
+}
+
+function resetCaptures() {
+  captures.clear();
+  lostCaptures = [];
+  buttonDown = false;
+}
+
+const CAPTURE_METHODS = {
+  setPointerCapture(this: Element, pointerId: number) {
+    if (!this.isConnected) throw new DOMException("the element is not in the document", "InvalidStateError");
+    if (!buttonDown || captures.get(pointerId) === this) return;
+    loseCapture(pointerId);
+    captures.set(pointerId, this);
+  },
+  releasePointerCapture(this: Element, pointerId: number) {
+    if (captures.get(pointerId) === this) loseCapture(pointerId);
+  },
+  hasPointerCapture(this: Element, pointerId: number) {
+    return captures.get(pointerId) === this;
+  }
+};
+
 /** Process-wide stubs every pointer-grid file needs (jsdom has no pointer capture, ResizeObserver or canvas). */
 export function installGlobals(vi: typeof import("vitest").vi) {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -68,10 +120,7 @@ export function installGlobals(vi: typeof import("vitest").vi) {
   vi.stubGlobal("localStorage", new MemoryStorage());
   vi.stubGlobal("CSS", { escape: (value: string) => value });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-  for (const name of ["setPointerCapture", "releasePointerCapture"] as const) {
-    Object.defineProperty(Element.prototype, name, { configurable: true, value: () => undefined });
-  }
-  Object.defineProperty(Element.prototype, "hasPointerCapture", { configurable: true, value: () => false });
+  for (const [name, value] of Object.entries(CAPTURE_METHODS)) Object.defineProperty(Element.prototype, name, { configurable: true, value });
   // jsdom reports the host's platform, and the app picks Cmd or Ctrl by it: pinned, so every CI host records the same.
   originalPlatform = Object.getOwnPropertyDescriptor(navigator, "platform");
   Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
@@ -115,12 +164,17 @@ export class MountedWindow {
   root!: Root;
   original!: ChemDraftDocument;
   tool = "tool.select";
-  private planCache: { document: ChemDraftDocument; ringsLive: boolean; model: PlanModel } | undefined;
+  private planCache = new WeakMap<ChemDraftDocument, Map<boolean, PlanModel>>();
+  private freshCopies = new WeakMap<ChemDraftDocument, IndependentCopy>();
+  private ringInspector = false;
+  /** How often the window had to be mounted again to get the drawing back. */
   remounts = 0;
 
-  async mount(document: ChemDraftDocument, tool: string) {
+  async mount(document: ChemDraftDocument, tool: string, options: { ringInspector?: boolean } = {}) {
     this.original = document;
     this.tool = tool;
+    this.ringInspector = options.ringInspector ?? false;
+    resetCaptures();
     this.container = globalThis.document.createElement("div");
     globalThis.document.body.append(this.container);
     this.root = createRoot(this.container);
@@ -130,7 +184,8 @@ export class MountedWindow {
       initialDocument: document,
       initialPaletteMode: "hidden",
       initialRulersVisible: false,
-      nativePalette: true
+      // The ring inspector opens in the page only: jsdom has no native window to open it in.
+      nativePalette: !this.ringInspector
     })));
     for (const element of this.container.querySelectorAll<HTMLElement>(".page, .canvas-region")) {
       element.getBoundingClientRect = () => PAGE_RECT;
@@ -139,19 +194,29 @@ export class MountedWindow {
     if (scale !== 1) throw new Error(`pointer-grid: expected zoom 1, got ${String(scale)}`);
     if (this.snapshot().activeToolCommandId !== canonicalCommandId(tool)) await this.useTool(tool);
     mountedWindow = this;
+    if (this.ringInspector) {
+      await this.command(toggleRingInspectorCommandId);
+      if (!this.ringCatchersLive()) throw new Error("pointer-grid: the ring inspector did not open");
+    }
   }
 
   async unmount() {
     if (mountedWindow === this) mountedWindow = undefined;
     await act(async () => this.root.unmount());
     this.container.remove();
+    resetCaptures();
     delete window.__CHEMDRAFT_AGENT__;
   }
 
   async remount() {
     this.remounts += 1;
+    await this.renew();
+  }
+
+  /** A new window on the drawing as it was first mounted (a restore that needs one is counted: `remount`). */
+  async renew() {
     await this.unmount();
-    await this.mount(this.original, this.tool);
+    await this.mount(this.original, this.tool, { ringInspector: this.ringInspector });
   }
 
   snapshot() {
@@ -170,7 +235,7 @@ export class MountedWindow {
     let thrown: ErrorEvent | undefined;
     const note = (event: ErrorEvent) => { thrown ??= event; };
     window.addEventListener("error", note);
-    try { await act(async () => { send(); }); } finally { window.removeEventListener("error", note); }
+    try { await act(async () => { send(); tellLostCaptures(); }); } finally { window.removeEventListener("error", note); }
     if (thrown) throw thrown.error ?? new Error(`pointer-grid: an event listener threw: ${thrown.message}`);
   }
 
@@ -190,15 +255,26 @@ export class MountedWindow {
   /** The plan model of the document as it is now (cached per document instance). */
   planModel(ringsLive = this.ringCatchersLive()): PlanModel {
     const document = this.document();
-    if (this.planCache?.document === document && this.planCache.ringsLive === ringsLive) return this.planCache.model;
+    const cached = this.planCache.get(document)?.get(ringsLive);
+    if (cached) return cached;
     // Problem badges and stereo markers take pointer events (App.css) but are not in the render plan, so the plan
     // cannot say what a browser hits where they are drawn: refuse to measure rather than measure the wrong picture.
     const badges = [...this.container.querySelectorAll(".native-atom-invalid-marker")]
       .map(marker => marker.getAttribute("data-invalid-atom-id") ?? marker.getAttribute("data-unspecified-bond-id"));
     if (badges.length) throw new Error(`pointer-grid: chrome outside the plan takes pointer events here (problem badges: ${badges.join(", ")})`);
-    const model = buildPlanModel(document, planPageSvgRender(document.pages[0]!), { ringCatchersLive: ringsLive });
-    this.planCache = { document, ringsLive, model };
+    return this.buildModel(document, ringsLive);
+  }
+
+  private buildModel(document: ChemDraftDocument, ringsLive: boolean): PlanModel {
+    const model = independentPlanModel(document, { ringCatchersLive: ringsLive });
+    const byRings = this.planCache.get(document) ?? new Map<boolean, PlanModel>();
+    this.planCache.set(document, byRings.set(ringsLive, model));
     return model;
+  }
+
+  /** The rings whose interior holds `point`, while their catchers take the pointer. */
+  ringsAround(point: Point): AnswerName {
+    return this.planModel().pointerPartsAt(point).filter(part => part.startsWith("ring ")).join(",");
   }
 
   ringCatchersLive(): boolean {
@@ -208,18 +284,26 @@ export class MountedWindow {
   /** The DOM element standing for a plan fragment. Throws when the DOM does not have it: the plan and the page disagree. */
   element(target: DispatchTarget): Element {
     if (target.kind === "page") return this.page();
-    if (target.kind === "object") {
-      const object = pageObjects(this.document()).find(candidate => candidate.id === target.objectId);
-      const selector = object?.type === "electron-mark" ? `[data-electron-mark-hit-target="${target.objectId}"]`
-        : object?.type === "graphic" ? `[data-page-svg-object-visual="${target.objectId}"] .graphic-glyph-hit-target`
-          : `[data-page-svg-object-visual="${target.objectId}"] text`;
-      const found = this.container.querySelector(selector);
-      if (!found) throw new Error(`pointer-grid: no DOM element for object ${target.objectId} (${selector})`);
-      return found;
-    }
+    if (target.kind === "object") return this.objectElement(target.objectId, target.surface, target.index ?? 0);
     const wrapper = this.container.querySelector(`.native-molecule-object[data-object-id="${target.objectId}"]`);
     const found = wrapper?.querySelectorAll(`.native-molecule-overlay-visual ${target.selector}`)[target.index];
     if (!found) throw new Error(`pointer-grid: no DOM catcher ${target.selector} #${target.index} in ${target.objectId}`);
+    return found;
+  }
+
+  private objectElement(objectId: string, surface: ObjectSurface, index: number): Element {
+    const root = `[data-page-svg-object-visual="${objectId}"]`;
+    const selector = {
+      "text": `${root} text`,
+      "grab": `${root} [data-electron-mark-hit-target="${objectId}"]`,
+      // The mark's painted fragments, in the plan's order, after its grab rectangle.
+      "mark-ink": `${root} > :not([data-electron-mark-hit-target])`,
+      "catcher": `${root} .graphic-glyph-hit-target`,
+      "shaft": `${root} .graphic-glyph-stroke`,
+      "head": `${root} [data-graphic-marker]`
+    }[surface];
+    const found = this.container.querySelectorAll(selector)[index];
+    if (!found) throw new Error(`pointer-grid: no DOM element for the ${surface} of object ${objectId} (${selector} #${index})`);
     return found;
   }
 
@@ -243,11 +327,11 @@ export class MountedWindow {
   shownElementAt(point: Point): Element {
     if (!this.shown) throw new Error("pointer-grid: elementFromPoint asked outside an event");
     const { document, ringsLive } = this.shown;
-    const cached = this.planCache?.document === document && this.planCache.ringsLive === ringsLive ? this.planCache.model : undefined;
-    const model = cached ?? buildPlanModel(document, planPageSvgRender(document.pages[0]!), { ringCatchersLive: ringsLive });
+    const model = this.planCache.get(document)?.get(ringsLive) ?? this.buildModel(document, ringsLive);
     return this.element(model.plan(point).target);
   }
 
+  /** One pointer event, on `target` or, while an element holds the pointer, on that element. */
   async pointer(type: "pointermove" | "pointerdown" | "pointerup", point: Point, target: Element, init: { shiftKey?: boolean; altKey?: boolean } = {}) {
     const buttons = type === "pointerdown" ? 1 : type === "pointermove" && this.held ? 1 : 0;
     const event = new MouseEvent(type, {
@@ -256,7 +340,18 @@ export class MountedWindow {
     });
     this.noteShown();
     Object.defineProperties(event, { pointerId: { value: POINTER_ID }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
-    await this.dispatch(() => target.dispatchEvent(event));
+    await this.dispatch(() => {
+      buttonDown = buttons === 1;
+      if (captures.get(POINTER_ID)?.isConnected === false) loseCapture(POINTER_ID);
+      const receiver = type === "pointerdown" ? target : captures.get(POINTER_ID) ?? target;
+      receiver.dispatchEvent(event);
+      if (type === "pointerup") loseCapture(POINTER_ID);
+    });
+  }
+
+  /** The element holding the pointer, if any. */
+  captureHolder(): Element | undefined {
+    return captures.get(POINTER_ID);
   }
 
   private held = false;
@@ -309,31 +404,44 @@ export class MountedWindow {
     return lit.length ? lit.sort().join(",") : "none";
   }
 
-  /** The app's own resolvers at `point`, on the current document, with no kept state. `eventTarget` is the element a
-   * browser would hit there; a non-molecule glyph in front owns the point (the app's rule in `updateNativeCanvasHover`). */
-  fresh(point: Point, eventTarget: Element): AnswerName {
-    const document = this.document();
+  /** The text, arrow or mark whose element the event lands on, which owns the pointer (the app's rule in
+   * `updateNativeCanvasHover`), or undefined. */
+  private foreground(eventTarget: Element): DocumentObject | undefined {
     const owner = eventTarget.closest("[data-page-svg-object-visual], [data-object-id]");
     const ownerId = owner?.getAttribute("data-page-svg-object-visual") ?? owner?.getAttribute("data-object-id");
-    const ownerObject = ownerId ? pageObjects(document).find(object => object.id === ownerId) : undefined;
+    const object = ownerId ? pageObjects(this.document()).find(candidate => candidate.id === ownerId) : undefined;
+    return object && (object.type !== "molecule" || !isNativeMoleculeGraph(object)) ? object : undefined;
+  }
+
+  /** `object <id>` when a text, arrow or mark owns the pointer at this element, else "". */
+  front(eventTarget: Element): AnswerName {
+    const object = this.foreground(eventTarget);
+    return object ? `object ${object.id}` : "";
+  }
+
+  /**
+   * What the canvas would light at `point` with no kept state: the app's own resolvers and its own rule
+   * (`updateNativeCanvasHover`), on a newly built copy of the document. `eventTarget` is the element a browser would hit;
+   * the resolvers read a hint off it, so they are given a detached stand-in carrying the copy's ids.
+   */
+  fresh(point: Point, eventTarget: Element): AnswerName {
+    const document = this.document();
+    let copy = this.freshCopies.get(document);
+    if (!copy) this.freshCopies.set(document, copy = independentCopy(document));
+    const owner = this.foreground(eventTarget);
+    const grabArea = owner?.type === "electron-mark" &&
+      eventTarget.closest("[data-electron-mark-hit-target]")?.getAttribute("data-electron-mark-hit-target") === owner.id;
+    const hinted = standIn(eventTarget, copy);
     const tolerance = hitToleranceForScale(1);
     const family = toolFamily(this.tool);
-    if (ownerObject && ownerObject.type !== "molecule") {
-      // The empty part of a mark's grab area yields to a label's letters under it for a tool that draws from an atom.
-      // The app decides that in a function private to MainWindow, so a drawing with a label there cannot be measured.
-      if (family.drawsFromAtom && ownerObject.type === "electron-mark" &&
-        nativeLabelPressTarget(document.pages[0]!, point, undefined, STORED_MODEL_HIT_SCREEN_PX)) {
-        throw new Error(`pointer-grid: a label lies under the grab area of mark ${ownerObject.id}; FRESH does not model that`);
-      }
-      return `object ${ownerObject.id}`;
-    }
-    const target = family.template
-      ? nativeMoleculeTemplateHoverTarget(document, point, tolerance)
-      : nativeMoleculeCanvasHoverTarget(document, point, eventTarget, tolerance);
-    const labelPress = family.drawsFromAtom
-      ? nativeLabelPressTarget(document.pages[0]!, point, target, STORED_MODEL_HIT_SCREEN_PX)
+    const targetAtPoint = () => family.template
+      ? nativeMoleculeTemplateHoverTarget(copy.document, point, tolerance)
+      : nativeMoleculeCanvasHoverTarget(copy.document, point, hinted, tolerance);
+    const target = owner ? undefined : targetAtPoint();
+    const labelPress = family.drawsFromAtom && (!owner || grabArea)
+      ? nativeLabelPressTarget(copy.document.pages[0]!, point, owner ? targetAtPoint() : target, STORED_MODEL_HIT_SCREEN_PX)
       : undefined;
-    return targetName(labelPress ?? target);
+    return copy.original(targetName(labelPress ?? target));
   }
 
   /** Press and release at `point` (no movement), dispatched on what the plan puts there; then read what it acted on
@@ -360,13 +468,19 @@ export class MountedWindow {
     this.held = true;
     await this.pointer("pointerdown", point, target, init);
     this.held = false;
-    await this.pointer("pointerup", point, target, init);
-    return this.readPress(before);
+    await this.release(point, target, init);
+    return this.readPress(before, point);
+  }
+
+  /** The release, which goes to the element holding the pointer; where none does, to the pressed element, or to the page
+   * when the press took that element out of the document. */
+  private async release(point: Point, pressed: Element, init: { shiftKey?: boolean; altKey?: boolean } = {}) {
+    await this.pointer("pointerup", point, pressed.isConnected ? pressed : this.page(), init);
   }
 
   /**
    * A press, a drag in steps and a release. The press goes to what the plan puts at `from` (or `target`); the moves and
-   * the release go to the same element, as pointer capture would deliver them in a browser (jsdom has no capture).
+   * the release go to whatever holds the pointer, and to the pressed element while nothing does.
    */
   async drag(from: Point, to: Point, target: Element = this.elementAt(from), init: { shiftKey?: boolean } = {}, steps = 6) {
     vi_advanceClock();
@@ -374,10 +488,10 @@ export class MountedWindow {
     await this.pointer("pointerdown", from, target, init);
     for (let step = 1; step <= steps; step++) {
       const point = { x: from.x + ((to.x - from.x) * step) / steps, y: from.y + ((to.y - from.y) * step) / steps };
-      await this.pointer("pointermove", point, target, init);
+      await this.pointer("pointermove", point, target.isConnected ? target : this.page(), init);
     }
     this.held = false;
-    await this.pointer("pointerup", to, target, init);
+    await this.release(to, target, init);
   }
 
   /** Presses at `point`, drags to the first atom that is in the clear and releases there, then reads the end the new arrow
@@ -391,16 +505,17 @@ export class MountedWindow {
         .map(atom => ({ name: `atom ${object.id}:${atom.id}`, x: atom.x, y: atom.y })) : [])[0];
     if (!end) throw new Error("pointer-grid: the drawing has no atom in the clear for an arrow to end on");
     vi_advanceClock();
+    const pressed = this.elementAt(point);
     this.held = true;
-    await this.pointer("pointerdown", point, this.elementAt(point));
+    await this.pointer("pointerdown", point, pressed);
     const started = this.status().startsWith("Electron push: release");
-    // The page captures the pointer for this drag, so the moves and the release are delivered to it.
+    if (started && !this.captureHolder()) throw new Error("pointer-grid: an electron-pushing drag started without capturing the pointer");
     if (started) await this.pointer("pointermove", end, this.page());
     this.held = false;
-    await this.pointer("pointerup", started ? end : point, started ? this.page() : this.elementAt(point));
+    await this.release(started ? end : point, pressed);
     const old = new Set(pageObjects(before).map(object => object.id));
     const arrow = pageObjects(this.document()).find(object => !old.has(object.id));
-    if (!started) return this.readPress(before);
+    if (!started) return this.readPress(before, point);
     if (!arrow) {
       if (this.status() === "Electron push arrows need two different ends") return end.name;
       throw new Error(`pointer-grid: an electron-pushing arrow started but was not placed (${this.status()})`);
@@ -415,7 +530,7 @@ export class MountedWindow {
     return this.container.querySelector("[data-status-message]")?.textContent ?? "";
   }
 
-  readPress(before: ChemDraftDocument): AnswerName {
+  readPress(before: ChemDraftDocument, pressedAt: Point): AnswerName {
     const after = this.document();
     if (canonicalCommandId(this.tool) === "tool.eraser" && this.status().startsWith("Erased bond")) {
       const erased = pageObjects(before).flatMap(object => {
@@ -428,7 +543,7 @@ export class MountedWindow {
       if (erased.length === 1) return erased[0]!;
       if (erased.length > 1) throw new Error(`pointer-grid: "Erased bond" removed ${erased.join(", ")}`);
     }
-    const touched = documentChange(pageObjects(before), pageObjects(after), { ringTool: toolFamily(this.tool).template });
+    const touched = documentChange(pageObjects(before), pageObjects(after), { ringTool: toolFamily(this.tool).template, pressedAt });
     if (touched.length) return touched.sort().join(",");
     const editor = this.container.querySelector<HTMLElement>('[data-atom-label-editor="true"]');
     if (editor) {
@@ -453,11 +568,14 @@ export class MountedWindow {
    * Puts the window back as it was mounted: Escape (closes an editor, cancels a pending multi-click gesture; under any
    * tool but Select it also hands the canvas to Select), Undo when the document changed, the tool back in hand, and a
    * click on far blank paper with the Select tool when something is still selected. Remounts when that is not enough.
+   * A tool whose click acts at once (`leavesNoGesture`) has nothing to cancel: Escape only closes an editor for it.
    */
   async restore(): Promise<PressResult["restore"]> {
-    if (this.clean() && !this.pendingGestureTool()) return "clean";
+    const single = this.leavesNoGesture();
+    const select = canonicalCommandId(this.tool).startsWith("tool.select") || canonicalCommandId(this.tool) === "tool.lasso";
+    if (this.clean() && (single || select)) return "clean";
     let used: PressResult["restore"] = "escape";
-    await this.key("Escape");
+    if (!single || this.container.querySelector('[data-atom-label-editor="true"]')) await this.key("Escape");
     if (!isDeepStrictEqual(this.document().pages, this.original.pages)) {
       used = "undo";
       await this.command("edit.undo");
@@ -470,11 +588,13 @@ export class MountedWindow {
     return "remount";
   }
 
-  /** Tools whose click can leave a gesture pending that no document or selection state shows (a path being drawn, an
-   * arrow waiting for its second click): their presses always end with Escape. */
-  private pendingGestureTool(): boolean {
+  /** Tools whose press and release is the whole gesture: those that act on a part, but for the electron-pushing arrow
+   * (which waits for a second click) and Text (which opens a text editor on blank paper). Every other tool may leave one pending that no document or selection state shows (a
+   * path being drawn, an arrow waiting for its second click), so its presses always end with Escape. */
+  private leavesNoGesture(): boolean {
     const id = canonicalCommandId(this.tool);
-    return !id.startsWith("tool.select") && id !== "tool.lasso";
+    return id !== "tool.select" && id !== "tool.lasso" && id !== "tool.art.directEdit" && id !== "tool.text" &&
+      toolRule(id).actsOn.length > 0 && mechanismArrowKindForToolCommand(id) === undefined;
   }
 
   async clearSelection() {
@@ -518,27 +638,56 @@ function selectionName(snapshot: ReturnType<MountedWindow["snapshot"]>): AnswerN
   return names.length ? names.sort().join(",") : "none";
 }
 
+/** A detached copy of the element an event lands on, as far as the resolvers read it: its hit-target attributes and the
+ * molecule that rendered it, under the copy's id. */
+function standIn(eventTarget: Element, copy: IndependentCopy): Element {
+  const element = (eventTarget.closest("[data-hit-target]") ?? eventTarget).cloneNode(false) as Element;
+  const owner = eventTarget.closest("[data-object-id]")?.getAttribute("data-object-id");
+  if (element.hasAttribute("data-object-id")) element.removeAttribute("data-object-id");
+  if (owner) {
+    const wrapper = globalThis.document.createElement("div");
+    wrapper.setAttribute("data-object-id", copy.id(owner));
+    wrapper.append(element);
+  }
+  return element;
+}
+
 const ATOM_GEOMETRY = new Set(["x", "y", "z"]);
+/** The atom fields the document itself keeps from the marks near an atom (charge-mark reconciliation). */
+const MARK_CHEMISTRY = new Set(["formalCharge", "markCharge", "markRadicals"]);
+/** How near the pressed point a new object's centre is when it was placed at that point. */
+const PLACED_AT_POINT_PX = 0.5;
 
 /** The parts a document change touched: atoms and bonds removed, changed, or given a new bond; objects removed or
- * changed; new objects by type (or by the atom a new mark or arrow is anchored to). Molecule-level derived fields
- * (structure, chemistry, bounds) are not parts. */
-export function documentChange(before: readonly DocumentObject[], after: readonly DocumentObject[], options: { ringTool?: boolean } = {}): string[] {
+ * changed; new objects by type, or by the atom a new mark or arrow was placed on. A mark placed at `pressedAt` is new,
+ * whatever atom the document assigns it to, and the charge that assignment gives an atom is no press on that atom.
+ * Molecule-level derived fields (structure, chemistry, bounds) are not parts. */
+export function documentChange(before: readonly DocumentObject[], after: readonly DocumentObject[], options: { ringTool?: boolean; pressedAt?: Point } = {}): string[] {
   const touched = new Set<string>();
   const afterById = new Map(after.map(object => [object.id, object]));
   const beforeById = new Map(before.map(object => [object.id, object]));
+  const anchorPart = (object: DocumentObject) => {
+    const anchor = (object as { anchor?: { objectId?: string; atomId?: string; bondId?: string } }).anchor;
+    if (anchor?.objectId && anchor.atomId) return `atom ${anchor.objectId}:${anchor.atomId}`;
+    return anchor?.objectId && anchor.bondId ? `bond ${anchor.objectId}:${anchor.bondId}` : undefined;
+  };
+  const added = after.filter(object => !beforeById.has(object.id));
+  const atPoint = added.filter(object => object.type === "electron-mark" && options.pressedAt !== undefined &&
+    Math.hypot(object.x + object.width / 2 - options.pressedAt.x, object.y + object.height / 2 - options.pressedAt.y) <= PLACED_AT_POINT_PX);
+  const associated = new Set<string>();
   for (const old of before) {
     const now = afterById.get(old.id);
     if (!now) { touched.add(old.type === "molecule" ? `molecule ${old.id}` : `object ${old.id}`); continue; }
-    if (old.type === "molecule" && now.type === "molecule") moleculeChange(old, now, options.ringTool ?? false).forEach(part => touched.add(part));
-    else if (!isDeepStrictEqual(old, now)) touched.add(`object ${old.id}`);
+    if (old.type === "molecule" && now.type === "molecule") {
+      moleculeChange(old, now, options.ringTool ?? false, atPoint.length ? associated : undefined).forEach(part => touched.add(part));
+    } else if (!isDeepStrictEqual(old, now)) touched.add(`object ${old.id}`);
   }
-  for (const object of after) {
-    if (beforeById.has(object.id)) continue;
-    const anchor = (object as { anchor?: { objectId?: string; atomId?: string; bondId?: string } }).anchor;
-    if (anchor?.objectId && anchor.atomId) touched.add(`atom ${anchor.objectId}:${anchor.atomId}`);
-    else if (anchor?.objectId && anchor.bondId) touched.add(`bond ${anchor.objectId}:${anchor.bondId}`);
-    else touched.add(`new ${object.type}`);
+  for (const object of added) {
+    const part = anchorPart(object);
+    if (atPoint.includes(object)) {
+      const atoms = [...new Set([...(part ? [part] : []), ...associated])].sort();
+      touched.add(atoms.length ? `new ${object.type} [associated ${atoms.join(" and ")}]` : `new ${object.type}`);
+    } else touched.add(part ?? `new ${object.type}`);
   }
   return [...touched];
 }
@@ -559,7 +708,8 @@ function bondsBetween(molecule: MoleculeObject, from: string, to: string): strin
   return undefined;
 }
 
-function moleculeChange(old: MoleculeObject, now: MoleculeObject, ringTool: boolean): string[] {
+/** `marked` collects, instead of naming, the atoms that changed only in what a nearby mark gives them. */
+function moleculeChange(old: MoleculeObject, now: MoleculeObject, ringTool: boolean, marked?: Set<string>): string[] {
   const touched: string[] = [];
   const nowAtoms = new Map(now.atoms.map(atom => [atom.id, atom]));
   const oldAtomIds = new Set(old.atoms.map(atom => atom.id));
@@ -567,9 +717,12 @@ function moleculeChange(old: MoleculeObject, now: MoleculeObject, ringTool: bool
   for (const atom of old.atoms) {
     const next = nowAtoms.get(atom.id);
     if (!next) { removedAtoms.add(atom.id); touched.push(`atom ${old.id}:${atom.id}`); continue; }
-    const strip = (value: object) => Object.fromEntries(Object.entries(value).filter(([key]) => !ATOM_GEOMETRY.has(key)));
+    const strip = (value: object, skipped: ReadonlySet<string> = new Set()) =>
+      Object.fromEntries(Object.entries(value).filter(([key]) => !ATOM_GEOMETRY.has(key) && !skipped.has(key)));
     const moved = Math.hypot(next.x - atom.x, next.y - atom.y) > 0.01;
-    if (!isDeepStrictEqual(strip(atom), strip(next)) || moved) touched.push(`atom ${old.id}:${atom.id}`);
+    if (isDeepStrictEqual(strip(atom), strip(next)) && !moved) continue;
+    if (marked && !moved && isDeepStrictEqual(strip(atom, MARK_CHEMISTRY), strip(next, MARK_CHEMISTRY))) marked.add(`atom ${old.id}:${atom.id}`);
+    else touched.push(`atom ${old.id}:${atom.id}`);
   }
   const nowBonds = new Map(now.bonds.map(bond => [bond.id, bond]));
   const oldBondIds = new Set(old.bonds.map(bond => bond.id));
@@ -589,7 +742,7 @@ function moleculeChange(old: MoleculeObject, now: MoleculeObject, ringTool: bool
   if (ringTool && grown.size === 2 && removedAtoms.size === 0) {
     const [a, b] = [...grown];
     const shared = bondsBetween(old, a!, b!);
-    if (shared?.length) return [shared.sort().map(id => `bond ${old.id}:${id}`).join("|")];
+    if (shared?.length) return [shared.sort().map(id => `bond ${old.id}:${id}`).join(EITHER)];
   }
   // New bonds grown from exactly the two ends of one existing, unchanged bond (a ring fused onto that edge) and
   // nothing else touched: the press acted on that bond.

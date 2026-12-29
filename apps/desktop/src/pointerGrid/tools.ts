@@ -4,20 +4,19 @@
  * here by id with a reason each; `tools.test.ts` fails when the registry gains a pointer tool that is neither covered
  * nor listed, and when a listed exclusion goes stale.
  *
- * Press tiers keep the run inside its time budget. Every covered tool is hovered (and FRESH-resolved) at every point.
- * Presses: the first tool of each pointer family (in registry order) presses at every point ("all"), except that an
- * art family's first tool presses at the core targeted points only; every other tool presses at the core targeted
- * points ("core"), except art tools that are not first in their family, which press at one sentinel point per kind
- * (first atom centre, bond, label run, digit, sign, object, blank: "sentinel"). Art tools draw new art and act on no
- * molecule part, so their presses mostly repeat "new graphic". A family is what the app itself branches on: the
- * ring-template, bond, chain, charge-mark, mechanism-arrow and symbol-glyph tools by the same exported functions
- * MainWindow derives them with; every other tool by its registry kind and usage hint.
+ * Every covered tool hovers, FRESH-resolves and presses at every TARGETED point. The regular grid is sampled: the first
+ * tool of each pointer family (in registry order) hovers at every grid point, and presses there unless it is an art tool
+ * (art tools draw new art and act on no molecule part); every other tool hovers at every `GRID_SAMPLE_STRIDE`th grid
+ * point, each tool starting at its own offset so that together they cover the whole grid. A family is what the app itself
+ * branches on: the ring-template, bond, chain, charge-mark, mechanism-arrow and symbol-glyph tools by the same exported
+ * functions MainWindow derives them with; every other tool by its registry kind and usage hint.
  */
 import { coreDrawingToolDefinitions, type DrawingToolDefinition } from "../drawingTools";
 import { canonicalCommandId } from "../renamedCommands";
 import { nativeBondStyleForToolCommand, symbolGlyphForToolCommand } from "../documentWorkflow";
 import { nativeTemplateForToolCommand } from "../ringTemplates";
 import { chargeValueForToolCommand, mechanismArrowKindForToolCommand } from "../documentWindow/commands/toolCommandSpecs";
+import type { NamedPoint } from "./points";
 
 const COMPAT_PRESET = "compat-only style preset (isCompatOnlyArtVariantCommandId): the base tool's pointer code with a canned style, on no shipped toolbar; its base tool is covered";
 
@@ -55,12 +54,24 @@ export const NON_POINTER_TOOL_COMMANDS: Readonly<Record<string, string>> = {
 /** The grid shards per drawing: covered tools are dealt to the parts by registry position (index % GRID_PARTS). */
 export const GRID_PARTS = 2;
 
+/** The drawings also measured with the ring inspector open: those with rings. */
+export const RING_DRAWINGS = ["benzene-chain", "fused-rings"] as const;
+
+/** The harness's budget: the whole folder in under about six minutes at --maxWorkers=4. A shard is a small part of that,
+ * and fails when it takes longer than this; a slower shared CI host is allowed twice as long. */
+export const SHARD_TIMEOUT_MS = 150_000 * (process.env.CI ? 2 : 1);
+
+export const GRID_SAMPLE_STRIDE = 4;
+
 export interface GridTool {
   commandId: string;
   family: string;
-  /** True for the first tool of its family in registry order. */
+  /** True for the first tool of its family in registry order: it hovers at every grid point. */
   representative: boolean;
-  pressTier: "all" | "core" | "sentinel";
+  /** Whether it also presses at the grid points it hovers. */
+  pressGrid: boolean;
+  /** Which grid points a tool that is not representative takes (index % GRID_SAMPLE_STRIDE). */
+  gridOffset: number;
 }
 
 export function pointerFamily(definition: DrawingToolDefinition): string {
@@ -80,14 +91,38 @@ export function gridTools(definitions: readonly DrawingToolDefinition[] = coreDr
   const seenFamilies = new Set<string>();
   return definitions
     .filter(definition => !Object.hasOwn(EXCLUDED_POINTER_TOOLS, definition.commandId))
-    .map(definition => {
+    .map((definition, index) => {
       const family = pointerFamily(definition);
       const representative = !seenFamilies.has(family);
       seenFamilies.add(family);
-      const art = definition.kind === "art";
-      const pressTier: GridTool["pressTier"] = representative && !art ? "all" : representative || !art ? "core" : "sentinel";
-      return { commandId: definition.commandId, family, representative, pressTier };
+      const pressGrid = representative && definition.kind !== "art";
+      return { commandId: definition.commandId, family, representative, pressGrid, gridOffset: index % GRID_SAMPLE_STRIDE };
     });
+}
+
+/** What a tool's own press acts on: a lit atom, a lit bond, or neither (it draws something new wherever it is pressed,
+ * or does nothing on a click), and whether it may refuse such a part (chemistry it will not draw, a bond already as the
+ * tool would make it). Where it acts on the lit kind, a press that makes something new, or that does nothing although the
+ * tool never refuses, disagrees with the highlight. */
+export interface ToolRule { actsOn: ReadonlyArray<"atom" | "bond">; mayRefuse: boolean }
+
+export function toolRule(commandId: string): ToolRule {
+  const id = canonicalCommandId(commandId);
+  if (["tool.select", "tool.lasso", "tool.art.directEdit", "tool.eraser"].includes(id)) return { actsOn: ["atom", "bond"], mayRefuse: false };
+  if (id === "tool.text") return { actsOn: ["atom"], mayRefuse: false };
+  if (nativeTemplateForToolCommand(id) || nativeBondStyleForToolCommand(id)) return { actsOn: ["atom", "bond"], mayRefuse: true };
+  if (id === "tool.atom" || id === "tool.chain" || id === "tool.chainFlexible" || chargeValueForToolCommand(id) || mechanismArrowKindForToolCommand(id)) {
+    return { actsOn: ["atom"], mayRefuse: true };
+  }
+  return { actsOn: [], mayRefuse: true };
+}
+
+/** Which of a drawing's points a tool hovers, and whether it presses there; null where the tool does not take the point.
+ * `gridIndex` counts the grid points in order. */
+export function pointPlan(tool: GridTool, point: Pick<NamedPoint, "tier">, gridIndex: number): { press: boolean } | null {
+  if (point.tier === "targeted") return { press: true };
+  if (tool.representative) return { press: tool.pressGrid };
+  return gridIndex % GRID_SAMPLE_STRIDE === tool.gridOffset ? { press: false } : null;
 }
 
 /** Registry pointer tools that are neither driven by the grid nor excluded (empty when coverage is complete). */

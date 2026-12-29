@@ -1,13 +1,16 @@
 /**
  * The yardstick's own tests: the plan-part namer on small synthetic plans (paint order, catcher shapes, caps, the ring
- * gate, unmodelled geometry refused), the naming rules, and the baseline comparison's strictness (a disagreement
- * that disappears, a changed answer, a missing or extra record, a reordering, the compact form's round trip).
+ * gate, the surfaces of marks and arrows, unmodelled geometry refused), the naming rules, the independent copy, what
+ * counts as a disagreement and what is only an outcome, and the baseline comparison's strictness (a disagreement that
+ * disappears, a changed answer, a missing or extra record, a reordering, the compact form's round trip).
  */
 import { describe, expect, it } from "vitest";
 import type { ChemDraftDocument, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { atomLabelInkBoxes, planMoleculeAtomLabels, planPageSvgRender, type PageSvgElementFragment, type PageSvgRenderPlan } from "@chemdraft/layout-engine";
 import { createPhase4Document } from "../documentWorkflow";
-import { diffRecords, disagreements, parseBaselineText, serializeCompact, summarize, type PointRecord } from "./baseline";
+import { diffRecords, parseBaselineText, serializeCompact, summarize, type GridPointInfo, type PointRecord } from "./baseline";
+import { independentCopy } from "./independent";
+import { disagreements, EITHER, outcomeOf, routing, targets, type Answers } from "./outcomes";
 import { buildPlanModel, labelRunPart, parseStraightPath, partOwner } from "./planParts";
 import { drawingByName } from "./drawings";
 import { documentChange } from "./harness";
@@ -52,6 +55,15 @@ describe("plan-part namer on a synthetic plan", () => {
     expect(model.plan({ x: 36, y: 2 }).part).toBe("atom m1:a1");
     expect(model.plan({ x: 52, y: 0 }).part).toBe("sign m1:a2");
     expect(model.plan({ x: 200, y: 200 })).toEqual({ part: "blank", target: { kind: "page" } });
+  });
+
+  it("lets the atom catcher's stroke catch: pointer-events all takes the outer half of it", () => {
+    const model = buildPlanModel(document, syntheticPlan());
+    // The circle of radius 8 round (40, 0) with the default 1 px stroke: 8.5 px catches.
+    expect(model.plan({ x: 40, y: 8.4 }).part).toBe("atom m1:a1");
+    expect(model.plan({ x: 48.6, y: 0 }).part).not.toBe("atom m1:a1");
+    // The sign's box, 50..56 by -5..5, takes half a pixel more on every side.
+    expect(model.plan({ x: 56.4, y: 0 }).part).toBe("sign m1:a2");
   });
 
   it("models the bond catcher as a 20 px stroke with butt caps", () => {
@@ -138,11 +150,109 @@ describe("plan-part naming rules", () => {
 });
 
 const record = (overrides: Partial<PointRecord>): PointRecord => {
-  const base: PointRecord = { section: "grid", drawing: "d", tool: "tool.select", point: "p", x: 1, y: 2, plan: "atom m1:a1", ink: "blank",
+  const base: PointRecord = { section: "grid", drawing: "d", tool: "tool.select", point: "p", x: 1, y: 2,
+    catcher: "atom m1:a1", visible: "blank", front: "", incident: "", inside: "",
     hover: "atom m1:a1", press: "atom m1:a1", fresh: "atom m1:a1", disagree: [] };
   const merged = { ...base, ...overrides };
+  if (merged.press === undefined) delete merged.press; else merged.outcome = outcomeOf(merged.press, merged.front);
   return { ...merged, disagree: disagreements(merged) };
 };
+
+const answers = (overrides: Partial<Answers>): Answers =>
+  ({ tool: "tool.select", catcher: "blank", visible: "blank", front: "", incident: "", inside: "", hover: "none", fresh: "none", ...overrides });
+
+describe("what a press did, and what counts as a disagreement", () => {
+  it("names targets by their owners and classes the outcomes", () => {
+    expect(targets("sign m1:a1,label-run m1:a1 0,new graphic")).toEqual(["atom m1:a1"]);
+    expect(targets("new electron-mark [associated atom m1:a1]")).toEqual([]);
+    expect(outcomeOf("atom m1:a1", "")).toBe("target");
+    expect(outcomeOf("new molecule", "")).toBe("new");
+    expect(outcomeOf("new electron-mark [associated atom m1:a1]", "")).toBe("new");
+    expect(outcomeOf("none", "object t1")).toBe("none");
+    expect(outcomeOf("object t1", "object t1")).toBe("foreground");
+    expect(outcomeOf("object t1", "")).toBe("target");
+    expect(outcomeOf(`bond m1:ab${EITHER}bond m1:bc`, "")).toBe("unresolved");
+    // A ring's key holds "|", which separates nothing here.
+    expect(targets("ring m1:b1|b2|b3")).toEqual(["ring m1:b1|b2|b3"]);
+  });
+
+  it("counts a new item or a refusal only where the tool's own rule acts on the lit part", () => {
+    const bondLit = { hover: "bond m1:b1", fresh: "bond m1:b1", visible: "bond m1:b1" };
+    const atomLit = { hover: "atom m1:a1", fresh: "atom m1:a1" };
+    const both = ["hover-press", "press-fresh"];
+    // Drawing new art, or an atom tool refusing a bond, is by design; so is a bond tool refusing a bond it will not redraw.
+    expect(disagreements(answers({ ...bondLit, tool: "tool.art.line", press: "new graphic" }))).toEqual([]);
+    expect(disagreements(answers({ ...bondLit, tool: "tool.atom", press: "none" }))).toEqual([]);
+    expect(disagreements(answers({ ...bondLit, tool: "tool.plus", press: "new electron-mark [associated atom m1:a1]" }))).toEqual([]);
+    expect(disagreements(answers({ ...bondLit, tool: "tool.wavyBond", press: "none" }))).toEqual([]);
+    // Select and Eraser act on whatever is lit and never refuse; a bond tool that draws elsewhere has missed it.
+    expect(disagreements(answers({ ...bondLit, tool: "tool.select", press: "none" }))).toEqual(both);
+    expect(disagreements(answers({ ...atomLit, tool: "tool.eraser", press: "none" }))).toEqual(both);
+    expect(disagreements(answers({ ...bondLit, tool: "tool.bond", press: "new molecule" }))).toEqual(both);
+    expect(disagreements(answers({ ...atomLit, tool: "tool.plus", press: "new electron-mark [associated atom m1:a1]" }))).toEqual(both);
+    // A press that cannot say which target it used is never an agreement and never a disagreement.
+    expect(outcomeOf(`bond m1:b1${EITHER}bond m1:b7`, "")).toBe("unresolved");
+    expect(disagreements(answers({ ...bondLit, tool: "tool.benzene", press: `bond m1:b1${EITHER}bond m1:b7` }))).toEqual([]);
+  });
+
+  it("counts a press on another target, and a press into a molecule where nothing was lit", () => {
+    expect(disagreements(answers({ hover: "bond m1:b1", fresh: "bond m1:b1", press: "atom m1:a2" }))).toEqual(["hover-press", "press-fresh"]);
+    expect(disagreements(answers({ press: "atom m1:a2" }))).toEqual(["hover-press", "press-fresh"]);
+    expect(disagreements(answers({ hover: "none", fresh: "atom m1:a2", press: "atom m1:a2" }))).toEqual(["hover-press", "hover-fresh"]);
+    // An object pressed where the canvas lights nothing for objects is no disagreement.
+    expect(disagreements(answers({ press: "object q1" }))).toEqual([]);
+  });
+
+  it("compares what owns the pointer with what the press acted on", () => {
+    const front = { front: "object t1", catcher: "object t1", visible: "object t1" };
+    expect(disagreements(answers({ ...front, press: "object t1" }))).toEqual([]);
+    expect(disagreements(answers({ ...front, press: "object t2" }))).toEqual(["hover-press", "press-fresh"]);
+    expect(disagreements(answers({ ...front, press: "bond m1:b1" }))).toEqual(["hover-press", "press-fresh"]);
+    expect(disagreements(answers({ ...front, hover: "bond m1:b1", press: "object t1" }))).toEqual(["hover-press", "hover-fresh"]);
+  });
+
+  it("agrees a ring press with a point inside that ring only, whatever catcher lies over it", () => {
+    const ring = "ring m1:b1|b2|b3";
+    expect(disagreements(answers({ catcher: ring, inside: ring, press: ring }))).toEqual([]);
+    expect(disagreements(answers({ catcher: "bond m1:b5", inside: ring, press: ring }))).toEqual([]);
+    expect(disagreements(answers({ catcher: "ring m1:b4|b5|b6", inside: "ring m1:b4|b5|b6", press: ring }))).toEqual(["hover-press", "press-fresh"]);
+    // A lit atom or bond and a selected ring are two targets.
+    expect(disagreements(answers({ inside: ring, hover: "bond m1:b1", fresh: "bond m1:b1", press: ring }))).toEqual(["hover-press", "press-fresh"]);
+  });
+
+  it("compares the highlight with the visible part, not with the catcher", () => {
+    // Blank paper over a bond's catcher, within tolerance: the catcher and the halo are counted apart.
+    const halo = answers({ catcher: "bond m1:b1", hover: "bond m1:b1", fresh: "bond m1:b1" });
+    expect(disagreements(halo)).toEqual([]);
+    expect(routing(halo)).toEqual(["catcherNotVisible", "highlightOverBlankInk"]);
+    expect(disagreements(answers({ visible: "digit m1:a1 1", hover: "bond m1:b1", fresh: "bond m1:b1" }))).toEqual(["hover-visible"]);
+    expect(disagreements(answers({ visible: "digit m1:a1 1", fresh: "atom m1:a1" }))).toEqual(["hover-fresh", "hover-visible"]);
+    expect(disagreements(answers({ visible: "digit m1:a1 1", hover: "atom m1:a1", fresh: "atom m1:a1" }))).toEqual([]);
+    // Where the tool's own rule names nothing on a visible part, none is expected.
+    expect(disagreements(answers({ visible: "bond m1:b1" }))).toEqual([]);
+    const joint = answers({ visible: "bond m1:b1", incident: "atom m1:a1,atom m1:a2", hover: "atom m1:a2", fresh: "atom m1:a2", catcher: "atom m1:a2" });
+    expect(disagreements(joint)).toEqual([]);
+    expect(routing(joint)).toEqual(["catcherNotVisible", "atomOnOwnBondInk"]);
+    expect(routing(answers({ catcher: "atom m2:a2", hover: "bond m1:b2", fresh: "bond m1:b2", visible: "bond m1:b2" })))
+      .toEqual(["catcherNotHover", "catcherNotVisible"]);
+  });
+});
+
+describe("the independent copy", () => {
+  it("shares no object with the drawing, gives each document object a new id, and names things by the old ones", () => {
+    const document = drawingByName("charged-labels").build();
+    const copy = independentCopy(document);
+    const [molecule, mark] = document.pages[0]!.objects;
+    const [copied, copiedMark] = copy.document.pages[0]!.objects;
+    expect(copied).not.toBe(molecule);
+    expect((copied as MoleculeObject).atoms[0]).not.toBe((molecule as MoleculeObject).atoms[0]);
+    expect([copied!.id, copiedMark!.id]).toEqual([copy.id("m1"), copy.id("q1")]);
+    expect(copy.id("m1")).not.toBe("m1");
+    expect(copy.original(`bond ${copy.id("m1")}:b1,object ${copy.id("q1")}`)).toBe("bond m1:b1,object q1");
+    expect(independentCopy(document).id("m1")).not.toBe(copy.id("m1"));
+    expect(mark!.id).toBe("q1");
+  });
+});
 
 describe("what a press acted on", () => {
   const bond = (id: string, fromAtomId: string, toAtomId: string, order: MoleculeBond["order"] = "single"): MoleculeBond => ({ id, fromAtomId, toAtomId, order });
@@ -162,15 +272,19 @@ describe("what a press acted on", () => {
     const onEdge = chain(["a", "b", "c", "n"], [...before.bonds, bond("an", "a", "n"), bond("bn", "b", "n")]);
     expect(documentChange([before], [onEdge], ring)).toEqual(["bond m1:ab"]);
     const alongTwo = chain(["a", "b", "c", "n"], [...before.bonds, bond("an", "a", "n"), bond("cn", "c", "n")]);
-    expect(documentChange([before], [alongTwo], ring)).toEqual(["bond m1:ab|bond m1:bc"]);
+    expect(documentChange([before], [alongTwo], ring)).toEqual([`bond m1:ab${EITHER}bond m1:bc`]);
     expect(documentChange([before], [alongTwo])).toEqual(["atom m1:a", "atom m1:c"]);
   });
 
-  it("agrees with one of the bonds a ring shares, and with no other part", () => {
-    const answer = (press: string, hover: string) => disagreements({ plan: hover, hover, press, fresh: hover });
-    expect(answer("bond m1:ab|bond m1:bc", "bond m1:bc")).toEqual([]);
-    expect(answer("bond m1:ab|bond m1:bc", "bond m1:cd")).toEqual(["hover-press", "press-fresh"]);
-    expect(answer("bond m1:ab|bond m1:bc", "none")).toEqual(["hover-press", "press-fresh"]);
+  it("tells a mark placed at the pressed point from a mark placed on an atom", () => {
+    const mark = (x: number, y: number) => ({
+      id: "charge_1", type: "electron-mark" as const, x: x - 9, y: y - 9, width: 18, height: 18, rotation: 0, style: {},
+      markKind: "charge" as const, charge: 1, anchor: { kind: "atom" as const, objectId: "m1", atomId: "b" }
+    });
+    const charged = { ...before, atoms: before.atoms.map(atom => atom.id === "b" ? { ...atom, formalCharge: 1, markCharge: 1 } : atom) };
+    expect(documentChange([before], [charged, mark(30, 4)], { pressedAt: { x: 30, y: 4 } }))
+      .toEqual(["new electron-mark [associated atom m1:b]"]);
+    expect(documentChange([before], [charged, mark(20, -22)], { pressedAt: { x: 20, y: 0 } })).toEqual(["atom m1:b"]);
   });
 });
 
@@ -187,6 +301,21 @@ describe("plan parts of text and arrows", () => {
     expect(model.uncertain({ x: text.x + 20, y: text.y + 10 })).toMatch(/glyph cells of text text_002/);
   });
 
+  it("tells a mark's painted ink from its grab area, and an arrow's head and shaft from its catcher", () => {
+    const charged = drawingByName("charged-labels").build();
+    const marks = buildPlanModel(charged, planPageSvgRender(charged.pages[0]!));
+    expect(marks.plan({ x: 335, y: 335 }).target).toMatchObject({ kind: "object", objectId: "q1", surface: "mark-ink" });
+    expect(marks.plan({ x: 347, y: 347 }).target).toEqual({ kind: "object", objectId: "q1", surface: "grab" });
+    expect([marks.ink({ x: 335, y: 335 }), marks.ink({ x: 347, y: 347 })]).toEqual(["object q1", "blank"]);
+    const arrow = document.pages[0]!.objects.find(object => object.id === "art_arrow_003")!;
+    // The shaft runs from (292, 280) to the head's base: on it, 5 px off it, and on the head.
+    expect(model.plan({ x: 309.69, y: 289.31 }).target).toMatchObject({ objectId: arrow.id, surface: "shaft" });
+    expect(model.plan({ x: 307.36, y: 293.73 }).target).toEqual({ kind: "object", objectId: arrow.id, surface: "catcher" });
+    // Only the catcher reaches there: what is drawn under the pointer is the bond below the arrow.
+    expect(model.ink({ x: 307.36, y: 293.73 })).toBe("bond m1:b2");
+    expect(model.plan({ x: 358.56, y: 315.03 }).target).toMatchObject({ objectId: arrow.id, surface: "head" });
+  });
+
   it("hits an arrow on its head beyond the shaft's catcher", () => {
     // The head's lower corner lies 8 px off the shaft, whose catcher reaches 7.
     expect(model.plan({ x: 350.7, y: 319.1 }).part).toBe("object art_arrow_003");
@@ -194,45 +323,41 @@ describe("plan parts of text and arrows", () => {
   });
 });
 
-describe("disagreements and the baseline comparison", () => {
-  it("compares owners, so a label part agrees with its atom", () => {
-    expect(disagreements({ plan: "sign m1:a1", hover: "atom m1:a1", press: "atom m1:a1", fresh: "atom m1:a1" })).toEqual([]);
-    expect(disagreements({ plan: "atom m1:a1", hover: "bond m1:b1", press: "atom m1:a1", fresh: "atom m1:a1" }))
-      .toEqual(["hover-press", "hover-fresh", "hover-plan"]);
-    expect(disagreements({ plan: "blank", hover: "none", press: "new molecule", fresh: "none" })).toEqual([]);
-    // Hover vs plan counts only where a molecule part is involved: no highlight for a text box by design.
-    expect(disagreements({ plan: "object t1", hover: "none", press: "object t1", fresh: "object t1" })).toEqual(["hover-press", "hover-fresh"]);
-  });
-
+describe("the baseline comparison", () => {
   it("fails on a disagreement that disappears, naming drawing, tool, point and both answers", () => {
     const before = [record({ hover: "bond m1:b1" })];
     const after = [record({})];
     const differences = diffRecords(before, after);
-    expect(differences.join("\n")).toMatch(/grid \| d \| tool\.select \| p: disagreement disappeared \[hover-press, hover-fresh, hover-plan\]/);
+    expect(differences.join("\n")).toMatch(/grid \| d \| tool\.select \| p: disagreement disappeared \[hover-press, hover-fresh\]/);
     expect(differences.join("\n")).toMatch(/hover was "bond m1:b1", now "atom m1:a1"/);
   });
 
   it("fails on a changed, missing, extra or reordered record", () => {
     const a = record({ point: "a" }), b = record({ point: "b" });
     expect(diffRecords([a, b], [a, b])).toEqual([]);
-    expect(diffRecords([a, b], [a, { ...b, press: "none", disagree: disagreements({ ...b, press: "none" }) }]).length).toBeGreaterThan(0);
+    expect(diffRecords([a, b], [a, record({ point: "b", press: "none" })]).length).toBeGreaterThan(0);
     expect(diffRecords([a, b], [a])[0]).toMatch(/missing from the recording/);
     expect(diffRecords([a], [a, b])[0]).toMatch(/not in the baseline/);
     expect(diffRecords([a, b], [b, a])).toEqual(["records are in a different order"]);
     expect(diffRecords([a], [{ ...a, x: 1.01 }])[0]).toMatch(/x was 1, now 1.01/);
   });
 
-  it("round-trips the compact grid form exactly, and refuses records that are not a tools x points matrix", () => {
-    const records = ["tool.select", "tool.bond"].flatMap(tool => ["p1", "p2"].map((point, index) => record({
-      tool, point, x: index, y: index, ...(tool === "tool.bond" && point === "p2" ? { press: undefined, hover: "none", restore: "remount" as const } : {})
-    })));
+  it("round-trips the compact form, a tool that skips points included, and refuses records that are not the points in order", () => {
+    const points: GridPointInfo[] = ["p1", "p2"].map((point, index) =>
+      ({ point, x: index, y: index, catcher: "atom m1:a1", visible: "blank", front: "", incident: "", inside: "" }));
+    const [p1, p2] = points as [GridPointInfo, GridPointInfo];
+    const records = [
+      record({ ...p1 }), record({ ...p2, hover: "bond m1:b1", restoreFailed: true, remounts: 1 }),
+      record({ ...p2, tool: "tool.bond", press: undefined })
+    ];
     const unobservable = [{ point: "p3", x: 3, y: 3, reason: "not known here" }];
-    const parsed = parseBaselineText(serializeCompact(records, ["note"], unobservable));
+    const parsed = parseBaselineText(serializeCompact(records, { points, notes: ["note"], unobservable }));
     expect(parsed.summary).toEqual(summarize(records, 1));
     expect(parsed.unobservable).toEqual(unobservable);
     expect(parsed.notes).toEqual(["note"]);
     expect(parsed.records).toEqual(records.map(entry => JSON.parse(JSON.stringify(entry))));
-    expect(() => serializeCompact([records[0]!, records[2]!, records[1]!, records[3]!])).toThrow(/matrix/);
-    expect(() => serializeCompact([records[0]!, records[1]!, { ...records[2]!, plan: "blank" }, records[3]!])).toThrow(/differ between tools/);
+    expect(() => serializeCompact([records[1]!, records[0]!], { points })).toThrow(/not the next point/);
+    expect(() => serializeCompact([records[0]!, records[2]!, records[1]!], { points })).toThrow(/not together/);
+    expect(() => serializeCompact([{ ...records[0]!, catcher: "blank" }], { points })).toThrow(/another catcher/);
   });
 });

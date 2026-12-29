@@ -1,72 +1,91 @@
 /**
- * Records one drawing's grid: for every covered tool and every point, PLAN and INK from the plan geometry, HOVER
- * from the DOM after a real pointer move there, FRESH from the app's resolvers on the current document, and PRESS
- * (at the points the tool's press tier covers) from what a press and release there did.
+ * Records one drawing: for every given tool, at every targeted point and at its sample of the grid (see tools.ts),
+ * CATCHER and VISIBLE from the plan geometry, HOVER from the DOM after a real pointer move there, FRESH from the app's
+ * resolvers on a new copy of the document, and PRESS from what a press and release there did. With `ringInspector` the
+ * window is mounted with the ring inspector open, so ring interiors catch the pointer; only targeted points are taken.
  */
-import { disagreements, type PointRecord, type UnobservablePoint } from "./baseline";
+import type { GridPointInfo, PointRecord, UnobservablePoint } from "./baseline";
 import type { PointerGridDrawing } from "./drawings";
 import { MountedWindow } from "./harness";
-import { drawingPoints, type NamedPoint } from "./points";
-import { gridTools, type GridTool } from "./tools";
+import { disagreements, outcomeOf } from "./outcomes";
+import { drawingPoints, incidentParts } from "./points";
+import { gridTools, pointPlan, type GridTool } from "./tools";
 
-/** Grid spacing in page px, chosen so the whole harness stays inside its five-minute budget at --maxWorkers=4. */
+/** Grid spacing in page px. */
 export const GRID_SPACING_PX = 10;
 
-const SENTINEL_KINDS = ["atom-centre", "bond-visible", "label-run", "digit", "sign", "object-centre", "blank"];
+/** A mounted window's memory grows with every press and undo, and is given back when it is unmounted: a long run takes a
+ * new window every so many tools. */
+const TOOLS_PER_WINDOW = 8;
 
-/** The first core point of each sentinel kind. */
-export function sentinelPoints(points: readonly NamedPoint[]): Set<string> {
-  const names = new Set<string>();
-  for (const kind of SENTINEL_KINDS) {
-    const first = points.find(point => point.tier === "core" && point.name.split(" ")[0] === kind);
-    if (first) names.add(first.name);
-  }
-  return names;
+export interface Recording {
+  records: PointRecord[];
+  points: GridPointInfo[];
+  notes: string[];
+  unobservable: UnobservablePoint[];
 }
 
-export function pressesAt(tool: GridTool, point: NamedPoint, sentinels: ReadonlySet<string>): boolean {
-  if (tool.pressTier === "all") return true;
-  if (tool.pressTier === "core") return point.tier === "core";
-  return sentinels.has(point.name);
-}
-
-export async function recordGrid(drawing: PointerGridDrawing, tools: readonly GridTool[] = gridTools()): Promise<{ records: PointRecord[]; notes: string[]; unobservable: UnobservablePoint[] }> {
+export async function recordGrid(drawing: PointerGridDrawing, tools: readonly GridTool[] = gridTools(),
+  options: { ringInspector?: boolean } = {}): Promise<Recording> {
   const window = new MountedWindow();
   const document = drawing.build();
-  await window.mount(document, "tool.select");
+  await window.mount(document, "tool.select", options);
+  const section = options.ringInspector ? "rings" : "grid";
   const model = window.planModel();
+  const notes = new Set<string>(model.approximations);
   const unobservable: UnobservablePoint[] = [];
-  const points = drawingPoints(document, GRID_SPACING_PX).filter(point => {
-    const reason = model.uncertain(point);
-    if (reason) unobservable.push({ point: point.name, x: point.x, y: point.y, reason });
-    return reason === undefined;
-  });
-  const sentinels = sentinelPoints(points);
+  const measured = drawingPoints(document, GRID_SPACING_PX)
+    .filter(point => !options.ringInspector || point.tier === "targeted")
+    .filter(point => {
+      const reason = model.uncertain(point);
+      if (reason) unobservable.push({ point: point.name, x: point.x, y: point.y, reason });
+      return reason === undefined;
+    });
+  const points = new Map<string, GridPointInfo>();
   const records: PointRecord[] = [];
-  const notes = new Set<string>();
   try {
-    for (const tool of tools) {
+    for (const [toolIndex, tool] of tools.entries()) {
+      if (toolIndex > 0 && toolIndex % TOOLS_PER_WINDOW === 0) await window.renew();
       await window.useTool(tool.commandId);
-      for (const point of points) {
+      let gridIndex = 0;
+      for (const point of measured) {
+        const taken = pointPlan(tool, point, point.tier === "grid" ? gridIndex++ : 0);
+        if (!taken) continue;
+        const remounted = window.remounts;
         const model = window.planModel();
-        model.approximations.forEach(note => notes.add(note));
+        if (options.ringInspector && !window.ringCatchersLive()) throw new Error(`pointer-grid: the ring inspector closed (${tool.commandId})`);
         const plan = model.plan(point);
         const target = window.element(plan.target);
+        const visible = model.ink(point);
+        const info: GridPointInfo = {
+          point: point.name, x: point.x, y: point.y, catcher: plan.part, visible, front: window.front(target),
+          incident: incidentParts(window.document(), visible), inside: window.ringsAround(point)
+        };
+        const known = points.get(point.name);
+        if (!known) points.set(point.name, info);
+        else if (JSON.stringify(known) !== JSON.stringify(info)) {
+          throw new Error(`pointer-grid: ${point.name} is not the same point under ${tool.commandId}: ${JSON.stringify(known)} / ${JSON.stringify(info)}`);
+        }
         await window.pointer("pointermove", point, target);
         const hover = window.readHover();
         const fresh = window.fresh(point, target);
-        const pressed = pressesAt(tool, point, sentinels) ? await window.press(point) : undefined;
+        const pressed = taken.press ? await window.press(point) : undefined;
         const record: PointRecord = {
-          section: "grid", drawing: drawing.name, tool: tool.commandId, point: point.name, x: point.x, y: point.y,
-          plan: plan.part, ink: model.ink(point), hover, ...(pressed ? { press: pressed.press } : {}), fresh, disagree: []
+          section, drawing: drawing.name, tool: tool.commandId, ...info, hover, fresh,
+          ...(pressed ? { press: pressed.press, outcome: outcomeOf(pressed.press, info.front) } : {}), disagree: []
         };
         record.disagree = disagreements(record);
-        if (pressed?.restore === "remount") record.restore = "remount";
+        if (pressed?.restore === "remount") record.restoreFailed = true;
+        if (window.remounts > remounted) record.remounts = window.remounts - remounted;
         records.push(record);
       }
     }
   } finally {
     await window.unmount();
   }
-  return { records, notes: [...notes].sort(), unobservable };
+  const counted = records.reduce((sum, record) => sum + (record.remounts ?? 0), 0);
+  if (counted !== window.remounts) throw new Error(`pointer-grid: ${window.remounts} remounts, ${counted} recorded`);
+  // In the drawing's point order, whichever tool saw each first.
+  const ordered = measured.flatMap(point => points.get(point.name) ?? []);
+  return { records, points: ordered, notes: [...notes].sort(), unobservable };
 }

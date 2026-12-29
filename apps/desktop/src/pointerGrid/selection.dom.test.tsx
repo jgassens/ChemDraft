@@ -7,6 +7,7 @@ import { afterAll, beforeAll, it, vi } from "vitest";
 import { checkBaseline, formatDifferences } from "./baseline";
 import { installGlobals, setClockAdvance, uninstallGlobals } from "./harness";
 import { recordSelectionCoverage, type ClipboardCapture } from "./selectionCoverage";
+import { SHARD_TIMEOUT_MS } from "./tools";
 
 const capture = vi.hoisted((): ClipboardCapture => ({ writes: [] }));
 
@@ -35,4 +36,4 @@ it("metal-ligand selection coverage matches the baseline", async () => {
   const records = await recordSelectionCoverage(capture);
   const differences = checkBaseline("selection", records);
   if (differences.length) throw new Error(formatDifferences("selection", differences));
-}, 300_000);
+}, SHARD_TIMEOUT_MS);

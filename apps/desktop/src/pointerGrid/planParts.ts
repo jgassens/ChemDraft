@@ -4,20 +4,22 @@
  *
  * Two answers per point:
  *
- * - `plan`: the fragment a browser would deliver the pointer event to. Only elements the stylesheet lets take
- *   pointer events count (App.css): the atom catchers (`circle`/`rect.native-atom-hit-target`, pointer-events
- *   all), the bond catchers (`line.native-bond-hit-target`, pointer-events stroke, a non-scaling 20 px stroke =
- *   `BOND_HIT_CATCHER_STROKE_PX`, butt caps), the ring catchers (`path.native-molecule-ring-hit-target`, only while
- *   the ring inspector is open), and the glyphs of non-molecule objects. Labels (`.native-atom-label`), bond ink
- *   (`.native-bond-line`), carbon junctions and the molecule wrapper (`.document-object-overlay`) take none.
- *   The topmost containing element wins: objects in page order (each object's layer is its z-index), and within a
- *   molecule the plan's fragment order (later paints over earlier). Nothing hit: `blank` (the page).
- * - `ink`: the topmost drawn mark at the point, as the user sees it: label runs (their ink boxes from
- *   `atomLabelInkBoxes`, named `label-run`, `digit` for a run of digits only, `sign` for the charge run), bond
- *   ink lines (their own stroke width), carbon junctions, and the non-molecule objects.
+ * - `plan` (the catcher): the fragment a browser would deliver the pointer event to. Only elements the stylesheet lets
+ *   take pointer events count (App.css): the atom catchers (`circle`/`rect.native-atom-hit-target`, pointer-events all,
+ *   which takes their 1 px stroke too), the bond catchers (`line.native-bond-hit-target`, pointer-events stroke, a
+ *   non-scaling 20 px stroke = `BOND_HIT_CATCHER_STROKE_PX`, butt caps), the ring catchers
+ *   (`path.native-molecule-ring-hit-target`, only while the ring inspector is open), and the surfaces of non-molecule
+ *   objects: a text's glyph cells; an electron mark's painted ink, above its transparent grab area; an arrow's painted
+ *   head and shaft, above its wider transparent catcher. Labels (`.native-atom-label`), bond ink (`.native-bond-line`),
+ *   carbon junctions and the molecule wrapper (`.document-object-overlay`) take none. The topmost containing element
+ *   wins: objects in page order (each object's layer is its z-index), and within a molecule the plan's fragment order
+ *   (later paints over earlier). Nothing hit: `blank` (the page).
+ * - `ink` (the visible part): the topmost drawn mark at the point, as the user sees it: label runs (their ink boxes
+ *   from `atomLabelInkBoxes`, named `label-run`, `digit` for a run of digits only, `sign` for the charge run), bond ink
+ *   lines (their own stroke width), carbon junctions, and the painted parts of non-molecule objects.
  *
- * Where the plan cannot say what a browser hits (the edge of a text object's glyph cells), `uncertain` gives the reason
- * and the point is recorded as unobservable instead of answered.
+ * Where the plan cannot say what a browser hits (the edge of a text object's glyph cells, mark ink drawn in a way not
+ * modelled), `uncertain` gives the reason and the point is recorded as unobservable instead of answered.
  *
  * Geometry that cannot be read from the plan exactly is approximated and says so in `approximations`; anything
  * not modelled (a rotated molecule, a curved art path, an unknown object type) throws, so a drawing can never be
@@ -45,8 +47,12 @@ export type PartName = string;
 /** Where a pointer event is dispatched: the DOM element standing for the plan fragment. */
 export type DispatchTarget =
   | { kind: "catcher"; objectId: string; selector: string; index: number }
-  | { kind: "object"; objectId: string }
+  | { kind: "object"; objectId: string; surface: ObjectSurface; index?: number }
   | { kind: "page" };
+
+/** Which element of a non-molecule object is hit: a text's glyphs, a mark's grab area or painted ink, an arrow's
+ * catcher, painted shaft or painted head. */
+export type ObjectSurface = "text" | "grab" | "mark-ink" | "catcher" | "shaft" | "head";
 
 interface Shape {
   part: PartName;
@@ -101,6 +107,9 @@ const ARIAL_ASCENT_EM = 0.905;
 const ARIAL_DESCENT_EM = 0.212;
 /** How far from a glyph cell's modelled edge a browser's own edge may lie. */
 const TEXT_CELL_SLACK_PX = 1;
+
+/** The stroke a pointer-events-all shape has without saying so (SVG's default), which catches too. */
+const SVG_DEFAULT_STROKE_PX = 1;
 
 const boxContains = (p: Point, box: { x: number; y: number; width: number; height: number }) =>
   p.x >= box.x && p.x <= box.x + box.width && p.y >= box.y && p.y <= box.y + box.height;
@@ -211,11 +220,14 @@ export function buildPlanModel(
         } else if (cls.includes("native-atom-hit-target")) {
           const atomId = String(element.attrs["data-atom-id"]);
           const selector = `${element.tag}.native-atom-hit-target[data-atom-id="${atomId}"]`;
+          // `pointer-events: all` with a stroke set (App.css): the outer half of the stroke catches too.
+          const outset = num(element.attrs["stroke-width"] ?? SVG_DEFAULT_STROKE_PX) / 2;
           if (element.tag === "circle") {
-            const c = { x: num(element.attrs.cx), y: num(element.attrs.cy) }, r = num(element.attrs.r);
+            const c = { x: num(element.attrs.cx), y: num(element.attrs.cy) }, r = num(element.attrs.r) + outset;
             pointer.push({ part: `atom ${object.id}:${atomId}`, contains: p => Math.hypot(p.x - c.x, p.y - c.y) <= r, target: catcher(selector) });
           } else if (element.tag === "rect") {
-            const box = { x: num(element.attrs.x), y: num(element.attrs.y), width: num(element.attrs.width), height: num(element.attrs.height) };
+            const box = { x: num(element.attrs.x) - outset, y: num(element.attrs.y) - outset,
+              width: num(element.attrs.width) + 2 * outset, height: num(element.attrs.height) + 2 * outset };
             // The charge sign's own box is the sign; a hydrogens box is the atom.
             const part = element.key.startsWith("atom-charge-hit-") ? `sign ${object.id}:${atomId}` : `atom ${object.id}:${atomId}`;
             pointer.push({ part, contains: p => boxContains(p, box), target: catcher(selector) });
@@ -268,7 +280,8 @@ export function buildPlanModel(
 
   function addObject(object: DocumentObject, fragments: PageSvgElementFragment[]) {
     const part = `object ${object.id}`;
-    const target: DispatchTarget = { kind: "object", objectId: object.id };
+    const surface = (kind: ObjectSurface, index?: number): DispatchTarget =>
+      ({ kind: "object", objectId: object.id, surface: kind, ...(index === undefined ? {} : { index }) });
     if (Math.abs(object.rotation) > 1e-9) throw new Error(`pointer-grid: object ${object.id} is rotated; not modelled`);
     if (object.type === "text") {
       // A browser hits a text element by its glyph cells (each glyph's advance by the font's ascent and descent), not
@@ -286,7 +299,7 @@ export function buildPlanModel(
         x: num(text.attrs.x), y: num(text.attrs.y) - ARIAL_ASCENT_EM * size,
         width: advances.reduce<number>((sum, advance) => sum + advance!, 0) * size, height: (ARIAL_ASCENT_EM + ARIAL_DESCENT_EM) * size
       };
-      const shape = { part, contains: (p: Point) => boxContains(p, cell), target };
+      const shape = { part, contains: (p: Point) => boxContains(p, cell), target: surface("text") };
       pointer.push(shape); ink.push(shape);
       const grown = (by: number) => ({ x: cell.x - by, y: cell.y - by, width: cell.width + 2 * by, height: cell.height + 2 * by });
       uncertain.push({
@@ -294,10 +307,20 @@ export function buildPlanModel(
         contains: p => boxContains(p, grown(TEXT_CELL_SLACK_PX)) && !boxContains(p, grown(-TEXT_CELL_SLACK_PX))
       });
     } else if (object.type === "electron-mark") {
-      // The page draws one transparent move catcher per mark (PageSvgSurface: the mark's frame, grown to 36 px).
+      // The page draws one transparent catcher per mark (PageSvgSurface: the mark's frame, grown to 36 px), and the
+      // mark's painted ink over it. MainWindow tells them apart (`pointerIsOnElectronMarkGrabArea`).
       const frame = electronMarkInteractionFrames(object, 1).move;
-      pointer.push({ part, contains: p => boxContains(p, frame), target });
-      ink.push({ part, contains: p => boxContains(p, object) });
+      pointer.push({ part, contains: p => boxContains(p, frame), target: surface("grab") });
+      fragments.forEach((fragment, index) => {
+        const painted = markInk(fragment);
+        if (!painted) {
+          uncertain.push({ reason: `mark ${object.id} paints a <${fragment.tag}> whose hit shape is not modelled`,
+            contains: p => boxContains(p, frame) });
+          return;
+        }
+        const shape = { part, contains: painted, target: surface("mark-ink", index) };
+        pointer.push(shape); ink.push(shape);
+      });
     } else if (object.type === "graphic") {
       // As the canvas draws it (GraphicGlyph): the local-space plan inside an <svg> placed at the object's x, y.
       const visual = planNativeArtVisual(object, { coordinateSpace: "local" });
@@ -312,13 +335,40 @@ export function buildPlanModel(
       if (heads.length !== [visual.markerStart, visual.markerEnd].filter(marker => marker && marker.kind !== "none").length) {
         throw new Error(`pointer-grid: graphic ${object.id} has an arrowhead the plan does not draw as one path; not modelled`);
       }
-      const onHead = (p: Point) => heads.some(polygon => polygonContains(p, polygon));
-      const along = (p: Point, width: number) => polylines.some(line => line.slice(1).some((b, index) => strokeContains(p, line[index]!, b, width, "round")));
-      pointer.push({ part, contains: p => along(p, half) || onHead(p), target });
-      ink.push({ part, contains: p => along(p, strokeWidth / 2) || onHead(p) });
+      const along = (p: Point, width: number, caps: "butt" | "round") =>
+        polylines.some(line => line.slice(1).some((to, index) => strokeContains(p, line[index]!, to, width, caps)));
+      // Paint order (GraphicGlyph): the wide transparent catcher, the painted shaft, then each painted head.
+      pointer.push({ part, contains: p => along(p, half, "round"), target: surface("catcher") });
+      const shaft = { part, contains: (p: Point) => along(p, strokeWidth / 2, "butt"), target: surface("shaft") };
+      pointer.push(shaft); ink.push(shaft);
+      heads.forEach((polygon, index) => {
+        const head = { part, contains: (p: Point) => polygonContains(p, polygon), target: surface("head", index) };
+        pointer.push(head); ink.push(head);
+      });
     } else {
       throw new Error(`pointer-grid: object type ${object.type} is not modelled by the namer`);
     }
+  }
+
+  /** The painted shape of one mark fragment (`visiblePainted`: its fill where filled, its stroke where stroked). */
+  function markInk(element: PageSvgElementFragment): ((point: Point) => boolean) | undefined {
+    if (element.attrs.transform !== undefined || element.children.length) return undefined;
+    const stroked = element.attrs.stroke !== undefined && element.attrs.stroke !== "none";
+    const half = stroked ? num(element.attrs["stroke-width"] ?? SVG_DEFAULT_STROKE_PX) / 2 : 0;
+    if (element.tag === "circle") {
+      const c = { x: num(element.attrs.cx), y: num(element.attrs.cy) }, r = num(element.attrs.r);
+      const filled = element.attrs.fill !== "none";
+      return p => {
+        const distance = Math.hypot(p.x - c.x, p.y - c.y);
+        return distance <= r + half && (filled || distance >= r - half);
+      };
+    }
+    if (element.tag === "line" && stroked) {
+      const a = { x: num(element.attrs.x1), y: num(element.attrs.y1) }, b = { x: num(element.attrs.x2), y: num(element.attrs.y2) };
+      const caps = element.attrs["stroke-linecap"] === "round" ? "round" : "butt";
+      return p => strokeContains(p, a, b, half, caps);
+    }
+    return undefined;
   }
 
   const topmost = (shapes: readonly Shape[], point: Point) => {

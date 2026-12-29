@@ -8,6 +8,7 @@ import { afterAll, beforeAll, it, vi } from "vitest";
 import { AFTER_CHANGE_CASES, recordAfterChange } from "./afterChange";
 import { checkBaseline, formatDifferences, type PointRecord } from "./baseline";
 import { installGlobals, setClockAdvance, uninstallGlobals } from "./harness";
+import { SHARD_TIMEOUT_MS } from "./tools";
 
 vi.mock("../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 vi.mock("@scena/react-ruler", () => ({ default: () => null }));
@@ -23,4 +24,4 @@ it("after-change hover and press answers match the baseline", async () => {
   for (const testCase of AFTER_CHANGE_CASES) records.push(...await recordAfterChange(testCase));
   const differences = checkBaseline("after-change", records);
   if (differences.length) throw new Error(formatDifferences("after-change", differences));
-}, 900_000);
+}, SHARD_TIMEOUT_MS);

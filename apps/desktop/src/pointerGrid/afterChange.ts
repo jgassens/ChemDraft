@@ -16,15 +16,17 @@
 import { act } from "react";
 import { isDeepStrictEqual } from "node:util";
 import { applyPatches, type ChemDraftDocument, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
-import { atomLabelInkBoxes, planMoleculeAtomLabels, planPageSvgRender } from "@chemdraft/layout-engine";
+import { atomLabelInkBoxes, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
 import { applyNativeAtomLabelClearTarget, commitNativeAtomLabelTarget, moveDocumentObjects, refreshNativeSingleBondGraph, selectDocumentObjects } from "../documentWorkflow";
 import { commitUserEditForTests } from "../testing/userEditCommit";
 import { canonicalCommandId } from "../renamedCommands";
-import { disagreements, type PointRecord } from "./baseline";
+import type { PointRecord } from "./baseline";
 import { drawingByName } from "./drawings";
 import { MountedWindow } from "./harness";
-import { buildPlanModel, labelRunPart, type Point } from "./planParts";
-import { bondHitSegments } from "./points";
+import { independentPlanModel } from "./independent";
+import { disagreements, outcomeOf } from "./outcomes";
+import { labelRunPart, type Point } from "./planParts";
+import { bondHitSegments, incidentParts } from "./points";
 
 export interface AfterChangeCase {
   name: string;
@@ -52,7 +54,7 @@ const r2 = (value: number) => Math.round(value * 100) / 100;
 const at = (name: string, point: Point, before: InkKind, after: InkKind): AfterChangePoint =>
   ({ name, x: r2(point.x), y: r2(point.y), ink: [before, after] });
 
-const modelOf = (document: ChemDraftDocument) => buildPlanModel(document, planPageSvgRender(document.pages[0]!));
+const modelOf = (document: ChemDraftDocument) => independentPlanModel(document);
 
 /** A point whose ink the edit changes from one kind to another, found by scanning the drawing: the middle one in reading
  * order. */
@@ -255,6 +257,7 @@ export async function recordAfterChange(testCase: AfterChangeCase, tools: readon
     for (const tool of tools) {
       for (const point of points) {
         for (const stage of ["edit", "undo", "redo"] as Stage[]) {
+          const remounted = window.remounts;
           await window.useTool(tool);
           if (!isDeepStrictEqual(window.document().pages, original.pages) || window.snapshot().activeToolCommandId !== canonicalCommandId(tool)) {
             await window.remount();
@@ -280,24 +283,32 @@ export async function recordAfterChange(testCase: AfterChangeCase, tools: readon
           const plan = model.plan(point);
           const target = window.element(plan.target);
           const fresh = window.fresh(point, target);
+          const front = window.front(target);
+          const visible = model.ink(point);
+          const inside = window.ringsAround(point);
           const pressed = await window.pressNoRestore(point);
           const record: PointRecord = {
             section: "after-change", drawing: testCase.drawing, tool, point: `${testCase.name} | ${stage} | ${point.name}`,
-            x: point.x, y: point.y, plan: plan.part, ink: model.ink(point), hoverBefore, hover, press: pressed, fresh, disagree: []
+            x: point.x, y: point.y, catcher: plan.part, visible, front, incident: incidentParts(changedTo, visible), inside,
+            hoverBefore, hover, fresh, press: pressed, outcome: outcomeOf(pressed, front), disagree: []
           };
           record.disagree = disagreements(record);
           records.push(record);
-          if (!await restoreTo(window, changedTo.pages, tool)) record.restore = "remount";
+          if (!await restoreTo(window, changedTo.pages, tool)) record.restoreFailed = true;
           // Back to the original picture for the next stage.
           if (!await restoreTo(window, original.pages, tool)) {
+            record.restoreFailed = true;
             await window.remount();
             await window.useTool(tool);
           }
+          if (window.remounts > remounted) record.remounts = window.remounts - remounted;
         }
       }
     }
   } finally {
     await window.unmount();
   }
+  const counted = records.reduce((sum, record) => sum + (record.remounts ?? 0), 0);
+  if (counted !== window.remounts) throw new Error(`pointer-grid after-change: ${window.remounts} remounts, ${counted} recorded`);
   return records;
 }
