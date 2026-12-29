@@ -130,7 +130,7 @@ describe("chemistry agreement", () => {
 
   it("states the expanded four-bond nitrogen and boron chain faults", () => {
     for (const [label, expected, diagnostic] of [
-      ["N(CH3)2", "C4H12N: CH3 N CH3 CH3 CH3", "N has charge 0, expected 1 for valence 4."],
+      ["N(CH3)2", "C4H12N: CH3 N• CH3 CH3 CH3", "N has charge 0, expected 1 for valence 4."],
       ["B(OH)2", "C2H8BO2: CH3 B CH3 OH OH", "B has charge 0, expected -1 for valence 4."]
     ] as const) {
       const source = row(`typed ${label} in a chain`).row;
@@ -146,6 +146,61 @@ describe("chemistry agreement", () => {
     const source = row("typed CONH2 in a chain").row;
     expect(() => assertExpectationConsistency([{ ...source, fileBonds: ["1-2:1", "1-3:1", "2-4:2", "2-5:1"] }]))
       .toThrow(/atom 1 \(CH3\) has valence 5/);
+  });
+
+  it("self-check: the neutral four-bond nitrogen in the expanded chain needs its dot", () => {
+    const source = row("typed N(CH3)2 in a chain").row;
+    expect(() => assertExpectationConsistency([{ ...source, expected: "C4H12N: CH3 N CH3 CH3 CH3" }]))
+      .toThrow(/stale valence fault.*atom 2/);
+  });
+
+  it("self-check: rewiring Ph to a four-membered ring moves the methyl off its original attachment", () => {
+    const source = row("typed Ph on one bond").row;
+    const fileBonds = ["1-3:1", "3-4:2", "4-2:1", "2-5:2", "5-6:1", "6-7:2", "7-2:1"];
+    expect(() => assertExpectationConsistency([{ ...source, fileBonds }])).toThrow(/drawn bond 1-2/);
+  });
+
+  it("self-check: keeping the methyl attachment and every valence still requires a six-membered Ph ring", () => {
+    const source = row("typed Ph on one bond").row;
+    const fileBonds = ["1-2:1", "2-3:1", "2-4:1", "2-5:1", "3-6:1", "3-7:1", "4-5:2", "6-7:2"];
+    expect(() => assertExpectationConsistency([{ ...source, fileBonds }])).toThrow(/expanded Ph/);
+  });
+
+  it("self-check: correcting the nitrogen charge makes its valence fault stale", () => {
+    const source = row("neutral nitrogen with four bonds").row;
+    expect(() => assertExpectationConsistency([{ ...source, expected: "C4H12N: N+ CH3 CH3 CH3 CH3" }]))
+      .toThrow(/stale valence fault.*atom 1/);
+  });
+
+  it("self-check: even with the same N• token the fault only covers valence four", () => {
+    const source = row("neutral nitrogen with four bonds").row;
+    const fileBonds = ["1-2:2", "1-3:1", "1-4:1", "1-5:1"];
+    expect(() => assertExpectationConsistency([{ ...source, fileBonds, expected: "C4H11N: N• CH2 CH3 CH3 CH3" }]))
+      .toThrow(/stale valence fault.*atom 1/);
+  });
+
+  it.each(["BH4N: NH2 BH2", "BH5N: NH3 BH2", "BH5N: NH2 BH3"])(
+    "self-check: the dative bond cannot cost either end a hydrogen in %s", (expected) => {
+      const source = row("dative H3N to BH3").row;
+      expect(() => assertExpectationConsistency([{ ...source, expected }])).toThrow(/has valence/);
+    });
+
+  it("self-check: pyrrole without its N-H or a radical has no consistent aromatic bond orders", () => {
+    const source = row("imported aromatic pyrrole N-H").row;
+    expect(() => assertExpectationConsistency([{ ...source, expected: "C4H4N: N CH CH CH CH" }]))
+      .toThrow(/aromatic bond orders/);
+  });
+
+  it.each([
+    ["typed B(OH)2 in a chain", "C2H6"],
+    ["dimethylphosphine oxide with its H", "C2H8OP"],
+    ["heavy water", "H2O"],
+    ["carbon-13 ethane", "C2H6"],
+    ["typed CONH2 on one bond", "CH3"],
+    ["typed Foo in a chain", "CH3"]
+  ])("self-check: %s cannot have formula %s", (id, formula) => {
+    const source = row(id).row, expected = source.expected.replace(/^[^:]+/, formula);
+    expect(() => assertExpectationConsistency([{ ...source, expected }])).toThrow(/formula/);
   });
 
   it("does not count a suppressed valence badge", () => {

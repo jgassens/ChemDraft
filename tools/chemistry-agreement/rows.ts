@@ -185,7 +185,7 @@ export const TYPED: readonly (readonly [label: string, onOneBond: string, inChai
   ["R", "CH3: CH3 *", "C2H6: CH3 * CH3", ""],
   ["CONH2", "C2H5NO: CH3 *", "C3H8NO: CH3 C CH3 O NH2", "chain"],
   ["COCH3", "C3H6O: CH3 *", "C4H9O: CH3 C CH3 O CH3", "chain"],
-  ["N(CH3)2", "C3H9N: CH3 N CH3 CH3", "C4H12N: CH3 N CH3 CH3 CH3", "chain"],
+  ["N(CH3)2", "C3H9N: CH3 N CH3 CH3", "C4H12N: CH3 N• CH3 CH3 CH3", "chain"],
   ["B(OH)2", "CH5BO2: CH3 B OH OH", "C2H8BO2: CH3 B CH3 OH OH", "chain"],
   ["Foo", "CH3: CH3 *", "C2H6: CH3 * CH3", "both"]
 ];
