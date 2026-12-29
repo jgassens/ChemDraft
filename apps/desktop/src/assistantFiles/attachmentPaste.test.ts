@@ -898,7 +898,20 @@ describe("a file copied in the file manager", () => {
     expect(added()).toEqual(["a%20b.png"]);
   });
 
+  it("adds the file beside a folder whose address ends in a slash", async () => {
+    const text = "file:///home/me/Folder/\nfile:///home/me/a.png";
+    clipboard.read.mockResolvedValue(x11(text, text));
+    const list = listOf(["/home/me/Folder", "/home/me/a.png"], { "/home/me/Folder": "folder" });
+    clipboard.files.mockResolvedValue(list);
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "files" });
+    expect(clipboard.grant).toHaveBeenCalledExactlyOnceWith(list.list, [1]);
+    expect(names(store)).toEqual(["a.png"]);
+    expect(store.getSnapshot().notAdded).toEqual(["Folder is a folder. Add the files inside it instead."]);
+  });
+
   it.each([
+    ["file:///home/me/a.png?old", ["/home/me/a.png"]],
+    ["file:///home/me/a.png#part", ["/home/me/a.png"]],
     ["file:///home/me/a.png\nfile://server/share/a.png", ["/home/me/a.png"]],
     ["file:///home/me/a.png", ["/other/a.png"]]
   ])("refuses addresses that do not match the complete local file list", async (text, paths) => {

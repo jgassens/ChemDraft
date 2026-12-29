@@ -66,7 +66,7 @@ describe("the chat window's open and an open number box", () => {
   });
 });
 
-function heldChat() {
+function heldChat(publication?: Promise<void>) {
   const { pluginId, overlayId } = identity;
   const { context, runtime } = overlayBridgeHarness([{ pluginId, overlay: testOverlay(overlayId) }]);
   const events = new Map<string, (payload: unknown) => void>();
@@ -75,7 +75,7 @@ function heldChat() {
     ...tauriOverlayHostTransport(),
     onEvent: (event, handler) => { events.set(event, handler); return () => events.delete(event); },
     listenPage: () => () => undefined,
-    publish: async (_label, _event, payload) => { states.push(payload as OverlayStateMessage); }
+    publish: async (_label, _event, payload) => { states.push(payload as OverlayStateMessage); return publication; }
   });
   const stop = host.start();
   let back!: () => void;
@@ -147,9 +147,35 @@ describe("a chat waiting for hidden windows", () => {
     chat.runtime.requestOpen(identity.overlayId, false);
     chat.back();
     await flush();
-    expect(chat.opens()).toEqual([expect.objectContaining({ focus: true })]);
+    expect(chat.opens()).toEqual([expect.objectContaining({ focus: true, fromPlugin: false })]);
     expect(chat.states[0]?.focus).toBe(true);
     chat.stop();
+  });
+
+  it.each(["restore", "timeout"])("ends a box begun during publication and waits for %s", async outcome => {
+    let sent!: () => void;
+    const chat = heldChat(new Promise<void>(resolve => { sent = resolve; }));
+    chat.click();
+    await vi.advanceTimersByTimeAsync(OVERLAY_RESTORE_TIMEOUT_MS - 1);
+    chat.back();
+    await flush();
+    expect(chat.states).toHaveLength(1);
+    let restored!: () => void;
+    settledMock.next = new Promise<void>(resolve => { restored = resolve; });
+    const stop = registerTransformEntryEnder(() => { calls.push("end box"); });
+    try {
+      sent();
+      await flush();
+      expect(calls).toEqual(["end box"]);
+      if (outcome === "restore") {
+        restored();
+        await flush();
+      } else await vi.advanceTimersByTimeAsync(1);
+      expect(chat.opens()).toHaveLength(1);
+    } finally {
+      stop();
+      chat.stop();
+    }
   });
 
   it("reports the chat open only once the native open has been sent", async () => {

@@ -531,7 +531,7 @@ type HostWindow = OverlayIdentity & {
   label: string;
   open: boolean;
   /** Only this request may send an open. A close drops it and a newer open replaces it. */
-  pendingOpen?: { focus: boolean };
+  pendingOpen?: { focus: boolean; fromPlugin: boolean };
   revision: number;
   /** What the last state message carried: the rest without its icon, the icon, and the files' snapshot (the store's
    * object, and as text). */
@@ -562,6 +562,8 @@ type HostWindow = OverlayIdentity & {
   initializing: boolean;
   initializationError?: string;
 };
+
+const receivesState = (window: HostWindow) => !window.removed && (window.open || !!window.pendingOpen);
 
 type FilesSent = { snapshot?: OverlayAttachmentsSnapshot; text: string };
 const NO_FILES: FilesSent = { text: "null" };
@@ -595,12 +597,12 @@ const TIMED_OUT = Symbol("timed out");
 
 // Later opens share the same release and its deadline, even if the release never answers.
 const restoreWaits = new WeakMap<Promise<void>, Promise<unknown>>();
-function endEntriesForChat(timers: Timers) {
+function endEntriesForChat(timers: Timers, limit = OVERLAY_RESTORE_TIMEOUT_MS) {
   const settled = endTransformEntriesBeforeWindowOpens();
-  if (!settled) return undefined;
+  if (!settled || limit <= 0) return undefined;
   let wait = restoreWaits.get(settled);
   if (!wait) {
-    wait = withTimeout(settled, timers, OVERLAY_RESTORE_TIMEOUT_MS);
+    wait = withTimeout(settled, timers, limit);
     restoreWaits.set(settled, wait);
   }
   return wait;
@@ -738,23 +740,33 @@ export class OverlayWindowHost {
 
   private open(window: HostWindow, focus: boolean, fromPlugin: boolean) {
     // The plugin's opener without focus can follow the icon's click before it reaches the window.
-    const request = { focus: focus || !!window.pendingOpen?.focus };
+    const request = !focus && window.pendingOpen?.focus ? { ...window.pendingOpen } : { focus, fromPlugin };
     window.pendingOpen = request;
     const wanted = () => !window.removed && window.pendingOpen === request && !!this.declaration(window);
     window.chain = window.chain.then(async () => {
       if (!wanted()) return;
-      const wait = endEntriesForChat(this.timers);
+      const started = this.now();
+      let wait = endEntriesForChat(this.timers);
       if (wait) await wait;
+      const waited = this.now() - started;
       if (!wanted()) return;
       if (this.context().canvasTextEditing()) window.wantsFocus = false;
       else if (request.focus) { window.wantsFocus = true; window.focusAskedAt = window.revision; }
       // The complete state goes first, so a window shown again never shows an older conversation.
       this.sendComplete(window);
       await this.statesSent(window);
+      // A box opened during publication shares the remaining restore time.
+      const deadline = this.now() + OVERLAY_RESTORE_TIMEOUT_MS - waited;
+      while (wanted()) {
+        const next = endEntriesForChat(this.timers, deadline - this.now());
+        if (!next || next === wait) break;
+        wait = next;
+        await wait;
+      }
       if (!wanted()) return;
       const takeFocus = request.focus && !this.context().canvasTextEditing();
       if (!takeFocus && request.focus) window.wantsFocus = false;
-      const opening = this.transport.open(window, this.declaration(window)!.title, takeFocus, fromPlugin, "ended");
+      const opening = this.transport.open(window, this.declaration(window)!.title, takeFocus, request.fromPlugin, "ended");
       window.pendingOpen = undefined;
       if (!window.open) {
         window.open = true;
@@ -832,7 +844,7 @@ export class OverlayWindowHost {
       window.sending = false;
       // Taken as lost after OVERLAY_PUBLISH_TIMEOUT_MS: the next message is complete, so the page is right again
       // whatever became of this one.
-      const queued = window.removed ? undefined : lost ? (window.open ? "complete" : undefined) : window.queued;
+      const queued = !receivesState(window) ? undefined : lost ? "complete" : window.queued;
       window.queued = undefined;
       if (queued === "complete") this.sendComplete(window);
       else if (queued === "changes") this.schedule(window);
@@ -871,14 +883,14 @@ export class OverlayWindowHost {
   private scheduleAll() { for (const window of this.windows.values()) this.schedule(window); }
 
   private schedule(window: HostWindow) {
-    if (!window.open || window.removed || window.timer !== undefined) return;
+    if (!receivesState(window) || window.timer !== undefined) return;
     const wait = Math.max(0, window.sentAt + OVERLAY_STATE_INTERVAL_MS - this.now());
     window.timer = this.timers.setTimeout(() => { window.timer = undefined; this.flush(window); }, wait);
   }
 
   /** Only the parts that changed since the last message; nothing when none did. */
   private flush(window: HostWindow) {
-    if (!window.open || window.removed || !window.sent || !this.declaration(window)) return;
+    if (!receivesState(window) || !window.sent || !this.declaration(window)) return;
     if (window.sending) { window.queued ??= "changes"; return; }
     const parts = this.parts(window);
     const files = filesSent(this.watchFiles(window), window.sent.files);
@@ -911,8 +923,7 @@ export class OverlayWindowHost {
   private receiveSync(payload: unknown) {
     const sync = parseOverlaySyncMessage(payload);
     const window = sync && this.registered(sync.identity, sync.sourceLabel);
-    // Only while open: a page loads after its open, and a hidden window is sent everything when it opens again.
-    if (!window?.open) return;
+    if (!window || !receivesState(window)) return;
     window.answeringSync = true;
     this.sendComplete(window);
   }

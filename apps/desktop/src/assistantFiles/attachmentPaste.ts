@@ -218,7 +218,9 @@ function isFileList(
   if (!files?.entries.length || !fileListWanted(payload, meaning, decision)) return false;
   const lines = textLines(meaning.plainText);
   if (lines.length === 0) return true;
-  if (isManagerAddresses(payload, meaning.plainText) && !lines.some(isFileReferenceUrl)) {
+  const addresses = isManagerAddresses(payload, meaning.plainText);
+  if (addresses && lines.some(line => /[?#]/.test(line))) return false;
+  if (addresses && !lines.some(isFileReferenceUrl)) {
     const remaining = files.entries.map(entry => entry.path);
     if (lines.length !== remaining.length) return false;
     return lines.every(line => {
@@ -226,6 +228,7 @@ function isFileList(
         const url = new URL(line);
         if (url.protocol !== "file:" || (url.hostname && url.hostname !== "localhost")) return false;
         let path = decodeURIComponent(url.pathname);
+        if (!/^\/[a-z]:\/$/i.test(path)) path = path.replace(/\/+$/, "") || "/";
         if (/^\/[a-z]:\//i.test(path)) path = path.slice(1).replace(/\//g, "\\");
         const index = remaining.indexOf(path);
         if (index < 0) return false;
@@ -237,7 +240,7 @@ function isFileList(
   const named = lines.map(lineNames);
   const names = files.entries.map(entry => pathName(entry.path));
   if (!names.every(name => named.some(given => given.includes(name)))) return false;
-  if (isManagerAddresses(payload, meaning.plainText)) return onlyFileNames(meaning.plainText, names);
+  if (addresses) return onlyFileNames(meaning.plainText, names);
   return hasFileListType(payload) || onlyFileNames(meaning.plainText, [...names, ...fileUrlNames(payload)]);
 }
 
