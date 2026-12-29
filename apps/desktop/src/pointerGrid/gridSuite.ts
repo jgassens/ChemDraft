@@ -7,7 +7,7 @@ import { afterAll, beforeAll, it, vi } from "vitest";
 import { checkBaseline, formatDifferences } from "./baseline";
 import { drawingByName } from "./drawings";
 import { recordGrid } from "./gridRun";
-import { installGlobals, setClockAdvance } from "./harness";
+import { installGlobals, setClockAdvance, uninstallGlobals } from "./harness";
 import { GRID_PARTS, gridTools } from "./tools";
 
 export function registerGridSuite(drawingName: string, part: number) {
@@ -15,16 +15,12 @@ export function registerGridSuite(drawingName: string, part: number) {
     installGlobals(vi);
     setClockAdvance(() => vi.setSystemTime(Date.now() + 1000));
   });
-  afterAll(() => {
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
+  afterAll(() => uninstallGlobals(vi));
   const name = `grid-${drawingName}-${part + 1}of${GRID_PARTS}`;
   it(`${name}: hover, press, fresh and plan answers match the baseline`, async () => {
     const tools = gridTools().filter((_, index) => index % GRID_PARTS === part);
-    const { records, notes } = await recordGrid(drawingByName(drawingName), tools);
-    const differences = checkBaseline(name, records, { compact: true, notes });
+    const { records, notes, unobservable } = await recordGrid(drawingByName(drawingName), tools);
+    const differences = checkBaseline(name, records, { compact: true, notes, unobservable });
     if (differences.length) throw new Error(formatDifferences(name, differences));
   }, 900_000);
 }

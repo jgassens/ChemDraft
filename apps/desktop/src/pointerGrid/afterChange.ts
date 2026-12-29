@@ -16,14 +16,14 @@
 import { act } from "react";
 import { isDeepStrictEqual } from "node:util";
 import { applyPatches, type ChemDraftDocument, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
-import { atomLabelInkBoxes, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
-import { commitNativeAtomLabelTarget, moveDocumentObjects, refreshNativeSingleBondGraph, selectDocumentObjects } from "../documentWorkflow";
+import { atomLabelInkBoxes, planMoleculeAtomLabels, planPageSvgRender } from "@chemdraft/layout-engine";
+import { applyNativeAtomLabelClearTarget, commitNativeAtomLabelTarget, moveDocumentObjects, refreshNativeSingleBondGraph, selectDocumentObjects } from "../documentWorkflow";
 import { commitUserEditForTests } from "../testing/userEditCommit";
 import { canonicalCommandId } from "../renamedCommands";
 import { disagreements, type PointRecord } from "./baseline";
 import { drawingByName } from "./drawings";
 import { MountedWindow } from "./harness";
-import { labelRunPart, type Point } from "./planParts";
+import { buildPlanModel, labelRunPart, type Point } from "./planParts";
 import { bondHitSegments } from "./points";
 
 export interface AfterChangeCase {
@@ -32,13 +32,42 @@ export interface AfterChangeCase {
   label: string;
   edit(document: ChemDraftDocument): ChemDraftDocument;
   /** Points of interest, from the picture before and after the edit. */
-  points(before: ChemDraftDocument, after: ChemDraftDocument): Array<{ name: string } & Point>;
+  points(before: ChemDraftDocument, after: ChemDraftDocument): AfterChangePoint[];
 }
 
-export const AFTER_CHANGE_TOOLS = ["tool.select", "tool.bond", "tool.eraser", "tool.benzene", "tool.plus", "tool.atom"] as const;
+export interface AfterChangePoint extends Point {
+  name: string;
+  /** The kind of ink at the point before and after the edit. Checked before anything is measured, so a case whose edit
+   * does not change the picture the way its name says fails. */
+  ink: [before: InkKind, after: InkKind];
+}
+
+type InkKind = "label-run" | "digit" | "sign" | "bond" | "atom" | "blank";
+
+/** One tool per way of finding what was pressed: the kept hover (charge, atom label, electron-pushing arrow), the kept
+ * template hover (benzene), the page's own lookup (bond) and the pressed object's (select, eraser). */
+export const AFTER_CHANGE_TOOLS = ["tool.select", "tool.bond", "tool.eraser", "tool.benzene", "tool.plus", "tool.atom", "tool.mechanismArrow"] as const;
 
 const r2 = (value: number) => Math.round(value * 100) / 100;
-const at = (name: string, point: Point) => ({ name, x: r2(point.x), y: r2(point.y) });
+const at = (name: string, point: Point, before: InkKind, after: InkKind): AfterChangePoint =>
+  ({ name, x: r2(point.x), y: r2(point.y), ink: [before, after] });
+
+const modelOf = (document: ChemDraftDocument) => buildPlanModel(document, planPageSvgRender(document.pages[0]!));
+
+/** A point whose ink the edit changes from one kind to another, found by scanning the drawing: the middle one in reading
+ * order. */
+function inkChange(name: string, before: ChemDraftDocument, after: ChemDraftDocument, from: InkKind, to: InkKind): AfterChangePoint {
+  const was = modelOf(before), now = modelOf(after), found: Point[] = [];
+  const object = before.pages[0]!.objects[0]!;
+  for (let y = Math.floor(object.y) - 20; y <= object.y + object.height + 20; y += 0.5) {
+    for (let x = Math.floor(object.x) - 20; x <= object.x + object.width + 20; x += 0.5) {
+      const point = { x, y };
+      if (was.ink(point).split(" ")[0] === from && now.ink(point).split(" ")[0] === to) found.push(point);
+    }
+  }
+  if (!found.length) throw new Error(`pointer-grid after-change: ${name}: no ink goes from ${from} to ${to}`);
+  return at(name, found[Math.floor(found.length / 2)]!, from, to);
+}
 
 function molecule(document: ChemDraftDocument, objectId: string): MoleculeObject {
   const found = document.pages[0]!.objects.find(object => object.id === objectId);
@@ -87,6 +116,17 @@ function relabel(document: ChemDraftDocument, objectId: string, atomId: string, 
   return selectDocumentObjects(result.document, document.pages[0]!.id, []);
 }
 
+/** A labelled carbon drawn bare again, as deleting its label leaves it. */
+function withoutLabel(document: ChemDraftDocument, objectId: string, atomId: string): ChemDraftDocument {
+  const object = molecule(document, objectId);
+  const cleared = applyNativeAtomLabelClearTarget(document, { kind: "atom", objectId, atomId, distanceToPointer: 0 });
+  if (planMoleculeAtomLabels(molecule(cleared, objectId)).some(plan => plan.atom.id === atomId)) {
+    throw new Error(`pointer-grid after-change: ${objectId}:${atomId} still has a label`);
+  }
+  if (molecule(cleared, objectId).atoms.length !== object.atoms.length) throw new Error("pointer-grid after-change: removing the label removed an atom");
+  return selectDocumentObjects(cleared, document.pages[0]!.id, []);
+}
+
 function withBondOrder(document: ChemDraftDocument, objectId: string, bondId: string, order: MoleculeBond["order"]): ChemDraftDocument {
   const object = molecule(document, objectId);
   const bonds = object.bonds.map(bond => bond.id === bondId ? { ...bond, order } : bond);
@@ -101,11 +141,12 @@ export const AFTER_CHANGE_CASES: readonly AfterChangeCase[] = [
     label: "Edit Label",
     edit: document => relabel(document, "m1", "a4", "NH3+"),
     points: (before, after) => [
-      at("old digit", runCentre(before, "m1", "a4", "digit")),
-      at("new digit", runCentre(after, "m1", "a4", "digit")),
-      at("new sign", runCentre(after, "m1", "a4", "sign")),
-      at("bond b3 visible before", bondVisible(before, "m1", "b3")),
-      at("bond b3 visible after", bondVisible(after, "m1", "b3"))
+      at("old digit", runCentre(before, "m1", "a4", "digit"), "digit", "label-run"),
+      at("new digit", runCentre(after, "m1", "a4", "digit"), "blank", "digit"),
+      at("new sign", runCentre(after, "m1", "a4", "sign"), "blank", "sign"),
+      at("bond b3 visible before", bondVisible(before, "m1", "b3"), "bond", "bond"),
+      at("bond b3 visible after", bondVisible(after, "m1", "b3"), "bond", "bond"),
+      inkChange("bond piece the label uncovers or draws anew", before, after, "blank", "bond")
     ]
   },
   {
@@ -114,22 +155,26 @@ export const AFTER_CHANGE_CASES: readonly AfterChangeCase[] = [
     label: "Edit Label",
     edit: document => relabel(document, "m1", "a1", "CH3"),
     points: (before, after) => [
-      at("bond b1 visible before", bondVisible(before, "m1", "b1")),
-      at("bond b1 visible after", bondVisible(after, "m1", "b1")),
-      at("new label run", runCentre(after, "m1", "a1", "label-run")),
-      at("new digit", runCentre(after, "m1", "a1", "digit"))
+      at("bond b1 visible before", bondVisible(before, "m1", "b1"), "bond", "label-run"),
+      at("bond b1 visible after", bondVisible(after, "m1", "b1"), "blank", "bond"),
+      at("new label run", runCentre(after, "m1", "a1", "label-run"), "bond", "label-run"),
+      at("new digit", runCentre(after, "m1", "a1", "digit"), "blank", "digit"),
+      inkChange("covered bond, now blank", before, after, "bond", "blank")
     ]
   },
   {
-    name: "shorten label to expose a bond",
-    drawing: "exposed-bond",
-    label: "Edit Label",
-    edit: document => relabel(document, "m1", "a2", "C"),
+    // CH3 back to a bare carbon: the bond it covered is drawn to the atom again, and the letters leave blank paper.
+    name: "remove label to expose a bond",
+    drawing: "subscript-labels",
+    label: "Delete Label",
+    edit: document => withoutLabel(document, "m1", "a1"),
     points: (before, after) => [
-      at("old H run (blank after)", runCentre(before, "m1", "a2", "label-run")),
-      at("exposed bond b2 before", bondVisible(before, "m1", "b2")),
-      at("exposed bond b2 after", bondVisible(after, "m1", "b2")),
-      at("bond b1 visible after", bondVisible(after, "m1", "b1"))
+      at("old digit, now blank", runCentre(before, "m1", "a1", "digit"), "digit", "blank"),
+      inkChange("old letters, now blank", before, after, "label-run", "blank"),
+      inkChange("old letters, now bond", before, after, "label-run", "bond"),
+      inkChange("exposed bond, blank before", before, after, "blank", "bond"),
+      at("bond b1 visible before", bondVisible(before, "m1", "b1"), "bond", "bond"),
+      at("bond b1 visible after", bondVisible(after, "m1", "b1"), "label-run", "bond")
     ]
   },
   {
@@ -138,10 +183,10 @@ export const AFTER_CHANGE_CASES: readonly AfterChangeCase[] = [
     label: "Move",
     edit: document => selectDocumentObjects(moveDocumentObjects(document, ["m2"], 40, 30), document.pages[0]!.id, []),
     points: (before, after) => [
-      at("m2 a2 before (ink before)", atomCentre(before, "m2", "a2")),
-      at("m2 a2 after", atomCentre(after, "m2", "a2")),
-      at("m2 b2 visible before", bondVisible(before, "m2", "b2")),
-      at("m2 a3 label before", runCentre(before, "m2", "a3", "label-run"))
+      at("m2 a2 before (ink before)", atomCentre(before, "m2", "a2"), "atom", "blank"),
+      at("m2 a2 after", atomCentre(after, "m2", "a2"), "blank", "atom"),
+      at("m2 b2 visible before", bondVisible(before, "m2", "b2"), "bond", "blank"),
+      at("m2 a3 label before", runCentre(before, "m2", "a3", "label-run"), "label-run", "blank")
     ]
   },
   {
@@ -150,10 +195,10 @@ export const AFTER_CHANGE_CASES: readonly AfterChangeCase[] = [
     label: "Bond Order",
     edit: document => withBondOrder(document, "m1", "b8", "double"),
     points: before => [
-      at("bond b8 mid", bondVisible(before, "m1", "b8")),
-      at("second line side +4", besideBond(before, "m1", "b8", 4)),
-      at("second line side -4", besideBond(before, "m1", "b8", -4)),
-      at("catcher edge +9", besideBond(before, "m1", "b8", 9))
+      at("bond b8 mid", bondVisible(before, "m1", "b8"), "bond", "bond"),
+      at("second line side +4", besideBond(before, "m1", "b8", 4), "blank", "bond"),
+      at("other side -4", besideBond(before, "m1", "b8", -4), "blank", "blank"),
+      at("catcher edge +9", besideBond(before, "m1", "b8", 9), "blank", "blank")
     ]
   },
   {
@@ -162,9 +207,9 @@ export const AFTER_CHANGE_CASES: readonly AfterChangeCase[] = [
     label: "Bond Order",
     edit: document => withBondOrder(document, "m1", "b4", "single"),
     points: before => [
-      at("outer line +4 (ink before)", besideBond(before, "m1", "b4", 4)),
-      at("outer line -4 (ink before)", besideBond(before, "m1", "b4", -4)),
-      at("bond b4 mid", bondVisible(before, "m1", "b4"))
+      at("outer line +4 (ink before)", besideBond(before, "m1", "b4", 4), "bond", "blank"),
+      at("outer line -4 (ink before)", besideBond(before, "m1", "b4", -4), "bond", "blank"),
+      at("bond b4 mid", besideBond(before, "m1", "b4", 0), "bond", "bond")
     ]
   }
 ];
@@ -196,6 +241,13 @@ export async function recordAfterChange(testCase: AfterChangeCase, tools: readon
   const original = drawing.build();
   const edited = testCase.edit(original);
   const points = testCase.points(original, edited);
+  const was = modelOf(original), now = modelOf(edited);
+  for (const point of points) {
+    const ink = [was.ink(point).split(" ")[0], now.ink(point).split(" ")[0]];
+    if (!isDeepStrictEqual(ink, point.ink)) {
+      throw new Error(`pointer-grid after-change: ${testCase.name}: ink at ${point.name} goes ${ink.join(" -> ")}, not ${point.ink.join(" -> ")}`);
+    }
+  }
   const records: PointRecord[] = [];
   const window = new MountedWindow();
   await window.mount(original, "tool.select");

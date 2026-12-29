@@ -1,0 +1,670 @@
+{
+ "after-change": {
+  "files": 1,
+  "unobservablePoints": 0,
+  "pointRecords": 588,
+  "presses": 588,
+  "remounts": 0,
+  "disagreements": {
+   "hover-fresh": 62,
+   "hover-plan": 125,
+   "hover-press": 157,
+   "press-fresh": 137
+  },
+  "disagreementsWithAnObjectInFront": {},
+  "disagreementsElsewhere": {
+   "hover-fresh": 62,
+   "hover-plan": 125,
+   "hover-press": 157,
+   "press-fresh": 137
+  },
+  "byDrawing": {
+   "benzene-chain": {
+    "hover-plan": 21,
+    "hover-press": 30,
+    "press-fresh": 30
+   },
+   "close-molecules": {
+    "hover-fresh": 40,
+    "hover-plan": 40,
+    "hover-press": 34,
+    "press-fresh": 24
+   },
+   "exposed-bond": {
+    "hover-fresh": 2,
+    "hover-plan": 19,
+    "hover-press": 20,
+    "press-fresh": 18
+   },
+   "stereo-bonds": {
+    "hover-press": 27,
+    "press-fresh": 27
+   },
+   "subscript-labels": {
+    "hover-fresh": 20,
+    "hover-plan": 45,
+    "hover-press": 46,
+    "press-fresh": 38
+   }
+  },
+  "byTool": {
+   "tool.atom": {
+    "hover-fresh": 8,
+    "hover-plan": 15,
+    "hover-press": 33,
+    "press-fresh": 35
+   },
+   "tool.benzene": {
+    "hover-fresh": 10,
+    "hover-plan": 27,
+    "hover-press": 4,
+    "press-fresh": 6
+   },
+   "tool.bond": {
+    "hover-fresh": 12,
+    "hover-plan": 23,
+    "hover-press": 15,
+    "press-fresh": 3
+   },
+   "tool.eraser": {
+    "hover-fresh": 8,
+    "hover-plan": 15,
+    "hover-press": 12,
+    "press-fresh": 4
+   },
+   "tool.mechanismArrow": {
+    "hover-fresh": 8,
+    "hover-plan": 15,
+    "hover-press": 33,
+    "press-fresh": 35
+   },
+   "tool.plus": {
+    "hover-fresh": 8,
+    "hover-plan": 15,
+    "hover-press": 48,
+    "press-fresh": 50
+   },
+   "tool.select": {
+    "hover-fresh": 8,
+    "hover-plan": 15,
+    "hover-press": 12,
+    "press-fresh": 4
+   }
+  }
+ },
+ "grid": {
+  "files": 18,
+  "unobservablePoints": 4,
+  "pointRecords": 114240,
+  "presses": 28120,
+  "remounts": 0,
+  "disagreements": {
+   "hover-fresh": 3612,
+   "hover-plan": 10373,
+   "hover-press": 7467,
+   "press-fresh": 7793
+  },
+  "disagreementsWithAnObjectInFront": {
+   "hover-fresh": 3612,
+   "hover-press": 400,
+   "press-fresh": 726
+  },
+  "disagreementsElsewhere": {
+   "hover-plan": 10373,
+   "hover-press": 7067,
+   "press-fresh": 7067
+  },
+  "byDrawing": {
+   "benzene-chain": {
+    "hover-plan": 1932,
+    "hover-press": 872,
+    "press-fresh": 872
+   },
+   "charged-labels": {
+    "hover-fresh": 1428,
+    "hover-plan": 651,
+    "hover-press": 785,
+    "press-fresh": 871
+   },
+   "close-molecules": {
+    "hover-plan": 918,
+    "hover-press": 926,
+    "press-fresh": 926
+   },
+   "exposed-bond": {
+    "hover-plan": 345,
+    "hover-press": 617,
+    "press-fresh": 617
+   },
+   "fused-rings": {
+    "hover-plan": 2436,
+    "hover-press": 1033,
+    "press-fresh": 1033
+   },
+   "metal-ligand": {
+    "hover-plan": 942,
+    "hover-press": 963,
+    "press-fresh": 963
+   },
+   "object-over-molecule": {
+    "hover-fresh": 2184,
+    "hover-plan": 84,
+    "hover-press": 554,
+    "press-fresh": 794
+   },
+   "stereo-bonds": {
+    "hover-plan": 1344,
+    "hover-press": 698,
+    "press-fresh": 698
+   },
+   "subscript-labels": {
+    "hover-plan": 1721,
+    "hover-press": 1019,
+    "press-fresh": 1019
+   }
+  },
+  "byTool": {
+   "tool.art.arc120": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.arc180": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.arc270": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.arc90": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.arrow": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.brush": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.art.circle": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.art.directEdit": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 64,
+    "press-fresh": 21
+   },
+   "tool.art.ellipse": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.equilibriumArrow": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.eyedropper": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 146,
+    "press-fresh": 143
+   },
+   "tool.art.line": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 146,
+    "press-fresh": 143
+   },
+   "tool.art.lineWavy": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.measure": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.art.noReactionArrow": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.pen": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.art.pencil": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.art.polyline": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.art.reactionArrow": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.reactionArrowBold": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.reactionArrowDashed": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.rect": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.resonanceArrow": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.retroArrow": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.roundedRect": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.art.scissors": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 146,
+    "press-fresh": 143
+   },
+   "tool.atom": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 155,
+    "press-fresh": 198
+   },
+   "tool.benzene": {
+    "hover-fresh": 43,
+    "hover-plan": 147,
+    "hover-press": 6,
+    "press-fresh": 8
+   },
+   "tool.boldBond": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "press-fresh": 7
+   },
+   "tool.bond": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "hover-press": 20,
+    "press-fresh": 63
+   },
+   "tool.bracket": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 399,
+    "press-fresh": 442
+   },
+   "tool.chain": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "hover-press": 230,
+    "press-fresh": 273
+   },
+   "tool.chainFlexible": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "hover-press": 84,
+    "press-fresh": 91
+   },
+   "tool.chairCyclohexaneA": {
+    "hover-fresh": 43,
+    "hover-plan": 147,
+    "hover-press": 5,
+    "press-fresh": 7
+   },
+   "tool.chairCyclohexaneB": {
+    "hover-fresh": 43,
+    "hover-plan": 147,
+    "hover-press": 5,
+    "press-fresh": 7
+   },
+   "tool.charge": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 763,
+    "press-fresh": 747
+   },
+   "tool.cyclobutane": {
+    "hover-fresh": 43,
+    "hover-plan": 147,
+    "hover-press": 5,
+    "press-fresh": 7
+   },
+   "tool.cycloheptane": {
+    "hover-fresh": 43,
+    "hover-plan": 147,
+    "hover-press": 5,
+    "press-fresh": 7
+   },
+   "tool.cyclohexane": {
+    "hover-fresh": 43,
+    "hover-plan": 147,
+    "hover-press": 6,
+    "press-fresh": 8
+   },
+   "tool.cyclooctane": {
+    "hover-fresh": 43,
+    "hover-plan": 147,
+    "hover-press": 5,
+    "press-fresh": 7
+   },
+   "tool.cyclopentane": {
+    "hover-fresh": 43,
+    "hover-plan": 147,
+    "hover-press": 6,
+    "press-fresh": 8
+   },
+   "tool.cyclopropane": {
+    "hover-fresh": 43,
+    "hover-plan": 147,
+    "hover-press": 11,
+    "press-fresh": 43
+   },
+   "tool.dagger": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 399,
+    "press-fresh": 442
+   },
+   "tool.dashedBond": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "hover-press": 11,
+    "press-fresh": 18
+   },
+   "tool.dativeBond": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "hover-press": 11,
+    "press-fresh": 18
+   },
+   "tool.doubleBond": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "hover-press": 14,
+    "press-fresh": 21
+   },
+   "tool.doubleBond:dashed": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "hover-press": 14,
+    "press-fresh": 21
+   },
+   "tool.doubleBond:either": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "hover-press": 56,
+    "press-fresh": 63
+   },
+   "tool.equilibriumArrow": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 146,
+    "press-fresh": 143
+   },
+   "tool.eraser": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 64,
+    "press-fresh": 21
+   },
+   "tool.hashedBond": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "press-fresh": 7
+   },
+   "tool.hydrogenBond": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "hover-press": 98,
+    "press-fresh": 105
+   },
+   "tool.lasso": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 64,
+    "press-fresh": 21
+   },
+   "tool.lobe": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.lonePair": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 69,
+    "press-fresh": 68
+   },
+   "tool.mechanismArrow": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 172,
+    "press-fresh": 181
+   },
+   "tool.mechanismFishhook": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 55,
+    "press-fresh": 60
+   },
+   "tool.minus": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 69,
+    "press-fresh": 68
+   },
+   "tool.minusPlain": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 69,
+    "press-fresh": 68
+   },
+   "tool.plus": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 69,
+    "press-fresh": 68
+   },
+   "tool.plusPlain": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 69,
+    "press-fresh": 68
+   },
+   "tool.pOrbital": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.radical": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 69,
+    "press-fresh": 68
+   },
+   "tool.radicalAnion": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 69,
+    "press-fresh": 68
+   },
+   "tool.radicalCation": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 69,
+    "press-fresh": 68
+   },
+   "tool.reactionArrow": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 420,
+    "press-fresh": 421
+   },
+   "tool.resonanceArrow": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 146,
+    "press-fresh": 143
+   },
+   "tool.retroArrow": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 146,
+    "press-fresh": 143
+   },
+   "tool.roundBracket": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.select": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 64,
+    "press-fresh": 21
+   },
+   "tool.shadedLobe": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.sOrbital": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 20,
+    "press-fresh": 22
+   },
+   "tool.squareBracket": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.symbol": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.symbol.angstrom": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.symbol.centerDot": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.symbol.degree": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.symbol.delta": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.symbol.plusMinus": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.symbol.prime": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 141,
+    "press-fresh": 148
+   },
+   "tool.text": {
+    "hover-fresh": 43,
+    "hover-plan": 116,
+    "hover-press": 165,
+    "press-fresh": 193
+   },
+   "tool.tripleBond": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "hover-press": 16,
+    "press-fresh": 23
+   },
+   "tool.wavyBond": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "hover-press": 11,
+    "press-fresh": 18
+   },
+   "tool.wedgeBond": {
+    "hover-fresh": 43,
+    "hover-plan": 141,
+    "press-fresh": 7
+   }
+  }
+ }
+}

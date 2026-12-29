@@ -7,7 +7,7 @@
 import { afterAll, beforeAll, it, vi } from "vitest";
 import { AFTER_CHANGE_CASES, recordAfterChange } from "./afterChange";
 import { checkBaseline, formatDifferences, type PointRecord } from "./baseline";
-import { installGlobals, setClockAdvance } from "./harness";
+import { installGlobals, setClockAdvance, uninstallGlobals } from "./harness";
 
 vi.mock("../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
 vi.mock("@scena/react-ruler", () => ({ default: () => null }));
@@ -16,11 +16,7 @@ beforeAll(() => {
   installGlobals(vi);
   setClockAdvance(() => vi.setSystemTime(Date.now() + 1000));
 });
-afterAll(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
+afterAll(() => uninstallGlobals(vi));
 
 it("after-change hover and press answers match the baseline", async () => {
   const records: PointRecord[] = [];

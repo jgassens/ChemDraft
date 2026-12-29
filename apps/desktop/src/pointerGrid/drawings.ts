@@ -43,7 +43,13 @@ export type DrawingClaim =
   /** A floating (unanchored) charge mark. */
   | { kind: "floating-charge"; objectId: string }
   /** The bond is drawn with this order. */
-  | { kind: "bond-order"; objectId: string; bondId: string; order: MoleculeBond["order"] };
+  | { kind: "bond-order"; objectId: string; bondId: string; order: MoleculeBond["order"] }
+  /** The bond is drawn in this style (its ink's class). */
+  | { kind: "bond-style"; objectId: string; bondId: string; className: string }
+  /** The bond is drawn, has a catcher, and joins these two atoms (either way round). */
+  | { kind: "bond"; objectId: string; bondId: string; atomIds: [string, string] }
+  /** The atom is drawn bare: a carbon with no label. */
+  | { kind: "bare"; objectId: string; atomIds: string[] };
 
 export interface PointerGridDrawing {
   name: string;
@@ -115,7 +121,9 @@ export const benzeneChain: PointerGridDrawing = {
   },
   claims: [
     { kind: "ring", objectId: "m1", count: 1 },
-    { kind: "bond-order", objectId: "m1", bondId: "b1", order: "double" }
+    { kind: "bond-order", objectId: "m1", bondId: "b1", order: "double" },
+    { kind: "bond-order", objectId: "m1", bondId: "b8", order: "single" },
+    { kind: "bare", objectId: "m1", atomIds: ["r1", "r2", "r3", "r4", "r5", "r6", "c1", "c2", "c3"] }
   ]
 };
 
@@ -132,7 +140,9 @@ export const subscriptLabels: PointerGridDrawing = {
   },
   claims: [
     { kind: "label", objectId: "m1", atomId: "a1", label: "CH3" },
+    { kind: "label", objectId: "m1", atomId: "a4", label: "NH2" },
     { kind: "label", objectId: "m1", atomId: "a5", label: "13CH3" },
+    { kind: "label", objectId: "m1", atomId: "a6", label: "OCH3" },
     { kind: "digit", objectId: "m1", atomId: "a1" },
     { kind: "digit", objectId: "m1", atomId: "a4" },
     { kind: "digit", objectId: "m1", atomId: "a5", leading: true },
@@ -142,7 +152,7 @@ export const subscriptLabels: PointerGridDrawing = {
 
 export const chargedLabels: PointerGridDrawing = {
   name: "charged-labels",
-  description: "Charged labels with sign runs (NH3+, O-) and a floating charge mark beside the molecule.",
+  description: "Charged labels with sign runs (NH3+, drawn H3N+ on this side of its bond, and O-) and a floating charge mark beside the molecule.",
   build: () => {
     const base = documentWith("charged-labels", [molecule("m1", [
       atom("a1", "N", 280, 300), atom("a2", "C", 280 + DX, 300 - DY), atom("a3", "C", 280 + 2 * DX, 300),
@@ -157,6 +167,8 @@ export const chargedLabels: PointerGridDrawing = {
       labelled.pages[0]!.id, []);
   },
   claims: [
+    { kind: "label", objectId: "m1", atomId: "a1", label: "H3N+" },
+    { kind: "label", objectId: "m1", atomId: "a4", label: "O-" },
     { kind: "sign", objectId: "m1", atomId: "a1" },
     { kind: "digit", objectId: "m1", atomId: "a1" },
     { kind: "sign", objectId: "m1", atomId: "a4" },
@@ -166,7 +178,7 @@ export const chargedLabels: PointerGridDrawing = {
 
 export const exposedBond: PointerGridDrawing = {
   name: "exposed-bond",
-  description: "A short N-O bond between two labels (NH and OH ends): only a sliver of the bond is drawn.",
+  description: "A short N-O bond between two labels (NH and O): only a sliver of the bond is drawn.",
   build: () => {
     const document = documentWith("exposed-bond", [molecule("m1", [
       atom("a1", "C", 280, 300), atom("a2", "N", 280 + DX, 300 - DY), atom("a3", "O", 280 + DX + 17, 300 - DY),
@@ -190,12 +202,13 @@ export const closeMolecules: PointerGridDrawing = {
     molecule("m2", [atom("a1", "C", 286, 312), atom("a2", "C", 286 + DX, 312 - DY), atom("a3", "O", 286 + 2 * DX, 312),
       atom("a4", "C", 286 + 3 * DX, 312 - DY)], [["b1", "a1", "a2"], ["b2", "a2", "a3"], ["b3", "a3", "a4"]])
   ]),
-  claims: [{ kind: "overlap", objectIds: ["m1", "m2"] }]
+  claims: [{ kind: "overlap", objectIds: ["m1", "m2"] }, { kind: "label", objectId: "m1", atomId: "a4", label: "NH2" },
+    { kind: "label", objectId: "m2", atomId: "a3", label: "O" }]
 };
 
 export const objectOverMolecule: PointerGridDrawing = {
   name: "object-over-molecule",
-  description: "A text box and a horizontal arrow lying over a chain, both painted above it.",
+  description: "A text box and a slanting arrow lying over a chain, both painted above it.",
   build: () => {
     let document = documentWith("object-over-molecule", [molecule("m1", [
       atom("a1", "C", 280, 300), atom("a2", "C", 280 + DX, 300 - DY), atom("a3", "C", 280 + 2 * DX, 300),
@@ -220,7 +233,12 @@ export const metalLigand: PointerGridDrawing = {
   ], [["b1", "pd", "cl"], ["b2", "p", "pd", "single", { bondStyle: "dashed", dativeArrow: true }], ["b3", "p", "c1"], ["b4", "p", "c2"], ["b5", "p", "c3"]])]),
   claims: [
     { kind: "label", objectId: "m1", atomId: "pd", label: "Pd" },
-    { kind: "label", objectId: "m1", atomId: "p", label: "P" }
+    { kind: "label", objectId: "m1", atomId: "p", label: "P" },
+    { kind: "bond", objectId: "m1", bondId: "b2", atomIds: ["p", "pd"] },
+    { kind: "bond", objectId: "m1", bondId: "b3", atomIds: ["p", "c1"] },
+    { kind: "bond", objectId: "m1", bondId: "b4", atomIds: ["p", "c2"] },
+    { kind: "bond", objectId: "m1", bondId: "b5", atomIds: ["p", "c3"] },
+    { kind: "bare", objectId: "m1", atomIds: ["c1", "c2", "c3"] }
   ]
 };
 
@@ -237,7 +255,7 @@ export const fusedRings: PointerGridDrawing = {
       ["b7", "r2", "s1"], ["b8", "s1", "s2", "double"], ["b9", "s2", "s3"], ["b10", "s3", "s4", "double"], ["b11", "s4", "r3"]
     ])]);
   },
-  claims: [{ kind: "ring", objectId: "m1", count: 2 }]
+  claims: [{ kind: "ring", objectId: "m1", count: 2 }, { kind: "bond", objectId: "m1", bondId: "b2", atomIds: ["r2", "r3"] }]
 };
 
 export const stereoBonds: PointerGridDrawing = {
@@ -253,7 +271,9 @@ export const stereoBonds: PointerGridDrawing = {
   ])]),
   claims: [
     { kind: "bond-order", objectId: "m1", bondId: "b1", order: "double" },
-    { kind: "bond-order", objectId: "m1", bondId: "b4", order: "triple" }
+    { kind: "bond-order", objectId: "m1", bondId: "b4", order: "triple" },
+    { kind: "bond-style", objectId: "m1", bondId: "b5", className: "wedge" },
+    { kind: "bond-style", objectId: "m1", bondId: "b6", className: "hash" }
   ]
 };
 

@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, it, vi } from "vitest";
 import { checkBaseline, formatDifferences } from "./baseline";
-import { installGlobals, setClockAdvance } from "./harness";
+import { installGlobals, setClockAdvance, uninstallGlobals } from "./harness";
 import { recordSelectionCoverage, type ClipboardCapture } from "./selectionCoverage";
 
 const capture = vi.hoisted((): ClipboardCapture => ({ writes: [] }));
@@ -29,11 +29,7 @@ beforeAll(() => {
   installGlobals(vi);
   setClockAdvance(() => vi.setSystemTime(Date.now() + 1000));
 });
-afterAll(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
+afterAll(() => uninstallGlobals(vi));
 
 it("metal-ligand selection coverage matches the baseline", async () => {
   const records = await recordSelectionCoverage(capture);

@@ -9,8 +9,9 @@
  * (`.object-transform-frame`, read from its inline style in the molecule's own coordinates); which move when the
  * selection is dragged; which turn under Rotate 90 (the command) and under a drag of the frame's rotate handle; which
  * Delete removes (atoms and bonds); and which Copy puts on the clipboard (the selection payload handed to the clipboard
- * writer, mapped back to the drawing's atoms by element and position). The rotate handle is recorded as the app shows
- * it: rotation handles are hidden until turned on, so by default there is no handle to drag.
+ * writer, mapped back to the drawing's atoms by element and position). The rotate handles show only while Shift is held,
+ * so it is held for that drag, as a user would. A selection joined to the rest of the drawing at one atom turns about that
+ * atom, which then stays where it is: an atom missing from `turned` can be the turning centre, not one left out.
  */
 import { isDeepStrictEqual } from "node:util";
 import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
@@ -42,7 +43,7 @@ function bondPoint(window: MountedWindow, bondId: string): Point {
 }
 
 async function click(window: MountedWindow, point: Point, shiftKey = false) {
-  await window.pressNoRestore(point, { shiftKey });
+  await window.click(point, undefined, { shiftKey });
 }
 
 const LIGAND = ["p", "c1", "c2", "c3"];
@@ -120,13 +121,18 @@ function removedAtoms(before: MoleculeObject, after: readonly DocumentObject[]):
 }
 
 /** The transform frame's box in the molecule's own coordinates, from its inline style (`calc(<n>px * var(--page-scale))`). */
-function frameAtoms(window: MountedWindow, molecule: MoleculeObject): string[] | string {
+function frameBox(window: MountedWindow, molecule: MoleculeObject): { x: number; y: number; width: number; height: number } | string {
   const frame = window.container.querySelector<HTMLElement>(`.native-molecule-object[data-object-id="${molecule.id}"] .object-transform-frame`) ??
     window.container.querySelector<HTMLElement>(".object-transform-frame");
   if (!frame) return "no frame shown";
   const read = (value: string) => Number(/calc\((-?[\d.]+)px/.exec(value)?.[1] ?? Number.NaN);
   const box = { x: read(frame.style.left), y: read(frame.style.top), width: read(frame.style.width), height: read(frame.style.height) };
-  if (!Object.values(box).every(Number.isFinite)) return `unreadable frame style ${frame.getAttribute("style")}`;
+  return Object.values(box).every(Number.isFinite) ? box : `unreadable frame style ${frame.getAttribute("style")}`;
+}
+
+function frameAtoms(window: MountedWindow, molecule: MoleculeObject): string[] | string {
+  const box = frameBox(window, molecule);
+  if (typeof box === "string") return box;
   return sorted(molecule.atoms.filter(atom => {
     const x = atom.x - molecule.x, y = atom.y - molecule.y;
     return x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height;
@@ -183,18 +189,19 @@ export async function recordSelectionCoverage(capture: ClipboardCapture): Promis
           await window.command("layout.rotate90");
           record.turned = movedAtoms(before, moleculeOf(window.document()));
         } else if (measure === "rotate-handle") {
-          const handle = window.container.querySelector("[data-selection-rotate-handle]");
-          if (!handle) {
-            record.turned = "no rotate handle shown";
-          } else {
-            // jsdom has no layout: the handle's place on screen is unknown, so the drag starts above the frame's centre
-            // (where the handle is drawn) and swings a quarter turn about the selected atoms' centre.
-            const atoms = before.atoms;
-            const centre = { x: atoms.reduce((sum, atom) => sum + atom.x, 0) / atoms.length, y: atoms.reduce((sum, atom) => sum + atom.y, 0) / atoms.length };
-            await window.drag({ x: centre.x, y: centre.y - 60 }, { x: centre.x + 60, y: centre.y }, handle);
-            const turned = movedAtoms(before, moleculeOf(window.document()));
-            record.turned = turned.length ? turned : "unobservable: the handle drag changed nothing in jsdom (no layout for the handle and frame)";
-          }
+          await window.withShiftHeld(async () => {
+            const handle = window.container.querySelector("[data-selection-rotate-handle], [data-group-rotate-handle], .object-rotate-handle");
+            const box = frameBox(window, before);
+            if (!handle || typeof box === "string") {
+              record.turned = handle ? `unobservable: ${String(box)}` : "no rotate handle shown";
+              return;
+            }
+            // The handle is drawn above the frame; the drag swings it a quarter turn about the frame's centre.
+            const centre = { x: before.x + box.x + box.width / 2, y: before.y + box.y + box.height / 2 };
+            const reach = box.height / 2 + 30;
+            await window.drag({ x: centre.x, y: centre.y - reach }, { x: centre.x + reach, y: centre.y }, handle, { shiftKey: true });
+          });
+          record.turned ??= movedAtoms(before, moleculeOf(window.document()));
         } else if (measure === "delete") {
           await window.key("Delete");
           record.deleted = removedAtoms(before, window.document().pages[0]!.objects);

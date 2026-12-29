@@ -16,6 +16,9 @@
  *   `atomLabelInkBoxes`, named `label-run`, `digit` for a run of digits only, `sign` for the charge run), bond
  *   ink lines (their own stroke width), carbon junctions, and the non-molecule objects.
  *
+ * Where the plan cannot say what a browser hits (the edge of a text object's glyph cells), `uncertain` gives the reason
+ * and the point is recorded as unobservable instead of answered.
+ *
  * Geometry that cannot be read from the plan exactly is approximated and says so in `approximations`; anything
  * not modelled (a rotated molecule, a curved art path, an unknown object type) throws, so a drawing can never be
  * measured against geometry the namer silently got wrong.
@@ -25,6 +28,7 @@ import {
   atomLabelInkBoxes,
   planMoleculeAtomLabels,
   planNativeArtVisual,
+  sansSerifAdvanceEm,
   type PageSvgElementFragment,
   type PageSvgFragment,
   type PageSvgRenderPlan
@@ -58,6 +62,8 @@ export interface PlanAnswer {
 export interface PlanModel {
   plan(point: Point): PlanAnswer;
   ink(point: Point): PartName;
+  /** Why the plan cannot say what a browser hits at the point, where it cannot. */
+  uncertain(point: Point): string | undefined;
   /** Every pointer-receiving part containing the point, bottom to top (for the drawing claims and namer tests). */
   pointerPartsAt(point: Point): PartName[];
   /** Every pointer-receiving shape, in paint order. */
@@ -89,6 +95,12 @@ function polygonContains(p: Point, polygon: readonly Point[]): boolean {
   }
   return inside;
 }
+
+/** Arial's line metrics (hhea ascent and descent), which bound its glyph cells. */
+const ARIAL_ASCENT_EM = 0.905;
+const ARIAL_DESCENT_EM = 0.212;
+/** How far from a glyph cell's modelled edge a browser's own edge may lie. */
+const TEXT_CELL_SLACK_PX = 1;
 
 const boxContains = (p: Point, box: { x: number; y: number; width: number; height: number }) =>
   p.x >= box.x && p.x <= box.x + box.width && p.y >= box.y && p.y <= box.y + box.height;
@@ -150,6 +162,7 @@ export function buildPlanModel(
   const pointer: Shape[] = [];
   const ink: Shape[] = [];
   const approximations = new Set<string>();
+  const uncertain: Array<{ reason: string; contains(point: Point): boolean }> = [];
   const fragmentsByObject = new Map<string, PageSvgElementFragment[]>();
   for (const fragment of plan.fragments) {
     const objectId = fragment.attrs["data-object-id"];
@@ -162,7 +175,7 @@ export function buildPlanModel(
   for (const object of page.objects) {
     const fragments = fragmentsByObject.get(object.id) ?? [];
     if (object.type === "molecule") addMolecule(object, fragments);
-    else addObject(object);
+    else addObject(object, fragments);
   }
 
   function addMolecule(object: MoleculeObject, fragments: PageSvgElementFragment[]) {
@@ -253,15 +266,33 @@ export function buildPlanModel(
     }
   }
 
-  function addObject(object: DocumentObject) {
+  function addObject(object: DocumentObject, fragments: PageSvgElementFragment[]) {
     const part = `object ${object.id}`;
     const target: DispatchTarget = { kind: "object", objectId: object.id };
     if (Math.abs(object.rotation) > 1e-9) throw new Error(`pointer-grid: object ${object.id} is rotated; not modelled`);
     if (object.type === "text") {
-      // A browser hits a text element by its glyph cells; the frame stands for them (an over-approximation).
-      approximations.add("text objects: glyph cells approximated by the text frame");
-      const shape = { part, contains: (p: Point) => boxContains(p, object), target };
+      // A browser hits a text element by its glyph cells (each glyph's advance by the font's ascent and descent), not
+      // by the text box's frame. The cells are read from the planned text with Arial's metrics.
+      const [text, ...more] = fragments.filter(fragment => fragment.tag === "text");
+      const [line, ...lines] = text?.children ?? [];
+      const content = line?.kind === "element" ? line.children.map(child => child.kind === "text" ? child.text : "").join("") : "";
+      const advances = [...content].map(character => sansSerifAdvanceEm[character]);
+      if (!text || more.length || lines.length || !content || advances.some(advance => advance === undefined) || !/^Arial/.test(String(text.attrs["font-family"])) ||
+        text.attrs["text-anchor"] !== "start" || num(text.attrs["font-weight"]) !== 400) {
+        throw new Error(`pointer-grid: text ${object.id} is not one plain line of Arial letters; not modelled`);
+      }
+      const size = num(text.attrs["font-size"]);
+      const cell = {
+        x: num(text.attrs.x), y: num(text.attrs.y) - ARIAL_ASCENT_EM * size,
+        width: advances.reduce<number>((sum, advance) => sum + advance!, 0) * size, height: (ARIAL_ASCENT_EM + ARIAL_DESCENT_EM) * size
+      };
+      const shape = { part, contains: (p: Point) => boxContains(p, cell), target };
       pointer.push(shape); ink.push(shape);
+      const grown = (by: number) => ({ x: cell.x - by, y: cell.y - by, width: cell.width + 2 * by, height: cell.height + 2 * by });
+      uncertain.push({
+        reason: `on the edge of the glyph cells of text ${object.id}: the browser's own font metrics decide, and jsdom has none`,
+        contains: p => boxContains(p, grown(TEXT_CELL_SLACK_PX)) && !boxContains(p, grown(-TEXT_CELL_SLACK_PX))
+      });
     } else if (object.type === "electron-mark") {
       // The page draws one transparent move catcher per mark (PageSvgSurface: the mark's frame, grown to 36 px).
       const frame = electronMarkInteractionFrames(object, 1).move;
@@ -275,10 +306,16 @@ export function buildPlanModel(
       const strokeWidth = typeof object.style.strokeWidth === "number" ? object.style.strokeWidth : 2;
       // GraphicGlyph's open-path catcher: stroke max(strokeWidth + 10, 14), round caps, pointer-events stroke.
       const half = Math.max(strokeWidth + 10, 14) / 2;
-      approximations.add("graphic arrows: the arrowhead marker is not part of the catcher model");
+      // An arrowhead is a filled path of its own, so it takes the pointer where it is painted.
+      const heads = fragments.filter(fragment => fragment.attrs["data-graphic-marker"] !== undefined)
+        .flatMap(fragment => parseStraightPath(String(fragment.attrs.d)));
+      if (heads.length !== [visual.markerStart, visual.markerEnd].filter(marker => marker && marker.kind !== "none").length) {
+        throw new Error(`pointer-grid: graphic ${object.id} has an arrowhead the plan does not draw as one path; not modelled`);
+      }
+      const onHead = (p: Point) => heads.some(polygon => polygonContains(p, polygon));
       const along = (p: Point, width: number) => polylines.some(line => line.slice(1).some((b, index) => strokeContains(p, line[index]!, b, width, "round")));
-      pointer.push({ part, contains: p => along(p, half), target });
-      ink.push({ part, contains: p => along(p, strokeWidth / 2) });
+      pointer.push({ part, contains: p => along(p, half) || onHead(p), target });
+      ink.push({ part, contains: p => along(p, strokeWidth / 2) || onHead(p) });
     } else {
       throw new Error(`pointer-grid: object type ${object.type} is not modelled by the namer`);
     }
@@ -297,6 +334,7 @@ export function buildPlanModel(
     ink(point) {
       return topmost(ink, point)?.part ?? "blank";
     },
+    uncertain: point => uncertain.find(area => area.contains(point))?.reason,
     pointerPartsAt: point => pointer.filter(shape => shape.contains(point)).map(shape => shape.part),
     pointerParts: pointer.map(shape => shape.part),
     approximations: [...approximations].sort()

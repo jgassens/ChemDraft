@@ -11,11 +11,12 @@
  * (thousands of records each): a string table, then the points with their PLAN and INK answers (which do not depend
  * on the tool), then one line per tool holding, for each point in order, the indices of its HOVER, PRESS (-1: not
  * pressed) and FRESH answers, the disagreement bits (hover-press 1, hover-fresh 2, press-fresh 4, hover-plan 8) and a
- * trailing 1 when the press had to remount. Each tool line decodes to one record per (drawing, tool, point). The comparison is exact and names drawing, tool, point and both answers for
+ * trailing 1 when the press had to remount. Points where the plan cannot say what a browser hits are listed beside the
+ * points with the reason, and have no records. Each tool line decodes to one record per (drawing, tool, point). The comparison is exact and names drawing, tool, point and both answers for
  * every difference, a disagreement that disappears included. `POINTER_GRID_UPDATE=1` rewrites the file instead; no
  * other path writes it.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { partOwner } from "./planParts";
@@ -39,9 +40,10 @@ export interface PointRecord {
   hoverBefore?: string;
   /** Set when the press could not be undone by Escape or Undo and the window was remounted. */
   restore?: "remount";
-  /** An answer jsdom cannot observe faithfully, with the reason; never a made-up answer. */
-  unobservable?: string;
 }
+
+/** A point no answer is recorded for, because jsdom cannot tell what a browser hits there; never a made-up answer. */
+export interface UnobservablePoint { point: string; x: number; y: number; reason: string }
 
 export interface SelectionRecord {
   section: "selection";
@@ -53,6 +55,8 @@ export interface SelectionRecord {
 
 export type BaselineRecord = PointRecord | SelectionRecord;
 
+const isPointRecord = (record: BaselineRecord): record is PointRecord => record.section !== "selection";
+
 const MOLECULE_PART = /^(atom|bond|ring) /;
 
 function owners(answer: string | undefined): string {
@@ -61,27 +65,33 @@ function owners(answer: string | undefined): string {
   return list.length ? [...new Set(list)].sort().join(",") : "none";
 }
 
+/** True when two answers name the same owners. `bond a|bond b` ("one of these", a ring sharing several bonds) agrees with
+ * an answer that is one of them. */
+function sameOwners(left: string | undefined, right: string | undefined): boolean {
+  const choices = (answer: string | undefined) => answer?.includes("|") && !answer.includes(",") ? answer.split("|") : [answer];
+  return choices(left).some(a => choices(right).some(b => owners(a) === owners(b)));
+}
+
 export function disagreements(record: Pick<PointRecord, "plan" | "hover" | "press" | "fresh">): DisagreementKind[] {
   const hover = owners(record.hover), fresh = owners(record.fresh), plan = owners(record.plan);
   const kinds: DisagreementKind[] = [];
-  if (record.press !== undefined && owners(record.press) !== hover) kinds.push("hover-press");
+  if (record.press !== undefined && !sameOwners(record.press, record.hover)) kinds.push("hover-press");
   if (hover !== fresh) kinds.push("hover-fresh");
-  if (record.press !== undefined && owners(record.press) !== fresh) kinds.push("press-fresh");
+  if (record.press !== undefined && !sameOwners(record.press, record.fresh)) kinds.push("press-fresh");
   if (hover !== plan && (MOLECULE_PART.test(hover) || MOLECULE_PART.test(plan))) kinds.push("hover-plan");
   return kinds;
 }
 
-export function summarize(records: readonly BaselineRecord[]) {
+export function summarize(records: readonly BaselineRecord[], unobservable = 0) {
   const byKind: Record<string, number> = {};
   const byDrawing: Record<string, Record<string, number>> = {};
   const byTool: Record<string, Record<string, number>> = {};
-  let pointRecords = 0, presses = 0, remounts = 0, unobservable = 0;
+  let pointRecords = 0, presses = 0, remounts = 0;
   for (const record of records) {
-    if (!("disagree" in record)) continue;
+    if (!isPointRecord(record)) continue;
     pointRecords += 1;
     if (record.press !== undefined) presses += 1;
     if (record.restore === "remount") remounts += 1;
-    if (record.unobservable) unobservable += 1;
     for (const kind of record.disagree) {
       byKind[kind] = (byKind[kind] ?? 0) + 1;
       (byDrawing[record.drawing] ??= {})[kind] = (byDrawing[record.drawing]![kind] ?? 0) + 1;
@@ -95,7 +105,7 @@ export function summarize(records: readonly BaselineRecord[]) {
     pointRecords,
     presses,
     remounts,
-    unobservable,
+    unobservablePoints: unobservable,
     disagreements: sortKeys(byKind),
     byDrawing: sortKeys(Object.fromEntries(Object.entries(byDrawing).map(([key, value]) => [key, sortKeys(value)]))),
     byTool: sortKeys(Object.fromEntries(Object.entries(byTool).map(([key, value]) => [key, sortKeys(value)])))
@@ -118,16 +128,16 @@ const COMPACT_FORMAT = "pointer-grid-compact-1";
 
 /** The compact grid form (see the header). Throws when the records are not a full tools x points matrix in recording
  * order, or when a point's PLAN or INK differs between tools: both would be harness faults. */
-export function serializeCompact(records: readonly PointRecord[], notes: readonly string[] = []): string {
+export function serializeCompact(records: readonly PointRecord[], notes: readonly string[] = [], unobservable: readonly UnobservablePoint[] = []): string {
   const first = records[0];
   if (!first) throw new Error("pointer-grid: nothing recorded");
   const strings = [...new Set(records.flatMap(record => [record.plan, record.ink ?? "", record.hover, record.press ?? "", record.fresh]))].sort();
   const index = new Map(strings.map((value, position) => [value, position]));
   const tools = [...new Set(records.map(record => record.tool))];
   const points = records.filter(record => record.tool === first.tool);
-  const lines: string[] = [JSON.stringify(summarize(records)),
+  const lines: string[] = [JSON.stringify(summarize(records, unobservable.length)),
     JSON.stringify({ format: COMPACT_FORMAT, section: first.section, drawing: first.drawing, notes, strings })];
-  lines.push(JSON.stringify({ points: points.map(point => [point.point, point.x, point.y, index.get(point.plan), index.get(point.ink ?? "")]) }));
+  lines.push(JSON.stringify({ points: points.map(point => [point.point, point.x, point.y, index.get(point.plan), index.get(point.ink ?? "")]), unobservable }));
   tools.forEach((tool, toolIndex) => {
     const rows = records.slice(toolIndex * points.length, (toolIndex + 1) * points.length);
     const row = rows.map((record, position) => {
@@ -135,7 +145,6 @@ export function serializeCompact(records: readonly PointRecord[], notes: readonl
       if (record.tool !== tool || record.point !== point.point || record.section !== first.section || record.drawing !== first.drawing ||
         record.x !== point.x || record.y !== point.y) throw new Error(`pointer-grid: records are not a tools x points matrix at ${tool} ${record.point}`);
       if (record.plan !== point.plan || record.ink !== point.ink) throw new Error(`pointer-grid: PLAN/INK of ${record.point} differ between tools (${tool})`);
-      if (record.unobservable) throw new Error("pointer-grid: the compact form has no room for unobservable notes");
       const mask = record.disagree.reduce((sum, kind) => sum + KIND_BITS[kind], 0);
       const cells = [index.get(record.hover)!, record.press === undefined ? -1 : index.get(record.press)!, index.get(record.fresh)!, mask];
       return record.restore === "remount" ? [...cells, 1] : cells;
@@ -199,18 +208,48 @@ export function diffRecords(expected: readonly BaselineRecord[], actual: readonl
 }
 
 /** Parses a baseline file's text (plain or compact). */
-export function parseBaselineText(text: string): { summary: unknown; records: BaselineRecord[]; notes: string[] } {
+export function parseBaselineText(text: string): { summary: unknown; records: BaselineRecord[]; notes: string[]; unobservable: UnobservablePoint[] } {
   const [summaryLine, ...lines] = text.trimEnd().split("\n");
   const second = lines[0] ? JSON.parse(lines[0]) as { format?: string; notes?: string[] } : undefined;
   if (second?.format === COMPACT_FORMAT) {
-    return { summary: JSON.parse(summaryLine!), records: decodeCompact(second as never, lines.slice(1)), notes: second.notes ?? [] };
+    return { summary: JSON.parse(summaryLine!), records: decodeCompact(second as never, lines.slice(1)), notes: second.notes ?? [],
+      unobservable: (JSON.parse(lines[1]!) as { unobservable?: UnobservablePoint[] }).unobservable ?? [] };
   }
-  return { summary: JSON.parse(summaryLine!), records: lines.map(line => JSON.parse(line) as BaselineRecord), notes: [] };
+  return { summary: JSON.parse(summaryLine!), records: lines.map(line => JSON.parse(line) as BaselineRecord), notes: [], unobservable: [] };
 }
 
 export function readBaseline(name: string): ReturnType<typeof parseBaselineText> | undefined {
   const path = baselinePath(name);
   return existsSync(path) ? parseBaselineText(readFileSync(path, "utf8")) : undefined;
+}
+
+/** The disagreements of every baseline file added up: by section, kind, drawing and tool. */
+export const TOTALS_PATH = join(BASELINE_DIR, "summary.json");
+
+/** True where a text, arrow or charge mark is in front: the canvas lights nothing for those by design. */
+export const objectInFront = (record: PointRecord) => record.plan.startsWith("object ");
+
+/** Adds up the baseline files as they are on disk. Each updating test file rewrites the totals after its own baseline, so
+ * the last one to finish writes the full count; `summary.test.ts` fails if two finished at once and left it short. */
+export function serializeTotals(): string {
+  const sections: Record<string, PointRecord[]> = {};
+  const counts: Record<string, { files: number; unobservablePoints: number }> = {};
+  for (const file of readdirSync(BASELINE_DIR).filter(name => name.endsWith(".jsonl")).sort()) {
+    const { records, unobservable } = parseBaselineText(readFileSync(join(BASELINE_DIR, file), "utf8"));
+    const section = records[0]!.section;
+    (sections[section] ??= []).push(...records.filter(isPointRecord));
+    const count = counts[section] ??= { files: 0, unobservablePoints: 0 };
+    count.files += 1;
+    // The two shards of a drawing list the same points.
+    if (!/-[2-9]\d*of\d+\.jsonl$/.test(file)) count.unobservablePoints += unobservable.length;
+  }
+  const totals = Object.fromEntries(Object.entries(sections).filter(([, records]) => records.length).sort(([a], [b]) => a.localeCompare(b)).map(([section, records]) => {
+    const { pointRecords, presses, remounts, disagreements: all, byDrawing, byTool } = summarize(records);
+    const front = summarize(records.filter(objectInFront)).disagreements, clear = summarize(records.filter(record => !objectInFront(record))).disagreements;
+    return [section, { ...counts[section], pointRecords, presses, remounts, disagreements: all,
+      disagreementsWithAnObjectInFront: front, disagreementsElsewhere: clear, byDrawing, byTool }];
+  }));
+  return JSON.stringify(totals, null, 1) + "\n";
 }
 
 export const UPDATE_BASELINE = process.env.POINTER_GRID_UPDATE === "1";
@@ -219,10 +258,12 @@ export const UPDATE_BASELINE = process.env.POINTER_GRID_UPDATE === "1";
  * Compares a recording with its baseline file and returns the differences (empty when identical); with
  * POINTER_GRID_UPDATE=1 writes the file and returns none. A missing baseline is a difference.
  */
-export function checkBaseline(name: string, records: readonly BaselineRecord[], options: { compact?: boolean; notes?: readonly string[] } = {}): string[] {
+export function checkBaseline(name: string, records: readonly BaselineRecord[], options: { compact?: boolean; notes?: readonly string[]; unobservable?: readonly UnobservablePoint[] } = {}): string[] {
+  const unobservable = options.unobservable ?? [];
   if (UPDATE_BASELINE) {
     mkdirSync(BASELINE_DIR, { recursive: true });
-    writeFileSync(baselinePath(name), options.compact ? serializeCompact(records as PointRecord[], options.notes) : serialize(records));
+    writeFileSync(baselinePath(name), options.compact ? serializeCompact(records as PointRecord[], options.notes, unobservable) : serialize(records));
+    writeFileSync(TOTALS_PATH, serializeTotals());
     return [];
   }
   const baseline = readBaseline(name);
@@ -231,7 +272,10 @@ export function checkBaseline(name: string, records: readonly BaselineRecord[], 
   if (options.compact && JSON.stringify(baseline.notes) !== JSON.stringify(options.notes ?? [])) {
     differences.push(`approximation notes differ: baseline ${JSON.stringify(baseline.notes)}, now ${JSON.stringify(options.notes ?? [])}`);
   }
-  const summary = JSON.stringify(summarize(records));
+  if (JSON.stringify(baseline.unobservable) !== JSON.stringify(unobservable)) {
+    differences.push(`unobservable points differ: baseline ${JSON.stringify(baseline.unobservable)}, now ${JSON.stringify(unobservable)}`);
+  }
+  const summary = JSON.stringify(summarize(records, unobservable.length));
   if (JSON.stringify(baseline.summary) !== summary) differences.push(`summary line differs: baseline ${JSON.stringify(baseline.summary)}, now ${summary}`);
   return differences;
 }

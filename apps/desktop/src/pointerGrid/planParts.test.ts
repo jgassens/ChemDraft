@@ -4,12 +4,13 @@
  * that disappears, a changed answer, a missing or extra record, a reordering, the compact form's round trip).
  */
 import { describe, expect, it } from "vitest";
-import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
+import type { ChemDraftDocument, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { atomLabelInkBoxes, planMoleculeAtomLabels, planPageSvgRender, type PageSvgElementFragment, type PageSvgRenderPlan } from "@chemdraft/layout-engine";
 import { createPhase4Document } from "../documentWorkflow";
 import { diffRecords, disagreements, parseBaselineText, serializeCompact, summarize, type PointRecord } from "./baseline";
 import { buildPlanModel, labelRunPart, parseStraightPath, partOwner } from "./planParts";
 import { drawingByName } from "./drawings";
+import { documentChange } from "./harness";
 
 const element = (tag: string, key: string, attrs: PageSvgElementFragment["attrs"], children: PageSvgElementFragment[] = []): PageSvgElementFragment =>
   ({ kind: "element", tag, key, attrs, children });
@@ -143,6 +144,56 @@ const record = (overrides: Partial<PointRecord>): PointRecord => {
   return { ...merged, disagree: disagreements(merged) };
 };
 
+describe("what a press acted on", () => {
+  const bond = (id: string, fromAtomId: string, toAtomId: string, order: MoleculeBond["order"] = "single"): MoleculeBond => ({ id, fromAtomId, toAtomId, order });
+  const chain = (ids: string[], bonds: MoleculeBond[]): MoleculeObject => ({
+    ...molecule("m1"), bonds, atoms: ids.map((id, index) => ({ id, element: "C", x: index * 20, y: 0, formalCharge: 0 }))
+  });
+  const before = chain(["a", "b", "c"], [bond("ab", "a", "b"), bond("bc", "b", "c")]);
+
+  it("names the atom a bond was grown from, a changed bond, an erased atom", () => {
+    expect(documentChange([before], [chain(["a", "b", "c", "n"], [...before.bonds, bond("cn", "c", "n")])])).toEqual(["atom m1:c"]);
+    expect(documentChange([before], [chain(["a", "b", "c"], [bond("ab", "a", "b", "double"), before.bonds[1]!])])).toEqual(["bond m1:ab"]);
+    expect(documentChange([before], [chain(["a", "b"], [before.bonds[0]!])])).toEqual(["atom m1:c"]);
+  });
+
+  it("names the bond a ring was placed on, or every bond it may have been placed on", () => {
+    const ring = { ringTool: true };
+    const onEdge = chain(["a", "b", "c", "n"], [...before.bonds, bond("an", "a", "n"), bond("bn", "b", "n")]);
+    expect(documentChange([before], [onEdge], ring)).toEqual(["bond m1:ab"]);
+    const alongTwo = chain(["a", "b", "c", "n"], [...before.bonds, bond("an", "a", "n"), bond("cn", "c", "n")]);
+    expect(documentChange([before], [alongTwo], ring)).toEqual(["bond m1:ab|bond m1:bc"]);
+    expect(documentChange([before], [alongTwo])).toEqual(["atom m1:a", "atom m1:c"]);
+  });
+
+  it("agrees with one of the bonds a ring shares, and with no other part", () => {
+    const answer = (press: string, hover: string) => disagreements({ plan: hover, hover, press, fresh: hover });
+    expect(answer("bond m1:ab|bond m1:bc", "bond m1:bc")).toEqual([]);
+    expect(answer("bond m1:ab|bond m1:bc", "bond m1:cd")).toEqual(["hover-press", "press-fresh"]);
+    expect(answer("bond m1:ab|bond m1:bc", "none")).toEqual(["hover-press", "press-fresh"]);
+  });
+});
+
+describe("plan parts of text and arrows", () => {
+  const document = drawingByName("object-over-molecule").build();
+  const model = buildPlanModel(document, planPageSvgRender(document.pages[0]!));
+
+  it("hits a text by its glyph cells, not its frame, and says where the edge is uncertain", () => {
+    const text = document.pages[0]!.objects.find(object => object.id === "text_002")!;
+    // "Tx" at 18 px is 20 px wide in a 36 px frame.
+    expect(model.pointerPartsAt({ x: text.x + 10, y: text.y + 10 })).toContain("object text_002");
+    expect(model.pointerPartsAt({ x: text.x + 30, y: text.y + 10 })).not.toContain("object text_002");
+    expect(model.uncertain({ x: text.x + 10, y: text.y + 10 })).toBeUndefined();
+    expect(model.uncertain({ x: text.x + 20, y: text.y + 10 })).toMatch(/glyph cells of text text_002/);
+  });
+
+  it("hits an arrow on its head beyond the shaft's catcher", () => {
+    // The head's lower corner lies 8 px off the shaft, whose catcher reaches 7.
+    expect(model.plan({ x: 350.7, y: 319.1 }).part).toBe("object art_arrow_003");
+    expect(model.plan({ x: 349, y: 322 }).part).not.toBe("object art_arrow_003");
+  });
+});
+
 describe("disagreements and the baseline comparison", () => {
   it("compares owners, so a label part agrees with its atom", () => {
     expect(disagreements({ plan: "sign m1:a1", hover: "atom m1:a1", press: "atom m1:a1", fresh: "atom m1:a1" })).toEqual([]);
@@ -175,8 +226,11 @@ describe("disagreements and the baseline comparison", () => {
     const records = ["tool.select", "tool.bond"].flatMap(tool => ["p1", "p2"].map((point, index) => record({
       tool, point, x: index, y: index, ...(tool === "tool.bond" && point === "p2" ? { press: undefined, hover: "none", restore: "remount" as const } : {})
     })));
-    const parsed = parseBaselineText(serializeCompact(records));
-    expect(parsed.summary).toEqual(summarize(records));
+    const unobservable = [{ point: "p3", x: 3, y: 3, reason: "not known here" }];
+    const parsed = parseBaselineText(serializeCompact(records, ["note"], unobservable));
+    expect(parsed.summary).toEqual(summarize(records, 1));
+    expect(parsed.unobservable).toEqual(unobservable);
+    expect(parsed.notes).toEqual(["note"]);
     expect(parsed.records).toEqual(records.map(entry => JSON.parse(JSON.stringify(entry))));
     expect(() => serializeCompact([records[0]!, records[2]!, records[1]!, records[3]!])).toThrow(/matrix/);
     expect(() => serializeCompact([records[0]!, records[1]!, { ...records[2]!, plan: "blank" }, records[3]!])).toThrow(/differ between tools/);

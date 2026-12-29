@@ -80,6 +80,30 @@ function check(document: ChemDraftDocument, claim: DrawingClaim) {
       expect(lines.every(line => line.attrs["data-bond-order"] === claim.order)).toBe(true);
       return;
     }
+    case "bond-style": {
+      const drawn = elements(document, claim.objectId).filter(element =>
+        String(element.attrs.class).includes("native-bond-line") && element.attrs["data-bond-id"] === claim.bondId);
+      expect(drawn.length).toBeGreaterThan(0);
+      expect(drawn.every(line => String(line.attrs.class).includes(claim.className)), String(drawn[0]?.attrs.class)).toBe(true);
+      return;
+    }
+    case "bond": {
+      const parts = elements(document, claim.objectId).filter(element => element.attrs["data-bond-id"] === claim.bondId);
+      expect(parts.some(part => String(part.attrs.class).includes("native-bond-line"))).toBe(true);
+      expect(parts.some(part => part.attrs.class === "native-bond-hit-target")).toBe(true);
+      const object = document.pages[0]!.objects.find(candidate => candidate.id === claim.objectId);
+      const bond = object?.type === "molecule" ? object.bonds.find(candidate => candidate.id === claim.bondId) : undefined;
+      expect([bond?.fromAtomId, bond?.toAtomId].sort()).toEqual([...claim.atomIds].sort());
+      return;
+    }
+    case "bare": {
+      const drawn = elements(document, claim.objectId);
+      for (const atomId of claim.atomIds) {
+        expect(drawn.some(element => element.key === `label-${claim.objectId}-${atomId}`), `${atomId} has a label`).toBe(false);
+        expect(drawn.some(element => element.attrs.class === "native-atom-hit-target" && element.attrs["data-atom-id"] === atomId), `${atomId} has no catcher`).toBe(true);
+      }
+      return;
+    }
     case "floating-charge": {
       const mark = document.pages[0]!.objects.find(object => object.id === claim.objectId);
       expect(mark?.type).toBe("electron-mark");
