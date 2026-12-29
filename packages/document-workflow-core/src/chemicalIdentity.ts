@@ -1,6 +1,7 @@
 import { chemicalMolecule, moleculeToMolfileV2000, moleculeToMolfileV3000, warningsBesideDashedSecondLine, type MoleculeObject } from "@chemdraft/chem-core";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { expandNativeMoleculeLabelGroups, nativeSingleHeavyElementLabelValence } from "./atoms";
+import { molfileWriterInput } from "./molfileInterop";
 import type { RdkitJsMol, RdkitJson, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { moleculeBeforeTilt } from "./flatDrawing";
 import { markV2000UnspecifiedDoubleBonds, sourceBondSemantics } from "./sourceBondSemantics";
@@ -249,8 +250,24 @@ export function chemicalIdentityMolfile(drawn: MoleculeObject, warnings: string[
  * drawn as before the tilt.
  */
 export function chemicalIdentitySource(drawn: MoleculeObject, warnings: string[], version: "v2000" | "v3000") {
-  // The graph returned is the one written, in CTAB order: no hydrogen bonds.
-  const { molecule, placeholderAtoms } = expandNativeMoleculeLabelGroups(chemicalMolecule(moleculeBeforeTilt(drawn)));
+  // The graph returned is the one written, in CTAB order: no hydrogen bonds. Stored structures are written from here.
+  return writtenSource(expandNativeMoleculeLabelGroups(chemicalMolecule(moleculeBeforeTilt(drawn))), warnings, version);
+}
+
+/**
+ * `chemicalIdentitySource` for a chemical answer handed to the assistant, never for a stored structure: as Copy As MOL
+ * reads it (`molfileWriterInput`), a label that names its hydrogens and carries radical electrons ("CH2•") is a warned
+ * placeholder, since its stated count can't be kept. `radicalLabelAtomIds` names those atoms.
+ */
+export function chemicalAnswerSource(drawn: MoleculeObject, warnings: string[], version: "v2000" | "v3000") {
+  const input = molfileWriterInput(chemicalMolecule(moleculeBeforeTilt(drawn)));
+  return { ...writtenSource(input, warnings, version), radicalLabelAtomIds: input.radicalLabelAtomIds };
+}
+
+function writtenSource(
+  { molecule, placeholderAtoms }: ReturnType<typeof expandNativeMoleculeLabelGroups>,
+  warnings: string[], version: "v2000" | "v3000"
+) {
   const write = version === "v2000" ? moleculeToMolfileV2000 : moleculeToMolfileV3000;
   const molfile = write(molecule, { fromDocFrame: true, unknownBondOrders: "refuse", warnings,
     abbreviations: "rgroup", placeholderAtoms, spellLabel: nativeSingleHeavyElementLabelValence,

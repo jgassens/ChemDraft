@@ -1,6 +1,6 @@
 import { nativeMoleculeRings } from "@chemdraft/layout-engine";
 import { moleculeBracketWarningMessages, warningsBesideDashedSecondLine } from "@chemdraft/chem-core";
-import { moleculeBeforeTilt, stereoPerceptionMolfile, writtenBeforeTiltWarnings } from "@chemdraft/document-workflow-core";
+import { chemicalAnswerSource, writtenBeforeTiltWarnings } from "@chemdraft/document-workflow-core";
 import { assistantScope, requireDocument, type AssistantToolContext } from "./AssistantToolContext";
 
 export const SUMMARY_MAX_BYTES = 256 * 1024;
@@ -64,10 +64,12 @@ export async function documentSummary(context: AssistantToolContext, options: {
         if (options.includeSmiles !== false && !bracketWarnings.length) {
           try {
             const warnings: string[] = [];
-            const molfile = stereoPerceptionMolfile(moleculeBeforeTilt(object), warnings);
+            // The chemical the drawing means, as Copy As SMILES and MOL and get_structure read it: each typed group
+            // written out as its atoms ("Ac" bonded to a carbon is acetyl), from the drawing before any tilt.
+            const { molfile, molecule: written } = chemicalAnswerSource(object, warnings, "v2000");
             const result = await context.chemistry.inspectStructure("molfile", molfile);
             // A one-line-dashed double bond is display only: its writer note keeps the SMILES and formula.
-            if (result.valid && warningsBesideDashedSecondLine(warnings, object.bonds).length === 0) {
+            if (result.valid && warningsBesideDashedSecondLine(warnings, written.bonds).length === 0) {
               entry.smiles = result.canonicalSmiles; entry.formula = result.formula;
               const tilted = writtenBeforeTiltWarnings(object, summary.objects.filter(other => other.type === "molecule").length + 1);
               const notes = [...warnings, ...tilted.map(warning => warning.message)];
