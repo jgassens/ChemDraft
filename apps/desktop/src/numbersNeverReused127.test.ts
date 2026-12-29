@@ -302,7 +302,7 @@ describe("a structure-editor save never gives two atoms or two bonds one id, or 
   it("two atoms with one number in the editor's result are both kept, and bonds naming it join the first", () => {
     const atoms = [1, 2, 3, 3, 5].map((number, index) => `M  V30 ${number} C ${index}.0000 0.0000 0.0000 0`);
     const result = save(joinedChain(), chainV3000(5, { atoms, bonds: bondLines([1, 2], [2, 3], [3, 5]) }));
-    const after = expectRepaired(result, "Two atoms carried the number 3; bonds naming it join atom_004.");
+    const after = expectRepaired(result, "Two atoms carried the number 3; bonds naming it join atom_004. Atom atom_005 may have lost bonds.");
     expect(idsOf(after).atoms).toEqual(["atom_001", "atom_002", "atom_004", "atom_005", "atom_006"]);
     expect(endpoints(after)).toEqual([["bond_001", "atom_001", "atom_002"], ["bond_003", "atom_002", "atom_004"], ["bond_004", "atom_004", "atom_006"]]);
   });
@@ -320,5 +320,74 @@ describe("a structure-editor save never gives two atoms or two bonds one id, or 
     expect(idsOf(after).atoms).toEqual(["atom_001", "atom_002", "atom_007", "atom_005"]);
     // The third bond of the result is new: it is numbered in the first batch, so the repeat takes the number after it.
     expect(endpoints(after)).toEqual([["bond_001", "atom_001", "atom_002"], ["bond_004", "atom_002", "atom_007"], ["bond_003", "atom_007", "atom_005"]]);
+  });
+
+  const numberedAtoms = (...numbers: number[]) => numbers.map((number, index) => `M  V30 ${number} C ${(index * 1.5).toFixed(4)} 0.0000 0.0000 0`);
+
+  it("a second bond between the same two atoms, made by joining the first of two twins, is dropped and named", () => {
+    const result = save(joinedChain(), chainV3000(4, { atoms: numberedAtoms(1, 2, 2, 4), bonds: bondLines([1, 2], [2, 4], [2, 4]) }));
+    const after = expectRepaired(result, "Two atoms carried the number 2; bonds naming it join atom_002. Atom atom_004 may have lost bonds. " +
+      "Bond bond_004, a second bond between atom_002 and atom_005, was dropped.");
+    expect(idsOf(after).atoms).toEqual(["atom_001", "atom_002", "atom_004", "atom_005"]);
+    expect(endpoints(after)).toEqual([["bond_001", "atom_001", "atom_002"], ["bond_003", "atom_002", "atom_005"]]);
+  });
+
+  it("a bond between two atoms sharing a number is described as that, and three sharing one are counted", () => {
+    const two = save(joinedChain(), chainV3000(4, { atoms: numberedAtoms(1, 2, 2, 4), bonds: bondLines([1, 2], [2, 2], [2, 4]) }));
+    expect(endpoints(expectRepaired(two, "Two atoms carried the number 2; bonds naming it join atom_002. Atom atom_004 may have lost bonds. " +
+      "Bond bond_003, a bond between the two atoms numbered 2, was dropped.")))
+      .toEqual([["bond_001", "atom_001", "atom_002"], ["bond_004", "atom_002", "atom_005"]]);
+    const three = save(joinedChain(), chainV3000(4, { atoms: numberedAtoms(1, 2, 2, 2), bonds: bondLines([1, 2], [2, 2]) }));
+    expect(endpoints(expectRepaired(three, "Three atoms carried the number 2; bonds naming it join atom_002. " +
+      "Atoms atom_004 and atom_005 may have lost bonds. Bond bond_003, a bond between two of the atoms numbered 2, was dropped.")))
+      .toEqual([["bond_001", "atom_001", "atom_002"]]);
+  });
+
+  it("a renumbered bond that loses its colour or notes is named", () => {
+    const document = applyPatch(joinedChain(), { op: "updateObject", objectId: "m", changes: {
+      bonds: [bond("bond_001", "atom_001", "atom_002"), bond("bond_001", "atom_002", "atom_004"), bond("bond_004", "atom_004", "atom_005")],
+      style: { bondColors: { bond_001: "#00ff00" } } } });
+    const after = expectRepaired(save(document, chainV3000(4)), "A second bond bond_001 is now bond_005. " +
+      "Bond bond_005 lost its colour or notes, which stay with bond_001.");
+    expect(endpoints(after)).toEqual([["bond_001", "atom_001", "atom_002"], ["bond_005", "atom_002", "atom_004"], ["bond_004", "atom_004", "atom_005"]]);
+  });
+
+  it("a dropped added bond keeps its number from the bond renumbered in the same save", () => {
+    const document = applyPatch(joinedChain(), { op: "updateObject", objectId: "m", changes: {
+      bonds: [bond("bond_001", "atom_001", "atom_002"), bond("bond_001", "atom_002", "atom_004")] } });
+    // The third bond is new, numbered bond_003, and dropped: the repeated bond_001 must not take that number.
+    const result = save(document, chainV3000(4, { bonds: bondLines([1, 2], [2, 3], [3, 3]) }));
+    const after = expectRepaired(result, "A second bond bond_001 is now bond_004. Bond bond_003, from atom_004 to itself, was dropped.");
+    expect(endpoints(after)).toEqual([["bond_001", "atom_001", "atom_002"], ["bond_004", "atom_002", "atom_004"]]);
+  });
+
+  it("a dropped bond whose id a remaining bond has is described without it", () => {
+    const document = applyPatch(joinedChain(), { op: "updateObject", objectId: "m", changes: {
+      bonds: [bond("bond_001", "atom_001", "atom_002"), bond("bond_001", "atom_002", "atom_004")] } });
+    const after = expectRepaired(save(document, chainV3000(4, { bonds: bondLines([1, 2], [3, 3]) })), "A bond from atom_004 to itself was dropped.");
+    expect(endpoints(after)).toEqual([["bond_001", "atom_001", "atom_002"]]);
+  });
+
+  it("a lone pair stays on the first of two atoms a file gave one id", () => {
+    const base = opened([molecule("m", {
+      atoms: [atom("atom_001", 200, 200), atom("atom_002", 230, 200), atom("atom_003", 260, 200), atom("atom_004", 290, 200)],
+      bonds: [bond("bond_001", "atom_001", "atom_002"), bond("bond_002", "atom_002", "atom_003"), bond("bond_003", "atom_003", "atom_004")]
+    })]);
+    const repeated = applyPatch(selectDocumentObject(base, "m"), { op: "updateObject", objectId: "m", changes: {
+      atoms: [atom("atom_001", 200, 200), atom("atom_002", 230, 200), atom("atom_002", 260, 200), atom("atom_004", 290, 200)],
+      bonds: [bond("bond_001", "atom_001", "atom_002"), bond("bond_002", "atom_002", "atom_004")] } });
+    const document = applyPatch(repeated, { op: "addObject", pageId: repeated.pages[0]!.id, object: {
+      id: "pair", type: "electron-mark", markKind: "lone-pair", x: 225, y: 185, width: 10, height: 6, rotation: 0, style: {},
+      anchor: { kind: "atom", objectId: "m", atomId: "atom_002" }
+    } });
+    const markOf = (one: ChemDraftDocument) => one.pages[0]!.objects.find((object) => object.id === "pair")!;
+    const result = save(document, chainV3000(4));
+    expect(result.refusal).toBeUndefined();
+    const before = moleculeOf(document, "m").atoms[1]!;
+    const after = moleculeOf(result.document, "m").atoms[1]!;
+    expect(after.id).toBe("atom_002");
+    expect(markOf(result.document)).toMatchObject({ anchor: { kind: "atom", objectId: "m", atomId: "atom_002" } });
+    expect(markOf(result.document).x - after.x).toBeCloseTo(markOf(document).x - before.x, 6);
+    expect(markOf(result.document).y - after.y).toBeCloseTo(markOf(document).y - before.y, 6);
   });
 });

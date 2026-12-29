@@ -26349,7 +26349,12 @@ function applyEditorV3000SaveKeepingElectronMarks(
   const placedAtomById = new Map(placed?.type === "molecule" ? placed.atoms.map((atom) => [atom.id, atom] as const) : []);
   const page = selectionPage(document);
   const displacementByAtomId = new Map<string, { dx: number; dy: number }>();
+  // Where a file repeats an atom id, the save keeps it on the first atom that had it (the later ones are renumbered).
+  const previousAtomById = new Map<string, MoleculeAtom>();
   for (const atom of previous.atoms) {
+    if (!previousAtomById.has(atom.id)) previousAtomById.set(atom.id, atom);
+  }
+  for (const atom of previousAtomById.values()) {
     const next = placedAtomById.get(atom.id);
     if (next && next.element === atom.element) displacementByAtomId.set(atom.id, { dx: next.x - atom.x, dy: next.y - atom.y });
   }
@@ -26408,7 +26413,7 @@ function applyEditorV3000SaveKeepingElectronMarks(
   // the opposite sign to the mark (the charge cleared or flipped in the editor, the + still drawn)
   // would hide a counter-charge under the visible mark: refuse. Zero, or the same sign (a + marked
   // N raised to 2+), is consistent and commits, and so does any charge the editor left unchanged.
-  const previousChargeByAtomId = new Map(previous.atoms.map((atom) => [atom.id, atom.formalCharge] as const));
+  const previousChargeByAtomId = new Map([...previousAtomById].map(([id, atom]) => [id, atom.formalCharge] as const));
   for (const [index, atom] of molecule.atoms.entries()) {
     const markCharge = assignedChargeByAtomKey.get(nativeElectronMarkAtomKey(molecule.id, atom.id)) ?? 0;
     // Only a charge the editor changed can contradict a mark: an unchanged total (for example an
@@ -28780,7 +28785,7 @@ function parseV3000MoleculeGraph(
     Math.max(0, rawAtoms.length - previous.atoms.length), reserved.atoms);
   const addedBondIds = nextIndexedIds("bond", previous.bonds.map((bond) => bond.id),
     Math.max(0, rawBonds.length - previous.bonds.length), reserved.bonds);
-  // A bond that names a number two atoms carry joins the first of them.
+  // A bond that names a number several atoms carry joins the first of them.
   const atomIdBySourceId = new Map<string, string>();
   const repeatedSourceIds = new Set<string>();
   const placed = rawAtoms.map((atom) => ({
@@ -28807,7 +28812,8 @@ function parseV3000MoleculeGraph(
       formalCharge: atom.formalCharge
     } satisfies MoleculeAtom;
   });
-  const selfBonds: Array<{ id: string; atomId: string }> = [];
+  const droppedBonds: Array<DroppedEditorBond & { id: string }> = [];
+  const joinedPairs = new Set<string>();
   const joinedBonds = rawBonds.flatMap((bond, index) => {
     const fromAtomId = atomIdBySourceId.get(bond.fromSourceId);
     const toAtomId = atomIdBySourceId.get(bond.toSourceId);
@@ -28817,9 +28823,18 @@ function parseV3000MoleculeGraph(
     const id = previous.bonds[index]?.id ?? addedBondIds[index - previous.bonds.length]!;
     // Dropped before the ids are told apart, so that it does not take an id from a bond that stays.
     if (fromAtomId === toAtomId) {
-      selfBonds.push({ id, atomId: fromAtomId });
+      // With the number on several atoms, the editor's bond ran between two of them.
+      droppedBonds.push({ id, fromAtomId, toAtomId,
+        ...(repeatedSourceIds.has(bond.fromSourceId) ? { twinNumber: bond.fromSourceId } : {}) });
       return [];
     }
+    // Joining the first of the atoms that share a number can lay one bond over another.
+    const pair = [fromAtomId, toAtomId].sort().join("\n");
+    if (joinedPairs.has(pair) && (repeatedSourceIds.has(bond.fromSourceId) || repeatedSourceIds.has(bond.toSourceId))) {
+      droppedBonds.push({ id, fromAtomId, toAtomId });
+      return [];
+    }
+    joinedPairs.add(pair);
 
     return [{
       id,
@@ -28831,16 +28846,32 @@ function parseV3000MoleculeGraph(
     } satisfies MoleculeBond];
   });
 
+  // A dropped bond's id is not handed to a renumbered bond: the warning names it.
   const bondIds = withoutRepeatedPartIds("bond", joinedBonds.map((bond) => bond.id),
-    previous.bonds.map((bond) => bond.id), reserved.bonds);
+    previous.bonds.map((bond) => bond.id), new Set([...reserved.bonds, ...droppedBonds.map((bond) => bond.id)]));
   const bonds = joinedBonds.map((bond, index) => ({ ...bond, id: bondIds.ids[index]! }));
 
   const labelWarnings = carryLabelBondSidesThroughEditorSave(previous, atoms, bonds);
+  const liveBondIds = new Set(bondIds.ids);
   const repair = editorSaveRepairWarning(previous, {
-    atoms: atomIds.renumbered, bonds: bondIds.renumbered, selfBonds,
-    repeatedNumbers: [...repeatedSourceIds].map((number) => ({ number, atomId: atomIdBySourceId.get(number)! }))
+    atoms: atomIds.renumbered, bonds: bondIds.renumbered,
+    // An id a remaining bond has (a file that repeated it) would name the wrong bond: left out.
+    droppedBonds: droppedBonds.map(({ id, ...dropped }) => liveBondIds.has(id) ? dropped : { id, ...dropped }),
+    repeatedNumbers: [...repeatedSourceIds].map((number) => ({
+      number,
+      atomIds: atoms.filter((_, index) => rawAtoms[index]!.sourceId === number).map((atom) => atom.id)
+    }))
   });
   return { atoms, bonds, labelWarnings: repair ? [...labelWarnings, repair] : labelWarnings };
+}
+
+/** A bond of the editor's result that the save did not keep; `id` is absent where it would name a remaining bond. */
+interface DroppedEditorBond {
+  id?: string;
+  fromAtomId: string;
+  toAtomId: string;
+  /** The number several atoms carried, where the bond ran between two of them. */
+  twinNumber?: string;
 }
 
 /** `ids` with the first use of each id kept and every later use given a fresh one, and what was renumbered. */
@@ -28866,14 +28897,16 @@ function withoutRepeatedPartIds(
   return { ids: result, renumbered };
 }
 
-/** Whether a colour or a note is kept under this atom's id: by the molecule, or by the document for it. */
-function hasRecordUnderAtomId(molecule: MoleculeObject, atomId: string): boolean {
+/** Whether a colour or a note is kept under this atom or bond id: by the molecule, or by the document for it. */
+function hasRecordUnderPartId(molecule: MoleculeObject, partId: string): boolean {
   const keyed = (value: unknown): boolean => typeof value === "object" && value !== null &&
-    ((!Array.isArray(value) && Object.hasOwn(value, atomId)) || Object.values(value).some(keyed));
+    ((!Array.isArray(value) && Object.hasOwn(value, partId)) || Object.values(value).some(keyed));
   return keyed(molecule.style) || keyed(molecule.compatibility?.unknown) ||
     (partIdDocument?.compatibility?.nativeExtensions ?? []).some((extension) =>
       nativeExtensionObjectScope(extension)?.objectId === molecule.id && keyed(extension.originalValue));
 }
+
+const COUNT_WORDS = ["Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
 
 /** The one warning for what a structure-editor save had to change to give a sound graph; undefined if nothing. */
 function editorSaveRepairWarning(
@@ -28881,18 +28914,36 @@ function editorSaveRepairWarning(
   repairs: {
     atoms: ReadonlyArray<{ from: string; to: string }>;
     bonds: ReadonlyArray<{ from: string; to: string }>;
-    selfBonds: ReadonlyArray<{ id: string; atomId: string }>;
-    repeatedNumbers: ReadonlyArray<{ number: string; atomId: string }>;
+    droppedBonds: ReadonlyArray<DroppedEditorBond>;
+    /** Each number several atoms carried, with their ids; bonds naming it join the first. */
+    repeatedNumbers: ReadonlyArray<{ number: string; atomIds: readonly string[] }>;
   }
 ): EditorSaveLabelWarning | undefined {
+  const lostRecords = (kind: "Atom" | "Bond", renumbered: ReadonlyArray<{ from: string; to: string }>) =>
+    renumbered.filter(({ from }) => hasRecordUnderPartId(previous, from)).map(({ from, to }) =>
+      `${kind} ${to} lost its colour or notes, which stay with ${from}.`);
+  const listed = (ids: readonly string[]) =>
+    ids.length === 1 ? `Atom ${ids[0]}` : `Atoms ${ids.slice(0, -1).join(", ")} and ${ids.at(-1)}`;
   const sentences = [
-    ...repairs.repeatedNumbers.map(({ number, atomId }) =>
-      `Two atoms carried the number ${number}; bonds naming it join ${atomId}.`),
+    ...repairs.repeatedNumbers.flatMap(({ number, atomIds: [first, ...later] }) => [
+      `${COUNT_WORDS[later.length - 1] ?? later.length + 1} atoms carried the number ${number}; bonds naming it join ${first}.`,
+      `${listed(later)} may have lost bonds.`
+    ]),
     ...repairs.atoms.map(({ from, to }) => `A second atom ${from} is now ${to}.`),
     ...repairs.bonds.map(({ from, to }) => `A second bond ${from} is now ${to}.`),
-    ...repairs.selfBonds.map(({ id, atomId }) => `Bond ${id}, from ${atomId} to itself, was dropped.`),
-    ...repairs.atoms.filter(({ from }) => hasRecordUnderAtomId(previous, from)).map(({ from, to }) =>
-      `Atom ${to} lost its colour or notes, which stay with ${from}.`)
+    ...repairs.droppedBonds.map(({ id, fromAtomId, toAtomId, twinNumber }) => {
+      const sharing = repairs.repeatedNumbers.find(({ number }) => number === twinNumber)?.atomIds.length;
+      const what = twinNumber !== undefined
+        ? `a bond between ${sharing === 2 ? "the two" : "two of the"} atoms numbered ${twinNumber}`
+        : fromAtomId === toAtomId
+          ? `from ${fromAtomId} to itself`
+          : `a second bond between ${fromAtomId} and ${toAtomId}`;
+      if (id !== undefined) return `Bond ${id}, ${what}, was dropped.`;
+      const unnamed = twinNumber === undefined && fromAtomId === toAtomId ? `a bond ${what}` : what;
+      return `${unnamed.charAt(0).toUpperCase()}${unnamed.slice(1)} was dropped.`;
+    }),
+    ...lostRecords("Atom", repairs.atoms),
+    ...lostRecords("Bond", repairs.bonds)
   ];
   if (sentences.length === 0) return undefined;
   const reason = `The structure-editor save of molecule ${previous.id} was applied with changes. ${sentences.join(" ")}`;
