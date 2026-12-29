@@ -6,12 +6,12 @@ import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
 import type { DrawingStereo } from "./drawingStereo";
-import { engineMolecule, whole, type EditShape } from "./editEngine";
-import { coneShape, drawn, fakeTools } from "./editTestKit";
+import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
+import { coneHydrogens, coneShape, drawn, fakeTools } from "./editTestKit";
 import { at, atomClasses, dihedral, dist, dot, editGraph, sub, unit } from "./geometry";
 import { ledgerChange, rowsEnded, sides } from "./ledger";
 import { mirroredOver } from "./mirror";
-import { mirrorProblem, nextBondOrder, setBondOrder, type SetBondOrderInput } from "./setBondOrder";
+import { mirrorProblem, nextBondOrder, READING_LIMIT_MS, setBondOrder, type SetBondOrderInput } from "./setBondOrder";
 import { openPlaces, shownSide, squaredRuns, staggered } from "./setBondOrderShape";
 
 type Atoms = Parameters<typeof drawn>[0];
@@ -289,7 +289,8 @@ describe("declaredChange of a changed bond", () => {
     const diene = { ...before, bonds: before.bonds.map((each, k) => k === 3 ? { ...each, order: "double" as const } : each) };
     const opens = (more: object, k = 3, opened = [bondId(before, k)]) =>
       declaredChange(diene, bond(k, more)({ ...result.molecule, bonds: result.molecule.bonds.map((each, i) => i === 3 ? diene.bonds[3]! : each) }), declared(before, { marksGone: gone, ...(opened.length ? { opened } : {}) }));
-    expect(opens({ stereo: "either" })).toBeUndefined();
+    // A terminal double bond has no side to be opened.
+    expect(opens({ stereo: "either" })).toMatch(/side was there before/);
     expect(opens({ stereo: "either" }, 3, [])).toMatch(/bond_004 changed/);
     expect(opens({})).toMatch(/more than its side/);
     expect(opens({ stereo: "either", display: { bondStyle: "bold" } })).toMatch(/more than its side/);
@@ -502,7 +503,6 @@ describe("setBondOrder on a fake engine", () => {
     expect(await run({ signal: AbortSignal.abort() })).toEqual({ status: "refused", reason: "the edit was canceled" });
     const abort = new AbortController();
     expect(await run({ signal: abort.signal, onStart: () => abort.abort() })).toEqual({ status: "refused", reason: "the edit was canceled" });
-    expect(await run({ timeLimitMs: 0 })).toMatchObject({ status: "refused" });
     const unsettled = engine({ change: (request, messages) => {
       if (request.type !== "optimizeStep") return;
       for (const message of messages) if (message.result) message.result = { ...message.result as object, settled: false, stopReason: undefined };
@@ -535,5 +535,188 @@ describe("setBondOrder on a fake engine", () => {
     const ask = (order: "triple" | undefined) => setBondOrder({ molecule, shape, bondId: bondId(molecule, 0), order, tools: fakeTools().tools });
     expect(await ask("triple")).toEqual({ status: "refused", reason: "C2 already has all its bonds" });
     expect(await ask(undefined)).toMatchObject({ order: "single" });
+  });
+});
+
+/** The tools of a fake engine whose settled frames are changed by `change`. */
+const engineWith = (options: Parameters<typeof fakeEngineTransport>[0], more: Partial<EditTools> = {}): EditTools =>
+  ({ ...fakeTools().tools, ...more, transport: () => fakeEngineTransport(options).transport });
+const setBond = async (molecule: MoleculeObject, shape: EditShape, k: number, more: Partial<SetBondOrderInput> = {}) => {
+  const result = await setBondOrder({ molecule, shape, bondId: bondId(molecule, k), tools: fakeTools().tools, settle: true, timeLimitMs: 400, ...more });
+  if (result.status !== "set") throw new Error(result.reason);
+  return result;
+};
+const nearest = (full: ArrayLike<number>) => {
+  let least = Infinity;
+  for (let i = 0; i < full.length / 3; i++) for (let j = i + 1; j < full.length / 3; j++) least = Math.min(least, dist(full, i, j));
+  return least;
+};
+
+describe("a new double bond in a ring, on a fake engine", () => {
+  /** A ring of seven carbons, 1.5 Å apart, alternately `rise` Å above and below its plane. */
+  const puckered = (rise: number) => {
+    const [atoms, bonds] = ring(7);
+    const radius = 1.5 / (2 * Math.sin(Math.PI / 7));
+    return model(atoms, bonds, Array.from({ length: 7 }, (_, k) => [radius * Math.cos(2 * Math.PI * k / 7), radius * Math.sin(2 * Math.PI * k / 7), k % 2 ? rise : -rise]).flat());
+  };
+  /** The torsion of C7-C1-C2-C3 across the new bond C1-C2, in degrees. */
+  const twist = (full: ArrayLike<number>) => Math.abs(dihedral(full, 6, 0, 1, 2)) * DEG;
+
+  it("starts flat from a puckered ring, moving the two ends and what hangs on them and nothing else", async () => {
+    const { molecule, shape } = await puckered(0.5);
+    expect(twist(whole(shape))).toBeGreaterThan(40);
+    const result = await setBond(molecule, shape, 0);
+    const [was, now] = [whole(shape), whole(result.shape)];
+    expect(twist(now)).toBeLessThan(1);
+    for (const i of [2, 3, 4, 5, 6]) expect(at(now, i)).toEqual(at(was, i));
+  });
+
+  it("keeps that start, and says so, when the engine only ever turns the bond", async () => {
+    const { molecule, shape } = await puckered(0.5);
+    const [c, d] = [molecule.atoms[2]!.id, molecule.atoms[6]!.id];
+    // Every frame has the two neighbors 2.5 Å up and down: the ring's new bond twisted far past cis.
+    const turning = engineWith({ change: (request, messages) => {
+      if (request.type !== "optimizeStep") return;
+      for (const message of messages) {
+        const coords = message.coords3dByAtomId as Record<string, { x: number; y: number; z: number }> | undefined;
+        if (coords?.[c] && coords[d]) { coords[c] = { ...coords[c], z: coords[c].z + 2.5 }; coords[d] = { ...coords[d], z: coords[d].z - 2.5 }; }
+      }
+    } });
+    const result = await setBond(molecule, shape, 0, { tools: turning });
+    expect(result).toMatchObject({ note: "engine", resting: false });
+    expect(result.settled).toEqual(result.shape);
+    expect(twist(whole(result.settled!))).toBeLessThan(1);
+  });
+});
+
+describe("the hydrogens a lowered triple bond gives back, on a fake engine", () => {
+  /** RDKit's answer with every hydrogen on one point, as it gives for a straight chain. */
+  const onePoint: NonNullable<EditTools["placeHydrogens"]> = async (molfile, shape, signal) => {
+    const answer = await coneHydrogens(molfile, shape, signal);
+    return answer.status === "placed" ? { status: "placed", placement: { ...answer.placement, coords: new Float64Array(answer.placement.coords.length) } } : answer;
+  };
+  const butyne = () => model(line("C", "C", "C", "C"), chain(4, { 1: 3 }), [0, 0, 0, 1.46, 0, 0, 2.66, 0, 0, 4.12, 0, 0]);
+
+  it("puts them at a bond's distance from their atoms and apart, where RDKit's lie on one point", async () => {
+    const { molecule, shape } = await butyne();
+    const result = await setBond(molecule, shape, 1, { tools: { ...fakeTools().tools, placeHydrogens: onePoint } });
+    const full = whole(result.shape);
+    expect(nearest(full)).toBeGreaterThan(1);
+    result.shape.hydrogenParents.forEach((parent, h) => expect(dist(full, parent, 4 + h), `H${h}`).toBeCloseTo(1.09, 1));
+  });
+
+  it("keeps no two atoms on one point when the engine fails and the start stands", async () => {
+    const { molecule, shape } = await butyne();
+    const result = await setBond(molecule, shape, 1, { tools: engineWith({ startThrows: true }, { placeHydrogens: onePoint }) });
+    expect(result).toMatchObject({ note: "engine" });
+    expect(nearest(whole(result.settled!))).toBeGreaterThan(1);
+  });
+});
+
+describe("a mark elsewhere or the clock never refuses a click", () => {
+  it("lets a meaningless wedge go when the change would give it a meaning, and says so", async () => {
+    // 3-Fluoropentane's wedge at C3 has no meaning; with C1=C2 raised, C3 is a center and the wedge would state one.
+    const before = drawn([...line("C", "C", "C", "C", "C"), ["F", 34, 20]], [...chain(5), [3, 6, 1, 1]]);
+    const shape = await coneShape(before, [...zigzag(5), 2.5, 2.2, 0.8]);
+    const tools = fakeTools().tools;
+    let reads = 0;
+    tools.checkStereo = async () => ({ check: () => undefined, centers: new Set(reads++ === 1 ? [before.atoms[2]!.id] : []), doubles: new Set() });
+    const result = await setBond(before, shape, 0, { tools });
+    expect(result.declared.changedBond!.marksGone).toEqual([bondId(before, 4)]);
+    expect(result.molecule.bonds[4]!.display?.bondStyle).toBeUndefined();
+    expect(declaredChange(before, result.molecule, result.declared)).toBeUndefined();
+    // Not for a mark whose atom the change left as it was.
+    expect(declaredChange(before, result.molecule, { ...result.declared, changedBond: { ...result.declared.changedBond!, marksGone: [bondId(before, 4), bondId(before, 3)] } })).toMatch(/no mark to lose|not one of/);
+  });
+
+  it("lets a wedge that stays a center keep its mark", async () => {
+    const before = drawn([...line("C", "C", "C", "C", "C", "C"), ["F", 17, 20]], [...chain(6), [2, 7, 1, 1]]);
+    const shape = await coneShape(before, [...zigzag(6), 1.26, 1.8, 1.2]);
+    const tools = fakeTools().tools;
+    const center = new Set([before.atoms[1]!.id]);
+    tools.checkStereo = async () => ({ check: () => undefined, centers: center, doubles: new Set() });
+    const result = await setBond(before, shape, 4, { tools });
+    expect(result.declared.changedBond!.marksGone).toEqual([]);
+    expect(result.molecule.bonds[5]!.display?.bondStyle).toBe("wedge");
+  });
+
+  const slow = (ms: number): EditTools => ({ ...fakeTools().tools, checkStereo: async () => {
+    await new Promise(done => setTimeout(done, ms));
+    return { check: () => undefined, centers: new Set(), doubles: new Set() };
+  } });
+  const butane = () => model(line("C", "C", "C", "C"), chain(4), turnedButane(170));
+
+  it("takes the order when RDKit is slower than the settle's limit", async () => {
+    const { molecule, shape } = await butane();
+    for (const timeLimitMs of [10, 1, 0]) {
+      expect(await setBond(molecule, shape, 0, { tools: slow(40), timeLimitMs }), `${timeLimitMs} ms`).toMatchObject({ order: "double" });
+    }
+  });
+
+  it("ends a reading that never comes at a cancel, or only at its own limit", async () => {
+    const { molecule, shape } = await butane();
+    const never: EditTools = { ...fakeTools().tools, checkStereo: () => new Promise(() => undefined) };
+    const input = { molecule, shape, bondId: bondId(molecule, 0), tools: never, timeLimitMs: 5 };
+    const abort = new AbortController();
+    let ended = false;
+    const canceled = setBondOrder({ ...input, signal: abort.signal }).then(result => { ended = true; return result; });
+    await new Promise(done => setTimeout(done, 100));
+    expect(ended).toBe(false);
+    abort.abort();
+    expect(await canceled).toEqual({ status: "refused", reason: "the edit was canceled" });
+    vi.useFakeTimers();
+    try {
+      const timed = setBondOrder(input);
+      await vi.advanceTimersByTimeAsync(READING_LIMIT_MS + 1);
+      expect(await timed).toEqual({ status: "refused", reason: "no answer in time" });
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+describe("a mirrored double bond and an opened one", () => {
+  it("mirrorProblem refuses a turn over a double bond with a stated side, and not over one without", () => {
+    // E-2-hexene: turning C1 over C2=C3 states the Z compound.
+    const hexene = drawn(line("C", "C", "C", "C", "C", "C"), chain(6, { 1: 2 }));
+    const turnedHexene = mirroredOver(hexene, bondId(hexene, 1)) as MoleculeObject;
+    expect(mirrorProblem(hexene, { molecule: turnedHexene, over: [bondId(hexene, 1)] })).toMatch(/double bond with a stated side/);
+    // 3-Ethyl-2-pentene: C3 has two ethyls, so no side is stated and nothing is changed.
+    const ethyl = drawn([...line("C", "C", "C", "C", "C"), ["C", 34, 20], ["C", 51, 30]], [...chain(5, { 1: 2 }), [3, 6], [6, 7]]);
+    const turned = mirroredOver(ethyl, bondId(ethyl, 1)) as MoleculeObject;
+    expect(mirrorProblem(ethyl, { molecule: turned, over: [bondId(ethyl, 1)] })).toBeUndefined();
+  });
+
+  it("declaredChange names as opened only a double bond that has its side because of the change", async () => {
+    // Raising C5-C6 of 2-hexene says nothing of C2=C3, whose side was there before.
+    const before = drawn(line("C", "C", "C", "C", "C", "C"), chain(6, { 1: 2 }));
+    const shape = await coneShape(before, [...turnedButane(180), 4, 0.5, 1.9, 5, 1.2, 2.8]);
+    const result = await setBond(before, shape, 4);
+    const opened = (molecule: MoleculeObject, bonds: readonly number[], when: DeclaredChange) =>
+      declaredChange(molecule, { ...result.molecule, bonds: result.molecule.bonds.map((bond, k) => bonds.includes(k) ? { ...bond, stereo: "either" as const } : bond) },
+        { ...when, changedBond: { ...when.changedBond!, opened: bonds.map(k => bondId(molecule, k)) } });
+    expect(opened(before, [1], result.declared)).toMatch(/side was there before the change/);
+  });
+
+  it("declaredChange accepts an opened bond that a broken run of double bonds leaves with a side", async () => {
+    // Buta-1,2-diene with C1=C2 lowered: C2=C3 is a double bond of its own, with no side stated.
+    const before = drawn([["C", 0, 0], ["C", 17, 0], ["C", 34, 0], ["C", 51, -10]], chain(4, { 0: 2, 1: 2 }));
+    const shape = await coneShape(before, [0, 0, 0, 1.31, 0, 0, 2.62, 0, 0, 3.3, 1.2, 0]);
+    const tools = fakeTools().tools;
+    // RDKit reads C2=C3 as able to have a side only once C1=C2 is lowered.
+    let reads = 0;
+    tools.checkStereo = async () => ({ check: () => undefined, centers: new Set(), doubles: new Set(reads++ ? [bondId(before, 1)] : []) });
+    const result = await setBond(before, shape, 0, { tools });
+    expect(result.declared.changedBond!.opened).toEqual([bondId(before, 1)]);
+    expect(declaredChange(before, result.molecule, result.declared)).toBeUndefined();
+  });
+
+  it("declaredChange accepts an opened bond whose groups the change made different", async () => {
+    // 3-Ethyl-2-pentene's C3=C6 has two equal ethyls; C1=C2 raised, one is a vinyl and the bond has a side to be open.
+    const before = drawn(line("C", "C", "C", "C", "C", "C", "C"), [[1, 2], [2, 3], [3, 4], [4, 5], [3, 6, 2], [6, 7]]);
+    const shape = await coneShape(before, Array.from({ length: 7 }, (_, i) => [1.26 * i, i % 2 ? 0.89 : 0, 0]).flat());
+    const result = await setBond(before, shape, 0);
+    const [double] = [bondId(before, 4)];
+    const open = (molecule: MoleculeObject) => ({ ...molecule, bonds: molecule.bonds.map(bond => bond.id === double ? { ...bond, stereo: "either" as const } : bond) });
+    const declared = { ...result.declared, changedBond: { ...result.declared.changedBond!, opened: [double] } };
+    expect(declaredChange(before, open(result.molecule), declared)).toBeUndefined();
   });
 });

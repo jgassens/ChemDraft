@@ -1,14 +1,16 @@
 // A trial of bond orders in the model on the real engine module: random clicks on random bonds, each from the shape the
 // last one left, with the default time limit. Printed as a Markdown table: what was refused and why, the notes, every
-// side in the model that changed, and the time of a whole click. Opt-in, about a minute: EDIT3D_BENCHMARK=1.
+// side in the model that changed, a new double bond in a ring and how far it is turned, the closest two atoms, whether what
+// the preview announced is what the click did, and the time of a whole click. Opt-in, about a minute: EDIT3D_BENCHMARK=1.
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
 import { branchedAlkane, realTools, workshopModel } from "./editTestKit";
+import { dihedral, dist, ringThrough } from "./geometry";
 import { rowsEnded, sides } from "./ledger";
-import { setBondOrder } from "./setBondOrder";
+import { nextBondOrder, setBondOrder, type SetBondOrderResult } from "./setBondOrder";
 
 vi.mock("../../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
 
@@ -28,7 +30,7 @@ afterAll(() => { if (RUN) resetRdkitForTesting(); });
 const LARGE = branchedAlkane(72, 4);
 const CASES: { smiles: string; name?: string; seeds: number; clicks: number; coords?: () => Float64Array }[] = [
   ...["CCc1cccc(c1)C(=O)CN(C(C)(C)C)CC(C)C", "CCCCCC", "CC(C)Cc1ccc(cc1)C(C)C(=O)O", "C1CCCCC1", "c1ccc2ccccc2c1", "Cc1ccccc1",
-    "CC(C)N(C(C)C)C(=O)C(C)(C)C", "CC(C)N(C(C)C)C(=O)c1c(C)cccc1C"].map(smiles => ({ smiles, seeds: 4, clicks: 14 })),
+    "CC(C)N(C(C)C)C(=O)C(C)(C)C", "CC(C)N(C(C)C)C(=O)c1c(C)cccc1C", "C1CCNCCC1", "C1CCCCCC1"].map(smiles => ({ smiles, seeds: 4, clicks: 14 })),
   { ...LARGE, name: "branched alkane, 272 atoms", seeds: 1, clicks: 20 }
 ];
 
@@ -59,6 +61,34 @@ function sidesChanged(before: MoleculeObject, shape: EditShape, after: MoleculeO
   return { read: changed.filter(([, side]) => side !== "unreadable"), unread: changed.filter(([, side]) => side === "unreadable") };
 }
 
+/** The size of the ring a clicked bond is in (three to twelve) and the torsion in degrees across it of its ring neighbors, measured here. */
+function ringTwist(molecule: MoleculeObject, shape: EditShape, bondId: string): { size: number; degrees: number } | undefined {
+  const bond = molecule.bonds.find(each => each.id === bondId)!;
+  const [a, b] = [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
+  const ring = ringThrough(engineMolecule(molecule, shape.hydrogenParents).graph, a, b);
+  if (ring.length < 3 || ring.length > 12) return undefined;
+  return { size: ring.length, degrees: ring.length < 4 ? 0 : Math.abs(dihedral(whole(shape), ring.at(-2)!, a, b, ring[1]!)) * 180 / Math.PI };
+}
+
+/** The distance of the two closest atoms of a shape: a start or kept shape with two on one point has none. */
+function closestPair(shape: EditShape): number {
+  const all = whole(shape);
+  let least = Infinity;
+  for (let i = 0; i < all.length / 3; i++) for (let j = i + 1; j < all.length / 3; j++) least = Math.min(least, dist(all, i, j));
+  return least;
+}
+
+/** What the preview announced against what the click did, in order, side and refusal; undefined when they agree. */
+function disagreement(asked: ReturnType<typeof nextBondOrder>, result: SetBondOrderResult): string | undefined {
+  if (asked.status === "refused") {
+    return result.status === "refused" && result.reason === asked.reason ? undefined
+      : `the preview refused (${asked.reason}), the click ${result.status === "set" ? `set ${result.order}` : `refused (${result.reason})`}`;
+  }
+  if (result.status === "refused") return `the preview said ${asked.order}, the click refused (${result.reason})`;
+  return asked.order === result.order && asked.side === result.side ? undefined
+    : `the preview said ${asked.order} ${asked.side ?? "(no side)"}, the click set ${result.order} ${result.side ?? "(no side)"}`;
+}
+
 const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? NaN;
 const counted = (texts: string[]) => [...new Set(texts)].map(text => `${texts.filter(each => each === text).length} ${text}`).join("; ") || "–";
 const table = (head: string[], rows: (string | number)[][]) =>
@@ -71,16 +101,20 @@ describe.runIf(RUN)("bond orders, a trial", () => {
     for (const { smiles, name = smiles, seeds, clicks, coords } of CASES) {
       const opening = await workshopModel(tools, rdkit, smiles, coords);
       const taken: string[] = [], chemistry: string[] = [], others: string[] = [], notes: string[] = [], changed: string[] = [], unread: string[] = [];
-      const times: number[] = [];
+      const times: number[] = [], ringTwists: number[] = [], turned: string[] = [], disagreements: string[] = [];
+      let closest = Infinity;
       for (let seed = 1; seed <= seeds; seed++) {
         const next = random(seed);
         let { molecule, shape } = opening;
         for (let click = 1; click <= clicks; click++) {
           const bondId = molecule.bonds[Math.floor(next() * molecule.bonds.length)]!.id;
           const at = `${name}, seed ${seed}, click ${click}, ${bondId}`;
+          const asked = nextBondOrder(molecule, shape, bondId);
           const started = performance.now();
           const result = await setBondOrder({ molecule, shape, bondId, tools, settle: true });
           times.push(performance.now() - started);
+          const different = disagreement(asked, result);
+          if (different) { disagreements.push(different); wrong.push(`${at}: ${different}`); }
           if (result.status === "refused") {
             const reason = result.reason.replace(/\b[A-Z][a-z]?\d+\b/g, "an atom");
             (CHEMISTRY.test(reason) ? chemistry : others).push(reason);
@@ -90,6 +124,18 @@ describe.runIf(RUN)("bond orders, a trial", () => {
           taken.push(result.side ? `${result.order} (${result.side}${result.mirrored ? ", mirrored" : ""})` : result.order);
           if (result.note) notes.push(result.note);
           const kept = result.settled!;
+          // Two atoms on one point, in the start or in the kept shape, and a new ring double bond left between cis and trans.
+          const apart = Math.min(closestPair(result.shape), closestPair(kept));
+          closest = Math.min(closest, apart);
+          if (apart < 0.1) wrong.push(`${at}: two atoms on one point (${apart.toFixed(3)} Å)`);
+          const ring = result.order === "double" && molecule.bonds.find(each => each.id === bondId)!.order !== "double" ? ringTwist(result.molecule, kept, bondId) : undefined;
+          if (ring) {
+            ringTwists.push(ring.degrees);
+            if (ring.degrees > 30 && ring.degrees < 150) {
+              turned.push(`${ring.size}-ring ${ring.degrees.toFixed(0)}°${result.note ? ` (${result.note})` : ""}`);
+              if (!result.note) wrong.push(`${at}: a new double bond in a ring of ${ring.size} kept at ${ring.degrees.toFixed(0)} degrees with no note`);
+            }
+          }
           const { read, unread: opened } = sidesChanged(molecule, shape, result.molecule, kept, result.gone, bondId);
           for (const [row, side] of read) { changed.push(row); wrong.push(`${at}: ${row} was ${side}`); }
           unread.push(...opened.map(([row]) => row.split(" ")[0]!));
@@ -98,10 +144,12 @@ describe.runIf(RUN)("bond orders, a trial", () => {
         }
       }
       rows.push([name, seeds * clicks, counted(taken), counted(chemistry), counted(others), counted(notes), changed.length, counted(unread),
-        median(times).toFixed(0), Math.max(...times).toFixed(0)]);
+        `${ringTwists.length}: ${counted(turned)}${ringTwists.length ? `, most ${Math.max(...ringTwists).toFixed(0)}°` : ""}`, disagreements.length,
+        closest.toFixed(2), median(times).toFixed(0), Math.max(...times).toFixed(0)]);
     }
     console.log(`\nBond orders, random clicks\n${table(["molecule", "clicks", "taken", "refused as chemistry", "refused for anything else", "notes",
-      "sides that changed", "sides unreadable before, readable after", "median ms", "slowest ms"], rows)}${wrong.length ? `\n${wrong.join("\n")}` : ""}`);
+      "sides that changed", "sides unreadable before, readable after", "new ring double bonds: between 30° and 150°", "preview and click differ",
+      "closest atoms Å", "median ms", "slowest ms"], rows)}${wrong.length ? `\n${wrong.join("\n")}` : ""}`);
     expect(wrong).toEqual([]);
   });
 });

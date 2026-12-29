@@ -4,7 +4,7 @@
  * or tetrahedral atom has them. Every other atom keeps its place within its side to the digit: the engine does the rest.
  */
 import {
-  add, at, bondLength, cross, dihedral, dist, dot, norm, orderOf, ringThrough, sideOf, sub, turned, unit, type EditGraph, type Vec3
+  add, at, BOND_TOLERANCE, bondLength, cross, dihedral, dist, dot, norm, orderOf, ringThrough, sideOf, sub, turned, unit, type EditGraph, type Vec3
 } from "./geometry";
 
 export type BondOrderValue = "single" | "double" | "triple";
@@ -32,6 +32,8 @@ export const inLine = (shape: ArrayLike<number>, i: number, j: number, k: number
 
 /** Up to this many degrees two neighbors are on one side of the bond, and from 180 less this on opposite ones. */
 const ONE_SIDE = 75;
+/** A new double bond in a ring this flat (degrees) needs no folding. */
+const FLAT = 30;
 
 /**
  * Which side the neighbors `left` of `a` and `right` of `b` show across the bond in a shape (three numbers for each
@@ -156,19 +158,35 @@ function slid(input: OrderShapeInput): { full: Float64Array; moving: number[] } 
   return { full: out, moving };
 }
 
+/**
+ * The torsion in degrees of the ring neighbors across the bond `a`-`b`, through the smallest ring it is in: 0 outside a
+ * ring, and in a ring of three, whose one other atom is both neighbors.
+ */
+export function ringTorsion(graph: EditGraph, full: ArrayLike<number>, a: number, b: number): number {
+  const ring = ringThrough(graph, a, b);
+  return ring.length < 4 ? 0 : Math.abs(dihedral(full, ring.at(-2)!, a, b, ring[1]!)) * 180 / Math.PI;
+}
+
+/** Whether a double bond in a ring is turned past what the reading calls cis: no frame with that is kept. */
+export const ringBent = (graph: EditGraph, full: ArrayLike<number>, a: number, b: number) => ringTorsion(graph, full, a, b) > ONE_SIDE;
+/** Whether it is turned past flat enough: a ring that can't be flat keeps it, noted as tight. */
+export const ringTwisted = (graph: EditGraph, full: ArrayLike<number>, a: number, b: number) => ringTorsion(graph, full, a, b) > FLAT;
+
 /** Up to this size a ring with a trans double bond is out of reach: nothing here can hold its side (`transRing`). */
 export const TRANS_RING = 12;
 /** No atom with a triple bond or two double bonds, and no double bond with a side, in a ring smaller than this. */
 export const STRAIGHT_RING = 8;
 
 /**
- * The start for a new double bond in a ring of eight to twelve whose neighbors stand between cis and trans: left to
- * itself, the engine may turn it trans. The two ends move, with what hangs on them, into one plane with their ring
- * neighbors. Undefined for any other bond, or where an end is held by a second ring.
+ * The start for a new double bond in a ring of four to twelve with no side to keep: left to itself, the engine may settle
+ * it trans, or turned halfway. The two ends move, with what hangs on them, into one plane with their ring neighbors. A
+ * ring of seven or fewer that is flat enough is left alone. Undefined for any other bond, or where an end is held by a
+ * second ring.
  */
 function foldedCis({ graph, full, a, b, left, right }: OrderShapeInput): Float64Array | undefined {
   const ring = ringThrough(graph, a, b);
-  if (ring.length < STRAIGHT_RING || ring.length > TRANS_RING) return undefined;
+  if (ring.length < 4 || ring.length > TRANS_RING) return undefined;
+  if (ring.length < STRAIGHT_RING && ringTorsion(graph, full, a, b) <= FLAT) return undefined;
   const inside = (list: readonly number[]) => list.find(i => ring.includes(i))!;
   const [p, q] = [inside(left), inside(right)];
   const hanging = ([[a, p], [b, q]] as const).map(([end, near]) => graph.neighbors[end]!.filter(i => i !== a && i !== b && i !== near).flatMap(i => sideOf(graph, i, end)));
@@ -281,6 +299,24 @@ function assembled({ graph, drawnCount: n, a, b }: OrderShapeInput, full: Float6
     hydrogens: [...kept.map(h => [a, b].includes(parentOf(h)) ? stays.get(n + h)! : at(full, n + h)), ...fresh.map(({ place }) => place)],
     parents: [...kept.map(parentOf), ...fresh.map(({ parent }) => parent)]
   };
+}
+
+/** Angstrom: no placed hydrogen comes nearer than this to an atom that is not its own. */
+const APART = 1;
+
+/**
+ * Whether the hydrogens `put` (each on an atom of `ends`) are all at a bond's length from their atoms and clear of every
+ * other atom of `full`, the ends' own hydrogens (which they replace) apart. RDKit places hydrogens on one point beside a
+ * straight chain and counts them right all the same.
+ */
+export function hydrogensApart(graph: EditGraph, drawnCount: number, full: Float64Array, ends: readonly number[], put: readonly { parent: number; place: Vec3 }[]): boolean {
+  const replaced = new Set(ends.flatMap(end => graph.neighbors[end]!.filter(i => i >= drawnCount)));
+  return put.every(({ parent, place }, k) => {
+    const length = bondLength(graph.elements[parent]!, "H", "single");
+    if (length === undefined || Math.abs(norm(sub(place, at(full, parent))) - length) > BOND_TOLERANCE) return false;
+    const others = [...put.filter((_, j) => j !== k).map(each => each.place), ...graph.elements.flatMap((_, i) => i === parent || replaced.has(i) ? [] : [at(full, i)])];
+    return others.every(point => norm(sub(place, point)) >= APART);
+  });
 }
 
 /**

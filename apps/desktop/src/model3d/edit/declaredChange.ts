@@ -1,5 +1,7 @@
 import { isDativeBond, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
+import { doubleBondRuns } from "./ledger";
+import { bondSided, classedGraph, groupsAt } from "./setBondOrderGroups";
 
 /** What an edit means to change, and nothing else. */
 export interface DeclaredChange {
@@ -8,9 +10,11 @@ export interface DeclaredChange {
   /** New plain single bonds, by atom id, either way round. */
   addedBonds: readonly (readonly [string, string])[];
   /**
-   * One bond's new order (`setBondOrder`): `either` when its side is stated as unknown, and the other bonds at its ends
-   * whose wedge, hashed or wavy mark goes, because that end stops being a center or would become one. `opened`: other
-   * double bonds, without a side until now, that are stated as unknown too, because the model shows none for them.
+   * One bond's new order (`setBondOrder`): `either` when its side is stated as unknown, and the other bonds whose wedge,
+   * hashed or wavy mark goes: at its ends, or (wedge and hashed only) on an atom whose groups the change made equal or
+   * different, because that atom stops being a center or would become one. `opened`: other double bonds, without a side
+   * until now, that are stated as unknown too, because the model shows none for them: only a bond whose side can be there
+   * only since the change, which is read from the two molecules here.
    */
   changedBond?: { id: string; order: "single" | "double" | "triple"; either: boolean; marksGone: readonly string[]; opened?: readonly string[] };
 }
@@ -60,8 +64,8 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
   for (const bond of before.bonds) {
     const now = afterBonds.get(bond.id);
     const problem = bond === old ? orderChange(bond, now, changed!)
-      : changed?.marksGone.includes(bond.id) ? markGone(bond, now, ends)
-      : changed?.opened?.includes(bond.id) ? (bond.order === "double" && !bond.stereo && same({ ...bond, stereo: "either" }, now) ? undefined : "more than its side stated as unknown")
+      : changed?.marksGone.includes(bond.id) ? markGone(bond, now, ends, before, after)
+      : changed?.opened?.includes(bond.id) ? opened(bond, now, old!, before, after)
       : same(bond, now) ? undefined : "";
     if (problem !== undefined) return `the bond ${bond.id} changed${problem && `: ${problem}`}`;
   }
@@ -104,11 +108,31 @@ function orderChange(old: MoleculeBond, now: MoleculeBond | undefined, declared:
   return undefined;
 }
 
-/** Why `now` is not `old`, a marked bond whose narrow end is one of `ends`, with only its mark gone; or undefined. */
-function markGone(old: MoleculeBond, now: MoleculeBond | undefined, ends: readonly string[]): string | undefined {
-  if (!MARKS.includes(old.display?.bondStyle ?? "")) return "it had no mark to lose";
-  if (!ends.includes(old.fromAtomId)) return "its mark is not one of the edited bond's ends";
+/**
+ * Why `now` is not `old`, a marked bond, with only its mark gone; or undefined. Its narrow end is one of `ends`, or (a wedge
+ * or hashed bond) an atom whose groups are not the same as before: only that gives the mark another meaning.
+ */
+function markGone(old: MoleculeBond, now: MoleculeBond | undefined, ends: readonly string[], before: MoleculeObject, after: MoleculeObject): string | undefined {
+  const style = old.display?.bondStyle ?? "";
+  if (!MARKS.includes(style)) return "it had no mark to lose";
+  if (!ends.includes(old.fromAtomId) && (style === "wavy" || groupsAt(before, old.fromAtomId) === groupsAt(after, old.fromAtomId))) {
+    return "its mark is not one of the edited bond's ends, nor on an atom whose groups the change made equal or different";
+  }
   return same(withoutMark(old), now) ? undefined : "more than its mark changed";
+}
+
+/**
+ * Why `now` is not `old` with its side stated as unknown and nothing else, or undefined: a double bond without a side
+ * until now, whose side can be there only since the change, which is why it is said to be unknown.
+ */
+function opened(old: MoleculeBond, now: MoleculeBond | undefined, changed: MoleculeBond, before: MoleculeObject, after: MoleculeObject): string | undefined {
+  if (old.order !== "double" || old.stereo || !same({ ...old, stereo: "either" }, now)) return "more than its side stated as unknown";
+  const [was, is] = [classedGraph(before, true), classedGraph(after, true)];
+  const at = (molecule: MoleculeObject, bond: MoleculeBond) => [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
+  const [[a, b], [c, d]] = [at(before, old), at(before, changed)];
+  // A run of double bonds that the change broke: it held both bonds.
+  const broken = doubleBondRuns(was.graph).some(run => run.length > 2 && [a, b, c, d].every(i => run.includes(i)));
+  return broken || (!bondSided(before, was, a, b) && bondSided(after, is, a, b)) ? undefined : "its side was there before the change, or is not there now";
 }
 
 /** The bond without its wedge, hashed or wavy style, and everything else as it is. */
