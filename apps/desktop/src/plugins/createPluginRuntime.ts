@@ -243,6 +243,8 @@ export interface DesktopPluginRuntimeOptions {
   assistantTransactions?: AssistantToolsControllerOptions["transactions"];
   runAssistantWrite?: AssistantToolsControllerOptions["runWrite"];
   getAssistantViewportRect?: AssistantToolContext["getViewportRect"];
+  /** The active tab's page parts under floating windows; the mounted history port's by default. */
+  getAssistantCoveredRects?: AssistantToolContext["getCoveredRects"];
   getAssistantDocument?: AssistantToolsControllerOptions["readDocument"];
   namingCanonicalizer?: NamingCanonicalizer;
   /** Chemistry validation seam used after recognition and before a proposal is built. */
@@ -420,6 +422,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
   const attachments: OverlayAttachmentRegistry = new OverlayAttachmentRegistry(() => host.listCanvasOverlays(), options.prepareAttachment);
   const createContext: AssistantToolsControllerOptions["createContext"] = options.assistantContext ?? (({ getDocument }) => ({
     getViewportRect: options.getAssistantViewportRect ?? (tabId => getAssistantHistoryPort().getViewportRect?.(tabId)),
+    getCoveredRects: options.getAssistantCoveredRects ?? (async tabId => getAssistantHistoryPort().getCoveredRects?.(tabId)),
     now: options.now ?? (() => new Date()),
     render: (svg, settings) => rasterizeSvgNative(svg, "png", settings),
     chemistry: {
@@ -844,10 +847,13 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
         // Omitted select, hint and placeholder fall back to the declaration; a null select removes it.
         const { select: declaredSelect, ...rest } = declared;
         const select = prompt?.select === undefined ? declaredSelect : prompt.select ?? undefined;
-        const live = { ...rest, disabled, ...(select ? { select } : {}),
+        // The second list is never declared: each content brings its own or has none.
+        const secondSelect = prompt?.secondSelect ?? undefined;
+        const live = { ...rest, disabled, ...(select ? { select } : {}), ...(secondSelect ? { secondSelect } : {}),
           ...(prompt?.hint !== undefined ? { hint: prompt.hint } : {}),
           ...(prompt?.placeholder !== undefined ? { placeholder: prompt.placeholder } : {}) };
-        const overridden = prompt?.select !== undefined || prompt?.hint !== undefined || prompt?.placeholder !== undefined;
+        const overridden = prompt?.select !== undefined || secondSelect !== undefined
+          || prompt?.hint !== undefined || prompt?.placeholder !== undefined;
         const content: CanvasOverlayContentSection[] = disabled || declared.disabled || overridden
           ? [...sections, live] : sections;
         if (content.length === 0) {

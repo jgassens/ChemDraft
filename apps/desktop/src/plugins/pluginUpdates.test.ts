@@ -378,6 +378,13 @@ describe("host-managed plugin update catalog", () => {
   it("compiles the complete official plugin catalog into the host", () => {
     expect(OFFICIAL_PLUGIN_CATALOG).toEqual([
       {
+        pluginId: "org.chemdraft.assistant",
+        displayName: "ChemDraft Assistant",
+        description: "Ask in plain words to draw and edit on the page. It uses Claude Code or Codex with your own account.",
+        repository: "jgassens/ChemDraft-Assistant-Releases",
+        assetStem: "chemdraft-assistant"
+      },
+      {
         pluginId: "org.chemdraft.naming.orthonym",
         displayName: "Name from Structure (Orthonym)",
         description: "Name the selected structure. Every name shown was read back by OPSIN as exactly the drawn structure. Installing it also downloads a local naming engine (about 100 MB).",
@@ -791,6 +798,15 @@ describe("host-managed plugin update catalog", () => {
     expect(isAllowed("https://example.com/nmr-predictor-0.1.0.zip")).toBe(false);
     expect(
       isAllowed("https://github.com/attacker/ChemDraft-NMR-Plugin/releases/download/v1/nmr-predictor-1.zip")
+    ).toBe(false);
+    expect(
+      isAllowed("https://github.com/jgassens/ChemDraft-Assistant-Plugin/releases/download/v0.4.0/chemdraft-assistant-0.4.0.zip")
+    ).toBe(false);
+    expect(
+      isAllowed("https://github.com/attacker/ChemDraft-Assistant-Releases/releases/download/v0.4.0/chemdraft-assistant-0.4.0.zip")
+    ).toBe(false);
+    expect(
+      isAllowed("https://github.com/jgassens/ChemDraft-Assistant-Releases/releases/download/v0.4.0/chemdraft-other-0.4.0.zip")
     ).toBe(false);
   });
 

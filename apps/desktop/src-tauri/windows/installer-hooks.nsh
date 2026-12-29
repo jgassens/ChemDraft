@@ -179,8 +179,112 @@ Var ChemDraftAssociationScratch
   !endif
 !macroend
 
+; Waits until the old program file can be replaced. Section Install copies the new one with File right
+; after CheckIfAppIsRunning, which sleeps 500 ms after closing the app and not at all when the app has
+; already left. Something still held ${MAINBINARYNAME}.exe after the old app and its WebView2 processes
+; were gone (measured: 0.93 s after ChemDraft exited, 0.32 s after its WebView2 processes were gone),
+; and File stopped with "Error opening file for writing". Cause unknown; one Retry always worked.
+;
+; Nothing happens on a fresh install (no program file in $INSTDIR), nor for a read-only program file:
+; that refuses GENERIC_WRITE for good, while NSIS clears the attribute itself before File overwrites it.
+; Otherwise:
+;  1. The template's CheckIfAppIsRunning runs here first; it is the only place that asks (OK/Cancel,
+;     only for an ordinary install over a running app; /P and /S close it without asking). If ChemDraft
+;     is started again during the wait, the template's own later check can ask a second time, or close
+;     it in /P and /S.
+;  2. The file is opened as File opens it: GENERIC_WRITE, OPEN_EXISTING (creates, truncates and writes
+;     nothing), sharing read only (mask 1), so the probe fails exactly when File would. The handle is
+;     closed at once; it is open only for an instant. The installer's own token is used.
+;  3. Two successes in a row, 100 ms apart, end the wait; a failure restarts the count and the probe
+;     repeats every 250 ms. After 60 s no new try starts (not an exact limit), and the wait also ends
+;     when the file is gone (error 2 or 3). Then File runs. If it still fails, NSIS shows its own
+;     Abort/Retry/Ignore box; with /S NSIS 3.11 ignores the copy error and goes on, so the old program
+;     file can remain (as before this wait existed).
+; The wait line is printed once, when the first probe fails. Uses no labels (LogicLib loops only) and
+; keeps $0-$9, $R0-$R9, the error flag and the output path.
+!macro ChemDraftWaitForOldExe
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R9
+  StrCpy $R9 0
+  ${If} ${Errors}
+    StrCpy $R9 1
+  ${EndIf}
+
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    StrCpy $1 "$INSTDIR\${MAINBINARYNAME}.exe"
+    StrCpy $4 0
+    StrCpy $5 0
+    ; Bit 1 of the attributes is FILE_ATTRIBUTE_READONLY; -1 means they could not be read.
+    System::Call 'kernel32::GetFileAttributesW(w r1)i.r0'
+    StrCpy $3 0
+    ${If} $0 <> -1
+      IntOp $3 $0 & 1
+    ${EndIf}
+    ${If} $3 = 0
+      System::Call 'kernel32::GetTickCount()i.r2'
+      ${Do}
+        ; GENERIC_WRITE (0x40000000), share read only (1, as File), OPEN_EXISTING (3), FILE_ATTRIBUTE_NORMAL
+        System::Call 'kernel32::CreateFileW(w r1, i 0x40000000, i 1, p 0, i 3, i 0x80, p 0) i.r0 ?e'
+        Pop $3
+        ${If} $0 <> -1
+          System::Call 'kernel32::CloseHandle(i r0)'
+          IntOp $4 $4 + 1
+          ${If} $4 >= 2
+            ${ExitDo}
+          ${EndIf}
+          Sleep 100
+        ${ElseIf} $3 = 2
+        ${OrIf} $3 = 3
+          ${ExitDo}
+        ${Else}
+          StrCpy $4 0
+          ${If} $5 = 0
+            StrCpy $5 1
+            DetailPrint "Waiting for the old ${PRODUCTNAME} to finish closing..."
+          ${EndIf}
+          System::Call 'kernel32::GetTickCount()i.r3'
+          IntOp $3 $3 - $2
+          ${If} $3 >= 60000
+          ${OrIf} $3 < 0
+            ${ExitDo}
+          ${EndIf}
+          Sleep 250
+        ${EndIf}
+      ${Loop}
+    ${EndIf}
+  ${EndIf}
+
+  ${If} $R9 = 1
+    SetErrors
+  ${Else}
+    ClearErrors
+  ${EndIf}
+  Pop $R9
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
+
 ; Runs before APP_ASSOCIATE replaces .chemdraft's default and this build's backup. Works out the owner
-; this build replaces; nothing is written until the install has succeeded.
+; this build replaces; nothing is written until the install has succeeded. Ends by waiting until the
+; old program file can be replaced (see ChemDraftWaitForOldExe).
 !macro NSIS_HOOK_PREINSTALL
   StrCpy $ChemDraftAssociationBackupSuffix "_backup"
   ReadRegStr $ChemDraftAssociationOwnProgId SHCTX "${UNINSTKEY}" "ChemDraftAssociationProgId"
@@ -196,6 +300,7 @@ Var ChemDraftAssociationScratch
   ${Else}
     StrCpy $ChemDraftAssociationPrevious $ChemDraftAssociationProgId
   ${EndIf}
+  !insertmacro ChemDraftWaitForOldExe
 !macroend
 
 ; Tauri CLI 2.11.2's installer.nsi passes an unquoted executable path to APP_ASSOCIATE,

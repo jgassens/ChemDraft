@@ -3,7 +3,7 @@
 // of reach, a drag shows the model moving and is never cut off, and the smaller ones. Each against the real MainWindow.
 import { invoke } from "@tauri-apps/api/core";
 import {
-  attachModel3d, createEmptyDocument, readModel3d, withoutModel3d, type ChemDraftDocument, type DocumentObject,
+  ArrowObjectSchema, TextObjectSchema, attachModel3d, createEmptyDocument, readModel3d, withoutModel3d, type ChemDraftDocument, type DocumentObject,
   type MoleculeObject
 } from "@chemdraft/chem-core";
 import { layoutStoredModel3d, shownStoredModel3d, storedModel3dOnPage, transformPointForObject } from "@chemdraft/layout-engine";
@@ -483,6 +483,39 @@ describe("a stored model on the page, the review's faults", () => {
     // No display frame has run since: the picture already stands where the preview had it.
     expect((liveLayer(molecule.id) as unknown as HTMLElement).style.translate).toBe("");
     expect(x() - before).toBeCloseTo(40, 0);
+  });
+
+  it("hides the page's stored picture behind the live model in Both, and shows it while the page's own picture moves", async () => {
+    const molecule = bare("caffeine", { show: "both" });
+    // A conditions label on the page: a drag re-plans the page, and the page's own picture moves, not the live model.
+    const arrow = ArrowObjectSchema.parse({ id: "arrow", type: "reaction-arrow", arrowKind: "forward", x: 600, y: 600,
+      width: 60, height: 8, start: { kind: "point", point: { x: 600, y: 604 } }, end: { kind: "point", point: { x: 660, y: 604 } } });
+    const label = TextObjectSchema.parse({ id: "label", type: "text", x: 610, y: 570, width: 40, height: 20, text: "heat",
+      arrowAttachment: { kind: "conditions", parentObjectId: arrow.id, side: "above", placement: "manual",
+        frame: { origin: { x: 630, y: 604 }, tangent: { x: 1, y: 0 }, normal: { x: 0, y: -1 } }, offset: { x: 0, y: 30 } } });
+    await mount(pageOf([molecule, arrow, label], [molecule.id]));
+    await frames();
+    expect(liveLayer(molecule.id)).not.toBeNull();
+    const pictures = () => {
+      const found = [...container.querySelectorAll(`[data-model3d-layer="${molecule.id}"] [data-model3d-style]`)];
+      expect(found.length).toBeGreaterThan(0);
+      return found;
+    };
+    expect(pictures().every(hiddenByWorkshop)).toBe(true);
+
+    const at = atomPoint(molecule);
+    await press(wrapper(molecule.id), at);
+    await moveTo({ x: at.x + 40, y: at.y + 25 });
+    await frame();
+    // Held, not let go: the live model gives way, and the stored picture is seen moving.
+    expect((liveLayer(molecule.id) as unknown as HTMLElement).style.visibility).toBe("hidden");
+    expect(pictures().some(hiddenByWorkshop)).toBe(false);
+    await release({ x: at.x + 40, y: at.y + 25 });
+    await frames();
+    expect(object(molecule.id).atoms[0]!.x - molecule.atoms[0]!.x).toBeCloseTo(40, 0);
+    expect(liveLayer(molecule.id)).not.toBeNull();
+    expect((liveLayer(molecule.id) as unknown as HTMLElement).style.visibility).not.toBe("hidden");
+    expect(pictures().every(hiddenByWorkshop)).toBe(true);
   });
 
   it("moves every model of a selection of several", async () => {

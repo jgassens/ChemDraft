@@ -65,6 +65,57 @@ export async function readClipboardPayload(
   return withOwnPictureDensity(await skipDamagedPngs(await readBrowserClipboard(platform, decoder)));
 }
 
+/** One path of a file copy's list: a file, a folder (refused as a dropped folder is, without any access), or gone. */
+export interface ClipboardFileEntry {
+  readonly path: string;
+  readonly kind: "file" | "folder" | "missing";
+}
+
+/** A file copy's list as Rust read it, under its number (`list`), which `grantClipboardFiles` takes. */
+export interface ClipboardFileList {
+  readonly list: number;
+  readonly entries: readonly ClipboardFileEntry[];
+}
+
+const ENTRY_KINDS: ReadonlySet<unknown> = new Set(["file", "folder", "missing"]);
+
+function clipboardFileList(value: unknown): ClipboardFileList | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { list, entries } = value as { list?: unknown; entries?: unknown };
+  if (typeof list !== "number" || !Number.isSafeInteger(list) || list <= 0 || !Array.isArray(entries)) return undefined;
+  const valid = entries.map((entry: unknown): ClipboardFileEntry | undefined => {
+    const { path, kind } = (entry ?? {}) as { path?: unknown; kind?: unknown };
+    return typeof path === "string" && path.length > 0 && ENTRY_KINDS.has(kind)
+      ? { path, kind: kind as ClipboardFileEntry["kind"] } : undefined;
+  });
+  // Positions are what the grant names: one invalid entry would shift those after it, so the whole list is refused.
+  return valid.every(entry => entry !== undefined) ? { list, entries: valid } : undefined;
+}
+
+/**
+ * The file list of a file copy on the system clipboard (Finder, Explorer, a Linux file manager), with what each path
+ * is; undefined in the web build, and when the answer is malformed. Only the document window may ask: Rust reads the
+ * list itself, takes no path from the page and allows nothing yet. It keeps the paths under the
+ * returned number; a later read replaces them.
+ */
+export async function readClipboardFileList(): Promise<ClipboardFileList | undefined> {
+  if (!isDesktopRuntime()) return undefined;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return clipboardFileList(await invoke<unknown>("read_clipboard_file_paths"));
+}
+
+/**
+ * Asks Rust to allow, for the document window's file reading, exactly the files at `positions` of the list read last
+ * (`list` is its number), never a path; each one by itself, and only if it is a file now. Resolves the positions
+ * allowed. The list is used up; an old number is refused.
+ */
+export async function grantClipboardFiles(list: number, positions: readonly number[]): Promise<number[]> {
+  if (!isDesktopRuntime() || positions.length === 0) return [];
+  const { invoke } = await import("@tauri-apps/api/core");
+  const allowed = await invoke<unknown>("grant_clipboard_files", { list, positions: [...positions] });
+  return Array.isArray(allowed) ? allowed.filter((position): position is number => Number.isInteger(position)) : [];
+}
+
 /**
  * In a browser, a pasted picture that is the tab's own last copy gets back the density stamp the browser
  * dropped when it wrote the picture, so it lands at the size it was copied at, and is marked `ownCopy`. A copy made of

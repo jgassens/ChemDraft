@@ -152,8 +152,9 @@ pub(crate) fn palette_blocks_forwarded_shortcut(
     ctrl: bool,
     alt: bool,
 ) -> bool {
+    // A chat window holds no lease: being the focused window (checked by the caller) is enough.
     #[cfg(target_os = "linux")]
-    if !linux::has_confirmed_focus(label) {
+    if !super::is_plugin_overlay_window_label(label) && !linux::has_confirmed_focus(label) {
         return true;
     }
     #[cfg(not(target_os = "linux"))]
@@ -284,6 +285,11 @@ pub(crate) fn end_held_loss<R: tauri::Runtime>(
 /// Hiding is terminal even when a select popup already resigned key status.
 /// Invalidate native acquisition and notify the still-mounted page before hiding.
 pub(crate) fn end_for_hide<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &str) {
+    // A chat window holds no lease to end, and the "hide" below would make it unfocusable until a
+    // reopen: nothing gives a chat window its key eligibility back (plugin_overlay_window.rs).
+    if super::is_plugin_overlay_window_label(label) {
+        return;
+    }
     end_held_loss(app, label, "deactivated", false);
     key_guard::end(app, label, PointerGuardEnd::Hide, None, 0);
     if let Some(window) = app.get_webview_window(label) {
@@ -763,9 +769,22 @@ pub(crate) fn install_input_focus<R: tauri::Runtime>(
 pub(crate) fn install_resize_hit_test<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
 ) -> Result<(), String> {
+    install_resize_border(window)?;
+    install_input_focus(window)
+}
+
+/// The resize edges of an undecorated panel, without the input-focus hooks that make it
+/// non-activating: for a chat window (plugin_overlay_window.rs), an ordinary key window. Linux
+/// resizes through GTK's own edges and needs nothing here.
+#[cfg(not(windows))]
+pub(crate) fn install_resize_border<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     macos::install_resize_hit_test(window)?;
-    install_input_focus(window)
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -1046,8 +1065,18 @@ unsafe extern "system" fn focus_subclass(
 pub(crate) fn install_resize_hit_test<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
 ) -> Result<(), String> {
-    use windows_sys::Win32::UI::Shell::{RemoveWindowSubclass, SetWindowSubclass};
     install_input_focus(window)?;
+    install_resize_border(window)
+}
+
+/// The panel resize border alone, without `install_input_focus` (WS_EX_NOACTIVATE and the focus
+/// subclass): for a chat window (plugin_overlay_window.rs), an ordinary key window. Taskbar: the
+/// document owner and `skip_taskbar` keep it off the taskbar without WS_EX_TOOLWINDOW.
+#[cfg(windows)]
+pub(crate) fn install_resize_border<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::{RemoveWindowSubclass, SetWindowSubclass};
     let hwnd = window.hwnd().map_err(|error| error.to_string())?.0;
     let parent = hwnd as usize;
     let hide_panel = window.clone();
@@ -1330,6 +1359,38 @@ unsafe fn panel_resize_hit(
 
 #[cfg(test)]
 mod tests {
+    // Likely cause: mock_app() links Tauri's real window and dialog code, which on Windows
+    // needs comctl32.dll v6, and a cargo test program has no manifest asking for it
+    // (the test program then fails to start, 0xc0000139). The checked code is the same everywhere.
+    #[cfg(not(windows))]
+    #[test]
+    fn hiding_leaves_a_chat_window_without_a_lease_and_ends_a_panels() {
+        use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+        let app = tauri::test::mock_app();
+        app.manage(super::PanelFocusState::default());
+        let chat = crate::plugin_overlay_window::window_label("org.example.chat", "chat")
+            .expect("a chat label");
+        let panel = crate::plugin_panel_window_label("v1xabc");
+        assert!(crate::is_plugin_overlay_window_label(&chat));
+        assert!(crate::is_plugin_panel_window_label(&panel));
+        assert!(!crate::is_plugin_overlay_window_label(&panel));
+        for label in [&chat, &panel] {
+            let window =
+                WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
+                    .build()
+                    .expect("a mock window");
+            crate::disable_default_context_menus(&window);
+            super::end_for_hide(app.handle(), label);
+        }
+        let leases = app.state::<super::PanelFocusState>();
+        let leases = leases.0.lock().unwrap();
+        // A lease entry is what turns a hide into set_focusable(false): a chat window must get none,
+        // or a click in it never makes it the key window again.
+        assert!(!leases.contains_key(&chat));
+        assert!(leases.contains_key(&panel));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_content_hit_test_yields_all_edges_and_corners_only() {

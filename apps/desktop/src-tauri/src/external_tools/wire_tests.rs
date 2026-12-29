@@ -15,6 +15,8 @@ fn wire_fixtures_are_current() {
         source: None,
         path: None,
         version: None,
+        models: None,
+        models_pending: false,
         pinned_version: pins::CLAUDE_VERSION.into(),
         pinned_download_bytes: 274675680,
         free_disk_bytes: Some(4_000_000_000),
@@ -89,11 +91,16 @@ fn wire_fixtures_are_current() {
     });
     status.signed_in = Some(true);
     status.auth_method = Some("subscription".into());
+    status.models = Some(vec![catalog::ToolModel {
+        id: "gpt-6.1-sol".into(),
+        label: "GPT-6.1-Sol".into(),
+    }]);
     fixtures.insert(
         "status-installed-managed".into(),
         to_value(&status).unwrap(),
     );
     status.source = Some(ToolSource::User);
+    status.models = None;
     status.path = Some(PathBuf::from("/usr/local/bin/codex"));
     status.signed_in = Some(false);
     fixtures.insert("status-installed-user".into(), to_value(&status).unwrap());
@@ -286,6 +293,23 @@ fn wire_fixtures_are_current() {
         ])
         .unwrap(),
     );
+
+    // A request-side fixture: the effort names TypeScript sends, all of which Rust must read back.
+    let efforts = to_value([
+        catalog::Effort::Low,
+        catalog::Effort::Medium,
+        catalog::Effort::High,
+        catalog::Effort::XHigh,
+        catalog::Effort::Max,
+    ])
+    .unwrap();
+    for name in efforts.as_array().unwrap() {
+        assert!(serde_json::from_value::<catalog::Effort>(name.clone()).is_ok());
+    }
+    for unknown in ["none", "minimal", "XHigh", "x-high", "ultra", ""] {
+        assert!(serde_json::from_value::<catalog::Effort>(unknown.into()).is_err());
+    }
+    fixtures.insert("effort-levels".into(), efforts);
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/externalTools/__fixtures__/wire");
     let update = std::env::var("CHEMDRAFT_UPDATE_WIRE_FIXTURES").as_deref() == Ok("1");

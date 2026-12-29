@@ -5,6 +5,10 @@
  */
 export type PluginPanelActionRequest = {
   sectionId: string;
+  /**
+   * An overlay's second list sends its pick as "button" with `selected`: like a button's, that request is
+   * answered when its command ends. The command's input still says `control: "select"`.
+   */
   control: "prompt" | "select" | "button";
   controlId?: string;
   text?: string;
@@ -13,6 +17,14 @@ export type PluginPanelActionRequest = {
   reportRevision?: number;
 };
 
-export type PluginPanelActionResult = { ok: true } | { ok: false; message: string };
+export type PluginPanelActionResult = { ok: true } | {
+  ok: false;
+  message: string;
+  /**
+   * Only a chat window's own result when it stopped waiting for the document's answer (overlayWindowBridge.ts):
+   * that answer if it still comes. Never crosses a window boundary.
+   */
+  late?: Promise<PluginPanelActionResult>;
+};
 
 export type PluginPanelActionHandler = (request: PluginPanelActionRequest) => Promise<PluginPanelActionResult>;

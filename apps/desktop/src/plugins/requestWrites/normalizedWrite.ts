@@ -1,5 +1,5 @@
 import {
-  ATOM_MAPS_WRITE_REFUSAL_REASON, changedElectronMarkOwners, isTilted, moleculeSmiles, nativeSingleBondGraphMetadata,
+  ATOM_MAPS_WRITE_REFUSAL_REASON, carriesFlatDrawing, changedElectronMarkOwners, flatDrawingKey, isTilted, moleculeSmiles, nativeSingleBondGraphMetadata,
   nativeSingleBondGraphSmiles, smilesAtomMapNumbers
 } from "@chemdraft/document-workflow-core";
 import { loadCommitStereoEngine, tiltedPictureRefusal } from "../../commitChemistryGuard";
@@ -145,7 +145,12 @@ export async function verifyNormalizedWrite(context: StructureInspectionContext,
       // source/metadata field. The imported source can carry more chemistry than the graph.
       const unchangedGraph = priorGraph.identitySmiles === graph.identitySmiles && priorGraph.orderedIdentity === graph.orderedIdentity;
       if (expected === undefined || unchangedGraph) {
-        const identity = (object: MoleculeObject) => stableRecord(withoutGeometry({ ...object, chemistry: original.chemistry }));
+        // A move or turn of the whole tilted molecule takes its flat drawing along exactly, as the canvas does
+        // (`carriesFlatDrawing`): compared as the drawing it carried, nothing else of the record may differ.
+        const carried = isTilted(original) && carriesFlatDrawing(original, authored) && carriesFlatDrawing(original, molecule);
+        const asDrawn = (object: MoleculeObject): MoleculeObject => carried ? { ...object, compatibility: { ...object.compatibility!,
+          unknown: { ...object.compatibility!.unknown, [flatDrawingKey]: original.compatibility!.unknown[flatDrawingKey] } } } : object;
+        const identity = (object: MoleculeObject) => stableRecord(withoutGeometry({ ...asDrawn(object), chemistry: original.chemistry }));
         const prior = identity(original);
         // A tilted molecule's graph is read from its flat drawing, which moving atoms leaves alone: the picture counts too.
         const pictureChanged = isTilted(original) && isTilted(molecule) &&

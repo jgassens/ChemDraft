@@ -7,12 +7,18 @@ pub mod catalog;
 mod codex_auth;
 pub mod consent;
 pub mod env;
+mod feature_probe;
+#[cfg(test)]
+mod feature_tests;
 pub(crate) mod identity;
 pub mod install;
 #[cfg(test)]
 mod install_tests;
+#[cfg(test)]
+mod model_tests;
 pub mod pins;
 pub mod probe;
+mod program_cache;
 pub mod run;
 pub mod sign_in;
 #[cfg(test)]
@@ -96,6 +102,13 @@ pub struct ExternalToolStatus {
     pub path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<catalog::ToolModel>>,
+    /// Codex's model catalog is still being read, so a later status may carry `models`. Otherwise a
+    /// status without models keeps none until a refresh or a changed program. The host keeps this
+    /// to itself: the desktop controller removes it before a status reaches a plugin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub models_pending: bool,
     pub pinned_version: String,
     pub pinned_download_bytes: u64,
     pub free_disk_bytes: Option<u64>,
@@ -228,6 +241,9 @@ pub struct ExternalToolsState {
     /// Tests opt into specific temporary candidates; default discovery can never see host installs.
     #[cfg(test)]
     test_candidates: Mutex<Vec<PathBuf>>,
+    /// Runs inside an uninstall once it has blocked the managed copy's reads, before the deletion.
+    #[cfg(test)]
+    uninstall_pause: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     codex_processes: Arc<run::CodexProcesses>,
     sign_ins: sign_in::SignIns,
     installing: AtomicBool,
@@ -383,26 +399,40 @@ impl ExternalToolsState {
         }
         Ok(entry.run.clone())
     }
-    pub fn shutdown(&self) {
+    fn signal_shutdown(&self, stop: run::AppExitStop) -> (sign_in::Quitting, Vec<Arc<ToolRun>>) {
         self.cancel_install.store(true, Ordering::SeqCst);
-        // First and at once: they have nothing to save, and the quit waits only briefly for them.
+        // First: they have nothing to save, and the quit waits only briefly for them.
         let sign_ins = self.sign_ins.quit();
-        let (runs, dirs) = {
+        let runs = {
             let mut state = self.inner.lock().unwrap();
             state.shutting_down = true;
-            (
-                state
-                    .runs
-                    .values()
-                    .map(|e| e.run.clone())
-                    .collect::<Vec<_>>(),
-                state.conversations.values().cloned().collect::<Vec<_>>(),
-            )
+            state
+                .runs
+                .values()
+                .map(|e| e.run.clone())
+                .collect::<Vec<_>>()
         };
         for run in &runs {
-            run.cancel(KillReason::AppExit);
+            match stop {
+                run::AppExitStop::InterruptThenKill => run.cancel(KillReason::AppExit),
+                run::AppExitStop::KillNow => run.kill_now(KillReason::AppExit),
+            }
         }
-        self.codex_processes.shutdown();
+        self.codex_processes.signal_shutdown(stop);
+        (sign_ins, runs)
+    }
+    pub fn shutdown(&self) {
+        let stop = run::app_exit_stop(crate::linux_session_end::in_progress());
+        let (sign_ins, runs) = self.signal_shutdown(stop);
+        let dirs = self
+            .inner
+            .lock()
+            .unwrap()
+            .conversations
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        self.codex_processes.wait_shutdown();
         sign_ins.wait();
         for run in &runs {
             run.wait_finished(run::supervision_limit(Duration::from_secs(5)));
@@ -501,11 +531,63 @@ fn current_platform() -> Option<pins::ToolPlatform> {
         ("macos", "aarch64") => Some(pins::ToolPlatform::DarwinArm64),
         ("macos", "x86_64") => Some(pins::ToolPlatform::DarwinX64),
         ("windows", "x86_64") => Some(pins::ToolPlatform::WindowsX64),
+        ("linux", "x86_64") => Some(pins::ToolPlatform::LinuxX64),
         _ => None,
     }
 }
 
+/// A status with the program's models.
 fn status_impl(
+    base: &Path,
+    state: &ExternalToolsState,
+    tool: ToolId,
+    refresh: bool,
+    plugin_id: Option<&str>,
+    parent: &env::ParentEnv,
+) -> Result<ExternalToolStatus, String> {
+    let mut status = status_without_models(base, state, tool, refresh, plugin_id, parent)?;
+    // An install or removal of the managed copy blocks every read of it (`block_managed_reads`);
+    // this check only spares the work while an install is known to be under way.
+    if matches!(status.state, ToolState::Installed) && !state.installing.load(Ordering::SeqCst) {
+        match tool {
+            ToolId::Claude => status.models = Some(catalog::claude_models()),
+            ToolId::Codex => {
+                if let Some(program) = status.path.clone() {
+                    let auth =
+                        codex_auth::CodexAuth::new(probe::ProbePlatform::current(), base, parent)
+                            .tracked(&state.codex_processes);
+                    let managed = matches!(status.source, Some(ToolSource::Managed));
+                    // Runs need the feature list. Start it beside the model read, before it, and
+                    // never make a status wait for it; a run that needs it joins the same process.
+                    let _ = state.probes.features.codex_features(
+                        &program,
+                        parent,
+                        &base.join("probes"),
+                        managed,
+                        Some(&auth),
+                        refresh,
+                        Duration::ZERO,
+                    );
+                    let answer = state.probes.models.codex_models(
+                        &program,
+                        parent,
+                        &base.join("probes"),
+                        managed,
+                        Some(&auth),
+                        refresh,
+                        state.probes.models.first_wait(),
+                    );
+                    status.models = answer.models;
+                    status.models_pending = answer.pending;
+                }
+            }
+        }
+    }
+    Ok(status)
+}
+
+/// A status without the model catalog, for a sign-in, which never waits for it.
+fn status_without_models(
     base: &Path,
     state: &ExternalToolsState,
     tool: ToolId,
@@ -517,16 +599,29 @@ fn status_impl(
     let mut status = status_prepared_impl(base, state, tool, refresh, plugin_id, parent)?;
     let notice = (tool == ToolId::Codex)
         .then(|| env::prepare_codex_home(probe::ProbePlatform::current(), base, parent))
-        .and_then(|home| home.fallback_reason);
+        .and_then(|home| home.fallback_reason)
+        // The technical reason goes to a run's log, never to the card.
+        .and_then(|reason| reason.card_text());
     // Keep the actionable upgrade message plain without changing auth preparation.
     let needs_update = status.detail.as_deref() == Some(&install::managed_update_detail(tool));
     if let Some(notice) = notice.filter(|_| !needs_update) {
         status.detail = Some(match status.detail {
             Some(detail) => format!("{detail} {notice}"),
-            None => notice,
+            None => notice.to_owned(),
         });
     }
     Ok(status)
+}
+
+/// The check after a browser sign-in: a fresh status, without waiting for the model catalog.
+fn sign_in_verified(
+    base: &Path,
+    state: &ExternalToolsState,
+    tool: ToolId,
+    parent: &env::ParentEnv,
+) -> Result<bool, String> {
+    status_without_models(base, state, tool, true, None, parent)
+        .map(|status| status.signed_in == Some(true))
 }
 
 fn status_prepared_impl(
@@ -587,22 +682,22 @@ fn status_prepared_impl(
         #[cfg(test)]
         let candidate = probe::resolve_candidates(&paths, |p| p.is_file());
         #[cfg(not(test))]
-        if probe_platform == probe::ProbePlatform::MacOS && !matches!(candidate, probe::Candidate::Runnable(_)) {
+        if probe_platform.uses_login_shell_path() && !matches!(candidate, probe::Candidate::Runnable(_)) {
             if let Some(shell) = env::get(parent, "SHELL") {
-                if let Ok(path) = state.probes.login_path.capture(Path::new(shell), parent, &run_dir) {
+                if let Ok(path) = state.probes.login_path.capture(Path::new(shell), parent, &run_dir, Some(&state.codex_processes)) {
                     paths = probe::candidate_paths(tool, probe_platform, Path::new(home), parent, Some(&path));
                     candidate = probe::resolve_candidates(&paths, |p| p.is_file());
                 }
             }
         }
         let user = match candidate {
-            probe::Candidate::Runnable(path) => Some(probe::probe_tool(&tool.spec(), &path, parent, &run_dir, false, codex_auth.as_ref())),
+            probe::Candidate::Runnable(path) => Some(probe::probe_tool_tracked(&tool.spec(), &path, parent, &run_dir, false, codex_auth.as_ref(), Some(&state.codex_processes))),
             probe::Candidate::ShimNeedsResolution(_) => Some(Err("A .cmd/.bat shim needs resolution to a native executable; install the vendor's native CLI.".into())),
             probe::Candidate::Missing => None,
         };
         if let Some(Ok(result)) = user.as_ref() { return Ok(result.clone()); }
         if let Some(managed) = status.managed.as_ref() {
-            return probe::probe_tool(&tool.spec(), &managed.path, parent, &run_dir, true, codex_auth.as_ref());
+            return probe::probe_tool_tracked(&tool.spec(), &managed.path, parent, &run_dir, true, codex_auth.as_ref(), Some(&state.codex_processes));
         }
         if matches!(status.source, Some(ToolSource::Managed)) {
             return Err(status.detail.clone().unwrap_or_else(|| "The managed tool needs attention.".into()));
@@ -663,7 +758,7 @@ pub async fn external_tool_status<R: Runtime>(
             tool,
             refresh.unwrap_or(false),
             plugin_id.as_deref(),
-            &std::env::vars().collect(),
+            &env::parent_env(),
         )
     })
     .await
@@ -749,10 +844,15 @@ pub async fn external_tool_install<R: Runtime>(
             .sign_ins
             .stop_tool(tool)
             .map_err(InstallError::failed)?;
+        // No read of the managed copy starts until the install is over, failed or not.
+        let _reads = (tool == ToolId::Codex)
+            .then(|| state.probes.block_managed_reads())
+            .transpose()
+            .map_err(InstallError::failed)?;
         let result = install::install(
             &base,
             pin,
-            &std::env::vars().collect(),
+            &env::parent_env(),
             &state.cancel_install,
             &install::SystemSignatureChecker,
             |progress| {
@@ -787,6 +887,15 @@ fn uninstall_impl(base: &Path, state: &ExternalToolsState, tool: ToolId) -> Resu
     }
     state.stop_runs(tool, None)?;
     state.sign_ins.stop_tool(tool)?;
+    // No read of the managed copy starts until the removal is over, failed or not: on Windows an
+    // open codex.exe would make the deletion fail halfway.
+    let _reads = (tool == ToolId::Codex)
+        .then(|| state.probes.block_managed_reads())
+        .transpose()?;
+    #[cfg(test)]
+    if let Some(pause) = state.uninstall_pause.lock().unwrap().as_ref() {
+        pause();
+    }
     let root = base.join(tool.as_str());
     // Never follow a substituted managed root into a user's installation.
     match fs::symlink_metadata(&root) {
@@ -832,13 +941,12 @@ pub async fn external_tool_sign_in<R: Runtime>(
                 request_token,
             } => {
                 let base = base_dir(&app)?;
-                let parent: env::ParentEnv = std::env::vars().collect();
+                let parent = env::parent_env();
                 let verify: sign_in::Verify = {
                     let (app, base, parent) = (app.clone(), base.clone(), parent.clone());
                     Box::new(move || {
                         let state = app.state::<ExternalToolsState>();
-                        status_impl(&base, &state, tool, true, None, &parent)
-                            .map(|status| status.signed_in == Some(true))
+                        sign_in_verified(&base, &state, tool, &parent)
                     })
                 };
                 sign_in_start_impl(
@@ -899,9 +1007,9 @@ fn sign_in_start_impl(
     let mut spec = tool.spec();
     spec.login_args = spec.sign_in_args(account)?;
     let platform = probe::ProbePlatform::current();
-    let status = status_impl(base, state, tool, false, None, parent)?;
+    let status = status_without_models(base, state, tool, false, None, parent)?;
     // The run's own Codex home: a login there would never reach the user's. Checked only now that
-    // `status_impl` has created that folder, so that every other name for it resolves.
+    // `status_without_models` has created that folder, so that every other name for it resolves.
     if tool == ToolId::Codex
         && env::real_codex_home(platform, parent)
             .is_some_and(|home| codex_auth::is_own_codex_home(base, &home))
@@ -1237,6 +1345,43 @@ fn run_start_impl(
     // it must never force rediscovery and silently switch executables for this run.
     let status = status_prepared_impl(base, state, request.tool, false, None, parent)
         .map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e))?;
+    let managed = matches!(status.source, Some(ToolSource::Managed));
+    // Codex's feature list decides the run's `--disable` names. Wait for it here, never under the
+    // mutation lock: a list that hangs must not hold up a withdrawal, a removal or another start.
+    let codex_features = status
+        .path
+        .as_deref()
+        .filter(|_| request.tool == ToolId::Codex && matches!(status.state, ToolState::Installed))
+        .map(|program| {
+            let run_dir = base.join("probes");
+            let _ = private_dir(&run_dir);
+            let auth = codex_auth::CodexAuth::new(probe::ProbePlatform::current(), base, parent)
+                .tracked(&state.codex_processes);
+            let answer =
+                state
+                    .probes
+                    .features
+                    .for_run(program, parent, &run_dir, managed, Some(&auth));
+            // Only when the pinned list would stand in for an unread one: the cached status's
+            // version can be old and is not tied to the file, so that very file is asked again.
+            let version = feature_probe::fallback_version(
+                &answer,
+                status.version.as_deref(),
+                program,
+                || {
+                    probe::read_version(
+                        &request.tool.spec(),
+                        program,
+                        parent,
+                        &run_dir,
+                        managed,
+                        Some(&auth),
+                        Some(&state.codex_processes),
+                    )
+                },
+            );
+            (answer, version)
+        });
     // Probing may execute vendor code for seconds. Serialize only the commit, and
     // re-check consent and executable availability after taking the mutation lock.
     let _mutation = state.mutation.lock().unwrap();
@@ -1283,6 +1428,29 @@ fn run_start_impl(
             "This tool already has an active run.",
         ));
     }
+    // Only the file whose list was read may start, and an unreadable list starts only the pinned
+    // version, whose deny list is known; any other Codex is refused and the next request reads again.
+    let codex_features = match (request.tool, &codex_features, status.path.as_deref()) {
+        (ToolId::Codex, Some((answer, version)), Some(program)) => {
+            if program_cache::ProgramFile::of(program) != answer.file {
+                return Err(ExternalToolRunError::new(
+                    RunErrorCode::SpawnFailed,
+                    feature_probe::FEATURES_FILE_CHANGED,
+                ));
+            }
+            Some(
+                feature_probe::run_features(answer, version.as_deref())
+                    .map_err(|m| ExternalToolRunError::new(RunErrorCode::SpawnFailed, m))?,
+            )
+        }
+        (ToolId::Codex, _, _) => {
+            return Err(ExternalToolRunError::new(
+                RunErrorCode::SpawnFailed,
+                feature_probe::FEATURES_UNREADABLE,
+            ))
+        }
+        (ToolId::Claude, _, _) => None,
+    };
     let cwd = conversation_dir(base, &request.plugin_id, &request.conversation_id)
         .map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e.to_string()))?;
     // A conversation that carried a file, or resumes a session that saw one, may search the web
@@ -1363,8 +1531,7 @@ fn run_start_impl(
             "External tool executable is missing.",
         )
     })?;
-    let managed = matches!(status.source, Some(ToolSource::Managed));
-    let rendered = catalog::render_run(
+    let rendered = catalog::render_run_with_features(
         &spec,
         catalog::ToolRunInputs {
             run_dir: &cwd,
@@ -1382,6 +1549,7 @@ fn run_start_impl(
             attachments: &request.attachments,
             block_web_fetch,
         },
+        codex_features.as_ref().and_then(Option::as_ref),
     )
     .map_err(|e| ExternalToolRunError::new(RunErrorCode::InvalidArgs, e))?;
     let mut rendered = rendered;
@@ -1424,7 +1592,7 @@ pub async fn external_tool_run_start<R: Runtime>(
             base_dir(&app).map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e))?;
         let state = prepared_state(&app)
             .map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e))?;
-        run_start_impl(&base, &state, request, &std::env::vars().collect())
+        run_start_impl(&base, &state, request, &env::parent_env())
     })
     .await
     .map_err(|e| ExternalToolRunError::new(RunErrorCode::SpawnFailed, e.to_string()))?
@@ -1486,7 +1654,7 @@ fn conversation_clear_impl(
                 .path
                 .filter(|_| matches!(status.state, ToolState::Installed))
             {
-                let _ = probe::execute(
+                let _ = probe::execute_tracked(
                     &program,
                     &["purge", &dir.to_string_lossy(), "--yes"],
                     parent,
@@ -1494,6 +1662,7 @@ fn conversation_clear_impl(
                     matches!(status.source, Some(ToolSource::Managed)),
                     run::supervision_limit(Duration::from_secs(15)),
                     64 * 1024,
+                    Some(&state.codex_processes),
                 );
             }
         }
@@ -1520,11 +1689,16 @@ pub async fn external_tool_conversation_clear<R: Runtime>(
             tool,
             &plugin_id,
             &conversation_id,
-            &std::env::vars().collect(),
+            &env::parent_env(),
         )
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+pub fn signal_session_end<R: Runtime>(app: &tauri::AppHandle<R>) {
+    app.state::<ExternalToolsState>()
+        .signal_shutdown(run::AppExitStop::KillNow);
 }
 
 pub fn shutdown<R: Runtime>(app: &tauri::AppHandle<R>) {

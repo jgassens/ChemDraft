@@ -168,6 +168,22 @@
     "returnType": "Result<CanvasOcclusion, String>"
   },
   {
+    "file": "clipboard_files.rs",
+    "name": "read_clipboard_file_paths",
+    "async": true,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, window: tauri::WebviewWindow,",
+    "returnType": "Result<ClipboardFileList, String>"
+  },
+  {
+    "file": "clipboard_files.rs",
+    "name": "grant_clipboard_files",
+    "async": true,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, window: tauri::WebviewWindow, list: u64, positions: Vec<usize>,",
+    "returnType": "Result<Vec<usize>, String>"
+  },
+  {
     "file": "dialog_windows.rs",
     "name": "dialog_open",
     "async": true,
@@ -1070,6 +1086,14 @@
     "generics": "",
     "parameters": "app: tauri::AppHandle, window: tauri::WebviewWindow, label: String,",
     "returnType": "Result<(), String>"
+  },
+  {
+    "file": "plugin_overlay_window.rs",
+    "name": "open_plugin_overlay_window",
+    "async": true,
+    "generics": "",
+    "parameters": "app: tauri::AppHandle, window: tauri::WebviewWindow, plugin_id: String, overlay_id: String, title: String, focus: bool, from_plugin: bool,",
+    "returnType": "Result<String, String>"
   },
   {
     "file": "plugin_package.rs",

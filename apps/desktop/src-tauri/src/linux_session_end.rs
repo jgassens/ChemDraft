@@ -155,12 +155,17 @@ mod linux {
                 let started = Instant::now();
                 ENDING.store(true, Ordering::SeqCst);
                 APP_QUITTING.store(true, Ordering::SeqCst);
-                // Cover a hung GTK main loop and a stalled normal teardown independently.
+                // First, before anything that can block: covers a hung GTK main loop, a stalled
+                // normal teardown and a stuck signal to the external tools independently.
                 thread::spawn(move || {
                     thread::sleep(exit_budget().saturating_sub(started.elapsed()));
                     // SAFETY: The grace has expired. Skip potentially blocked exit handlers.
                     unsafe { libc::_exit(i32::from(FLUSH.get() != Some(&true))) };
                 });
+                // Ends the external tools beside the flush, which never waits for it; the later
+                // exit handler only waits for them and cleans up.
+                let tools_app = app.clone();
+                thread::spawn(move || crate::external_tools::signal_session_end(&tools_app));
 
                 let (send, receive) = oneshot::channel();
                 let request_app = app.clone();

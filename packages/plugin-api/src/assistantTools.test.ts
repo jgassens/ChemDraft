@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PluginAssistantExtraToolSchema, PluginAssistantToolResultSchema } from "./index";
+import { PluginAssistantExtraToolSchema, PluginAssistantToolResultSchema, PluginAssistantToolSessionRequestSchema } from "./index";
 
 const tool = { name: "lookup_record", description: "Look up a record" };
 describe("extra assistant tool boundary", () => {
@@ -21,6 +21,13 @@ describe("extra assistant tool boundary", () => {
       expect(PluginAssistantExtraToolSchema.safeParse({ ...tool, inputSchema }).success).toBe(false);
     }
     expect(accessed).toBe(false);
+  });
+  it("bounds limited host-tool lists to 1..16 unique names", () => {
+    expect(PluginAssistantToolSessionRequestSchema.parse({ requestId: "r", tools: ["get_document"] }))
+      .toEqual({ requestId: "r", tools: ["get_document"] });
+    for (const tools of [[], Array(17).fill("x").map((_, index) => `tool_${index}`), ["get_document", "get_document"], ["x".repeat(49)]]) {
+      expect(PluginAssistantToolSessionRequestSchema.safeParse({ requestId: "r", tools }).success).toBe(false);
+    }
   });
   it("requires a JSON Schema object and validates returned tool content", () => {
     for (const inputSchema of [null, [], true, "schema"]) {

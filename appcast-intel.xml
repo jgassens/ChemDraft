@@ -6,6 +6,17 @@
         <description>Signed ChemDraft updates for macOS Intel.</description>
         <language>en</language>
     <item>
+            <title>1.2.6</title>
+            <pubDate>Mon, 28 Dec 2026 11:27:01 -0600</pubDate>
+            <link>https://github.com/jgassens/ChemDraft</link>
+            <sparkle:version>1.2.6</sparkle:version>
+            <sparkle:shortVersionString>1.2.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion>
+            <sparkle:releaseNotesLink>https://raw.githubusercontent.com/jgassens/ChemDraft/main/release-notes/macos-intel/ChemDraft_1.2.6_x86_64.md</sparkle:releaseNotesLink>
+            <enclosure url="https://github.com/jgassens/ChemDraft/releases/download/v1.2.6/ChemDraft_1.2.6_x86_64.dmg" length="90159810" type="application/octet-stream" sparkle:edSignature="fYWuX951AyejT6cayazeVH2sPhco/NWib7UT7p7j8n5Qs/XztXXITKb12LQzK0gM8zoEZ6PpxEaFHzdMXZiHDQ=="/>
+            <sparkle:hardwareRequirements>x86_64</sparkle:hardwareRequirements>
+        </item>
+        <item>
             <title>1.2.5</title>
             <pubDate>Thu, 17 Dec 2026 12:43:18 -0600</pubDate>
             <link>https://github.com/jgassens/ChemDraft</link>

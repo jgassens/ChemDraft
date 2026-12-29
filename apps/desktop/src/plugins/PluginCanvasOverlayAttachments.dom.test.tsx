@@ -148,6 +148,21 @@ describe("chips", () => {
     expect(sendButton().hasAttribute("aria-describedby")).toBe(false);
   });
 
+  it("shows the same Send hold while the clipboard is read for a paste", async () => {
+    await type("Draw");
+    let end!: () => void;
+    await act(async () => { end = store!.beginPaste(); });
+    const reason = "Wait until the clipboard has been read.";
+    expect(sendButton().getAttribute("aria-disabled")).toBe("true");
+    expect(sendButton().title).toBe(reason);
+    await act(async () => sendButton().click());
+    expect(action).not.toHaveBeenCalled();
+    expect(query('[role="alert"]')!.textContent).toBe(reason);
+    await act(async () => end());
+    expect(sendButton().getAttribute("aria-disabled")).toBeNull();
+    expect(query('[role="alert"]')).toBeNull();
+  });
+
   it("pass focus to the next remove button, and to the text box after the last", async () => {
     await add("a.txt", "b.txt", "c.txt");
     const remove = (name: string) => act(async () => { const button = query<HTMLButtonElement>(`button[aria-label="Remove ${name}"]`)!; button.focus(); button.click(); });
@@ -376,6 +391,57 @@ it("still needs text, whatever is attached", async () => {
   expect(sendButton().disabled).toBe(true);
   await type("Draw");
   expect(sendButton().disabled).toBe(false);
+});
+
+describe("pasting", () => {
+  async function paste(files: File[], text = "", types: string[] = []) {
+    const event = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(event, "clipboardData", { value: {
+      types, files, items: [], getData: (type: string) => type === "text/plain" ? text : ""
+    } });
+    await act(async () => { textarea().dispatchEvent(event); });
+    return event;
+  }
+
+  it("adds pictures once without touching the draft, caret, clean state, focus or page paste", async () => {
+    await type("Keep this");
+    textarea().focus();
+    textarea().setSelectionRange(2, 4);
+    const clean = textarea().dataset.promptClean;
+    const input = vi.fn();
+    const pagePaste = vi.fn();
+    textarea().addEventListener("input", input);
+    window.addEventListener("paste", pagePaste);
+    try {
+      const event = await paste([new File(["a"], "image.png", { type: "image/png" }), new File(["b"], "image.png", { type: "image/png" })]);
+      expect(event.defaultPrevented).toBe(true);
+      expect(chips().map(chip => chip.querySelector("bdi")!.title)).toEqual(["Pasted picture.png", "Pasted picture 2.png"]);
+      expect(textarea().value).toBe("Keep this");
+      expect([textarea().selectionStart, textarea().selectionEnd]).toEqual([2, 4]);
+      expect(textarea().dataset.promptClean).toBe(clean);
+      expect(document.activeElement).toBe(textarea());
+      expect(input).not.toHaveBeenCalled();
+      expect(pagePaste).not.toHaveBeenCalled();
+    } finally {
+      textarea().removeEventListener("input", input);
+      window.removeEventListener("paste", pagePaste);
+    }
+  });
+
+  it("leaves text to the system, including rich text beside a picture", async () => {
+    const plain = await paste([], "words");
+    expect(plain.defaultPrevented).toBe(false);
+    const rich = await paste([new File(["x"], "image.png", { type: "image/png" })], "words", ["text/html"]);
+    expect(rich.defaultPrevented).toBe(false);
+    expect(chips()).toHaveLength(0);
+  });
+
+  it("adds while a request runs, as + does", async () => {
+    await render({ onStop: () => undefined });
+    expect(query(".plugin-canvas-overlay-stop")).not.toBeNull();
+    await paste([new File(["x"], "image.png", { type: "image/png" })]);
+    expect(chips()).toHaveLength(1);
+  });
 });
 
 it("keeps files through a collapse", async () => {

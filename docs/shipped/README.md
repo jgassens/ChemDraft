@@ -1,5 +1,38 @@
 # Shipped slices
 
+## Assistant window (2026-12-25)
+
+PR #828 rebuilds what ChemDraft gives the Assistant plugin (plugin API 0.1.32). It ships in 1.2.6,
+which is not released yet. With an Assistant built for this API, users get a redesigned window whose
+text fits it and whose text box is clearly marked, with the AI list inside that box and a hint on a
+line below it. Pictures
+and documents can be added to a request by drop or with the + button. Claude Code and Codex install
+from one button and sign in through the browser; their own programs keep the login. Undo in the
+emptied text box undoes the answer on the page. Plugin authors get header buttons, cards, list-style
+actions, a live AI list, hint and placeholder, files in a request (names, kinds and sizes, never
+contents or paths), background sign-in, whether a request changed the document, and whether saved
+settings could be read. The effort list, the levels `xhigh` and `max`, and the programs' model lists
+belong to plugin API 0.1.33 and ship in 1.2.6 too. API 0.1.33 also limits an assistant session to 1–16
+named ChemDraft tools plus its own extra tools, adds exact-distance moves and whole-molecule rotations, and
+keeps both sessions of a request in the same write scope and undo step. The host refuses new or growing
+overlaps and verifies unchanged chemistry. Plugins for 0.1.32 or older retain the legacy catalog and schemas.
+On the desktop the open chat box is its own native window
+([plugin-overlay-window.md](../architecture/plugin-overlay-window.md)). Files can also be pasted.
+Claude Code and Codex can be found and installed on Linux x64. A reaction drawn with atoms missing
+carries a warning. New drawings are placed beside the chat window. The plugin is in the official
+catalog (`org.chemdraft.assistant`), so it installs and updates from Plugins > Add or Remove Plugins.
+
+The code is in `apps/desktop/src/plugins/`, `apps/desktop/src/assistantFiles/`,
+`apps/desktop/src/externalTools/`, `apps/desktop/src-tauri/src/external_tools/` and
+`packages/plugin-api`. See the [authoring guide](../plugin-architecture/AUTHORING.md) and the
+[manual checklist](../manual-stress-checklist.md).
+
+Tests ran on macOS, and in CI on Windows and Linux (where only the Rust tests of `naming_engine::`
+are skipped). By hand it was checked only on an Intel Mac. Browser
+sign-in, Windows and Linux were not checked by hand, so no real Linux computer has run the AI
+programs yet.
+What is left is in `docs/plans/PLANS.md`.
+
 ## MainWindow split, stages 0 and 1 (2026-12-07)
 
 The first part of taking `apps/desktop/src/MainWindow.tsx` apart by ownership. Stage 0 (PR #534)

@@ -431,11 +431,21 @@ describe("a file that is opened and saved unchanged", () => {
   const root = path(__dirname, "../../..");
   const fixtures = ["packages/fixtures/cdxml", "packages/fixtures/open-double-bonds", "packages/chem-core/src/__fixtures__/compat", "apps/desktop/src/__fixtures__"]
     .flatMap(folder => readdirSync(path(root, folder)).filter(name => /\.(cdxml|chemdraft)$/.test(name)).map(name => `${folder}/${name}`));
+  const refusedOnPurpose = new Map([
+    ["packages/fixtures/cdxml/empty-page.cdxml", "An empty CDXML page has no supported visible objects to open."],
+    ["packages/chem-core/src/__fixtures__/compat/unknown-chem-field.chemdraft", "An undeclared chemistry field is refused because chemical identity cannot be preserved."]
+  ]);
 
   it.each(["this suite's own source", ...fixtures])("keeps every record it was opened with: %s", name => {
     const contents = name.startsWith("packages") || name.startsWith("apps") ? readFileSync(path(root, name), "utf8") : source;
-    const { document } = openNativeDocument(contents);
-    if (!document) return;
+    const opened = openNativeDocument(contents);
+    const expectedRefusal = refusedOnPurpose.get(name);
+    if (!opened.document) {
+      expect(expectedRefusal, `${name} was unexpectedly refused: ${opened.warnings.map(warning => warning.message).join("; ")}`).toBeDefined();
+      return;
+    }
+    expect(expectedRefusal, `${name} is listed as refused on purpose, but it opened`).toBeUndefined();
+    const { document } = opened;
     const stored = (pages: ChemDraftDocument["pages"]) => JSON.stringify(pages.flatMap(page => page.objects).map(object => object.type === "molecule"
       ? [object.superatoms, object.rGroups, object.compatibility?.unknown, object.style.atomLabelColors, object.style.bondColors] : object.id));
     if (contents.startsWith("{")) expect(stored(document.pages)).toBe(stored(JSON.parse(contents).pages));

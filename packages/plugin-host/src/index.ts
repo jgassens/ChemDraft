@@ -862,6 +862,9 @@ import {
   PluginExternalToolSignInCancelRequestSchema,
   PluginExternalToolSignInStateSchema,
   supportsPluginBrowserSignIn,
+  supportsPluginSecondSelect,
+  supportsPluginExtendedEfforts,
+  supportsPluginModelCatalog,
   PluginExternalToolPollRequestSchema,
   PluginExternalToolCancelRequestSchema,
   PluginExternalToolClearConversationRequestSchema,
@@ -1214,6 +1217,11 @@ export interface RequestToolExecution {
   checkWrite?(document: ChemDraftDocument): void;
   /** Minimum placement size from the desktop compatibility tool's insertion planner. */
   minimumPageSize?(): { pageId: string; width: number; height: number } | undefined;
+  /** Host-derived objects carried by an in-scope transform, pinned when its write begins. */
+  additionalWriteScope?(): readonly PageObjectRef[];
+  /** A tidying move or turn: its write never asks about page space and never enlarges a page (the tool
+   * itself refused anything that would leave the page). */
+  keepPageSize?(): boolean;
 }
 
 export interface ToolSessionBinding {
@@ -2490,10 +2498,15 @@ export class PluginHost {
             const snapshot = snapshotPanelReport(request, { serializedBytes: 2 * 1024 * 1024 });
             if (!snapshot.ok) throw new PluginHostError(snapshot.issue.message);
             const parsed = PluginOverlayContentRequestSchema.parse(snapshot.data);
+            if (parsed.prompt && Object.prototype.hasOwnProperty.call(parsed.prompt, "secondSelect") &&
+                !supportsPluginSecondSelect(this.requireRegisteredPlugin(pluginId).manifest.apiVersion)) {
+              throw new PluginHostError("The second overlay select requires plugin API 0.1.33.");
+            }
             const overlay = requireOwnOverlay(parsed.overlayId);
             // Content control ids must also be distinct from the permanent composer, the live
-            // select and the header actions.
+            // selects and the header actions.
             const select = parsed.prompt?.select === undefined ? overlay.prompt.select : parsed.prompt.select ?? undefined;
+            const secondSelect = parsed.prompt?.secondSelect ?? undefined;
             const ids = new Set<string>();
             const addId = (id: string) => {
               if (ids.has(id)) throw new PluginHostError(`Duplicate overlay control id "${id}".`);
@@ -2501,6 +2514,7 @@ export class PluginHost {
             };
             addId(overlay.prompt.id);
             if (select) addId(select.id);
+            if (secondSelect) addId(secondSelect.id);
             if (overlay.headerActions?.length) {
               addId(PluginCanvasOverlayHeaderSectionId);
               overlay.headerActions.forEach(action => addId(action.id));
@@ -2519,6 +2533,10 @@ export class PluginHost {
                     disabled: false, tone: "default" as const }] : []),
                   ...(section.buttons ?? [])] }]
                 : [section])] });
+            if (secondSelect) requireOwnCommand(secondSelect.commandId);
+            if (secondSelect?.commandId === overlay.commandId) {
+              throw new PluginHostError(`The second select "${secondSelect.id}" needs a command of its own: "${overlay.commandId}" is the command Send runs, so the list could not work while a request runs.`);
+            }
             for (const action of overlay.headerActions ?? []) requireOwnCommand(action.commandId);
             if (!this.overlays?.setContent) throw new PluginHostError("This host provides no canvas content.");
             await this.overlays.setContent(pluginId, parsed.overlayId, parsed.sections, parsed.prompt);
@@ -3083,19 +3101,32 @@ export class PluginHost {
     state.writing = true;
     try {
       let growthAnswer = decision?.answer;
+      const baseSelection = [...state.selection, ...state.inserted.values()];
+      const selectedIds = new Set(baseSelection.map(ref => ref.objectId));
+      const carried = (invocation.execution?.additionalWriteScope?.() ?? []).filter(ref => !selectedIds.has(ref.objectId));
+      const current = state.document.read();
+      const carriedPins = new Map<string, PagePin>();
+      for (const ref of carried) {
+        const page = current?.pages.find(candidate => candidate.id === ref.pageId);
+        const object = page?.objects.find(candidate => candidate.id === ref.objectId);
+        if (!page || !object) throw new RequestWriteError("stale", `Carried object "${ref.objectId}" is no longer on its page.`);
+        carriedPins.set(ref.objectId, pinObject(page, object));
+      }
+      // A tidying move or turn never asks about page space: without a provider the write commits as built.
+      const fitPages = invocation.execution?.keepPageSize?.() ? undefined : pageSpace;
       const binding: BoundRequestWrite = {
         document: state.document,
         history: state.history ??= this.openRequestHistory(state.document, state.label),
         ...(base ? { base } : {}),
-        selection: [...state.selection, ...state.inserted.values()],
-        selectionPins: requestPins(state),
+        selection: [...baseSelection, ...carried],
+        selectionPins: withPins(requestPins(state), carriedPins),
         // A dispatched tool's writeStop follows both the request and that call's cancellation.
         signal: token === state.owner ? state.stop.signal : invocation.writeStop.signal,
         authorize,
         admit: () => this.admitDocumentWrite(source),
         enterGestureWait: () => invocation.execution?.enterWait?.("gesture"),
-        pageSpace: pageSpace && {
-          plan: (before, proposed) => pageSpace.plan(before, proposed, invocation.execution?.minimumPageSize?.()),
+        pageSpace: fitPages && {
+          plan: (before, proposed) => fitPages.plan(before, proposed, invocation.execution?.minimumPageSize?.()),
           confirm: async (fit, before) => {
             if (decision && decision.outcome !== "fits") return decision.outcome;
             const pages = fit.growth.map(growth => ({ ...growth,
@@ -3747,7 +3778,14 @@ export class PluginHost {
   ): Promise<PluginExternalToolStatus> {
     const plugin = this.externalToolsFor(pluginId);
     const parsed = PluginExternalToolStatusRequestSchema.parse(request);
-    return PluginExternalToolStatusSchema.parse(await this.externalTools!.status(plugin, parsed));
+    return this.externalToolStatusForApi(pluginId, await this.externalTools!.status(plugin, parsed));
+  }
+
+  private externalToolStatusForApi(pluginId: string, value: unknown): PluginExternalToolStatus {
+    const status = PluginExternalToolStatusSchema.parse(value);
+    if (supportsPluginModelCatalog(this.requireRegisteredPlugin(pluginId).manifest.apiVersion)) return status;
+    const { models: _models, ...legacy } = status;
+    return legacy;
   }
 
   private async externalToolInstallForPlugin(
@@ -3762,7 +3800,7 @@ export class PluginHost {
         `Plugin "${pluginId}" may call tools.install only while one of its own commands is executing.`
       );
     }
-    return PluginExternalToolStatusSchema.parse(await this.whileCommandRuns(invocationToken,
+    return this.externalToolStatusForApi(pluginId, await this.whileCommandRuns(invocationToken,
       signal => this.externalTools!.install(plugin, parsed, signal)));
   }
 
@@ -3813,6 +3851,10 @@ export class PluginHost {
       throw issue ? invalidAttachments("Pass at most 10 different attachment ids, as the command's input gave them.") : result.error;
     }
     const parsed = result.data;
+    if ((parsed.effort === "xhigh" || parsed.effort === "max") &&
+        !supportsPluginExtendedEfforts(this.requireRegisteredPlugin(pluginId).manifest.apiVersion)) {
+      throw new PluginHostError(`Effort "${parsed.effort}" requires plugin API 0.1.33.`);
+    }
     if (parsed.attachmentIds?.length) {
       const invocation = invocationToken && this.#activeCommandInvocations.get(invocationToken);
       const given = invocation && invocation.pluginId === pluginId ? invocation.attachmentIds : undefined;

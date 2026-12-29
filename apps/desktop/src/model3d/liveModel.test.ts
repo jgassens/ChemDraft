@@ -1245,19 +1245,19 @@ describe("the box stays on the page", () => {
 });
 
 describe("a record shown but not changed", () => {
-  async function displayOnly() {
+  async function displayOnly(show: "3d" | "both" = "3d", options: Setup = {}) {
     const t = setup();
-    const record = await opened(t);
+    const record = await opened(t, show);
     const odd = {
       ...structuredClone(record), atoms: [...record.atoms, { element: "C", parent: 0 }],
       bonds: [...record.bonds, [0, record.atoms.length, "single"]], coords3d: [...record.coords3d, 1, 1, 1]
     } as Model3dRecordV1;
     const molecule = withModel3d(alanine, odd);
     expect(readModel3d(molecule).status).toBe("current");
-    const shown = setup({ molecule });
+    const shown = setup({ ...options, molecule });
     shown.time.frame();
     expect(shown.owner.statuses.at(-1)).toContain("can be shown but not changed");
-    expect(shown.live.state()).toMatchObject({ phase: "rest", show: "3d" });
+    expect(shown.live.state()).toMatchObject({ phase: "rest", show });
     return { shown, odd };
   }
 
@@ -1288,6 +1288,28 @@ describe("a record shown but not changed", () => {
     expect(label).toBe("Update 3D model");
     expect(record.atoms.every(atom => atom.id !== undefined || atom.element === "H")).toBe(true);
     expect(record.show).toBe("3d");
+  });
+
+  it.each(["3d", "both"] as const)("a failed renewal draws the stored %s picture again", LIMIT, async show => {
+    let answer = () => undefined as void;
+    const waiting = new Promise<void>(resolve => { answer = resolve; });
+    const { shown } = await displayOnly(show, { firstShape: async () => {
+      await waiting;
+      return { status: "unavailable", reason: "no conformer" };
+    } });
+    const drawn = shown.drawing.pictures.length;
+    const cleared = shown.drawing.cleared();
+    expect(shown.drawing.last()?.model.length).toBeGreaterThan(0);
+    shown.live.renew();
+    expect(shown.live.state().phase).toBe("preparing");
+    shown.time.frame();
+    expect(shown.drawing.cleared()).toBe(cleared + 1);
+    answer();
+    await settle();
+    shown.time.frame();
+    expect(shown.live.state()).toMatchObject({ phase: "rest", show });
+    expect(shown.drawing.pictures).toHaveLength(drawn + 1);
+    expect(shown.drawing.last()?.model.length).toBeGreaterThan(0);
   });
 
   it("a renewal given up for 2D shows the drawing, and the stored record says so", LIMIT, async () => {

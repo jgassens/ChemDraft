@@ -1,7 +1,9 @@
-import { PluginCanvasOverlayHeaderSectionId, type PluginCanvasOverlayContribution, type PluginManifest, type PluginOverlayContentSection, type PluginPanelReport, type PluginPanelSection } from "@chemdraft/plugin-api";
+import { PluginCanvasOverlayHeaderSectionId, type PluginCanvasOverlayContribution, type PluginManifest, type PluginOverlayContentSection, type PluginOverlaySecondSelect, type PluginPanelReport, type PluginPanelSection } from "@chemdraft/plugin-api";
 
 export const OVERLAY_BUSY_MESSAGE = "Wait for the current request to finish, or press Stop.";
 export const OVERLAY_PROMPT_DISABLED_MESSAGE = "This prompt is unavailable. Check the controls above.";
+/** The icon's opening could not start the plugin (its opener failed). */
+export const OVERLAY_INITIALIZATION_ERROR = "The assistant could not be opened. Collapse and reopen it to try again.";
 export const ASSISTANT_STOP_COMMAND_ID = "plugin.assistant.stop";
 
 /** Allow the installed Assistant to clear its worker-side run state before host cancellation. */
@@ -16,7 +18,8 @@ export function assistantOverlayStopCommand(manifest: PluginManifest | undefined
 // The host synthesizes the internal prompt section from setContent's prompt override.
 // Public content sections never admit a second composer or plugin-supplied prompt controls.
 export type CanvasOverlayDraftRestore = { readonly text: string };
-type CanvasOverlayPrompt = Extract<PluginPanelSection, { kind: "prompt" }>;
+/** `secondSelect` exists only here: no manifest or panel report can declare one. */
+export type CanvasOverlayPrompt = Extract<PluginPanelSection, { kind: "prompt" }> & { secondSelect?: PluginOverlaySecondSelect };
 export type CanvasOverlayContentSection = PluginOverlayContentSection | CanvasOverlayPrompt;
 
 export function canvasOverlayPrompt(overlay: PluginCanvasOverlayContribution, content: readonly CanvasOverlayContentSection[]): CanvasOverlayPrompt {

@@ -308,7 +308,7 @@ impl DragThrottle {
     }
 }
 
-/// The drag state of each document window, by label.
+/// The drag state of each document window and each chat window, by label.
 #[derive(Default)]
 pub(crate) struct DocumentDragState(Mutex<Vec<(String, DragThrottle)>>);
 
@@ -438,6 +438,147 @@ where
             eprintln!("Could not end a file drag on the document window: {error}");
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// A plugin's chat window (plugin_overlay_window.rs). Files dropped anywhere on it are added to its
+// request, but the chat's page never sees a path: the paths, and the drag's phase, go to the document
+// window only, which keeps the request's files (overlayWindowBridge.ts). The chat's label is stamped
+// here from the window the event came from, never taken from a page. tauri-plugin-fs adds dropped paths
+// to its app-wide scope on the `RunEvent` for any window, this one included, before window listeners
+// run, so the document can read them. The whole window is the target: no position is sent.
+
+/// A drop on a chat window, for the document window: `{ sourceLabel, paths }`.
+pub(crate) const CHAT_FILE_DROP_EVENT: &str = "chemdraft://plugin-overlay-file-drop";
+
+/// A file drag over a chat window, for the document window: `{ sourceLabel, phase }`, never paths.
+pub(crate) const CHAT_FILE_DRAG_EVENT: &str = "chemdraft://plugin-overlay-file-drag";
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatFileDropPayload {
+    pub source_label: String,
+    pub paths: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatFileDragPayload {
+    pub source_label: String,
+    pub phase: DragPhase,
+}
+
+/// The script that hands one chat event to the document window's page, and to no other page: it is
+/// evaluated in that webview only, as a DOM event (the way the document's own publications reach a
+/// chat window). None unless `label` is a chat window's.
+pub(crate) fn chat_event_script(
+    label: &str,
+    event: &str,
+    payload: &impl Serialize,
+) -> Option<String> {
+    if !crate::is_plugin_overlay_window_label(label) {
+        return None;
+    }
+    let event = serde_json::to_string(event).ok()?;
+    let payload = serde_json::to_string(&serde_json::to_string(payload).ok()?).ok()?;
+    Some(format!(
+        "window.dispatchEvent(new CustomEvent({event}, {{ detail: JSON.parse({payload}) }}));"
+    ))
+}
+
+/// The drop script for `label`'s paths. None for any window but a chat window.
+pub(crate) fn chat_drop_script(label: &str, paths: &[PathBuf]) -> Option<String> {
+    let payload = ChatFileDropPayload {
+        source_label: label.to_owned(),
+        paths: paths.to_vec(),
+    };
+    chat_event_script(label, CHAT_FILE_DROP_EVENT, &payload)
+}
+
+/// The drag script for `label`'s phase. None for any window but a chat window.
+pub(crate) fn chat_drag_script(label: &str, phase: DragPhase) -> Option<String> {
+    let payload = ChatFileDragPayload {
+        source_label: label.to_owned(),
+        phase,
+    };
+    chat_event_script(label, CHAT_FILE_DRAG_EVENT, &payload)
+}
+
+/// Evaluates `script` in the document window's page.
+fn send_to_document<R: tauri::Runtime>(app: &tauri::AppHandle<R>, script: Option<String>) {
+    use tauri::Manager;
+
+    let Some(script) = script else {
+        return;
+    };
+    let Some(document) = app.get_webview_window(crate::MAIN_WINDOW_LABEL) else {
+        return;
+    };
+    if let Err(error) = document.eval(script) {
+        eprintln!("Could not send a chat window's file drop to the document window: {error}");
+    }
+}
+
+/// A file drag's enter, leave or drop on a chat window, from the Builder's window-event handler. Its
+/// moves are not needed (the whole window takes the drop), which also leaves out Windows' moves of a
+/// later drag without files.
+pub(crate) fn on_chat_drag<R: tauri::Runtime>(
+    window: &tauri::Window<R>,
+    event: &tauri::DragDropEvent,
+) {
+    use tauri::{DragDropEvent, Manager};
+
+    let label = window.label();
+    if !crate::is_plugin_overlay_window_label(label) {
+        return;
+    }
+    match event {
+        DragDropEvent::Enter { paths, position } => {
+            let Some(state) = window.try_state::<DocumentDragState>() else {
+                return;
+            };
+            let step = state.with(label, |drag| {
+                drag.enter(paths, (position.x, position.y), Instant::now())
+            });
+            if matches!(step, DragOverStep::Send(_)) {
+                send_to_document(
+                    window.app_handle(),
+                    chat_drag_script(label, DragPhase::Over),
+                );
+            }
+        }
+        DragDropEvent::Drop { paths, .. } => {
+            send_to_document(window.app_handle(), chat_drop_script(label, paths));
+            end_chat_drag(window.app_handle(), label, DragThrottle::end);
+        }
+        DragDropEvent::Leave => end_chat_drag(window.app_handle(), label, DragThrottle::end),
+        _ => {}
+    }
+}
+
+/// Ends the drag look of a chat window if its drag is open.
+fn end_chat_drag<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    label: &str,
+    end: fn(&mut DragThrottle) -> bool,
+) {
+    use tauri::Manager;
+
+    let Some(state) = app.try_state::<DocumentDragState>() else {
+        return;
+    };
+    if state.with(label, end) {
+        send_to_document(app, chat_drag_script(label, DragPhase::End));
+    }
+}
+
+/// Ordinary pointer input on a chat window's page: its drag has ended. Linux only
+/// (`linux_file_drop.rs`), where a drag's leave may never come.
+#[cfg(target_os = "linux")]
+pub(crate) fn close_chat_drag<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
+    use tauri::Manager;
+
+    end_chat_drag(webview.app_handle(), webview.label(), DragThrottle::close);
 }
 
 /// The geometry is read live for each `over` actually sent (a handful of AppKit getters); a held
@@ -948,6 +1089,127 @@ mod tests {
         for event in [DOCUMENT_FILE_DROP_EVENT, DOCUMENT_FILE_DRAG_EVENT] {
             assert!(page.contains(&format!("= \"{event}\";")), "{event}");
         }
+    }
+
+    const CHAT: &str = "plugin-panel-v1o61x63686174";
+
+    /// The detail the document's page receives from a chat event script.
+    fn script_detail(script: &str, event: &str) -> serde_json::Value {
+        let prefix = format!(
+            "window.dispatchEvent(new CustomEvent({}, {{ detail: JSON.parse(",
+            serde_json::to_string(event).unwrap()
+        );
+        let inner = script
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(") }));"))
+            .expect("a DOM event dispatched in the page");
+        let text: String = serde_json::from_str(inner).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn a_chat_drop_goes_to_the_document_with_its_label() {
+        let paths = vec![
+            PathBuf::from("/Users/me/mol \"one\".png"),
+            PathBuf::from("/tmp/</script>.pdf"),
+        ];
+        let script = chat_drop_script(CHAT, &paths).expect("a chat window's drop");
+        assert_eq!(
+            script_detail(&script, CHAT_FILE_DROP_EVENT),
+            serde_json::json!({
+                "sourceLabel": CHAT,
+                "paths": ["/Users/me/mol \"one\".png", "/tmp/</script>.pdf"]
+            })
+        );
+        let over = chat_drag_script(CHAT, DragPhase::Over).unwrap();
+        assert_eq!(
+            script_detail(&over, CHAT_FILE_DRAG_EVENT),
+            serde_json::json!({ "sourceLabel": CHAT, "phase": "over" })
+        );
+        let end = chat_drag_script(CHAT, DragPhase::End).unwrap();
+        assert_eq!(
+            script_detail(&end, CHAT_FILE_DRAG_EVENT),
+            serde_json::json!({ "sourceLabel": CHAT, "phase": "end" })
+        );
+        // A drag carries no path.
+        assert!(!over.contains("/Users") && !end.contains("/Users"));
+    }
+
+    #[test]
+    fn only_a_chat_window_sends_drops_to_the_document() {
+        let paths = vec![PathBuf::from("/Users/me/mol.png")];
+        for label in [
+            "main",
+            "plugin-panel-v1x61x62",
+            "plugin-panel-v1o",
+            "toolset-default",
+            "dialog-x",
+        ] {
+            assert!(chat_drop_script(label, &paths).is_none(), "{label}");
+            assert!(
+                chat_drag_script(label, DragPhase::Over).is_none(),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_chat_drop_is_evaluated_in_the_document_window_only_and_never_reaches_the_chat() {
+        let source = squashed(include_str!("file_drop.rs"));
+        let code = source.split("#[cfg(test)]").next().unwrap();
+        let send = code
+            .split("fn send_to_document<R: tauri::Runtime>(")
+            .nth(1)
+            .unwrap()
+            .split("pub(crate) fn on_chat_drag<R: tauri::Runtime>(")
+            .next()
+            .unwrap();
+        assert!(send.contains("app.get_webview_window(crate::MAIN_WINDOW_LABEL)"));
+        assert!(send.contains("document.eval(script)"));
+        let chat = code
+            .split("pub(crate) fn on_chat_drag<R: tauri::Runtime>(")
+            .nth(1)
+            .unwrap()
+            .split("/// The geometry is read live")
+            .next()
+            .unwrap();
+        // Nothing of the chat's goes out by an event any page could hear, nor to its own page.
+        for leak in ["emit", "window.eval", "webview.eval"] {
+            assert!(!chat.contains(leak), "on_chat_drag uses {leak}");
+        }
+        assert!(chat.contains("chat_drop_script(label, paths)"));
+        assert!(chat.contains("let label = window.label();"));
+        // lib.rs hands chat windows' drag events here, outside the document window's branch.
+        let lib = squashed(include_str!("lib.rs"));
+        let handler = window_event_handler(&lib);
+        let arm = "if let WindowEvent::DragDrop(drag) = event { if is_plugin_overlay_window_label(window.label()) { file_drop::on_chat_drag(window, drag); } }";
+        assert_eq!(handler.matches(arm).count(), 1);
+        assert_eq!(lib.matches("file_drop::on_chat_drag(").count(), 1);
+        let main_end = handler.find("_ => {} } return; }").unwrap();
+        assert!(handler.find(arm).unwrap() > main_end);
+        // The page listens for the same event names.
+        let bridge = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../src/plugins/overlayWindowBridge.ts"
+        ));
+        for event in [CHAT_FILE_DROP_EVENT, CHAT_FILE_DRAG_EVENT] {
+            assert!(bridge.contains(&format!("= \"{event}\";")), "{event}");
+        }
+    }
+
+    #[test]
+    fn a_chat_window_drag_has_its_own_state_and_ends_once() {
+        let start = Instant::now();
+        let state = DocumentDragState::default();
+        assert_eq!(
+            state.with(CHAT, |drag| drag.enter(&file(), (0.0, 0.0), start)),
+            DragOverStep::Send((0.0, 0.0))
+        );
+        // The document window's drag is a different one.
+        assert!(!state.with("main", DragThrottle::end));
+        // Pointer input (Linux) or the leave ends it once.
+        assert!(state.with(CHAT, DragThrottle::close));
+        assert!(!state.with(CHAT, DragThrottle::end));
     }
 
     /// The inset rule (`automatic_inset`) assumes the document window's own title bar: no

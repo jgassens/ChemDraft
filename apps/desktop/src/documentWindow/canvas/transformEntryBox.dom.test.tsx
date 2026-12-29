@@ -10,6 +10,7 @@ import type { ChemDraftDocument } from "@chemdraft/chem-core";
 import type { ObjectResizeInputState, RotationInputState } from "../types/gestureStateTypes";
 import { ObjectResizeInputPopover, RotationInputPopover } from "./transformControls";
 import { endTransformEntriesBeforeWindowOpens, registerTransformEntryEnder } from "../../transformEntryHold";
+import { tauriOverlayHostTransport } from "../../plugins/overlayWindowBridge";
 
 const native = vi.hoisted(() => ({
   tauri: true,
@@ -558,6 +559,60 @@ describe("the rotate and stretch boxes in the page", () => {
       stop();
       expect(order).toEqual(["hide", "box ends", "windows back", "window opens"]);
       expect(restores()).toBe(1);
+    });
+
+    // The chat window's open, with a real box and the real open call (not a mocked hold).
+    const chatOpen = () => tauriOverlayHostTransport().open({ pluginId: "org.example.a", overlayId: "overlay.a.chat" }, "Assistant", true, false);
+    const expectOneChatOpen = () => {
+      expect(calls("open_plugin_overlay_window")).toEqual([[
+        "open_plugin_overlay_window",
+        { pluginId: "org.example.a", overlayId: "overlay.a.chat", title: "Assistant", focus: true, fromPlugin: false }
+      ]]);
+    };
+
+    it("the chat window's open ends a box nothing covers first, and hides nothing", async () => {
+      native.coverage = () => reading([]);
+      const order: string[] = [];
+      native.invoke.mockImplementation(async (command: string) => {
+        if (command === "document_canvas_occlusion") return reading([]);
+        if (command === "open_plugin_overlay_window") order.push("chat opens");
+        return undefined;
+      });
+      await mount(createElement(Box, { kind: "rotate", input: rotationInput() }));
+      await flush();
+      expect(hides()).toBe(0);
+      let gone: Promise<void> | undefined;
+      const stop = registerTransformEntryEnder(() => { order.push("box ends"); gone = unmount(); });
+      await act(async () => { await chatOpen(); await gone; });
+      stop();
+      expect(order).toEqual(["box ends", "chat opens"]);
+      expect(hides()).toBe(0);
+      expect(restores()).toBe(0);
+      expect(document.querySelector("form")).toBeNull();
+      expectOneChatOpen();
+    });
+
+    it("the chat window's open ends a box under a toolbar first and waits for the windows to be back", async () => {
+      const order: string[] = [];
+      native.invoke.mockImplementation(async (command: string, args?: { suspended?: boolean }) => {
+        if (command === "document_canvas_occlusion") return reading([toolbarOverTheBox()]);
+        if (command === "suspend_toolset_windows") {
+          if (args?.suspended) order.push("hide");
+          else { await new Promise((done) => setTimeout(done, 20)); order.push("windows back"); }
+        }
+        if (command === "open_plugin_overlay_window") order.push("chat opens");
+        return undefined;
+      });
+      await mount(createElement(Box, { kind: "rotate", input: rotationInput() }));
+      await flush();
+      let gone: Promise<void> | undefined;
+      const stop = registerTransformEntryEnder(() => { order.push("box ends"); gone = unmount(); });
+      await act(async () => { await chatOpen(); await gone; });
+      stop();
+      expect(order).toEqual(["hide", "box ends", "windows back", "chat opens"]);
+      expect(restores()).toBe(1);
+      expect(document.querySelector("form")).toBeNull();
+      expectOneChatOpen();
     });
 
     it("is quick and silent when no box is open", async () => {

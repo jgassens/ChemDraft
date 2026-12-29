@@ -19,6 +19,7 @@ const platforms = ["macos", "windows"] as const;
 
 /** One registered command per official plugin, keyed by the plugin id that owns it. */
 const OFFICIAL_COMMANDS: Record<string, string> = {
+  "org.chemdraft.assistant": "plugin.assistant.open",
   "org.chemdraft.naming.orthonym": "plugin.orthonymNaming.insertName",
   "org.chemdraft.nmr.predictor": "plugin.nmrPredictor.predict",
   "org.chemdraft.opsin.nameToStructure": NAME_TO_STRUCTURE_COMMAND_ID,

@@ -30,6 +30,8 @@ vi.mock("../window-manager/tauriEvents", async original => {
   };
   return { ...await original<typeof import("../window-manager/tauriEvents")>(), listenTauriEvent: listen, listenCurrentWindowEvent: listen };
 });
+// These tests drive the box in the page (the web build's) on the desktop runtime, so they turn the native chat
+// window off (`overlayWindows={false}`); MainWindow.overlayWindow.dom.test.tsx covers the window.
 vi.mock("../window-manager", async original => ({ ...await original<typeof import("../window-manager")>(), isDesktopRuntime: () => native.desktop }));
 vi.mock("@tauri-apps/api/core", async original => ({ ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn(async () => null) }));
 vi.mock("@tauri-apps/plugin-fs", async original => ({
@@ -90,7 +92,7 @@ const runRequest = { tool: "claude" as const, conversationId: "conversation", pr
 
 async function mount(desktop: boolean, declares = true) {
   native.desktop = desktop;
-  await act(async () => root.render(<MainWindow initialPaletteMode="hidden" initialRulersVisible={false} nativePalette={false} />));
+  await act(async () => root.render(<MainWindow overlayWindows={false} initialPaletteMode="hidden" initialRulersVisible={false} nativePalette={false} />));
   await act(async () => native.runtime!.registerPlugin({ id: pluginId, name: "Chat", version: "0.1.0", apiVersion: "^0.1.10", entry: "test.js",
     permissions: ["ui.canvas", "assistant.run", "native.execute"], contributes: {
       commands: [{ id: commandId, title: "Send" }],

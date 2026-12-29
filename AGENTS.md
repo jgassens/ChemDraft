@@ -112,7 +112,7 @@ A plugin imports **only `@chemdraft/plugin-api`** (plus ordinary npm packages), 
 menus, panels, toolbar buttons, inspectors, templates, importers, exporters, analyzers, transformers,
 and recognizers.
 
-`PluginApiVersion` is `0.1.32`. API 0.1.20 added `tableStyle.autoColumnMinEm`; 0.1.21 adds
+`PluginApiVersion` is `0.1.33`. API 0.1.20 added `tableStyle.autoColumnMinEm`; 0.1.21 adds
 plugin chemistry properties and plugin assistant tools; 0.1.22 adds name-to-structure result
 source and dictionary match provenance; 0.1.23 adds native wavy single bonds;
 0.1.24 adds reaction schemes and binary CDX; 0.1.25 adds bracketed groups, 0.1.26 adds
@@ -126,7 +126,8 @@ bond style `dashed-second-line` (a double bond with one dashed line). API 0.1.31
 (order `hydrogen`), the display-only `dashed-single` style, and dative arrows (`display.dativeArrow`).
 API 0.1.32 adds canvas overlay header actions, a live prompt select, hint and placeholder, overlay
 cards, list-layout overlay actions, and files in an overlay request (the host keeps them; a plugin sees
-names, kinds and sizes only).
+names, kinds and sizes only). API 0.1.33 adds a second overlay prompt list (`secondSelect`), the `xhigh`
+and `max` efforts in `tools.run`, and `models` in an installed program's `tools.status`.
 For a 0.x version the minor is the compatibility boundary, so additive
 methods bump the patch and a plugin declares the caret version it needs. Record each bump in the
 `plugin-api` header comment and `AUTHORING.md`.
@@ -369,10 +370,13 @@ the first time and reopen where they were left, and use the shared dialog host
 toolbars stay usable beside them and a dialog can come in front of them. Simple confirmations use native message
 boxes. Existing in-viewport dialogs are being migrated; add no new ones.
 
-**Canvas overlay exception (owner rule, 2026-10-22).** One declared canvas overlay per plugin — an icon
-that expands into a prompt box with a status line, permission `ui.canvas` — is the only permitted
-in-viewport plugin surface. It is draggable, remembers its place, hides during canvas gestures and in
-exports, and takes focus only when clicked. Dialogs, palettes and panels still float as native windows.
+**Canvas overlay exception (owner rule, 2026-10-22; changed 2026-12-27).** One declared canvas overlay
+per plugin, permission `ui.canvas`: an icon that opens a prompt box with a status line. A plugin may put
+only one icon in the drawing area. On the desktop, clicking it opens the prompt box as its own window,
+which can leave the document window, also to another screen, and stays open while you draw. The web
+version keeps the box in the page. The icon, and in the web version the box, is draggable, remembers its
+place, hides during canvas gestures and in exports, and takes focus only when clicked. Dialogs, palettes
+and panels still float as native windows.
 
 **Number boxes exception (owner rule, 2026-12-23).** The rotate and stretch number boxes stay in the
 page, with their typing in it (a second native window lost keys and pastes). While one is open and a

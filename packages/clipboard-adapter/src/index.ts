@@ -239,6 +239,34 @@ export function clipboardSizeRefusalMessage(item: ClipboardSkippedItem): string 
   return `Couldn't paste: clipboard flavor "${clipboardFlavorName(item.type)}" is too large (${clipboardMegabytes(item.byteLength)} MB; the limit is ${item.limitBytes / (1024 * 1024)} MB).`;
 }
 
+const pictureFlavors = new Set(["public.png", "public.tiff", "public.svg", "public.svg-image", "png", "cf_dib", "cf_dibv5"]);
+
+export function isPictureFlavor(type: string): boolean {
+  const normalized = type.trim().toLowerCase();
+  return normalized.startsWith("image/") || pictureFlavors.has(normalized);
+}
+
+/**
+ * One sentence for a size refusal, with no flavor name: `${subject} too large to paste (26 MB; the limit is 25 MB).`
+ * A refused total is the whole clipboard's size, so the sentence is about the clipboard whatever the subject.
+ */
+export function clipboardTooLargeSentence(subject: string, item: ClipboardSkippedItem): string {
+  const byteLength = item.reason === "total" ? item.totalByteLength ?? item.byteLength : item.byteLength;
+  const about = item.reason === "total" ? "What's on the clipboard is" : subject;
+  return `${about} too large to paste (${clipboardMegabytes(byteLength).replace(/\.0$/, "")} MB; the limit is ${Math.floor(item.limitBytes / (1024 * 1024))} MB).`;
+}
+
+/**
+ * One sentence for a clipboard picture the reader refused, for a surface that only attaches pictures.
+ * Native readers put a size refusal both in `skippedItems` (with its numbers) and in `skippedImageItems`
+ * (with a reason naming internal formats), so the numbers come from the first and the reason is never shown.
+ */
+export function clipboardPictureRefusalMessage(payload: ClipboardReadPayload): string | undefined {
+  const tooLarge = payload.skippedItems?.find(item => isPictureFlavor(item.type));
+  if (tooLarge) return clipboardTooLargeSentence("This picture is", tooLarge);
+  return payload.skippedImageItems?.length ? "This picture couldn't be read from the clipboard." : undefined;
+}
+
 /** Bound bytes before normalization/decoding; inspect only a bounded chemistry prefix. */
 export function guardClipboardPayload(payload: ClipboardReadPayload): ClipboardReadPayload {
   let total = 0;

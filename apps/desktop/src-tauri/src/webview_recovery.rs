@@ -64,6 +64,9 @@ pub(super) fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
                 install(webview.clone());
                 // Accepts a file drag once wry has its file list, so a quick release is not lost.
                 crate::linux_file_drop::install(webview);
+            } else if crate::is_plugin_overlay_window_label(webview.label()) {
+                // A plugin's chat window takes file drops anywhere on it, as the page does.
+                crate::linux_file_drop::install_chat(webview);
             } else {
                 // Watches crossings; native-Wayland palettes also get temporary drag pass-through.
                 crate::linux_file_drop::install_elsewhere(webview);

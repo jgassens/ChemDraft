@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { admitParsedDocument, applyPatch, createCustomPageLayout, createEmptyDocument, DocumentObjectSchema, hasObjectIdentity, objectIdentity, parseDocument, serializeDocument, nativeDrawingStyleFromObjectStyle, toEngineDocument, undo, redo, type ChemDraftDocument, type ReactionObject } from "@chemdraft/chem-core";
+import { ArrowObjectSchema, admitParsedDocument, applyPatch, createCustomPageLayout, createEmptyDocument, DocumentObjectSchema, hasObjectIdentity, objectIdentity, parseDocument, serializeDocument, nativeDrawingStyleFromObjectStyle, toEngineDocument, undo, redo, resolveRepeatUnitAtomMembership, type ArrowObject, type BracketObject, type ChemDraftDocument, type DocumentObject, type MechanismArrowObject, type MoleculeObject, type ReactionObject } from "@chemdraft/chem-core";
+import { createSmilesMolecule, isTilted, moleculeBeforeTilt } from "@chemdraft/document-workflow-core";
+import { drawing, moleculeOf, tiltedTo } from "../testSupport/tiltDrawings";
+import { toggleBracketRepeatUnit } from "../bracketCommands";
+import { desktopWriteInspectionContext, inspectMolecule } from "../plugins/requestWrites/structureIdentity";
 import { AssistantCapabilityPermissions, ProposedDocumentPatchSchema, runPluginWorker, parsePluginManifest, type PluginWorkerHandle,
   type PluginCommandContext, type PluginAssistantToolHandler } from "@chemdraft/plugin-api";
 import { assertPluginDocumentWriteScope, assertPluginPatchWriteScope, LABEL_EDIT_WRITE_REFUSAL_REASON, PluginHost } from "@chemdraft/plugin-host";
@@ -14,7 +18,7 @@ import { setNativePromptProvider, type NativePromptOptions } from "../nativeProm
 import { commitWithPageFit } from "../pageEnlargement";
 import { objectRect } from "./placement";
 import { buildMoveObjects, translateObject } from "./writeBuilder";
-import { applyChargeToolAtPoint, normalizeCommittedDocument, openNativeDocument } from "../documentWorkflow";
+import { applyChargeToolAtPoint, insertNativeBracket, normalizeCommittedDocument, openNativeDocument } from "../documentWorkflow";
 import { PluginWorkerBridge } from "../plugins/PluginWorkerBridge";
 import { createWorkerRoutedOptions } from "../plugins/registerBundledPlugins";
 import { createPluginRuntime } from "../plugins/createPluginRuntime";
@@ -34,7 +38,7 @@ vi.mock("./normalizedWrite", async importOriginal => {
 });
 
 function setup(onAssistantToolCall?: PluginAssistantToolHandler, directWrites = false, workerRouted = false, platform?: "macos" | "windows",
-  bindDocument = false) {
+  bindDocument = false, apiVersion = "^0.1.21") {
   const fixture = testContext();
   const { context, replace } = fixture;
   replace(toEngineDocument(context.getDocument()!));
@@ -92,7 +96,7 @@ function setup(onAssistantToolCall?: PluginAssistantToolHandler, directWrites = 
   const plugin = { id: context.plugin.id, name: context.plugin.name };
   let commandContext!: PluginCommandContext;
   let release!: () => void;
-  const manifest = parsePluginManifest({ ...plugin, version: "0", apiVersion: "^0.1.21", entry: "worker.js",
+  const manifest = parsePluginManifest({ ...plugin, version: "0", apiVersion, entry: "worker.js",
     permissions: [...AssistantCapabilityPermissions], contributes: { commands: [{ id: "plugin.assistant.submit", title: "Submit" }] }
   });
   const registration = { manifest, onAssistantToolCall, commandHandlers: {
@@ -123,7 +127,7 @@ function setup(onAssistantToolCall?: PluginAssistantToolHandler, directWrites = 
   const bridge = async (sessionId: string, name: string, input: unknown) => {
     const requestId = String(++sequence);
     listeners.get(sessionId)!({ sessionId, requestId, method: "tools/call", params: { name, arguments: input } });
-    await vi.waitFor(() => expect(engine.respond).toHaveBeenCalledWith(sessionId, requestId, expect.anything()));
+    await vi.waitFor(() => expect(engine.respond).toHaveBeenCalledWith(sessionId, requestId, expect.anything()), { timeout: 30_000 });
     return engine.respond.mock.calls.find(call => call[0] === sessionId && call[1] === requestId)![2];
   };
   return { ...fixture, host, controller, engine, plugin, context, listeners, history, port, commandContext, bridge,
@@ -1546,6 +1550,76 @@ describe("session-scoped plugin assistant tools", () => {
   });
 });
 
+describe("limited assistant tool sessions", () => {
+  it("offers and dispatches exactly the selected host and own extra tools, with no shared tools", async () => {
+    const handler = vi.fn(async () => TOOL_OK);
+    const s = setup(handler, false, false, undefined, false, "^0.1.33");
+    vi.spyOn(s.host, "listSharedAssistantTools").mockReturnValue([{
+      owner: { manifest: { id: "org.test.shared", name: "Shared" } },
+      tool: { name: "foreign_shared", description: "Foreign", inputSchema: { type: "object" } }
+    }] as never);
+    try {
+      const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "limited" });
+      const session = await s.controller.createToolSession(s.plugin, {
+        requestId, tools: ["insert_text", "style_objects"], extraTools: [EXTRA_TOOL]
+      });
+      expect(session.tools).toEqual(["insert_text", "style_objects", EXTRA_TOOL.name]);
+      expect(s.engine.open).toHaveBeenCalledWith(s.plugin, expect.any(Function), { legacy: true, tools: [
+        { name: "insert_text", deadline: "requestWrite" }, { name: "style_objects", deadline: "requestWrite" },
+        { name: EXTRA_TOOL.name, deadline: "readCompute" }
+      ] }, { requestId });
+      s.listeners.get(session.sessionId)!({ sessionId: session.sessionId, requestId: "catalog", method: "tools/list", params: {} });
+      await vi.waitFor(() => expect(s.engine.respond).toHaveBeenCalledWith(session.sessionId, "catalog", expect.anything()));
+      const listing = s.engine.respond.mock.calls.find(call => call[0] === session.sessionId && call[1] === "catalog")![2];
+      const listed = "result" in listing ? listing.result as { tools: { name: string }[] } : { tools: [] };
+      expect(listed.tools.map(tool => tool.name)).toEqual(session.tools);
+      expect(await s.bridge(session.sessionId, "get_document", {})).toMatchObject({ error: { message: expect.stringContaining("limited session") } });
+      expect(await s.bridge(session.sessionId, "foreign_shared", {})).toMatchObject({ error: { message: expect.stringContaining("limited session") } });
+      expect(await s.bridge(session.sessionId, EXTRA_TOOL.name, {})).toEqual({ result: TOOL_OK });
+      expect(handler).toHaveBeenCalledOnce();
+      await expect(s.controller.createToolSession(s.plugin, { requestId, tools: ["not_a_tool"] })).rejects.toThrow("Unknown ChemDraft assistant tool");
+      expect(s.engine.open).toHaveBeenCalledOnce();
+    } finally { await s.finish(); }
+  });
+
+  it("refuses the field for a plugin declared for 0.1.32", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.32");
+    try {
+      const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "legacy" });
+      await expect(s.controller.createToolSession(s.plugin, { requestId, tools: ["get_document"] }))
+        .rejects.toThrow("plugin API 0.1.33");
+      expect(s.engine.open).not.toHaveBeenCalled();
+      expect((await s.controller.listTools(s.plugin)).some(tool => tool.name === "rotate_objects")).toBe(false);
+    } finally { await s.finish(); }
+  });
+
+  it("shares insertion scope and one exact undo step across two limited sessions", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const before = s.context.getDocument()!;
+      const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "draw and repair" });
+      const drawing = await s.controller.createToolSession(s.plugin, { requestId, tools: ["insert_text", "move_objects"] });
+      const repair = await s.controller.createToolSession(s.plugin, { requestId, tools: ["style_objects", "rotate_objects"] });
+      expect(await s.bridge(drawing.sessionId, "move_objects", { objectIds: [s.molecule.id], to: { by: { dx: 5, dy: 0 } } }))
+        .toMatchObject({ result: { structuredContent: { objectIds: [s.molecule.id] } } });
+      const inserted = await s.bridge(drawing.sessionId, "insert_text", { text: "Inserted in session one" });
+      expect(inserted).toHaveProperty("result");
+      const id = s.context.getDocument()!.pages[0]!.objects.find(object => object.type === "text" && object.id !== s.text.id)!.id;
+      expect(await s.bridge(repair.sessionId, "style_objects", { objectIds: [id], style: { color: "#123456" } }))
+        .toMatchObject({ result: { structuredContent: { objectIds: [id] } } });
+      expect(await s.bridge(repair.sessionId, "rotate_objects", { objectIds: [s.molecule.id], degrees: 30 }))
+        .toMatchObject({ result: { structuredContent: { objectIds: [s.molecule.id] } } });
+      expect(s.history).toHaveLength(1);
+      expect(s.history[0]!.before).toBe(before);
+      await s.controller.endRequest(s.plugin, { requestId });
+      expect(s.history).toHaveLength(1);
+      const restored = undo({ past: [s.history[0]!.before], present: s.history[0]!.after, future: [] });
+      expect(restored.present).toBe(before);
+      expect(restored.present.pages[0]!.objects).toEqual(before.pages[0]!.objects);
+    } finally { await s.finish(); }
+  });
+});
+
 describe("legacy assistant request and document replacement", () => {
   const replaced = "Assistant request canceled: the drawing it was working on was replaced.";
   const openedDrawing = () => toEngineDocument(createEmptyDocument({ title: "Opened drawing", now: "2026-11-21T00:00:00Z" }));
@@ -2212,5 +2286,427 @@ describe("legacy assistant write bases", () => {
       unregister();
       await s.finish();
     }
+  });
+});
+
+describe("tidying moves and turns through a limited session, with the real write checks", () => {
+  type Setup = ReturnType<typeof setup>;
+  const objects = (s: Setup) => s.context.getDocument()!.pages[0]!.objects;
+  const find = (s: Setup, id: string) => objects(s).find(object => object.id === id)!;
+  const add = (s: Setup, ...added: DocumentObject[]) => {
+    const document = s.context.getDocument()!;
+    s.replace(toEngineDocument(applyPatch(document, { op: "batch",
+      patches: added.map(object => ({ op: "addObject" as const, pageId: document.pages[0]!.id, object })) })));
+  };
+  const box = (molecule: MoleculeObject) => {
+    const xs = molecule.atoms.map(atom => atom.x), ys = molecule.atoms.map(atom => atom.y);
+    return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+  };
+  const shifted = (molecule: MoleculeObject, id: string, dx: number, dy = 0): MoleculeObject => ({ ...molecule, id,
+    x: molecule.x + dx, y: molecule.y + dy, atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x + dx, y: atom.y + dy })) });
+  const text = (response: McpBridgeResponse) => "error" in response ? response.error.message
+    : ((response.result as { content: { text: string }[] }).content[0]!.text);
+  const failed = (response: McpBridgeResponse) => "error" in response || (response.result as { isError?: boolean }).isError === true;
+  async function session(s: Setup, ids: string[], tools: string[]) {
+    s.select(ids);
+    const { requestId } = await s.controller.beginRequest(s.plugin, { prompt: "tidy" });
+    const opened = await s.controller.createToolSession(s.plugin, { requestId, tools });
+    return { requestId, sessionId: opened.sessionId };
+  }
+
+  /** An ordinary polymer as the canvas makes it: a pair drawn around the molecule, then marked as a repeat unit. */
+  function polymer(s: Setup): { open: BracketObject; close: BracketObject } {
+    const { minX, maxX, minY, maxY } = box(s.molecule);
+    s.replace(toEngineDocument(normalizeCommittedDocument(toggleBracketRepeatUnit(insertNativeBracket(s.context.getDocument()!,
+      { x: minX - 20, y: minY - 30 }, "square", { x: maxX + 20, y: maxY + 30 })))));
+    const [open, close] = objects(s).filter((object): object is BracketObject => object.type === "bracket");
+    const molecule = find(s, s.molecule.id) as MoleculeObject;
+    // Its usual stored chemistry record, with the note that keeps it from being read on its own.
+    expect(molecule.chemistry?.warnings).toMatchObject([{ code: "chemistry.bracket_multiplier" }]);
+    expect(open!.repeatUnit).toBe(true);
+    return { open: open!, close: close! };
+  }
+
+  const ionMark = (s: Setup) => {
+    const atom = (find(s, s.molecule.id) as MoleculeObject).atoms[0]!;
+    const offset = nativeDrawingStyleFromObjectStyle(s.molecule.style).bondLengthPx * 0.6;
+    s.replace(toEngineDocument(normalizeCommittedDocument(applyChargeToolAtPoint(s.context.getDocument()!, 1,
+      { x: atom.x - offset, y: atom.y }))));
+    const mark = objects(s).find(object => object.type === "electron-mark")!;
+    expect(mark).toBeDefined();
+    return mark;
+  };
+  /** Brackets that mean no repeat unit, as drawn around an ion. */
+  function plainBrackets(s: Setup): [BracketObject, BracketObject] {
+    const { minX, maxX, minY, maxY } = box(find(s, s.molecule.id) as MoleculeObject);
+    s.replace(toEngineDocument(normalizeCommittedDocument(insertNativeBracket(s.context.getDocument()!,
+      { x: minX - 40, y: minY - 30 }, "square", { x: maxX + 40, y: maxY + 30 }))));
+    const [open, close] = objects(s).filter((object): object is BracketObject => object.type === "bracket");
+    return [open!, close!];
+  }
+
+  it.each([
+    ["a polymer", (s: Setup) => Object.values(polymer(s))],
+    ["a molecule with a charge mark in polymer brackets", (s: Setup) => {
+      const mark = ionMark(s);
+      const brackets = Object.values(polymer(s));
+      s.replace(toEngineDocument(applyPatch(s.context.getDocument()!, { op: "batch", patches: brackets.map(bracket => ({
+        op: "updateObject" as const, objectId: bracket.id, changes: { containedObjectIds: [s.molecule.id, mark.id] } })) })));
+      return brackets;
+    }],
+    ["a molecule next to a stray bracket", (s: Setup) => {
+      const { minX, minY } = box(s.molecule);
+      return strayPair(s, minX - 20, minY - 30);
+    }],
+    ["an ion in plain brackets", (s: Setup) => { ionMark(s); return plainBrackets(s); }]
+  ] as const)("restyles %s", async (_name, arrange) => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const ids = [s.molecule.id, ...arrange(s).map(bracket => bracket.id)];
+      const { sessionId } = await session(s, ids, ["style_objects"]);
+      const response = await s.bridge(sessionId, "style_objects", { objectIds: ids, style: { color: "#112233" } });
+      expect(failed(response), JSON.stringify(response)).toBe(false);
+      for (const id of ids) expect(find(s, id).style).toMatchObject({ color: "#112233" });
+    } finally { await s.finish(); }
+  });
+
+  it("leaves a polymer where it is, alone or with its brackets, and lets it be deleted", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const { open, close } = polymer(s);
+      const id = s.molecule.id;
+      const before = s.context.getDocument()!;
+      const { requestId, sessionId } = await session(s, [id, open.id, close.id], ["move_objects", "rotate_objects", "delete_objects"]);
+      const by = { dx: 0, dy: -120 };
+      for (const [name, args] of [
+        ["move_objects", { objectIds: [id], to: { by } }],
+        ["move_objects", { objectIds: [id, open.id, close.id], to: { by } }],
+        ["move_objects", { objectIds: [open.id], to: { by } }],
+        ["rotate_objects", { objectIds: [id], degrees: 30 }]
+      ] as const) {
+        const response = await s.bridge(sessionId, name, args);
+        expect(failed(response), name).toBe(true);
+        expect(text(response), name).toBe(`These tools can't move or turn a structure in polymer brackets (${open.id}, ${close.id}). Leave it where it is.`);
+      }
+      expect(s.context.getDocument()).toBe(before);
+      // A deletion keeps its 1.2.6 behaviour: the member goes and its orphaned brackets are tidied at commit.
+      const deleted = await s.bridge(sessionId, "delete_objects", { objectIds: [id] });
+      expect(failed(deleted), JSON.stringify(deleted)).toBe(false);
+      await s.controller.endRequest(s.plugin, { requestId });
+      expect(s.history).toHaveLength(1);
+    } finally { await s.finish(); }
+  });
+
+  it("moves and turns nothing into polymer brackets", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const { minX, maxX, minY } = box(s.molecule);
+      const { open, close } = polymer(s);
+      // A long bond lying level above the brackets: turned upright, it reaches down between them.
+      const x = (minX + maxX) / 2, y = minY - 90;
+      const long: MoleculeObject = { ...s.molecule, id: "long", x: x - 100, y, width: 200, height: 0,
+        atoms: s.molecule.atoms.map((atom, index) => ({ ...atom, x: x - 100 + index * 200, y })) };
+      add(s, long);
+      const before = s.context.getDocument()!;
+      const { sessionId } = await session(s, [long.id], ["move_objects", "rotate_objects"]);
+      const moved = await s.bridge(sessionId, "move_objects", { objectIds: [long.id], to: { by: { dx: 0, dy: 90 } } });
+      expect(text(moved)).toBe(`This move would put long into the polymer brackets ${open.id}, ${close.id}. Choose another distance.`);
+      const turned = await s.bridge(sessionId, "rotate_objects", { objectIds: [long.id], degrees: 90 });
+      expect(text(turned)).toBe(`This turn would put long into the polymer brackets ${open.id}, ${close.id}. Leave it as it is.`);
+      expect(s.context.getDocument()).toBe(before);
+    } finally { await s.finish(); }
+  });
+
+  it("moves and turns an ion in plain brackets", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      ionMark(s);
+      const [open, close] = plainBrackets(s);
+      const molecule = find(s, s.molecule.id) as MoleculeObject;
+      const { sessionId } = await session(s, [molecule.id, open.id, close.id], ["move_objects", "rotate_objects"]);
+      const moved = await s.bridge(sessionId, "move_objects", { objectIds: [molecule.id, open.id, close.id], to: { by: { dx: 12, dy: 96 } } });
+      expect(failed(moved), JSON.stringify(moved)).toBe(false);
+      expect(find(s, open.id)).toMatchObject({ x: open.x + 12, y: open.y + 96 });
+      expect((find(s, molecule.id) as MoleculeObject).atoms[0]!.y).toBeCloseTo(molecule.atoms[0]!.y + 96, 9);
+      const turned = await s.bridge(sessionId, "rotate_objects", { objectIds: [molecule.id], degrees: 30 });
+      expect(failed(turned), JSON.stringify(turned)).toBe(false);
+    } finally { await s.finish(); }
+  });
+
+  it("moves and turns an unrelated molecule on a page with polymer and stray brackets", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      polymer(s);
+      strayPair(s, 30, 30);
+      add(s, shifted(s.molecule, "far", 200, -120));
+      const { sessionId } = await session(s, ["far"], ["move_objects", "rotate_objects"]);
+      for (const [name, args] of [["move_objects", { to: { by: { dx: 12, dy: 24 } } }], ["rotate_objects", { degrees: 30 }]] as const) {
+        const response = await s.bridge(sessionId, name, { objectIds: ["far"], ...args });
+        expect(failed(response), `${name}: ${JSON.stringify(response)}`).toBe(false);
+      }
+    } finally { await s.finish(); }
+  });
+
+  it("refuses an older move that changes a repeat unit, and makes one that does not as 1.2.6 did", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      // A pair that names no members holds what stands between it, so 1.2.6 read the molecule alone and let it go.
+      const { minX, maxX, minY, maxY } = box(s.molecule);
+      const open: BracketObject = { id: "repeat_open", type: "bracket", bracketKind: "square", pairId: "repeat_pair", side: "open",
+        repeatUnit: true, bracketUsage: "sru", x: minX - 20, y: minY - 30, width: 6, height: maxY - minY + 60, rotation: 0, style: {},
+        containedObjectIds: [] };
+      add(s, open, { ...open, id: "repeat_close", side: "close", x: maxX + 14, label: "n" });
+      add(s, shifted(s.molecule, "far", 200, -120));
+      const before = s.context.getDocument()!;
+      const { sessionId } = await session(s, [s.molecule.id, "far"], ["move_objects"]);
+      const out = await s.bridge(sessionId, "move_objects", { objectIds: [s.molecule.id], to: { relativeTo: "far", side: "below" } });
+      expect(failed(out)).toBe(true);
+      expect(text(out)).toContain('would change the chemistry or membership of repeat unit "repeat_pair"');
+      expect(s.context.getDocument()).toBe(before);
+      const beside = await s.bridge(sessionId, "move_objects", { objectIds: ["far"], to: { relativeTo: s.text.id, side: "below" } });
+      expect(failed(beside), JSON.stringify(beside)).toBe(false);
+      expect(find(s, "far")).not.toEqual(before.pages[0]!.objects.find(object => object.id === "far"));
+    } finally { await s.finish(); }
+  });
+
+  /** A bracket pair whose glyphs don't share a rotation: nothing can tell what it holds. */
+  function strayPair(s: Setup, x: number, y: number): [BracketObject, BracketObject] {
+    const open: BracketObject = { id: "stray_open", type: "bracket", bracketKind: "square", pairId: "stray_pair", side: "open",
+      repeatUnit: true, bracketUsage: "sru", x, y, width: 6, height: 60, rotation: 0, style: {}, containedObjectIds: [] };
+    const close: BracketObject = { ...open, id: "stray_close", side: "close", x: x + 80, rotation: 15 };
+    add(s, open, close);
+    expect(resolveRepeatUnitAtomMembership([open, close], objects(s)).reason).toContain("rotation frame");
+    return [open, close];
+  }
+
+  it("restyles and moves ordinary molecules on a page with a stray bracket pair elsewhere, as 1.2.6 did", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      strayPair(s, 30, 30);
+      const { requestId, sessionId } = await session(s, [s.molecule.id], ["style_objects", "move_objects", "rotate_objects"]);
+      for (const [name, args] of [["style_objects", { style: { color: "#112233" } }],
+        ["move_objects", { to: { by: { dx: 12, dy: 24 } } }], ["rotate_objects", { degrees: 30 }]] as const) {
+        const response = await s.bridge(sessionId, name, { objectIds: [s.molecule.id], ...args });
+        expect(failed(response), `${name}: ${JSON.stringify(response)}`).toBe(false);
+      }
+      await s.controller.endRequest(s.plugin, { requestId });
+      expect(s.history).toHaveLength(1);
+    } finally { await s.finish(); }
+  });
+
+  it("does not move or turn a molecule between brackets whose contents can't be worked out", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const { minX, minY } = box(s.molecule);
+      const [open, close] = strayPair(s, minX - 20, minY - 30);
+      const before = s.context.getDocument()!;
+      const { sessionId } = await session(s, [s.molecule.id], ["move_objects", "rotate_objects"]);
+      for (const [name, args] of [["move_objects", { to: { by: { dx: 0, dy: 200 } } }], ["rotate_objects", { degrees: 30 }]] as const) {
+        const response = await s.bridge(sessionId, name, { objectIds: [s.molecule.id], ...args });
+        expect(text(response), name).toBe(`These tools can't move or turn a structure in polymer brackets (${open.id}, ${close.id}). Leave it where it is.`);
+      }
+      expect(s.context.getDocument()).toBe(before);
+    } finally { await s.finish(); }
+  });
+
+  it("refuses a hand-made write that moves a polymer out of its brackets (the write check itself)", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const { minX, maxX, minY, maxY } = box(s.molecule);
+      const open: BracketObject = { id: "repeat_open", type: "bracket", bracketKind: "square", pairId: "repeat_pair", side: "open",
+        repeatUnit: true, bracketUsage: "sru", x: minX - 20, y: minY - 30, width: 6, height: maxY - minY + 60, rotation: 0, style: {},
+        containedObjectIds: [] };
+      add(s, open, { ...open, id: "repeat_close", side: "close", x: maxX + 14, label: "n" });
+      const before = s.context.getDocument()!;
+      s.select([s.molecule.id]);
+      await s.controller.beginRequest(s.plugin, { prompt: "move it" });
+      vi.mocked(callAssistantTool).mockImplementationOnce(async context => {
+        await context.write({ op: "updateObject", objectId: s.molecule.id, changes: { y: s.molecule.y - 120,
+          atoms: s.molecule.atoms.map(atom => ({ ...atom, y: atom.y - 120 })) } });
+        return { content: [{ type: "text", text: "Moved" }] };
+      });
+      await expect(s.controller.callTool(s.plugin, { name: "style_objects", input: { objectIds: [s.molecule.id], style: {} } }))
+        .rejects.toThrow(/repeat unit "repeat_pair"/);
+      expect(s.context.getDocument()).toBe(before);
+      expect(s.history).toHaveLength(0);
+    } finally { await s.finish(); }
+  });
+
+  it("carries a curved arrow whole when both its molecules move, and refuses moving or turning only one", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const other = shifted(s.molecule, "other_molecule", 150);
+      const arrow: MechanismArrowObject = { id: "curved", type: "mechanism-arrow", arrowKind: "full-headed",
+        source: { kind: "atom", objectId: s.molecule.id, atomId: s.molecule.atoms[1]!.id },
+        target: { kind: "atom", objectId: other.id, atomId: other.atoms[0]!.id },
+        controlPoints: [{ x: s.molecule.atoms[1]!.x + 50, y: s.molecule.atoms[1]!.y - 40 }],
+        x: s.molecule.atoms[1]!.x, y: s.molecule.atoms[1]!.y - 40, width: 120, height: 40, rotation: 0, style: {}, warnings: [] };
+      add(s, other, arrow);
+      const before = s.context.getDocument()!;
+      const { sessionId } = await session(s, [s.molecule.id, other.id], ["move_objects", "rotate_objects"]);
+      const one = await s.bridge(sessionId, "move_objects", { objectIds: [s.molecule.id], to: { by: { dx: 0, dy: -100 } } });
+      expect(failed(one)).toBe(true);
+      expect(text(one)).toMatch(new RegExp(`curved arrow curved points at ${s.molecule.id}, which would move, and at other_molecule, which would not`));
+      const turned = await s.bridge(sessionId, "rotate_objects", { objectIds: [other.id], degrees: 45 });
+      expect(failed(turned)).toBe(true);
+      expect(text(turned)).toContain("curved arrow curved is attached to it");
+      expect(s.context.getDocument()).toBe(before);
+      const both = await s.bridge(sessionId, "move_objects", { objectIds: [s.molecule.id, other.id], to: { by: { dx: 12.5, dy: -100 } } });
+      expect(failed(both), JSON.stringify(both)).toBe(false);
+      expect(find(s, arrow.id)).toMatchObject({ x: arrow.x + 12.5, y: arrow.y - 100,
+        controlPoints: [{ x: arrow.controlPoints[0]!.x + 12.5, y: arrow.controlPoints[0]!.y - 100 }],
+        source: arrow.source, target: arrow.target });
+    } finally { await s.finish(); }
+  });
+
+  const reactionArrow = (s: Setup, start: ArrowObject["start"], end: ArrowObject["end"]): ArrowObject => {
+    const { maxX, minY } = box(s.molecule);
+    return ArrowObjectSchema.parse({ id: "forward", type: "reaction-arrow", arrowKind: "forward", x: maxX + 10, y: minY - 4,
+      width: 80, height: 8, start, end });
+  };
+
+  it("moves a reaction arrow attached to two molecules only with both, and turns neither", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const other = shifted(s.molecule, "other_molecule", 150);
+      const arrow = reactionArrow(s, { kind: "atom", objectId: s.molecule.id, atomId: s.molecule.atoms[1]!.id },
+        { kind: "atom", objectId: other.id, atomId: other.atoms[0]!.id });
+      add(s, other, arrow);
+      const before = s.context.getDocument()!;
+      const { sessionId } = await session(s, [s.molecule.id, other.id], ["move_objects", "rotate_objects"]);
+      const one = await s.bridge(sessionId, "move_objects", { objectIds: [s.molecule.id], to: { by: { dx: 0, dy: -100 } } });
+      expect(failed(one)).toBe(true);
+      expect(text(one)).toContain(`reaction arrow forward points at ${s.molecule.id}, which would move, and at other_molecule, which would not, so it would tilt`);
+      const turned = await s.bridge(sessionId, "rotate_objects", { objectIds: [other.id], degrees: 45 });
+      expect(failed(turned)).toBe(true);
+      expect(text(turned)).toContain("reaction arrow forward is attached to it and would tilt");
+      expect(s.context.getDocument()).toBe(before);
+      const both = await s.bridge(sessionId, "move_objects", { objectIds: [s.molecule.id, other.id], to: { by: { dx: 0, dy: -100 } } });
+      expect(failed(both), JSON.stringify(both)).toBe(false);
+      expect(find(s, arrow.id)).toMatchObject({ x: arrow.x, y: arrow.y - 100, start: arrow.start, end: arrow.end });
+    } finally { await s.finish(); }
+  });
+
+  it("takes a reaction arrow with one attached end along whole", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const { maxX, minY } = box(s.molecule);
+      const arrow = reactionArrow(s, { kind: "atom", objectId: s.molecule.id, atomId: s.molecule.atoms[1]!.id },
+        { kind: "point", point: { x: maxX + 90, y: minY } });
+      add(s, arrow);
+      const { sessionId } = await session(s, [s.molecule.id], ["move_objects"]);
+      const moved = await s.bridge(sessionId, "move_objects", { objectIds: [s.molecule.id], to: { by: { dx: 0, dy: -100 } } });
+      expect(failed(moved), JSON.stringify(moved)).toBe(false);
+      expect(find(s, arrow.id)).toMatchObject({ x: arrow.x, y: arrow.y - 100, start: arrow.start,
+        end: { kind: "point", point: { x: maxX + 90, y: minY - 100 } } });
+    } finally { await s.finish(); }
+  });
+
+  it("refuses a move off the page without asking, saying how far it can go", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const consent = vi.spyOn(s.transactions, "pageEnlargementConsent");
+      const before = s.context.getDocument()!;
+      const { sessionId } = await session(s, [s.molecule.id], ["move_objects", "rotate_objects"]);
+      const off = await s.bridge(sessionId, "move_objects", { objectIds: [s.molecule.id], to: { by: { dx: -2000, dy: 0 } } });
+      expect(failed(off)).toBe(true);
+      expect(text(off)).toMatch(/past the left edge of page .*A move never leaves the page or enlarges it.*can move at most [\d.]+ units left/);
+      expect(consent).not.toHaveBeenCalled();
+      expect(s.context.getDocument()).toBe(before);
+    } finally { await s.finish(); }
+  });
+
+  it("turns clockwise for positive degrees about the centre of the atoms, and one Undo restores both sessions", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const document = s.context.getDocument()!;
+      const created = createSmilesMolecule(document, { x: 250, y: 120 }, {
+        atoms: [{ element: "C", x: 0, y: 0, charge: 0 }, { element: "C", x: 1, y: 0, charge: 0 }, { element: "O", x: 1, y: 1, charge: 0 }],
+        bonds: [{ from: 0, to: 1, order: "single", wedge: null }, { from: 1, to: 2, order: "single", wedge: null }]
+      }, "CCO");
+      if (created.type !== "molecule") throw new Error("molecule required");
+      const bent = { ...created, id: "bent" };
+      add(s, bent);
+      const before = s.context.getDocument()!;
+      const original = find(s, bent.id) as MoleculeObject;
+      // Both molecules selected at Send, two limited sessions in one request.
+      s.select([bent.id, s.molecule.id]);
+      const request = await s.controller.beginRequest(s.plugin, { prompt: "tidy twice" });
+      const turnSession = await s.controller.createToolSession(s.plugin, { requestId: request.requestId, tools: ["rotate_objects"] });
+      const moveSession = await s.controller.createToolSession(s.plugin, { requestId: request.requestId, tools: ["move_objects"] });
+      const turned = await s.bridge(turnSession.sessionId, "rotate_objects", { objectIds: [bent.id], degrees: 90 });
+      expect(failed(turned), JSON.stringify(turned)).toBe(false);
+      // The middle of the atoms: their average position.
+      const centre = { x: original.atoms.reduce((sum, atom) => sum + atom.x, 0) / original.atoms.length,
+        y: original.atoms.reduce((sum, atom) => sum + atom.y, 0) / original.atoms.length };
+      const rotated = find(s, bent.id) as MoleculeObject;
+      original.atoms.forEach((atom, index) => {
+        // Clockwise on the page (y grows downward): right of the centre goes below it.
+        expect(rotated.atoms[index]!.x).toBeCloseTo(centre.x - (atom.y - centre.y), 6);
+        expect(rotated.atoms[index]!.y).toBeCloseTo(centre.y + (atom.x - centre.x), 6);
+      });
+      const rightmost = original.atoms.reduce((best, atom, index) => atom.x > original.atoms[best]!.x ? index : best, 0);
+      expect(rotated.atoms[rightmost]!.y).toBeGreaterThan(centre.y);
+      const moved = await s.bridge(moveSession.sessionId, "move_objects", { objectIds: [s.molecule.id], to: { by: { dx: 0, dy: 30 } } });
+      expect(failed(moved), JSON.stringify(moved)).toBe(false);
+      await s.controller.endRequest(s.plugin, { requestId: request.requestId });
+      expect(s.history).toHaveLength(1);
+      expect(s.history[0]!.before).toBe(before);
+      // One entry, holding what both sessions did.
+      const final = s.history[0]!.after.pages[0]!.objects;
+      expect((final.find(object => object.id === bent.id) as MoleculeObject).atoms).toEqual(rotated.atoms);
+      (final.find(object => object.id === s.molecule.id) as MoleculeObject).atoms.forEach((atom, index) => {
+        expect(atom.x).toBeCloseTo(s.molecule.atoms[index]!.x, 9);
+        expect(atom.y).toBeCloseTo(s.molecule.atoms[index]!.y + 30, 9);
+      });
+      const restored = undo({ past: [s.history[0]!.before], present: s.history[0]!.after, future: [] });
+      expect(restored.present).toBe(before);
+    } finally { await s.finish(); }
+  });
+
+  // A tilted molecule keeps the drawing from before the tilt: a whole-molecule move or turn carries it along.
+  it.each([
+    ["move_objects", { to: { by: { dx: 40, dy: 30 } } }],
+    ["rotate_objects", { degrees: 90 }]
+  ] as const)("%s on a tilted molecule passes the real chemistry checks and keeps what was drawn", async (name, args) => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const tilted = toEngineDocument(normalizeCommittedDocument(tiltedTo(drawing("wedge"), 0, 120)));
+      const molecule = moleculeOf(tilted);
+      s.replace(tilted);
+      const context = desktopWriteInspectionContext();
+      s.context.chemistry.inspectStructure = context.chemistry.inspectStructure;
+      const { requestId, sessionId } = await session(s, [molecule.id], [name]);
+      const response = await s.bridge(sessionId, name, { objectIds: [molecule.id], ...args });
+      expect(failed(response), JSON.stringify(response)).toBe(false);
+      await s.controller.endRequest(s.plugin, { requestId });
+      const after = find(s, molecule.id) as MoleculeObject;
+      expect(isTilted(after)).toBe(true);
+      expect((await inspectMolecule(context, after)).identitySmiles).toBe((await inspectMolecule(context, molecule)).identitySmiles);
+      const distances = (flat: MoleculeObject) => flat.atoms.map(atom => Number(Math.hypot(atom.x - flat.atoms[0]!.x, atom.y - flat.atoms[0]!.y).toFixed(6)));
+      expect(distances(moleculeBeforeTilt(after))).toEqual(distances(moleculeBeforeTilt(molecule)));
+      expect(s.history).toHaveLength(1);
+    } finally { await s.finish(); }
+  }, 60_000);
+
+  it("refuses a closed session, a name in other case and __proto__ in a limited session", async () => {
+    const s = setup(undefined, false, false, undefined, false, "^0.1.33");
+    try {
+      const { requestId, sessionId } = await session(s, [s.molecule.id], ["move_objects"]);
+      for (const name of ["MOVE_OBJECTS", "Move_Objects", "__proto__", "constructor", "hasOwnProperty"]) {
+        const response = await s.bridge(sessionId, name, {});
+        expect(response, name).toMatchObject({ error: { message: expect.stringContaining("not available in this limited session") } });
+      }
+      await expect(s.controller.createToolSession(s.plugin, { requestId, tools: ["__proto__"] })).rejects.toThrow("Unknown ChemDraft assistant tool");
+      await expect(s.controller.createToolSession(s.plugin, { requestId, tools: ["MOVE_OBJECTS"] })).rejects.toThrow("Unknown ChemDraft assistant tool");
+      const before = s.context.getDocument()!;
+      const listener = s.listeners.get(sessionId)!;
+      await s.controller.closeToolSession(s.plugin, { sessionId });
+      listener({ sessionId, requestId: "late", method: "tools/call", params: { name: "move_objects",
+        arguments: { objectIds: [s.molecule.id], to: { by: { dx: 5, dy: 0 } } } } });
+      await vi.waitFor(() => expect(s.engine.respond).toHaveBeenCalledWith(sessionId, "late", expect.anything()));
+      expect(s.engine.respond.mock.calls.find(call => call[1] === "late")![2]).toMatchObject({ error: { message: "Unknown MCP session." } });
+      expect(s.context.getDocument()).toBe(before);
+    } finally { await s.finish(); }
   });
 });

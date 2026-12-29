@@ -440,6 +440,54 @@ const turnBy = (degrees: number): PointMap => {
   return (x, y) => [x * cos - y * sin, x * sin + y * cos];
 };
 
+/** Same value, whatever order the keys of its objects were written in. */
+const sameValue = (a: unknown, b: unknown): boolean => {
+  const sorted = (_key: string, value: unknown) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => byText(x, y))) : value;
+  return JSON.stringify(a, sorted) === JSON.stringify(b, sorted);
+};
+
+/**
+ * Whether `after` is the whole of tilted `before` moved or turned as one piece, as a drag or Rotate on the canvas does,
+ * with its flat drawing taken along exactly: every atom went through one turn and shift with its depth kept, the flat
+ * drawing turned by that same angle (it keeps only its shape, so its own place may differ), and the rest of the stored
+ * record is the same but for the picture key (`seen`), which follows every commit. A mirror, a stretch, an atom moved on
+ * its own, a changed graph or any other change of the record is not this.
+ */
+export function carriesFlatDrawing(before: MoleculeObject, after: MoleculeObject): boolean {
+  const from = storedRecord(before), to = storedRecord(after);
+  if (!from || !to || from.graph !== to.graph || from.joined.length > 0 || to.joined.length > 0 ||
+      from.positions.size !== to.positions.size || before.atoms.length === 0 || before.atoms.length !== after.atoms.length) return false;
+  const beforeRecord = before.compatibility!.unknown[flatDrawingKey], afterRecord = after.compatibility!.unknown[flatDrawingKey];
+  const { seen: _seen, atoms: _atoms, ...restBefore } = beforeRecord as FlatDrawing;
+  const { seen: _seenAfter, atoms: _atomsAfter, ...restAfter } = afterRecord as FlatDrawing;
+  if (!sameValue(restBefore, restAfter) || !sameValue({ ...before.compatibility, unknown: { ...before.compatibility!.unknown, [flatDrawingKey]: null } },
+    { ...after.compatibility, unknown: { ...after.compatibility!.unknown, [flatDrawingKey]: null } })) return false;
+  const atomsAfter = new Map(after.atoms.map((atom) => [atom.id, atom]));
+  if (before.atoms.some(({ id, z }) => atomsAfter.get(id)?.z !== z)) return false;
+  // The angle from the two atoms farthest apart in `before`; one atom alone has none to read.
+  const [first] = before.atoms;
+  const far = before.atoms.reduce((best, atom) => lengthOf([atom.x - first!.x, atom.y - first!.y]) > lengthOf([best.x - first!.x, best.y - first!.y]) ? atom : best, first!);
+  const firstAfter = atomsAfter.get(first!.id), farAfter = atomsAfter.get(far.id);
+  if (!firstAfter || !farAfter) return false;
+  const angle = far === first ? 0 : angleOf([farAfter.x - firstAfter.x, farAfter.y - firstAfter.y]) - angleOf([far.x - first!.x, far.y - first!.y]);
+  const turn = turnBy(angle * 180 / Math.PI);
+  let magnitude = 1;
+  for (const atom of [...before.atoms, ...after.atoms]) magnitude = Math.max(magnitude, Math.abs(atom.x), Math.abs(atom.y));
+  for (const points of [from.positions, to.positions]) for (const [x, y] of points.values()) magnitude = Math.max(magnitude, Math.abs(x), Math.abs(y));
+  // Rounding of the turn itself, nothing a drawing could be changed by: far below SAME_PLACE_PX.
+  const tolerance = 1e-9 * magnitude;
+  const rigid = (pairs: readonly (readonly [Point, Point])[]): boolean => {
+    const [start] = pairs;
+    if (!start) return true;
+    const shift = minus(start[1], turn(...start[0]));
+    return pairs.every(([was, now]) => lengthOf(minus(now, plus(turn(...was), shift))) <= tolerance);
+  };
+  const atomPairs = before.atoms.map(({ id, x, y }) => [[x, y], [atomsAfter.get(id)!.x, atomsAfter.get(id)!.y]] as const);
+  const recordPairs = [...from.positions].map(([id, point]) => to.positions.has(id) ? [point, to.positions.get(id)!] as const : undefined);
+  return recordPairs.every((pair) => pair !== undefined) && rigid(atomPairs) && rigid(recordPairs as (readonly [Point, Point])[]);
+}
+
 /** What an operation on the whole molecule did to the page: a turn, a mirror, or a change of size. */
 export type WholeMoleculeMotion =
   | { readonly turnDegrees: number }
