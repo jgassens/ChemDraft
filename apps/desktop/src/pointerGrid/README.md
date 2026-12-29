@@ -25,7 +25,7 @@ Besides the answers each record holds the **event surface** the pointer reaches 
 `arrow-shaft`, `arrow-shaft-cap`, `arrow-head`, `page`), the text, arrow or mark in front, the joint at a visible part,
 and, when a press made something new or did nothing, the reason the app's status line gave.
 
-Points are *targeted* (atom centres, bond middles and visible pieces, every label run, digit and sign, just inside and
+Points are *targeted* (atom centres, bond middles and visible pieces, the middle stroke of a hashed bond, every label run, digit and sign, just inside and
 just outside each label box and bond catcher, half way between close bonds of two molecules, ring interiors, the grab
 area of a mark, the head and catcher of an arrow, text centres, blank paper) and a regular *grid* of 10 px. Every tool
 presses every targeted point. The first tool of each family hovers the whole grid and presses it, except the first tool of the art
@@ -120,6 +120,6 @@ keeps the harness itself honest; it does not replace the full grid.
 - `drawings.ts`: the nine drawings. `tools.ts`: the covered tools and the sampling. `points.ts`: the points.
 - `planParts.ts`: the plan model (catcher, event surface, visible part). `independent.ts`: independent copies.
 - `harness.ts`: drives a mounted `MainWindow` with real DOM events. `gridRun.ts`, `afterChange.ts`,
-  `selectionCoverage.ts`: the recordings. `outcomes.ts`: the rules. `baseline.ts`: records, summary, comparison.
+  `selectionCoverage.ts`: the recordings. `rotateHandle.ts`: where the rotate-handle drag starts and ends. `outcomes.ts`: the rules. `baseline.ts`: records, summary, comparison.
 - `fastCase.ts`, `fast.dom.test.tsx`: the fast case. `grid.*`, `rings.*`, `afterChange.dom`, `selection.dom`: the shards.
 - `budget.ts`, `budgetReporter.ts`: the time and memory limits of the full run.

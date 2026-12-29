@@ -18,8 +18,11 @@ import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdra
 import type { SelectionRecord } from "./baseline";
 import { drawingByName } from "./drawings";
 import { MountedWindow } from "./harness";
-import { CHEMDRAFT_SELECTION_CLIPBOARD_TYPE } from "../documentWorkflow";
+import { CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, nativeMoleculeCenter, nativeMoleculePartBounds, nativeMoleculePartRotationPivot } from "../documentWorkflow";
+import { nativeTransformTarget } from "../documentWindow/selection/nativeSelectionParts";
+import type { NativeMoleculeSelectionPart } from "../documentWindow/types/selectionTypes";
 import type { Point } from "./planParts";
+import { quarterTurnAbout, rotateHandlePoint } from "./rotateHandle";
 
 const DRAWING = "metal-ligand";
 
@@ -139,6 +142,16 @@ function frameAtoms(window: MountedWindow, molecule: MoleculeObject): string[] |
   }).map(atom => atom.id));
 }
 
+/** The pivot the app turns the current selection about: the selected parts' pivot (their one junction atom, or the
+ * middle of their bounds), else the molecule's centre. Only the drag's aim is taken from it; no answer is. */
+function rotationPivot(window: MountedWindow, molecule: MoleculeObject): Point {
+  const part = window.snapshot().selectedNativeMoleculePart as NativeMoleculeSelectionPart | undefined;
+  const target = part?.objectId === molecule.id ? nativeTransformTarget(molecule, part) : undefined;
+  const bounds = target ? nativeMoleculePartBounds(molecule, target) : undefined;
+  if (!target || !bounds) return nativeMoleculeCenter(molecule);
+  return nativeMoleculePartRotationPivot(molecule, target) ?? { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+}
+
 /** What the mocked clipboard writer received: one list of items per write. */
 export interface ClipboardCapture { writes: Array<Array<{ type: string; text?: string }>> }
 
@@ -196,10 +209,11 @@ export async function recordSelectionCoverage(capture: ClipboardCapture): Promis
               record.turned = handle ? `unobservable: ${String(box)}` : "no rotate handle shown";
               return;
             }
-            // The handle is drawn above the frame; the drag swings it a quarter turn about the frame's centre.
-            const centre = { x: before.x + box.x + box.width / 2, y: before.y + box.y + box.height / 2 };
-            const reach = box.height / 2 + 30;
-            await window.drag({ x: centre.x, y: centre.y - reach }, { x: centre.x + reach, y: centre.y }, handle, { shiftKey: true });
+            // The drag starts where the handle really is and swings it a quarter turn about the pivot the app turns about,
+            // which need not be the frame's centre.
+            const tilt = handle.closest(".object-transform-frame")?.getAttribute("data-has-tilt3d") === "true";
+            const from = rotateHandlePoint({ x: before.x + box.x, y: before.y + box.y, width: box.width }, tilt);
+            await window.drag(from, quarterTurnAbout(from, rotationPivot(window, before)), handle, { shiftKey: true });
           });
           record.turned ??= movedAtoms(before, moleculeOf(window.document()));
         } else if (measure === "delete") {

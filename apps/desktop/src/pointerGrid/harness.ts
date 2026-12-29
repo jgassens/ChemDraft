@@ -222,8 +222,9 @@ export class MountedWindow {
 
   async unmount() {
     if (mountedWindow === this) mountedWindow = undefined;
-    await act(async () => this.root.unmount());
-    this.container.remove();
+    // A mount that failed part way may have made neither.
+    await act(async () => this.root?.unmount());
+    this.container?.remove();
     resetCaptures();
     delete window.__CHEMDRAFT_AGENT__;
   }

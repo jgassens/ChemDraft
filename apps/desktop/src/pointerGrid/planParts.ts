@@ -16,7 +16,8 @@
  *   (later paints over earlier). Nothing hit: `blank` (the page).
  * - `ink` (the visible part): the topmost drawn mark at the point, as the user sees it: label runs (their ink boxes
  *   from `atomLabelInkBoxes`, named `label-run`, `digit` for a run of digits only, `sign` for the charge run), bond ink
- *   lines (their own stroke width), carbon junctions, and the painted parts of non-molecule objects.
+ *   lines (their own stroke width; a hashed bond's
+ *   hash strokes are its visible ink), carbon junctions, and the painted parts of non-molecule objects.
  *
  * Every `plan` answer also names the event surface it is (`PlanAnswer.surface`): the atom catcher's body or its stroke,
  * a mark's grab area or its ink, an arrow's catcher, shaft (round caps included) or head. The baseline stores it with
@@ -256,19 +257,9 @@ export function buildPlanModel(
           }
         } else if (cls.includes("native-bond-line")) {
           const bondId = String(element.attrs["data-bond-id"]);
-          if (element.tag === "line") {
-            const a = { x: num(element.attrs.x1), y: num(element.attrs.y1) }, b = { x: num(element.attrs.x2), y: num(element.attrs.y2) };
-            const half = Math.max(num(element.attrs["stroke-width"] ?? 2), 1) / 2;
-            ink.push({ part: `bond ${object.id}:${bondId}`, contains: p => strokeContains(p, a, b, half, "butt") });
-          } else if (element.tag === "polygon") {
-            const points = String(element.attrs.points).trim().split(/\s+/).map(pair => {
-              const [x, y] = pair.split(",").map(Number);
-              return { x: x!, y: y! };
-            });
-            ink.push({ part: `bond ${object.id}:${bondId}`, contains: p => polygonContains(p, points) });
-          } else {
-            approximations.add(`bond ink <${element.tag}> not drawn into the ink answer`);
-          }
+          // A hashed bond is a group: its hash strokes (and terminal join) are its children and carry no bond id.
+          const drawn = element.tag === "g" ? element.children.filter(child => child.kind === "element") : [element];
+          for (const mark of drawn) addBondInk(`bond ${object.id}:${bondId}`, mark);
         } else if (cls.includes("native-carbon-junction") && !cls.includes("effect-source")) {
           const atomId = String(element.attrs["data-atom-id"]);
           if (element.tag === "circle") {
@@ -295,6 +286,22 @@ export function buildPlanModel(
           });
         }
       });
+    }
+  }
+
+  function addBondInk(part: PartName, element: PageSvgElementFragment) {
+    if (element.tag === "line") {
+      const a = { x: num(element.attrs.x1), y: num(element.attrs.y1) }, b = { x: num(element.attrs.x2), y: num(element.attrs.y2) };
+      const half = Math.max(num(element.attrs["stroke-width"] ?? 2), 1) / 2;
+      ink.push({ part, contains: p => strokeContains(p, a, b, half, "butt") });
+    } else if (element.tag === "polygon") {
+      const points = String(element.attrs.points).trim().split(/\s+/).map(pair => {
+        const [x, y] = pair.split(",").map(Number);
+        return { x: x!, y: y! };
+      });
+      ink.push({ part, contains: p => polygonContains(p, points) });
+    } else {
+      approximations.add(`bond ink <${element.tag}> not drawn into the ink answer`);
     }
   }
 
