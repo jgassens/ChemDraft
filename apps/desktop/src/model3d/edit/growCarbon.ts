@@ -17,7 +17,7 @@ import { declaredChange, type DeclaredChange } from "./declaredChange";
 import { equalGroupsExchanged } from "./exchange";
 import {
   budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, refused, split, stereoChange, whole, workerHydrogens,
-  type EditShape, type EditTools, type EngineMolecule, type Refusal
+  type Budget, type EditShape, type EditTools, type EngineMolecule, type Refusal
 } from "./editEngine";
 import {
   add, at, bondLength, bondsAway, bondsAwayWithin, bondThroughRing, cross, dihedral, dist, ringThrough, soundShape, sub, turnableBonds, turnSearch,
@@ -316,9 +316,8 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
   // RDKit's first load (begun when the editor was made) is not the click's time.
   await tools.loaded?.(input.signal);
   let time = budget(input.timeLimitMs, input.signal);
-  const times: EditTimes = {};
-  let mark = performance.now();
-  const lap = (key: keyof EditTimes) => { const now = performance.now(); times[key] = (times[key] ?? 0) + now - mark; mark = now; };
+  const timer = editTimer();
+  const { times, lap } = timer;
   // Past the gate the bond is taken: what throws there is a defect, not a reason.
   let taken = false;
   try {
@@ -437,71 +436,22 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
     if (startProblem) return refused(startProblem);
     lap("checks");
 
-    // The gate is passed: the bond is taken. Chemistry is checked on every shape kept; room and strain are not. A
-    // shape is kept only if it can be used: coordinates of a sane size, and no bonded atoms on top of each other.
+    // The gate is passed: the bond is taken. Chemistry is checked on every shape kept; room and strain are not.
     taken = true;
-    const usable = (full: Float64Array) => full.every(value => Math.abs(value) < SANE_SIZE) &&
-      after.graph.bonds.every(({ a, b }) => dist(full, a, b) > BOND_FLOOR);
-    const right = (full: Float64Array) => usable(full) && !(strict(full.slice(0, drawn.length)) ?? sides(full) ?? bondThroughRing(after.graph, full));
+    const right = (full: Float64Array) => usableShape(after.graph, full) && !(strict(full.slice(0, drawn.length)) ?? sides(full) ?? bondThroughRing(after.graph, full));
     const methylAtoms = new Set([n, ...parents.flatMap((parent, h) => parent === n ? [n + 1 + h] : [])]);
-    const threaded = (full: Float64Array) => bondThroughRing(after.graph, full, new Set([index, ...methylAtoms])) !== undefined;
-    let shown: Float64Array | undefined;
-    let defect: { error: unknown } | undefined;
-    /**
-     * Settles from `begin`. `clean`: the engine came to rest, or only the clock ended a settle it answered, on a right
-     * shape. Anything else (an engine error, a wrong or unusable shape, no step answered) keeps the last right frame.
-     */
-    const settleFrom = async (begin: Float64Array): Promise<{ shape: Float64Array; resting: boolean; clean: boolean } | undefined> => {
-      const frames: Float64Array[] = [];
-      let engine;
-      try {
-        engine = await engineShape(tools, after, begin, time, input.settle === true, () => {
-          if (shown) return;
-          shown = begin;
-          try {
-            input.onStart?.({ molecule: grown, shape: split(begin, n + 1, parents), newAtomId });
-          } catch (error) {
-            defect = { error };
-            throw error;
-          }
-        }, frame => {
-          if (frames.push(frame) > LAST_FRAMES) frames.shift();
-        });
-      } catch (error) {
-        // Only the engine's own failures and the clock are kept from: a cancel or a defect goes on.
-        if (defect) throw defect.error;
-        if (time.canceled) throw error;
-      }
-      if (engine) {
-        times.engineOpen = (times.engineOpen ?? 0) + engine.openMs;
-        times.settle = (times.settle ?? 0) + engine.settleMs;
-        mark = performance.now();
-        if (!input.settle) return { shape: engine.shape, resting: engine.resting, clean: true };
-        if ((engine.resting || engine.steps > 0) && right(engine.shape)) return { shape: engine.shape, resting: engine.resting, clean: true };
-      }
-      const until = performance.now() + LOOK_BACK_MS;
-      for (let k = frames.length - 1; k >= 0 && performance.now() < until; k--) {
-        if (right(frames[k]!)) return { shape: frames[k]!, resting: false, clean: false };
-      }
-      return undefined;
-    };
     let relieved: Float64Array | undefined;
-    const relief = () => relieved ??= relievedStart(after.graph, plain, index, n, methylAtoms, performance.now() + Math.min(100, time.left() / 4));
-    let kept3 = threaded(plain) ? undefined : await settleFrom(plain);
-    if (!kept3 && relief() !== plain) kept3 = await settleFrom(relief());
-    // Nothing turns it clear: the engine may still pull the bond out of the ring.
-    if (!kept3 && relief() === plain && threaded(plain)) kept3 = await settleFrom(plain);
-    lap("settledChecks");
-    if (time.canceled) return refused("the edit was canceled");
-    // Nothing the engine gave was right: the relieved start, or the plain one, whose sides are the hydrogen's.
-    const keep = kept3?.shape ?? (relief() !== plain && right(relief()) ? relief() : plain);
-    const clean = kept3?.clean === true;
-    const note: GrowNote | undefined = bondThroughRing(after.graph, keep) ? "threaded" : !clean ? "engine"
-      : soundShape(after.graph, keep) ? "tight" : undefined;
-    const resting = kept3?.resting ?? false;
+    const kept3 = await settleAndKeep({
+      tools, after, plain, time, settle: input.settle === true, timer, right,
+      onStart: begin => input.onStart?.({ molecule: grown, shape: split(begin, n + 1, parents), newAtomId }),
+      threaded: full => bondThroughRing(after.graph, full, new Set([index, ...methylAtoms])) !== undefined,
+      relief: () => relieved ??= relievedStart(after.graph, plain, index, n, methylAtoms, performance.now() + Math.min(100, time.left() / 4))
+    });
+    if (!kept3) return refused("the edit was canceled");
     return {
-      status: "grown", molecule: grown, shape: split(shown ?? plain, n + 1, parents), newAtomId, resting, settleOn: clean && !resting, times,
-      ...(note ? { note } : {}), ...(input.settle ? { settled: split(keep, n + 1, parents) } : {})
+      status: "grown", molecule: grown, shape: split(kept3.shown ?? plain, n + 1, parents), newAtomId, resting: kept3.resting,
+      settleOn: kept3.clean && !kept3.resting, times,
+      ...(kept3.note ? { note: kept3.note } : {}), ...(input.settle ? { settled: split(kept3.keep, n + 1, parents) } : {})
     };
   } catch (error) {
     if (taken && !time.canceled) throw error;
@@ -509,6 +459,120 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
   } finally {
     time.end();
   }
+}
+
+/** The times of one edit, in laps: each lap counts from the end of the one before (or from `reset`). */
+export function editTimer() {
+  const times: EditTimes = {};
+  let mark = performance.now();
+  return {
+    times,
+    lap: (key: keyof EditTimes) => { const now = performance.now(); times[key] = (times[key] ?? 0) + now - mark; mark = now; },
+    reset: () => { mark = performance.now(); }
+  };
+}
+
+/** A shape can be kept: coordinates of a sane size, and no bonded atoms on top of each other. */
+export const usableShape = (graph: EditGraph, full: Float64Array) => full.every(value => Math.abs(value) < SANE_SIZE) &&
+  graph.bonds.every(({ a, b }) => dist(full, a, b) > BOND_FLOOR);
+
+export interface KeepInput {
+  tools: EditTools;
+  after: EngineMolecule;
+  /** The start: shown first once the engine accepts it, and kept when nothing the engine gave is right. */
+  plain: Float64Array;
+  time: Budget;
+  settle: boolean;
+  timer: ReturnType<typeof editTimer>;
+  /** The chemistry of a shape: only right shapes are kept. */
+  right: (full: Float64Array) => boolean;
+  /** The engine's shape with what its force field can't hold put right; kept when it is right, before the shape itself. */
+  mend?: (full: Float64Array) => Float64Array;
+  /** The engine accepted the start: the page shows it. What this throws is a defect, never a reason. */
+  onStart: (begin: Float64Array) => void;
+  /** A start that may not be settled as it is (growCarbon: the new bond through a ring), and the one tried first then. */
+  threaded?: (full: Float64Array) => boolean;
+  relief?: () => Float64Array;
+}
+
+export interface Kept {
+  /** The start the engine accepted and the page showed; none when the engine took none. */
+  shown?: Float64Array;
+  keep: Float64Array;
+  resting: boolean;
+  /** The engine came to rest, or only the clock ended a settle it answered, on a right shape. */
+  clean: boolean;
+  note?: GrowNote;
+}
+
+/**
+ * Past the gate: settles and keeps, the edit always stands. The engine opens on the start (or a relieved one), the page
+ * shows what it accepted, and of the settle only a right shape is kept: the settled one, or one of its last frames, or
+ * the start when nothing the engine gave was right. Undefined: canceled.
+ */
+export async function settleAndKeep(input: KeepInput): Promise<Kept | undefined> {
+  const { tools, after, plain, time, timer, right } = input;
+  const { times } = timer;
+  const threaded = input.threaded ?? (() => false);
+  const relief = input.relief ?? (() => plain);
+  let shown: Float64Array | undefined;
+  let defect: { error: unknown } | undefined;
+  const rightOf = (shape: Float64Array) => {
+    const mended = input.mend?.(shape) ?? shape;
+    return right(mended) ? mended : mended !== shape && right(shape) ? shape : undefined;
+  };
+  /**
+   * Settles from `begin`. `clean`: the engine came to rest, or only the clock ended a settle it answered, on a right
+   * shape. Anything else (an engine error, a wrong or unusable shape, no step answered) keeps the last right frame.
+   */
+  const settleFrom = async (begin: Float64Array): Promise<{ shape: Float64Array; resting: boolean; clean: boolean } | undefined> => {
+    const frames: Float64Array[] = [];
+    let engine;
+    try {
+      engine = await engineShape(tools, after, begin, time, input.settle, () => {
+        if (shown) return;
+        shown = begin;
+        try {
+          input.onStart(begin);
+        } catch (error) {
+          defect = { error };
+          throw error;
+        }
+      }, frame => {
+        if (frames.push(frame) > LAST_FRAMES) frames.shift();
+      });
+    } catch (error) {
+      // Only the engine's own failures and the clock are kept from: a cancel or a defect goes on.
+      if (defect) throw defect.error;
+      if (time.canceled) throw error;
+    }
+    if (engine) {
+      times.engineOpen = (times.engineOpen ?? 0) + engine.openMs;
+      times.settle = (times.settle ?? 0) + engine.settleMs;
+      timer.reset();
+      if (!input.settle) return { shape: engine.shape, resting: engine.resting, clean: true };
+      const shape = engine.resting || engine.steps > 0 ? rightOf(engine.shape) : undefined;
+      if (shape) return { shape, resting: engine.resting, clean: true };
+    }
+    const until = performance.now() + LOOK_BACK_MS;
+    for (let k = frames.length - 1; k >= 0 && performance.now() < until; k--) {
+      const shape = rightOf(frames[k]!);
+      if (shape) return { shape, resting: false, clean: false };
+    }
+    return undefined;
+  };
+  let kept3 = threaded(plain) ? undefined : await settleFrom(plain);
+  if (!kept3 && relief() !== plain) kept3 = await settleFrom(relief());
+  // Nothing turns it clear: the engine may still pull the bond out of the ring.
+  if (!kept3 && relief() === plain && threaded(plain)) kept3 = await settleFrom(plain);
+  timer.lap("settledChecks");
+  if (time.canceled) return undefined;
+  // Nothing the engine gave was right: the relieved start, or the plain one, whose sides are the drawing's.
+  const keep = kept3?.shape ?? (relief() !== plain && right(relief()) ? relief() : plain);
+  const clean = kept3?.clean === true;
+  const note: GrowNote | undefined = bondThroughRing(after.graph, keep) ? "threaded" : !clean ? "engine"
+    : soundShape(after.graph, keep) ? "tight" : undefined;
+  return { shown, keep, resting: kept3?.resting ?? false, clean, ...(note ? { note } : {}) };
 }
 
 /**

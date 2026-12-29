@@ -163,6 +163,10 @@ describe("equalGroupsExchanged", () => {
     };
     expect(exchangeAt(molecule, 0, brackets([molecule.atoms[0]!]))).toBeUndefined();
     expect(exchangeAt(molecule, 0, brackets(molecule.atoms))).toBeDefined();
+    // Atoms that move away instead of trading places could leave a pair that holds all of them.
+    const one = new Set([molecule.atoms[0]!.id]);
+    expect([undefined, true].map(moved => brackets(molecule.atoms)(one, new Set(), moved))).toEqual([false, true]);
+    expect(referredIn(page(molecule), "m")(one, new Set(), true)).toBe(false);
   });
 
   it("finds none where a bond of one of the two is brought in front at a crossing (review 4)", () => {
