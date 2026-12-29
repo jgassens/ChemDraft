@@ -6,7 +6,6 @@
 // private read-only copy) and all writing (through the harness's private-output guards). A folder that
 // already holds output is refused, so nothing of an earlier run is ever mixed into this one.
 import { fork, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -56,9 +55,8 @@ function workerEnvironment(root: string, choice: DecoderChoice): NodeJS.ProcessE
     const value = process.env[name];
     if (value !== undefined) env[name] = value;
   }
-  // Pinned: tsx would otherwise look in the folders above a checkout that has no tsconfig of its own.
-  const tsconfig = join(root, "tsconfig.json");
-  if (existsSync(tsconfig)) env.TSX_TSCONFIG_PATH = tsconfig;
+  // Pinned to the checkout's own file (`collect` refuses a checkout without one).
+  env.TSX_TSCONFIG_PATH = join(root, "tsconfig.json");
   env.SIGN_OPENING_DECODER_ROOT = root;
   env.SIGN_OPENING_DECODER = choice;
   return env as NodeJS.ProcessEnv;
@@ -181,6 +179,11 @@ export async function collect(options: CollectOptions): Promise<{ summary: Colle
     root = await realpath(options.decoderRoot);
     if (!(await stat(root)).isDirectory()) throw new Error();
   } catch { throw new UsageError("--decoder-root must be an existing directory."); }
+  // Without one, tsx would search the folders above the checkout and could take another's module paths.
+  // (A folder that cannot be searched is left to fail when the worker starts.)
+  const lacksTsconfig = await stat(join(root, "tsconfig.json"))
+    .then(info => !info.isFile(), (error: NodeJS.ErrnoException) => error.code === "ENOENT");
+  if (lacksTsconfig) throw new UsageError("--decoder-root must hold a tsconfig.json at its top.");
 
   await noSymlink(out);
   if (await holdsFiles(join(out, "private"))) {

@@ -26,8 +26,9 @@ const printableMessages = new Set([
   "Output must have a valid private index."
 ]);
 
-/** Node writes what passes through its streams, paths and file contents among it, when these are set. */
-const diagnosticVariables = ["NODE_DEBUG", "NODE_DEBUG_NATIVE"] as const;
+/** Node writes what passes through its streams, paths and file contents among it, when the NODE_ ones are
+ * set; tsx writes the paths of the modules it loads when TSX_DEBUG is. */
+const diagnosticVariables = ["NODE_DEBUG", "NODE_DEBUG_NATIVE", "TSX_DEBUG"] as const;
 
 const fail = (message: string, code: number): never => {
   process.stderr.write(`sign-opening-report: ${message}\n`);
@@ -48,7 +49,11 @@ const exitCodeFor = (error: unknown) => (error instanceof UsageError || printabl
 async function main(argv: string[]): Promise<number> {
   // Before anything private is read.
   if (diagnosticVariables.some(name => process.env[name])) {
-    return fail("unset NODE_DEBUG and NODE_DEBUG_NATIVE: Node's diagnostics can print drawing data.", 2);
+    return fail("unset NODE_DEBUG, NODE_DEBUG_NATIVE and TSX_DEBUG: their diagnostics can print paths and drawing data.", 2);
+  }
+  // tsx would resolve this checkout's `@chemdraft/*` imports by that file, so `report` could run other code.
+  if (process.env.TSX_TSCONFIG_PATH) {
+    return fail("unset TSX_TSCONFIG_PATH: it can make the report load another checkout's modules.", 2);
   }
   // Nothing loaded here may print: a reader or decoder warning can quote a drawing.
   for (const method of ["log", "info", "warn", "error", "debug", "trace"] as const) console[method] = () => {};

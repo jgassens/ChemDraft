@@ -90,6 +90,7 @@ async function collection(name: string, files: Record<string, string | undefined
 async function standIn(name: string, modules: Record<string, string>): Promise<string> {
   const checkout = join(root, name);
   const files: Record<string, string> = {
+    "tsconfig.json": "{}",
     "apps/desktop/src-tauri/tauri.conf.json": JSON.stringify({ version: "9.8.7" }),
     "apps/desktop/src/documentText.ts": `
 export const decodeDocumentBytes = (bytes: Uint8Array) => "ROOT-DECODED:" + new TextDecoder().decode(bytes);
@@ -264,6 +265,18 @@ describe("collect against a stand-in decoder checkout", () => {
     expectNoMarker(run);
   }, LONG);
 
+  it("refuses a decoder root without a tsconfig.json of its own, before writing anything", async () => {
+    const bare = await standIn(`bare-checkout-${MARKER}`, {});
+    await rm(join(bare, "tsconfig.json"));
+    const { list } = await inputs("bare", { "1.cdxml": "OK" });
+    const out = join(root, "bare-out");
+    const run = await cli(["collect", "--list", list, "--out", out, "--decoder-root", bare]);
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain("tsconfig.json");
+    await expect(stat(out)).rejects.toThrow();
+    expectNoMarker(run);
+  }, LONG);
+
   it("refuses a decoder root that is not a directory, and bad arguments, without echoing them", async () => {
     const { list } = await inputs("refused", { "1.cdxml": "OK" });
     const missing = await cli(["collect", "--list", list, "--out", join(root, `refused-out-${MARKER}`), "--decoder-root", join(root, `none-${MARKER}`)]);
@@ -403,6 +416,20 @@ describe("private output, paths and collections", () => {
     expect(JSON.parse(reported.stdout).files).toEqual({ read: 1, failed: 0 });
   }, LONG);
 
+  it("reports on native .chemdraft files through collect, as the README says", async () => {
+    const readme = await readFile(join(repo, "tools", "sign-opening-report", "README.md"), "utf8");
+    expect(readme).toContain("To report on native `.chemdraft` files or on CDXML that ChemDraft wrote");
+    const { list } = await inputs("native", { "a.chemdraft": emptyDrawing() });
+    const out = join(root, "native-out");
+    const collected = await cli(["collect", "--list", list, "--out", out, "--decoder-root", repo]);
+    expect(collected.code).toBe(0);
+    expect(JSON.parse(collected.stdout).files).toMatchObject({ collected: 1, failed: 0 });
+    const reported = await cli(["report", "--out", out]);
+    expect(reported.code).toBe(0);
+    expect(JSON.parse(reported.stdout).files).toEqual({ read: 1, failed: 0 });
+    expectNoMarker(collected, reported);
+  }, LONG);
+
   it("collect refuses a folder that already holds a collection, and leaves it as it was", async () => {
     const fake = await standIn("reuse-checkout", {});
     const out = join(root, "reuse-out");
@@ -501,7 +528,7 @@ export const openNativeDocument = () => ({ document: { origin, variables: Object
     const { list } = await inputs("pinned", { "1.cdxml": "OK" });
     const out = join(root, "pinned-out");
     const run = await cli(["collect", "--list", list, "--out", out, "--decoder-root", fake], {
-      TSX_TSCONFIG_PATH: join(rogue, "tsconfig.json"), NODE_PATH: rogue, NODE_OPTIONS: "--no-deprecation"
+      NODE_PATH: rogue, NODE_OPTIONS: "--no-deprecation"
     });
     expect(run.code).toBe(0);
     const [document] = await nativeFiles(out);
@@ -540,7 +567,25 @@ export const serializeDocument = (document: object) => JSON.stringify(document);
     expectNoMarker(run);
   }, LONG);
 
-  it.each(["NODE_DEBUG", "NODE_DEBUG_NATIVE"])("refuses to run under %s, before reading anything", async variable => {
+  it("refuses to run while TSX_TSCONFIG_PATH is set, in both commands", async () => {
+    const fake = await standIn("override-checkout", {});
+    const { list } = await inputs("override", { "1.cdxml": "OK" });
+    const out = join(root, "override-out");
+    const finished = await collection("override-report", { aaaaaaaaaaaa: emptyDrawing() });
+    // This checkout's own file: tsx loads the tool normally, and the tool itself refuses.
+    const env = { TSX_TSCONFIG_PATH: join(repo, "tsconfig.json") };
+    const collected = await cli(["collect", "--list", list, "--out", out, "--decoder-root", fake], env);
+    const reported = await cli(["report", "--out", finished], env);
+    for (const run of [collected, reported]) {
+      expect(run.code).toBe(2);
+      expect(run.stderr).toBe("sign-opening-report: unset TSX_TSCONFIG_PATH: it can make the report load another checkout's modules.\n");
+      expect(run.stdout).toBe("");
+    }
+    await expect(stat(out)).rejects.toThrow();
+    expect(await readdir(join(finished, "private"))).not.toContain("signs.jsonl");
+  }, LONG);
+
+  it.each(["NODE_DEBUG", "NODE_DEBUG_NATIVE", "TSX_DEBUG"])("refuses to run under %s, before reading anything", async variable => {
     const fake = await standIn(`debug-checkout-${variable}`, {});
     const { list } = await inputs(`debug-${variable}`, { "1.cdxml": `OK ${MARKER}` });
     const out = join(root, `debug-out-${variable}`);
@@ -548,7 +593,7 @@ export const serializeDocument = (document: object) => JSON.stringify(document);
     const reported = await cli(["report", "--out", await collection(`debug-report-${variable}`, { aaaaaaaaaaaa: emptyDrawing() })], { [variable]: "stream" });
     for (const run of [collected, reported]) {
       expect(run.code).toBe(2);
-      expect(run.stderr).toContain("NODE_DEBUG");
+      expect(run.stderr).toContain(variable);
       // Node's stream diagnostics write buffers in hexadecimal.
       expect(run.stderr).not.toContain("<Buffer");
     }

@@ -14,18 +14,21 @@
 //    `electronMarkAssociationRadiusPx(molecule)` of its centre, measured to each atom's displayed position
 //    (`transformPointForObject`).
 // 2. TAKERS are the candidates whose OPEN SHARE (`markCharge`/`markRadicals` less the OWNED signs on the
-//    atom) covers the sign's contribution, charge and radicals each judged on its own. ONLY(a) is the
+//    atom) covers the sign's contribution, charge and radicals each judged on its own. An atom whose OWNED
+//    signs do not fit its saved charge share (they hold more than it, or have the opposite sign) takes no
+//    further charge sign, and one whose OWNED dots exceed `markRadicals` no further dot. ONLY(a) is the
 //    signs whose takers are exactly {a}; MAYBE(a) the signs with a among two or more takers. a is settled
 //    for charge when no MAYBE(a) sign carries charge and ONLY(a)'s charges add up exactly to a's open
 //    charge; the same, separately, for radicals. A sign in ONLY(a) is ADOPTED when a is settled for every
 //    part the sign carries.
 // 3. Every other undecided sign is UNRESOLVED (RIVAL, AMOUNT, NO-TAKER or NO-CANDIDATE).
 // 4. UNCOVERED SHARE: what an atom's open share still holds after its OWNED and ADOPTED signs gets one
-//    new sign for the whole charge and one dot per radical, except the part the label's letters already
-//    show, a share that any sign which could be this atom's under rule 1 (owned, adopted or unresolved)
-//    could explain part of (UNCOVERED-BESIDE-SIGN), and a charge beyond ±9 (CONVERT-TO-OWN). ±9 limits
+//    new sign for the whole charge and one dot per radical, except what the label's letters already show
+//    (letters showing exactly the atom's whole `formalCharge` own all of it; otherwise only their charge of
+//    the same sign as the share reduces it, up to that amount), a share that any sign which could be this
+//    atom's under rule 1 (owned, adopted or unresolved) could explain part of (UNCOVERED-BESIDE-SIGN), and a charge beyond ±9 (CONVERT-TO-OWN). ±9 limits
 //    only the drawing of a new sign: an existing sign of any size is decided like every other. Where the
-//    signs do not fit the saved share (the OWNED ones hold more than the atom stores) nothing is drawn:
+//    OWNED signs do not fit the saved share nothing is drawn and the excess is only recorded:
 //    SIGNS-EXCEED-SHARE, or RADICALS-EXCEED-SHARE for dots.
 import type {
   DocumentObject,
@@ -356,13 +359,24 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
     share.radicals -= owned.radicals;
   }
 
+  // OWNED signs that hold more than the saved charge share, or have the opposite sign, leave an open share
+  // that is opposite to, or larger than, the saved one. Filling it with a further sign would be cancelling
+  // (rule 4), so such an atom takes none. (Excess dots leave a negative count, which `covers` refuses.)
+  const chargeMisfit = (live: LiveAtom) => {
+    const saved = live.atom.markCharge ?? 0;
+    const left = open.get(live)!.charge;
+    return left !== 0 && (Math.sign(left) !== Math.sign(saved) || Math.abs(left) > Math.abs(saved));
+  };
+
   // Rule 2: takers, ONLY and MAYBE, settledness, adoption. Every set is built from all signs before any
   // decision is taken, so no decision depends on another's order.
   const undecided = working.filter(entry => entry.decision.status === "unresolved");
   const only = new Map<LiveAtom, Working[]>();
   const maybe = new Map<LiveAtom, Working[]>();
   for (const entry of undecided) {
-    entry.takers = entry.candidates.filter(live => covers(open.get(live)!, entry.decision.contribution));
+    const { contribution } = entry.decision;
+    entry.takers = entry.candidates.filter(live =>
+      covers(open.get(live)!, contribution) && !(contribution.charge !== 0 && chargeMisfit(live)));
     entry.decision.takers = entry.takers.map(refOf);
     const target = entry.takers.length === 1 ? only : maybe;
     for (const live of entry.takers) target.set(live, [...(target.get(live) ?? []), entry]);
@@ -460,16 +474,19 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
     const actions: SignOpeningAtomActionRecord[] = [];
 
     if (uncovered.charge !== 0) {
-      // The signs do not fit the saved share (the OWNED ones hold more than it, or run against it): what
-      // is left is opposite to, or larger than, what the atom stores. No sign is ever drawn for that.
-      if (Math.sign(uncovered.charge) !== Math.sign(stored.charge) || Math.abs(uncovered.charge) > Math.abs(stored.charge)) {
+      // The OWNED signs do not fit the saved share: the excess is recorded and no sign is ever drawn for it.
+      if (chargeMisfit(live)) {
         actions.push({ action: "SIGNS-EXCEED-SHARE", pile: "D", charge: uncovered.charge });
       } else {
         // Exception (a): the part the label's letters already show.
         const letters = labelLetterCharge(live.atom);
-        const shown = Math.sign(letters) === Math.sign(uncovered.charge)
-          ? Math.sign(letters) * Math.min(Math.abs(letters), Math.abs(uncovered.charge))
-          : 0;
+        // Letters that show exactly the atom's whole charge own it, whatever its sign: nothing is drawn.
+        // Otherwise only their charge of the share's sign reduces it; the opposite sign would be cancelling.
+        const shown = letters !== 0 && letters === live.atom.formalCharge
+          ? uncovered.charge
+          : Math.sign(letters) === Math.sign(uncovered.charge)
+            ? Math.sign(letters) * Math.min(Math.abs(letters), Math.abs(uncovered.charge))
+            : 0;
         if (shown !== 0) actions.push({ action: "LABEL-SHOWS-CHARGE", pile: "D", charge: shown });
         const rest = uncovered.charge - shown;
         if (rest !== 0) {

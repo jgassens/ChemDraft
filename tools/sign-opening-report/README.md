@@ -12,15 +12,21 @@ node --import tsx tools/sign-opening-report/cli.ts report --out results
 
 ## collect
 
-`paths.txt` holds one absolute CDX or CDXML path per line. `--list`, `--out` and `--decoder-root` may be
-relative to the working directory. Each file is copied to a private read-only temporary copy and opened with
+`paths.txt` holds one absolute CDX, CDXML or native `.chemdraft` path per line. `--list`, `--out` and
+`--decoder-root` may be relative to the working directory. Each file is copied to a private read-only temporary copy and opened with
 the ChemDraft code of the checkout given by `--decoder-root`: a child process starts in that checkout, with
-tsx pinned to its `tsconfig.json`, so its modules resolve their own dependencies. The child loads that
+tsx pinned to its `tsconfig.json`, so its modules resolve their own dependencies. A checkout without a
+`tsconfig.json` at its top is refused. The child loads that
 checkout's modules by absolute path and imports nothing from this one. It gets only the environment Node
-needs (path, home, temporary folder, locale): loader variables such as `TSX_TSCONFIG_PATH`, `NODE_OPTIONS`
-and `NODE_PATH` are not passed on.
+needs (path, home, temporary folder, locale): loader variables such as `NODE_OPTIONS` and `NODE_PATH` are
+not passed on. Both commands refuse to run while `TSX_TSCONFIG_PATH` is set, because it would choose the
+modules `report` itself loads.
 
 Name a new `--out` folder each time: `collect` refuses one whose `private/` already holds files.
+
+To report on native `.chemdraft` files or on CDXML that ChemDraft wrote, list them and pass them through
+`collect` like any other input, then run `report`. Do not copy them into `private/chemdraft` by hand:
+`report` reads only a folder that `collect` finished.
 
 - Bytes become text or CDX bytes by that checkout's `apps/desktop/src/documentText.ts` `decodeDocumentBytes`,
   as the app does it (a UTF-8 or UTF-16 byte-order mark is honoured). A checkout without it is refused.
@@ -86,9 +92,12 @@ for the subset of files that hold at least one charge sign and no atom with a no
   a candidate, adopted or unresolved) has a part of the same sign as the share. So an atom with one OWNED +
   and a saved +2 gets no second sign.
 - LABEL-SHOWS-CHARGE follows the renderer: the label's letters count unless their sign text is the atom's
-  own charge suffix (`Fe1+` with its own + is drawn `Fe1++`, so the letters show the other +1).
-- SIGNS-EXCEED-SHARE: what is left is opposite to, or larger than, the atom's stored `markCharge`, because
-  its OWNED signs do not fit it. No sign is drawn. RADICALS-EXCEED-SHARE is the same for dots.
+  own charge suffix (`Fe1+` with its own + is drawn `Fe1++`, so the letters show the other +1). Letters
+  that show exactly the atom's whole `formalCharge` own it: nothing is drawn, and the action names the
+  whole uncovered share. Otherwise only their charge of the same sign as that share reduces it.
+- SIGNS-EXCEED-SHARE: the atom's OWNED signs hold more than its stored `markCharge`, or have the opposite
+  sign. No sign is drawn, the excess is only recorded, and the atom takes no further charge sign (a loose
+  one is not adopted by it). RADICALS-EXCEED-SHARE is the same for dots.
 
 ### MAYBE-FREE tests (an ADOPTED sign moves to pile B when any fires)
 
@@ -108,7 +117,9 @@ split MAYBE-FREE signs into loose and anchored.
 
 The inputs are someone's private drawings. Both streams carry counts and fixed messages only: never a
 file name, path, id, element, label, SMILES or coordinate, errors included. Both commands refuse to run when
-`NODE_DEBUG` or `NODE_DEBUG_NATIVE` is set, because Node's diagnostics print what passes through its streams.
+`NODE_DEBUG` or `NODE_DEBUG_NATIVE` is set, because Node's diagnostics print what passes through its streams,
+or when `TSX_DEBUG` is, because tsx then prints the paths of the modules it loads. tsx starts printing before
+the tool runs, so the refusal cannot take those lines back: unset the variable before sharing any output.
 The decode worker's own output is discarded, every failure crossing the process boundary is a fixed code, console output is silenced in both
 processes, and unknown arguments are not echoed. Output safety is the CDX compatibility harness's
 (`tools/cdx-compat-harness/safety.ts`, `io.ts`): private 0700 output, no symlinks or hardlinks in it, output
