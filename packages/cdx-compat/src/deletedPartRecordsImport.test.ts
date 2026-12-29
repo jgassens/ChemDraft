@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MoleculeObject } from "@chemdraft/chem-core";
+import { PART_RECORD_KINDS, isGroupSourceRecord, withoutDeletedPartRecords, type MoleculeObject } from "@chemdraft/chem-core";
 import { openChemDraftPayload } from "./index";
 
 /**
@@ -66,11 +66,62 @@ describe("each damaged fragment reads only its own warnings", () => {
       const result = openChemDraftPayload(text);
       return { time: performance.now() - start, skipped: result.warnings.filter(({ code }) => code === "cdxml.bond_endpoints_invalid").length };
     };
+    const fastest = (count: number, runs: number) => {
+      let best = Infinity, skipped = 0;
+      for (let run = 0; run < runs; run += 1) {
+        const opened = open(count);
+        best = Math.min(best, opened.time);
+        skipped = opened.skipped;
+      }
+      return { time: best, skipped };
+    };
     open(2_000);
-    const small = open(2_000), large = open(16_000);
+    const small = fastest(2_000, 3), large = fastest(16_000, 2);
+    expect(small.skipped).toBe(2_000);
     expect(large.skipped).toBe(16_000);
-    // Eight times the fragments: about eight times the time (about 0.7 s on a laptop). Each damaged fragment reading every
-    // warning of the file before it took about 27 times as long, 6.4 s. Either bound alone catches that.
-    expect(large.time < 3_000 || large.time / Math.max(small.time, 1) < 16).toBe(true);
+    // The ratio alone, with no absolute time that a fast machine passes whatever the growth: eight times the fragments is
+    // about eight times the time (a ratio of 8 to 10 on a laptop). Each damaged fragment reading every warning of the file
+    // before it made it 27 times as long.
+    expect(large.time / Math.max(small.time, 1)).toBeLessThan(18);
   }, 60_000);
+});
+
+describe("the cleaning of deleted parts' records reads exactly what the importer writes", () => {
+  // CONH (a group with a carbon-13, bond ordering and attachments), a stereocentre with its geometry, a bond of an order
+  // ChemDraft does not draw, a coloured atom and bond, and a scheme on the page so that the file's own ids are kept.
+  const file = `<CDXML><colortable><color r="1" g="1" b="1"/><color r="0" g="0" b="0"/><color r="1" g="0" b="0"/></colortable>
+    <page id="1"><scheme id="90"/><fragment id="2"><n id="3" p="40 70" Element="9" color="4"/>
+    <n id="5" p="60 60" NodeType="Fragment" BondOrdering="4 10"><t id="6" p="56 63"><s>CONH</s></t>
+     <fragment id="7" ConnectionOrder="26 28"><n id="20" p="60 60" Isotope="13"/><n id="21" p="60 40" Element="8"/><n id="24" p="80 70" Element="7"/><b id="22" B="20" E="21" Order="2"/><b id="25" B="20" E="24"/>
+      <n id="26" p="40 70" NodeType="ExternalConnectionPoint"/><b id="27" B="26" E="20"/><n id="28" p="100 60" NodeType="ExternalConnectionPoint"/><b id="29" B="28" E="24"/></fragment></n>
+    <n id="8" p="100 60" Element="17" AS="R" Geometry="Tetrahedral"/><n id="9" p="120 60" Element="6"/><n id="11" p="140 60" Element="6"/>
+    <b id="4" B="3" E="5" EndAttach="1" color="4"/><b id="10" B="5" E="8" BeginAttach="2"/><b id="12" B="8" E="9" Order="0.5"/><b id="13" B="9" E="11" Display="WedgeBegin"/></fragment></page></CDXML>`;
+  const read = () => moleculesOf(openChemDraftPayload(file))[0]!;
+  const written = ["cdxmlAbbreviations", "cdxmlAbbreviationBonds", "cdxmlAbbreviationAttachmentsByBondId", "cdxmlAtomIdsByAtomId", "cdxmlBondIdsByBondId",
+    "cdxmlAtomStereochemistryByAtomId", "cdxmlUnknownBondOrdersByBondId"];
+
+  it("each record the importer writes has the shape its kind accepts, and each source record is a group's source record", () => {
+    const molecule = read(), unknown = molecule.compatibility!.unknown;
+    // Not vacuous: the file makes the importer write every kind below, and the colours of an atom and a bond.
+    expect(Object.keys(unknown)).toEqual(expect.arrayContaining(written));
+    expect(Object.keys(molecule.style)).toEqual(expect.arrayContaining(["atomLabelColors", "bondColors"]));
+    for (const [holder, name] of [[unknown, "unknown"], [molecule.style, "style"]] as const) {
+      for (const [key, value] of Object.entries(holder)) {
+        const kind = PART_RECORD_KINDS.get(key);
+        if (kind) expect(kind.accepts(value), `${name}.${key}`).toBe(true);
+      }
+    }
+    const sources = unknown.cdxmlAbbreviations as unknown[];
+    expect(sources.length).toBeGreaterThan(0);
+    expect(sources.every(isGroupSourceRecord)).toBe(true);
+    expect(Object.values(unknown.cdxmlAbbreviationBonds as object).every(key => typeof key === "string")).toBe(true);
+  });
+
+  it("so with every atom and bond deleted, none of them is left behind, and the keys of the group's bonds read \"gone\"", () => {
+    const molecule = read(), cleaned = withoutDeletedPartRecords({ ...molecule, atoms: [], bonds: [] });
+    expect(Object.keys(cleaned.compatibility!.unknown).filter(key => PART_RECORD_KINDS.has(key) || key === "cdxmlAbbreviations")).toEqual([]);
+    expect(Object.keys(cleaned.style).filter(key => PART_RECORD_KINDS.has(key))).toEqual([]);
+    expect(new Set(Object.values(cleaned.compatibility!.unknown.cdxmlAbbreviationBonds as object))).toEqual(new Set(["gone"]));
+    expect(cleaned.chemistry!.stereochemistry).toEqual([]);
+  });
 });

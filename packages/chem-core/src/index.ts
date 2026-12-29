@@ -369,5 +369,6 @@ export { atomIgnoresStatedHydrogenCount, atomImpliedRadicalCount, moleculeRadica
   statedHydrogenCountNotCountedText } from "./hydrogenHints";
 export { isTableAbbreviationLabel } from "./abbreviationLabels";
 export { drawnLabelBondSide } from "./labelBondSide";
-export { retiredChemistryMessage, withoutDeletedPartRecords, type PartRecordCleaning, type RetiredPartRecord } from "./deletedPartRecords";
+export { PART_RECORD_KINDS, isGroupSourceRecord, retiredChemistryMessage, withoutDeletedPartRecords, type PartRecordCleaning, type PartRecordKind,
+  type RetiredPartRecord } from "./deletedPartRecords";
 export { nextFreePartId, nextFreePartIds, reservedPartIds, type ReservedPartIds } from "./reservedPartIds";

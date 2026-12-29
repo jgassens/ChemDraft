@@ -1773,17 +1773,29 @@ it does not open the proposal review tray/window. Assistant writes join one tran
 **Records of atoms and bonds.** Atom and bond ids are local to their molecule. A molecule keeps
 records beside its parts under their ids: a colour, a font size or any other per-part style, a query,
 a reaction role, stereo, what an opened CDXML or CDX file said about the part, and whatever a plugin
-or a newer version keeps under ids. ChemDraft never gives out an id again while anything in the
-molecule still names it: its own allocators skip every id a part has or a record names, so no record
-can pass to a part it was not written for. When your plugin picks atom or bond ids itself, pick ids
-no atom or bond of the molecule has and no record in it names; ids the molecule has never seen are
-always safe. A record your plugin keeps under part ids stays as you wrote it, also after its part is
-deleted, and keeps that id taken.
+or a newer version keeps under ids.
 
-The host tidies away the records ChemDraft itself writes (per-part styles, queries, reaction roles,
-stereo, file source records, group members and anchors) once their part is certainly gone. It does
-this once, at the end of each patch, a batch included, and never between its operations. Inside one
-batch:
+*The reservation rule.* ChemDraft does not give out an id again while anything in the molecule's data
+names it. The rule does not depend on where or how a record keeps an id. ChemDraft reads every object
+key and every string anywhere in the molecule (the atoms and bonds themselves, `style`,
+`compatibility`, `chemistry`, groups, R-groups, and any field a newer version added), and each word
+of a string split at white space, `|`, `:`, `,` and parentheses, and treats all of them as taken, for
+atoms and bonds alike. The core's numbering of new atoms and bonds (`nextFreePartIds` over
+`reservedPartIds`) and the reader's renumbering of an id that a file repeats follow it. It reserves
+more than it needs, and skips a number rather than risk a record passing to a part it was not written
+for. Nothing more is promised: an id that appears nowhere in the molecule's data is free. When your plugin picks atom or bond ids itself,
+pick ids that no atom, bond or record of the molecule holds; ids the molecule has never seen are
+always safe.
+
+*Tidying.* The host removes the records ChemDraft itself writes once their part is certainly gone,
+and only a value in the exact shape ChemDraft writes it (a map of text for the ids an opened file
+gave, a map of numbers for stroke widths, and so on). It does this for per-part styles, queries,
+reaction roles, stereo, file source records, group members and anchors, and for the ends of a label.
+Every other record stays exactly as you wrote it, also after its part is deleted, and keeps its id
+taken: a plugin's own map, a field a newer version added, and a known record whose value has any other
+shape (`{ "version": 2, "entries": { ... } }` where a map of ids is written). The host does the
+tidying once, at the end of each patch, a batch included, and never between its operations. Inside
+one batch:
 
 - Order-independent: a record the batch writes for an atom or bond stays when the part is there at
   the end of the batch, whether the record comes before or after the operation that adds the part.
@@ -1797,6 +1809,12 @@ batch:
 - Not order-independent: two operations that each write a whole map (all of `style.atomLabelColors`,
   say) still replace one another in the order they come, as any two writes of one field do. Write
   each map once per batch, or merge it yourself.
+
+*A patch that writes `style` replaces the whole `style` object* (as `compatibility` and every other
+top-level field of an object is replaced): the fields you leave out are gone, per-part maps and ring
+fills included. To change one entry, read the molecule's current `style`, merge your change into
+a copy, and write the complete object back. The same holds one level down: a map you write
+(`atomLabelColors`) replaces the whole map, so merge it with the current one.
 
 Typing over a group's label (an element or another group) keeps the group's records. Whether the new
 label still means the hidden structure of a closed group is the label grammar's to say.

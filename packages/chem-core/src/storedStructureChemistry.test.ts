@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { createEmptyDocument, readDocument, retiredChemistryMessage, serializeDocument, type MoleculeObject } from "./index";
-import { storedStructureChemistry } from "./storedStructureChemistry";
+import { createEmptyDocument, readDocument, retiredChemistryMessage, serializeDocument, withoutDeletedPartRecords, type MoleculeObject,
+  type RetiredPartRecord } from "./index";
+import { storedStructureChemistry, storedStructuresChemistry } from "./storedStructureChemistry";
 
 /** A CDXML source node as the codec keeps it, with one hidden node and one hidden bond carrying `node` and `bond`. */
 const source = (node: Record<string, string> = {}, bond: Record<string, string> = {}) => ({
@@ -52,9 +53,72 @@ describe("storedStructureChemistry reads each format by its fields", () => {
   it.each([
     ["C/C=C/C", "stereochemistry"], ["C\\C=C\\C", "stereochemistry"], ["C[C@H](N)O", "stereochemistry"], ["C[C@@H](N)O", "stereochemistry"],
     ["[13CH3]O", "an isotope"], ["[2H]C", "an isotope"], ["C[O-]", "a charge"], ["*C", "an R-group"], ["[R1]C", "an R-group"],
-    ["[C,N]C", "a query"], ["CC(=O)O", undefined], ["[Ti]Cl", undefined], ["[C+0]", undefined]
+    ["[C,N]C", "a query"], ["CC(=O)O", undefined], ["[Ti]Cl", undefined], ["[CH4+0]", undefined]
   ])("SMILES %s", (smiles, found) => {
     expect(storedStructureChemistry(smiles, "smiles")).toBe(found);
+  });
+
+  it.each([
+    // A radical: a bracket atom that states fewer hydrogens and bonds than its element's lowest valence.
+    ["[CH3]", "a radical"], ["[CH2]C", "a radical"], ["C[O]", "a radical"], ["[NH2]", "a radical"], ["C[CH2]", "a radical"],
+    ["C[CH2]C", undefined], ["[CH3]C", undefined], ["CC[CH]=C", undefined], ["C[N](C)C", undefined], ["[CH2]=C", undefined],
+    ["C1CC[CH2]C1", undefined], ["C1=CC=CC=C1", undefined], ["[nH]1cccc1", undefined], ["[Na+].[Cl-]", "a charge"],
+    // An atom map of 0 is no map; any other is a reaction's.
+    ["C[CH2:0]C", undefined], ["C[CH2:7]C", "a reaction"], ["[CH3:0]", "a radical"], ["[CH4:12]", "a reaction"],
+    // A bond mark is no chemistry unless it is a stereo mark; "=" and "#" are bonds.
+    ["C=C", undefined], ["C#N", undefined], ["F/C=C/F", "stereochemistry"], ["C%10CC%10", undefined], ["C%(100)CC%(100)", undefined],
+    // A reaction.
+    ["CC>>CO", "a reaction"], ["CC>[Pd]>CO", "a reaction"]
+  ])("SMILES %s, read bond by bond: %s", (smiles, found) => {
+    expect(storedStructureChemistry(smiles, "smiles")).toBe(found);
+  });
+
+  it.each([
+    // Text it cannot read says so: a bracket never closed, a ring never closed, a character no SMILES has.
+    ["C[", "content ChemDraft cannot read"], ["C1CC", "content ChemDraft cannot read"], ["C)C", "content ChemDraft cannot read"],
+    ["C{C}", "content ChemDraft cannot read"], ["[CH4:x]", "content ChemDraft cannot read"], ["C%1", "content ChemDraft cannot read"],
+    // The first word is the structure; a name after it says nothing, but a CXSMILES extension may state a radical, a label or a stereo group.
+    ["CCO ethanol", undefined], ["CCO   a name, with more words", undefined], ["CC(=O)O |$;;;_R1$|", "content ChemDraft cannot read"],
+    ["C[C@H](N)O |&1:1|", "stereochemistry, content ChemDraft cannot read"]
+  ])("SMILES %s that is not all read", (smiles, found) => {
+    expect(storedStructureChemistry(smiles, "smiles")).toBe(found);
+    // And when the format is not stated and the text is one word, it is read as SMILES all the same.
+    if (!/\s/.test(smiles)) expect(storedStructureChemistry(smiles)).toBe(found);
+  });
+
+  it("SMILES: 50,000 '[' with no ']', and 50,000 brackets that close, are read in one pass each", () => {
+    const time = (text: string) => {
+      let found: string | undefined, best = Infinity;
+      for (let run = 0; run < 3; run += 1) {
+        const start = performance.now();
+        found = storedStructureChemistry(text, "smiles");
+        best = Math.min(best, performance.now() - start);
+      }
+      return { found, time: best };
+    };
+    const open = time("[".repeat(50_000)), closed = time("[CH4]".repeat(50_000)), wide = time("[".repeat(200_000));
+    expect(open.found).toBe("content ChemDraft cannot read");
+    expect(closed.found).toBeUndefined();
+    // Linear: milliseconds. A pattern that looked for the closing bracket from each opening one took about 3 s here.
+    expect(open.time).toBeLessThan(500);
+    expect(closed.time).toBeLessThan(500);
+    // Four times the text, about four times the time, not sixteen (a floor of 1 ms keeps a too-quick first reading from deciding).
+    expect(wide.time / Math.max(open.time, 1)).toBeLessThan(14);
+  });
+
+  it("CDXML: an aromatic bond is a known order, in either case; a list of orders is a query", () => {
+    expect(storedStructureChemistry(source({}, { Order: "aromatic" }))).toBeUndefined();
+    expect(storedStructureChemistry(source({}, { Order: "Aromatic" }))).toBeUndefined();
+    expect(storedStructureChemistry(source({}, { Order: "1.5" }))).toBeUndefined();
+    expect(storedStructureChemistry(source({}, { Order: "1 2" }))).toBe("a query");
+    expect(storedStructureChemistry(source({}, { Order: "resonant" }))).toBe("a query");
+  });
+
+  it("CDXML: both forms of a source node are read, since the writer prefers the second", () => {
+    const quiet = source(), loud = { name: "n", attributes: { NodeType: "Fragment" }, children: [{ name: "n", attributes: { Isotope: "13" }, children: [] }] };
+    expect(storedStructureChemistry(quiet)).toBeUndefined();
+    expect(storedStructuresChemistry([[quiet], [loud]])).toBe("an isotope");
+    expect(storedStructuresChemistry([[quiet], [undefined]])).toBeUndefined();
   });
 
   it("molfile V2000: the isotope and charge codes of an atom line, not only its property lines", () => {
@@ -64,6 +128,23 @@ describe("storedStructureChemistry reads each format by its fields", () => {
     expect(storedStructureChemistry(v2000(" 0", "  4"), "molfile-v2000")).toBe("a radical");
     expect(storedStructureChemistry(`${v2000().replace("M  END", "M  CHG  1   1  -1\nM  END")}`)).toBe("a charge");
     expect(storedStructureChemistry(`${v2000().replace("M  END", "M  CHG  1   1   0\nM  END")}`)).toBeUndefined();
+  });
+
+  it("molfile V2000: the atom-to-atom map (columns 61 to 63), inversion or retention (64 to 66) and exact change (67 to 69) of an atom line", () => {
+    /** The molfile with the first atom's ten three-column fields after its charge (parity to exact change) as given. */
+    const withText = (...fields: string[]) => {
+      const lines = v2000().split("\n");
+      lines[4] = `    0.0000    0.0000    0.0000 C   0  0${fields.map(field => field.padStart(3)).join("")}`;
+      return lines.join("\n");
+    };
+    const withFields = (...values: number[]) => withText(...values.map(String));
+    expect(storedStructureChemistry(withFields(0, 0, 0, 0, 0, 0, 0, 0, 0, 0), "molfile-v2000")).toBeUndefined();
+    expect(storedStructureChemistry(withFields(0, 0, 0, 0, 0, 0, 0, 5, 0, 0), "molfile-v2000")).toBe("a reaction");
+    expect(storedStructureChemistry(withFields(0, 0, 0, 0, 0, 0, 0, 0, 1, 0), "molfile-v2000")).toBe("a reaction");
+    expect(storedStructureChemistry(withFields(0, 0, 0, 0, 0, 0, 0, 0, 2, 0), "molfile-v2000")).toBe("a reaction");
+    expect(storedStructureChemistry(withFields(0, 0, 0, 0, 0, 0, 0, 0, 0, 1), "molfile-v2000")).toBe("a reaction");
+    // A field that is no number may be anything.
+    expect(storedStructureChemistry(withText("0", "0", "0", "0", "0", "0", "0", "xx", "0", "0"), "molfile-v2000")).toBe("content ChemDraft cannot read");
   });
 
   it("molfile V3000, and a text in no format it reads, which may hold anything", () => {
@@ -101,5 +182,41 @@ describe("the warning on opening a file whose dead group's record is retired", (
   it("names the first twelve and says how many more", () => {
     const retired = Array.from({ length: 19 }, (_, index) => ({ record: "atomQueryIds", kind: "atom" as const, part: `q${index}`, chemistry: "a query" }));
     expect(retiredChemistryMessage("m", retired)).toMatch(/a query of atom q11 \(atomQueryIds\), and 7 more\. /);
+  });
+});
+
+describe("a stored structure is read only for a caller that asks what was retired", () => {
+  /** A molecule with a group that lost an atom (its stored structure holds a carbon-13) and a dead group's source record. */
+  const molecule = (source: unknown, sourceNode?: unknown): MoleculeObject => ({
+    id: "m", type: "molecule", x: 0, y: 0, width: 1, height: 1, rotation: 0, style: {}, structure: "", structureFormat: "unknown",
+    atoms: [{ id: "a", element: "C", x: 0, y: 0, formalCharge: 0 }], bonds: [], rGroups: [],
+    superatoms: [{ label: "OMe", atomIds: ["a", "dead"], expandedStructure: "[13CH3]O", expandedStructureFormat: "smiles", attachmentPoints: [], warnings: [] }],
+    compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [{ atomIds: ["dead"], expanded: false, source, ...(sourceNode ? { sourceNode } : {}) }] } }
+  });
+
+  it("a read of a file (a collector) reads the structures and names what each held", () => {
+    const retired: RetiredPartRecord[] = [];
+    const cleaned = withoutDeletedPartRecords(molecule(source({ Isotope: "13" })), { retired });
+    expect(cleaned.superatoms[0]!.expandedStructure).toBeUndefined();
+    expect(retired.map(({ record, chemistry }) => [record, chemistry])).toEqual([["superatoms", "an isotope"], ["cdxmlAbbreviations", "an isotope"]]);
+  });
+
+  it("an edit (no collector) looks into no structure at all, and a read looks into the source node", () => {
+    let looked = 0;
+    const spy = new Proxy({ name: "n", attrs: { id: "5" }, kids: [], text: "" }, { ownKeys(target) { looked += 1; return Reflect.ownKeys(target); } });
+    withoutDeletedPartRecords(molecule(spy));
+    expect(looked).toBe(0);
+    withoutDeletedPartRecords(molecule(spy), { retired: [] });
+    expect(looked).toBeGreaterThan(0);
+  });
+
+  it("a group retired from a file whose parser's view states a stereo mark the codec's tree does not is named for it", () => {
+    const file = JSON.parse(serializeDocument(createEmptyDocument()));
+    const ordered = { name: "n", attributes: { id: "5" }, children: [{ name: "b", attributes: { Display: "WedgeBegin" }, children: [] }] };
+    file.pages[0].objects.push({ id: "m", type: "molecule", x: 0, y: 0, width: 1, height: 1, rotation: 0, style: {}, structure: "",
+      structureFormat: "unknown", atoms: [{ id: "a", element: "C", x: 0, y: 0, formalCharge: 0 }], bonds: [], superatoms: [], rGroups: [],
+      compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [{ atomIds: ["dead"], expanded: false, source: source(), sourceNode: ordered }] } } });
+    const messages = readDocument(file).warnings.filter(({ code }) => code === "NATIVE_DELETED_PART_RECORDS_RETIRED").map(({ message }) => message);
+    expect(messages).toEqual([expect.stringContaining("(stereochemistry)")]);
   });
 });

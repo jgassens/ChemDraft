@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyPatch, applyPatches, createEmptyDocument, deserializeDocument, readDocument, serializeDocument, withoutDeletedPartRecords,
-  type ChemDraftDocument, type DocumentPatch, type MoleculeObject } from "./index";
+import { PART_RECORD_KINDS, applyPatch, applyPatches, createEmptyDocument, deserializeDocument, isGroupSourceRecord, readDocument, serializeDocument,
+  withoutDeletedPartRecords, type ChemDraftDocument, type DocumentPatch, type MoleculeObject } from "./index";
 
 const atom = (id: string) => ({ id, element: "C", x: 0, y: 0, formalCharge: 0 });
 const bond = (id: string, fromAtomId: string, toAtomId: string) => ({ id, fromAtomId, toAtomId, order: "single" as const });
@@ -130,10 +130,10 @@ describe("the cleaning is timid: it deletes only a record ChemDraft writes, of a
     expect(cleaned.style).toEqual({ atomLabelColors: { c: { future: "gradient" }, a: "red" } });
   });
 
-  it("a label end keeps every field but a dead atomId", () => {
-    const ends = [{ text: "CO", atomId: "c", side: "left" }, { text: "NH", atomId: "a" }] as unknown as MoleculeObject["atoms"][number]["labelEnds"];
+  it("a label end keeps its text and its other end, without only a dead atomId (a field of a newer version is kept in the read-edit-save test of oldFileRecords.test.ts)", () => {
+    const ends = [{ text: "CO", atomId: "c" }, { text: "NH", atomId: "a" }];
     const cleaned = withoutDeletedPartRecords(plain({ atoms: [atom("a"), { ...atom("b"), labelEnds: ends }], bonds: [bond("ab", "a", "b")] }));
-    expect(cleaned.atoms[1]!.labelEnds).toEqual([{ text: "CO", side: "left" }, { text: "NH", atomId: "a" }]);
+    expect(cleaned.atoms[1]!.labelEnds).toEqual([{ text: "CO" }, { text: "NH", atomId: "a" }]);
   });
 
   it("an id-qualified stereo entry of an atom that is gone goes, with a warning naming it; every other entry stays", () => {
@@ -173,22 +173,114 @@ describe("the cleaning is timid: it deletes only a record ChemDraft writes, of a
     expect(unknownOf(applyPatch(before, update(withoutC))).flatDrawing).toEqual(flatDrawing);
   });
 
-  it("a batch that removes and re-adds every member of one 10,000-atom group reads each group and record once", () => {
+  it("a batch that removes the first member of one 10,000-atom group retires its source record, and reads each group and record once", () => {
     const count = 10_000, ids = Array.from({ length: count }, (_, index) => `atom_${index}`);
     const atoms = ids.map(atom), bonds = ids.slice(1).map((id, index) => bond(`bond_${index}`, ids[index]!, id));
     const big = drawn(molecule({ atoms, bonds, superatoms: [{ label: "Big", atomIds: ids, attachmentPoints: [], warnings: [] }],
       style: { atomLabelColors: Object.fromEntries(ids.map(id => [id, "red"])) },
-      compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [{ atomIds: ids, expanded: true, superatomIndex: 0, source: record().source }] } } }));
+      compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [{ atomIds: ids, expanded: true, superatomIndex: 0, source: record().source }],
+        cdxmlAbbreviationBonds: Object.fromEntries(bonds.map(({ id, fromAtomId, toAtomId }, index) => [String(index), `${id} ${fromAtomId} ${toAtomId}`])) } } }));
     let fastest = Infinity, after = big;
     for (let run = 0; run < 2; run += 1) {
       const start = performance.now();
-      after = applyPatches(big, [update({ atoms: atoms.slice(0, 1), bonds: [] }), update({ atoms, bonds })]);
+      // The first member goes with the bond that joined it to the second.
+      after = applyPatches(big, [update({ atoms: atoms.slice(1), bonds: bonds.slice(1) })]);
       fastest = Math.min(fastest, performance.now() - start);
     }
     const object = after.pages[0]!.objects[0] as MoleculeObject;
-    expect(object.superatoms[0]!.atomIds).toEqual([ids[0], "gone"]);
-    expect(Object.keys(object.style.atomLabelColors as object)).toEqual([ids[0]]);
+    expect(object.superatoms[0]!.atomIds).toEqual([...ids.slice(1), "gone"]);
+    // The source record named the first member, so it goes, and so does the first member's colour and bond key.
+    expect(object.compatibility!.unknown.cdxmlAbbreviations).toBeUndefined();
+    expect(Object.keys(object.style.atomLabelColors as object)).toEqual(ids.slice(1));
+    const keys = object.compatibility!.unknown.cdxmlAbbreviationBonds as Record<string, string>;
+    expect(keys["0"]).toBe("gone");
+    expect(keys["1"]).toBe(`bond_1 ${ids[1]} ${ids[2]}`);
     // About 50 ms; one canonical reading of the whole group per member took about 3 s.
     expect(fastest).toBeLessThan(1_000);
+  });
+});
+
+describe("the cleaning reads only what ChemDraft writes, in the shape it writes it, and keeps all else as it is", () => {
+  const plain = (unknown: Record<string, unknown>, style: Record<string, unknown> = {}, changes: Partial<MoleculeObject> = {}) =>
+    molecule({ ...withoutC, style: style as MoleculeObject["style"], compatibility: { warnings: [], unknown }, ...changes });
+
+  /** One value of the shape ChemDraft writes in a map of `kind`, found among the shapes there are. */
+  const written = (kind: { accepts: (value: unknown) => boolean }) => [{ assignment: "R", cdxmlAtomId: "5" }, { fromAtomId: "a", toAtomId: "b" }, "x", 1, true]
+    .find(value => kind.accepts({ c: value }) || kind.accepts([value]));
+
+  it.each([...PART_RECORD_KINDS])("%s: written as ChemDraft writes it, a record of a part that is gone goes; in any other shape, it stays whole", (key, kind) => {
+    const entry = written(kind);
+    expect(entry, "a shape of this kind").not.toBeUndefined();
+    const holder = (value: unknown) => kind.holder === "style" ? plain({}, { [key]: value }) : plain({ [key]: value });
+    const read = (cleaned: MoleculeObject) => kind.holder === "style" ? cleaned.style[key] : cleaned.compatibility!.unknown[key];
+    const live = kind.part === "atom" ? "a" : "ab", dead = kind.part === "atom" ? "c" : "bc";
+    if (kind.shape === "list") {
+      expect(read(withoutDeletedPartRecords(holder([live, dead])))).toEqual([live]);
+      // a list whose entry is not text is a newer version's: all of it stays
+      const future = [live, dead, { future: dead }];
+      expect(read(withoutDeletedPartRecords(holder(future)))).toEqual(future);
+    } else {
+      expect(read(withoutDeletedPartRecords(holder({ [live]: entry, [dead]: entry })))).toEqual({ [live]: entry });
+      // {version, entries} where the map is written, and a map with one entry of another shape, stay whole
+      for (const future of [{ version: 2, entries: { [dead]: entry } }, { [live]: entry, [dead]: entry, extra: { future: "gradient" } }]) {
+        const original = holder(future);
+        expect(withoutDeletedPartRecords(original)).toBe(original);
+      }
+    }
+  });
+
+  it("cdxmlAtomIdsByAtomId as { version: 2, entries: { a: '7' } } is kept verbatim, and reserved", () => {
+    const unknown = { cdxmlAtomIdsByAtomId: { version: 2, entries: { a: "7", c: "9" } } };
+    const original = plain(unknown);
+    expect(withoutDeletedPartRecords(original)).toBe(original);
+  });
+
+  it("a source record that merely has a list of atom ids is kept, and one in the shape cdx-compat writes is read", () => {
+    const merely = { atomIds: ["c"] }, alsoMerely = { atomIds: ["c"], expanded: true }, written = record("c");
+    expect(isGroupSourceRecord(merely)).toBe(false);
+    expect(isGroupSourceRecord(alsoMerely)).toBe(false);
+    expect(isGroupSourceRecord(written)).toBe(true);
+    expect(isGroupSourceRecord({ ...written, sourceNode: { name: "n", attributes: {}, children: [] }, superatomIndex: 0 })).toBe(true);
+    expect(isGroupSourceRecord({ ...written, sourceNode: { name: "n" } })).toBe(false);
+    const cleaned = withoutDeletedPartRecords(plain({ cdxmlAbbreviations: [merely, alsoMerely, written, record("a")] }));
+    expect(cleaned.compatibility!.unknown.cdxmlAbbreviations).toEqual([merely, alsoMerely, record("a")]);
+  });
+
+  describe("a source bond key is \"bond atom atom\", and any of the three may hold a space", () => {
+    const spaced = { atoms: [atom("a"), atom("b"), atom("x y"), atom("z")],
+      bonds: [bond("link 1", "a", "b"), bond("link", "x y", "z"), bond("bc", "b", "x y")] };
+    const sources = (bonds: Record<string, string>) => plain({ cdxmlAbbreviationBonds: bonds }, {}, spaced);
+    const keys = (cleaned: MoleculeObject) => cleaned.compatibility!.unknown.cdxmlAbbreviationBonds;
+
+    it("the key of a living bond, in its serialized form, stays, whatever spaces its ids hold", () => {
+      const stays = { "1": "link 1 a b", "2": "link x y z", "3": "bc b x y" };
+      expect(keys(withoutDeletedPartRecords(sources(stays)))).toEqual(stays);
+    });
+
+    it("a key no living bond's id begins goes; an empty one and \"gone\" are left", () => {
+      const cleaned = withoutDeletedPartRecords(sources({ "1": "link 1 a b", "2": "dead 1 a b", "3": "", "4": "gone" }));
+      expect(keys(cleaned)).toEqual({ "1": "link 1 a b", "2": "gone", "3": "", "4": "gone" });
+    });
+
+    it("a key that a living bond's id begins is ambiguous, and stays: it may be that bond with other ends, or a dead bond whose id begins the same", () => {
+      // "link 1 q r" could be bond "link 1" (alive) with other atoms, and "link 7 q r" bond "link" with atoms "7 q" and "r"
+      const ambiguous = { "1": "link 1 q r", "2": "link 7 q r", "3": "bc b q" };
+      expect(keys(withoutDeletedPartRecords(sources(ambiguous)))).toEqual(ambiguous);
+    });
+
+    it("a living bond whose id holds a space keeps its key, though the first word of the key names no bond", () => {
+      const onlyLink1 = plain({ cdxmlAbbreviationBonds: { "1": "link 1 a b", "2": "link 2 a b", "3": "link a b" } }, {},
+        { atoms: [atom("a"), atom("b")], bonds: [bond("link 1", "a", "b")] });
+      // "link 2 a b" and "link a b" begin with no id of a living bond ("link 1"), so they go; "link 1 a b" is its bond's whole key.
+      // Read by its first word, "link", the living bond's own key named no bond, and went.
+      expect(keys(withoutDeletedPartRecords(onlyLink1))).toEqual({ "1": "link 1 a b", "2": "gone", "3": "gone" });
+    });
+
+    it("within a batch, a bond given a removed one's number does not inherit its key, whatever spaces it holds", () => {
+      const before = drawn(plain({ cdxmlAbbreviationBonds: { "1": "link 1 a b" } }, {}, { atoms: [atom("a"), atom("b")], bonds: [bond("link 1", "a", "b")] }));
+      const again = applyPatches(before, [{ op: "updateObject", objectId: "m", changes: { atoms: [atom("a")], bonds: [] } },
+        { op: "updateObject", objectId: "m", changes: { atoms: [atom("a"), atom("b")], bonds: [bond("link 1", "a", "b")] } }]);
+      expect(stored(again).cdxmlAbbreviationBonds).toEqual({ "1": "gone" });
+    });
   });
 });

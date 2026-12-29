@@ -103,6 +103,77 @@ export function retainNativeExtension(root: unknown, extension: NativeExtension)
     ? { ...extension, droppedArrayPathLength: resolution.editedArrayPath!.length } : undefined;
 }
 
+/**
+ * How a cleanup rewrote one array of records that carry no id of their own (the ends of a label, the anchors of a group,
+ * the groups of a molecule): `after` is the array it made, and `to[i]` where old element `i` now stands, or undefined
+ * when the cleanup removed it. Keyed by the old array, in a map the cleanup fills (`remapNativeExtension`).
+ */
+export interface NativeArrayEdit {
+  readonly after: readonly unknown[];
+  readonly to: readonly (number | undefined)[];
+}
+
+/**
+ * `extension` after a cleanup that knows exactly what it did to some arrays: its array segments below the first `depth`
+ * (the page and object segments the caller has matched) are moved to where each element now stands, and given the
+ * fingerprint of the array as it now is, so a field kept for one element is still found at save. `before` and `after`
+ * are the value the first `depth` segments lead to, as it was and as it is. Returns undefined when the cleanup removed
+ * the element the extension belongs to (what is kept for a removed element goes with it, as a field of a dropped group
+ * never reaches a file that is read). An extension the cleanup did not touch, one already given up (`droppedArrayPathLength`),
+ * one whose array did not match before the cleanup, and one in an array the cleanup did not report as its own edit, come
+ * back as they were: the safeguards of `restoreNativeExtensions` against any other edit of an array stay as they are.
+ */
+export function remapNativeExtension(extension: NativeExtension, depth: number, before: unknown, after: unknown,
+  edits: ReadonlyMap<readonly unknown[], NativeArrayEdit>): NativeExtension | undefined {
+  if (extension.droppedArrayPathLength !== undefined) return extension;
+  const path: NativeExtension["path"] = extension.path.slice(0, depth);
+  let from = before, to = after, moved = false;
+  for (let index = depth; index < extension.path.length; index += 1) {
+    const segment = extension.path[index]!;
+    if (typeof segment !== "object") {
+      path.push(segment);
+      from = ownNativeValue(from, segment);
+      to = ownNativeValue(to, segment);
+      continue;
+    }
+    if (!Array.isArray(from) || !Array.isArray(to)) return extension;
+    if ("id" in segment) {
+      const then = uniqueIdPosition(from, segment.id), now = uniqueIdPosition(to, segment.id);
+      if (then === undefined || now === undefined) return extension;
+      path.push(segment);
+      from = from[then];
+      to = to[now];
+      continue;
+    }
+    if (!sameArrayFingerprint(from, segment.arrayFingerprint)) return extension;
+    if (from === to) {
+      path.push(segment);
+      from = from[segment.index];
+      to = to[segment.index];
+      continue;
+    }
+    const edit = edits.get(from);
+    if (!edit || edit.after !== to) return extension;
+    const now = edit.to[segment.index];
+    if (now === undefined) return undefined;
+    path.push({ ...segment, index: now, arrayFingerprint: arrayFingerprint(to) });
+    moved = true;
+    from = from[segment.index];
+    to = to[now];
+  }
+  return moved ? { ...extension, path } : extension;
+}
+
+function uniqueIdPosition(array: readonly unknown[], id: string): number | undefined {
+  let found: number | undefined;
+  for (let position = 0; position < array.length; position += 1) {
+    if (ownNativeValue(array[position], "id") !== id) continue;
+    if (found !== undefined) return undefined;
+    found = position;
+  }
+  return found;
+}
+
 function resolveExtensionTarget(root: unknown, extension: NativeExtension): {
   target?: { parent: object; key: string | number };
   editedArrayPath?: NativeExtension["path"];

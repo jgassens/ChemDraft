@@ -3,8 +3,8 @@ import { exportDocumentToCdxml, importCdx, openChemDraftPayload } from "@chemdra
 import { cdxElementFromOrderedTree, writeCdx } from "../../cdx-compat/src/cdxBinary";
 import { parseCdxml } from "../../cdx-compat/src/cdxmlXml";
 import {
-  applyPatch, applyPatches, createEmptyDocument, readDocument, serializeDocument, serializeDocumentWithWarnings, withoutDeletedPartRecords,
-  type ChemDraftDocument, type DocumentPatch, type MoleculeAtom, type MoleculeObject
+  NativeDocumentReadError, applyPatch, applyPatches, createEmptyDocument, readDocument, serializeDocument, serializeDocumentWithWarnings,
+  withoutDeletedPartRecords, type ChemDraftDocument, type DocumentPatch, type MoleculeAtom, type MoleculeObject
 } from "./index";
 
 /**
@@ -30,9 +30,21 @@ const moleculeOf = (document: ChemDraftDocument) => document.pages[0]!.objects.f
 const update = (changes: Partial<MoleculeObject>, objectId = "m"): DocumentPatch => ({ op: "updateObject", objectId, changes });
 const unknownOf = (document: ChemDraftDocument) => moleculeOf(document).compatibility?.unknown ?? {};
 const cdxml = (document: ChemDraftDocument) => exportDocumentToCdxml(document, { embedNativePayload: false });
-/** Every id a molecule's records are kept under, in its compatibility bag and its style. */
-const recordIds = ({ style, compatibility }: MoleculeObject) => [style, compatibility?.unknown ?? {}].flatMap(holder =>
-  Object.values(holder).flatMap(value => value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value) : []));
+/**
+ * Every id a molecule's records name, anywhere in its style and compatibility bag: the keys of maps and the strings of
+ * lists, and those nested in records, each word of each string. (A map keyed by ids is only one place an id is kept.)
+ */
+const recordIds = ({ style, compatibility }: MoleculeObject) => {
+  const found = new Set<string>();
+  const visit = (value: unknown) => {
+    if (typeof value === "string") for (const word of value.split(/[\s|:,()]+/)) found.add(word);
+    else if (Array.isArray(value)) value.forEach(visit);
+    else if (value && typeof value === "object") for (const [key, item] of Object.entries(value)) { found.add(key); visit(item); }
+  };
+  visit(style);
+  visit(compatibility?.unknown ?? {});
+  return [...found];
+};
 
 describe("1. an opened CDXML or CDX file holds nothing of a bond it skipped", () => {
   // Bond 10 joins atom 5 to no atom: it is skipped, after the reader has noted its red colour (index 4), its source id
@@ -106,8 +118,8 @@ describe("3. typing over a closed group's label keeps the group's records: what 
     <b id="4" B="3" E="5" EndAttach="1" color="4"/><b id="10" B="5" E="8" BeginAttach="2"/></fragment></page></CDXML>`
     .replace("<CDXML>", '<CDXML><colortable><color r="1" g="1" b="1"/><color r="0" g="0" b="0"/><color r="1" g="0" b="0"/></colortable>');
   // F-COMe; COMe hides an acetyl whose carbonyl carbon is a carbon-13, and stays closed (it declares two connection
-  // points). Ac spells the same group.
-  const acetyl = `<CDXML><page id="1"><fragment id="2"><n id="3" p="40 70" Element="9"/>
+  // points). Ac spells the same group. A scheme on the page makes the reader keep the ids the file gave its atoms and bonds.
+  const acetyl = `<CDXML><page id="1"><scheme id="90"/><fragment id="2"><n id="3" p="40 70" Element="9"/>
     <n id="5" p="60 60" NodeType="Fragment"><t id="6" p="56 63"><s>COMe</s></t>
      <fragment id="7"><n id="20" p="60 60" Isotope="13"/><n id="21" p="60 40" Element="8"/><n id="24" p="80 70"/><b id="22" B="20" E="21" Order="2"/><b id="25" B="20" E="24"/>
       <n id="26" p="40 70" NodeType="ExternalConnectionPoint"/><b id="27" B="26" E="20"/><n id="28" p="100 60" NodeType="ExternalConnectionPoint"/><b id="29" B="28" E="24"/></fragment></n>
@@ -137,6 +149,9 @@ describe("3. typing over a closed group's label keeps the group's records: what 
     const sources = before.compatibility!.unknown.cdxmlAbbreviations as { source: unknown; expanded: boolean }[];
     expect(sources).toEqual([expect.objectContaining({ expanded: false, atomIds: [group.id] })]);
     expect(JSON.stringify(sources[0]!.source)).toContain('"Isotope":"13"');
+    // The map this test compares is really there: the fluorine's and the group's atoms have the ids the file gave them.
+    expect(before.compatibility!.unknown.cdxmlAtomIdsByAtomId).toEqual(expect.objectContaining({ [group.id]: "5" }));
+    expect(Object.keys(before.compatibility!.unknown.cdxmlAtomIdsByAtomId as object)).toHaveLength(before.atoms.length);
     for (const labelLiteral of [true, undefined]) {
       const typed = moleculeOf(relabel(document, group.id, { element: "Ac", labelLiteral }));
       expect(typed.compatibility!.unknown.cdxmlAbbreviations).toEqual(sources);
@@ -285,5 +300,176 @@ describe("a group that lost its atoms is reported as holding what it still holds
   it("a group naming an atom that is gone, never cleaned, still holds its source data", () => {
     const group = { label: "OMe", atomIds: ["b", "x"], expandedStructure: "OC", expandedStructureFormat: "smiles" as const, attachmentPoints: [], warnings: [] };
     expect(warningsOf(group)).toEqual([expect.stringMatching(/The label and source data remain in the native document\.$/)]);
+  });
+});
+
+describe("7. a newer file is checked as it was written, before any record of a deleted part is retired", () => {
+  const file = (group: Record<string, unknown>, ignorable: string[] = []) => {
+    const source = JSON.parse(JSON.stringify({ ...createEmptyDocument(), formatVersion: "1.3.0", minAppVersion: "1.3.0",
+      ...(ignorable.length ? { ignorableFields: ignorable } : {}) }));
+    source.pages[0].objects.push({ ...molecule(), atoms: [atom("a")], bonds: [], superatoms: [group] });
+    return source;
+  };
+  const dead = { label: "G", atomIds: ["deleted"], attachmentPoints: [], warnings: [], futureIsotope: 13 };
+  const alive = { ...dead, atomIds: ["a"] };
+  const refusal = (source: unknown) => {
+    try { readDocument(source); } catch (error) { return error as NativeDocumentReadError; }
+    return undefined;
+  };
+
+  it("a group about to be retired holding chemistry this version does not know is refused, as the same group of a living atom is", () => {
+    const living = refusal(file(alive)), retiring = refusal(file(dead));
+    expect(living).toBeInstanceOf(NativeDocumentReadError);
+    expect(living!.code).toBe("NATIVE_UNSUPPORTED_CHEMISTRY");
+    expect(retiring).toBeInstanceOf(NativeDocumentReadError);
+    expect(retiring!.code).toBe(living!.code);
+    expect(retiring!.path).toEqual(living!.path);
+    expect(retiring!.originalValue).toBe(13);
+  });
+
+  it("declared ignorable, the field is preserved as for any group; the group goes, and the warning says its field went with it", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const read = readDocument(file(dead, ["pages.*.objects.*[type=molecule].superatoms.*.futureIsotope"]));
+    expect(moleculeOf(read.document).superatoms).toEqual([]);
+    expect(read.warnings).toContainEqual(expect.objectContaining({ code: "NATIVE_UNKNOWN_FIELD_PRESERVED",
+      path: ["pages", 0, "objects", 0, "superatoms", 0, "futureIsotope"], message: expect.stringMatching(/retired, so this was not kept\.$/) }));
+    expect(serializeDocumentWithWarnings(read.document).warnings).toEqual([]);
+  });
+
+  it("an unsupported value in a group about to be retired is warned about as it is without the retirement", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const group = { ...dead, futureIsotope: undefined, expandedStructureFormat: "future-format", expandedStructure: "x" };
+    const living = readDocument(file({ ...group, atomIds: ["a"] })).warnings.map(({ code, path }) => [code, path]);
+    const retiring = readDocument(file(group)).warnings.filter(({ code }) => code !== "NATIVE_DELETED_PART_RECORDS_RETIRED").map(({ code, path }) => [code, path]);
+    expect(living).toEqual([["NATIVE_CHEMISTRY_ENUM_FALLBACK", ["pages", 0, "objects", 0, "superatoms", 0, "expandedStructureFormat"]]]);
+    expect(retiring).toEqual(living);
+  });
+});
+
+describe("8. an edit that retires a record keeps what a newer version's file holds for the elements beside it", () => {
+  const labelled = (ends: unknown) => {
+    const source = JSON.parse(JSON.stringify({ ...createEmptyDocument(), formatVersion: "1.3.0", minAppVersion: "1.3.0",
+      ignorableFields: ["pages.*.objects.*[type=molecule].atoms.*.labelEnds.*.tip", "pages.*.objects.*[type=molecule].superatoms.*.futureNote",
+        "pages.*.objects.*[type=molecule].superatoms.*.attachmentPoints.*.futureNote"] }));
+    source.pages[0].objects.push({ ...molecule(), atoms: [{ ...atom("x"), element: "CONH", labelEnds: ends }, atom("a"), atom("c")],
+      bonds: [bond("xa", "x", "a"), bond("xc", "x", "c")] });
+    return source;
+  };
+  const ends = [{ text: "CO", atomId: "a" }, { text: "NH", atomId: "c", tip: "live" }];
+  const saved = (document: ChemDraftDocument) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { contents, warnings } = serializeDocumentWithWarnings(document);
+    return { warnings, molecule: JSON.parse(contents).pages[0].objects[0] };
+  };
+  const withoutA = (read: ChemDraftDocument, extra: Partial<MoleculeObject> = {}) =>
+    applyPatch(read, update({ atoms: moleculeOf(read).atoms.filter(({ id }) => id !== "a"), bonds: moleculeOf(read).bonds.filter(({ id }) => id !== "xa"), ...extra }));
+
+  it("1.3.0 file, CONH with label ends naming a and c, a tip on the c end: delete a and its bond, save: the tip is kept, with no warning", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const read = readDocument(labelled(ends));
+    expect(read.warnings.map(({ code }) => code)).toEqual(["NATIVE_UNKNOWN_FIELD_PRESERVED"]);
+    const edited = withoutA(read.document);
+    // The end that named a no longer names it; the other end is as it was
+    expect(moleculeOf(edited).atoms[0]!.labelEnds).toEqual([{ text: "CO" }, { text: "NH", atomId: "c" }]);
+    const { warnings, molecule: written } = saved(edited);
+    expect(warnings).toEqual([]);
+    expect(written.atoms[0].labelEnds).toEqual([{ text: "CO" }, { text: "NH", atomId: "c", tip: "live" }]);
+  });
+
+  it("and the same file reopened after the save reads the same, tip included", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const edited = withoutA(readDocument(labelled(ends)).document);
+    const again = readDocument(JSON.parse(serializeDocument(edited)));
+    expect(JSON.parse(serializeDocument(again.document)).pages[0].objects[0].atoms[0].labelEnds[1].tip).toBe("live");
+  });
+
+  it("a file that already holds the dead id on an end, opened and saved at once: the other end keeps its field too", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const read = readDocument(labelled([{ text: "CO", atomId: "deleted" }, { text: "NH", atomId: "c", tip: "live" }]));
+    expect(moleculeOf(read.document).atoms[0]!.labelEnds).toEqual([{ text: "CO" }, { text: "NH", atomId: "c" }]);
+    const { warnings, molecule: written } = saved(read.document);
+    expect(warnings).toEqual([]);
+    expect(written.atoms[0].labelEnds).toEqual([{ text: "CO" }, { text: "NH", atomId: "c", tip: "live" }]);
+  });
+
+  it("any other edit of the array still drops what is kept for it, with a warning: a label typed over by hand", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const read = readDocument(labelled(ends)).document, atoms = moleculeOf(read).atoms;
+    const edited = applyPatch(read, update({ atoms: atoms.map(item => item.id === "x" ? { ...item, labelEnds: [{ text: "CX", atomId: "a" }, { text: "NH", atomId: "c" }] } : item) }));
+    const { warnings, molecule: written } = saved(edited);
+    expect(warnings.map(({ code }) => code)).toEqual(["NATIVE_EXTENSION_DATA_DROPPED"]);
+    expect(written.atoms[0].labelEnds[1]).toEqual({ text: "NH", atomId: "c" });
+  });
+
+  it("the group after a group the edit retires keeps its field of a newer version, though it now stands one place earlier", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const source = labelled(undefined);
+    Object.assign(source.pages[0].objects[0], { atoms: [atom("a"), atom("c"), atom("d")], bonds: [],
+      superatoms: [{ label: "G1", atomIds: ["a"], attachmentPoints: [], warnings: [] }, { label: "G2", atomIds: ["c"], attachmentPoints: [], warnings: [], futureNote: "kept" },
+        { label: "G3", atomIds: ["d"], attachmentPoints: [], warnings: [] }] });
+    const read = readDocument(source).document;
+    // G1 loses its only atom and goes; G2 and G3 move up
+    const edited = applyPatch(read, update({ atoms: moleculeOf(read).atoms.filter(({ id }) => id !== "a") }));
+    expect(moleculeOf(edited).superatoms.map(({ label }) => label)).toEqual(["G2", "G3"]);
+    const { warnings, molecule: written } = saved(edited);
+    expect(warnings).toEqual([]);
+    expect(written.superatoms.map(({ label, futureNote }: { label: string; futureNote?: string }) => [label, futureNote])).toEqual([["G2", "kept"], ["G3", undefined]]);
+  });
+
+  it("an anchor's field of a newer version stays when another anchor of its group loses a dead bond id", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const source = labelled(undefined);
+    Object.assign(source.pages[0].objects[0], { atoms: [atom("a"), atom("b")], bonds: [bond("ab", "a", "b")],
+      superatoms: [{ label: "G", atomIds: ["a"], warnings: [], attachmentPoints: [{ kind: "atom", objectId: "m", atomId: "a", bondId: "ab" },
+        { kind: "atom", objectId: "m", atomId: "b", futureNote: "kept" }] }] });
+    const read = readDocument(source).document;
+    const edited = applyPatch(read, update({ bonds: [] }));
+    expect(moleculeOf(edited).superatoms[0]!.attachmentPoints).toEqual([{ kind: "atom", objectId: "m", atomId: "a" }, { kind: "atom", objectId: "m", atomId: "b" }]);
+    const { warnings, molecule: written } = saved(edited);
+    expect(warnings).toEqual([]);
+    expect(written.superatoms[0].attachmentPoints[1].futureNote).toBe("kept");
+  });
+});
+
+describe("9. a batch keeps what it noted by page, then by object: an id may hold any character", () => {
+  it("page 'p<NUL>x' with object 'm' and page 'p' with object 'x<NUL>m' are two molecules, not one", () => {
+    const base = createEmptyDocument(), page = base.pages[0]!;
+    const colours = { atomLabelColors: { c: "red" } };
+    const first = molecule({ style: colours }), second = { ...molecule({ style: colours }), id: "x\u0000m" };
+    const document = { ...base, pages: [{ ...page, id: "p\u0000x", objects: [first] }, { ...page, id: "p", objects: [second] }] };
+    // The first removes c and gives it out again; the second changes only a bond's colour, and so is cleaned too.
+    const after = applyPatches(document, [update(withoutC, "m"), update(withC, "m"), update({ style: { ...colours, bondColors: { ab: "blue" } } }, "x\u0000m")]);
+    expect((after.pages[0]!.objects[0] as MoleculeObject).style).toEqual({});
+    expect((after.pages[1]!.objects[0] as MoleculeObject).style).toEqual({ ...colours, bondColors: { ab: "blue" } });
+  });
+
+  it("a molecule is remembered as it was when the batch first met it, whatever patches follow", () => {
+    // The first patch recolours, the second removes c and the third gives it out again: the colour of c written by the
+    // first patch is the batch's own, and stays; the one from before the batch does not pass to the new c.
+    const before = drawn(molecule({ style: { atomLabelColors: { a: "blue", c: "green" } } }));
+    const after = applyPatches(before, [update({ style: { atomLabelColors: { a: "blue", c: "green", b: "red" } } }), update(withoutC), update(withC)]);
+    expect(moleculeOf(after).style).toEqual({ atomLabelColors: { a: "blue", b: "red" } });
+  });
+});
+
+describe("10. the cleaning's work grows with the molecule, counted, not timed", () => {
+  const hasOwnCalls = (count: number) => {
+    const ids = Array.from({ length: count }, (_, index) => `a${index}`), atoms = ids.map(id => atom(id));
+    const flat = { v: 1, atoms: Object.fromEntries(ids.map(id => [id, [0, 0]])), joined: ids.map(id => ({ [id]: [5, 5] })), graph: "g", seen: "s" };
+    const before = drawn(molecule({ atoms, bonds: [], compatibility: { warnings: [], unknown: { flatDrawing: flat } } }));
+    const spy = vi.spyOn(Object, "hasOwn");
+    const after = applyPatches(before, [update({ atoms: atoms.slice(0, 1), bonds: [] }), update({ atoms, bonds: [] })]);
+    const calls = spy.mock.calls.length;
+    spy.mockRestore();
+    // every joined position of an atom the batch removed and gave out again was dropped
+    expect(unknownOf(after).flatDrawing).toEqual({ ...flat, atoms: { a0: [0, 0] }, joined: [{ a0: [5, 5] }, ...ids.slice(1).map(() => ({}))] });
+    return calls;
+  };
+
+  it("flat positions: N joined maps and N atoms given out again take N times the work, not N squared", () => {
+    const small = hasOwnCalls(1_000), large = hasOwnCalls(4_000);
+    // Object.hasOwn is how a map is asked whether it holds an atom: once for each (atom, map) pair, searching every map for
+    // each atom, 16 times as often for four times the atoms. Indexing the positions once asks no more than the atoms there are.
+    expect(large).toBeLessThanOrEqual(6 * Math.max(small, 1_000));
   });
 });
