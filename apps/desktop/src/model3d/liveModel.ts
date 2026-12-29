@@ -49,6 +49,7 @@ import type { LiveModel3dPicture, LiveModel3dSurface } from "./livePaint";
 import { PressedHydrogens, liveAtomAt } from "./livePick";
 import { MODEL3D_ENGINE, buildModel3dRecordFromSession, model3dSessionSeed } from "./record";
 import { model3dDrawingView, storedModel3dView } from "./view";
+import { hasZinc } from "./zinc";
 
 /** At least this long, so that a small molecule does not snap into 3D. */
 export const LIVE_OPEN_MS = 750;
@@ -896,6 +897,8 @@ export class LiveModel3d {
         this.attachSession(opening.session);
         liveShape = shapeOfSession(opening.session, opening.session.state);
       } else {
+        // RDKit's first shape alone is no model of zinc: a new one the engine did not take is not recorded.
+        if (shape.source === "embedded" && hasZinc(meant)) throw new Error(opening.reason);
         this.refusePull(opening.reason);
         // Without the engine the record still holds the hydrogens, so that a later opening with one can pull it.
         const own = shape.givenHydrogens ? { placement: shape.givenHydrogens, hidden: [] }

@@ -153,6 +153,24 @@ describe("3D Workshop on a drawing with a metal", () => {
     expect(note()).toBeUndefined();
   });
 
+  it("greys Draw 3D View for a zinc model, in the panel and the context menu, and refuses the command, with one sentence", async () => {
+    const object = await mount(twoZincCore());
+    await open();
+    await vi.waitFor(() => expect(readModel3d(object()).status).toBe("current"));
+    const reason = "The 3D view could not be drawn: a new drawing of a molecule with Zn isn't supported yet.";
+    const drawButtons = () => [...container.querySelectorAll<HTMLButtonElement>("button")].filter(button => button.textContent === "Draw 3D View");
+    expect(drawButtons().map(button => [button.disabled, button.title])).toEqual([[true, reason]]);
+    await act(async () => container.querySelector("[data-object-id='two-zinc']")!.dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true, clientX: 120, clientY: 100, button: 2
+    })));
+    // The panel's button and the context menu's item.
+    expect(drawButtons().map(button => [button.disabled, button.title])).toEqual([[true, reason], [true, reason]]);
+    const drawn = object();
+    await command("structure.model3d.drawView");
+    expect(status()).toBe(`Command failed: ${reason}`);
+    expect(object()).toBe(drawn);
+  });
+
   const copper = () => {
     const zinc = zincWithFourWaters();
     return { ...zinc, atoms: zinc.atoms.map(atom => atom.element === "Zn" ? { ...atom, element: "Cu" } : atom) };

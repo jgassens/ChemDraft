@@ -182,6 +182,16 @@ export type DrawModel3dViewResult =
   | { status: "refused"; document: ChemDraftDocument; reason: string };
 
 const COULD_NOT_DRAW = "The 3D view could not be drawn";
+
+/**
+ * Why a molecule with a metal can't be drawn from its 3D view, or undefined: Spin 3D's flatten and its checks read no
+ * coordination bonds, so a metal's model is shown and never drawn anew. The command and its button say it alike.
+ */
+export function model3dDrawViewMetalReason(molecule: MoleculeObject): string | undefined {
+  const metals = nativeMoleculeUnmodeledMetalElements(molecule);
+  return metals.length > 0 ? `${COULD_NOT_DRAW}: a new drawing of a molecule with ${formatElementList(metals)} isn't supported yet.` : undefined;
+}
+
 const NEW_MODEL = "A new 3D model can be made from the drawing.";
 
 /**
@@ -259,9 +269,8 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
     return refuse(`${read.reason.replace(/^The 3D model is damaged: The 3D model /, "The 3D model is damaged: it ")} ${NEW_MODEL}`);
   }
   if (read.status === "outdated") return refuse(`The 3D model no longer matches the drawing: ${read.reason} ${NEW_MODEL}`);
-  // Spin 3D's flatten and its checks read no coordination bonds: a metal's model is shown, never drawn anew.
-  const metals = nativeMoleculeUnmodeledMetalElements(molecule);
-  if (metals.length > 0) return refuse(`${COULD_NOT_DRAW}: a new drawing of a molecule with ${formatElementList(metals)} isn't supported yet.`);
+  const metal = model3dDrawViewMetalReason(molecule);
+  if (metal) return refuse(metal);
   const record = read.model;
 
   // By id, never by position: the record's order is its own.

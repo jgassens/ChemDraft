@@ -198,7 +198,8 @@ describe("another start for a zinc complex", () => {
     const molecule = zincWithFourWaters();
     const { result, inputs } = await run(molecule, [good]);
     expect(result.status).toBe("ready");
-    expect(inputs).toEqual([{ molfile: serializeEngine3dMolfile(molecule, []), originalAtomCount: 5 }]);
+    // Only RDKit may make it: the worker's OpenChemLib shape leaves out the bonds to zinc.
+    expect(inputs).toEqual([{ molfile: serializeEngine3dMolfile(molecule, []), originalAtomCount: 5, fallback: false }]);
   });
 
   it("goes on after an embed that fails and one that throws, from seeds not used yet", async () => {
@@ -214,28 +215,26 @@ describe("another start for a zinc complex", () => {
     expect(seeds).toEqual([undefined, 46]);
   });
 
-  it("gives the first start's reason when four can't be used", async () => {
-    const { result, seeds } = await run(zincWithFourWaters(), ["first", "second", "third", "fourth"].map(fails));
-    expect(result).toEqual({ status: "unavailable", reason: "first" });
+  const NO_SHAPE = "RDKit found no 3D shape for this zinc complex";
+  it("says in plain words that RDKit found no shape when four can't be used", async () => {
+    const { result, seeds, inputs } = await run(zincWithFourWaters(), ["first", "second", "third", "fourth"].map(fails));
+    expect(result).toEqual({ status: "unavailable", reason: NO_SHAPE });
     expect(seeds).toEqual([undefined, 46, 50, 54]);
+    expect(inputs.map(input => input.fallback)).toEqual([false, false, false, false]);
   });
 
-  it("takes the worker's fallback shape, which has no bonds to zinc, only when RDKit gives none", async () => {
-    const fallback: Start = molecule => ({ ...good(molecule), engine: { name: "openchemlib" } }) as Generate3DConformerResult;
-    const engineOf = (result: FirstModel3dShapeResult) => result.status === "ready" ? result.shape.engine?.name : result.reason;
-    const better = await run(zincWithFourWaters(), [fallback, good]);
-    expect([engineOf(better.result), better.seeds]).toEqual(["test", [undefined, 46]]);
-    const only = await run(zincWithFourWaters(), [fails("first"), fallback, fails("third"), fails("fourth")]);
-    expect([engineOf(only.result), only.seeds]).toEqual(["openchemlib", [undefined, 46, 50, 54]]);
-    const plain = await run(drawSmiles(await ensureRdkit(), "CCO"), [fallback]);
-    expect([engineOf(plain.result), plain.seeds]).toEqual(["openchemlib", [undefined]]);
+  it("asks for RDKit's shape alone for a zinc complex, never for another molecule", async () => {
+    const zinc = await run(zincWithFourWaters(), [good]);
+    expect(zinc.inputs.map(input => input.fallback)).toEqual([false]);
+    const plain = await run(drawSmiles(await ensureRdkit(), "CCO"), [good]);
+    expect(plain.inputs.map(input => "fallback" in input)).toEqual([false]);
   });
 
   it("begins none later than 20 seconds after the first", async () => {
     let now = 5_000;
     const slow = (ms: number, reason: string): Start => () => { now += ms; return failed(reason); };
     const { result, seeds } = await run(zincWithFourWaters(), [slow(14_000, "first"), slow(6_000, "second"), slow(1, "third")], { clock: () => now });
-    expect(result).toEqual({ status: "unavailable", reason: "first" });
+    expect(result).toEqual({ status: "unavailable", reason: NO_SHAPE });
     expect(seeds).toEqual([undefined, 46, 50]);
   });
 
@@ -309,6 +308,17 @@ describe("the embed in the shared conformer worker", () => {
     // The worker keeps a shape per text, so the second one's differs, in its comment line alone.
     expect(calls.map(call => call[0])).toEqual([molfile, "\n  ChemDraft\nseed 46\n  0  0\nM  END\n"]);
     expect(calls.map(call => call[2])).toEqual([42, 46].map(seed => ({ optimize: "none", seed, embedCandidates: 4 })));
+  });
+
+  it("asks the worker for RDKit's shape alone only when told to", async () => {
+    const embedded = { embed: { status: "ok" } } as unknown as Generate3DConformerResult;
+    const answer: Attempt = handlers => handlers.onEmbedded(embedded);
+    const { client: worker, calls } = client([answer, answer]);
+    await conformerWorkerEmbed(() => worker)({ ...input, molfile: "a" }, signal);
+    await conformerWorkerEmbed(() => worker)({ ...input, molfile: "b", fallback: false }, signal);
+    expect(calls.map(call => call[2])).toEqual([
+      { optimize: "none", seed: 42, embedCandidates: 4 }, { optimize: "none", seed: 42, embedCandidates: 4, fallback: false }
+    ]);
   });
 
   it("gives up after the second restart", async () => {

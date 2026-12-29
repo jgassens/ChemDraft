@@ -200,6 +200,30 @@ describe("the drawn stereo of a zinc complex", () => {
       .toThrow("the stereocenter at C7 depends on the dative bonds to zinc, which 3D Workshop can't verify yet");
   });
 
+  it("refuses a stereocenter beside two different placeholders that only the bond to zinc makes one", LIMIT, async () => {
+    // R and X are two ligands, never one dummy atom twice: with them told apart, the bound arm is what makes C7 a center.
+    const molecule = withArm((d, center) => {
+      d.bond(center, d.atom({ element: "R", x: 182, y: 70 }), "single", wedge);
+      d.bond(center, d.atom({ element: "X", x: 156, y: 85 }));
+      freeArm(d, center);
+    });
+    const rdkit = await ensureRdkit();
+    expect(() => model3dStereoReference(rdkit, molecule))
+      .toThrow("the stereocenter at C7 depends on the dative bonds to zinc, which 3D Workshop can't verify yet");
+  });
+
+  it("holds the same placeholders on a center away from the zinc, and its mirror image fails", LIMIT, async () => {
+    const molecule = withArm((d, center) => {
+      d.bond(center, d.atom({ element: "R", x: 182, y: 70 }), "single", wedge);
+      d.bond(center, d.atom({ element: "X", x: 156, y: 85 }));
+      d.bond(center, d.atom({ element: "C", x: 208, y: 115 }));
+    });
+    const reference = model3dStereoReference(await ensureRdkit(), molecule);
+    const { coords } = await firstShape(molecule);
+    expect(reference.checkGeometry(coords, true)).toBeUndefined();
+    expect(reference.checkGeometry(coords.map((value, i) => i % 3 === 2 ? -value : value), true)).toMatch(/C7/);
+  });
+
   it("refuses a double bond whose E/Z only the bond to zinc makes", LIMIT, async () => {
     const molecule = withArm((d, center) => {
       const end = d.atom({ element: "C", x: 182, y: 70 });

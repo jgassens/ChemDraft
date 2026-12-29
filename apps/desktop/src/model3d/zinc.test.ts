@@ -1,10 +1,11 @@
 // The zinc rules of 3D Workshop, and the molfile the 3D views write for a zinc complex.
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it, vi } from "vitest";
+import { molfileAtomSymbols, atomPullStandIns } from "../atomPull/engineInput";
 import { serializeEngine3dMolfile } from "../engine3dSidecar";
 import { serializeSpin3dStoredMolfile } from "../interaction/spin3dStereo";
 import { nativeMoleculeUnmodeledMetalElements } from "../documentWorkflow";
-import { model3dMetalRefusal, withoutZincDativeBonds, zincComplexIssue, zincShapeNote } from "./zinc";
+import { engineAtomKinds, model3dMetalRefusal, withoutZincDativeBonds, zincComplexIssue, zincShapeNote } from "./zinc";
 import { ZincDrawing, twoZincCore, zincChlorideWithPyridines, zincWith, zincWithFourWaters } from "./zincTestKit";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -45,6 +46,31 @@ describe("which molecules with a metal 3D Workshop models", () => {
     expect(refusal(molecule)).toBeUndefined();
   });
 
+  /** The element the engine gets for atom `partner`: its line in the molfile it is sent, a placeholder standing in as it does. */
+  const engineElement = (molecule: MoleculeObject, partner: number) =>
+    molfileAtomSymbols(atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, [])).molfile)[partner];
+
+  it.each(["Cl", "O", "N", "S", "I", "NH3", "OH2", "OMe", " Cl", "cl", "o", "n", "s", "i"])(
+    "assumes for a zinc partner %j, dative or on an ordinary bond, the element the engine gets, or refuses it", label => {
+      for (const bonded of ["ordinary", "dative"]) {
+        // Three waters and the label: with zinc(I) and an ordinary bond, or zinc(II) and a dative one.
+        const molecule = zincWithThreeWatersAnd((d, zinc) => {
+          const atom = d.atom({ element: label, labelLiteral: true, x: 130, y: 100 });
+          if (bonded === "dative") d.dative(atom, zinc);
+          else {
+            d.atoms[zinc]!.formalCharge = 1;
+            d.bond(zinc, atom);
+          }
+        });
+        const partner = molecule.atoms.length - 1;
+        const issue = zincComplexIssue(molecule);
+        if (issue === undefined) expect(engineAtomKinds(molecule)[partner], `${label} ${bonded}`).toBe(engineElement(molecule, partner));
+        // A label the writer sends as a placeholder, or as an atom with more bonds than it can hold, is never modeled.
+        const modeled = ["Cl", "O", "N", "S", "I", " Cl", ...(bonded === "dative" ? ["NH3", "OH2"] : ["OMe"])];
+        expect(issue === undefined, `${label} ${bonded}: ${issue}`).toBe(modeled.includes(label));
+      }
+    });
+
   it("models a thiolate drawn with its charge on a dative bond", () => {
     const molecule = zincWithThreeWatersAnd((d, zinc) => {
       const sulfur = d.atom({ element: "S", x: 130, y: 100, formalCharge: -1 });
@@ -64,6 +90,26 @@ describe("which molecules with a metal 3D Workshop models", () => {
     for (let i = 0; i < 4; i += 1) both.dative(both.atom({ element: "O", x: 30 * i, y: 30 }), zinc);
     both.atom({ element: "Fe", x: 100, y: 100 });
     expect(refusal(both.molecule())).toBe("3D Workshop can't model Fe: UFF has no usable parameters for coordination geometry");
+  });
+
+  describe("a dative arrow", () => {
+    const arrow = { display: { bondStyle: "dashed" as const, dativeArrow: true as const } };
+    const withWater = (from: "donor" | "zinc", extra: object) => zincWithThreeWatersAnd((d, zinc) => {
+      const donor = d.atom({ element: "O", x: 130, y: 100 });
+      if (from === "donor") d.bond(donor, zinc, "single", extra);
+      else d.bond(zinc, donor, "single", extra);
+    });
+
+    it("must start at the donor: one from zinc is refused, naming both atoms", () => {
+      expect(refusal(withWater("zinc", arrow))).toBe("3D Workshop can't model this zinc complex: the dative arrow between Zn1 and " +
+        "O5 starts at Zn1, but it must start at the donor O5");
+    });
+
+    it("from the donor to zinc is modeled, and a dashed bond without an arrow may be drawn either way round", () => {
+      expect(refusal(withWater("donor", arrow))).toBeUndefined();
+      expect(refusal(withWater("donor", { display: { bondStyle: "dashed" } }))).toBeUndefined();
+      expect(refusal(withWater("zinc", { display: { bondStyle: "dashed" } }))).toBeUndefined();
+    });
   });
 
   it("puts a zinc reason in a sentence of its own", () => {

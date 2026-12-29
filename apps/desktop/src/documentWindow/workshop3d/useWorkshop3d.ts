@@ -21,6 +21,7 @@ import {
   type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dState, type LiveRect
 } from "../../model3d";
 import { canvasPointCoveredAbove, hitToleranceForScale } from "../../interaction/hitTest";
+import { model3dDrawViewMetalReason } from "../../model3d/drawView";
 import { model3dMetalRefusal, zincShapeNote } from "../../model3d/zinc";
 import { structureDrawModel3dViewCommandId, type CommandSpec } from "../../commands";
 import { isNativeMoleculeGraph } from "../documentLookup";
@@ -485,7 +486,7 @@ export class Workshop3dController {
       action(WORKSHOP3D_SHOW_2D_COMMAND_ID, "2D", "2d"),
       action(WORKSHOP3D_SHOW_3D_COMMAND_ID, "3D", "3d"),
       action(WORKSHOP3D_SHOW_BOTH_COMMAND_ID, "Both", "both"),
-      drawViewAction(read, this.unsettled(id)),
+      drawViewAction(object, read, this.unsettled(id)),
       ...(read.status === "outdated" || read.status === "unreadable" || this.displayOnly(id, object, read) ? [{
         id: WORKSHOP3D_RENEW_COMMAND_ID, title: "Make a new 3D model", icon: "style" as const, source: "core" as const
       }] : [])
@@ -1043,8 +1044,8 @@ export const MODEL_ONLY_EDIT_STATUS = "This molecule is shown as its 3D model. T
 export const MODEL_COVERS_STATUS = "A 3D model lies over the drawing here. Move the model to edit what is under it.";
 
 /** Draw 3D View in the molecule's menu: enabled for a current model on show and at rest, else disabled with the reason. */
-function drawViewAction(read: Model3dReadResult, unsettled: boolean): CommandSpec {
-  const disabledReason = unsettled ? DRAW_MODEL3D_VIEW_SETTLING : model3dDrawViewReason(read);
+function drawViewAction(molecule: MoleculeObject, read: Model3dReadResult, unsettled: boolean): CommandSpec {
+  const disabledReason = unsettled ? DRAW_MODEL3D_VIEW_SETTLING : model3dDrawViewReason(read) ?? model3dDrawViewMetalReason(molecule);
   return {
     id: structureDrawModel3dViewCommandId, title: DRAW_MODEL3D_VIEW_LABEL, icon: "style", source: "core",
     enabled: disabledReason === undefined, ...(disabledReason ? { disabledReason } : {})

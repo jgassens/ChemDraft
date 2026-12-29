@@ -3,11 +3,14 @@
  * sentences and molecules out, nothing else imported, so that the 3D editor can use the same rules.
  *
  * A zinc complex is drawn as Zn with charge +2 and dative (dashed single) bonds from its donors, or as Zn with
- * charge 0 or +1 and ordinary single bonds to its anionic partners beside dative ones. The engine has measured
- * bond lengths for O, N, Cl, S and I on zinc, each at the partner counts listed in `PARTNER_COUNTS`.
+ * charge 0 or +1 and ordinary single bonds to its anionic partners beside dative ones. A dashed bond may be drawn
+ * either way round; a dative arrow must start at the donor. The engine has measured bond lengths for O, N, Cl, S and
+ * I on zinc, each at the partner counts listed in `PARTNER_COUNTS`; a partner's label must be the element's own
+ * spelling ("Cl", not "cl"), which is what the molfile writer sends as that element.
  */
 import { chemicalBonds, isDativeBond, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { expandNativeMoleculeLabelGroups } from "@chemdraft/document-workflow-core";
+import { overfilledSpelledLabels } from "../interaction/overfilledSpelledLabels";
 import {
   atomDrawnHydrogenCount, dativeDeprotonationCount, nativeElementFromAtomLabel, nativeSingleHeavyElementLabelValence
 } from "@chemdraft/layout-engine";
@@ -78,6 +81,7 @@ export function zincComplexIssue(molecule: MoleculeObject): string | undefined {
   const indexById = new Map(atoms.map((atom, index) => [atom.id, index]));
   const name = (index: number) => atomName(atoms[index]!, index);
   let engineAtoms: ReturnType<typeof engineAtomKinds> | undefined;
+  let overfilled: ReturnType<typeof overfilledSpelledLabels> | undefined;
   for (const [zincIndex, zinc] of atoms.entries()) {
     if (!isZincAtom(zinc)) continue;
     const own = bonds.filter(bond => bond.fromAtomId === zinc.id || bond.toAtomId === zinc.id);
@@ -86,6 +90,13 @@ export function zincComplexIssue(molecule: MoleculeObject): string | undefined {
     if (multiple) {
       const other = indexById.get(multiple.fromAtomId === zinc.id ? multiple.toAtomId : multiple.fromAtomId)!;
       return `the bond between ${name(zincIndex)} and ${name(other)} must be single or dative, not ${multiple.order}`;
+    }
+    // An arrow points from its bond's first atom to its second, and a donor's arrow ends at zinc.
+    const backwards = own.find(bond => isDativeBond(bond) && bond.display?.dativeArrow === true && bond.fromAtomId === zinc.id);
+    if (backwards) {
+      const donor = indexById.get(backwards.toAtomId)!;
+      return `the dative arrow between ${name(zincIndex)} and ${name(donor)} starts at ${name(zincIndex)}, but it must start at ` +
+        `the donor ${name(donor)}`;
     }
     const ordinary = own.filter(bond => !isDativeBond(bond)).length;
     if (zinc.formalCharge + ordinary !== 2) {
@@ -120,6 +131,11 @@ export function zincComplexIssue(molecule: MoleculeObject): string | undefined {
         return `${name(zincIndex)} has ${partners.length} partners, and zinc bound to ${name(partner)} is modeled only with ` +
           `${counts.join(" or ")}`;
       }
+      // The molfile writer sends a label with more bonds than its hydrogens allow as a placeholder, not as its element.
+      overfilled ??= overfilledSpelledLabels(withoutZincDativeBonds(molecule));
+      if (overfilled.has(atoms[partner]!.id)) {
+        return `${name(partner)} has more bonds than its hydrogens allow beside its bond to ${name(zincIndex)}; draw that bond as a dative bond`;
+      }
       const bond = own.find(candidate => candidate.fromAtomId === atoms[partner]!.id || candidate.toAtomId === atoms[partner]!.id)!;
       if (isDativeBond(bond) && dativeDeprotonationCount(atoms[partner]!, molecule.bonds, atoms) > 0) {
         return `${name(partner)} is drawn without the hydrogen its dative bond to zinc takes away; ` +
@@ -153,11 +169,12 @@ export function zincShapeNote(molecule: MoleculeObject): string | undefined {
 }
 
 /**
- * Per drawn atom, the element the engine gets: an element label as itself, a typed label naming one heavy element
- * with its hydrogens as that element ("NH3" is N), a group as the atom it is attached through ("OMe" is O), and
- * undefined for a placeholder ("R", a bonded "Ar").
+ * Per drawn atom, the element the engine gets: an element label spelled as the symbol itself ("Cl", never "cl", which
+ * the molfile writer sends as a placeholder), a typed label naming one heavy element with its hydrogens as that element
+ * ("NH3" is N), a group as the atom it is attached through ("OMe" is O), and undefined for a placeholder ("R", a bonded
+ * "Ar", "cl").
  */
-function engineAtomKinds(molecule: MoleculeObject): (string | undefined)[] {
+export function engineAtomKinds(molecule: MoleculeObject): (string | undefined)[] {
   const { molecule: expanded, expansions, placeholderAtoms } = expandNativeMoleculeLabelGroups(molecule);
   const grouped = new Set(expansions.map(expansion => expansion.atomId));
   return molecule.atoms.map((atom, index) => {
@@ -166,7 +183,8 @@ function engineAtomKinds(molecule: MoleculeObject): (string | undefined)[] {
       const attached = expanded.atoms[index];
       return attached?.id === atom.id ? nativeElementFromAtomLabel(attached.element) : undefined;
     }
-    return nativeElementFromAtomLabel(atom.element) ?? nativeSingleHeavyElementLabelValence(atom.element.trim())?.element;
+    const label = atom.element.trim();
+    return nativeElementFromAtomLabel(label) === label ? label : nativeSingleHeavyElementLabelValence(label)?.element;
   });
 }
 

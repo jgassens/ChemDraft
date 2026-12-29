@@ -3,6 +3,7 @@ import type {
 } from "@chemdraft/chem-core";
 import type { ConformerInput, Generate3DConformerResult } from "@chemdraft/chemistry-adapter";
 import { moleculeBeforeTilt, readModel3d } from "@chemdraft/chem-core";
+import type { ConformerWorkOptions } from "../conformerWorkerShared";
 import { getConformerWorkerClient, type ConformerWorkerClient } from "../conformerClient";
 import { SPIN3D_EMBED_CANDIDATES } from "../chemistry3d/settings";
 import { assertPullableAtoms, atomPullStandIns } from "../atomPull/engineInput";
@@ -14,9 +15,12 @@ import { model3dSessionSeed } from "./record";
 import { model3dDrawingView, storedModel3dView, type Model3dDrawingView } from "./view";
 import { hasZinc } from "./zinc";
 
-/** `seed`: where RDKit's candidates start; left out, `EMBED_SEED`. */
+/**
+ * `seed`: where RDKit's candidates start; left out, `EMBED_SEED`. `fallback: false`: only RDKit may make the shape,
+ * never the worker's OpenChemLib one, which leaves out the bonds to zinc.
+ */
 export type Model3dEmbed = (
-  input: ConformerInput & { originalAtomCount: number; seed?: number }, signal: AbortSignal
+  input: ConformerInput & { originalAtomCount: number; seed?: number; fallback?: false }, signal: AbortSignal
 ) => Promise<Generate3DConformerResult>;
 
 const EMBED_SEED = 42;
@@ -98,18 +102,16 @@ export async function firstModel3dShape(options: FirstModel3dShapeOptions): Prom
     if (signal.aborted) return { status: "unavailable", reason: "the view closed" };
     const clock = options.clock ?? (() => performance.now());
     const began = clock();
-    const start = (seed?: number) => embeddedShape(options, molecule, molfile, signal, storedNotUsed, seed);
-    let first = await start();
-    // The worker's fallback for a failed RDKit embed leaves out the bonds to zinc: it serves only when RDKit gives no shape.
-    const poor = (result: FirstModel3dShapeResult) => result.status !== "ready" || result.shape.engine?.name === "openchemlib";
-    if (!hasZinc(molecule) || !poor(first)) return first;
+    const zinc = hasZinc(molecule);
+    const start = (seed?: number) => embeddedShape(options, molecule, molfile, signal, storedNotUsed, seed, zinc);
+    const first = await start();
+    if (!zinc || first.status === "ready") return first;
     // RDKit fails on some starts of a zinc complex and not on others; seeds the earlier candidates did not use.
     for (let n = 1; n < ZINC_STARTS && !signal.aborted && clock() - began <= ZINC_START_LIMIT_MS; n += 1) {
       const next = await start(EMBED_SEED + n * SPIN3D_EMBED_CANDIDATES);
-      if (!poor(next)) return next;
-      if (first.status !== "ready" && next.status === "ready") first = next;
+      if (next.status === "ready") return next;
     }
-    return signal.aborted ? { status: "unavailable", reason: "the view closed" } : first;
+    return { status: "unavailable", reason: signal.aborted ? "the view closed" : "RDKit found no 3D shape for this zinc complex" };
   } catch (error) {
     return { status: "unavailable", reason: error instanceof Error ? error.message : String(error) };
   }
@@ -117,11 +119,13 @@ export async function firstModel3dShape(options: FirstModel3dShapeOptions): Prom
 
 /** One embed, placed on the drawing and checked against it. */
 async function embeddedShape(
-  options: FirstModel3dShapeOptions, molecule: MoleculeObject, molfile: string, signal: AbortSignal, storedNotUsed?: string, seed?: number
+  options: FirstModel3dShapeOptions, molecule: MoleculeObject, molfile: string, signal: AbortSignal, storedNotUsed?: string, seed?: number,
+  rdkitOnly = false
 ): Promise<FirstModel3dShapeResult> {
   try {
-    const embedded = await (options.embed ?? conformerWorkerEmbed())(
-      { molfile, originalAtomCount: molecule.atoms.length, ...(seed === undefined ? {} : { seed }) }, signal);
+    const embedded = await (options.embed ?? conformerWorkerEmbed())({
+      molfile, originalAtomCount: molecule.atoms.length, ...(seed === undefined ? {} : { seed }), ...(rdkitOnly ? { fallback: false as const } : {})
+    }, signal);
     if (signal.aborted) return { status: "unavailable", reason: "the view closed" };
     if (embedded.embed.status !== "ok") {
       return {
@@ -210,9 +214,11 @@ export function conformerWorkerEmbed(
       // A failed-over request still ends (`onEnded`) after the retry has gone out.
       let spent = false;
       const spend = () => !spent && (spent = true);
-      cancel = client.generate(molfile, input.originalAtomCount, {
-        optimize: "none", seed: input.seed ?? EMBED_SEED, embedCandidates: SPIN3D_EMBED_CANDIDATES
-      }, "rdkit", {
+      const options: ConformerWorkOptions = {
+        optimize: "none", seed: input.seed ?? EMBED_SEED, embedCandidates: SPIN3D_EMBED_CANDIDATES,
+        ...(input.fallback === false ? { fallback: false } : {})
+      };
+      cancel = client.generate(molfile, input.originalAtomCount, options, "rdkit", {
         onEmbedded: result => { if (spend()) finish(() => resolve(result)); },
         onRefined: () => undefined,
         onError: (message, info) => {
