@@ -1,4 +1,4 @@
-{"kind":"header","version":2,"units":"pt","rule":"visible >= min(full, max(3, full/5)); detail every break and visible <= required+1","coverage":"final plan primary ink minus glyph-ink boxes (bracket ink as the app clips bonds) and separate sign/dot geometry; hash/wedge use axial span","rounding":"0.1 pt; rest lines hold [drawn, visible] for every other bond of the drawing","drawings":380,"bonds":459,"breaks":35,"near":8}
+{"kind":"header","version":2,"units":"pt","rule":"visible >= min(full, max(3, full/5)); detail every break and visible <= required+1","coverage":"final plan primary ink minus glyph-ink boxes (bracket ink as the app clips bonds) and separate sign/dot geometry; hash/wedge use axial span","rounding":"0.1 pt; rest lines hold [drawn, visible] for every other bond of the drawing","drawings":386,"bonds":471,"breaks":35,"near":7}
 {"kind":"bond","case":"NH3+/end/acs/single/345","label":"NH3+","bond":"b0","drawn":3.9,"visible":3.9,"share":0.271,"full":14.4,"required":3,"status":"near"}
 {"kind":"bond","case":"NH3+/end/default/single/345","label":"NH3+","bond":"b0","drawn":4.2,"visible":4.2,"share":0.255,"full":16.5,"required":3.3,"status":"near"}
 {"kind":"bond","case":"CONH2/end/acs/single/000","label":"CONH2","bond":"b0","drawn":0.1,"visible":0.1,"share":0.01,"full":14.4,"required":3,"status":"break"}
@@ -35,7 +35,6 @@
 {"kind":"bond","case":"13CH3/end/default/single/225","label":"13CH3","bond":"b0","drawn":3.1,"visible":3.1,"share":0.186,"full":16.5,"required":3.3,"status":"break"}
 {"kind":"bond","case":"Si(CH3)3/end/default/single/000","label":"Si(CH3)3","bond":"b0","drawn":0.1,"visible":0,"share":0,"full":16.5,"required":3.3,"status":"break"}
 {"kind":"bond","case":"Si(CH3)3/end/default/single/180","label":"Si(CH3)3","bond":"b0","drawn":0.1,"visible":0,"share":0,"full":16.5,"required":3.3,"status":"break"}
-{"kind":"bond","case":"NMe3+/end/default/dative/000","label":"NMe3+","bond":"b0","drawn":3.7,"visible":3.7,"share":0.223,"full":16.5,"required":3.3,"status":"near"}
 {"kind":"bond","case":"CONH2/between/default/single/0-120","label":"CONH2","bond":"b0","drawn":0.1,"visible":0.1,"share":0.009,"full":16.5,"required":3.3,"status":"break"}
 {"kind":"bond","case":"CONH2/between/default/single/45-165","label":"CONH2","bond":"b1","drawn":0.4,"visible":0.4,"share":0.026,"full":16.5,"required":3.3,"status":"break"}
 {"kind":"bond","case":"N(CH3)2/between/default/single/0-120","label":"N(CH3)2","bond":"b0","drawn":0.1,"visible":0.1,"share":0.009,"full":16.5,"required":3.3,"status":"break"}
@@ -329,17 +328,24 @@
 {"kind":"rest","case":"NH2/end/acs/hash/000","bonds":{"b0":[7.5,7.5]}}
 {"kind":"rest","case":"NH2/end/acs/hash/090","bonds":{"b0":[7,7]}}
 {"kind":"rest","case":"NH2/end/acs/hash/180","bonds":{"b0":[4.2,4.2]}}
-{"kind":"rest","case":"NMe3+/end/default/dative/090","bonds":{"b0":[7.7,7.7]}}
-{"kind":"rest","case":"NMe3+/end/default/dative/180","bonds":{"b0":[8.3,8.3]}}
-{"kind":"rest","case":"N/end/default/dative/000","bonds":{"b0":[8.3,8.3]}}
-{"kind":"rest","case":"N/end/default/dative/090","bonds":{"b0":[7.7,7.7]}}
-{"kind":"rest","case":"N/end/default/dative/180","bonds":{"b0":[8.3,8.3]}}
+{"kind":"rest","case":"NMe3+/end/default/dative/000","bonds":{"b0":[4.9,4.9]}}
+{"kind":"rest","case":"NMe3+/end/default/dative/090","bonds":{"b0":[10.3,10.3]}}
+{"kind":"rest","case":"NMe3+/end/default/dative/180","bonds":{"b0":[11,11]}}
+{"kind":"rest","case":"N/end/default/dative/000","bonds":{"b0":[11,11]}}
+{"kind":"rest","case":"N/end/default/dative/090","bonds":{"b0":[10.3,10.3]}}
+{"kind":"rest","case":"N/end/default/dative/180","bonds":{"b0":[11,11]}}
 {"kind":"rest","case":"NH/between/default/single/0-120","bonds":{"b0":[11,11],"b1":[9.3,9.3]}}
 {"kind":"rest","case":"NH/between/default/single/45-165","bonds":{"b0":[9.2,9.2],"b1":[10.7,10.7]}}
 {"kind":"rest","case":"NH/between/default/single/90-270","bonds":{"b0":[10.3,10.3],"b1":[10.1,10.1]}}
 {"kind":"rest","case":"NH2+/between/default/single/0-120","bonds":{"b0":[11,11],"b1":[9.3,9.3]}}
 {"kind":"rest","case":"NH2+/between/default/single/45-165","bonds":{"b0":[9.2,9.2],"b1":[10.7,10.7]}}
 {"kind":"rest","case":"NH2+/between/default/single/90-270","bonds":{"b0":[10.3,10.3],"b1":[10.1,10.1]}}
+{"kind":"rest","case":"NH2 typed/between/default/single/0-120","bonds":{"b0":[11,11],"b1":[9.3,9.3]}}
+{"kind":"rest","case":"NH2 typed/between/default/single/45-165","bonds":{"b0":[9.2,9.2],"b1":[10.7,10.7]}}
+{"kind":"rest","case":"NH2 typed/between/default/single/90-270","bonds":{"b0":[10.3,10.3],"b1":[10.1,10.1]}}
+{"kind":"rest","case":"OH typed/between/default/single/0-120","bonds":{"b0":[10.3,10.3],"b1":[10.1,10.1]}}
+{"kind":"rest","case":"OH typed/between/default/single/45-165","bonds":{"b0":[10.2,10.2],"b1":[10.2,10.2]}}
+{"kind":"rest","case":"OH typed/between/default/single/90-270","bonds":{"b0":[10.1,10.1],"b1":[9.9,9.9]}}
 {"kind":"rest","case":"CONH2/between/default/single/0-120","bonds":{"b1":[8.7,8.7]}}
 {"kind":"rest","case":"CONH2/between/default/single/45-165","bonds":{"b0":[7,7]}}
 {"kind":"rest","case":"CONH2/between/default/single/90-270","bonds":{"b0":[10.4,10.4],"b1":[10.3,10.3]}}
@@ -388,20 +394,22 @@
 {"kind":"summary","label":"15NH2","bonds":4,"min":6.8,"minCase":"15NH2/end/default/single/315 / b0","median":8.6,"medianCase":"15NH2/end/default/single/135 / b0 + 15NH2/end/default/single/270 / b0"}
 {"kind":"summary","label":"CO2-","bonds":8,"min":5,"minCase":"CO2-/end/default/single/000 / b0","median":7.4,"medianCase":"CO2-/end/default/single/225 / b0 + CO2-/end/default/single/315 / b0"}
 {"kind":"summary","label":"CONH2","bonds":40,"min":6.5,"minCase":"CONH2/end/acs/single/030 / b0","median":8.2,"medianCase":"CONH2/end/acs/single/300 / b0 + CONH2/end/acs/single/060 / b0"}
-{"kind":"summary","label":"N","bonds":61,"min":7.7,"minCase":"N/end/default/dative/090 / b0","median":9.8,"medianCase":"N/chain/default / b1"}
+{"kind":"summary","label":"N","bonds":61,"min":8.3,"minCase":"N/end/acs/triple/045 / b0","median":9.9,"medianCase":"N/end/acs/triple/180 / b0"}
 {"kind":"summary","label":"N(CH3)2","bonds":39,"min":6.1,"minCase":"N(CH3)2/between/default/single/0-120 / b1","median":7.4,"medianCase":"N(CH3)2/end/default/single/315 / b0"}
 {"kind":"summary","label":"NH","bonds":6,"min":9.2,"minCase":"NH/between/default/single/45-165 / b0","median":10.2,"medianCase":"NH/between/default/single/90-270 / b1 + NH/between/default/single/90-270 / b0"}
 {"kind":"summary","label":"NH2","bonds":55,"min":4.2,"minCase":"NH2/end/acs/hash/180 / b0","median":8.9,"medianCase":"NH2/end/default/single/120 / b0"}
+{"kind":"summary","label":"NH2 typed","bonds":6,"min":9.2,"minCase":"NH2 typed/between/default/single/45-165 / b0","median":10.2,"medianCase":"NH2 typed/between/default/single/90-270 / b1 + NH2 typed/between/default/single/90-270 / b0"}
 {"kind":"summary","label":"NH2+","bonds":6,"min":9.2,"minCase":"NH2+/between/default/single/45-165 / b0","median":10.2,"medianCase":"NH2+/between/default/single/90-270 / b1 + NH2+/between/default/single/90-270 / b0"}
 {"kind":"summary","label":"NH3+","bonds":46,"min":4.1,"minCase":"NH3+/end/acs/single/330 / b0","median":8.2,"medianCase":"NH3+/end/acs/single/240 / b0 + NH3+/end/acs/single/045 / b0"}
 {"kind":"summary","label":"NH3[+]","bonds":2,"min":6.3,"minCase":"NH3[+]/end/acs/separate/180 / b0","median":8.7,"medianCase":"NH3[+]/end/acs/separate/180 / b0 + NH3[+]/end/default/separate/000 / b0"}
 {"kind":"summary","label":"NH[-]","bonds":1,"min":6.8,"minCase":"NH[-]/end/default/separate/225 / b0","median":6.8,"medianCase":"NH[-]/end/default/separate/225 / b0"}
 {"kind":"summary","label":"NH[.]","bonds":2,"min":6.7,"minCase":"NH[.]/end/default/separate-over-bond/045 / b0","median":8.5,"medianCase":"NH[.]/end/default/separate-over-bond/045 / b0 + NH[.]/end/default/separate/090 / b0"}
-{"kind":"summary","label":"NMe3+","bonds":23,"min":4.7,"minCase":"NMe3+/end/acs/single/000 / b0","median":9.2,"medianCase":"NMe3+/end/default/single/045 / b0"}
+{"kind":"summary","label":"NMe3+","bonds":24,"min":4.7,"minCase":"NMe3+/end/acs/single/000 / b0","median":9.2,"medianCase":"NMe3+/end/default/single/135 / b0 + NMe3+/three/default/single/0-120-240 / b1"}
 {"kind":"summary","label":"N[..]","bonds":1,"min":9.9,"minCase":"N[..]/end/acs/separate/180 / b0","median":9.9,"medianCase":"N[..]/end/acs/separate/180 / b0"}
 {"kind":"summary","label":"O","bonds":54,"min":8.9,"minCase":"O/end/acs/double/270 / b0","median":10.1,"medianCase":"O/chain/default / b1 + O/ring/default / b0"}
 {"kind":"summary","label":"O-","bonds":8,"min":7.7,"minCase":"O-/end/default/single/000 / b0","median":10.1,"medianCase":"O-/end/default/single/225 / b0 + O-/end/default/single/090 / b0"}
 {"kind":"summary","label":"OH","bonds":8,"min":6.3,"minCase":"OH/end/default/single/180 / b0","median":10.1,"medianCase":"OH/end/default/single/315 / b0 + OH/end/default/single/045 / b0"}
+{"kind":"summary","label":"OH typed","bonds":6,"min":9.9,"minCase":"OH typed/between/default/single/90-270 / b1","median":10.1,"medianCase":"OH typed/between/default/single/0-120 / b1 + OH typed/between/default/single/45-165 / b0"}
 {"kind":"summary","label":"O[-]","bonds":2,"min":9,"minCase":"O[-]/end/default/separate-over-bond/090 / b0","median":9.6,"medianCase":"O[-]/end/default/separate-over-bond/090 / b0 + O[-]/end/default/separate/045 / b0"}
 {"kind":"summary","label":"O[.]","bonds":1,"min":10.3,"minCase":"O[.]/end/default/separate/000 / b0","median":10.3,"medianCase":"O[.]/end/default/separate/000 / b0"}
 {"kind":"summary","label":"S","bonds":38,"min":8.9,"minCase":"S/ring/acs / b0","median":10.2,"medianCase":"S/end/default/single/315 / b0 + S/end/default/single/225 / b0"}

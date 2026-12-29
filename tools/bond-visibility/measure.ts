@@ -1,6 +1,7 @@
 import { createEmptyDocument, type DocumentPage, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   atomLabelRunClipShapes,
+  atomLabelRunFontSize,
   isCentredUnreadLabel,
   planMoleculeAtomLabels,
   planPageSvgRender,
@@ -166,6 +167,22 @@ function assertFinalLabelsMatch(drawingCase: DrawingCase, planElements: readonly
         || run.attrs["text-anchor"] !== planned.textAnchor) {
         throw new Error(`${drawingCase.id}: final label run ${index} differs from its AtomLabelPlan`);
       }
+      // The script and size the SVG draws, not only the plan's: the SVG marks a run normal, subscript or charge (a
+      // superscript run), and gives a sub or superscript run its own smaller font-size (a normal run inherits the
+      // label group's). A "2" drawn at full size would otherwise pass as text in the right place.
+      const drawnScript = run.attrs["data-atom-label-run"];
+      const plannedScript = planned.script === "superscript" ? "charge" : planned.script;
+      if (drawnScript !== plannedScript) {
+        throw new Error(`${drawingCase.id}: final label run ${index} ("${planned.text}") is drawn as ${String(drawnScript)}, the plan says ${plannedScript}`);
+      }
+      const drawnSize = run.attrs["font-size"] === undefined ? undefined : Number(run.attrs["font-size"]);
+      const plannedSize = atomLabelRunFontSize(planned, label.drawingStyle);
+      const groupSize = Number(group.attrs["font-size"]);
+      if (drawnSize !== plannedSize || (planned.script === "normal") !== (drawnSize === undefined)
+        || (drawnSize !== undefined && !(drawnSize < groupSize))) {
+        throw new Error(`${drawingCase.id}: final label run ${index} ("${planned.text}", ${planned.script}) is drawn at font size `
+          + `${drawnSize ?? "the label's"}, the plan says ${plannedSize ?? "the label's"} (label ${groupSize})`);
+      }
     });
   }
 }
@@ -191,6 +208,8 @@ function centredUnreadLabel(molecule: MoleculeObject, plan: AtomLabelPlan): bool
 interface Ink {
   readonly bondLines: ReadonlyMap<string, Line[]>;
   readonly bondPolygons: ReadonlyMap<string, LayoutPoint[][]>;
+  /** A dative bond's arrowhead triangles, by bond id: drawn bond ink beyond the end of the shaft. */
+  readonly arrowheads: ReadonlyMap<string, LayoutPoint[][]>;
   readonly boxes: readonly LayoutBounds[];
   readonly circles: readonly Circle[];
   readonly capsules: readonly Capsule[];
@@ -217,6 +236,7 @@ function collectInk(drawingCase: DrawingCase, page: DocumentPage, options: Measu
   }
   const bondLines = new Map<string, Line[]>();
   const bondPolygons = new Map<string, LayoutPoint[][]>();
+  const arrowheads = new Map<string, LayoutPoint[][]>();
   const circles: Circle[] = [];
   const capsules: Capsule[] = [];
   const visit = (fragment: PageSvgElementFragment, bondId?: string, segment?: string) => {
@@ -230,10 +250,12 @@ function collectInk(drawingCase: DrawingCase, page: DocumentPage, options: Measu
       own.push({ a: { x: Number(fragment.attrs.x1), y: Number(fragment.attrs.y1) }, b: { x: Number(fragment.attrs.x2), y: Number(fragment.attrs.y2) } });
       bondLines.set(ownBond!, own);
     }
-    if (bondInk && fragment.tag === "polygon" && !classes.includes("native-bond-dative-arrowhead")) {
-      const own = bondPolygons.get(ownBond!) ?? [];
+    if (bondInk && fragment.tag === "polygon") {
+      const heads = classes.includes("native-bond-dative-arrowhead");
+      const target = heads ? arrowheads : bondPolygons;
+      const own = target.get(ownBond!) ?? [];
       own.push(polygonPoints(String(fragment.attrs.points)));
-      bondPolygons.set(ownBond!, own);
+      target.set(ownBond!, own);
     }
     const markKind = fragment.attrs["data-mark-kind"];
     if (options.markOcclusion && (markKind === "charge" || markKind === "radical-dot")) {
@@ -252,7 +274,24 @@ function collectInk(drawingCase: DrawingCase, page: DocumentPage, options: Measu
     });
   };
   roots.forEach((fragment) => visit(fragment));
-  return { fragments, ink: { bondLines, bondPolygons, boxes, circles, capsules } };
+  return { fragments, ink: { bondLines, bondPolygons, arrowheads, boxes, circles, capsules } };
+}
+
+/**
+ * A dative bond is drawn as a dashed shaft that stops inside a filled arrowhead. The arrowhead is bond ink the reader
+ * sees, so what is counted here is the drawn span from the shaft's start to the arrow tip: the shaft extended along
+ * its own axis to the arrowhead's farthest point (or back to its nearest, were the head at the start), minus every
+ * label box and separate mark covering that span. A bond with no arrowhead is returned as its shaft.
+ */
+function shaftToArrowTip(shaft: Line, heads: readonly LayoutPoint[][]): Line {
+  const total = length(shaft);
+  if (heads.length === 0 || total <= EPSILON) return shaft;
+  const ux = (shaft.b.x - shaft.a.x) / total;
+  const uy = (shaft.b.y - shaft.a.y) / total;
+  const projections = heads.flat().map((point) => (point.x - shaft.a.x) * ux + (point.y - shaft.a.y) * uy);
+  const low = Math.min(0, ...projections);
+  const high = Math.max(total, ...projections);
+  return { a: { x: shaft.a.x + ux * low, y: shaft.a.y + uy * low }, b: { x: shaft.a.x + ux * high, y: shaft.a.y + uy * high } };
 }
 
 function measureMainLine(main: Line, ink: Ink): { drawn: number; visible: number } {
@@ -268,8 +307,10 @@ function measureBond(drawingCase: DrawingCase, bondId: string, ink: Ink): BondMe
   let drawn = 0;
   let visible = 0;
   if (lines.length > 0 && bond.display?.bondStyle !== "hashed") {
+    const heads = ink.arrowheads.get(bondId) ?? [];
+    if (bond.display?.dativeArrow && heads.length === 0) throw new Error(`${drawingCase.id}/${bondId}: dative bond has no arrowhead in final page plan`);
     for (const line of lines) {
-      const measured = measureMainLine(line, ink);
+      const measured = measureMainLine(shaftToArrowTip(line, heads), ink);
       drawn += measured.drawn;
       visible += measured.visible;
     }

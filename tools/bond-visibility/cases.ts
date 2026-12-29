@@ -48,16 +48,18 @@ interface LabelSpec {
 }
 
 /*
- * Chosen rather than a full cross-product (380 drawings):
+ * Chosen rather than a full cross-product (386 drawings):
  * - NH2, NH3+, CONH2 and N(CH3)2: terminal single bonds at every 15 degrees, at ACS 14.4 pt
  *   and the default 16.5 pt. The other terminal labels (O-, OH, CO2-, NMe3+, 15NH2, 13CH3, Si(CH3)3, N, O, S)
  *   get the eight compass directions (every 45 degrees): NMe3+ at both lengths, the rest at the default.
  * - Double O and triple N: eight directions at both lengths. Wedges use NH2/N at four default-style
  *   directions; hash and dative each use only three directions, as requested.
- * - Two-bond and three-bond centres use three and two symmetric layouts respectively. A two-bond centre
- *   draws NH (not NH2) and NH2+ (not OH): a neutral N with two bonds carries one H and an O none, so "NH2" and
- *   "OH" between two bonds are not drawings the app makes. Plain N/O/S also appear in four-atom zigzag
- *   chains (120 degree angles) and six-membered rings at both lengths, every bond at the style's length.
+ * - Two-bond and three-bond centres use three and two symmetric layouts respectively. An element atom (a hotkey or
+ *   palette N or O) with two bonds derives its hydrogens, so a neutral N draws NH and a charged one NH2+; those two
+ *   are the element-built two-bond centres. A label typed as "NH2" or "OH" (the text tool's `labelLiteral`) is drawn
+ *   exactly as typed wherever it sits, between two bonds too, so those two are covered as typed labels as well
+ *   ("NH2 typed", "OH typed"; the fixture assertion checks they render NH2 and OH). Plain N/O/S also appear in
+ *   four-atom zigzag chains (120 degree angles) and six-membered rings at both lengths, every bond at the style's length.
  * - Separate charge signs and radical dots are placed by the app's own placement helpers, one mark per unit of
  *   charge and per radical electron, with the atom's charge state reconciled as the app does it (formalCharge
  *   includes the marks' share, `markCharge` and `markRadicals` record it), so no inline sign is drawn beside a
@@ -83,6 +85,8 @@ const LABELS = {
   "15NH2": { atom: { element: "N", isotope: 15 }, renders: ["^{15}NH_{2}", "H_{2}^{15}N"] },
   "13CH3": { atom: { element: "C", isotope: 13 }, renders: ["^{13}CH_{3}", "H_{3}^{13}C"] },
   "Si(CH3)3": { atom: { element: "Si(CH3)3", labelLiteral: true }, renders: ["Si(CH_{3})_{3}"] },
+  "NH2 typed": { atom: { element: "NH2", labelLiteral: true }, renders: ["NH_{2}"] },
+  "OH typed": { atom: { element: "OH", labelLiteral: true }, renders: ["OH"] },
   NH: { atom: { element: "N" }, renders: ["NH", "HN"] },
   "NH2+": { atom: { element: "N", formalCharge: 1 }, renders: ["NH_{2}^{+}", "H_{2}N^{+}"] },
   N: { atom: { element: "N", labelLiteral: true }, renders: ["N"] },
@@ -288,7 +292,7 @@ export function buildCases(): DrawingCase[] {
   for (const label of ["NMe3+", "N"] as const) for (const degrees of [0, 90, 180]) {
     cases.push(star(`${label}/end/default/dative/${pad(degrees)}`, label, "default", [degrees], "dative"));
   }
-  for (const label of ["NH", "NH2+", "CONH2", "N(CH3)2", "N", "O", "S"] as const) {
+  for (const label of ["NH", "NH2+", "NH2 typed", "OH typed", "CONH2", "N(CH3)2", "N", "O", "S"] as const) {
     for (const directions of [[0, 120], [45, 165], [90, 270]] as const) {
       cases.push(star(`${label}/between/default/single/${directions.join("-")}`, label, "default", directions));
     }
