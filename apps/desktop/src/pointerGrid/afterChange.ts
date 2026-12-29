@@ -1,0 +1,251 @@
+/**
+ * The after-change phase: the picture changes while the pointer stays still. For each case and tool and point of
+ * interest, three stages:
+ *
+ * - `edit`: a real pointer move to the point (so the app keeps its hover state), then the edit lands through the
+ *   window's commit funnel (`commitUserEditForTests`, the path an edit no gesture driver reaches takes), with no
+ *   pointer event; then HOVER is read from the DOM, FRESH and PLAN on the new picture, and a press at the same point
+ *   is dispatched on what the new plan puts there.
+ * - `undo`: a pointer move to the point on the edited picture, then Undo from the keyboard (Cmd+Z), no pointer event;
+ *   the same readings against the restored picture.
+ * - `redo`: the edit made and undone again, a pointer move to the point on the original picture, then Redo from the
+ *   keyboard (Shift+Cmd+Z); the same readings.
+ *
+ * `hoverBefore` keeps what was lit before the change, so a highlight that stayed put shows as data.
+ */
+import { act } from "react";
+import { isDeepStrictEqual } from "node:util";
+import { applyPatches, type ChemDraftDocument, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { atomLabelInkBoxes, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
+import { commitNativeAtomLabelTarget, moveDocumentObjects, refreshNativeSingleBondGraph, selectDocumentObjects } from "../documentWorkflow";
+import { commitUserEditForTests } from "../testing/userEditCommit";
+import { canonicalCommandId } from "../renamedCommands";
+import { disagreements, type PointRecord } from "./baseline";
+import { drawingByName } from "./drawings";
+import { MountedWindow } from "./harness";
+import { labelRunPart, type Point } from "./planParts";
+import { bondHitSegments } from "./points";
+
+export interface AfterChangeCase {
+  name: string;
+  drawing: string;
+  label: string;
+  edit(document: ChemDraftDocument): ChemDraftDocument;
+  /** Points of interest, from the picture before and after the edit. */
+  points(before: ChemDraftDocument, after: ChemDraftDocument): Array<{ name: string } & Point>;
+}
+
+export const AFTER_CHANGE_TOOLS = ["tool.select", "tool.bond", "tool.eraser", "tool.benzene", "tool.plus", "tool.atom"] as const;
+
+const r2 = (value: number) => Math.round(value * 100) / 100;
+const at = (name: string, point: Point) => ({ name, x: r2(point.x), y: r2(point.y) });
+
+function molecule(document: ChemDraftDocument, objectId: string): MoleculeObject {
+  const found = document.pages[0]!.objects.find(object => object.id === objectId);
+  if (found?.type !== "molecule") throw new Error(`pointer-grid after-change: no molecule ${objectId}`);
+  return found;
+}
+
+/** The centre of the first label run of `atomId` whose part kind is `kind` (label-run, digit or sign). */
+function runCentre(document: ChemDraftDocument, objectId: string, atomId: string, kind: "label-run" | "digit" | "sign"): Point {
+  const plan = planMoleculeAtomLabels(molecule(document, objectId)).find(candidate => candidate.atom.id === atomId);
+  if (!plan) throw new Error(`pointer-grid after-change: ${objectId}:${atomId} has no label`);
+  const boxes = atomLabelInkBoxes(plan);
+  const index = plan.layout.runs.findIndex((run, position) =>
+    labelRunPart(objectId, atomId, position, run.text, run.script === "superscript" && /[+\-−]/.test(run.text)).startsWith(kind));
+  if (index < 0) throw new Error(`pointer-grid after-change: ${objectId}:${atomId} has no ${kind} run (${plan.label})`);
+  const box = boxes[index]!;
+  return { x: plan.anchor.x + box.x + box.width / 2, y: plan.anchor.y + box.y + box.height / 2 };
+}
+
+/** The middle of the longest drawn piece of a bond (its catcher segment). */
+function bondVisible(document: ChemDraftDocument, objectId: string, bondId: string): Point {
+  const piece = bondHitSegments(document).filter(segment => segment.objectId === objectId && segment.bondId === bondId)
+    .sort((a, b) => Math.hypot(b.b.x - b.a.x, b.b.y - b.a.y) - Math.hypot(a.b.x - a.a.x, a.b.y - a.a.y))[0];
+  if (!piece) throw new Error(`pointer-grid after-change: bond ${objectId}:${bondId} is not drawn`);
+  return { x: (piece.a.x + piece.b.x) / 2, y: (piece.a.y + piece.b.y) / 2 };
+}
+
+function atomCentre(document: ChemDraftDocument, objectId: string, atomId: string): Point {
+  const atom = molecule(document, objectId).atoms.find(candidate => candidate.id === atomId);
+  if (!atom) throw new Error(`pointer-grid after-change: no atom ${objectId}:${atomId}`);
+  return atom;
+}
+
+/** A point `distance` px off the middle of a bond, perpendicular to it (where a second line is drawn). */
+function besideBond(document: ChemDraftDocument, objectId: string, bondId: string, distance: number): Point {
+  const object = molecule(document, objectId);
+  const bond = object.bonds.find(candidate => candidate.id === bondId)!;
+  const [a, b] = [bond.fromAtomId, bond.toAtomId].map(id => object.atoms.find(atom => atom.id === id)!);
+  const length = Math.hypot(b!.x - a!.x, b!.y - a!.y);
+  return { x: (a!.x + b!.x) / 2 - ((b!.y - a!.y) / length) * distance, y: (a!.y + b!.y) / 2 + ((b!.x - a!.x) / length) * distance };
+}
+
+function relabel(document: ChemDraftDocument, objectId: string, atomId: string, label: string): ChemDraftDocument {
+  const result = commitNativeAtomLabelTarget(document, { kind: "atom", objectId, atomId, distanceToPointer: 0 }, label);
+  if (result.refusal || result.document === document) throw new Error(`pointer-grid after-change: relabel to ${label} did nothing (${result.refusal ?? "no change"})`);
+  return selectDocumentObjects(result.document, document.pages[0]!.id, []);
+}
+
+function withBondOrder(document: ChemDraftDocument, objectId: string, bondId: string, order: MoleculeBond["order"]): ChemDraftDocument {
+  const object = molecule(document, objectId);
+  const bonds = object.bonds.map(bond => bond.id === bondId ? { ...bond, order } : bond);
+  const refreshed = refreshNativeSingleBondGraph(object, object.atoms, bonds);
+  return applyPatches(document, [{ op: "updateObject", objectId, changes: refreshed }]);
+}
+
+export const AFTER_CHANGE_CASES: readonly AfterChangeCase[] = [
+  {
+    name: "relabel NH2 to NH3+",
+    drawing: "subscript-labels",
+    label: "Edit Label",
+    edit: document => relabel(document, "m1", "a4", "NH3+"),
+    points: (before, after) => [
+      at("old digit", runCentre(before, "m1", "a4", "digit")),
+      at("new digit", runCentre(after, "m1", "a4", "digit")),
+      at("new sign", runCentre(after, "m1", "a4", "sign")),
+      at("bond b3 visible before", bondVisible(before, "m1", "b3")),
+      at("bond b3 visible after", bondVisible(after, "m1", "b3"))
+    ]
+  },
+  {
+    name: "lengthen label to cover a bond",
+    drawing: "exposed-bond",
+    label: "Edit Label",
+    edit: document => relabel(document, "m1", "a1", "CH3"),
+    points: (before, after) => [
+      at("bond b1 visible before", bondVisible(before, "m1", "b1")),
+      at("bond b1 visible after", bondVisible(after, "m1", "b1")),
+      at("new label run", runCentre(after, "m1", "a1", "label-run")),
+      at("new digit", runCentre(after, "m1", "a1", "digit"))
+    ]
+  },
+  {
+    name: "shorten label to expose a bond",
+    drawing: "exposed-bond",
+    label: "Edit Label",
+    edit: document => relabel(document, "m1", "a2", "C"),
+    points: (before, after) => [
+      at("old H run (blank after)", runCentre(before, "m1", "a2", "label-run")),
+      at("exposed bond b2 before", bondVisible(before, "m1", "b2")),
+      at("exposed bond b2 after", bondVisible(after, "m1", "b2")),
+      at("bond b1 visible after", bondVisible(after, "m1", "b1"))
+    ]
+  },
+  {
+    name: "move one molecule",
+    drawing: "close-molecules",
+    label: "Move",
+    edit: document => selectDocumentObjects(moveDocumentObjects(document, ["m2"], 40, 30), document.pages[0]!.id, []),
+    points: (before, after) => [
+      at("m2 a2 before (ink before)", atomCentre(before, "m2", "a2")),
+      at("m2 a2 after", atomCentre(after, "m2", "a2")),
+      at("m2 b2 visible before", bondVisible(before, "m2", "b2")),
+      at("m2 a3 label before", runCentre(before, "m2", "a3", "label-run"))
+    ]
+  },
+  {
+    name: "single to double bond",
+    drawing: "benzene-chain",
+    label: "Bond Order",
+    edit: document => withBondOrder(document, "m1", "b8", "double"),
+    points: before => [
+      at("bond b8 mid", bondVisible(before, "m1", "b8")),
+      at("second line side +4", besideBond(before, "m1", "b8", 4)),
+      at("second line side -4", besideBond(before, "m1", "b8", -4)),
+      at("catcher edge +9", besideBond(before, "m1", "b8", 9))
+    ]
+  },
+  {
+    name: "triple to single bond",
+    drawing: "stereo-bonds",
+    label: "Bond Order",
+    edit: document => withBondOrder(document, "m1", "b4", "single"),
+    points: before => [
+      at("outer line +4 (ink before)", besideBond(before, "m1", "b4", 4)),
+      at("outer line -4 (ink before)", besideBond(before, "m1", "b4", -4)),
+      at("bond b4 mid", bondVisible(before, "m1", "b4"))
+    ]
+  }
+];
+
+type Stage = "edit" | "undo" | "redo";
+
+async function commitEdit(edited: ChemDraftDocument, label: string) {
+  let committed = false;
+  await act(async () => { committed = commitUserEditForTests(edited, label); });
+  if (!committed) throw new Error(`pointer-grid after-change: the commit funnel refused "${label}"`);
+}
+
+/** Puts the window's pages back to `pages` (undoing a press), with nothing selected and the tool in hand. */
+async function restoreTo(window: MountedWindow, pages: ChemDraftDocument["pages"], tool: string): Promise<boolean> {
+  await window.key("Escape");
+  for (let attempt = 0; attempt < 2 && !isDeepStrictEqual(window.document().pages, pages); attempt++) await window.command("edit.undo");
+  const snapshot = window.snapshot();
+  if (snapshot.selection.objectIds.length > 0 || snapshot.selectedNativeMoleculePart !== undefined) await window.clearSelection();
+  if (window.snapshot().activeToolCommandId !== canonicalCommandId(tool)) await window.useTool(tool);
+  return isDeepStrictEqual(window.document().pages, pages);
+}
+
+async function historyKey(window: MountedWindow, redo: boolean) {
+  await window.key("z", { metaKey: true, shiftKey: redo });
+}
+
+export async function recordAfterChange(testCase: AfterChangeCase, tools: readonly string[] = AFTER_CHANGE_TOOLS): Promise<PointRecord[]> {
+  const drawing = drawingByName(testCase.drawing);
+  const original = drawing.build();
+  const edited = testCase.edit(original);
+  const points = testCase.points(original, edited);
+  const records: PointRecord[] = [];
+  const window = new MountedWindow();
+  await window.mount(original, "tool.select");
+  try {
+    for (const tool of tools) {
+      for (const point of points) {
+        for (const stage of ["edit", "undo", "redo"] as Stage[]) {
+          await window.useTool(tool);
+          if (!isDeepStrictEqual(window.document().pages, original.pages) || window.snapshot().activeToolCommandId !== canonicalCommandId(tool)) {
+            await window.remount();
+            await window.useTool(tool);
+          }
+          // Set the stage up so that the change to measure is one step away.
+          if (stage === "undo") await commitEdit(testCase.edit(window.document()), testCase.label);
+          if (stage === "redo") {
+            await commitEdit(testCase.edit(window.document()), testCase.label);
+            await window.command("edit.undo");
+          }
+          await window.hover(point);
+          const hoverBefore = window.readHover();
+          if (stage === "edit") await commitEdit(testCase.edit(window.document()), testCase.label);
+          else await historyKey(window, stage === "redo");
+          const changedTo = window.document();
+          const expected = stage === "undo" ? original : edited;
+          if (!isDeepStrictEqual(changedTo.pages[0]!.objects, expected.pages[0]!.objects)) {
+            throw new Error(`pointer-grid after-change: ${testCase.name} ${stage} did not reach the expected picture`);
+          }
+          const hover = window.readHover();
+          const model = window.planModel();
+          const plan = model.plan(point);
+          const target = window.element(plan.target);
+          const fresh = window.fresh(point, target);
+          const pressed = await window.pressNoRestore(point);
+          const record: PointRecord = {
+            section: "after-change", drawing: testCase.drawing, tool, point: `${testCase.name} | ${stage} | ${point.name}`,
+            x: point.x, y: point.y, plan: plan.part, ink: model.ink(point), hoverBefore, hover, press: pressed, fresh, disagree: []
+          };
+          record.disagree = disagreements(record);
+          records.push(record);
+          if (!await restoreTo(window, changedTo.pages, tool)) record.restore = "remount";
+          // Back to the original picture for the next stage.
+          if (!await restoreTo(window, original.pages, tool)) {
+            await window.remount();
+            await window.useTool(tool);
+          }
+        }
+      }
+    }
+  } finally {
+    await window.unmount();
+  }
+  return records;
+}
