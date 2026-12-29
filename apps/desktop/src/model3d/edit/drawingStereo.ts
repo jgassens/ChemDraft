@@ -11,6 +11,8 @@ export interface DrawingStereo {
   doubles: ReadonlySet<string>;
   /** The double bonds that can be E or Z, stated in the drawing or not (RDKit's perception: symmetry, small rings). */
   possibleDoubles?: () => ReadonlySet<string>;
+  /** What another drawing of the same atoms and bonds states otherwise, or undefined: the same compound. */
+  differs?: (molecule: MoleculeObject) => string | undefined;
 }
 
 export function drawingStereo(rdkit: RdkitMinimalModule, molecule: MoleculeObject): DrawingStereo {
@@ -27,7 +29,8 @@ export function drawingStereo(rdkit: RdkitMinimalModule, molecule: MoleculeObjec
   let possible: Set<string> | undefined;
   return {
     check: drawn => reference.checkGeometry(drawn, true), centers, doubles: reference.specifiedDoubleBondIds,
-    possibleDoubles: () => possible ??= new Set([...reference.specifiedDoubleBondIds, ...openDoubles(rdkit, molecule)])
+    possibleDoubles: () => possible ??= new Set([...reference.specifiedDoubleBondIds, ...openDoubles(rdkit, molecule)]),
+    differs: other => reference.compare(other)[0]?.message
   };
 }
 

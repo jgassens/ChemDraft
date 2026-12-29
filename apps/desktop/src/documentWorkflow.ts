@@ -13123,7 +13123,7 @@ export function nativeBondStereoAvailability(
 }
 
 /** Atoms on one end of an acyclic bond. Ring bonds cannot be reflected independently. */
-function doubleBondReflectionEnd(drawn: MoleculeObject, bond: MoleculeBond): Set<string> | undefined {
+export function doubleBondReflectionEnd(drawn: MoleculeObject, bond: MoleculeBond): Set<string> | undefined {
   // The reflected end is a covalent piece; a hydrogen-bonded partner stays where it is.
   const molecule = chemicalMolecule(drawn);
   const component = (start: string) => {

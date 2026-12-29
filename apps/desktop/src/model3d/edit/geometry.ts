@@ -312,3 +312,30 @@ export function turnSearch(
   }
   return best;
 }
+
+/**
+ * A class for each atom, from `seeds` (what each atom is by itself) and, round after round, its neighbors' classes and
+ * the orders of its bonds: atoms in different classes are different for certain, atoms in one class may still be. The
+ * bonds of a conjugated ring count alike, whichever way its double bonds are drawn.
+ */
+export function atomClasses(graph: EditGraph, seeds: readonly string[]): number[] {
+  const near = graph.neighbors.map(() => [] as { j: number; order: string }[]);
+  for (const { a, b, order } of graph.bonds) {
+    const ring = ringThrough(graph, a, b).length;
+    const kind = ring > 0 && ring < 8 && hasDouble(graph, a) && hasDouble(graph, b) ? "ring" : order;
+    near[a]!.push({ j: b, order: kind });
+    near[b]!.push({ j: a, order: kind });
+  }
+  const numbered = (texts: readonly string[]) => {
+    const known = new Map<string, number>();
+    return texts.map(text => known.get(text) ?? (known.set(text, known.size), known.size - 1));
+  };
+  let classes = numbered(seeds);
+  for (let count = 0; ;) {
+    const next = numbered(classes.map((own, i) => `${own} ${near[i]!.map(({ j, order }) => `${order}${classes[j]}`).sort().join()}`));
+    classes = next;
+    const now = new Set(next).size;
+    if (now === count) return classes;
+    count = now;
+  }
+}

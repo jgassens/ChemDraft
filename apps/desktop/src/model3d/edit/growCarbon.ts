@@ -486,6 +486,8 @@ export interface KeepInput {
   timer: ReturnType<typeof editTimer>;
   /** The chemistry of a shape: only right shapes are kept. */
   right: (full: Float64Array) => boolean;
+  /** The engine's shape with what its force field can't hold put right; kept when it is right, before the shape itself. */
+  mend?: (full: Float64Array) => Float64Array;
   /** The engine accepted the start: the page shows it. What this throws is a defect, never a reason. */
   onStart: (begin: Float64Array) => void;
   /** A start that may not be settled as it is (growCarbon: the new bond through a ring), and the one tried first then. */
@@ -515,6 +517,10 @@ export async function settleAndKeep(input: KeepInput): Promise<Kept | undefined>
   const relief = input.relief ?? (() => plain);
   let shown: Float64Array | undefined;
   let defect: { error: unknown } | undefined;
+  const rightOf = (shape: Float64Array) => {
+    const mended = input.mend?.(shape) ?? shape;
+    return right(mended) ? mended : mended !== shape && right(shape) ? shape : undefined;
+  };
   /**
    * Settles from `begin`. `clean`: the engine came to rest, or only the clock ended a settle it answered, on a right
    * shape. Anything else (an engine error, a wrong or unusable shape, no step answered) keeps the last right frame.
@@ -545,11 +551,13 @@ export async function settleAndKeep(input: KeepInput): Promise<Kept | undefined>
       times.settle = (times.settle ?? 0) + engine.settleMs;
       timer.reset();
       if (!input.settle) return { shape: engine.shape, resting: engine.resting, clean: true };
-      if ((engine.resting || engine.steps > 0) && right(engine.shape)) return { shape: engine.shape, resting: engine.resting, clean: true };
+      const shape = engine.resting || engine.steps > 0 ? rightOf(engine.shape) : undefined;
+      if (shape) return { shape, resting: engine.resting, clean: true };
     }
     const until = performance.now() + LOOK_BACK_MS;
     for (let k = frames.length - 1; k >= 0 && performance.now() < until; k--) {
-      if (right(frames[k]!)) return { shape: frames[k]!, resting: false, clean: false };
+      const shape = rightOf(frames[k]!);
+      if (shape) return { shape, resting: false, clean: false };
     }
     return undefined;
   };

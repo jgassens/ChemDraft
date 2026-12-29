@@ -30,10 +30,29 @@ function centerKind(graph: EditGraph, i: number): "center" | "nitrogen" | undefi
   return sizes.every(size => size > 0) ? "nitrogen" : undefined;
 }
 
-/** Every reading uses engine indices, including the hydrogens on a single parent. */
-export function sides(graph: EditGraph, shape: ArrayLike<number>): Ledger {
+/** The runs of double bonds, each as its atoms from the end with the lower index: only a linear cumulene has more than two. */
+export function doubleBondRuns(graph: EditGraph): number[][] {
+  const doubles = graph.neighbors.map(() => [] as number[]);
+  for (const { a, b, order } of graph.bonds) {
+    if (order !== "double") continue;
+    doubles[a]!.push(b);
+    doubles[b]!.push(a);
+  }
+  const internal = (i: number) => doubles[i]!.length === 2 && graph.neighbors[i]!.length === 2;
+  return doubles.flatMap((list, a) => internal(a) ? [] : list.flatMap(first => {
+    const run = [a, first];
+    while (internal(run.at(-1)!)) run.push(doubles[run.at(-1)!]!.find(i => i !== run.at(-2))!);
+    return a < run.at(-1)! ? [run] : [];
+  }));
+}
+
+/**
+ * Every reading uses engine indices, including the hydrogens on a single parent. `index`: the number an atom goes by in
+ * a row's name, for a graph whose added hydrogens are numbered otherwise than the one it is compared with.
+ */
+export function sides(graph: EditGraph, shape: ArrayLike<number>, index = (i: number) => i): Ledger {
   const result = new Map<string, Side>();
-  const name = (i: number) => graph.elements[i] + String(i + 1);
+  const name = (i: number) => graph.elements[i] + String(index(i) + 1);
   const near = graph.neighbors.map(list => [...list].sort((a, b) => a - b));
   const others = (a: number, b: number) => near[a]!.filter(i => i !== b);
 
@@ -56,25 +75,12 @@ export function sides(graph: EditGraph, shape: ArrayLike<number>): Ledger {
     result.set(key, twist || side === "unreadable" ? side : side === "+" ? "cis" : "trans");
   };
 
-  const doubles = near.map(() => [] as number[]);
   for (const { a, b, order } of graph.bonds) {
     if (order === "single" && protectedAxis(graph, a, b)) read("axis", a, b, others(a, b), others(b, a));
-    if (order !== "double") continue;
-    doubles[a]!.push(b);
-    doubles[b]!.push(a);
   }
-  // Only a linear cumulene is read end to end.
-  const internal = (i: number) => doubles[i]!.length === 2 && near[i]!.length === 2;
-  for (const [a, list] of doubles.entries()) {
-    if (internal(a)) continue;
-    for (const first of list) {
-      let previous = a, end = first, count = 1;
-      while (internal(end)) {
-        [previous, end] = [end, doubles[end]!.find(i => i !== previous)!];
-        count++;
-      }
-      if (a < end) read(count % 2 ? "double bond" : "axis", a, end, others(a, first), others(end, previous));
-    }
+  for (const run of doubleBondRuns(graph)) {
+    const [a, end] = [run[0]!, run.at(-1)!];
+    read(run.length % 2 ? "axis" : "double bond", a, end, others(a, run[1]!), others(end, run.at(-2)!));
   }
   for (const [c, n] of amideBonds(graph)) {
     const o = near[c]!.find(i => ["O", "S"].includes(graph.elements[i]!) && orderOf(graph, c, i) === "double")!;
@@ -83,8 +89,35 @@ export function sides(graph: EditGraph, shape: ArrayLike<number>): Ledger {
   return result;
 }
 
-export function ledgerChange(before: Ledger, after: Ledger): string | undefined {
+/** The name of the row of a run of double bonds between drawn atoms. */
+export const runRow = ({ elements }: EditGraph, run: readonly number[]) =>
+  `${run.length % 2 ? "axis" : "double bond"} ${[run[0]!, run.at(-1)!].map(i => elements[i] + String(i + 1)).join("-")}`;
+
+/**
+ * The rows that end, by name, when the bond between the drawn atoms `a` and `b` changes its order and the hydrogens
+ * `lost` are given up: a center or ring nitrogen at an end, the bond's own side or that of the run of double bonds it is
+ * or comes to be in, an amide whose C=O or C-N bond it is, and an amide's row for a hydrogen that goes.
+ */
+export function rowsEnded(before: EditGraph, after: EditGraph, a: number, b: number, lost: readonly number[]): ReadonlySet<string> {
+  const name = (i: number) => before.elements[i] + String(i + 1);
+  const ended = new Set([a, b].flatMap(i => [`center ${name(i)}`, `nitrogen ${name(i)}`]));
+  const holds = (run: readonly number[]) => run.includes(a) && run.includes(b);
+  const joined = doubleBondRuns(after).filter(holds);
+  for (const run of doubleBondRuns(before)) {
+    if (!holds(run) && !joined.some(whole => run.every(i => whole.includes(i)))) continue;
+    ended.add(runRow(before, run));
+  }
+  for (const [c, n] of amideBonds(before)) {
+    const own = [a, b].includes(c) && ([a, b].includes(n) || ["O", "S"].includes(before.elements[a === c ? b : a]!) && orderOf(before, a, b) === "double");
+    for (const q of before.neighbors[n]!) if (q !== c && (own || lost.includes(q))) ended.add(`amide ${name(c)}-${name(n)} at ${name(q)}`);
+  }
+  return ended;
+}
+
+/** Why a side of `before` is not kept in `after`, or undefined; `ended` rows are not compared. */
+export function ledgerChange(before: Ledger, after: Ledger, ended?: ReadonlySet<string>): string | undefined {
   for (const [key, side] of before) {
+    if (ended?.has(key)) continue;
     if (key.startsWith("amide ") && side === "unreadable") continue;
     const now = after.get(key);
     if (key.startsWith("nitrogen ") && now && (now === "unreadable" || side === "unreadable")) continue;
