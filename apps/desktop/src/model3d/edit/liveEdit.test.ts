@@ -738,8 +738,8 @@ describe("the 3D editing try-out's editor", () => {
   }, 60_000);
 
   describe("a click that waits while the model stores its own record", () => {
-    /** An atom pulled with the Select tool and let go; the Bond tool is chosen while the released model settles. */
-    async function pullThenBond(t: T): Promise<FakeSession> {
+    /** An atom pulled with the Select tool and let go; the released model settles. */
+    function pull(t: T): FakeSession {
       t.live.setEditor(undefined);
       const at = atom(t, 0);
       expect(t.live.press(pointer(at.x, at.y))).toBe("held");
@@ -748,6 +748,12 @@ describe("the 3D editing try-out's editor", () => {
       expect(session.frame(0.15)).toBe(true);
       expect(t.live.release(1)).toBe(true);
       expect(session.state.phase).toBe("settling");
+      return session;
+    }
+
+    /** The same, and the Bond tool is chosen while the model settles. */
+    async function pullThenBond(t: T): Promise<FakeSession> {
+      const session = pull(t);
       t.live.setEditor(t.editor);
       t.time.frame();
       return session;
@@ -883,7 +889,8 @@ describe("the 3D editing try-out's editor", () => {
 
     it.each([
       "Undo after the page drew the pull", "Undo before the page drew the pull", "another object's change after the pull",
-      "another object's change stored with the put off pull", "another object's change before the pull", "Esc", "another tool"
+      "another object's change stored with the put off pull", "another object's change before the pull",
+      "this molecule's restyle stored with the put off pull", "Esc", "another tool"
     ] as const)("is dropped by %s", async end => {
       const other = chain(2, 300, "n");
       const t = await setup({ others: [other] });
@@ -897,7 +904,7 @@ describe("the 3D editing try-out's editor", () => {
         expect(t.live.escape()).toBe(true);
       } else if (end === "another tool") {
         t.live.setEditor(undefined);
-      } else if (end === "another object's change stored with the put off pull") {
+      } else if (end.endsWith("stored with the put off pull")) {
         t.w.putOff = [];
       }
       expect(session.answer()).toBe(true);
@@ -909,11 +916,12 @@ describe("the 3D editing try-out's editor", () => {
       } else if (end === "another object's change after the pull") {
         t.w.sync();
         move();
-      } else if (end === "another object's change stored with the put off pull") {
+      } else if (end.endsWith("stored with the put off pull")) {
         // The gesture's own change lands first, then the record that waited for it; the page draws both at once.
         const waiting = t.w.putOff!;
         t.w.putOff = undefined;
-        move();
+        if (end.startsWith("another object")) move();
+        else t.w.write(replaced(t.w.doc, { ...t.w.molecule(), style: { color: "#cc0000" } }), "Style");
         for (const { record, label } of waiting) t.w.store(record, label);
       }
       t.w.sync();
@@ -924,6 +932,73 @@ describe("the 3D editing try-out's editor", () => {
       if (end === "another tool") t.live.setEditor(t.editor);
       t.time.frame();
       click(t, 0);
+      await until(t, () => adds(t) === 1);
+    }, 60_000);
+
+    it.each(["chosen after the Undo", "switched off and on after it"] as const)(
+      "waits for no pull undone before the page drew it: the tool %s", async when => {
+        const t = await setup();
+        const session = when === "chosen after the Undo" ? pull(t) : await pullThenBond(t);
+        expect(session.answer()).toBe(true);
+        t.w.undo();
+        t.w.sync();
+        t.live.setEditor(undefined);
+        t.live.setEditor(t.editor);
+        t.time.frame();
+        click(t, 2);
+        await until(t, () => adds(t) === 1);
+      }, 60_000);
+
+    it.each(["is not drawn yet", "was undone and redone before the page drew it"] as const)(
+      "waits, with the tool chosen then, for a stored pull that %s", async state => {
+        const t = await setup();
+        const session = pull(t);
+        expect(session.answer()).toBe(true);
+        const pulled = t.w.doc;
+        if (state === "was undone and redone before the page drew it") {
+          t.w.undo();
+          t.w.redo();
+        }
+        t.live.setEditor(t.editor);
+        t.time.frame();
+        click(t, 2);
+        await idle(t, 5);
+        expect(stub.growCalls).toHaveLength(0);
+        t.w.sync();
+        await addsOnPulled(t, pulled, "c");
+      }, 60_000);
+
+    /** A copy of `object` that counts each reading of its `x`: whatever compares it reads it. */
+    function counted(object: MoleculeObject) {
+      const count = { reads: 0, object: { ...object } };
+      Object.defineProperty(count.object, "x", { enumerable: true, get: () => { count.reads += 1; return object.x; } });
+      return count;
+    }
+
+    it("compares nothing at its own save while nothing waits", async () => {
+      const other = chain(2, 300, "n");
+      const t = await setup({ others: [other] });
+      click(t, 0);
+      await until(t, () => adds(t) === 1);
+      t.w.sync();
+      await idle(t);
+      // Another copy of the other object than the one the edit started with: comparing the two documents reads it.
+      const copy = counted(other);
+      t.w.doc = replaced(t.w.doc, copy.object);
+      t.live.setSize(t.live.size()! * 1.2);
+      expect(t.w.labels.at(-1)).toBe("Resize 3D model");
+      expect(copy.reads).toBe(0);
+    }, 60_000);
+
+    it("does not read an object that is the same as before when it compares", async () => {
+      const other = counted(chain(2, 300, "n"));
+      const t = await setup({ others: [other.object] });
+      const session = await pullThenBond(t);
+      click(t, 2);
+      other.reads = 0;
+      expect(session.answer()).toBe(true);
+      expect(other.reads).toBe(0);
+      t.w.sync();
       await until(t, () => adds(t) === 1);
     }, 60_000);
   });

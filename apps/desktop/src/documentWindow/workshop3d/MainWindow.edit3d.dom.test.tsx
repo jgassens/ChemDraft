@@ -564,6 +564,32 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     expect(digits()).toBe(before);
   });
 
+  it("does not leave a click waiting after a pull undone before the page drew it", async () => {
+    await mount();
+    await openWorkshop();
+    const before = digits();
+    await menuCommand("tool.select");
+    const held = atom(0);
+    await act(async () => { pointer("pointermove", held); frames(); });
+    await act(async () => pointer("pointerdown", held));
+    await act(async () => { await settle(); });
+    await act(async () => { pointer("pointermove", { x: held.x - 15, y: held.y }); frames(); });
+    const session = host.sessions.at(-1)!;
+    await act(async () => { expect(session.frame(0.15)).toBe(true); frames(); });
+    await act(async () => pointer("pointerup", { x: held.x - 15, y: held.y }));
+    // In one act, so that React draws once: the pull is stored, and Undo takes it back before the page draws it.
+    await act(async () => {
+      expect(session.answer()).toBe(true);
+      window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.undo" } }));
+    });
+    await act(async () => { frames(); await settle(); });
+    expect(digits()).toBe(before);
+    await menuCommand("tool.bond");
+    await act(async () => { frames(); await settle(); });
+    await click(atom(2));
+    await until(() => object().atoms.length === 4);
+  });
+
   it("never lets a press on the model reach the drawing's Bond tool behind it", async () => {
     await mount();
     await openWorkshop();
