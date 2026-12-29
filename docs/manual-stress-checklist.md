@@ -2404,11 +2404,15 @@ A new atom never takes what was kept under a deleted atom's number.
   with a save, a close and a reopen between the delete and the new bond.
 - Open a CDXML file with a bond that joins an atom to nothing, coloured and of `Order="0.5"`: the import warning names
   that bond by its id. Draw a new bond: it is neither coloured nor written with `Order="0.5"` on export.
-- Open F-CONH-Cl whose CONH hides a carbon-13. Type N over CONH and export CDXML: no `Isotope="13"`. Type CONH over the
-  N and export again: still none. Type Ph over the CONH instead: the export warns that the hidden structure is not
-  written.
+- Open F-COMe whose closed COMe hides a carbon-13, and type Ac over it: the group's source record and its carbon-13 stay
+  (Ac spells the same group). Type Ph over CONH in F-CONH-Cl instead: the export warns that the hidden structure is not
+  written. (CONH typed over with N and back, or as CO2H and back, waits for the single label reading.)
 - Open a document saved by 1.2.6 or older after such edits: any record of a part it no longer has that held chemistry
-  (an isotope, a query, a reaction role, stereo) is named in the open warnings; colours and sizes go without one.
+  (an isotope, a query, a reaction role, stereo, a hidden wedge) is named in the open warnings, with "and N more" past
+  twelve; colours and sizes go without one, and a value that says nothing (`Charge="0"`) is not named.
+- With a plugin that keeps its own per-atom notes, delete a noted atom, save, reopen and draw a new atom: the note stays
+  with the deleted atom's number, and the new atom gets another number (once the app's allocators use
+  `nextFreePartIds`).
 
 ## Custom Color Swatches (macOS and Windows)
 

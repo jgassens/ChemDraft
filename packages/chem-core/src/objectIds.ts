@@ -1,4 +1,6 @@
 import { isNativeRecord, ownNativeValue } from "./nativeCompatibilityState";
+import { reservedPartIds } from "./reservedPartIds";
+import type { MoleculeObject } from "./schemas";
 
 /** The pages and object ids a document holds: a parsed document, or a view over native file data. */
 export interface ObjectIdSource {
@@ -77,9 +79,10 @@ const idOf = (record: unknown): string | undefined => {
  *    document and never capture a dangling reference (one naming an object that does not exist).
  * 2. Atoms and bonds. Inside one molecule, every later atom repeating an atom id, and every later
  *    bond repeating a bond id, gets `<id>_<n>` from a per-id counter starting at 2, skipping every
- *    string anywhere in the file (so it can neither collide with an id nor capture a dangling
- *    reference). The first keeps its id. Atom and bond ids are molecule-scoped: the same id in two
- *    molecules is left alone.
+ *    string anywhere in the file and every id a record of the molecule names (`reservedPartIds`: a
+ *    record is kept under an atom's id as a key, as in `{ atomQueriesById: { a_2: ... } }`), so it can
+ *    neither collide with an id nor capture a dangling reference or a dead part's record. The first
+ *    keeps its id. Atom and bond ids are molecule-scoped: the same id in two molecules is left alone.
  *
  * References: only references that can be attributed to a renamed copy are updated. For a renamed
  * object those are the copy's own warnings that name its id: `compatibility.warnings`, a mechanism
@@ -160,8 +163,15 @@ function renumberMoleculeItems(root: unknown, pages: readonly unknown[], renumbe
   });
   if (!lists.length) return;
 
-  // After object renumbering, so these ids also avoid the object ids just issued.
-  const allocate = suffixIdAllocator(fileStrings(root));
+  // After object renumbering, so these ids also avoid the object ids just issued. A record names a part by its id as a
+  // key too, which no string value shows: the ids each molecule reserves are avoided as well.
+  const taken = fileStrings(root);
+  for (const molecule of new Set(lists.map(({ molecule }) => molecule))) {
+    const reserved = reservedPartIds(molecule as unknown as MoleculeObject);
+    for (const id of reserved.atoms) taken.add(id);
+    for (const id of reserved.bonds) taken.add(id);
+  }
+  const allocate = suffixIdAllocator(taken);
   for (const { pageIndex, objectIndex, molecule, kind, items } of lists) {
     const moleculeId = idOf(molecule) ?? "";
     const seen = new Set<string>();

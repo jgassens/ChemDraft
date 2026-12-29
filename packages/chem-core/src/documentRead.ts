@@ -101,9 +101,10 @@ export function readNativeDocument(
       renumbered.map(describeRenumberedId).join("; "));
     warnings.push({ code: "NATIVE_DUPLICATE_OBJECT_IDS_RENUMBERED", path: ["pages"], originalValue: renumbered, message });
   }
-  // Ids are final now. A record naming no atom or bond the molecule has, or a closed group no longer there, is retired
-  // before anything takes a path into the file: a preserved newer-version field is then found where it is saved, not
-  // behind a group dropped afterwards (which would shift the groups after it and lose their fields at save).
+  // Ids are final now (a renumbered duplicate never took an id a record names). A record of a kind ChemDraft writes that
+  // names no atom or bond the molecule has is retired before anything takes a path into the file: a preserved
+  // newer-version field is then found where it is saved, not behind a group dropped afterwards (which would shift the
+  // groups after it and lose their fields at save).
   retireDeletedPartRecordsInFile(working, warnings);
 
   const preserve = (
@@ -227,10 +228,11 @@ function fileVersion(candidate: unknown, key: string): string | undefined {
 }
 
 /**
- * Retires, in a file's molecules as decoded, every record of an atom, bond or group the molecule no longer has
- * (deletedPartRecords.ts). An older version left them behind, and an id is given out again, so the next atom given the
- * number would take them. A record that held chemistry is named in a warning; one that held none (a colour, a source
- * id) goes without one. A molecule of an unexpected shape is left to the schema, which refuses it.
+ * Retires, in a file's molecules as decoded, the records of kinds ChemDraft writes that name an atom or bond the
+ * molecule no longer has (deletedPartRecords.ts): an older version left them behind, and an older version gave such a
+ * number out again. Any other record is kept, and the numbers it names stay reserved (`reservedPartIds`). A record that
+ * held chemistry is named in a warning; one that held none (a colour, a source id) goes without one. A molecule of an
+ * unexpected shape is left to the schema, which refuses it.
  */
 function retireDeletedPartRecordsInFile(root: unknown, warnings: NativeDocumentReadWarning[]): void {
   const pages = ownNativeValue(root, "pages");

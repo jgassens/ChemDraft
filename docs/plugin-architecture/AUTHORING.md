@@ -1770,23 +1770,36 @@ only objects selected when that command started plus its accepted insertions. Fl
 1–256 operations are atomic. The direct write is one undo entry labeled with the plugin and command;
 it does not open the proposal review tray/window. Assistant writes join one transaction per request.
 
-**Records of atoms and bonds.** Atom and bond ids are local to their molecule and are given out
-again after a deletion. So a molecule never keeps a record of an atom or bond it no longer has: a
-colour, a font size or any other per-part style, a query, a reaction role, stereo, or what an opened
-CDXML or CDX file said about the part. A new part given a deleted part's id starts with none of them.
-The host applies this rule once, at the end of each patch, a batch included, and never between its
-operations. The order of a batch's operations therefore never decides what is kept:
+**Records of atoms and bonds.** Atom and bond ids are local to their molecule. A molecule keeps
+records beside its parts under their ids: a colour, a font size or any other per-part style, a query,
+a reaction role, stereo, what an opened CDXML or CDX file said about the part, and whatever a plugin
+or a newer version keeps under ids. ChemDraft never gives out an id again while anything in the
+molecule still names it: its own allocators skip every id a part has or a record names, so no record
+can pass to a part it was not written for. When your plugin picks atom or bond ids itself, pick ids
+no atom or bond of the molecule has and no record in it names; ids the molecule has never seen are
+always safe. A record your plugin keeps under part ids stays as you wrote it, also after its part is
+deleted, and keeps that id taken.
 
-- A record the batch writes for an atom or bond stays when the part is there at the end of the
-  batch, whether the record comes before or after the operation that adds the part.
-- A record from before the batch goes when an operation of the batch removed its part, even if a
-  later operation adds a part with the same id. Sending the old map back unchanged does not keep it.
-  To give the new part a record, write it in the batch with a new value.
-- A record naming a part that is not there at the end of the batch is dropped, without an error.
+The host tidies away the records ChemDraft itself writes (per-part styles, queries, reaction roles,
+stereo, file source records, group members and anchors) once their part is certainly gone. It does
+this once, at the end of each patch, a batch included, and never between its operations. Inside one
+batch:
 
-Typing an element over a closed group label opened from CDXML or CDX (a label that hides a
-structure, such as CONH) retires that group's source record. Typing the group again makes a new
-group, without the hidden structure of the old one.
+- Order-independent: a record the batch writes for an atom or bond stays when the part is there at
+  the end of the batch, whether the record comes before or after the operation that adds the part.
+- Order-independent: a record from before the batch goes when an operation of the batch removed its
+  part, even if a later operation adds a part with the same id; for a molecule the batch itself
+  added, "before the batch" means as it was added. Sending the old record back unchanged does not
+  keep it: to give the new part a record, write it in the batch with a new value. The same holds for
+  the flat position a tilted molecule keeps for the removed atom.
+- Order-independent: a record of a kind ChemDraft writes that names a part not there at the end of
+  the batch is dropped, without an error.
+- Not order-independent: two operations that each write a whole map (all of `style.atomLabelColors`,
+  say) still replace one another in the order they come, as any two writes of one field do. Write
+  each map once per batch, or merge it yourself.
+
+Typing over a group's label (an element or another group) keeps the group's records. Whether the new
+label still means the hidden structure of a closed group is the label grammar's to say.
 
 The host also refuses indirect changes outside that scope. For example, removing a selected molecule
 is refused if it would remove membership references from an unselected bracket; select the bracket

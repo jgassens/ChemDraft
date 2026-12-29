@@ -650,9 +650,11 @@ function pruneGroupReferences(page: DocumentPage, removed: Set<string>, removeEm
 
 /**
  * The atoms and bonds each patch of a batch removed from each molecule, per working document (`noteRemovedParts`), for
- * `retireDeletedPartRecords`. `added` marks a molecule the batch added, which has no state before the batch.
+ * `retireDeletedPartRecords`. `added` is a molecule the batch added, as it was added: what later patches of the batch
+ * remove from it is measured from there, whatever a molecule removed earlier under its id held.
  */
-const batchRemovals = new WeakMap<ChemDraftDocument, Map<string, { added: boolean; atoms: Set<string>; bonds: Set<string> }>>();
+interface BatchRemovals { added?: MoleculeObject; atoms: Set<string>; bonds: Set<string> }
+const batchRemovals = new WeakMap<ChemDraftDocument, Map<string, BatchRemovals>>();
 const partKey = (pageId: string, objectId: string) => `${pageId}\u0000${objectId}`;
 
 function removalsOf(document: ChemDraftDocument) {
@@ -664,7 +666,7 @@ function removalsOf(document: ChemDraftDocument) {
 function noteRemovedParts(document: ChemDraftDocument, pageId: string, before: MoleculeObject, after: MoleculeObject): void {
   const removals = removalsOf(document), key = partKey(pageId, before.id);
   let entry = removals.get(key);
-  if (!entry) removals.set(key, entry = { added: false, atoms: new Set(), bonds: new Set() });
+  if (!entry) removals.set(key, entry = { atoms: new Set(), bonds: new Set() });
   for (const [old, now, removed] of [[before.atoms, after.atoms, entry.atoms], [before.bonds, after.bonds, entry.bonds]] as const) {
     if (old === now) continue;
     const kept = new Set(now.map(({ id }) => id));
@@ -676,8 +678,9 @@ function noteRemovedParts(document: ChemDraftDocument, pageId: string, before: M
  * Retires the records of atoms and bonds the molecules a batch added or changed no longer have, once the whole batch is
  * in (deletedPartRecords.ts), so the order of its patches never decides what is kept: a colour may come before or after
  * the patch that adds its atom. A record from before the batch whose atom or bond a patch of the batch removed goes,
- * also when a later patch gave the number out again; a record the batch wrote for that number stays. In place, so
- * each molecule keeps the identity it was given.
+ * also when a later patch gave the number out again; a record the batch wrote for that number stays. For a molecule the
+ * batch added, "before the batch" is the molecule as it was added. In place, so each molecule keeps the identity it was
+ * given.
  */
 function retireDeletedPartRecords(base: ChemDraftDocument, draft: ChemDraftDocument): void {
   const removals = batchRemovals.get(draft);
@@ -699,8 +702,8 @@ function retireDeletedPartRecords(base: ChemDraftDocument, draft: ChemDraftDocum
     for (const object of page.objects) {
       if (object.type !== "molecule" || untouched.has(object)) continue;
       const removed = removals?.get(partKey(page.id, object.id));
-      const batch = removed && !removed.added && (removed.atoms.size || removed.bonds.size)
-        ? { before: moleculeBefore(page.id, object.id), removedAtoms: removed.atoms, removedBonds: removed.bonds } : undefined;
+      const batch = removed && (removed.atoms.size || removed.bonds.size)
+        ? { before: removed.added ?? moleculeBefore(page.id, object.id), removedAtoms: removed.atoms, removedBonds: removed.bonds } : undefined;
       const cleaned = withoutDeletedPartRecords(object, batch ? { batch } : {});
       if (cleaned !== object) Object.assign(object, cleaned);
     }
@@ -787,8 +790,9 @@ function addObject(document: ChemDraftDocument, pageId: string, object: Document
   //   each part that way too, or a cut atom keeps a count stated for its old bonds.
   if (parsed.type === "molecule") {
     parsed.atoms = dropOrphanedHydrogenHints(parsed.atoms, parsed.bonds);
-    // A molecule the batch adds holds no record from before the batch, whatever was removed under its id earlier.
-    removalsOf(document).set(partKey(pageId, parsed.id), { added: true, atoms: new Set(), bonds: new Set() });
+    // A molecule the batch adds holds no record from before the batch, whatever was removed under its id earlier: what
+    // later patches remove from it is measured from it as added (`retireDeletedPartRecords`).
+    removalsOf(document).set(partKey(pageId, parsed.id), { added: parsed, atoms: new Set(), bonds: new Set() });
   }
   page.objects.push(parsed);
   recordAppendedObject(document, pageIndex, parsed.id);

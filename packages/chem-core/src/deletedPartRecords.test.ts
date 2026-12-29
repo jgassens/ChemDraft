@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyPatch, applyPatches, createEmptyDocument, deserializeDocument, serializeDocument, withoutDeletedPartRecords, type ChemDraftDocument, type DocumentPatch,
-  type MoleculeObject } from "./index";
+import { applyPatch, applyPatches, createEmptyDocument, deserializeDocument, readDocument, serializeDocument, withoutDeletedPartRecords,
+  type ChemDraftDocument, type DocumentPatch, type MoleculeObject } from "./index";
 
 const atom = (id: string) => ({ id, element: "C", x: 0, y: 0, formalCharge: 0 });
 const bond = (id: string, fromAtomId: string, toAtomId: string) => ({ id, fromAtomId, toAtomId, order: "single" as const });
@@ -92,5 +92,103 @@ describe("file records of deleted atoms are dropped", () => {
       expandedStructureFormat: "smiles", attachmentPoints: [{ kind: "atom", objectId: "m", atomId: "c" }], warnings: [] }] }));
     expect(lost.superatoms).toEqual([{ label: "G", atomIds: ["b", "gone"], attachmentPoints: [], warnings: [] }]);
     expect(withoutDeletedPartRecords(lost)).toEqual(lost);
+  });
+});
+
+describe("the cleaning is timid: it deletes only a record ChemDraft writes, of a part certainly gone", () => {
+  const update = (changes: Partial<MoleculeObject>): DocumentPatch => ({ op: "updateObject", objectId: "m", changes });
+  const plain = (changes: Partial<MoleculeObject> = {}) => molecule({ compatibility: { warnings: [], unknown: {} }, ...changes });
+  type Anchor = MoleculeObject["rGroups"][number]["attachmentPoints"][number];
+  const rGroup = (...attachmentPoints: Anchor[]) => ({ label: "R1", querySemantics: "unknown" as const, attachmentPoints, warnings: [] });
+
+  it("an anchor whose own part is there stays, without only a dead secondary id", () => {
+    const cleaned = withoutDeletedPartRecords(plain({ ...withoutC,
+      rGroups: [rGroup({ kind: "atom", objectId: "m", atomId: "a", bondId: "bc" }), rGroup({ kind: "bond", objectId: "m", bondId: "ab", atomId: "c" })],
+      superatoms: [{ label: "G", atomIds: ["a", "b"], attachmentPoints: [{ kind: "atom", objectId: "m", atomId: "b", bondId: "bc" }], warnings: [] }] }));
+    expect(cleaned.rGroups.map(({ attachmentPoints }) => attachmentPoints)).toEqual([
+      [{ kind: "atom", objectId: "m", atomId: "a" }], [{ kind: "bond", objectId: "m", bondId: "ab" }]]);
+    expect(cleaned.superatoms[0]!.attachmentPoints).toEqual([{ kind: "atom", objectId: "m", atomId: "b" }]);
+  });
+
+  it("an anchor whose own part is gone goes, and an R-group left with none goes; one naming another object or of another kind stays", () => {
+    const other: Anchor = { kind: "atom", objectId: "elsewhere", atomId: "c" }, point: Anchor = { kind: "point", point: { x: 1, y: 2 }, atomId: "c" };
+    const cleaned = withoutDeletedPartRecords(plain({ ...withoutC, rGroups: [rGroup({ kind: "atom", objectId: "m", atomId: "c" }),
+      rGroup({ kind: "bond", objectId: "m", bondId: "bc" }, other, point)] }));
+    expect(cleaned.rGroups).toEqual([rGroup(other, point)]);
+  });
+
+  it("a plugin's or a newer version's map stays as it is, whatever its name ends with", () => {
+    const unknown = { pluginNotesByAtomId: { c: "note" }, futureMarksByBondId: { bc: 1 }, "org.example.plugin": { notesByAtomId: { c: "x" } },
+      // A map ChemDraft keeps in `style`, met in the bag, is not ChemDraft's there.
+      atomLabelColors: { c: "red" } };
+    const cleaned = withoutDeletedPartRecords(plain({ ...withoutC, compatibility: { warnings: [], unknown } }));
+    expect(cleaned.compatibility!.unknown).toEqual(unknown);
+  });
+
+  it("an entry of a known map whose value is of another shape than ChemDraft writes stays", () => {
+    const cleaned = withoutDeletedPartRecords(plain({ ...withoutC, style: { atomLabelColors: { c: { future: "gradient" }, a: "red" } } }));
+    expect(cleaned.style).toEqual({ atomLabelColors: { c: { future: "gradient" }, a: "red" } });
+  });
+
+  it("a label end keeps every field but a dead atomId", () => {
+    const ends = [{ text: "CO", atomId: "c", side: "left" }, { text: "NH", atomId: "a" }] as unknown as MoleculeObject["atoms"][number]["labelEnds"];
+    const cleaned = withoutDeletedPartRecords(plain({ atoms: [atom("a"), { ...atom("b"), labelEnds: ends }], bonds: [bond("ab", "a", "b")] }));
+    expect(cleaned.atoms[1]!.labelEnds).toEqual([{ text: "CO", side: "left" }, { text: "NH", atomId: "a" }]);
+  });
+
+  it("an id-qualified stereo entry of an atom that is gone goes, with a warning naming it; every other entry stays", () => {
+    const stereochemistry = ["a:R", "c:S", "atom 3 (R)", "c:E", "1 unspecified stereocenter"];
+    const chemistry = { isotopeLabels: [], stereochemistry, warnings: [] };
+    expect(withoutDeletedPartRecords(plain({ ...withoutC, chemistry })).chemistry!.stereochemistry)
+      .toEqual(["a:R", "atom 3 (R)", "c:E", "1 unspecified stereocenter"]);
+    const file = JSON.parse(serializeDocument(drawn(plain({ chemistry }))));
+    Object.assign(file.pages[0].objects[0], withoutC);
+    const read = readDocument(file);
+    expect((read.document.pages[0]!.objects[0] as MoleculeObject).chemistry!.stereochemistry).not.toContain("c:S");
+    expect(read.warnings).toContainEqual(expect.objectContaining({ code: "NATIVE_DELETED_PART_RECORDS_RETIRED",
+      message: expect.stringContaining("stereochemistry of atom c (chemistry.stereochemistry)") }));
+  });
+
+  it("a source bond record whose bond is there stays as it is, even with other ends", () => {
+    const unknown = { cdxmlAbbreviationBonds: { "4": "ab a c", "5": "bc b c" } };
+    const cleaned = withoutDeletedPartRecords(plain({ ...withoutC, compatibility: { warnings: [], unknown } }));
+    expect(cleaned.compatibility!.unknown).toEqual({ cdxmlAbbreviationBonds: { "4": "ab a c", "5": "gone" } });
+  });
+
+  it("within a batch, a molecule the batch added is the state before the batch for its later removals", () => {
+    const document = createEmptyDocument();
+    const added = molecule({ style: { atomLabelColors: { a: "blue", c: "red" } }, compatibility: { warnings: [], unknown: {} } });
+    const after = applyPatches(document, [{ op: "addObject", pageId: document.pages[0]!.id, object: added }, update(withoutC),
+      update({ atoms: molecule().atoms, bonds: molecule().bonds })]);
+    expect((after.pages[0]!.objects[0] as MoleculeObject).style).toEqual({ atomLabelColors: { a: "blue" } });
+  });
+
+  it("within a batch, the flat position of an atom the batch removed does not pass to the atom it adds under that number", () => {
+    const flatDrawing = { v: 1, atoms: { a: [0, 0], b: [10, 0], c: [20, 0] }, joined: [{ c: [5, 5] }], graph: "g", seen: "s" };
+    const before = drawn(molecule({ compatibility: { warnings: [], unknown: { flatDrawing } } }));
+    const unknownOf = (document: ChemDraftDocument) => (document.pages[0]!.objects[0] as MoleculeObject).compatibility!.unknown;
+    const again = applyPatches(before, [update(withoutC), update({ atoms: molecule().atoms, bonds: molecule().bonds })]);
+    expect(unknownOf(again).flatDrawing).toEqual({ ...flatDrawing, atoms: { a: [0, 0], b: [10, 0] }, joined: [{}] });
+    // Deleted and not given out again, the number stays named and reserved, and the position stays with it.
+    expect(unknownOf(applyPatch(before, update(withoutC))).flatDrawing).toEqual(flatDrawing);
+  });
+
+  it("a batch that removes and re-adds every member of one 10,000-atom group reads each group and record once", () => {
+    const count = 10_000, ids = Array.from({ length: count }, (_, index) => `atom_${index}`);
+    const atoms = ids.map(atom), bonds = ids.slice(1).map((id, index) => bond(`bond_${index}`, ids[index]!, id));
+    const big = drawn(molecule({ atoms, bonds, superatoms: [{ label: "Big", atomIds: ids, attachmentPoints: [], warnings: [] }],
+      style: { atomLabelColors: Object.fromEntries(ids.map(id => [id, "red"])) },
+      compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [{ atomIds: ids, expanded: true, superatomIndex: 0, source: record().source }] } } }));
+    let fastest = Infinity, after = big;
+    for (let run = 0; run < 2; run += 1) {
+      const start = performance.now();
+      after = applyPatches(big, [update({ atoms: atoms.slice(0, 1), bonds: [] }), update({ atoms, bonds })]);
+      fastest = Math.min(fastest, performance.now() - start);
+    }
+    const object = after.pages[0]!.objects[0] as MoleculeObject;
+    expect(object.superatoms[0]!.atomIds).toEqual([ids[0], "gone"]);
+    expect(Object.keys(object.style.atomLabelColors as object)).toEqual([ids[0]]);
+    // About 50 ms; one canonical reading of the whole group per member took about 3 s.
+    expect(fastest).toBeLessThan(1_000);
   });
 });

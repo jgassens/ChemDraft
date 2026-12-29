@@ -370,3 +370,4 @@ export { atomIgnoresStatedHydrogenCount, atomImpliedRadicalCount, moleculeRadica
 export { isTableAbbreviationLabel } from "./abbreviationLabels";
 export { drawnLabelBondSide } from "./labelBondSide";
 export { retiredChemistryMessage, withoutDeletedPartRecords, type PartRecordCleaning, type RetiredPartRecord } from "./deletedPartRecords";
+export { nextFreePartId, nextFreePartIds, reservedPartIds, type ReservedPartIds } from "./reservedPartIds";

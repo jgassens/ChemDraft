@@ -1,45 +1,46 @@
-import { atomicNumberForElementSymbol } from "./elements";
 import { canonicalJson, isNativeRecord, ownNativeValue } from "./nativeCompatibilityState";
+import { storedStructureChemistry } from "./storedStructureChemistry";
 import type { MoleculeObject } from "./schemas";
 
 /**
- * Atom and bond numbers (ids) are given out again: the app numbers a new atom with a number no living atom has, so a
- * deleted atom's number comes round again. A record kept under the number of an atom that is gone would pass to the
- * next atom that gets the number: a new CONH would come back with the carbon-13 of a deleted one. This module retires such records. A molecule never holds a
- * record of an atom or bond it does not have, nor of a group that is no longer there. It is called wherever a molecule
- * can come to hold one: once at the end of a batch of patches, on the molecules the batch added or changed; when a native
- * file is read, before the paths of its preserved newer-version fields are taken; when a CDXML or CDX file is read; and
- * where a molecule is built from some of another one's atoms.
+ * Records of atoms and bonds that are gone.
  *
- * What is retired, each record with the atom or bond it is kept under or names:
- * - every map in `compatibility.unknown` or `style` kept under atom or bond ids: the lists below, and any other key
- *   ending in `ByAtomId` or `ByBondId`;
- * - every list of atom or bond ids below (queries, reaction roles, stated-hand marks);
- * - the source bond record of an opened group (`cdxmlAbbreviationBonds`), which becomes "gone" with its bond, as the
- *   writer reads a bond end that is gone;
- * - an R-group's attachment point and a group's atom (see `keepingRecords` for what a group keeps);
- * - the side an atom's label was read from (`labelBondSide`) and the neighbour of an end of its label (`labelEnds`),
- *   where they name an atom that is gone;
- * - the source record of a closed group (one atom standing for a hidden structure) whose label was typed over with an
- *   element: the group that was there is gone, so typing its label again makes a new group, not the old one. The atom
- *   keeps its id, its bonds and every other record (its colour, its source id, its stereo). A label typed over with
- *   another group label (Ph over NMe3) keeps the record: the writer then leaves the hidden structure out with a warning,
- *   or keeps it for the same group spelled another way, which only the label grammar (layout-engine) can tell.
+ * A molecule keeps records beside its atoms and bonds, filed under their ids: colours, font sizes, the ids an opened
+ * file gave them, bond orders ChemDraft does not draw, stereo, queries, reaction roles, groups and their hidden
+ * structures. A record left under the number of a part that is gone must never pass to a new part given that number.
+ * That is settled where numbers are given out: no number is given out again while anything in the molecule still names
+ * it (`reservedPartIds`, which every allocator of atom and bond ids asks). So a record that names a dead part can wait
+ * as long as it likes; nothing can inherit it.
  *
- * Deliberately not handled here, and why:
- * - The stored 3D model and the flat drawing of a tilted picture (`model3d.ts`, `flatDrawing.ts`): whole-molecule
- *   snapshots checked against a signature of the whole graph when read, so never applied to a graph they were not made
- *   for.
- * - `structure` and `chemistry`: they describe the molecule as a whole, by position or as text, not by atom id, and
- *   are derived again from the atoms when the molecule is edited.
- * - References from other objects: they are kept on those objects, not in the molecule. Electron marks, a page's bond
- *   crossings and bracket membership follow their own rules (`electronMarkReferences.ts`, `moleculeBondIdentityIsStable`
- *   in `patches.ts`, `repeatUnitMembership.ts`); an arrow anchored to an atom is not checked here.
- * - Which object a group's or R-group's anchor names: an anchor is checked against this molecule's atoms and bonds,
- *   whatever object it names. Anchors of a pasted molecule that still name the original object are left as they are.
- * - Any other key of `compatibility.unknown` or `style`: a plugin's data or a newer version's, which the core cannot
- *   tell from a map that only happens to have numbers as keys. Fields a newer version declared ignorable are kept by
- *   `documentRead.ts` and named in the save's warnings where they cannot be restored.
+ * This module only tidies, and it is timid about it. It deletes a record when both hold:
+ * - it is of a kind ChemDraft itself writes, in the place and shape ChemDraft writes it (`PART_RECORD_KINDS`, and the
+ *   structured records read below: group atoms and anchors, R-group anchors, the side and ends of a label, the source
+ *   records of an opened file's groups and their bonds, id-qualified stereo entries); and
+ * - the part it names certainly is not there: no atom or bond of the molecule has that id, or, at the end of a batch of
+ *   patches, the batch removed the part and the record is still the one from before the batch (`batch` below).
+ *
+ * Everything else is kept as it is, and safely so, because the numbers it names stay reserved:
+ * - any other key of `compatibility.unknown` or `style`, and anything inside it: a plugin's or a newer version's data,
+ *   whatever its name ends with (`…ByAtomId` included). The core cannot tell such a map from one that only has ids as
+ *   keys, and deleting live data is worse than keeping dead data that nothing can inherit;
+ * - an entry of a known map whose value has another shape than ChemDraft writes (a newer version's);
+ * - every field of a label end but a dead `atomId`, and every field of an anchor but a dead secondary id (an atom
+ *   anchor's `bondId`, a bond anchor's `atomId`). An anchor whose own part (its atom, or its bond, by its kind) is there
+ *   stays; one of another kind, or one naming another object, stays as it is;
+ * - the stored 3D model and the flat drawing of a tilted picture (`model3d.ts`, `flatDrawing.ts`): whole-molecule
+ *   snapshots read against a signature of the whole graph, or for the atoms that are there. Inside one batch, a flat
+ *   position kept for an atom the batch removed does not pass to the atom the batch adds under its number;
+ * - `structure`, and `chemistry` but its id-qualified stereo entries (`atom_001:R`): they describe the molecule as a
+ *   whole, by position or as text;
+ * - what a label means: typing over a group's label keeps the group's records. Reading a label is the label grammar's
+ *   job, never this module's (AGENTS.md section 8);
+ * - references from other objects: they live on those objects. Electron marks, a page's bond crossings and bracket
+ *   membership follow their own rules (`electronMarkReferences.ts`, `moleculeBondIdentityIsStable` in `patches.ts`,
+ *   `repeatUnitMembership.ts`).
+ *
+ * It runs once at the end of a batch of patches, on the molecules the batch added or changed (`patches.ts`), so the
+ * order of a batch's patches never decides what is kept; when a native file is read, before the paths of its preserved
+ * newer-version fields are taken (`documentRead.ts`); and when a CDXML or CDX file is read (cdx-compat).
  */
 
 /** The chemistry a retired record held, for the warning an opened file gives; absent for one that held none. */
@@ -47,51 +48,72 @@ type Chemistry = string | undefined;
 
 const STEREO = "stereochemistry", ENHANCED = "enhanced stereochemistry", QUERY = "a query", REACTION = "a reaction role";
 
-/** Records kept under the id of one atom: what an opened file said about it, its stereo and queries, how its label is
- * drawn (layout-engine `NativeAtomLabelStyleMapKeys`) and which indicators it shows. */
-const ATOM_MAPS = new Map<string, Chemistry>([
-  ["cdxmlAtomIdsByAtomId", undefined], ["cdxmlAtomStereochemistryByAtomId", STEREO],
-  ["atomStereochemistryByAtomId", STEREO], ["stereochemistryByAtomId", STEREO],
-  ["enhancedStereoByAtomId", ENHANCED], ["atomEnhancedStereoByAtomId", ENHANCED], ["cdxmlEnhancedStereoByAtomId", ENHANCED],
-  ["atomQueriesById", QUERY], ["queryAtomsById", QUERY], ["cdxmlAtomQueriesById", QUERY],
-  ...["atomLabelColors", "atomLabelFontFamilies", "atomLabelFontSizes", "atomLabelFontWeights", "atomLabelFontStyles",
-    "atomLabelBackgroundColors", "atomLabelPaddings", "atomLabelBondClearances", "atomLabelAlignments", "atomLabelPlacements",
-    "atomLabelShowTerminalCarbonsByAtomId", "atomLabelHideImplicitHydrogensByAtomId", "atomIndicatorShowAtomNumbersByAtomId",
-    "atomIndicatorShowQueryByAtomId", "atomIndicatorShowStereochemistryByAtomId", "atomIndicatorShowEnhancedStereochemistryByAtomId"
-  ].map(key => [key, undefined] as const)
+/** One kind of record ChemDraft writes under, or as a list of, atom or bond ids. */
+export interface PartRecordKind {
+  /** Where ChemDraft keeps it: the molecule's `style`, or its `compatibility.unknown`. */
+  readonly holder: "style" | "unknown";
+  /** Whose ids its keys (a map) or its entries (a list) are. */
+  readonly part: "atom" | "bond";
+  readonly shape: "map" | "list";
+  /** The chemistry an entry holds, named in the warning when one is retired from an opened file. */
+  readonly chemistry?: string;
+}
+
+/** A value as ChemDraft writes it in a map of this kind: a scalar in `style`, a scalar or a record in the bag. */
+const writtenValue = (holder: PartRecordKind["holder"], value: unknown) =>
+  typeof value === "string" || typeof value === "number" || typeof value === "boolean" || (holder === "unknown" && isNativeRecord(value));
+
+const kinds = (holder: PartRecordKind["holder"], part: PartRecordKind["part"], shape: PartRecordKind["shape"],
+  entries: readonly (readonly [string, Chemistry?])[]) =>
+  entries.map(([key, chemistry]): [string, PartRecordKind] => [key, { holder, part, shape, ...(chemistry ? { chemistry } : {}) }]);
+
+/**
+ * Every kind of record ChemDraft writes under, or as a list of, atom or bond ids, by its key. How a label and a bond are
+ * drawn (layout-engine `NativeAtomLabelStyleMapKeys` and the bond style maps) and which indicators they show live in
+ * `style`; what an opened file said about a part, its stereo, queries and reaction roles in `compatibility.unknown`.
+ */
+export const PART_RECORD_KINDS: ReadonlyMap<string, PartRecordKind> = new Map([
+  ...kinds("style", "atom", "map", ["atomLabelColors", "atomLabelFontFamilies", "atomLabelFontSizes", "atomLabelFontWeights",
+    "atomLabelFontStyles", "atomLabelBackgroundColors", "atomLabelPaddings", "atomLabelBondClearances", "atomLabelAlignments",
+    "atomLabelPlacements", "atomLabelShowTerminalCarbonsByAtomId", "atomLabelHideImplicitHydrogensByAtomId",
+    "atomIndicatorShowAtomNumbersByAtomId", "atomIndicatorShowQueryByAtomId", "atomIndicatorShowStereochemistryByAtomId",
+    "atomIndicatorShowEnhancedStereochemistryByAtomId"].map(key => [key] as const)),
+  ...kinds("style", "bond", "map", ["bondColors", "bondLengths", "bondStrokeWidths", "bondBoldWidths", "bondMultipleBondGaps",
+    "bondDoubleBondInsets", "bondMarginWidths", "bondHashSpacings", "bondOverlapClearances", "bondLineCaps", "bondSpacingModes",
+    "bondSpacingPercents", "bondIndicatorShowQueryByBondId", "bondIndicatorShowReactionByBondId",
+    "bondIndicatorShowStereochemistryByBondId"].map(key => [key] as const)),
+  ...kinds("unknown", "atom", "map", [["cdxmlAtomIdsByAtomId"], ["cdxmlAtomStereochemistryByAtomId", STEREO],
+    ["atomStereochemistryByAtomId", STEREO], ["stereochemistryByAtomId", STEREO], ["enhancedStereoByAtomId", ENHANCED],
+    ["atomEnhancedStereoByAtomId", ENHANCED], ["cdxmlEnhancedStereoByAtomId", ENHANCED], ["atomQueriesById", QUERY],
+    ["queryAtomsById", QUERY], ["cdxmlAtomQueriesById", QUERY]]),
+  ...kinds("unknown", "bond", "map", [["cdxmlBondIdsByBondId"], ["cdxmlAbbreviationAttachmentsByBondId"],
+    ["cdxmlUnknownBondOrdersByBondId", "the bond order"], ["bondQueriesById", QUERY], ["queryBondsById", QUERY],
+    ["cdxmlBondQueriesById", QUERY], ["reactionBondsById", REACTION], ["rxnBondsById", REACTION], ["bondReactionRolesById", REACTION]]),
+  ...kinds("unknown", "atom", "list", [["atomQueryIds", QUERY], ["queryAtomIds", QUERY], ["cdxmlAtomQueryIds", QUERY],
+    ["cdxmlStatedHandMarkedAtomIds"]]),
+  ...kinds("unknown", "bond", "list", [["bondQueryIds", QUERY], ["queryBondIds", QUERY], ["cdxmlBondQueryIds", QUERY],
+    ["reactionBondIds", REACTION], ["rxnBondIds", REACTION], ["cdxmlReactionBondIds", REACTION]])
 ]);
 
-/** Records kept under the id of one bond: what an opened file said about it (its source id, how it met a group, an order
- * ChemDraft does not draw), its query and reaction role, how it is drawn and which indicators it shows. */
-const BOND_MAPS = new Map<string, Chemistry>([
-  ["cdxmlBondIdsByBondId", undefined], ["cdxmlAbbreviationAttachmentsByBondId", undefined], ["cdxmlUnknownBondOrdersByBondId", "the bond order"],
-  ["bondQueriesById", QUERY], ["queryBondsById", QUERY], ["cdxmlBondQueriesById", QUERY],
-  ["reactionBondsById", REACTION], ["rxnBondsById", REACTION], ["bondReactionRolesById", REACTION],
-  ...["bondColors", "bondLengths", "bondStrokeWidths", "bondBoldWidths", "bondMultipleBondGaps", "bondDoubleBondInsets",
-    "bondMarginWidths", "bondHashSpacings", "bondOverlapClearances", "bondLineCaps", "bondSpacingModes", "bondSpacingPercents",
-    "bondIndicatorShowQueryByBondId", "bondIndicatorShowReactionByBondId", "bondIndicatorShowStereochemistryByBondId"
-  ].map(key => [key, undefined] as const)
-]);
+/** The source records of an opened file's groups (`{ atomIds, source, ... }` each), and the bond each source id named. */
+export const GROUP_SOURCES_KEY = "cdxmlAbbreviations", GROUP_SOURCE_BONDS_KEY = "cdxmlAbbreviationBonds";
+/** The flat drawing of a tilted picture (`flatDrawing.ts` `flatDrawingKey`). */
+export const FLAT_DRAWING_KEY = "flatDrawing";
 
-/** Lists of atom ids and of bond ids. */
-const ATOM_LISTS = new Map<string, Chemistry>([
-  ["atomQueryIds", QUERY], ["queryAtomIds", QUERY], ["cdxmlAtomQueryIds", QUERY], ["cdxmlStatedHandMarkedAtomIds", undefined]
-]);
-const BOND_LISTS = new Map<string, Chemistry>([
-  ["bondQueryIds", QUERY], ["queryBondIds", QUERY], ["cdxmlBondQueryIds", QUERY],
-  ["reactionBondIds", REACTION], ["rxnBondIds", REACTION], ["cdxmlReactionBondIds", REACTION]
-]);
-
-const keptUnder = (key: string): [kind: "atom" | "bond", chemistry: Chemistry] | undefined =>
-  ATOM_MAPS.has(key) ? ["atom", ATOM_MAPS.get(key)] : BOND_MAPS.has(key) ? ["bond", BOND_MAPS.get(key)]
-    : key.endsWith("ByAtomId") ? ["atom", undefined] : key.endsWith("ByBondId") ? ["bond", undefined] : undefined;
+/** An id-qualified stereo entry of `chemistry.stereochemistry`, as an opened file writes it: "<atom id>:R" or ":S". */
+export function stereoEntryAtomId(entry: unknown): string | undefined {
+  if (typeof entry !== "string") return undefined;
+  const split = entry.lastIndexOf(":");
+  return split > 0 && (entry.slice(split + 1) === "R" || entry.slice(split + 1) === "S") ? entry.slice(0, split) : undefined;
+}
 
 /** Stands in a group's list for the atoms it lost. No atom has this id, so the writer goes on warning that the group is lost. */
 const GONE = "gone";
 
 /** A record that was retired, for the warnings an opened file gives. */
 export interface RetiredPartRecord {
-  /** Where it was kept: a key of `compatibility.unknown` or `style`, or "superatoms", "rGroups", "labelBondSide", "labelEnds". */
+  /** Where it was kept: a key of `compatibility.unknown` or `style`, or "superatoms", "rGroups", "labelBondSide",
+   * "labelEnds", "chemistry.stereochemistry". */
   record: string;
   /** What it was kept under or named: an atom, a bond, or a group (by its label). */
   kind: "atom" | "bond" | "group";
@@ -104,16 +126,16 @@ export interface PartRecordCleaning {
   /** Collects every record retired. */
   retired?: RetiredPartRecord[];
   /**
-   * At the end of a batch: the molecule before the batch (absent when the batch added it), and the atoms and bonds a
-   * patch of the batch removed. A record from before the batch that names one of them goes even when a later patch
-   * gave the number out again; a record the batch wrote stays, in whatever order its patches came.
+   * At the end of a batch: the molecule before the batch (as the batch added it, for a molecule it added), and the atoms
+   * and bonds a patch of the batch removed. A record from before the batch that names one of them goes even when a
+   * later patch gave the number out again; a record the batch wrote stays, in whatever order its patches came.
    */
   batch?: { before: MoleculeObject | undefined; removedAtoms: ReadonlySet<string>; removedBonds: ReadonlySet<string> };
 }
 
 /**
- * The molecule without a record of an atom or bond it does not have, or of a closed group that is no longer there.
- * Returns the same molecule when there is nothing to retire. Linear in the size of the molecule and its records.
+ * The molecule without the records of kinds ChemDraft writes that name an atom or bond it does not have. Returns the
+ * same molecule when there is nothing to retire. Linear in the size of the molecule and its records.
  */
 export function withoutDeletedPartRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning = {}): MoleculeObject {
   return keepingRecords(molecule, cleaning);
@@ -132,6 +154,12 @@ type Group = MoleculeObject["superatoms"][number];
 type RGroup = MoleculeObject["rGroups"][number];
 type Anchor = Group["attachmentPoints"][number];
 
+/** `read`, asked at most once. */
+const once = (read: () => boolean): (() => boolean) => {
+  let answer: boolean | undefined;
+  return () => answer ??= read();
+};
+
 function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning): MoleculeObject {
   const atoms = new Set((molecule.atoms ?? []).map(({ id }) => id)), bonds = new Set((molecule.bonds ?? []).map(({ id }) => id));
   // Counted always; described only for a caller that collects them (an opened file's warnings).
@@ -145,127 +173,175 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
    * the record is the old one's (`old` tells, and is asked only then). */
   const holdsAtom = (id: string, old: () => boolean) => atoms.has(id) && !(before.atomAgain(id) && old());
   const holdsBond = (id: string, old: () => boolean) => bonds.has(id) && !(before.bondAgain(id) && old());
-  const holdsAnchor = (anchor: Anchor, old: () => boolean) =>
-    (anchor.atomId === undefined || holdsAtom(anchor.atomId, old)) && (anchor.bondId === undefined || holdsBond(anchor.bondId, old));
+  /**
+   * An anchor as it stays: itself; without a dead secondary id; or undefined when its own part (its atom, or its bond, by
+   * its kind) is gone. One of another kind, or naming another object, stays as it is: its ids are reserved.
+   */
+  const keptAnchor = (anchor: Anchor, old: () => boolean): Anchor | undefined => {
+    if (anchor.objectId !== undefined && anchor.objectId !== molecule.id) return anchor;
+    const target = anchor.kind === "atom" ? anchor.atomId : anchor.kind === "bond" ? anchor.bondId : undefined;
+    if (target === undefined) return anchor;
+    if (!(anchor.kind === "atom" ? holdsAtom : holdsBond)(target, old)) return undefined;
+    const secondary = anchor.kind === "atom" ? "bondId" : "atomId";
+    const id = anchor[secondary];
+    if (id === undefined || (secondary === "atomId" ? holdsAtom : holdsBond)(id, old)) return anchor;
+    const { [secondary]: _dead, ...rest } = anchor;
+    return rest;
+  };
+  /** The anchors of a group or R-group as they stay, or the same list when all stay. */
+  const keptAnchors = (anchors: Anchor[], old: () => boolean, record: string, label: string, chemistry?: string): Anchor[] => {
+    let changed = false;
+    const kept = anchors.flatMap(anchor => {
+      const next = keptAnchor(anchor, old);
+      if (next === anchor) return [anchor];
+      changed = true;
+      const dead = next === undefined;
+      const id = dead ? (anchor.kind === "atom" ? anchor.atomId : anchor.bondId) : (anchor.kind === "atom" ? anchor.bondId : anchor.atomId);
+      const kind = (anchor.kind === "atom") === dead ? "atom" : "bond";
+      retire(record, kind, id ?? label, dead ? chemistry : undefined);
+      return next ? [next] : [];
+    });
+    return changed ? kept : anchors;
+  };
 
-  // Atoms: the side a label was read from, and the neighbour of an end of a label, name another atom. A record naming an
-  // atom that is gone no longer applies to any reading, so it goes without a warning (`nativeLabelBondSide`).
+  // Atoms: the side a label was read from, and the neighbour of an end of a label, name another atom. A side naming an
+  // atom that is gone no longer applies to any reading, so it goes (`nativeLabelBondSide`); an end keeps its text and
+  // every other field, without the atom. Neither holds chemistry.
   let atomsChanged = false;
   const nextAtoms = (molecule.atoms ?? []).map(atom => {
     let next = atom;
     const side = atom.labelBondSide;
-    if (side && !holdsAtom(side.atomId, () => before.atomField(atom.id, "labelBondSide", side))) {
+    if (side && !holdsAtom(side.atomId, once(() => before.atomField(atom.id, "labelBondSide", side)))) {
       const { labelBondSide: _gone, ...rest } = next;
       next = rest;
       retire("labelBondSide", "atom", side.atomId);
     }
     const ends = atom.labelEnds;
-    if (ends?.some(end => end.atomId !== undefined && !holdsAtom(end.atomId, () => before.atomField(atom.id, "labelEnds", ends)))) {
-      next = { ...next, labelEnds: ends.map(end => end.atomId === undefined || holdsAtom(end.atomId, () => before.atomField(atom.id, "labelEnds", ends))
-        ? end : (retire("labelEnds", "atom", end.atomId), { text: end.text })) as typeof ends };
+    if (ends) {
+      const old = once(() => before.atomField(atom.id, "labelEnds", ends));
+      const kept = ends.map(end => {
+        if (end.atomId === undefined || holdsAtom(end.atomId, old)) return end;
+        retire("labelEnds", "atom", end.atomId);
+        const { atomId: _dead, ...rest } = end;
+        return rest;
+      });
+      if (kept.some((end, index) => end !== ends[index])) next = { ...next, labelEnds: kept as typeof ends };
     }
     if (next !== atom) atomsChanged = true;
     return next;
   });
 
-  // A group that lost some of its atoms keeps its label and the atoms it has left, for the warning on export; its source
-  // node and its stored structure describe the lost atoms too, so they go. One that lost all of them goes.
+  // A group that lost some of its atoms keeps its label and the atoms it has left, for the warning on export; its stored
+  // structure describes the lost atoms too, so it goes. One that lost all of them goes. Its anchors follow the anchor rule.
   let groupsChanged = false;
   const groups = (molecule.superatoms ?? []).map(group => {
-    const atomIds = group.atomIds;
-    if (!Array.isArray(atomIds)) return group;
-    const old = () => before.group(group);
-    const left = atomIds.filter(id => id !== GONE && holdsAtom(id, old));
-    if (left.length === atomIds.filter(id => id !== GONE).length) return group;
+    const atomIds = group.atomIds, points = group.attachmentPoints ?? [];
+    const old = once(() => before.group(group));
+    const attachmentPoints = keptAnchors(points, old, "superatoms", group.label);
+    const left = Array.isArray(atomIds) ? atomIds.filter(id => id !== GONE && holdsAtom(id, old)) : undefined;
+    const lost = left !== undefined && left.length !== atomIds!.filter(id => id !== GONE).length;
+    if (!lost && attachmentPoints === points) return group;
     groupsChanged = true;
-    retire("superatoms", "group", group.label, held(group.expandedStructure));
+    if (!lost) return { ...group, attachmentPoints };
+    retire("superatoms", "group", group.label, storedStructureChemistry(group.expandedStructure, group.expandedStructureFormat));
     const { expandedStructure: _structure, expandedStructureFormat: _format, ...rest } = group;
-    return left.length ? { ...rest, atomIds: [...left, GONE], attachmentPoints: (group.attachmentPoints ?? []).filter(anchor => holdsAnchor(anchor, old)) } : undefined;
+    return left.length ? { ...rest, atomIds: [...left, GONE], attachmentPoints } : undefined;
   });
 
+  // An R-group without any anchor whose part is there goes.
   let rGroupsChanged = false;
   const rGroups = (molecule.rGroups ?? []).flatMap((group): RGroup[] => {
-    const points = group.attachmentPoints ?? [], old = () => before.rGroup(group);
-    const attachmentPoints = points.filter(anchor => holdsAnchor(anchor, old)
-      || (retire("rGroups", anchor.atomId === undefined && anchor.bondId !== undefined ? "bond" : "atom", anchor.atomId ?? anchor.bondId ?? group.label, `R-group ${group.label}`), false));
-    if (attachmentPoints.length === points.length) return [group];
+    const points = group.attachmentPoints ?? [];
+    const attachmentPoints = keptAnchors(points, once(() => before.rGroup(group)), "rGroups", group.label, `R-group ${group.label}`);
+    if (attachmentPoints === points) return [group];
     rGroupsChanged = true;
     return attachmentPoints.length ? [{ ...group, attachmentPoints }] : [];
   });
 
+  // Stereo entries an opened file wrote with an atom's id ("atom_001:R"); any other entry describes the whole molecule.
+  let stereoChanged = false;
+  const stereo = molecule.chemistry?.stereochemistry;
+  const nextStereo = Array.isArray(stereo) ? stereo.filter(entry => {
+    const id = stereoEntryAtomId(entry);
+    if (id === undefined || holdsAtom(id, once(() => before.stereoEntry(entry)))) return true;
+    stereoChanged = true;
+    retire("chemistry.stereochemistry", "atom", id, STEREO);
+    return false;
+  }) : stereo;
+
   const unknown: Holder = { ...molecule.compatibility?.unknown }, style: Holder = { ...molecule.style };
   const changedHolders = new Set<Holder>();
-  const atomsById = new Map(nextAtoms.map(atom => [atom.id, atom]));
-  const records = unknown.cdxmlAbbreviations;
+  const records = unknown[GROUP_SOURCES_KEY];
   if (Array.isArray(records) && records.length) {
     // A source node names its group by the group's place in the list: how many groups are kept before each place.
     let kept = 0;
     const keptBefore = groups.map(group => group === undefined ? kept : kept++);
-    const relabeled = new Set<string>();
-    let changed = groupsChanged;
+    const removedGroups = groups.some(group => group === undefined);
+    let changed = removedGroups;
     const next = records.flatMap((record: unknown) => {
-      if (!isNativeRecord(record) || !Array.isArray(record.atomIds)) return [record];
-      const atomIds = record.atomIds as unknown[], old = () => before.record(record);
-      const label = sourceLabel(record) ?? String(atomIds[0]);
-      if (!atomIds.every(id => typeof id === "string" && holdsAtom(id, old))) {
+      if (!isNativeRecord(record) || !Array.isArray(record.atomIds) || !record.atomIds.every(id => typeof id === "string")) return [record];
+      const old = once(() => before.record(record));
+      if (!(record.atomIds as string[]).every(id => holdsAtom(id, old))) {
         changed = true;
-        retire("cdxmlAbbreviations", "group", label, held(record.source ?? record.sourceNode));
+        retire(GROUP_SOURCES_KEY, "group", sourceLabel(record) ?? String(record.atomIds[0]), storedStructureChemistry(record.source ?? record.sourceNode));
         return [];
       }
-      const typedOver = closedGroupTypedOver(record, atomsById);
-      if (typedOver) {
-        changed = true;
-        relabeled.add(typedOver);
-        retire("cdxmlAbbreviations", "group", label, held(record.source ?? record.sourceNode));
-        return [];
-      }
-      if (typeof record.superatomIndex !== "number" || !groupsChanged) return [record];
+      if (typeof record.superatomIndex !== "number" || !removedGroups) return [record];
       return [{ ...record, superatomIndex: keptBefore[record.superatomIndex] ?? kept }];
     });
     if (changed) {
-      if (next.length) unknown.cdxmlAbbreviations = next; else delete unknown.cdxmlAbbreviations;
+      if (next.length) unknown[GROUP_SOURCES_KEY] = next; else delete unknown[GROUP_SOURCES_KEY];
       changedHolders.add(unknown);
     }
-    if (relabeled.size) withoutGroupAttachments(unknown, relabeled, changedHolders);
   }
 
-  // The bond each source id of an opened group named, as "id atom atom". One whose bond is gone is "gone".
-  const sourceBonds = unknown.cdxmlAbbreviationBonds;
+  // The bond each source id of an opened group named, as "id atom atom". One whose bond is gone is "gone", as the writer
+  // reads a bond end that is gone.
+  const sourceBonds = unknown[GROUP_SOURCE_BONDS_KEY];
   if (isNativeRecord(sourceBonds)) {
-    const live = new Set((molecule.bonds ?? []).map(bond => [bond.id, ...[bond.fromAtomId, bond.toAtomId].sort()].join(" ")));
     let changed = false;
     const next = Object.fromEntries(Object.entries(sourceBonds).map(([id, key]) => {
       if (typeof key !== "string" || key === "" || key === GONE) return [id, key];
       const bondId = key.split(" ")[0]!;
-      if (live.has(key) && !(before.bondAgain(bondId) && before.mapEntry("unknown", "cdxmlAbbreviationBonds", id, key))) return [id, key];
+      if (holdsBond(bondId, once(() => before.mapEntry("unknown", GROUP_SOURCE_BONDS_KEY, id, key)))) return [id, key];
       changed = true;
-      retire("cdxmlAbbreviationBonds", "bond", bondId);
+      retire(GROUP_SOURCE_BONDS_KEY, "bond", bondId);
       return [id, GONE];
     }));
-    if (changed) { unknown.cdxmlAbbreviationBonds = next; changedHolders.add(unknown); }
+    if (changed) { unknown[GROUP_SOURCE_BONDS_KEY] = next; changedHolders.add(unknown); }
   }
 
   for (const [holder, name] of [[unknown, "unknown"], [style, "style"]] as const) {
     for (const key of Object.keys(holder)) {
-      const value = holder[key];
-      const list = ATOM_LISTS.has(key) ? ["atom", ATOM_LISTS.get(key)] as const : BOND_LISTS.has(key) ? ["bond", BOND_LISTS.get(key)] as const : undefined;
-      if (list && Array.isArray(value)) {
-        const [kind, chemistry] = list, holds = kind === "atom" ? holdsAtom : holdsBond;
-        const left = value.filter(id => typeof id !== "string" || holds(id, () => before.listEntry(name, key, id)) || (retire(key, kind, id, chemistry), false));
+      const kind = PART_RECORD_KINDS.get(key), value = holder[key];
+      if (!kind || kind.holder !== name) continue;
+      const holds = kind.part === "atom" ? holdsAtom : holdsBond;
+      if (kind.shape === "list") {
+        if (!Array.isArray(value)) continue;
+        const left = value.filter(id => typeof id !== "string" || holds(id, once(() => before.listEntry(name, key, id)))
+          || (retire(key, kind.part, id, kind.chemistry), false));
         if (left.length === value.length) continue;
         if (left.length) holder[key] = left; else delete holder[key];
         changedHolders.add(holder);
         continue;
       }
-      const map = keptUnder(key);
-      if (!map || !isNativeRecord(value)) continue;
-      const [kind, chemistry] = map, holds = kind === "atom" ? holdsAtom : holdsBond;
+      if (!isNativeRecord(value)) continue;
       const entries = Object.entries(value);
-      const left = entries.filter(([id, entry]) => holds(id, () => before.mapEntry(name, key, id, entry)) || (retire(key, kind, id, chemistry), false));
+      const left = entries.filter(([id, entry]) => !writtenValue(name, entry) || holds(id, once(() => before.mapEntry(name, key, id, entry)))
+        || (retire(key, kind.part, id, kind.chemistry), false));
       if (left.length === entries.length) continue;
       if (left.length) holder[key] = Object.fromEntries(left); else delete holder[key];
       changedHolders.add(holder);
     }
+  }
+
+  // Within a batch: the flat position of an atom the batch removed does not pass to the atom it adds under that number,
+  // which is then placed as any atom an edit adds (`carriedPositions`).
+  const flat = before.flatPositionsAgain(unknown[FLAT_DRAWING_KEY]);
+  if (flat) {
+    unknown[FLAT_DRAWING_KEY] = flat;
+    changedHolders.add(unknown);
+    retired += 1;
   }
 
   if (!retired) return molecule;
@@ -274,75 +350,27 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
     ...(atomsChanged ? { atoms: nextAtoms } : {}),
     ...(groupsChanged ? { superatoms: groups.filter((group): group is Group => group !== undefined) } : {}),
     ...(rGroupsChanged ? { rGroups } : {}),
+    ...(stereoChanged ? { chemistry: { ...molecule.chemistry!, stereochemistry: nextStereo as string[] } } : {}),
     ...(changedHolders.has(style) ? { style: style as MoleculeObject["style"] } : {}),
     ...(changedHolders.has(unknown) ? { compatibility: { ...molecule.compatibility!, unknown } } : {})
   };
 }
 
-/**
- * The atom a closed group's source record stands for, when its label was typed over with an element since the file was
- * opened: a group node holding a hidden structure (a nested fragment), whose atom's label is now an element symbol other
- * than the label the record says it was opened with. Older records without that label are left to the writer, which
- * compares with the source node.
- */
-function closedGroupTypedOver(record: Record<string, unknown>, atomsById: ReadonlyMap<string, MoleculeObject["atoms"][number]>): string | undefined {
-  if (record.expanded !== false || (record.atomIds as unknown[]).length !== 1) return undefined;
-  const opened = ownNativeValue(record.nativeState, "element");
-  const kids = ownNativeValue(record.source, "kids");
-  if (typeof opened !== "string" || !Array.isArray(kids) || !kids.some(kid => ownNativeValue(kid, "name") === "fragment")) return undefined;
-  const atom = atomsById.get(String((record.atomIds as unknown[])[0]));
-  const label = atom?.element.trim();
-  return atom && label !== opened.trim() && isElementLabel(label!) ? atom.id : undefined;
-}
-
-/** An element symbol, hydrogen's D and T included. */
-const isElementLabel = (label: string) => label === "D" || label === "T" || atomicNumberForElementSymbol(label) !== undefined;
-
-/** A bond's record of which connection point of a group it met (BeginAttach, EndAttach) goes with the group it met. */
-function withoutGroupAttachments(unknown: Holder, atomIds: ReadonlySet<string>, changed: Set<Holder>): void {
-  const records = unknown.cdxmlAbbreviationAttachmentsByBondId;
-  if (!isNativeRecord(records)) return;
-  let edited = false;
-  const next = Object.fromEntries(Object.entries(records).flatMap(([bondId, record]) => {
-    if (!isNativeRecord(record)) return [[bondId, record]];
-    const ends = { BeginAttach: record.fromAtomId, EndAttach: record.toAtomId } as const;
-    const kept = { ...record };
-    for (const [key, atomId] of Object.entries(ends)) if (key in kept && typeof atomId === "string" && atomIds.has(atomId)) delete kept[key];
-    if (Object.keys(kept).length === Object.keys(record).length) return [[bondId, record]];
-    edited = true;
-    return "BeginAttach" in kept || "EndAttach" in kept ? [[bondId, kept]] : [];
-  }));
-  if (!edited) return;
-  if (Object.keys(next).length) unknown.cdxmlAbbreviationAttachmentsByBondId = next; else delete unknown.cdxmlAbbreviationAttachmentsByBondId;
-  changed.add(unknown);
-}
-
 /** The label a source node was opened with (else the text of its first label run), for naming the group in a warning. */
 function sourceLabel(record: Record<string, unknown>): string | undefined {
   const opened = ownNativeValue(record.nativeState, "element");
-  return typeof opened === "string" ? opened
-    : JSON.stringify(record.source ?? record.sourceNode ?? null).match(/"name":"s","attrs":\{[^}]*\},"kids":\[\],"text":"([^"]+)"/)?.[1];
+  if (typeof opened === "string") return opened;
+  // The codec's tree: the node, its text element and the text's first run.
+  const run = [record.source ?? record.sourceNode].flatMap(node => kidsOf(node)).filter(kid => ownNativeValue(kid, "name") === "t")
+    .flatMap(kidsOf).find(kid => ownNativeValue(kid, "name") === "s");
+  const text = ownNativeValue(run, "text");
+  return typeof text === "string" && text !== "" ? text : undefined;
 }
 
-/**
- * What chemistry a stored structure held, read from the marks a CDXML source node, a molfile or a SMILES writes it with:
- * an isotope, a charge, a radical, stereo, an R-group, a query or a reaction. Undefined when it held none of these: the
- * atoms it described are then only what the drawing's own atoms say.
- */
-function held(structure: unknown): string | undefined {
-  if (structure === undefined || structure === null) return undefined;
-  const text = typeof structure === "string" ? structure : JSON.stringify(structure);
-  const found = ([
-    ["an isotope", /"Isotope":"|\bMASS=|^M {2}ISO|\[\d+[A-Z]/m],
-    ["a charge", /"Charge":"|\bCHG=|^M {2}CHG|\[[A-Za-z][a-z]?[^\]]*[+-]\d*\]/m],
-    ["a radical", /"Radical":"|\bRAD=|^M {2}RAD/m],
-    ["stereochemistry", /"(AS|BS|EnhancedStereoType)":"|\bCFG=|MDLV30\/STE|\[[^\]]*@/m],
-    ["an R-group", /"GenericNickname":"R|^M {2}RGP|\bRGROUPS=/m],
-    ["a query", /"(Restrict[A-Za-z]*|AtomQueryProperties|BondTopology|AltGroupID)":"|^M {2}ALS|\bQUERY/m],
-    ["a reaction", /"(BondReactionParticipation|AtomReactionStereo|ReactionStereo|RxnParticipation)":"/m]
-  ] as const).filter(([, pattern]) => pattern.test(text)).map(([name]) => name);
-  return found.length ? found.join(", ") : undefined;
-}
+const kidsOf = (node: unknown): unknown[] => {
+  const kids = ownNativeValue(node, "kids");
+  return Array.isArray(kids) ? kids : [];
+};
 
 /** Ids given out again within a batch, and whether a record equals the one the molecule had before the batch. */
 function inherited(batch: PartRecordCleaning["batch"], atoms: ReadonlySet<string>, bonds: ReadonlySet<string>) {
@@ -353,6 +381,7 @@ function inherited(batch: PartRecordCleaning["batch"], atoms: ReadonlySet<string
   };
   const atomsAgain = again(batch?.removedAtoms, atoms), bondsAgain = again(batch?.removedBonds, bonds);
   const before = atomsAgain.size || bondsAgain.size ? batch!.before! : undefined;
+  // Each list of the molecule before is read into a set once, whatever number of records asks about it.
   const lists = new Map<string, Set<string>>();
   const canonical = (key: string, values: readonly unknown[] | undefined) => {
     let set = lists.get(key);
@@ -360,16 +389,17 @@ function inherited(batch: PartRecordCleaning["batch"], atoms: ReadonlySet<string
     return set;
   };
   const holder = (name: "unknown" | "style"): Holder => (name === "unknown" ? before?.compatibility?.unknown : before?.style) ?? {};
-  const beforeAtoms = before ? new Map(before.atoms.map(atom => [atom.id, atom])) : undefined;
+  let beforeAtoms: Map<string, MoleculeObject["atoms"][number]> | undefined;
   return {
     atomAgain: (id: string) => atomsAgain.has(id),
     bondAgain: (id: string) => bondsAgain.has(id),
     group: (group: Group) => !!before && canonical("superatoms", before.superatoms).has(canonicalJson(group)),
     rGroup: (group: RGroup) => !!before && canonical("rGroups", before.rGroups).has(canonicalJson(group)),
     record: (record: unknown) => {
-      const records = before?.compatibility?.unknown.cdxmlAbbreviations;
-      return Array.isArray(records) && canonical("cdxmlAbbreviations", records).has(canonicalJson(record));
+      const records = before?.compatibility?.unknown[GROUP_SOURCES_KEY];
+      return Array.isArray(records) && canonical(GROUP_SOURCES_KEY, records).has(canonicalJson(record));
     },
+    stereoEntry: (entry: string) => !!before && canonical("stereochemistry", before.chemistry?.stereochemistry).has(canonicalJson(entry)),
     mapEntry: (name: "unknown" | "style", key: string, id: string, value: unknown) => {
       const map = holder(name)[key];
       return isNativeRecord(map) && Object.hasOwn(map, id) && canonicalJson(map[id]) === canonicalJson(value);
@@ -378,8 +408,32 @@ function inherited(batch: PartRecordCleaning["batch"], atoms: ReadonlySet<string
       const list = holder(name)[key];
       return Array.isArray(list) && canonical(`${name}:${key}`, list).has(canonicalJson(id));
     },
-    atomField: (atomId: string, field: "labelBondSide" | "labelEnds", value: unknown) =>
-      canonicalJson(beforeAtoms?.get(atomId)?.[field]) === canonicalJson(value)
+    atomField: (atomId: string, field: "labelBondSide" | "labelEnds", value: unknown) => {
+      beforeAtoms ??= new Map((before?.atoms ?? []).map(atom => [atom.id, atom]));
+      return canonicalJson(beforeAtoms.get(atomId)?.[field]) === canonicalJson(value);
+    },
+    /**
+     * The flat drawing without the positions, kept from before the batch, of the atoms the batch removed and gave out
+     * again; undefined when there are none. Only a record of the shape `flatDrawing.ts` writes is read.
+     */
+    flatPositionsAgain: (record: unknown): Record<string, unknown> | undefined => {
+      if (!atomsAgain.size || !isNativeRecord(record) || record.v !== 1 || !isNativeRecord(record.atoms)) return undefined;
+      const old = before?.compatibility?.unknown[FLAT_DRAWING_KEY];
+      if (!isNativeRecord(old) || old.v !== 1) return undefined;
+      const oldPlaces = [old.atoms, ...(Array.isArray(old.joined) ? old.joined : [])].filter(isNativeRecord);
+      const fromBefore = (id: string, place: unknown) => oldPlaces.some(places => Object.hasOwn(places, id) && canonicalJson(places[id]) === canonicalJson(place));
+      let changed = false;
+      const keep = (places: unknown) => {
+        if (!isNativeRecord(places)) return places;
+        let dropped = false;
+        const left = Object.entries(places).filter(([id, place]) => !(atomsAgain.has(id) && fromBefore(id, place)) || !(dropped = true));
+        if (!dropped) return places;
+        changed = true;
+        return Object.fromEntries(left);
+      };
+      const next = { ...record, atoms: keep(record.atoms), ...(Array.isArray(record.joined) ? { joined: record.joined.map(keep) } : {}) };
+      return changed ? next : undefined;
+    }
   };
 }
 
@@ -389,11 +443,12 @@ function hasCleanableShape(value: unknown): boolean {
   const records = (list: unknown, each: (item: Record<string, unknown>) => boolean = () => true) =>
     list === undefined || (Array.isArray(list) && list.every(item => isNativeRecord(item) && each(item)));
   const strings = (list: unknown) => list === undefined || (Array.isArray(list) && list.every(item => typeof item === "string"));
-  const anchors = (list: unknown) => records(list, anchor => ["atomId", "bondId"].every(key => anchor[key] === undefined || typeof anchor[key] === "string"));
-  const compatibility = value.compatibility;
+  const ids = (record: Record<string, unknown>, ...keys: string[]) => keys.every(key => record[key] === undefined || typeof record[key] === "string");
+  const anchors = (list: unknown) => records(list, anchor => ids(anchor, "atomId", "bondId", "objectId"));
+  const { compatibility } = value;
   return records(value.atoms, atom => typeof atom.id === "string" && typeof atom.element === "string"
       && (atom.labelBondSide === undefined || (isNativeRecord(atom.labelBondSide) && typeof atom.labelBondSide.atomId === "string"))
-      && records(atom.labelEnds, end => end.atomId === undefined || typeof end.atomId === "string"))
+      && records(atom.labelEnds, end => ids(end, "atomId")))
     && records(value.bonds, bond => ["id", "fromAtomId", "toAtomId"].every(key => typeof bond[key] === "string"))
     && records(value.superatoms, group => typeof group.label === "string" && strings(group.atomIds) && anchors(group.attachmentPoints))
     && records(value.rGroups, group => typeof group.label === "string" && anchors(group.attachmentPoints))
@@ -402,14 +457,17 @@ function hasCleanableShape(value: unknown): boolean {
       && (compatibility.unknown === undefined || isNativeRecord(compatibility.unknown))));
 }
 
+/** How many named things a warning lists before it says how many more there are. */
+const NAMED = 12;
+
 /** One sentence naming what a molecule's retired records held, or undefined when none held chemistry. */
 export function retiredChemistryMessage(moleculeId: string, retired: readonly RetiredPartRecord[]): string | undefined {
   const chemistry = retired.filter(record => record.chemistry);
   if (!chemistry.length) return undefined;
-  const named = chemistry.slice(0, 12).map(({ kind, part, chemistry: what, record }) => kind === "group"
+  const named = chemistry.slice(0, NAMED).map(({ kind, part, chemistry: what, record }) => kind === "group"
     ? `the structure stored for group "${part}" (${what})`
     : `${what} of ${kind} ${part} (${record})`);
   const more = chemistry.length > named.length ? `, and ${chemistry.length - named.length} more` : "";
   return `Molecule ${moleculeId}: records of atoms, bonds or groups it no longer has were not kept: ${named.join("; ")}${more}. ` +
-    "They belonged to parts deleted or retyped in an earlier edit, and no part of the drawing was changed.";
+    "They belonged to parts deleted in an earlier edit, and no part of the drawing was changed.";
 }

@@ -5812,6 +5812,8 @@ function importFragment(
   warnings: CompatibilityConversionWarning[],
   context: ImportPageContext
 ): MoleculeObject | undefined {
+  // This fragment's warnings are the ones added from here on: a damaged fragment reads only those, never the whole file's.
+  const firstWarning = warnings.length;
   const expansion = expandCdxmlAbbreviationNodes(
     childElements(fragment, "n"),
     childElements(fragment, "b"),
@@ -6073,13 +6075,10 @@ function importFragment(
     }
     return bond;
   });
-  const dashedSingleBondCount = dashedSingleBondIds.length;
-  if (dashedSingleBondCount > 0) {
-    // Released versions read these as dative; a file that means a coordination bond says Order="dative".
-    const one = dashedSingleBondCount === 1;
+  if (dashedSingleBondIds.length > 0) {
     warnings.push({
       code: "cdxml.dashed_single_metal_bond_read_as_single",
-      message: `${dashedSingleBondCount} dashed bond${one ? "" : "s"} to a metal ${one ? "was" : "were"} read as ${one ? "a real single bond" : "real single bonds"}, as the file states. If ${one ? "it is" : "they are"} meant as coordination, draw ${one ? "a dative bond" : "dative bonds"} instead.`,
+      message: dashedSingleMetalBondMessage(dashedSingleBondIds.length),
       sourceObjectId: objectId,
       bondIds: dashedSingleBondIds
     });
@@ -6102,32 +6101,30 @@ function importFragment(
         context.bondRefsByCdxmlId.delete(cdxmlBondId);
       }
     }
-    // A warning names only bonds the molecule keeps: a skipped bond was never imported, so a warning
-    // about it alone is about the molecule. One saying that the order of skipped bonds alone is kept
-    // would be untrue: nothing of a skipped bond is kept (the records noted for it are retired below).
-    const untrue = new Set<CompatibilityConversionWarning>();
-    for (const item of warnings) {
+    // What a warning of this fragment says of its bonds (their ids, and a count) is said of the bonds the molecule keeps:
+    // nothing of a skipped bond is kept (the records noted for it are retired when the document is built), so one that
+    // says a skipped bond's order or style was preserved or converted would be untrue. A warning about skipped bonds
+    // alone goes; the warning below names them. Only this fragment's warnings are read, in one pass.
+    let end = firstWarning;
+    for (let index = firstWarning; index < warnings.length; index += 1) {
+      const item = warnings[index]!;
       if (item.sourceObjectId === objectId && item.bondIds) {
         const keptIds = item.bondIds.filter((bondId) => keptBondIds.has(bondId));
-        if (keptIds.length > 0) {
+        if (keptIds.length === 0) continue;
+        if (keptIds.length !== item.bondIds.length) {
           item.bondIds = keptIds;
-        } else if (item.code === "cdxml.bond_order_import_unsupported") {
-          untrue.add(item);
-        } else {
-          delete item.bondIds;
+          if (item.code === "cdxml.dashed_single_metal_bond_read_as_single") item.message = dashedSingleMetalBondMessage(keptIds.length);
         }
       }
+      warnings[end++] = item;
     }
-    if (untrue.size) {
-      let kept = 0;
-      for (const item of warnings) if (!untrue.has(item)) warnings[kept++] = item;
-      warnings.length = kept;
-    }
+    warnings.length = end;
     const skipped = bonds.filter((bond) => !keptBondIds.has(bond.id)).map((bond) => cdxmlIdByBondId.get(bond.id) ?? bond.id);
-    const one = skipped.length === 1;
+    const one = skipped.length === 1, named = skipped.slice(0, 20);
     warnings.push({
       code: "cdxml.bond_endpoints_invalid",
-      message: `Skipped ${skipped.length} ${context.sourceFormat} bond${one ? "" : "s"} (id${one ? "" : "s"} ${skipped.slice(0, 20).join(", ")}${skipped.length > 20 ? ", …" : ""}) ` +
+      message: `Skipped ${skipped.length} ${context.sourceFormat} bond${one ? "" : "s"} (id${one ? "" : "s"} ${named.join(", ")}` +
+        `${skipped.length > named.length ? ` and ${skipped.length - named.length} more` : ""}) ` +
         `that did not join two different atoms of the fragment; nothing the file says about ${one ? "it" : "them"}, such as an order or a colour, was kept.`,
       sourceObjectId: objectId
     });
@@ -8288,6 +8285,13 @@ function cdxmlBondOrder(
 
 function isCdxmlDativeOrder(order: string | undefined): boolean {
   return order?.trim().toLowerCase() === "dative";
+}
+
+/** Released versions read a dashed single bond to a metal as dative; a file that means a coordination bond says Order="dative". */
+function dashedSingleMetalBondMessage(count: number): string {
+  const one = count === 1;
+  return `${count} dashed bond${one ? "" : "s"} to a metal ${one ? "was" : "were"} read as ${one ? "a real single bond" : "real single bonds"}, ` +
+    `as the file states. If ${one ? "it is" : "they are"} meant as coordination, draw ${one ? "a dative bond" : "dative bonds"} instead.`;
 }
 
 function moleculeBondOrderFromCdxml(
