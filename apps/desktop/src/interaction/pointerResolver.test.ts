@@ -1,0 +1,174 @@
+// @vitest-environment jsdom
+import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
+import { describe, expect, it } from "vitest";
+
+import { commitNativeAtomLabelTarget, moveNativeMoleculeParts } from "../documentWorkflow";
+import { benzeneChain, metalLigand, objectOverMolecule, subscriptLabels } from "../pointerGrid/drawings";
+import { clientToPage, type CameraTransform } from "./camera";
+import {
+  POINTER_PRIORITIES, pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer,
+  type PointerResolverInput, type PointerTarget, type PointerToolFamily
+} from "./pointerResolver";
+
+const families: PointerToolFamily[] = ["select", "lasso", "directEdit", "eraser"];
+
+const moleculeOf = (document: ChemDraftDocument): MoleculeObject =>
+  document.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+
+const at = (
+  document: ChemDraftDocument, x: number, y: number, extra: Partial<PointerResolverInput> = {}
+): PointerTarget => resolvePointer({ document, point: { x, y }, scale: 1, tool: "select", ...extra });
+
+/** What a target names, for reading in an assertion. */
+function named(target: PointerTarget): string {
+  if (target.kind === "blank") return "blank";
+  if (target.kind === "ring") return "ring";
+  if (target.kind === "object") return `${target.tier} ${target.objectId}`;
+  const part = target.part;
+  return `${target.tier} ${part.kind === "atom" ? part.atomId : part.bondId}`;
+}
+
+/** An element standing for what the browser says is painted on top: an object's own, with optional attributes. */
+function surfaceOf(objectId: string, attributes: Record<string, string> = {}): Element {
+  const element = document.createElement("div");
+  element.setAttribute("data-object-id", objectId);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  return element;
+}
+
+describe("pointer tool priorities", () => {
+  it("is one table: parts in the same order for every family, rings for all but the eraser", () => {
+    for (const family of families) {
+      expect(POINTER_PRIORITIES[family].slice(0, 5)).toEqual(["foreground", "atom", "label", "sign", "bond"]);
+      expect(POINTER_PRIORITIES[family].slice(-2)).toEqual(["mark-grab", "model"]);
+      expect(POINTER_PRIORITIES[family].includes("ring")).toBe(family !== "eraser");
+    }
+  });
+
+  it("serves the selection tools only", () => {
+    expect(pointerToolFamily("tool.select")).toBe("select");
+    expect(pointerToolFamily("tool.lasso")).toBe("lasso");
+    expect(pointerToolFamily("tool.art.directEdit")).toBe("directEdit");
+    expect(pointerToolFamily("tool.eraser")).toBe("eraser");
+    for (const tool of ["tool.atom", "tool.bond", "tool.text", "tool.benzene", "tool.chain", "toString"]) {
+      expect(pointerToolFamily(tool)).toBeUndefined();
+    }
+  });
+
+  describe.each(families)("%s", tool => {
+    const ligand = metalLigand.build();
+
+    it("takes an atom, a bond, or nothing", () => {
+      expect(named(at(ligand, 300, 300, { tool }))).toBe("atom pd");
+      expect(named(at(ligand, 288, 300, { tool }))).toBe("bond b1");
+      expect(named(at(ligand, 300, 260, { tool }))).toBe("blank");
+    });
+
+    it("takes a label's letters beyond its atom's circle", () => {
+      // "OCH3" hangs off the oxygen at a6; 14 px along it is past the 8 px circle.
+      const labels = subscriptLabels.build();
+      const oxygen = moleculeOf(labels).atoms.find(atom => atom.id === "a6")!;
+      expect(named(at(labels, oxygen.x + 14, oxygen.y, { tool }))).toBe("label a6");
+    });
+
+    it("leaves what is painted on top to that object", () => {
+      const covered = objectOverMolecule.build();
+      const text = covered.pages[0]!.objects.find((object: DocumentObject) => object.type === "text")!;
+      const atom = moleculeOf(covered).atoms[1]!;
+      expect(named(at(covered, atom.x, atom.y, { tool }))).toBe(`atom ${atom.id}`);
+      expect(named(at(covered, atom.x, atom.y, { tool, surface: surfaceOf(text.id) }))).toBe(`foreground ${text.id}`);
+    });
+
+    it("offers a ring interior only with the ring inspector open, and never to the eraser", () => {
+      const benzene = benzeneChain.build();
+      expect(named(at(benzene, 300, 300, { tool, objectId: "m1" }))).toBe("blank");
+      expect(named(at(benzene, 300, 300, { tool, objectId: "m1", includeRings: true })))
+        .toBe(tool === "eraser" ? "blank" : "ring");
+    });
+  });
+
+  it("gives a mark's grab area to any part nearer than the mark's centre", () => {
+    const ligand = metalLigand.build();
+    const mark: DocumentObject = {
+      id: "q1", type: "electron-mark", x: 295, y: 280, width: 10, height: 10, rotation: 0, style: {},
+      markKind: "charge", charge: 1, anchor: { kind: "point", point: { x: 300, y: 285 } }, atomAssociation: "explicit"
+    };
+    const marked: ChemDraftDocument = {
+      ...ligand, pages: [{ ...ligand.pages[0]!, objects: [...ligand.pages[0]!.objects, mark] }]
+    };
+    const grab = surfaceOf("q1", { "data-electron-mark-hit-target": "q1" });
+    // Nearer the mark than the Pd below it, then nearer the Pd than the mark.
+    expect(named(at(marked, 300, 287, { surface: grab }))).toBe("mark-grab q1");
+    expect(named(at(marked, 300, 298, { surface: grab }))).toBe("atom pd");
+    // The painted mark itself owns the pointer.
+    expect(named(at(marked, 300, 298, { surface: surfaceOf("q1") }))).toBe("foreground q1");
+  });
+});
+
+describe("a press that reaches the bare page", () => {
+  const reaches = (document: ChemDraftDocument, x: number, y: number) =>
+    pageCanReachPart(document, at(document, x, y));
+
+  it("can be on a label's letters, or on a bond a label cuts short", () => {
+    const labels = subscriptLabels.build();
+    const oxygen = moleculeOf(labels).atoms.find(atom => atom.id === "a6")!;
+    expect(reaches(labels, oxygen.x + 14, oxygen.y)).toBe(true);
+    const ligand = metalLigand.build();
+    expect(named(at(ligand, 288, 300))).toBe("bond b1");
+    expect(reaches(ligand, 288, 300)).toBe(true);
+  });
+
+  it("is on nothing that has its own catcher there: an atom, a bond between bare carbons, blank paper", () => {
+    const benzene = benzeneChain.build();
+    const [first, second] = moleculeOf(benzene).atoms;
+    expect(reaches(benzene, first!.x, first!.y)).toBe(false);
+    const middle = { x: (first!.x + second!.x) / 2, y: (first!.y + second!.y) / 2 };
+    expect(named(at(benzene, middle.x, middle.y))).toBe("bond b1");
+    expect(reaches(benzene, middle.x, middle.y)).toBe(false);
+    expect(reaches(benzene, 300, 200)).toBe(false);
+  });
+});
+
+describe("the pointer position", () => {
+  it("is in page coordinates, converted from the screen once and not again here", () => {
+    const ligand = metalLigand.build();
+    const camera: CameraTransform = { scale: 3, pageRect: { left: 40, top: -25 } };
+    const client = { x: 300 * camera.scale + camera.pageRect.left, y: 300 * camera.scale + camera.pageRect.top };
+    const point = clientToPage(client, camera);
+    expect(named(resolvePointer({ document: ligand, point, scale: camera.scale, tool: "select" }))).toBe("atom pd");
+    expect(named(resolvePointer({ document: ligand, point: client, scale: camera.scale, tool: "select" }))).toBe("blank");
+  });
+
+  it("is given a tolerance that follows the zoom, not a moved point", () => {
+    const ligand = metalLigand.build();
+    // 7 px from the Cl-Pd bond: inside its reach at 100 %, outside at 400 %.
+    expect(named(at(ligand, 288, 307))).toBe("bond b1");
+    expect(named(at(ligand, 288, 307, { scale: 4 }))).toBe("blank");
+  });
+});
+
+describe("a changed drawing", () => {
+  it("is never answered from the boxes of the drawing before it", () => {
+    const labels = subscriptLabels.build();
+    const oxygen = moleculeOf(labels).atoms.find(atom => atom.id === "a6")!;
+    const onLetters = { x: oxygen.x + 14, y: oxygen.y };
+    expect(named(at(labels, onLetters.x, onLetters.y))).toBe("label a6");
+
+    const shortened = commitNativeAtomLabelTarget(
+      labels, { kind: "atom", objectId: "m1", atomId: "a6", distanceToPointer: 0 }, "F"
+    ).document;
+    expect(named(at(shortened, onLetters.x, onLetters.y))).toBe("blank");
+    // The first drawing still answers as it did: its boxes are its own.
+    expect(named(at(labels, onLetters.x, onLetters.y))).toBe("label a6");
+
+    const moved = moveNativeMoleculeParts(labels, { objectId: "m1", kind: "atom", atomId: "a6" }, { x: 0, y: 40 });
+    expect(named(at(moved, onLetters.x, onLetters.y))).toBe("blank");
+    expect(named(at(moved, onLetters.x, onLetters.y + 40))).toBe("label a6");
+  });
+
+  it("names a part that `pointerPart` hands on, and nothing for blank paper", () => {
+    const ligand = metalLigand.build();
+    expect(pointerPart(at(ligand, 300, 300))).toMatchObject({ kind: "atom", objectId: "m1", atomId: "pd" });
+    expect(pointerPart(at(ligand, 300, 260))).toBeUndefined();
+  });
+});

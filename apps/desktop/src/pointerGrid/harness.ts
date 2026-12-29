@@ -14,7 +14,8 @@
  * (`DocumentObjectView`, fed by `highlightedNativeTarget`). PRESS is read from what the press did: the document change
  * it made (atoms and bonds added, changed or removed, objects added or removed), else the atom whose label editor it
  * opened, else the selection it left. FRESH is the highlight the app's own resolvers and its own rule give for the
- * point with no kept state, on a newly built copy of the document (`independent.ts`).
+ * point with no kept state, on a newly built copy of the document (`independent.ts`): the one pointer resolver for the
+ * tools it serves (`interaction/pointerResolver.ts`), else each tool's own lookups.
  *
  * How a press is named where the document change alone would mislead:
  * - The Eraser drops a carbon left without a bond, so erasing a terminal bond and erasing its end atom leave the same
@@ -27,8 +28,9 @@
  * - An electron-pushing arrow does nothing on a click. Its press is followed by a drag to a fixed atom, and the answer is
  *   the end the arrow starts from. A press the tool refuses to start from is "none".
  *
- * `document.elementFromPoint`, which jsdom lacks and the app asks after Undo and Redo, is answered the same way as the
- * dispatch: from the plan of the picture on screen when the event began (React has not drawn the new one yet).
+ * `document.elementFromPoint`, which jsdom lacks and the app asks after an edit, Undo and Redo, is answered the same way
+ * as the dispatch: from the plan of the picture on screen. While an event is handled that is the picture it began on
+ * until the page has been redrawn (React has not drawn the new one yet), and the new document's from then on.
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -41,6 +43,7 @@ import { nativeBondStyleForToolCommand, nativeLabelPressTarget } from "../docume
 import { nativeTemplateForToolCommand } from "../ringTemplates";
 import { canonicalCommandId } from "../renamedCommands";
 import { hitToleranceForScale, nativeMoleculeCanvasHoverTarget, nativeMoleculeTemplateHoverTarget } from "../interaction/hitTest";
+import { pointerPart, pointerToolFamily, resolvePointer } from "../interaction/pointerResolver";
 import { saveKeybindingSettings } from "../keybindingSettings";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT } from "../window-manager";
@@ -205,6 +208,10 @@ export class MountedWindow {
     }
     const scale = (this.snapshot().viewport as { scale?: number }).scale;
     if (scale !== 1) throw new Error(`pointer-grid: expected zoom 1, got ${String(scale)}`);
+    // Tells `shownElementAt` when the page has been drawn again since an event began.
+    this.redraws = new MutationObserver(() => { this.redrawn = true; });
+    this.mountedIds = new Set(this.document().pages[0]!.objects.map((object) => object.id));
+    this.redraws.observe(this.page(), { subtree: true, childList: true, attributes: true, characterData: true });
     if (this.snapshot().activeToolCommandId !== canonicalCommandId(tool)) await this.useTool(tool);
     mountedWindow = this;
     if (this.ringInspector) {
@@ -334,13 +341,24 @@ export class MountedWindow {
   private shown: { document: ChemDraftDocument; ringsLive: boolean } | undefined;
 
   /** Notes the picture on screen as an event begins, for `document.elementFromPoint`. */
-  private noteShown() { this.shown = { document: this.document(), ringsLive: this.ringCatchersLive() }; }
+  private noteShown() {
+    this.shown = { document: this.document(), ringsLive: this.ringCatchersLive() };
+    this.redraws?.takeRecords();
+    this.redrawn = false;
+  }
 
-  /** What `document.elementFromPoint` answers while an event is handled: the picture it began on. */
+  private mountedIds: ReadonlySet<string> = new Set();
+  private redraws: MutationObserver | undefined;
+  private redrawn = false;
+
+  /** What `document.elementFromPoint` answers: the picture the event began on until the page is drawn again, then the
+   * document's own. */
   shownElementAt(point: Point): Element {
     if (!this.shown) throw new Error("pointer-grid: elementFromPoint asked outside an event");
-    const { document, ringsLive } = this.shown;
-    const model = this.planCache.get(document)?.get(ringsLive) ?? this.buildModel(document, ringsLive);
+    if (this.redraws?.takeRecords().length) this.redrawn = true;
+    const { document, ringsLive } = this.redrawn ? { document: this.document(), ringsLive: this.ringCatchersLive() } : this.shown;
+    const namable = withoutAdded(document, this.mountedIds);
+    const model = this.planCache.get(namable)?.get(ringsLive) ?? this.buildModel(namable, ringsLive);
     return this.element(model.plan(point).target);
   }
 
@@ -434,13 +452,18 @@ export class MountedWindow {
 
   /**
    * What the canvas would light at `point` with no kept state: the app's own resolvers and its own rule
-   * (`updateNativeCanvasHover`), on a newly built copy of the document. `eventTarget` is the element a browser would hit;
+   * (`updateNativeCanvasHover`: the one pointer resolver for the tools it serves), on a newly built copy of the document. `eventTarget` is the element a browser would hit;
    * the resolvers read a hint off it, so they are given a detached stand-in carrying the copy's ids.
    */
   fresh(point: Point, eventTarget: Element): AnswerName {
     const document = this.document();
     let copy = this.freshCopies.get(document);
     if (!copy) this.freshCopies.set(document, copy = independentCopy(document));
+    const selectionFamily = pointerToolFamily(this.tool);
+    if (selectionFamily) {
+      const resolved = resolvePointer({ document: copy.document, point, scale: 1, tool: selectionFamily, surface: standIn(eventTarget, copy) });
+      return copy.original(targetName(pointerPart(resolved)));
+    }
     const owner = this.foreground(eventTarget);
     const grabArea = owner?.type === "electron-mark" &&
       eventTarget.closest("[data-electron-mark-hit-target]")?.getAttribute("data-electron-mark-hit-target") === owner.id;
@@ -658,11 +681,25 @@ function selectionName(snapshot: ReturnType<MountedWindow["snapshot"]>): AnswerN
   return names.length ? names.sort().join(",") : "none";
 }
 
-/** A detached copy of the element an event lands on, as far as the resolvers read it: its hit-target attributes and the
- * molecule that rendered it, under the copy's id. */
+/** The picture without what presses have added to the drawing. A press that makes something (a bracket, an arrow, a
+ * symbol) leaves the Select tool on, which asks what is under the pointer while the new object is on screen, and the
+ * namer does not model every kind: answered then from the mounted drawing's own objects. No recorded answer is
+ * measured over an added one. */
+function withoutAdded(document: ChemDraftDocument, mounted: ReadonlySet<string>): ChemDraftDocument {
+  const page = document.pages[0]!;
+  const objects = page.objects.filter((object) => mounted.has(object.id));
+  return objects.length === page.objects.length ? document : { ...document, pages: [{ ...page, objects }, ...document.pages.slice(1)] };
+}
+
+/** A detached copy of the element an event lands on, as far as the resolvers read it: its hit-target attributes, the
+ * object that painted it, and a mark's grab area, all under the copy's ids. */
 function standIn(eventTarget: Element, copy: IndependentCopy): Element {
   const element = (eventTarget.closest("[data-hit-target]") ?? eventTarget).cloneNode(false) as Element;
-  const owner = eventTarget.closest("[data-object-id]")?.getAttribute("data-object-id");
+  const grab = eventTarget.closest("[data-electron-mark-hit-target]")?.getAttribute("data-electron-mark-hit-target");
+  if (grab) element.setAttribute("data-electron-mark-hit-target", copy.id(grab));
+  const visual = eventTarget.closest("[data-page-svg-object-visual], [data-object-id]")?.getAttribute("data-page-svg-object-visual");
+  if (element.hasAttribute("data-page-svg-object-visual")) element.removeAttribute("data-page-svg-object-visual");
+  const owner = visual ?? eventTarget.closest("[data-object-id]")?.getAttribute("data-object-id");
   if (element.hasAttribute("data-object-id")) element.removeAttribute("data-object-id");
   if (owner) {
     const wrapper = globalThis.document.createElement("div");

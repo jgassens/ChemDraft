@@ -102,6 +102,7 @@ import { useInAppModalUtilitySuspension } from "./useInAppModalUtilitySuspension
 import { Icon } from "./icons";
 import { snapRotationDegrees } from "./rotationSnap";
 import { createRotationSweep } from "./interaction/rotationSweep";
+import { pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer } from "./interaction/pointerResolver";
 import { planDisplayPage } from "./plannedDisplayPage";
 import { snapPlacementDegrees } from "./placementSnap";
 import { listenTauriEvent } from "./window-manager/tauriEvents";
@@ -776,7 +777,6 @@ import {
   type ChemDraftSelectionClipboardPayload,
   type SelectionBounds,
   rotateDocumentObjectsAroundPoint,
-  rotateSelectedDocumentObjects90,
   scaleDocumentObjectsAroundPoint,
   ungroupSelectedDocumentObjects,
   moveNativeMoleculeParts,
@@ -1327,7 +1327,8 @@ import {
   nativeMoleculeFragmentSelections, nativeMoleculeRingSelectionFromPoint, nativeMoleculeRingSelectionFromPointerTarget,
   nativeMoleculeSelectionDragIntent, nativeMoleculeSelectionHasVisibleTargets, nativeSelectionColorTarget,
   nativeSelectionContextContainsHit, nativeSelectionFromHit, nativeSelectionRenderKey, nativeSelectionWithHitToggled,
-  nativeTransformableSelectionPart, nativeWarningSuppressionScopeForSelection, pruneNativeMoleculePart
+  nativeTransformableSelectionPart, nativeWarningSuppressionScopeForSelection, pruneNativeMoleculePart,
+  coveredFragmentSelections, nativeTransformTarget, partScopedSelection, rotateSelection90
 } from "./documentWindow/selection/nativeSelectionParts";
 import {
   activeNativeTargetShortcutCommand, hoveredNativeTargetShortcutCommand, nativeDeleteTargetFromSelectionPart,
@@ -3271,6 +3272,8 @@ export function MainWindow({
   // would be a use-before-initialization in the deps array (same reason `invokeCommandRef`
   // exists); the render-body assignment keeps the binding current without a stale closure.
   const rederiveNativeCanvasHoverRef = useRef<(sourceDocument: ChemDraftDocument, aimed?: LitNativeHover) => void>(() => undefined);
+  // The atom a hover key just acted on, while it stays the target (`updateNativeCanvasHover` sets it).
+  const hoverAimRef = useRef<LitNativeHover | undefined>(undefined);
   const [selectedNativeMoleculePartRef] = useState(() => shownRef<NativeMoleculeSelectionPart | undefined>(undefined,
     part => shownPart(part, documentRef.current.pages[0].objects)));
   const displayedGroupSelectionBoundsRef = useRef<SelectionBounds | undefined>(undefined);
@@ -3864,7 +3867,7 @@ export function MainWindow({
     [shortcutOverrides, shortcutPlatform, toolsetRegistry]
   );
   const hasSearchableStructure = useMemo(() => structureSearchDocument(
-    document, nativeMoleculeFragmentSelections(selectedNativeMoleculeParts)
+    document, coveredFragmentSelections(document, selectedNativeMoleculeParts)
   ) !== undefined, [document, selectedNativeMoleculeParts]);
   const customSwatches = useCustomSwatches();
   const customSwatchActions = useMemo(() => createCustomSwatchActions(customSwatches,
@@ -8976,11 +8979,9 @@ export function MainWindow({
     // gesture's copy is refused before it gets here).
     const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
     const cutOrigin = captureClipboardCutOrigin(source);
-    const wholeObjectIds = [...source.selection.objectIds];
-    const payload = createSelectionClipboardPayload(
-      source,
-      nativeMoleculeFragmentSelections(selectedNativeMoleculePartsRef.current)
-    );
+    const scoped = partScopedSelection(source, selectedNativeMoleculePartsRef.current);
+    const wholeObjectIds = [...scoped.document.selection.objectIds];
+    const payload = createSelectionClipboardPayload(scoped.document, scoped.fragments);
     if (!payload) {
       setStatus(mode === "copy" ? "Select objects before copying" : "Select objects before cutting");
       return;
@@ -13631,7 +13632,7 @@ export function MainWindow({
     const currentDocument = documentRef.current;
     const object = findDocumentObject(currentDocument, objectId);
     const selectedFragmentTarget = object?.type === "molecule" && selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformableSelectionPart(selectedNativeMoleculePart)
+      ? nativeTransformTarget(object, selectedNativeMoleculePart)
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -13799,8 +13800,8 @@ export function MainWindow({
       if (activeAtomLabelEditRef.current || activeTextEditObjectIdRef.current || tableCellEditRef.current ||
         isArrowNudgeEditorTarget(globalThis.document.activeElement) || isBlockedByModalDialog(globalThis.document.activeElement) ||
         isSnapshotSessionActive()) return;
-      const fragments = nativeMoleculeFragmentSelections(selectedNativeMoleculePartsRef.current);
       const current = documentRef.current;
+      const fragments = coveredFragmentSelections(current, selectedNativeMoleculePartsRef.current);
       if (!current.selection.objectIds.length && !fragments.length) return;
       const keys = action.shortcut!.split("+");
       const delta = arrowNudgeOffset(keys.at(-1)!, keys.length > 1)!;
@@ -14369,7 +14370,10 @@ export function MainWindow({
     });
 
     layerActions.forEach((action) => {
-      register(action, () => {
+      // Rotate 90 turns selected parts too, which a box or lasso selects without selecting their molecule.
+      const spec = action.id === "layout.rotate90" && selectedNativeMoleculeParts.length > 0
+        ? { ...action, enabled: true, disabledReason: undefined } : action;
+      register(spec, () => {
         const layoutUndoLabel = (before: ChemDraftDocument, after: ChemDraftDocument) =>
           chargeAssociationUndoLabel(before, after, action.title);
         if (action.id === "arrow.conditions") {
@@ -14459,7 +14463,8 @@ export function MainWindow({
         if (action.id === "layout.rotateMolecule") return rotateSelectedMolecule();
 
         if (action.id === "layout.rotate90") {
-          commitSelectionTransform(rotateSelectedDocumentObjects90, "No selected object", "turn");
+          commitSelectionTransform(current => rotateSelection90(current, selectedNativeMoleculePartsRef.current),
+            "No selected object", "turn");
           return;
         }
 
@@ -14718,7 +14723,7 @@ export function MainWindow({
         if (!site) return;
         try {
           const opened = await structureSearchController.current!(site, structureSearchDocument(
-            documentRef.current, nativeMoleculeFragmentSelections(selectedNativeMoleculePartsRef.current)
+            documentRef.current, coveredFragmentSelections(documentRef.current, selectedNativeMoleculePartsRef.current)
           ));
           if (opened) setStatus(`Opened ${site === "pubchem" ? "PubChem" : "Reaxys"} search`);
         } catch (error) {
@@ -16862,11 +16867,9 @@ export function MainWindow({
       // The flush base, as copySelectionToClipboard reads it: a typed or hover preview is never copied.
       const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
       const cutOrigin = captureClipboardCutOrigin(source);
-      const wholeObjectIds = [...source.selection.objectIds];
-      const payload = createSelectionClipboardPayload(
-        source,
-        nativeMoleculeFragmentSelections(selectedNativeMoleculePartsRef.current)
-      );
+      const scoped = partScopedSelection(source, selectedNativeMoleculePartsRef.current);
+      const wholeObjectIds = [...scoped.document.selection.objectIds];
+      const payload = createSelectionClipboardPayload(scoped.document, scoped.fragments);
       if (!payload) {
         // Nothing of ours to copy. Stop the event anyway: letting it reach the WebView's own copy
         // puts the app's page markup on the pasteboard, and the next paste read that back as text
@@ -19202,6 +19205,8 @@ export function MainWindow({
     aimed?: LitNativeHover
   ) => {
     hoverPagePointRef.current = point;
+    // A key's aim lasts until something other than the re-resolve after that key's own edit asks again.
+    hoverAimRef.current = aimed;
     if (!point) {
       setHoveredNativeAtom(undefined);
       setNativeDoubleBondSidePreview(undefined);
@@ -19236,7 +19241,13 @@ export function MainWindow({
           eventTarget,
           hitToleranceForScale(viewportRef.current.scale)
         );
-    const target = overNonMolecule || workshop3d.takesPoint(point, eventTarget) ? undefined : targetAtPoint();
+    // The selection tools ask the one resolver, which their press asks too; the other tools look up on their own.
+    const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
+    const target = workshop3d.takesPoint(point, eventTarget) ? undefined
+      : resolverFamily ? pointerPart(resolvePointer({
+          document: sourceDocument, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: eventTarget
+        }))
+      : overNonMolecule ? undefined : targetAtPoint();
     // The empty part of a mark's grab area covers no letter: a press there reaches the label, as it does an atom.
     const labelPress = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
       ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target,
@@ -19350,6 +19361,15 @@ export function MainWindow({
     updateNativeCanvasHover(sourceDocument, clientPoint ? pagePointFromClientPoint(clientPoint) : undefined, eventTarget, aimed);
   }, [isSnapshotSessionActive, pagePointFromClientPoint, updateNativeCanvasHover]);
   rederiveNativeCanvasHoverRef.current = rederiveNativeCanvasHoverFromLastPointer;
+
+  // The selection tools' highlight is what a press would act on, so every committed edit, undo and redo resolves it
+  // again at the pointer's resting place. A layout effect: the new drawing is on screen, so the element under the
+  // pointer is the new one. A gesture in progress keeps its own hover (`rederiveNativeCanvasHoverFromLastPointer`).
+  const hoveredPageObjects = document.pages[0].objects;
+  useLayoutEffect(() => {
+    if (!pointerToolFamily(activeToolCommandIdRef.current)) return;
+    rederiveNativeCanvasHoverRef.current(documentRef.current, hoverAimRef.current);
+  }, [hoveredPageObjects, documentHistory.past, activeToolState.activeCommandId]);
 
   useEffect(() => {
     const clearCanvasHover = () => {
@@ -21471,6 +21491,20 @@ export function MainWindow({
       }
     }
 
+    // A press on the page can still be on a part: the label letters take no pointer events, and beside a label a
+    // bond's catcher is as short as the line that shows. What the resolver names there is what the hover lit, and the
+    // press goes to that molecule as a press on its catcher does. Everywhere else the page is blank paper.
+    const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
+    if (resolverFamily && !selectionChromeConsumesPointerTarget(event.target)) {
+      const resolved = resolvePointer({
+        document, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: event.target
+      });
+      if (pageCanReachPart(document, resolved)) {
+        handleObjectPointerDownRef.current(resolved.part.objectId, event);
+        return;
+      }
+    }
+
     if (activeToolState.activeKind === "selection") {
       if (activeToolState.activeCommandId === "tool.lasso") {
         if (selectionChromeConsumesPointerTarget(event.target)) {
@@ -22897,7 +22931,23 @@ export function MainWindow({
     const pressReachesLabels = pressedObject?.type === "molecule" && isNativeMoleculeGraph(pressedObject) || electronGrabArea;
     // What a drawing tool pressed on a label's letters acts on.
     let labelPress: NativeMoleculeDeleteTarget | undefined;
-    if (point && pressReachesLabels) {
+    // The selection tools act on exactly what the one resolver names, which is what their hover lit.
+    const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
+    const resolution = resolverFamily && point ? resolvePointer({
+      document, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: event.target, objectId,
+      includeRings: ringInspectorOpen
+    }) : undefined;
+    if (resolution) {
+      // A part of another molecule than the one pressed, or a model covering it, takes the press: capture moves too.
+      const taken = resolution.kind === "part" ? resolution.part.objectId
+        : resolution.kind === "object" && resolution.tier === "model" ? resolution.objectId : undefined;
+      if (taken !== undefined && (taken !== objectId || event.currentTarget === pageRef.current)) {
+        objectId = taken;
+        const takenWrapper = [...(pageRef.current?.querySelectorAll("[data-object-id]") ?? [])]
+          .find(element => element.getAttribute("data-object-id") === objectId);
+        if (takenWrapper) captureElement = takenWrapper;
+      }
+    } else if (point && pressReachesLabels) {
       const resolved = nativeMoleculeCanvasHoverTarget(
         document,
         point,
@@ -22944,7 +22994,7 @@ export function MainWindow({
     const electronMarkActive = object?.type === "electron-mark" && (directElectronMarkEditing || object.markKind === "charge");
     // Shown as its 3D model alone: its drawing is not there to pick or edit.
     const drawingHidden = object !== undefined && moleculeDrawingHidden(object);
-    const nativeMoleculeHit = labelPress ?? (object?.type === "molecule" && point && !drawingHidden
+    const nativeMoleculeHit = resolution ? pointerPart(resolution) : labelPress ?? (object?.type === "molecule" && point && !drawingHidden
       ? nativeMoleculeHitFromPointerTarget(
           object,
           point,
@@ -22952,9 +23002,10 @@ export function MainWindow({
           hitToleranceForScale(viewportRef.current.scale)
         )
       : undefined);
-    const nativeMoleculeRingHit = ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit && !drawingHidden
-      ? nativeMoleculeRingSelectionFromPointerTarget(object, event.target, point)
-      : undefined;
+    const nativeMoleculeRingHit = resolution ? (resolution.kind === "ring" ? resolution.ring : undefined)
+      : ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit && !drawingHidden
+        ? nativeMoleculeRingSelectionFromPointerTarget(object, event.target, point)
+        : undefined;
     // A press on the model the page draws (alone, or beside the drawing in Both) takes the molecule as a whole object.
     const modelPress = object?.type === "molecule" && point !== undefined && (drawingHidden ||
       (!nativeMoleculeHit && !nativeMoleculeRingHit &&
@@ -23570,7 +23621,8 @@ export function MainWindow({
         nativePartDragRef.current = {
           pointerId: event.pointerId,
           objectId,
-          target: dragIntent.target,
+          // What moves is what the selection covers; the selection itself stays as picked.
+          target: nativeTransformTarget(object, dragIntent.target) ?? dragIntent.target,
           startDocument: selectedDocument,
           startPoint: point,
           latestPoint: point,
@@ -23907,7 +23959,7 @@ export function MainWindow({
       return false;
     }
     const selectedPart = selectedNativeMoleculePartRef.current;
-    const target = selectedPart?.objectId === object.id ? nativeTransformableSelectionPart(selectedPart) : undefined;
+    const target = selectedPart?.objectId === object.id ? nativeTransformTarget(object, selectedPart) : undefined;
     const bounds = target ? nativeMoleculePartBounds(object, target) : undefined;
     if (!bounds) {
       return false;
@@ -23919,12 +23971,10 @@ export function MainWindow({
       return false;
     }
     const point = pagePointFromPointerEvent(event);
-    const hit = point ? nativeMoleculeCanvasHoverTarget(
-      documentRef.current,
-      point,
-      undefined,
-      hitToleranceForScale(viewportRef.current.scale)
-    ) : undefined;
+    const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
+    const hit = point && resolverFamily ? pointerPart(resolvePointer({
+      document: documentRef.current, point, scale: viewportRef.current.scale, tool: resolverFamily
+    })) : undefined;
     if (!hit) {
       return false;
     }
@@ -23932,7 +23982,7 @@ export function MainWindow({
     // belongs to the ordinary selection policy; empty-space handles still start transforms.
     handleObjectPointerDown(hit.objectId, event);
     return true;
-  }, [activeToolState.activeKind, handleObjectPointerDown, pagePointFromPointerEvent]);
+  }, [activeToolState.activeCommandId, activeToolState.activeKind, handleObjectPointerDown, pagePointFromPointerEvent]);
 
   const handleObjectRotatePointerDown = useCallback((objectId: string, event: PointerEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -23955,7 +24005,7 @@ export function MainWindow({
     }
     const point = pagePointFromPointerEvent(event);
     const selectedFragmentTarget = object?.type === "molecule" && selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformableSelectionPart(selectedNativeMoleculePart)
+      ? nativeTransformTarget(object, selectedNativeMoleculePart)
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24057,7 +24107,7 @@ export function MainWindow({
     const currentDocument = documentRef.current;
     const object = findDocumentObject(currentDocument, objectId);
     const selectedFragmentTarget = selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformableSelectionPart(selectedNativeMoleculePart)
+      ? nativeTransformTarget(object, selectedNativeMoleculePart)
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24141,7 +24191,7 @@ export function MainWindow({
     }
     const point = pagePointFromPointerEvent(event);
     const selectedFragmentTarget = selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformableSelectionPart(selectedNativeMoleculePart)
+      ? nativeTransformTarget(object, selectedNativeMoleculePart)
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24266,7 +24316,7 @@ export function MainWindow({
     const currentDocument = documentRef.current;
     const object = findDocumentObject(currentDocument, objectId);
     const selectedFragmentTarget = selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformableSelectionPart(selectedNativeMoleculePart)
+      ? nativeTransformTarget(object, selectedNativeMoleculePart)
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24673,7 +24723,7 @@ export function MainWindow({
     }
     const point = pagePointFromPointerEvent(event);
     const selectedFragmentTarget = selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformableSelectionPart(selectedNativeMoleculePart)
+      ? nativeTransformTarget(object, selectedNativeMoleculePart)
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)

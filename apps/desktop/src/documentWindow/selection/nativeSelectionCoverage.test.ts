@@ -1,0 +1,97 @@
+import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
+import { describe, expect, it } from "vitest";
+
+import { createSelectionClipboardPayload, moveNativeMoleculeParts } from "../../documentWorkflow";
+import { metalLigand } from "../../pointerGrid/drawings";
+import type { NativeMoleculeSelectionPart } from "../types/selectionTypes";
+import {
+  coveredFragmentSelections, nativeSelectionContextContainsHit, nativeSelectionCoveredAtomIds, nativeTransformTarget,
+  partScopedSelection, rotateSelection90
+} from "./nativeSelectionParts";
+
+/** PMe3 and its bond to Pd, as a box over the ligand takes them: P, the carbons, and every bond at P. */
+const ligandAndBond: NativeMoleculeSelectionPart = {
+  objectId: "m1", kind: "parts", atomIds: ["p", "c1", "c2", "c3"], bondIds: ["b2", "b3", "b4", "b5"]
+};
+const ligandAtoms = ["p", "c1", "c2", "c3"];
+
+const moleculeOf = (document: ChemDraftDocument): MoleculeObject =>
+  document.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+
+const places = (document: ChemDraftDocument, atomIds: readonly string[]) =>
+  moleculeOf(document).atoms.filter(atom => atomIds.includes(atom.id)).map(atom => ({ id: atom.id, x: atom.x, y: atom.y }));
+
+/** A click on a part also selects the molecule it is in. */
+function selectingHost(document: ChemDraftDocument): ChemDraftDocument {
+  return { ...document, selection: { ...document.selection, objectIds: ["m1"] } };
+}
+
+describe("which atoms a selection covers", () => {
+  const molecule = moleculeOf(metalLigand.build());
+  const covered = (part: NativeMoleculeSelectionPart) => nativeSelectionCoveredAtomIds(molecule, part);
+
+  it("takes both ends of a selected bond with neither end selected", () => {
+    expect(covered({ objectId: "m1", kind: "bond", bondId: "b2" })).toEqual(["pd", "p"]);
+    expect(covered({ objectId: "m1", kind: "parts", atomIds: ["c1"], bondIds: ["b1"] })).toEqual(["pd", "cl", "c1"]);
+  });
+
+  it("adds nothing for a selected bond with one end selected", () => {
+    expect(covered(ligandAndBond)).toEqual(ligandAtoms);
+    expect(covered({ objectId: "m1", kind: "parts", atomIds: ["cl"], bondIds: ["b1"] })).toEqual(["cl"]);
+  });
+
+  it("hands the transforms only bonds between covered atoms, so none brings its far atom along", () => {
+    expect(nativeTransformTarget(molecule, ligandAndBond)).toEqual({
+      objectId: "m1", kind: "parts", atomIds: ligandAtoms, bondIds: ["b3", "b4", "b5"]
+    });
+    const whole: NativeMoleculeSelectionPart = { objectId: "m1", kind: "bond", bondId: "b2" };
+    expect(nativeTransformTarget(molecule, whole)).toBe(whole);
+  });
+
+  it("leaves the metal out of the atoms a context menu counts as selected", () => {
+    const hit = (atomId: string) =>
+      nativeSelectionContextContainsHit(molecule, ligandAndBond, { kind: "atom", atomId, distanceToPointer: 0 });
+    expect(hit("p")).toBe(true);
+    expect(hit("pd")).toBe(false);
+  });
+});
+
+describe("a ligand selected with its bond to the metal", () => {
+  const drawing = metalLigand.build();
+
+  it("drags without the metal or the other ligand", () => {
+    const target = nativeTransformTarget(moleculeOf(drawing), ligandAndBond)!;
+    const moved = moveNativeMoleculeParts(drawing, target, { x: 10, y: 5 });
+    expect(places(moved, ["pd", "cl"])).toEqual(places(drawing, ["pd", "cl"]));
+    expect(places(moved, ligandAtoms)).toEqual(places(drawing, ligandAtoms).map(at => ({ ...at, x: at.x + 10, y: at.y + 5 })));
+  });
+
+  it.each([["clicked", selectingHost(drawing)], ["box-selected", drawing]])(
+    "turns alone by Rotate 90 when %s: the Pd and Cl stay, and the selection is unchanged", (_how, document) => {
+      const turned = rotateSelection90(document, [ligandAndBond]);
+      expect(places(turned, ["pd", "cl"])).toEqual(places(document, ["pd", "cl"]));
+      expect(places(turned, ligandAtoms)).not.toEqual(places(document, ligandAtoms));
+      expect(turned.selection.objectIds).toEqual(document.selection.objectIds);
+      // A quarter turn: the lengths within the ligand are kept.
+      const length = (of: ChemDraftDocument, a: string, b: string) => {
+        const [from, to] = places(of, [a, b]);
+        return Math.hypot(from!.x - to!.x, from!.y - to!.y);
+      };
+      expect(length(turned, "p", "c1")).toBeCloseTo(length(document, "p", "c1"), 6);
+    });
+
+  it("turns the whole molecule when the molecule itself is selected", () => {
+    const turned = rotateSelection90(selectingHost(drawing), []);
+    expect(places(turned, ["pd", "cl"])).not.toEqual(places(drawing, ["pd", "cl"]));
+  });
+
+  it("copies the ligand alone, never the whole molecule", () => {
+    const scoped = partScopedSelection(selectingHost(drawing), [ligandAndBond]);
+    expect(scoped.fragments).toEqual(coveredFragmentSelections(drawing, [ligandAndBond]));
+    const payload = createSelectionClipboardPayload(scoped.document, scoped.fragments)!;
+    const copied = payload.objects.filter((object): object is MoleculeObject => object.type === "molecule");
+    expect(copied).toHaveLength(1);
+    expect(copied[0]!.atoms.map(atom => atom.element).sort()).toEqual(["C", "C", "C", "P"]);
+    expect(copied[0]!.bonds).toHaveLength(3);
+  });
+});

@@ -1,8 +1,10 @@
-import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
+import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
+import { selectionCoveredAtomIds } from "@chemdraft/document-workflow-core";
 import { nativeMoleculeRings } from "@chemdraft/layout-engine";
 import {
   type NativeMoleculeDeleteHit, type NativeMoleculeFragmentSelection, type NativeWarningSuppressionScope, type ToolbarColorSelection,
-  promoteDocumentObjectIdsToSelectableGroups, resolveGroupedDocumentObjectIds
+  promoteDocumentObjectIdsToSelectableGroups, resolveGroupedDocumentObjectIds, rotateNativeMoleculeParts,
+  rotateSelectedDocumentObjects90, selectDocumentObjects
 } from "../../documentWorkflow";
 import { findDocumentObject } from "../documentLookup";
 import type { ClientPoint } from "../types/canvasTypes";
@@ -230,25 +232,106 @@ export function nativeSelectionAtomIds(part: NativeMoleculeSelectionPart | undef
   return part?.kind === "parts" ? [...part.atomIds] : [];
 }
 
-/** Every atom a selection part covers, including the endpoints of selected bonds. */
+/** Every atom a selection part covers, by the one rule for a selected bond (`selectionCoveredAtomIds`). */
 export function nativeSelectionCoveredAtomIds(molecule: MoleculeObject, part: NativeMoleculeSelectionPart): string[] {
-  const bondEndpointIds = (bondIds: readonly string[]): string[] =>
-    bondIds.flatMap((bondId) => {
-      const bond = molecule.bonds.find((candidate) => candidate.id === bondId);
-      return bond ? [bond.fromAtomId, bond.toAtomId] : [];
-    });
   switch (part.kind) {
     case "atom":
       return [part.atomId];
     case "bond":
-      return bondEndpointIds([part.bondId]);
+      return [...selectionCoveredAtomIds(molecule, { atomIds: [], bondIds: [part.bondId] })];
     case "ring":
       return [...part.atomIds];
     case "rings":
       return [...new Set(part.rings.flatMap((ring) => [...ring.atomIds]))];
     case "parts":
-      return [...new Set([...part.atomIds, ...bondEndpointIds(part.bondIds)])];
+      return [...selectionCoveredAtomIds(molecule, part)];
   }
+}
+
+/**
+ * The part as the transforms and the frame take it: the covered atoms, and of the selected bonds those between
+ * covered atoms. documentWorkflow's part transforms add both ends of every bond they are given, so a selected bond
+ * that adds nothing is left out here, or it would bring its far atom along. The same part when nothing is left out.
+ * A ring selection is not dragged or handled as a part (undefined), as `nativeTransformableSelectionPart` says.
+ */
+export function nativeTransformTarget(
+  molecule: MoleculeObject | DocumentObject | undefined,
+  part: NativeMoleculeSelectionPart | undefined
+): NativeMoleculeTransformableSelectionPart | undefined {
+  const target = nativeTransformableSelectionPart(part);
+  if (target?.kind !== "parts" || molecule?.type !== "molecule" || molecule.id !== target.objectId) return target;
+  const covered = selectionCoveredAtomIds(molecule, target);
+  const bondIds = bondIdsAmong(molecule, target.bondIds, covered);
+  return bondIds.length === target.bondIds.length && target.atomIds.length === covered.size
+    ? target
+    : { objectId: target.objectId, kind: "parts", atomIds: [...covered], bondIds };
+}
+
+function bondIdsAmong(molecule: MoleculeObject, bondIds: readonly string[], atomIds: ReadonlySet<string>): string[] {
+  const selected = new Set(bondIds);
+  return molecule.bonds
+    .filter((bond) => selected.has(bond.id) && atomIds.has(bond.fromAtomId) && atomIds.has(bond.toAtomId))
+    .map((bond) => bond.id);
+}
+
+/**
+ * The selected parts as one fragment per molecule, for what moves or copies them (nudge, Rotate 90, Copy and Cut,
+ * structure search): the covered atoms and the bonds between them (see `nativeTransformTarget`). Ring parts are here
+ * too, as their atoms and bonds.
+ */
+export function coveredFragmentSelections(
+  document: ChemDraftDocument,
+  parts: readonly NativeMoleculeSelectionPart[]
+): NativeMoleculeFragmentSelection[] {
+  return nativeMoleculeFragmentSelections(parts).map((fragment) => {
+    const molecule = nativeMoleculeById(document, fragment.objectId);
+    if (!molecule) return fragment;
+    const covered = selectionCoveredAtomIds(molecule, fragment);
+    return { objectId: fragment.objectId, atomIds: [...covered], bondIds: bondIdsAmong(molecule, fragment.bondIds, covered) };
+  });
+}
+
+/**
+ * A part selection never widens to its whole molecule: the drawing as Copy and Cut read it, with the molecules that
+ * have parts selected left out of the selected objects (a click also selects the part's molecule), and the
+ * fragments to take from them.
+ */
+export function partScopedSelection(
+  document: ChemDraftDocument,
+  parts: readonly NativeMoleculeSelectionPart[]
+): { document: ChemDraftDocument; fragments: NativeMoleculeFragmentSelection[] } {
+  const fragments = coveredFragmentSelections(document, parts);
+  const hosts = new Set(fragments.map((fragment) => fragment.objectId));
+  const objectIds = document.selection.objectIds.filter((objectId) => !hosts.has(objectId));
+  return {
+    document: objectIds.length === document.selection.objectIds.length
+      ? document
+      : { ...document, selection: { ...document.selection, objectIds } },
+    fragments
+  };
+}
+
+/**
+ * Rotate 90 for a selection with molecule parts: the covered atoms of each molecule turn by the part transform the
+ * drag handle uses (about the junction atom where there is one), and whole selected objects turn together. With no
+ * part selected it is the whole-object Rotate 90.
+ */
+export function rotateSelection90(
+  document: ChemDraftDocument,
+  parts: readonly NativeMoleculeSelectionPart[]
+): ChemDraftDocument {
+  const scoped = partScopedSelection(document, parts);
+  if (scoped.fragments.length === 0) return rotateSelectedDocumentObjects90(document);
+  const pageId = document.pages[0]!.id;
+  let next = document;
+  if (scoped.document.selection.objectIds.length > 0) {
+    const turned = rotateSelectedDocumentObjects90(selectDocumentObjects(document, pageId, scoped.document.selection.objectIds));
+    next = selectDocumentObjects(turned, pageId, document.selection.objectIds);
+  }
+  for (const fragment of scoped.fragments) {
+    next = rotateNativeMoleculeParts(next, { ...fragment, kind: "parts" }, 90);
+  }
+  return next;
 }
 
 /**
@@ -523,12 +606,10 @@ function nativeSelectionContainsHit(
 }
 
 /**
- * Whether a hit belongs to the *visible* selected fragment, not just the raw primitive list.
- * The selection blob draws each selected bond's endpoint atoms as selected (see the
- * `selectedAtomIds.add(bond.fromAtomId/.toAtomId)` expansion in the molecule renderer), so a
- * right-click or drag that lands on such an endpoint atom should be treated as inside the
- * selection — even though the atom id is not explicitly stored in `part.atomIds`. The strict
- * `nativeSelectionContainsHit` stays for primitive-identity callers (e.g. delete).
+ * Whether a hit belongs to the selected fragment, not just the raw primitive list: an atom the selection covers
+ * (`nativeSelectionCoveredAtomIds`, so both ends of a bond selected with neither end) is inside it, and a right-click
+ * or drag there keeps the selection. The strict `nativeSelectionContainsHit` stays for primitive-identity callers
+ * (e.g. delete).
  */
 export function nativeSelectionContextContainsHit(
   molecule: MoleculeObject,
@@ -543,15 +624,7 @@ export function nativeSelectionContextContainsHit(
     return true;
   }
 
-  if (hit.kind === "atom") {
-    return molecule.bonds.some(
-      (bond) =>
-        nativeSelectionIncludesBond(part, bond.id) &&
-        (bond.fromAtomId === hit.atomId || bond.toAtomId === hit.atomId)
-    );
-  }
-
-  return false;
+  return hit.kind === "atom" && nativeSelectionCoveredAtomIds(molecule, part).includes(hit.atomId);
 }
 
 /** The molecule object for `objectId`, or undefined when it is not an editable molecule. */

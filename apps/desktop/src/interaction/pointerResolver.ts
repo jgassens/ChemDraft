@@ -1,0 +1,170 @@
+/**
+ * The one answer to "what will this tool act on here". Hover lights it, a press acts on it, and after every edit,
+ * undo and redo it is asked again at the pointer's resting place, so what is lit and what is acted on cannot differ.
+ *
+ * It serves the selection tools (Select, Lasso, Direct Edit, Eraser). The other tools still look things up on their own
+ * until each family is moved here.
+ *
+ * It holds no geometry and keeps no state. Molecule parts come from the shared lookups (`hitTest.ts` over
+ * layout-engine's atom, bond and label boxes); what text, arrow, shape, mark or catcher is painted on top is the
+ * browser's own answer (`surface`, the element the event landed on). The label boxes layout-engine keeps are keyed by
+ * the immutable molecule object and filled from its own labels, so a changed drawing is never answered from old ones.
+ *
+ * The point is in page coordinates: the window converts a client position once (`pagePointFromClientPoint`, the camera's
+ * `clientToPage`) and hands the result here.
+ */
+import type { ChemDraftDocument, DocumentObject } from "@chemdraft/chem-core";
+import { STORED_MODEL_HIT_SCREEN_PX, moleculeDrawingHidden, storedModelAtPoint } from "@chemdraft/document-workflow-core";
+import { nativeAtomLabelPressBoxes } from "@chemdraft/layout-engine";
+import { nativeAtomHitRadiusPx, nativeLabelPressTarget } from "../documentWorkflow";
+import { findDocumentObject, isNativeMoleculeGraph } from "../documentWindow/documentLookup";
+import { nativeMoleculeRingSelectionFromPointerTarget } from "../documentWindow/selection/nativeSelectionParts";
+import type { NativeMoleculeRingSelectionPart } from "../documentWindow/types/selectionTypes";
+import { canonicalCommandId } from "../renamedCommands";
+import { hitToleranceForScale, nativeMoleculeCanvasHoverTarget, type InteractionTarget, type Point } from "./hitTest";
+
+export type PointerToolFamily = "select" | "lasso" | "directEdit" | "eraser";
+
+/**
+ * What can be under the pointer:
+ * - `foreground`: a text, arrow, shape or painted electron mark on top, which owns the pointer.
+ * - `atom`: an atom's round target.
+ * - `label`: a drawn letter, digit or sign of an atom's label (or the space within the label, where no bond is under
+ *   the pointer). Not offered where the bond keeps the point: the middle of a short bond between two labelled atoms,
+ *   or the blank of a charge sign's box beside a bond.
+ * - `sign`: a charge sign or a moved hydrogen beyond its atom's circle, where the label rule does not answer (a rotated
+ *   molecule).
+ * - `bond`: a bond within the hit radius.
+ * - `ring`: a ring's interior, offered only while the ring inspector is open.
+ * - `mark-grab`: the empty part of an electron mark's grab area. Any part nearer than the mark's centre wins over it.
+ * - `model`: a stored 3D model.
+ */
+export type PointerTier = "foreground" | "atom" | "label" | "sign" | "bond" | "ring" | "mark-grab" | "model";
+
+const PART_TOOL: readonly PointerTier[] = ["foreground", "atom", "label", "sign", "bond"];
+
+/** THE table of tool priorities: the first tier of the tool's row that has something at the point is the target; with
+ * none, the point is blank. */
+export const POINTER_PRIORITIES: Readonly<Record<PointerToolFamily, readonly PointerTier[]>> = {
+  select: [...PART_TOOL, "ring", "mark-grab", "model"],
+  lasso: [...PART_TOOL, "ring", "mark-grab", "model"],
+  directEdit: [...PART_TOOL, "ring", "mark-grab", "model"],
+  // The eraser erases atoms, bonds and objects; a ring's interior is nothing to it.
+  eraser: [...PART_TOOL, "mark-grab", "model"]
+};
+
+const FAMILY_BY_COMMAND_ID: Readonly<Record<string, PointerToolFamily>> = {
+  "tool.select": "select",
+  "tool.lasso": "lasso",
+  "tool.art.directEdit": "directEdit",
+  "tool.eraser": "eraser"
+};
+
+/** The resolver's family for a tool, or undefined for a tool that still looks things up on its own. */
+export function pointerToolFamily(commandId: string): PointerToolFamily | undefined {
+  const id = canonicalCommandId(commandId);
+  return Object.hasOwn(FAMILY_BY_COMMAND_ID, id) ? FAMILY_BY_COMMAND_ID[id] : undefined;
+}
+
+export type PointerTarget =
+  | { kind: "part"; tier: "atom" | "label" | "sign" | "bond"; part: InteractionTarget }
+  | { kind: "ring"; tier: "ring"; ring: NativeMoleculeRingSelectionPart }
+  | { kind: "object"; tier: "foreground" | "mark-grab" | "model"; objectId: string }
+  | { kind: "blank" };
+
+export interface PointerResolverInput {
+  /** The drawing on screen. */
+  document: ChemDraftDocument;
+  /** The pointer, in page coordinates. */
+  point: Point;
+  /** The zoom, which sizes the hit tolerances. */
+  scale: number;
+  tool: PointerToolFamily;
+  /** The element the browser says is painted on top at the point, if it says. */
+  surface?: EventTarget | null;
+  /** The object a press was handed to, where the surface does not name one (a press the page passed on). */
+  objectId?: string;
+  /** True while the ring inspector is open: ring interiors are then targets. */
+  includeRings?: boolean;
+}
+
+/** The part a resolution names, or undefined. */
+export function pointerPart(target: PointerTarget): InteractionTarget | undefined {
+  return target.kind === "part" ? target.part : undefined;
+}
+
+/**
+ * Whether a resolved target is a part that can be under a pointer the browser calls blank paper: a label's letters take
+ * no pointer events, and a label cuts the catchers of its bonds short. Atoms, charge signs, moved hydrogens and the
+ * rest of a bond have catchers over them, so a press that reaches the bare page is not on them.
+ */
+export function pageCanReachPart(
+  document: ChemDraftDocument, target: PointerTarget
+): target is Extract<PointerTarget, { kind: "part" }> {
+  if (target.kind !== "part") return false;
+  if (target.tier === "label") return true;
+  const part = target.part;
+  if (target.tier !== "bond" || part.kind !== "bond") return false;
+  const molecule = findDocumentObject(document, part.objectId);
+  if (molecule?.type !== "molecule") return false;
+  const bond = molecule.bonds.find((candidate) => candidate.id === part.bondId);
+  return bond !== undefined && nativeAtomLabelPressBoxes(molecule).labels
+    .some(({ atomId }) => atomId === bond.fromAtomId || atomId === bond.toAtomId);
+}
+
+export function resolvePointer(input: PointerResolverInput): PointerTarget {
+  const candidates = pointerCandidates(input);
+  for (const tier of POINTER_PRIORITIES[input.tool]) {
+    const candidate = candidates[tier];
+    if (candidate) return candidate;
+  }
+  return { kind: "blank" };
+}
+
+/** What is at the point, by tier, before the tool's priorities are applied. */
+function pointerCandidates(
+  { document, point, scale, surface, objectId, includeRings = false }: PointerResolverInput
+): Partial<Record<PointerTier, PointerTarget>> {
+  const page = document.pages[0];
+  const element = typeof Element !== "undefined" && surface instanceof Element ? surface : undefined;
+  const ownerElement = element?.closest("[data-page-svg-object-visual], [data-object-id]");
+  const ownerId = ownerElement?.getAttribute("data-page-svg-object-visual") ??
+    ownerElement?.getAttribute("data-object-id") ?? objectId;
+  const owner: DocumentObject | undefined = ownerId ? findDocumentObject(document, ownerId) : undefined;
+  const grabArea = owner?.type === "electron-mark" &&
+    element?.closest("[data-electron-mark-hit-target]")?.getAttribute("data-electron-mark-hit-target") === owner.id;
+
+  if (owner && !grabArea && (owner.type !== "molecule" || !isNativeMoleculeGraph(owner))) {
+    return { foreground: { kind: "object", tier: "foreground", objectId: owner.id } };
+  }
+
+  const modelSlack = STORED_MODEL_HIT_SCREEN_PX / scale;
+  // Atom, charge sign, moved hydrogen or bond, the nearest across molecules; then the letters of a label.
+  const geometric = nativeMoleculeCanvasHoverTarget(document, point, element, hitToleranceForScale(scale));
+  const byLabel = nativeLabelPressTarget(page, point, geometric, modelSlack);
+
+  // On a mark's grab area a part counts only when it is nearer than the mark; a label's letters always do.
+  const markDistance = grabArea && owner
+    ? Math.hypot(point.x - (owner.x + owner.width / 2), point.y - (owner.y + owner.height / 2))
+    : Number.POSITIVE_INFINITY;
+  const candidates: Partial<Record<PointerTier, PointerTarget>> = {};
+  const offer = (tier: "atom" | "label" | "sign" | "bond", part: InteractionTarget) => {
+    candidates[tier] = { kind: "part", tier, part };
+  };
+  if (byLabel?.kind === "atom") offer("label", byLabel);
+  if (geometric && geometric.distanceToPointer < markDistance) {
+    offer(geometric.kind === "bond" ? "bond" : geometric.distanceToPointer <= nativeAtomHitRadiusPx ? "atom" : "sign", geometric);
+  }
+  if (grabArea && owner) candidates["mark-grab"] = { kind: "object", tier: "mark-grab", objectId: owner.id };
+
+  // A model covers the drawings below it: their ring interiors too (their parts are already left out above).
+  const model = storedModelAtPoint(page.objects, point, modelSlack);
+  const ringCovered = model !== undefined && model.objectId !== owner?.id &&
+    page.objects.findIndex((object) => object.id === owner?.id) <= model.layerIndex;
+  if (includeRings && !ringCovered && owner?.type === "molecule" && !moleculeDrawingHidden(owner)) {
+    const ring = nativeMoleculeRingSelectionFromPointerTarget(owner, element ?? null, point);
+    if (ring) candidates.ring = { kind: "ring", tier: "ring", ring };
+  }
+  if (model) candidates.model = { kind: "object", tier: "model", objectId: model.objectId };
+  return candidates;
+}

@@ -14,18 +14,27 @@ export interface ConstrainedCleanupEngines {
   assertIdentity(before: string, after: string, options?: { everyCenter?: boolean }): void;
 }
 
-/** A selected bond includes both endpoints; unrelated metals/high-degree atoms are never added. */
-export function cleanupSelectionAtomIds(molecule: MoleculeObject, selection: CleanupMoleculeSelection): Set<string> {
-  const ids = new Set(selection.atomIds);
+/**
+ * The one answer to which atoms a selection of atoms and bonds covers, read by the highlight, the frame, drag,
+ * rotate, Delete, Copy and Clean Up. The selected atoms; and both ends of a selected bond that has neither end
+ * selected. A selected bond with one end selected adds nothing, so a ligand selected with its bond to a metal
+ * does not take the metal with it. Atoms come back in the molecule's own order.
+ */
+export function selectionCoveredAtomIds(molecule: MoleculeObject, selection: CleanupMoleculeSelection): Set<string> {
+  const selected = new Set(selection.atomIds);
+  const covered = new Set(selected);
   const bonds = new Set(selection.bondIds);
   for (const bond of molecule.bonds) {
-    if (bonds.has(bond.id)) {
-      ids.add(bond.fromAtomId);
-      ids.add(bond.toAtomId);
+    if (bonds.has(bond.id) && !selected.has(bond.fromAtomId) && !selected.has(bond.toAtomId)) {
+      covered.add(bond.fromAtomId);
+      covered.add(bond.toAtomId);
     }
   }
-  return new Set(molecule.atoms.filter(atom => ids.has(atom.id)).map(atom => atom.id));
+  return new Set(molecule.atoms.filter(atom => covered.has(atom.id)).map(atom => atom.id));
 }
+
+/** The atoms Clean Up Selection lays out: exactly those the selection covers. */
+export const cleanupSelectionAtomIds = selectionCoveredAtomIds;
 
 /** Lay out only selected connected parts. Unselected atoms and bond topology are retained.
  * Isolated selected atoms are deliberately no-ops. Full selections use the caller's existing

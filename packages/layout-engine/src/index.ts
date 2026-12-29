@@ -2506,9 +2506,13 @@ function planNativeMoleculeGraphSvg(
   // the coordinate lookup reads (`nativeAtomLabelChargeHitBoxes`, `nativeAtomLabelHydrogensHitBoxes`). Under the atom
   // circles, so a circle keeps any point both cover.
   const labelHitBoxes = atomLabelHitBoxes(object, atomLabels, labelDepthWeightByAtomId);
-  if (!atomLabelHitBoxCache.has(object)) atomLabelHitBoxCache.set(object, labelHitBoxes);
-  if (!atomLabelPressBoxCache.has(object)) {
-    atomLabelPressBoxCache.set(object, planAtomLabelPressBoxes(object, atomLabels, labelDepthWeightByAtomId));
+  // Kept for the pointer lookups only when these are the object's own labels. Labels planned beforehand
+  // (`atomLabelPlans`, the Spin 3D overlay) are another drawing's, and a lookup must never read their boxes.
+  if (!plannedAtomLabels) {
+    if (!atomLabelHitBoxCache.has(object)) atomLabelHitBoxCache.set(object, labelHitBoxes);
+    if (!atomLabelPressBoxCache.has(object)) {
+      atomLabelPressBoxCache.set(object, planAtomLabelPressBoxes(object, atomLabels, labelDepthWeightByAtomId));
+    }
   }
   const atomHitFragments = [
     ...labelHitBoxes.signs.map((box) =>
@@ -11424,7 +11428,9 @@ function atomLabelHitBoxes(
 
 const noAtomLabelHitBoxes: AtomLabelHitBoxes = { signs: [], hydrogens: [] };
 
-// Molecule objects are immutable, so a pointer move reads the boxes the canvas render computed.
+// Molecule objects are immutable and a change makes a new object, so both label box caches, keyed by the object,
+// cannot answer a changed drawing from before the change. They are filled from the object's own labels only, and a
+// pointer move reads the boxes the canvas render computed.
 const atomLabelHitBoxCache = new WeakMap<MoleculeObject, AtomLabelHitBoxes>();
 
 function nativeAtomLabelHitBoxesOf(object: MoleculeObject): AtomLabelHitBoxes {
