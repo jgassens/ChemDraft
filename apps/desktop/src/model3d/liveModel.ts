@@ -241,6 +241,8 @@ export interface LiveModel3dEditor {
   marks(frame: LiveModel3dHit["frame"]): LiveModel3dEditMarks | undefined;
   /** An edit's own picture stands in for the model, which would turn unseen behind it. */
   showing?(): boolean;
+  /** An edit runs, shows its picture or waits for its record: a box moved or resized now would end it, or be stored under it. */
+  working?(): boolean;
   /** The model on the screen was moved, scaled, turned or shown another way, apart from an edit. */
   viewMoved?(): void;
   /**
@@ -479,6 +481,8 @@ export class LiveModel3d {
   preview(key: "depthFade" | "perspective", value: number, from?: number): void {
     if (this.disposed || !this.model || (from !== undefined && this.settings()?.[key] !== from)) return;
     this.previewed = { ...this.previewed, [key]: value };
+    // A preview moves what is drawn (perspective) as a stored setting does.
+    this.editor?.viewMoved?.();
     this.requestDraw();
   }
 
@@ -927,7 +931,8 @@ export class LiveModel3d {
     const by = { x: pointer.x - gesture.press.x, y: pointer.y - gesture.press.y };
     if (!gesture.moved && Math.hypot(by.x, by.y) < DRAG_SLOP_PX * this.px()) return true;
     // Behind an edit's picture a turn would go unseen: a drag that would begin one does nothing.
-    if (!gesture.moved && gesture.kind === "turn" && this.editor?.showing?.()) {
+    // A move or resize of the box does the same while any edit works: stored, it would end the edit.
+    if (!gesture.moved && (gesture.kind === "turn" ? this.editor?.showing?.() : gesture.kind !== "pull" && this.editor?.working?.())) {
       gesture.moved = gesture.cancelled = true;
       return true;
     }
@@ -1044,6 +1049,8 @@ export class LiveModel3d {
     if (this.disposed || this.gesture || this.phase !== "rest" || !this.model || !this.onScreen) return false;
     const part = this.hitTest(pointer);
     if (!part || !LIVE_CORNERS.includes(part as LiveCorner)) return false;
+    // The same as a drag of the corner: while an edit works, nothing is resized.
+    if (this.editor?.working?.()) return true;
     const model = this.model;
     const full = drawingScale(this.molecule, model.shape.drawn);
     if (!(full > 0) || full === model.place.unitsPerAngstrom) return true;

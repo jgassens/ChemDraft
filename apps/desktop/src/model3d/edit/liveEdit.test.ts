@@ -306,7 +306,7 @@ async function setup(options: Setup = {}) {
   let host!: LiveModel3dEditHost;
   const editor = (given: LiveModel3dEditHost) => {
     host = given;
-    return new LiveEdit3d(given, { tools, document: () => w.doc, commit: (...args) => w.commit(...args) });
+    return new LiveEdit3d(given, { tools, document: () => w.doc, commit: (...args) => w.commit(...args), putOff: () => (w.putOff?.length ?? 0) > 0 });
   };
   live.setEditor(editor);
   time.frame();
@@ -885,6 +885,60 @@ describe("the 3D editing try-out's editor", () => {
       t.w.sync();
       await until(t, () => adds(t) === 1);
       expect(stub.growCalls[0]!.atomId).toBe("a");
+    }, 60_000);
+
+    it("drops a click whose own press stored a turn, when an Undo comes before the page draws (point 2)", async () => {
+      const t = await setup();
+      await landForeign(t);
+      await settle();
+      t.time.frame();
+      t.time.frame(300);
+      expect(t.sessions.at(-1)!.calls).toContain("optimize");
+      const from = atom(t, 1);
+      expect(t.live.press({ ...pointer(from.x, from.y), altKey: true })).toBe("held");
+      t.live.move({ ...pointer(from.x + 25, from.y + 10), altKey: true });
+      t.live.release(1);
+      t.time.frame();
+      expect(t.w.labels).not.toContain("Turn 3D model");
+      const at = atom(t, 0);
+      t.live.hoverAt(pointer(at.x, at.y));
+      expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      // The press stopped the settle and stored the turn at once; the Undo comes before the page draws it.
+      expect(t.w.labels.at(-1)).toBe("Turn 3D model");
+      t.w.undo();
+      t.w.sync();
+      t.live.release(1, false, pointer(at.x, at.y));
+      await idle(t);
+      expect(stub.growCalls).toHaveLength(0);
+      expect(adds(t)).toBe(0);
+    }, 60_000);
+
+    it("waits for a record the window still holds back from before the Bond tool was chosen, and then adds the carbon (point 3)", async () => {
+      const t = await setup();
+      t.live.setEditor(undefined);
+      t.w.putOff = [];
+      // A turn let go: a drawing's handle is held, so its record waits.
+      const from = atom(t, 1);
+      expect(t.live.press({ ...pointer(from.x, from.y), altKey: true })).toBe("held");
+      t.live.move({ ...pointer(from.x + 25, from.y + 10), altKey: true });
+      t.live.release(1);
+      expect(t.w.putOff).toHaveLength(1);
+      const turn = t.w.putOff![0]!.record;
+      t.live.setEditor(t.editor);
+      t.time.frame();
+      click(t, 0);
+      await idle(t, 5);
+      expect(stub.growCalls).toHaveLength(0);
+      t.w.flush();
+      t.w.sync();
+      await until(t, () => adds(t) === 1);
+      t.w.sync();
+      await idle(t, 5);
+      // The turn is stored first, and the carbon was grown from the turned model.
+      expect(t.w.labels.filter(label => label === "Turn 3D model" || label === ADD)).toEqual(["Turn 3D model", ADD]);
+      expect(t.statuses.filter(status => status.includes("was not kept"))).toEqual([]);
+      const final = readModel3d(t.w.molecule());
+      expect(final.status === "current" && final.model.view.rotation).toEqual(turn.view.rotation);
     }, 60_000);
 
     it.each([
@@ -3050,6 +3104,141 @@ describe("a click means only what was on the screen", () => {
     expect(turns(t)).toBe(1);
   }, 60_000);
 
+  it("grows a hydrogen pressed on the frame before a landing, which the page has not drawn yet, on that very hydrogen (point 1)", async () => {
+    const t = await withHydrogens();
+    const chosen = notDefault(t);
+    clickAt(t, bondSpot(t));
+    await undrawn(() => orders(t) === 1);
+    t.w.sync();
+    // The page still shows the model before the order: a and b lost a hydrogen each, both before c's.
+    clickAt(t, hydrogenAt(t, 3, chosen, "c"));
+    await until(t, () => adds(t) === 1);
+    const grow = stub.growCalls[0]!;
+    expect(grow.atomId).toBe("c");
+    expect(grow.place).toBe(chosen - 2);
+    expect(grow.shape.hydrogenParents[grow.place!]).toBe(2);
+  }, 60_000);
+
+  it("does nothing for a hydrogen pressed on a frame two landings old, whose number can't be followed (point 1)", async () => {
+    const t = await withHydrogens();
+    const first = t.host.atRest()!.shape.hydrogenParents.indexOf(1);
+    const [ab, bc] = [bondSpot(t), bondSpot(t, 1, 2)];
+    const press = hydrogenAt(t, 3, first, "b");
+    clickAt(t, ab);
+    clickAt(t, bc);
+    await undrawn(() => orders(t) === 1);
+    t.w.sync();
+    await undrawn(() => orders(t) === 2);
+    t.w.sync();
+    clickAt(t, press);
+    await idle(t);
+    // Not put in the atom's default place, nor anywhere else.
+    expect(stub.growCalls).toHaveLength(0);
+    expect(adds(t)).toBe(0);
+  }, 60_000);
+
+  it("says nothing of a bond lit while an edit of another bond runs, then its own words (point 4)", async () => {
+    const t = await setup();
+    stub.nextBondOrder = (_molecule, _shape, bondId) =>
+      bondId === "ab" ? { status: "next", from: "single", order: "triple" } : { status: "next", from: "single", order: "double", side: "cis" };
+    const open = pictureOrders();
+    const hover = async (at: { x: number; y: number }) => {
+      t.live.hoverAt(pointer(at.x, at.y));
+      await idle(t, 5);
+    };
+    const ab = bondSpot(t);
+    const bc = bondSpot(t, 1, 2);
+    await hover(ab);
+    expect(t.statuses.at(-1)).toBe("Click for a triple bond.");
+    clickAt(t, ab);
+    await settle();
+    t.time.frame();
+    await hover(bc);
+    // The line is not left with the triple bond's words for another bond.
+    expect(t.statuses.at(-1)).toBe("");
+    open();
+    await until(t, () => orders(t) === 1);
+    t.w.sync();
+    await idle(t, 5);
+    expect(t.statuses.at(-1)).toBe("Click for a double bond (cis, as the model shows it).");
+  }, 60_000);
+
+  /** A point where a press takes the box's outline, or one of its corner handles. */
+  function boxSpot(t: T, part: "outline" | "corner") {
+    const box = t.live.box()!;
+    const spots = part === "outline"
+      ? [{ x: box.x, y: box.y + box.height / 2 }, { x: box.x + box.width, y: box.y + box.height / 2 }]
+      : [{ x: box.x, y: box.y }, { x: box.x + box.width, y: box.y + box.height }, { x: box.x + box.width, y: box.y }];
+    const found = spots.find(at => (part === "outline" ? ["outline"] : ["nw", "ne", "sw", "se"]).includes(t.live.hitTest(pointer(at.x, at.y)) ?? ""));
+    if (!found) throw new Error(`no ${part} to press`);
+    return found;
+  }
+
+  it.each([
+    ["moved by its outline", "with the edit's picture shown", "outline"],
+    ["moved by its outline", "before the edit's picture is shown", "outline"],
+    ["resized by a corner", "with the edit's picture shown", "corner"],
+    ["resized by a corner", "before the edit's picture is shown", "corner"]
+  ] as const)("keeps the edit and lets a box %s do nothing, %s (point 6)", async (_, when, part) => {
+    const t = await setup();
+    t.live.setSelected(true);
+    t.time.frame();
+    let open: () => void;
+    if (when === "with the edit's picture shown") open = pictureOrders();
+    else {
+      const opened = new Promise<void>(resolve => { open = resolve; });
+      stub.setBondOrder = async input => { await opened; return stub.raise(input); };
+    }
+    const spot = boxSpot(t, part);
+    const size = t.live.size()!;
+    clickAt(t, bondSpot(t));
+    await settle();
+    t.time.frame();
+    expect(t.live.press(pointer(spot.x, spot.y))).toBe("held");
+    t.live.move(pointer(spot.x + 20, spot.y + 20));
+    t.live.move(pointer(spot.x + 30, spot.y + 25));
+    t.live.release(1, false, pointer(spot.x + 30, spot.y + 25));
+    open!();
+    await until(t, () => orders(t) === 1);
+    t.w.sync();
+    await idle(t);
+    // The edit is stored once, on the size it was made at, and the box was not moved or resized behind it.
+    expect(t.w.labels.filter(label => /^(Move|Resize) 3D model$/.test(label))).toEqual([]);
+    expect(t.live.size()).toBeCloseTo(size, 9);
+    // With the model back, the same press works.
+    t.time.frame();
+    const again = boxSpot(t, part);
+    expect(t.live.press(pointer(again.x, again.y))).toBe("held");
+    t.live.move(pointer(again.x + 20, again.y + 20));
+    t.live.release(1);
+    expect(t.w.labels.at(-1)).toBe(part === "outline" ? "Move 3D model" : "Resize 3D model");
+  }, 60_000);
+
+  it("lets a double click on a corner do nothing while an edit's picture is on the screen (point 6)", async () => {
+    const t = await setup();
+    t.live.setSelected(true);
+    t.live.setSize(1.3);
+    t.w.sync();
+    t.time.frame();
+    const resizes = () => t.w.labels.filter(label => label === "Resize 3D model").length;
+    const open = pictureOrders();
+    clickAt(t, bondSpot(t));
+    await settle();
+    t.time.frame();
+    const corner = boxSpot(t, "corner");
+    expect(t.live.doubleClick(pointer(corner.x, corner.y))).toBe(true);
+    expect(t.live.size()).toBeCloseTo(1.3, 9);
+    open();
+    await until(t, () => orders(t) === 1);
+    t.w.sync();
+    await idle(t);
+    expect(resizes()).toBe(1);
+    t.time.frame();
+    const again = boxSpot(t, "corner");
+    expect(t.live.doubleClick(pointer(again.x, again.y))).toBe(true);
+    expect(resizes()).toBe(2);
+  }, 60_000);
+
   it("reaches the edit with the Bond tool where the model's own pulls can't work", async () => {
     const t = await setup();
     (t.live as unknown as { pullRefused: string }).pullRefused = "the engine can't take this molecule";
@@ -3105,6 +3294,7 @@ describe("a click means only what was on the screen", () => {
     ["the model is scaled", (t: T) => t.live.setSize(1.3)],
     ["the model is drawn with other hydrogens", (t: T) => t.live.setSetting("hydrogens", "all")],
     ["the zoom changes", () => { zoom = 1.1; }],
+    ["the perspective slider moves", (t: T) => t.live.preview("perspective", 0.8)],
     ["Esc is pressed", (t: T) => { t.live.escape(); }],
     // Redo brings the same shape back: only the changes themselves can have ended it.
     ["Undo and Redo change the document", (t: T) => { t.w.undo(); t.w.sync(); t.time.frame(); t.w.redo(); t.w.sync(); }],
