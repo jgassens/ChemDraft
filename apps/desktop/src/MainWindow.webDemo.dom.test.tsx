@@ -987,19 +987,37 @@ describe("the floating panels in the demo window", () => {
     window.history.replaceState(null, "", "/");
     localStorage.removeItem("chemdraft.agentBridge");
     await mount(createPhase4Document(), "macos", "floating");
-    await toggle(molecularInspectorToolsetId);
-    await toggle("core.structure");
-    expect(panels().find(p => p.dataset.toolsetId === "core.main")!.querySelector("button.web-palette-close")).toBeNull();
-    for (const shown of panels().filter(p => p.dataset.toolsetId !== "core.main")) {
-      const id = shown.dataset.toolsetId!;
-      const button = shown.querySelector<HTMLButtonElement>("button.web-palette-close");
-      expect(button, id).not.toBeNull();
-      const others = panels().map(p => p.dataset.toolsetId).filter(other => other !== id);
-      await act(async () => button!.click());
-      expect(panels().some(p => p.dataset.toolsetId === id)).toBe(false);
-      expect(panels().map(p => p.dataset.toolsetId)).toEqual(others);
-      await toggle(id);
-      expect(panels().some(p => p.dataset.toolsetId === id)).toBe(true);
+    async function menuItem(id: string, open = false) {
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-menu-section="view"]')!.click());
+      const submenu = [...container.querySelectorAll<HTMLButtonElement>(".menu-has-submenu > button")].find(button => button.textContent?.includes("Toolbars"))!;
+      await act(async () => submenu.click());
+      const item = submenu.closest("li")!.querySelector<HTMLButtonElement>(`[role="menu"] [role="menuitemcheckbox"][data-command-id="${createToolsetToggleCommandId(id)}"]`)!;
+      if (open) {
+        expect(item.getAttribute("aria-checked"), id).toBe("false");
+        await act(async () => item.click());
+      }
+      return item;
+    }
+    for (const id of others) {
+      await menuItem(id, true);
+      const checked = await menuItem(id);
+      expect(checked.getAttribute("aria-checked"), id).toBe("true");
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-menu-section="view"]')!.click());
+    }
+    expect(panels().map(p => p.dataset.toolsetId).sort()).toEqual(["core.main", ...others].sort());
+    for (const id of ["core.main", ...others]) {
+      expect([...titleBar(id).children].map(child => child.className), id).toEqual(id === "core.main"
+        ? ["palette-title-label"] : ["palette-title-label", "web-palette-close"]);
+    }
+    expect(container.querySelector(".web-demo-palette-close")).toBeNull();
+    for (const id of others) {
+      await act(async () => closeButton(id)!.click());
+      expect(panels().map(p => p.dataset.toolsetId).sort()).toEqual(["core.main", ...others.filter(other => other !== id)].sort());
+      await menuItem(id, true);
+      const checked = await menuItem(id);
+      expect(checked.getAttribute("aria-checked"), id).toBe("true");
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-menu-section="view"]')!.click());
+      expect(panels().map(p => p.dataset.toolsetId).sort()).toEqual(["core.main", ...others].sort());
     }
   });
 });
