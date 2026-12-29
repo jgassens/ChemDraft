@@ -2173,6 +2173,18 @@ describe.each([["as released", false], ["under StrictMode", true]] as const)("3D
     await vi.waitFor(() => expect((record() as { model: Model3dReadonly<Model3dRecordV1> }).model.show).toBe("both"));
     expect(hiddenByWorkshop(parts().paint)).toBe(false);
     expect(hiddenByWorkshop(parts().handles)).toBe(false);
+    // The live model stands in for the page's stored picture of it; the picture's catchers and the 2D drawing stay.
+    await vi.waitFor(() => expect(liveLayer()).not.toBeNull());
+    const storedPicture = [...container.querySelectorAll("[data-model3d-layer='m'] [data-model3d-style]")];
+    expect(storedPicture.length).toBeGreaterThan(0);
+    expect(storedPicture.every(hiddenByWorkshop)).toBe(true);
+    const catchers = [...container.querySelectorAll("[data-model3d-layer='m'] [data-model3d-hit]")];
+    expect(catchers.length).toBeGreaterThan(0);
+    expect(catchers.some(hiddenByWorkshop)).toBe(false);
+    const drawn = container.querySelector(
+      "[data-object-id='m'] .native-molecule-overlay-visual[data-native-molecule-overlay-visual]");
+    expect(drawn).not.toBeNull();
+    expect(hiddenByWorkshop(drawn!)).toBe(false);
     await rotateBoxIsUsable();
   });
 

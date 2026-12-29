@@ -47,6 +47,8 @@ vi.mock("../window-manager/tauriEvents", async importOriginal => {
   }, handler).attached;
   return { ...actual, listenTauriEvent: listen, listenCurrentWindowEvent: listen };
 });
+// These tests drive the box in the page (the web build's) on the desktop runtime, so they turn the native chat
+// window off (`overlayWindows={false}`); MainWindow.overlayWindow.dom.test.tsx covers the window.
 vi.mock("../window-manager", async importOriginal => ({
   ...await importOriginal<typeof import("../window-manager")>(),
   isDesktopRuntime: () => true
@@ -208,7 +210,7 @@ async function mountDesktop(): Promise<void> {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  await act(async () => root!.render(<MainWindow initialDocument={createPhase4Document("Overlay chat")}
+  await act(async () => root!.render(<MainWindow overlayWindows={false} initialDocument={createPhase4Document("Overlay chat")}
     initialPaletteMode="hidden" initialRulersVisible={false} nativePalette={false} />));
 }
 

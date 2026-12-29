@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import roundingCases from "./clipboardSizeRounding.json";
 import {
+  clipboardPictureRefusalMessage,
   MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_TEXT_BYTES, clipboardTextByteLength, clipboardSizeRefusalMessage,
   assertMolfilePasteCounts,
   guardClipboardPayload,
@@ -1757,5 +1758,34 @@ describe("MOL connection table: one record list, read fail-closed", () => {
   it.each(["  M  V30", "\tM  V30", " M  V30  "])("refuses an indented empty %j record instead of counting it", { fails: releaseReaderRun }, empty => {
     const text = X(["M  V30 1 Cl 0 0 0 0", empty], "2 0").join(LF);
     expect(() => parseMolfileGraph(text)).toThrow(refusal(9, empty.trimEnd(), indented));
+  });
+});
+
+describe("clipboardPictureRefusalMessage", () => {
+  const mb = 1024 * 1024;
+  it("names no format in a size refusal, and says a total refusal is about the clipboard", () => {
+    expect(clipboardPictureRefusalMessage({ types: ["public.png"], textItems: [],
+      skippedItems: [{ type: "public.png", byteLength: 26 * mb, limitBytes: 25 * mb, reason: "flavor" }],
+      skippedImageItems: [{ type: "image/png", byteLength: 26 * mb, reason: 'Couldn\'t paste: clipboard flavor "image/png" is too large (26.0 MB; the limit is 25 MB).' }]
+    })).toBe("This picture is too large to paste (26 MB; the limit is 25 MB).");
+    expect(clipboardPictureRefusalMessage({ types: ["image/png"], textItems: [],
+      skippedItems: [{ type: "image/png", byteLength: 10 * mb, limitBytes: 1024 * mb, reason: "total", totalByteLength: 1034 * mb }],
+      skippedImageItems: [{ type: "image/png", byteLength: 10 * mb, reason: "Couldn't paste: the clipboard contents are too large (1034.0 MB in total; the limit is 1024 MB)." }]
+    })).toBe("What's on the clipboard is too large to paste (1034 MB; the limit is 1024 MB).");
+  });
+
+  it("shows a limit as whole megabytes", () => {
+    expect(clipboardPictureRefusalMessage({ types: ["public.svg-image"], textItems: [],
+      skippedItems: [{ type: "public.svg-image", byteLength: 60 * mb, limitBytes: 50 * mb + 32, reason: "flavor" }]
+    })).toBe("This picture is too large to paste (60 MB; the limit is 50 MB).");
+  });
+
+  it("gives one sentence for any other refusal, and nothing without a refused picture", () => {
+    expect(clipboardPictureRefusalMessage({ types: ["public.png"], textItems: [],
+      skippedImageItems: [{ type: "image/png", byteLength: 0, reason: "Could not read public.png clipboard data" }]
+    })).toBe("This picture couldn't be read from the clipboard.");
+    expect(clipboardPictureRefusalMessage({ types: ["text/plain"], textItems: [],
+      skippedItems: [{ type: "text/plain", byteLength: 300 * mb, limitBytes: 256 * mb, reason: "flavor" }]
+    })).toBeUndefined();
   });
 });

@@ -1,11 +1,11 @@
 {
-  "version": "1.2.5",
-  "notes": "# ChemDraft 1.2.5\n\nChemDraft 1.2.5 is a maintenance release. Typed ions become charged atoms, a pasted SMILES can show its radical dots, and many biological shapes and pictures in CDX and CDXML files open as drawings instead of gray boxes.\n\n- Typing a label such as NH3+, NH4+, OH- or H3O+ gives the atom exactly that charge.\n- Pasting a single SMILES with unpaired electrons, such as TEMPO, can draw one or two radical dots on each atom that needs them.\n- Deleting an atom deletes its charge and radical marks too, so they can no longer jump to a neighbor.\n- Text boxes: the caret takes the style of the letter to its left, and a new box wraps at the page margin.\n- After a Windows Text size change, floating toolbars move back onto the screen when they fit.\n- From 1.2.5 on, canceling the permission prompt for an update no longer leaves ChemDraft without a window.\n\nFull release notes: https://github.com/jgassens/ChemDraft/releases/tag/v1.2.5",
-  "pub_date": "2026-12-17T18:40:49.623Z",
+  "version": "1.2.6",
+  "notes": "# ChemDraft 1.2.6\n\nChemDraft 1.2.6 adds 3D models that stay on the page (3D Workshop), atom pulling in Spin 3D, separate dative, hydrogen and dashed bonds, and a new NMR window.\n\n- **Before you update:** if \"Start with a fresh document\" is on, save your work first. The unsaved drawings come back once after the update.\n- Copied NMR spectra paste as objects you can edit.\n- A tilted molecule keeps its R/S in saved CDXML and CDX files.\n- Bonds now stop before atom labels.\n- Many smaller fixes in drawing, Clean Up, files and the clipboard.\n\nFull release notes: https://github.com/jgassens/ChemDraft/releases/tag/v1.2.6",
+  "pub_date": "2026-12-28T16:50:55.436Z",
   "platforms": {
     "windows-x86_64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSM0I4K2pYUVl1V1EvejRMOUw0ZC90TUx5MUtNVW54dHJJVHRzQy9VZmh1TzV4WEMyc2VWSytGNUZGamVIYTluS3hYZjFPYWpQbTNDMFpkVFNoalJhK3VDVmUrK1VKMXdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTE2MzIzCWZpbGU6Q2hlbURyYWZ0XzEuMi41X3g2NC1zZXR1cC5leGUKbCt6MkRmRUJrSzcybjhrTW5wbXZHNEUzZGl5VHE2emUzbWIxSXUrSW56bjBEVThVZThPeEN1TjNzcDZmMm90TDBYd2ZKTHd6YlVjNmNWeWhBNDYyREE9PQo=",
-      "url": "https://github.com/jgassens/ChemDraft/releases/download/v1.2.5/ChemDraft_1.2.5_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSM0I4K2pYUVl1V1dGNzROSi9JVzdrSkJPaWhYUDhDUFNOVkVpMTdzVENPeWlXOHBIM3J3cnRTaHBjTUNGZEZ3czd4R0kvNG5kRExaRm9GZVJzWVBnYThQK29FS0VNMFEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NDc2NjUzCWZpbGU6Q2hlbURyYWZ0XzEuMi42X3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjIuNgpGSTdveHF2Z1pyL1FnRE1ZdW1DZkQ0MUVsaUs0QVdYTmJQNFVoVEtRQ25nUG0zNElWSEV4UFpoZ1dXa0Z5UjBUVW01V2x4cERFUnBHaWZNMHgyMVBEUT09Cg==",
+      "url": "https://github.com/jgassens/ChemDraft/releases/download/v1.2.6/ChemDraft_1.2.6_x64-setup.exe"
     }
   }
 }

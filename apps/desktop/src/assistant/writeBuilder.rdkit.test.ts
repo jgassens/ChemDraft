@@ -1,5 +1,5 @@
-import { beforeAll, describe, expect, it } from "vitest";
-import { applyPatch, createEmptyDocument } from "@chemdraft/chem-core";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { applyPatch, createEmptyDocument, type DocumentPatch } from "@chemdraft/chem-core";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { createReactionProductAligner } from "@chemdraft/rdkit-adapter/depiction";
 import { ensureRdkit, generateSmiles2DMolfile } from "../../../../packages/rdkit-adapter/src/conformer";
@@ -14,6 +14,7 @@ import { verifyNormalizedAssistantWrite } from "./normalizedWrite";
 import { testContext } from "./tools/testContext";
 import type { AssistantToolContext } from "./AssistantToolContext";
 import { depictSmilesForPaste } from "../smilesListPaste";
+import { inspectStructureInWorker } from "../depiction2d/identityInspect";
 
 beforeAll(() => installNodeRdkitModuleLoader());
 function realContext(selected = true): AssistantToolContext {
@@ -41,6 +42,36 @@ function realContext(selected = true): AssistantToolContext {
   });
   return context;
 }
+// The production inspection (worker code, run in-process) reports the formula and total charge the
+// balance check parses. Each case only warns if that real formula was read, so a changed formula
+// format fails here instead of silencing the check.
+describe("insert_reaction balance warning on real engine formulas", () => {
+  const noArrowText = "A reactant may be missing, a second equivalent may be needed, or a structure is wrong.";
+  async function warnings(input: { reactants: string[]; products: string[] }) {
+    const context = realContext(false);
+    context.getDocument()!.pages[0]!.objects = [];
+    context.confirmPageGrowth = async () => true;
+    context.chemistry.inspectStructure = async (_format, value, stereoReference) =>
+      inspectStructureInWorker(await ensureRdkit(), value, stereoReference, "writeIdentity");
+    const result = await callAssistantTool(context, "insert_reaction", input);
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    return (result.structuredContent?.warnings as string[]).filter(warning => !warning.startsWith("Shared-core"));
+  }
+  it.each([
+    ["an isotope label", { reactants: ["[13CH3]O"], products: ["[13CH3]OC"] }, `The products have 1 more C than the drawn reactants. ${noArrowText}`],
+    ["a deuterium label", { reactants: ["[2H]C([2H])([2H])O"], products: ["[2H]C([2H])([2H])OC"] }, `The products have 1 more C than the drawn reactants. ${noArrowText}`],
+    ["a salt drawn as two parts", { reactants: ["[Na+].[OH-]"], products: ["[Na+].[Cl-]"] }, `The products have 1 more Cl than the drawn reactants. ${noArrowText}`],
+    ["a formula without carbon (HCl)", { reactants: ["C=C", "Cl"], products: ["ClCCCl"] }, `The products have 1 more Cl than the drawn reactants. ${noArrowText}`],
+    ["a charged species", { reactants: ["CC(=O)O"], products: ["CC(=O)[O-]"] },
+      "Both sides have the same heavy atoms, but the products have 1 fewer H and a total charge of −1 instead of 0. Nothing on the arrow explains this."]
+  ])("reads %s", async (_name, input, expected) => {
+    expect(await warnings(input)).toEqual([expected]);
+  });
+  it("stays silent for a balanced salt, HCl and charged reaction", async () => {
+    expect(await warnings({ reactants: ["CC(=O)[O-].[Na+]", "Cl"], products: ["CC(=O)O", "[Na+].[Cl-]"] })).toEqual([]);
+  });
+});
+
 describe("RDKit assistant write identity", () => {
   it("inserts a reaction with aligned shared rings and unchanged canonical identities", async () => {
     const context = realContext(false);
@@ -262,5 +293,77 @@ describe("RDKit assistant write identity", () => {
     expect(result.content[0]).toMatchObject({
       text: expect.stringMatching(/identity|radical|isotope|hydrogen/i)
     });
+  });
+});
+
+
+describe("assistant exact rotation identity", () => {
+  async function rotationContext(smiles: string[]) {
+    const context = realContext(false);
+    context.plugin.apiVersion = "^0.1.33";
+    let document = context.getDocument()!;
+    context.getDocument = () => document;
+    const replace = (next: typeof document) => { document = next; };
+    const molecules = [];
+    for (const [index, source] of smiles.entries()) {
+      const created = createSmilesMolecule(context.getDocument()!, { x: 180 + index * 220, y: 240 },
+        pastedStructureDepictionFromMolfile(await generateSmiles2DMolfile(source)), source);
+      const molecule = { ...created, id: `rotate_${index}` };
+      molecules.push(molecule);
+      replace(applyPatch(document, { op: "addObject", pageId: document.pages[0]!.id, object: molecule }));
+    }
+    const ids = molecules.map(molecule => molecule.id);
+    context.getSelectionAtSend = () => ids;
+    context.write = vi.fn(async (patch: DocumentPatch, _signal, check, expected, dependents = []) => {
+      const before = document;
+      check?.(before);
+      await verifyNormalizedAssistantWrite(context, before, applyPatch(before, patch), new Set([...ids, ...dependents]), expected);
+      document = applyPatch(document, patch);
+      const leaves = patch.op === "batch" ? patch.patches : [patch];
+      return { objectIds: leaves.flatMap(leaf => leaf.op === "addObject" ? [leaf.object.id] :
+        leaf.op === "updateObject" || leaf.op === "moveObject" ? [leaf.objectId] : []) };
+    });
+    return { context, molecules, ids, replace };
+  }
+
+  it.each([30, 90, 180, -45])("keeps wedge, E/Z and isotope SMILES identical at %i degrees", async degrees => {
+    const { context, molecules, ids } = await rotationContext(["[13CH3][C@@H](N)C(=O)O", "F/C=C/F"]);
+    const before = await Promise.all(molecules.map(molecule => inspectMolecule(context, molecule)));
+    const wedge = molecules[0]!.bonds.find(bond => bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed");
+    expect(wedge).toBeDefined();
+    const result = await callAssistantTool(context, "rotate_objects", { objectIds: ids, degrees });
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    const rotated = ids.map(id => context.getDocument()!.pages[0]!.objects.find(object => object.id === id)!);
+    for (const [index, object] of rotated.entries()) {
+      if (object.type !== "molecule") throw new Error("molecule required");
+      expect((await inspectMolecule(context, object)).canonicalSmiles).toBe(before[index]!.canonicalSmiles);
+      expect(object.atoms.map(atom => [atom.id, atom.isotope, atom.formalCharge]))
+        .toEqual(molecules[index]!.atoms.map(atom => [atom.id, atom.isotope, atom.formalCharge]));
+      expect(object.rotation).toBe(0);
+      expect(object.atoms.map(atom => atom.labelOffset)).toEqual(molecules[index]!.atoms.map(atom => atom.labelOffset));
+    }
+    const rotatedWedge = rotated[0]!.type === "molecule" && rotated[0]!.bonds.find(bond => bond.id === wedge!.id);
+    expect(rotatedWedge && rotatedWedge.display).toEqual(wedge!.display);
+  });
+
+  it("rotates a charge with its explicit mark and preserves its chemistry", async () => {
+    const { context, molecules, ids, replace } = await rotationContext(["[Na+]"]);
+    const molecule = { ...molecules[0]!, atoms: molecules[0]!.atoms.map(atom => ({ ...atom, markCharge: 1 })) };
+    replace(applyPatch(context.getDocument()!, { op: "updateObject", objectId: molecule.id, changes: { atoms: molecule.atoms } }));
+    const mark = {
+      id: "sodium-charge", type: "electron-mark" as const, markKind: "charge" as const, charge: 1,
+      anchor: { kind: "atom" as const, objectId: molecule.id, atomId: molecule.atoms[0]!.id }, atomAssociation: "explicit" as const,
+      x: molecule.atoms[0]!.x + 12, y: molecule.atoms[0]!.y - 16, width: 12, height: 12, rotation: 0, style: {}
+    };
+    replace(applyPatch(context.getDocument()!, { op: "addObject", pageId: context.getDocument()!.pages[0]!.id, object: mark }));
+    const before = await inspectMolecule(context, molecule);
+    const result = await callAssistantTool(context, "rotate_objects", { objectIds: ids, degrees: 90 });
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    const rotatedMark = context.getDocument()!.pages[0]!.objects.find(object => object.id === mark.id)!;
+    expect(rotatedMark).not.toMatchObject({ x: mark.x, y: mark.y });
+    const rotatedMolecule = context.getDocument()!.pages[0]!.objects.find(object => object.id === molecule.id)!;
+    if (rotatedMolecule.type !== "molecule") throw new Error("molecule required");
+    expect((await inspectMolecule(context, rotatedMolecule)).canonicalSmiles).toBe(before.canonicalSmiles);
+    expect(context.write).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), undefined, [mark.id]);
   });
 });

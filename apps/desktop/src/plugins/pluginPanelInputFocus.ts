@@ -606,6 +606,13 @@ export interface PluginPanelInputFocusOptions {
    * panel, a selection in the report owns the keys on purpose, and those panels keep their behavior.
    */
   nonTextControlShortcuts?: boolean;
+  /** Keys this window keeps from the drawing whatever they resolve to (a plugin's chat window, `overlayChatKeys`);
+   * plugin panel windows pass none. */
+  keepsKey?: (event: KeyboardEvent, commandId: string | undefined) => boolean;
+  /** A shortcut pressed in a focused editable control, by the command it is bound to: true when the window carried
+   * it out itself (a plugin's chat window: a user's own Paste, Copy, Cut or Select All). Plugin panel windows pass
+   * none, and their controls keep every key as before. */
+  controlCommand?: (event: KeyboardEvent, commandId: string, control: HTMLElement) => boolean;
 }
 
 const MODIFIER_KEYS = ["Shift", "Control", "Alt", "Meta", "AltGraph", "OS"];
@@ -793,6 +800,17 @@ export function installPluginPanelInputFocus(
       (platform === "windows" && event.altKey && event.key === "F4")) return;
     if (menu) return;
     if (control && !besideControl) {
+      if (options.controlCommand && event.isTrusted) {
+        // The chord alone, without its field: the shortcut engine ignores every key typed in an editable field
+        // (those are the field's, never the drawing's), but here the window itself asks what the chord is bound to.
+        const chord = { key: event.key, code: event.code, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
+          shiftKey: event.shiftKey, repeat: event.repeat, defaultPrevented: false, target: null } as unknown as KeyboardEvent;
+        const commandId = shortcutHandler.resolve(chord);
+        if (commandId && options.controlCommand(event, commandId, control as HTMLElement)) {
+          event.preventDefault();
+          return;
+        }
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -856,6 +874,10 @@ export function installPluginPanelInputFocus(
       return;
     }
     const commandId = besideControl ? besideCommand : shortcutHandler.resolve(event);
+    if (options.keepsKey?.(event, commandId)) {
+      if (reload) event.preventDefault();
+      return;
+    }
     if (commandId && commandId !== "document.closeTab" && !commandId.startsWith("document.closeTab.")) {
       event.preventDefault();
       if (shortcuts) shortcuts.forward(commandId);

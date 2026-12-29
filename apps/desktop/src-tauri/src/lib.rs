@@ -9,6 +9,7 @@ mod appimage_single_instance;
 mod assistant_mcp;
 mod canvas_context_menu;
 mod canvas_occlusion;
+mod clipboard_files;
 mod clipboard_formats;
 mod clipboard_images;
 mod clipboard_limits;
@@ -55,6 +56,7 @@ mod panel_window_controls;
 mod panel_window_frame;
 mod panel_window_shape;
 mod perf_log;
+mod plugin_overlay_window;
 mod plugin_package;
 #[cfg(test)]
 mod plugin_panel_acl_tests;
@@ -1397,6 +1399,9 @@ struct ToolsetLayoutState {
     main_window: Option<MainWindowGeometry>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     plugin_panels: HashMap<String, panel_window_frame::Frame>,
+    /// Plugin overlay (chat) windows, keyed by window id (`v1o…`, plugin_overlay_window.rs).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    plugin_overlays: HashMap<String, panel_window_frame::Frame>,
     /// Linux: the palette page zoom last learned (resizable_toolset_zoom::PersistedPageZoom).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     palette_page_zoom: Option<resizable_toolset_zoom::PersistedPageZoom>,
@@ -1409,6 +1414,7 @@ impl Default for ToolsetLayoutState {
             toolsets: HashMap::new(),
             main_window: None,
             plugin_panels: HashMap::new(),
+            plugin_overlays: HashMap::new(),
             palette_page_zoom: None,
         }
     }
@@ -1617,6 +1623,8 @@ pub fn run() {
             }
             if webview.label() == MAIN_WINDOW_LABEL && matches!(payload.event(), PageLoadEvent::Started) {
                 webview.state::<app_handoff::State>().discard_menu_invocations(false);
+                // Overlay windows belong to the page that opened them.
+                plugin_overlay_window::hide_all_for_document_load(webview.app_handle());
             }
             if is_input_focus_window_label(webview.label())
                 && matches!(payload.event(), PageLoadEvent::Started)
@@ -1750,6 +1758,15 @@ pub fn run() {
                 return;
             }
 
+            // Files dragged onto or dropped on a plugin's chat window: their paths and the drag's
+            // phase go to the document window with this window's label, never to the chat's page
+            // (file_drop.rs). tauri-plugin-fs has already added the paths to its scope.
+            if let WindowEvent::DragDrop(drag) = event {
+                if is_plugin_overlay_window_label(window.label()) {
+                    file_drop::on_chat_drag(window, drag);
+                }
+            }
+
             if window.label().starts_with("toolset-popover-")
                 && matches!(event, WindowEvent::Destroyed)
             {
@@ -1778,6 +1795,16 @@ pub fn run() {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .closed(window.label());
+            }
+            // A chat window's native close is a new request for it: no pending first reveal,
+            // deferred open or restore shows it again.
+            if is_plugin_overlay_window_label(window.label())
+                && matches!(
+                    event,
+                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                )
+            {
+                plugin_overlay_window::forget(window.label());
             }
 
             #[cfg(target_os = "linux")]
@@ -2095,6 +2122,7 @@ pub fn run() {
             set_plugin_panel_full_size,
             panel_window_controls::hide_plugin_panel_window,
             panel_window_controls::hide_plugin_panel_from_main,
+            plugin_overlay_window::open_plugin_overlay_window,
             register_plugin_panel_input_focus,
             set_plugin_panel_input_focus,
             open_toolset_popover,
@@ -2122,6 +2150,8 @@ pub fn run() {
             set_palette_command_hit_boxes,
             sync_plugin_menu_items,
             read_clipboard_payload,
+            clipboard_files::read_clipboard_file_paths,
+            clipboard_files::grant_clipboard_files,
             write_clipboard_items,
             replace_clipboard_copy,
             write_clipboard_text_items,
@@ -3461,6 +3491,16 @@ fn restore_utility_labels<R: Runtime>(
             continue;
         };
         if window.is_minimized().unwrap_or(true) {
+            continue;
+        }
+        if plugin_overlay_window::restore_leaves_to_first_reveal(
+            &label,
+            first_paint::waiting_for(&label),
+        ) {
+            UTILITY_SUSPENSION
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .restored(&label);
             continue;
         }
         if let Some(toolset_id) = toolset_id_for_window_label(app, &label) {
@@ -5253,6 +5293,7 @@ struct OpenPluginPanelRequest {
     height: Option<f64>,
     /// Legacy reveal hint from the host. Opening a panel never grants keyboard focus;
     /// only a native pointer activation may grant it, independently of report updates.
+    /// A chat window (`PluginPanelWindowKind::Chat`) reads it: focus asked for at open.
     #[serde(default, rename = "focus")]
     _focus: bool,
     /// Where the window opens before it has a saved place (`firstPlacement` in panelBridge.ts).
@@ -5262,6 +5303,13 @@ struct OpenPluginPanelRequest {
     /// Sent with `first_placement`: where the document window's page has its bars.
     #[serde(default)]
     first_placement_bars: Option<PanelPageBars>,
+    /// Set only by Rust: a panel request from the page is always a report window.
+    #[serde(skip)]
+    kind: PluginPanelWindowKind,
+    /// Set only by Rust: a chat window's open, its id in `plugin_overlay_window::Requests`. It acts
+    /// only while it is the latest request for its label. Unused (0) for a report window.
+    #[serde(skip)]
+    overlay_request: u64,
 }
 
 /// The document window's page in CSS pixels (`firstPlacementBars` in panelBridge.ts): how far down
@@ -5280,6 +5328,63 @@ struct PanelPageBars {
 enum PanelFirstPlacement {
     /// Beside the document window, or in the corner of it the floating palettes cover least.
     BesideMain,
+}
+
+impl OpenPluginPanelRequest {
+    /// A plugin's open canvas overlay (plugin_overlay_window.rs). `window_id` is the label after
+    /// `plugin-panel-`; its size comes from the overlay's own remembered frame.
+    fn overlay(window_id: String, title: String, focus: bool, request: u64) -> Self {
+        Self {
+            panel_id: window_id,
+            title,
+            width: None,
+            height: None,
+            _focus: focus,
+            first_placement: None,
+            first_placement_bars: None,
+            kind: PluginPanelWindowKind::Chat,
+            overlay_request: request,
+        }
+    }
+}
+
+/// The two windows `build_or_show_plugin_panel` builds. They share the builder, the document
+/// ownership, the suspension, occlusion, close handling and stacking; they differ in focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PluginPanelWindowKind {
+    /// A plugin report or analysis window: non-activating, keyboard only through the panel lease.
+    #[default]
+    Report,
+    /// A plugin's open canvas overlay: an ordinary key window, never in the lease.
+    Chat,
+}
+
+impl PluginPanelWindowKind {
+    fn focusable(self) -> bool {
+        matches!(self, Self::Chat)
+    }
+
+    /// A chat window has no minimize or maximize capability: Windows minimized or maximized it on
+    /// Win+Down and Win+Up and it did not come back. Only the caption buttons' styles go (Windows
+    /// `WS_MINIMIZEBOX` and `WS_MAXIMIZEBOX`, macOS `Miniaturizable` and the zoom button); the resize
+    /// edges come from `resizable(true)` (Windows `WS_SIZEBOX`, macOS `Resizable`), and GTK ignores
+    /// both. A report window keeps them as before.
+    fn minimizable_and_maximizable(self) -> bool {
+        matches!(self, Self::Report)
+    }
+
+    fn min_size(self) -> (f64, f64) {
+        match self {
+            Self::Report => (
+                panel_window_frame::MIN_WIDTH,
+                panel_window_frame::MIN_HEIGHT,
+            ),
+            Self::Chat => (
+                panel_window_frame::OVERLAY_MIN_WIDTH,
+                panel_window_frame::OVERLAY_MIN_HEIGHT,
+            ),
+        }
+    }
 }
 
 /// The native window label for a panel id. Must be injective: `panel.a-b.c` and `panel.a.b-c` are
@@ -5323,7 +5428,7 @@ fn authenticated_plugin_panel_action(
     label: &str,
     request: PluginPanelActionForwardRequest,
 ) -> Result<serde_json::Value, String> {
-    if !is_plugin_panel_window_label(label) {
+    if !is_plugin_panel_window_label(label) || is_plugin_overlay_window_label(label) {
         return Err("Only a ChemDraft panel window may forward panel actions.".into());
     }
     Ok(serde_json::json!({
@@ -5417,7 +5522,19 @@ fn validate_plugin_panel_event(
     if !is_plugin_panel_window_label(label) {
         return Err("Only a ChemDraft panel window may forward panel events.".into());
     }
+    let overlay = is_plugin_overlay_window_label(label);
     match event {
+        // A chat window's actions and its "send me everything" (overlayWindowBridge.ts): only a chat window
+        // sends them, with its stamped label, and the document compares that label with the overlay's.
+        PLUGIN_OVERLAY_ACTION_EVENT | PLUGIN_OVERLAY_SYNC_EVENT
+            if overlay && payload.is_object() =>
+        {
+            Ok(())
+        }
+        // The shortcut bridge is shared; every panel event below is a panel's own.
+        "chemdraft://toolset-command-specs-request" if payload == &serde_json::json!({}) => Ok(()),
+        "chemdraft://plugin-panel-shortcut" => PluginPanelShortcut::parse(payload).map(|_| ()),
+        _ if overlay => Err("This event cannot be forwarded by an overlay window.".into()),
         "chemdraft://plugin-panel-request"
         | "chemdraft://plugin-panel-rerun"
         | "chemdraft://plugin-panel-closed" => {
@@ -5436,8 +5553,6 @@ fn validate_plugin_panel_event(
         {
             Ok(())
         }
-        "chemdraft://toolset-command-specs-request" if payload == &serde_json::json!({}) => Ok(()),
-        "chemdraft://plugin-panel-shortcut" => PluginPanelShortcut::parse(payload).map(|_| ()),
         _ => Err("This event cannot be forwarded by a panel window.".into()),
     }
 }
@@ -5448,9 +5563,13 @@ fn authenticated_plugin_panel_event(
     mut payload: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     validate_plugin_panel_event(label, event, &payload)?;
-    if event == "chemdraft://analysis-window-action"
-        || event == "chemdraft://workshop3d-panel-action"
-    {
+    if matches!(
+        event,
+        "chemdraft://analysis-window-action"
+            | "chemdraft://workshop3d-panel-action"
+            | PLUGIN_OVERLAY_ACTION_EVENT
+            | PLUGIN_OVERLAY_SYNC_EVENT
+    ) {
         payload["sourceLabel"] = serde_json::Value::String(label.into());
     }
     Ok(payload)
@@ -5498,7 +5617,8 @@ fn validate_plugin_panel_focus_caller(label: &str) -> Result<(), String> {
 }
 
 fn is_input_focus_window_label(label: &str) -> bool {
-    is_plugin_panel_window_label(label)
+    // A chat window is an ordinary key window: no lease, no non-activating focus hooks.
+    (is_plugin_panel_window_label(label) && !is_plugin_overlay_window_label(label))
         || label.strip_prefix("toolset-").is_some_and(|suffix| {
             // Popovers share a window between command flyouts and editable colour fields.
             !suffix.is_empty() && suffix != "tooltip" && suffix != "popover" && suffix != "popover-"
@@ -5509,6 +5629,46 @@ fn is_input_focus_window_label(label: &str) -> bool {
 fn register_plugin_panel_input_focus(window: tauri::WebviewWindow) -> Result<String, String> {
     validate_plugin_panel_focus_caller(window.label())?;
     Ok(panel_window::page_token(&window))
+}
+
+/// Main thread. Makes `window` the key window (macOS) or the active window (Windows) only while
+/// ChemDraft is already the active application; returns whether it did. Never activates ChemDraft
+/// over another program: an exposed click or a delayed request after the user switched away does
+/// nothing. Shared by a palette's input lease and a chat window's focused open
+/// (plugin_overlay_window.rs). `non_pointer_request` is a request no pointer press started (Windows
+/// clears the command-press guard for it); macOS ignores it.
+#[cfg(target_os = "macos")]
+fn make_key_if_app_active<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    non_pointer_request: bool,
+) -> Result<bool, String> {
+    let _ = non_pointer_request;
+    let marker = MainThreadMarker::new().ok_or("Panel focus requires the main thread.")?;
+    if !objc2_app_kit::NSApplication::sharedApplication(marker).isActive() {
+        return Ok(false);
+    }
+    window
+        .set_focusable(true)
+        .map_err(|error| error.to_string())?;
+    let pointer = window.ns_window().map_err(|error| error.to_string())? as *mut NSWindow;
+    let native = unsafe { pointer.as_ref() }
+        .ok_or_else(|| "Could not access native ChemDraft panel window.".to_string())?;
+    // Tao's set_focus activates NSApplication even for a NonactivatingPanel. Only make this window
+    // key: an exposed input click or delayed IPC must never activate ChemDraft after the user has
+    // switched to another application.
+    native.makeKeyWindow();
+    Ok(true)
+}
+
+/// See the macOS version. Never Tao's force_window_active (including its synthetic Alt fallback):
+/// `focus_if_app_active` uses SetActiveWindow, only while the foreground window is ChemDraft's.
+#[cfg(windows)]
+fn make_key_if_app_active<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    non_pointer_request: bool,
+) -> Result<bool, String> {
+    let hwnd = window.hwnd().map_err(|error| error.to_string())?.0;
+    Ok(panel_window::focus_if_app_active(hwnd, non_pointer_request))
 }
 
 // Keep the existing flat IPC payload compatible.
@@ -5603,34 +5763,19 @@ async fn set_plugin_panel_input_focus(
                     #[cfg(target_os = "macos")]
                     {
                         // makeKeyWindow must not lend a background app a persistent lease.
-                        let marker = MainThreadMarker::new()
-                            .ok_or("Panel focus requires the main thread.")?;
-                        if !objc2_app_kit::NSApplication::sharedApplication(marker).isActive() {
+                        if !make_key_if_app_active(&target, pointer_before.is_none())? {
                             return Ok(false);
                         }
-                        target
-                            .set_focusable(true)
-                            .map_err(|error| error.to_string())?;
-                        let pointer =
-                            target.ns_window().map_err(|error| error.to_string())? as *mut NSWindow;
-                        let panel = unsafe { pointer.as_ref() }.ok_or_else(|| {
-                            "Could not access native ChemDraft panel window.".to_string()
-                        })?;
-                        // Tao's set_focus activates NSApplication even for a NonactivatingPanel.
-                        // Only make this panel key: an exposed input click or delayed IPC must never
-                        // activate ChemDraft after the user has switched to another application.
-                        panel.makeKeyWindow();
                     }
                     #[cfg(windows)]
                     {
-                        // Never use Tao's force_window_active (including its synthetic Alt fallback).
                         // Keep NOACTIVATE throughout the lease and drop delayed background requests.
                         let hwnd = target.hwnd().map_err(|error| error.to_string())?.0;
                         let already_active = unsafe {
                             windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
                                 == hwnd
                         };
-                        if !panel_window::focus_if_app_active(hwnd, pointer_before.is_none()) {
+                        if !make_key_if_app_active(&target, pointer_before.is_none())? {
                             return Ok(false);
                         }
                         // A native colour popup may have opened during the click default before
@@ -5820,6 +5965,26 @@ fn plugin_panel_identity_window_label(plugin_id: &str, panel_id: &str) -> String
 fn is_plugin_panel_window_label(label: &str) -> bool {
     label.len() > PLUGIN_PANEL_WINDOW_LABEL_PREFIX.len()
         && label.starts_with(PLUGIN_PANEL_WINDOW_LABEL_PREFIX)
+}
+
+/// A plugin's open canvas overlay window (plugin_overlay_window.rs): a plugin panel label, so it
+/// joins every panel list, but an ordinary key window. The one test for the places where a chat
+/// window differs from a panel: focus (creation, reveal, the lease, page load, macOS
+/// nonactivation, Windows NOACTIVATE) and its own remembered frame.
+fn is_plugin_overlay_window_label(label: &str) -> bool {
+    label.len() > plugin_overlay_window::LABEL_PREFIX.len()
+        && label.starts_with(plugin_overlay_window::LABEL_PREFIX)
+}
+
+/// A panel id whose label would be a chat window's is refused: only Rust makes those labels.
+fn refuse_overlay_panel_id(panel_id: &str) -> Result<(), String> {
+    if is_plugin_overlay_window_label(&plugin_panel_window_label(panel_id)) {
+        Err(format!(
+            "Plugin panel id \"{panel_id}\" is reserved for overlay windows."
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// AppKit children inherit the document's level and deactivate visibility. Dialogs need the
@@ -6131,6 +6296,114 @@ mod plugin_panel_label_tests {
         publication.event = "chemdraft://analysis-window-snapshot".into();
         publication.target_label = "main".into();
         assert!(plugin_panel_publication_script("main", &publication, &state).is_err());
+    }
+
+    #[test]
+    fn plugin_overlay_events_belong_to_chat_windows_only() {
+        use super::{
+            authenticated_plugin_panel_action, authenticated_plugin_panel_event,
+            plugin_panel_publication_script, validate_plugin_panel_event,
+            PluginPanelActionForwardRequest, PluginPanelPublication,
+        };
+        let chat = super::plugin_overlay_window::window_label("a", "chat").unwrap();
+        let other_chat = super::plugin_overlay_window::window_label("b", "chat").unwrap();
+        let panel = plugin_panel_window_label("v1x61x62");
+        let action = serde_json::json!({"pluginId": "a", "overlayId": "chat", "id": "1"});
+        let identity = serde_json::json!({"pluginId": "a", "panelId": "b"});
+        // Chat → document: a chat window's two events, stamped with its own label.
+        for event in [
+            "chemdraft://plugin-overlay-action",
+            "chemdraft://plugin-overlay-sync",
+        ] {
+            let stamped = authenticated_plugin_panel_event(&chat, event, action.clone()).unwrap();
+            assert_eq!(stamped["sourceLabel"], chat.as_str());
+            let mut forged = action.clone();
+            forged["sourceLabel"] = other_chat.clone().into();
+            let stamped = authenticated_plugin_panel_event(&chat, event, forged).unwrap();
+            assert_eq!(stamped["sourceLabel"], chat.as_str());
+            assert!(validate_plugin_panel_event(&chat, event, &serde_json::json!("x")).is_err());
+            // A panel, the document or a palette may not send them.
+            for label in [panel.as_str(), "main", "toolset-core-main"] {
+                assert!(validate_plugin_panel_event(label, event, &action).is_err());
+            }
+        }
+        // A chat window may not use the panel events, but shares the shortcut bridge.
+        for event in [
+            "chemdraft://plugin-panel-request",
+            "chemdraft://plugin-panel-rerun",
+            "chemdraft://plugin-panel-closed",
+            "chemdraft://analysis-window-action",
+            "chemdraft://plugin-panel-action",
+        ] {
+            assert!(validate_plugin_panel_event(&chat, event, &identity).is_err());
+        }
+        // Nor the 3D Workshop panel's two events, even with payloads its own window may send.
+        for (event, payload) in [
+            (
+                "chemdraft://workshop3d-panel-action",
+                serde_json::json!({"kind": "size", "size": 1.5, "tabId": "tab", "moleculeId": "m"}),
+            ),
+            (
+                "chemdraft://workshop3d-panel-request",
+                serde_json::json!({"after": 17}),
+            ),
+        ] {
+            assert!(validate_plugin_panel_event(&chat, event, &payload).is_err());
+            assert!(authenticated_plugin_panel_event(&chat, event, payload).is_err());
+        }
+        assert!(validate_plugin_panel_event(
+            &chat,
+            "chemdraft://plugin-panel-shortcut",
+            &serde_json::json!({"commandId": "edit.undo"})
+        )
+        .is_ok());
+        assert!(validate_plugin_panel_event(
+            &chat,
+            "chemdraft://toolset-command-specs-request",
+            &serde_json::json!({})
+        )
+        .is_ok());
+        let request = PluginPanelActionForwardRequest {
+            id: "1".into(),
+            request: serde_json::json!({"panelId": "p"}),
+        };
+        assert!(authenticated_plugin_panel_action(&chat, request).is_err());
+        // Document → chat: only the overlay's two events, only into a chat window.
+        let state = std::sync::Mutex::new(super::utility_suspension::UtilitySuspension::default());
+        let publication = |target: &str, event: &str| PluginPanelPublication {
+            target_label: target.into(),
+            event: event.into(),
+            payload: serde_json::json!({}),
+        };
+        for event in [
+            "chemdraft://plugin-overlay-state",
+            "chemdraft://plugin-overlay-result",
+        ] {
+            assert!(
+                plugin_panel_publication_script("main", &publication(&chat, event), &state).is_ok()
+            );
+            assert!(
+                plugin_panel_publication_script("main", &publication(&panel, event), &state)
+                    .is_err()
+            );
+            assert!(plugin_panel_publication_script(
+                &chat,
+                &publication(&other_chat, event),
+                &state
+            )
+            .is_err());
+        }
+        for event in [
+            "chemdraft://plugin-panel-report",
+            "chemdraft://plugin-panel-action-result",
+            "chemdraft://analysis-window-snapshot",
+            "chemdraft://workshop3d-panel-snapshot",
+        ] {
+            assert!(
+                plugin_panel_publication_script("main", &publication(&chat, event), &state)
+                    .is_err()
+            );
+        }
     }
 
     #[test]
@@ -6690,6 +6963,13 @@ mod plugin_panel_label_tests {
     }
 }
 
+/// Document → chat window (private publications) and chat window → document (`plugin_panel_event_forward`).
+/// Mirrors `overlayWindowBridge.ts`.
+const PLUGIN_OVERLAY_STATE_EVENT: &str = "chemdraft://plugin-overlay-state";
+const PLUGIN_OVERLAY_RESULT_EVENT: &str = "chemdraft://plugin-overlay-result";
+const PLUGIN_OVERLAY_ACTION_EVENT: &str = "chemdraft://plugin-overlay-action";
+const PLUGIN_OVERLAY_SYNC_EVENT: &str = "chemdraft://plugin-overlay-sync";
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PluginPanelPublication {
@@ -6706,7 +6986,11 @@ fn plugin_panel_publication_script(
     if source != MAIN_WINDOW_LABEL || !is_plugin_panel_window_label(&publication.target_label) {
         return Err("Only the document window may publish to a panel.".into());
     }
+    let overlay = is_plugin_overlay_window_label(&publication.target_label);
     match publication.event.as_str() {
+        // A chat window takes its own two events only, and a panel never takes them.
+        PLUGIN_OVERLAY_STATE_EVENT | PLUGIN_OVERLAY_RESULT_EVENT if overlay => {}
+        _ if overlay => return Err("This event cannot be published to an overlay window.".into()),
         "chemdraft://plugin-panel-report"
         | "chemdraft://plugin-panel-report-cleared"
         | "chemdraft://plugin-panel-staleness"
@@ -6753,6 +7037,7 @@ async fn open_plugin_panel_window(
     if !is_valid_plugin_storage_id(&request.panel_id) {
         return Err(format!("Invalid plugin panel id \"{}\".", request.panel_id));
     }
+    refuse_overlay_panel_id(&request.panel_id)?;
 
     let _creation = lock_window_creation()?;
     dispatch_plugin_panel_open(
@@ -6892,6 +7177,12 @@ fn build_or_show_plugin_panel<R: Runtime>(
     }
     let label = plugin_panel_window_label(&request.panel_id);
     if let Some(window) = app.get_webview_window(&label) {
+        if request.kind == PluginPanelWindowKind::Chat {
+            let target = window.clone();
+            return run_on_main_thread_blocking(&window, move || {
+                plugin_overlay_window::reopen(&target, &request, restoring)
+            })?;
+        }
         if restoring {
             let target = window.clone();
             return run_on_main_thread_blocking(&window, move || {
@@ -6906,35 +7197,56 @@ fn build_or_show_plugin_panel<R: Runtime>(
             reveal_plugin_panel(&target)
         })?;
     }
+    // A chat open that a later request (a hide, a close, a document load, a newer open) superseded
+    // builds nothing.
+    if request.kind == PluginPanelWindowKind::Chat
+        && !plugin_overlay_window::take_over(&request, restoring)
+    {
+        return Ok(());
+    }
 
-    let saved = load_toolset_layout_state(app)
-        .plugin_panels
-        .get(&request.panel_id)
-        .cloned();
-    let (width, height, placement) = plugin_panel_initial_geometry(app, &request, saved);
+    let layout = load_toolset_layout_state(app);
+    let (width, height, placement) = match request.kind {
+        PluginPanelWindowKind::Report => plugin_panel_initial_geometry(
+            app,
+            &request,
+            layout.plugin_panels.get(&request.panel_id).cloned(),
+        ),
+        PluginPanelWindowKind::Chat => plugin_overlay_window::initial_geometry(
+            app,
+            layout.plugin_overlays.get(&request.panel_id).cloned(),
+        ),
+    };
+    let route = match request.kind {
+        PluginPanelWindowKind::Report => {
+            format!("/?window=pluginPanel&panelId={}", request.panel_id)
+        }
+        PluginPanelWindowKind::Chat => format!(
+            "{}&windowId={}",
+            plugin_overlay_window::ROUTE,
+            request.panel_id
+        ),
+    };
+    let (min_width, min_height) = request.kind.min_size();
     // `.parent` is an owner window on Windows (no taskbar entry, stays above the document), the
     // same relationship utility_window_builder gives the palettes.
-    let mut builder = WebviewWindowBuilder::new(
-        app,
-        &label,
-        WebviewUrl::App(format!("/?window=pluginPanel&panelId={}", request.panel_id).into()),
-    )
-    .title(format!("ChemDraft {}", request.title))
-    .inner_size(width, height)
-    .min_inner_size(
-        panel_window_frame::MIN_WIDTH,
-        panel_window_frame::MIN_HEIGHT,
-    )
-    .accept_first_mouse(true)
-    .focusable(false)
-    // Windows uses this creation trait for EVERY later show, not just the initial reveal.
-    .focused(false)
-    .visible(false)
-    .resizable(true)
-    .decorations(false)
-    // Overlapping panels need a visible edge, matching the palette popover's native shadow.
-    .shadow(true)
-    .skip_taskbar(true);
+    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(route.into()))
+        .title(format!("ChemDraft {}", request.title))
+        .inner_size(width, height)
+        .min_inner_size(min_width, min_height)
+        .accept_first_mouse(true)
+        // A report takes the keyboard only through the panel lease; a chat window is a key window.
+        .focusable(request.kind.focusable())
+        // Windows uses this creation trait for EVERY later show, not just the initial reveal.
+        .focused(false)
+        .visible(false)
+        .resizable(true)
+        .minimizable(request.kind.minimizable_and_maximizable())
+        .maximizable(request.kind.minimizable_and_maximizable())
+        .decorations(false)
+        // Overlapping panels need a visible edge, matching the palette popover's native shadow.
+        .shadow(true)
+        .skip_taskbar(true);
     if let Some(script) = plugin_panel_page_initialization_script(cfg!(target_os = "macos")) {
         builder = builder.initialization_script(script);
     }
@@ -6951,6 +7263,7 @@ fn build_or_show_plugin_panel<R: Runtime>(
     });
     disable_default_context_menus(&window);
     let target = window.clone();
+    let kind = request.kind;
     let installed = run_on_main_thread_blocking(&window, move || {
         #[cfg(target_os = "macos")]
         {
@@ -6967,7 +7280,10 @@ fn build_or_show_plugin_panel<R: Runtime>(
             let webview: &tauri::Webview<R> = target.as_ref();
             panel_full_size::apply(&webview.window(), placement, "initial panel placement")?;
         }
-        panel_window::install_resize_hit_test(&target)
+        match kind {
+            PluginPanelWindowKind::Report => panel_window::install_resize_hit_test(&target),
+            PluginPanelWindowKind::Chat => panel_window::install_resize_border(&target),
+        }
     })
     .and_then(|result| result);
     panel_window::finish_installation(installed, || {
@@ -6976,7 +7292,12 @@ fn build_or_show_plugin_panel<R: Runtime>(
 
     let target = window.clone();
     run_on_main_thread_blocking(&window, move || {
-        if restoring {
+        if request.kind == PluginPanelWindowKind::Chat {
+            // Every first open, deferred (`restoring`) or not, is shown after its page's first
+            // paint (or the fallback), never blank; a deferred one without focus.
+            plugin_overlay_window::arm_first_reveal(&target, request);
+            Ok(())
+        } else if restoring {
             // Linux: a panel asked for during a native prompt is built only after the restore pass
             // has restacked the windows it showed, and a reveal asked for during a prompt joins at
             // the top of the stack. Raise it as the pass raised them (queued later, so it ends
@@ -7019,9 +7340,12 @@ fn reveal_plugin_panel<R: Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(
             panel_window::linux::map_without_activation(&native);
         }
         window.show().map_err(|error| error.to_string())?;
-        window
-            .set_focusable(false)
-            .map_err(|error| error.to_string())?;
+        // A chat window stays a key window; it never shows activated (focused(false) above).
+        if !is_plugin_overlay_window_label(window.label()) {
+            window
+                .set_focusable(false)
+                .map_err(|error| error.to_string())?;
+        }
     }
     // A panel hidden by its close comes back at its OLD z-order slot (SW_SHOWNOACTIVATE), under a
     // palette clicked since (ledger reshown-dialog-under-main-toolbar). Every explicit open raises
@@ -7044,10 +7368,16 @@ fn recover_hidden_plugin_panel_frame<R: Runtime>(
     let webview: &tauri::Webview<R> = target.as_ref();
     let window = webview.window();
     let live = current_plugin_panel_geometry(&window);
+    let overlay = is_plugin_overlay_window_label(target.label());
     let placement = panel_window_frame::Frame::hidden_reopen(
         live.as_ref(),
         &plugin_panel_monitors(app),
         || {
+            if overlay {
+                // A chat window keeps its size and goes back to its first placement.
+                let size = panel_window_frame::overlay_size(live.as_ref());
+                return plugin_overlay_window::fallback_placement(app, size);
+            }
             let (width, height) = match request {
                 Some(request) => panel_window_frame::default_size(request.width, request.height),
                 None => live.as_ref().map_or_else(
@@ -7664,7 +7994,7 @@ fn configure_analysis_window_on_main_thread<R: Runtime>(
 
 #[cfg(target_os = "macos")]
 fn configure_analysis_window_traits<R: Runtime>(
-    _window: &tauri::WebviewWindow<R>,
+    window: &tauri::WebviewWindow<R>,
     ns_window: &NSWindow,
 ) -> Result<(), String> {
     // Normal level + a native parent keeps this movable/resizable, non-activating panel with its
@@ -7673,6 +8003,11 @@ fn configure_analysis_window_traits<R: Runtime>(
     ns_window.setHidesOnDeactivate(false);
     ns_window.setCanHide(true);
     ns_window.setIgnoresMouseEvents(false);
+    // A chat window is an ordinary key window: never made non-activating.
+    if is_plugin_overlay_window_label(window.label()) {
+        ns_window.setAcceptsMouseMovedEvents(true);
+        return Ok(());
+    }
     // Resizable is already set by the builder. Even an unchanged style setter can rebuild
     // the content hierarchy, so configure only the missing nonactivation bit, once.
     panel_window::configure_macos_style(ns_window.styleMask(), |style| {
@@ -10984,7 +11319,7 @@ fn engine3d_status(diagnostic: Option<String>) -> Engine3dStatus {
     }
     let target_triple = engine3d_target_triple();
     Engine3dStatus {
-        available: engine3d_rules::interactive3d_available_for_target(target_triple),
+        available: true,
         protocol_version: ENGINE3D_PROTOCOL_VERSION,
         target_triple: target_triple.to_string(),
         log_enabled: engine3d_log_enabled(),
@@ -16089,8 +16424,13 @@ fn save_plugin_panel_frame<R: Runtime>(
         return Ok(());
     };
     let id = id.replace(':', ".");
+    let overlay = is_plugin_overlay_window_label(window.label());
     update_toolset_layout_state(window.app_handle(), move |layout| {
-        layout.plugin_panels.insert(id, frame);
+        if overlay {
+            layout.plugin_overlays.insert(id, frame);
+        } else {
+            layout.plugin_panels.insert(id, frame);
+        }
     })
 }
 
@@ -22542,6 +22882,7 @@ mod tests {
             version: 1,
             toolsets: HashMap::new(),
             plugin_panels: HashMap::new(),
+            plugin_overlays: HashMap::new(),
             main_window: Some(MainWindowGeometry {
                 x: 12.0,
                 y: 34.0,

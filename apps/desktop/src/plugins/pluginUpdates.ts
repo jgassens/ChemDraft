@@ -54,6 +54,13 @@ export interface OfficialPluginCatalogEntry {
  */
 export const OFFICIAL_PLUGIN_CATALOG: readonly OfficialPluginCatalogEntry[] = [
   {
+    pluginId: "org.chemdraft.assistant",
+    displayName: "ChemDraft Assistant",
+    description: "Ask in plain words to draw and edit on the page. It uses Claude Code or Codex with your own account.",
+    repository: "jgassens/ChemDraft-Assistant-Releases",
+    assetStem: "chemdraft-assistant"
+  },
+  {
     pluginId: "org.chemdraft.naming.orthonym",
     displayName: "Name from Structure (Orthonym)",
     description: "Name the selected structure. Every name shown was read back by OPSIN as exactly the drawn structure. Installing it also downloads a local naming engine (about 100 MB).",

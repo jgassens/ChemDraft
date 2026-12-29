@@ -451,10 +451,9 @@ its painted, rotated bounds.
 
 - On every build, 3D Workshop is in the Structure menu, both toolbars, Customize Toolbars, the Main
   toolbar's Customize gallery and the palette flyouts. Open it on a selected molecule: the drawing
-  grows into a model on the page, which turns, moves and resizes. This includes the browser build and
-  aarch64 Linux. A saved toolbar layout keeps the same `structure.openInteractive3d` button.
-- On macOS, Windows and x86_64 Linux, dragging an atom pulls it with the built-in WebAssembly
-  module's UFF. On aarch64 Linux or in a browser without the engine, the model still turns, moves and
+  grows into a model on the page, which turns, moves and resizes. This includes the browser build. A saved toolbar layout keeps the same `structure.openInteractive3d` button.
+- On macOS, Windows and Linux (aarch64 too, as on x86_64), dragging an atom pulls it with the built-in
+  WebAssembly module's UFF. In a browser without the engine, the model still turns, moves and
   resizes; an atom press explains that pulling is unavailable instead. Spin 3D keeps its own behavior.
 - Select a second molecule with a stored model: the first becomes the page's still picture and only
   the selected one is live. Check 2D, 3D and Both in the molecule context menu, and Make a new 3D
@@ -860,6 +859,21 @@ and Windows x64 (WebView2). Record the build, platform, probe results and any er
   Verify that its commands and listener disappear. Switch tabs and re-enable the probe. Verify
   that **Probe: Print active-document events** shows a fresh worker log. With a host-authorized
   client, verify separately that subsequent calls to the original session fail.
+- Tidying tools (API 0.1.33, on macOS, Windows and Linux): through a limited session with
+  `move_objects` and `rotate_objects`, move a molecule carrying a charge and a lone pair by
+  `to.by` `{dx: 96, dy: 0}`. It moves one inch right, the marks come along, no page prompt appears and
+  one Undo restores it. Turn an unsymmetrical molecule by 30 degrees: it turns clockwise on the
+  screen. Each of these must be refused with a sentence and leave the document unchanged: a move past
+  the page edge (the sentence gives how far it can go), a turn of 0.01 degrees, moving or turning a
+  polymer (with or without its brackets), moving only one of its brackets, moving or turning another
+  molecule into them, moving one end of a curved arrow's
+  targets, turning a molecule a curved arrow points at, and moving or turning one of two molecules
+  joined by a reaction arrow attached to their atoms. Restyling a polymer still works. Select an ion and
+  its plain brackets and move them by one `to.by`: all three move together. With a polymer and a stray or
+  unfinished bracket pair elsewhere on the page, restyling and moving an ordinary molecule away from them
+  still work. Tilt a molecule with its 3D-tilt handle,
+  then move and turn it through the session: both succeed, and tilting it back flat gives the drawing
+  from before the tilt.
 
 Plugin panel shape: on macOS, confirm rounded corners with one thin border and no light or dark
 slivers. After resizing from every edge and corner, using Full size and back, closing and reopening,
@@ -1113,7 +1127,10 @@ it and turning as the bond swings to its other side (the overlay opens on the co
 not the drawing's layout); SVG and PDF export matching the canvas; the label editor still opening
 centered on the atom.
 
-## External tools (macOS and Windows)
+## External tools (macOS, Windows and Linux x64)
+
+Linux x64 covers both the `.deb` and AppImage; neither has yet been verified by hand on a real Linux
+computer.
 
 Install Claude Code and Codex from the dialog: confirm download progress, cancel part way through,
 then retry successfully. Confirm the consent dialog names Anthropic or OpenAI and says the page
@@ -1121,7 +1138,7 @@ leaves the computer. Probe must find Homebrew, npm, WinGet, and `~/.local/bin` i
 running a `.cmd` shim. Quit during a run and confirm no `claude`, `codex`, or `node` process
 remains. On Windows, confirm no console flash and that the Job Object kills child processes.
 
-Sign-in, on macOS and on Windows, for each of Claude Code and Codex, starting signed out:
+Sign-in, on macOS, Windows and Linux x64, for each of Claude Code and Codex, starting signed out:
 
 - Sign in from Setup: no Terminal or console window appears (on Windows not even a flash); the default
   browser opens on the publisher's own page. Finish there: Setup shows signed in within a few seconds,
@@ -1132,8 +1149,15 @@ Sign-in, on macOS and on Windows, for each of Claude Code and Codex, starting si
   signed in. Repeat by quitting ChemDraft during a sign-in, and by uninstalling the plugin.
 - Start a second sign-in while the first waits: the first ends, the second opens a new page, and Codex
   does not report its local port in use. Leave one waiting 10 minutes: it ends as timed out.
+- On Linux x64, repeat the sign-in, Stop and quit checks above for Claude Code and Codex with both
+  the `.deb` and AppImage. The browser stays open with all its windows after the sign-in ends, after
+  it is cancelled, and after ChemDraft quits;
+  repeat each ending once with the browser closed before the sign-in. During an AI run, log out of
+  the Linux session: after ChemDraft exits, no `claude` or `codex` process remains.
 - The Terminal fallback (Setup's code option, `terminal: true`): Terminal opens on macOS and a titled
-  console on Windows, running the program's own login; paste the code there. ChemDraft never asks for it.
+  console on Windows, running the program's own login; paste the code there. On Linux it is refused
+  with the command to run: open a terminal, run that command, then choose "Check again". ChemDraft
+  never asks for the code.
 - Claude Code with an API key: "Use an API account instead" opens the Anthropic Console in the browser, and
   Setup then reports signed in with `api_key`. With only an `apiKeyHelper` in `~/.claude/settings.json`,
   Setup stays signed out and says what to do; with a stored login as well, it reports signed in. With only
@@ -1159,11 +1183,31 @@ Sign-in, on macOS and on Windows, for each of Claude Code and Codex, starting si
 - Nowhere (Setup, plugin panels, the log, `~/Library/Logs` or `%LOCALAPPDATA%` logs) shows a sign-in
   address or code.
 
-## ChemDraft Assistant tools (macOS and Windows)
+## ChemDraft Assistant tools (macOS, Windows and Linux x64)
 
-On both platforms, stress the assistant's one-box controls:
+On each platform, stress the assistant's one-box controls:
 
 - Upgrade from a Codex installed by an older ChemDraft: Setup offers Update; it installs and works.
+- On macOS, Windows and Linux, with ChemDraft's own copy and again with your own copy of each program:
+  Claude Code offers Opus, Sonnet, Haiku and Fable; Codex offers its image-capable models, best first.
+  Change models in an existing conversation and confirm the next request uses the new model.
+- On Windows especially: open Setup and update or remove ChemDraft's own Codex at once, while its model list
+  may still be read; the update or removal succeeds and the next status lists Codex's models again.
+- With a user Codex newer than ChemDraft's pinned copy, send a request immediately after the first
+  status and then resume it: neither run reports an unknown feature flag. Repeat with the pinned copy
+  and confirm its requests still start. Update or remove the pinned copy while a status is reading its
+  feature list, then check that the next status and request succeed.
+- While a request waits for Codex's feature list (a slow first start), withdraw the plugin's permission or
+  start New chat: either takes effect at once, and the withdrawn request never starts. With a Codex newer than
+  the pinned copy whose `features list` fails (for example a wrapper script that exits with an error), a
+  request is refused with one sentence asking to send it again; it never starts with fewer features off.
+- With a Codex whose `features list` takes longer than 20 seconds but under 90 (for example a wrapper that
+  sleeps 30 seconds first), send a request: it is refused saying Codex is still starting up. Send it again
+  after the list finishes: it starts, and only one `features list` process ever ran. Replace the pinned copy
+  with a newer Codex within 30 seconds of a status and make its list fail: the request is refused, never
+  started with the pinned deny list.
+- Remove ChemDraft's own Codex and open Setup at once (a status during the removal): no `codex` process of
+  the removed copy appears, and on Windows the removal completes without a leftover folder.
 - With the Main palette docked at the drawing-area top, drag the chat's top edge and its whole
   header upward to the limit: the header stays at least 72 px below the drawing-area top. Shrink
   the window, quit/relaunch, and verify the saved height fits the current cap. Drag down to shrink;
@@ -1203,6 +1247,19 @@ On both platforms, stress the assistant's one-box controls:
   it. Edit > Undo with the focus on the page during a request behaves as before. Stop a request, or let a
   refusal put the draft back: Undo acts on that text, not the drawing. Compose with a Japanese IME in
   the box: Undo keys pressed while composing do not reach the drawing.
+- The two lists in the text box's row (with an Assistant that offers an effort list beside the AI list;
+  macOS, Windows and Linux): shrink the window to 320 px wide, choose Claude Code and "Extra high effort",
+  in light and dark appearance and again with larger text. +, both lists and Send (and Stop, while a
+  request runs) stay inside the box without overlapping; long names end in an ellipsis and the open lists
+  show them in full. Tab goes +, AI, effort, Send. Choosing an effort takes effect at once, is still shown
+  after reopening the window, cannot be changed while a request runs, and the next request uses it for
+  Claude Code and for Codex, up to "max". The empty text box still hands Cmd+Z (Ctrl+Z) to the drawing.
+  At the starting width (360 px) choose "Codex · GPT-6.1 Terra" and "Medium effort": both closed lists show
+  their whole name, what does not fit moves to a second line with Send (and Stop) at its right end, the text
+  box stays visible and usable at the smallest window and with larger text, and a wide window keeps one line.
+  Then attach several files, add one the plugin refuses, and shrink the window to 320 x 320 px with both lists
+  wrapped: the box grows with the second line, the text box and Send stay inside it and in the window, the chips
+  and the conversation give way and scroll, and nothing hangs over the notes or the hint.
 - The collapsed icon is half opaque until hovered or focused. Drag it, relaunch, and check that
   its position remains remembered and its hover/focus feedback still works.
 
@@ -1212,6 +1269,21 @@ the entire request; Redo restores exactly those objects and selection without st
 making another provider/tool call. Select one existing object, then ask to edit, restyle, move, and
 delete it: each is allowed; a request targeting an unselected object is refused. Repeat with nothing
 selected: insertions work, while edits, restyles, moves, and deletes are refused.
+
+With an Assistant built for API 0.1.33, let it draw and then run its layout-repair pass in a second limited
+session. Check that only the named repair tools are available, a charged molecule and its marks move together
+by the requested distance, and two molecules rotate about their own centres with wedges, E/Z geometry,
+isotopes and upright labels intact. Try a move or rotation into a stationary object and confirm it is refused
+by name. One Undo restores the exact page from before both sessions; an older Assistant has no repair tools.
+
+Ask for an esterification with the alcohol left out: the result warns which product atoms other than
+hydrogen have no drawn source. Writing a reagent on the arrow does not clear that warning; it only changes
+its last sentence to ask whether the arrow text supplies them. Only drawing the missing reactant clears it.
+A difference in hydrogen or charge alone warns only when nothing is written on the arrow. Ask for a Boc
+protection with Boc2O on the arrow: the warning comes, and the assistant leaves the drawing as it is and
+does not mention it. A retrosynthetic arrow speaks of the target and the precursors.
+Repeat with an ordinary coupling that omits by-products (no warning), then an unbalanced equilibrium and
+a resonance form with the wrong charge (both warn); every drawing still lands and remains editable.
 
 Ask to draw a methyl group (`CH3`), `Ph`, `Boc`, and `OTs`: each is one editable native molecule
 label, not a caption or placeholder. Compare rendering, formula and valence warnings with typing
@@ -1227,8 +1299,8 @@ molecule size and grows the page, with one Undo/Redo restoring page and objects 
 omits non-fitting items and their captions but keeps fitting ones; the assistant reports the refusal.
 Fitting calls never prompt. Esc or Cancel declines; Enlarge Page (Return where the platform makes
 it the default) enlarges, and one Undo reverses it. Closing the box must also decline; if the platform
-offers no close button, verify Esc instead. The native box is modal by design: its overlay Stop button cannot be clicked until
-the box closes. Cancel is the stop for that item. Immediately after answering, verify Stop can again
+offers no close button, verify Esc instead. The native box is modal by design: the chat's Stop button cannot be clicked until
+the box closes (on the desktop the chat window hides while the box is up). Cancel is the stop for that item. Immediately after answering, verify Stop can again
 cancel the remaining request and typing returns to the prompt.
 
 While an Assistant MCP session is open, use `lsof -iTCP -sTCP:LISTEN` on macOS or `netstat -ano` on
@@ -1236,14 +1308,187 @@ Windows to confirm the listener is on `127.0.0.1` only, never a LAN address. Qui
 request: no Claude/Codex CLI process remains and the listener closes. Confirm web search works; its
 consent text must say that it does and that page content can leave the computer.
 
+## A plugin's chat window (macOS, Windows and Linux)
+
+On the desktop a plugin's open chat box is a window of its own, which the user can put anywhere; the icon that opens
+it stays in the drawing. The web build has no such window and keeps the box in the page (next section). Use the
+Assistant, or in a development run (`./run-app --dev`, or `pnpm dev` on Windows and Linux) Plugins > Overlay Demo.
+Do every step on macOS, on Windows at 100% and at 150% scaling, and on Linux on X11 (XWayland included) and on
+Wayland (GNOME and KDE, also natively with `CHEMDRAFT_NATIVE_WAYLAND=1`), unless the step names one system.
+
+Opening and closing:
+- Click the icon: the window opens beside the document window (to its right, or to its left, or over its right
+  edge when the screen has no room there), already drawn: never blank or dark, never seconds late. The keyboard is
+  in its text box. The icon stays in the drawing. Put the window behind the document window and click the icon
+  again: it comes to the front with the keyboard in the text box.
+- On Windows the window has no taskbar entry; clicking in it makes it the active window and the document's title
+  greys, as for any window; Win+Down and Win+Up neither minimise nor maximise it, and it stays where it was. On
+  Linux a click in the window moves the keyboard to it, and a click on the drawing moves it back.
+- Close it with its minus button, with Escape and with the system's close (⌘W, Alt+F4): it closes and the keyboard
+  is back in the drawing (Delete acts on the drawing at once). Reopen it: the draft is still there. Open a list in
+  the window and press Escape: the list closes and the window stays.
+- Open and close it quickly from the drawing, several times, also right after launching: it never appears
+  afterwards by itself, not even 5 seconds later. Quit and relaunch, then click the icon at once: it opens with the
+  keyboard in its text box, also when the plugin opens the box itself.
+- Reload the document window (development run) while the window opens and while it is open: the window closes
+  and stays closed until it is opened again, and then shows the new state. Reload the chat window itself
+  (development tools): it comes back with its conversation and its draft.
+
+Moving, sizes and screens:
+- Drag the header: the window moves, also out of the document window and onto another screen. A double click on
+  the header does nothing. Drag every edge and corner: it resizes. Make it as small as it goes: it stops at
+  320 × 320 px, and the text box, Send and the line below them stay visible while the conversation scrolls. Make
+  it nearly as large as the screen. Light and dark appearance: it looks like the box in the page, with no second
+  border or shadow inside the window.
+- Quit and relaunch, then open it: it is where it was left, at its size, on that screen.
+- Take a screen away: leave the window on a second screen, quit, unplug that screen (or arrange the screens so
+  that place no longer exists), relaunch and open it: it opens beside the document window at its remembered size,
+  with its header on a screen. Unplug the screen while the window is open: note where it goes; its header must be
+  reachable.
+- Minimise the document window and restore it: the chat window goes away with it and comes back with it. Click
+  the icon, minimise at once, and restore: the window appears only then, already drawn.
+- macOS: put the document in full screen and open the window: it opens on the same Space, over the document.
+  Move to another Space and back: it stays with the document. Drag it onto a second screen, close and reopen it:
+  it opens there.
+
+Typing, input methods and shortcuts:
+- Click the icon and type at once: every key goes into the text box. Click the icon, then click into a dialog
+  (Insert Table) or a toolbar field before the window appears (right after launching): the window shows and the
+  keys stay in the dialog. Switch to another program while it opens: it shows behind that program, without
+  bringing ChemDraft to the front. With a dialog, Preferences or a palette focused, let the plugin open its box
+  with focus: it opens without taking the keyboard. While a text label is being edited in the drawing, let the
+  plugin open its box with focus: the keyboard stays in the label.
+- Input methods: compose Japanese (and Chinese with Pinyin) in the text box with the system's input method (on
+  Linux IBus or Fcitx) and commit with ONE Return: the text is committed and not sent; the next Enter sends.
+  Escape during a composition cancels only the composition. Dead keys (é, ñ) type. On Windows and Linux type `@`,
+  `€` and `{` with AltGr on a German or a French layout: the character is typed.
+- Undo in an untouched text box undoes the last change in the drawing, Redo redoes it; after typing, Undo and
+  Redo act on the typing only. Undo the assistant's last answer from the text box: the drawing goes back in one
+  step.
+- Other shortcuts (Save, New, a tool's key with Cmd or Ctrl) act on the document, as from a panel window. F5 and
+  Ctrl+R never reload. On Linux, with nothing in the chat window focused, a shortcut works only after a click in
+  the window.
+- Select text in the conversation while objects are selected in the drawing, then Copy (keys, and the Edit menu on
+  macOS): the conversation text is on the clipboard and the drawing is untouched; Cut does nothing to the drawing.
+  With nothing in the window focused, plain letters, arrows, Delete, Enter and Tab do nothing in the drawing; on
+  macOS Edit > Select All selects the conversation; Escape closes the window.
+- Bind Copy, Cut, Paste and Select All to other shortcuts in Preferences: pressed in the text box they act on the
+  text box only, never on the drawing. Bind one of them to a plain letter, Shift and a letter, or Enter: typing it
+  in the text box types (or sends). On Windows and Linux, with Paste bound to Ctrl+Alt and a key, AltGr and that key
+  types its character.
+
+The rotate and stretch number boxes and the system's questions:
+- Put the chat window where the rotate box will appear, then right-click a molecule and choose Rotate molecule:
+  the chat window and the palettes hide while the box is open and come back when it closes; typing, pasting and
+  Undo in the box work. With the chat window elsewhere it stays. Do the same with the stretch box (double-click a
+  resize handle).
+- With a rotate or stretch number box open, let the plugin open its box, or click the icon: the chat window
+  appears, already drawn, only when that box closes.
+- Start Save As (or Open), then click the icon behind the system's window: nothing shows while it is up. Cancel it:
+  the chat window shows, already drawn, and the keyboard stays where it was. Close the chat window while the
+  question is up: it does not come back when the question ends. Click the icon, start the question before the
+  window has appeared, click the icon again during the question, and end it: the window appears drawn, not blank.
+
+Files (the Overlay Demo, or an Assistant built for plugin API 0.1.32 or later):
+- Press +: the system's file window opens in front (it belongs to the document window, on macOS as a sheet on it)
+  and the chat window hides while it is up and comes back. Choose several files: a picture (on Linux also one named
+  `.JPG`), a PDF, a Word file and a `.cdxml` each get a chip with a thumbnail or file icon, a long name keeps its
+  extension, and the keyboard is back in the text box. Cancel: nothing changes and the keyboard is back in the text
+  box. Press +, close the chat window and then choose files: they are there when it opens again.
+- Drag files from the file manager over any part of the window: all of it says "Drop to add to your request".
+  Drag on to the page, back, and out of ChemDraft, and press Escape during a drag: the message ends each time (on
+  Windows exactly at the window's edges). Drop them anywhere on the window, also quickly after the pointer stops
+  (Linux X11): they become chips; the window's page does not change, no tab opens and nothing lands in the
+  drawing. Drop a `.cdxml` and a `.mol` on the page and on the icon instead: they open as documents. Kill the
+  program the files are dragged from during a drag (Windows, Linux): moving the pointer over the window ends the
+  message. On Linux the dragging program shows a copy cursor over the window, as over the document window. Put a
+  palette or panel over the chat window and drop there: nothing is added (on native Wayland the palettes let the
+  drop through, as over the page).
+- Drop a folder, a `.zip` and 12 files at once: each refusal is one sentence below the text box, gone when you
+  type.
+- Paste text with Cmd/Ctrl+V, Shift+Insert and, on macOS, Edit > Paste: it is typed at the caret. On Windows and
+  Linux the menu bar belongs to the document window, so Edit > Paste there is not a way to paste into the chat.
+  Right-click the text box: no menu opens. A pasted screenshot, a picture copied from a browser or a PDF: one chip
+  per paste, never two, and the draft, caret and page stay as they were. Two unnamed pictures are "Pasted
+  picture.png", "Pasted picture 2.png" and so on; generic names such as `image.jpg`, `image.gif`, `image.tiff`,
+  `image.bmp` and `image.webp` keep their own extensions.
+- Copy files in Finder, in Explorer, and in Linux file managers (Files, Dolphin, Thunar; on X11 and on Wayland),
+  and paste them into the text box by every way above and with a rebound Paste shortcut: they become chips in
+  order, as if dropped, with no name or path typed and no icon picture added. Try one file, several, a folder (the
+  dropped folder's sentence), 12 files (the same refusals as a drop), names with a space, an accent or `%20`, a file on
+  another drive or a network share (Windows), and a file deleted after copying it (it is refused, the others are added).
+  On macOS copy two files, delete or rename one, then paste: the other is added and no name is typed; with both gone the
+  sentence below is shown. Copy text that is more than a file's name ("see a.png" with the file beside it, from an
+  editor that writes both): the text is typed. On Linux, from Dolphin under X11, one file with a space in its name and
+  two files are added, and Copy Location pastes text. When the file list cannot be read, or nothing is left of the copy,
+  the sentence is "Nothing on the clipboard can be pasted here. To add a file, use + or drag it onto this window."
+- Text from a word processor or spreadsheet with a picture beside it pastes as text; white space alone does not win
+  over a picture or a file. A structure copied in ChemDraft attaches its picture; SMILES copied from another
+  program with a picture beside it pastes as text.
+- Paste from a network share that has stopped answering (unplug the network after copying, or a stalled SMB or
+  NFS mount): no ChemDraft window freezes, the palettes still move and Quit still quits; after 10 seconds the
+  notice says the clipboard could not be read in time. Paste a copied folder, home folder and disk: each is
+  refused with the dropped folder's sentence and nothing in it becomes readable.
+- Paste a large picture or slow clipboard text and press Send at once: Send waits ("Wait until the clipboard has been
+read.") until the text is in the box or the chip is there, then sends it. A read that never answers frees Send after 10
+seconds with "The clipboard couldn't be read in time. Use + or drag the file onto this window instead."; a failed read
+says "The clipboard couldn't be read. Use + or drag the file onto this window instead.", and a picture that fails while
+it is added "The pasted picture couldn't be added." Paste twice quickly, also once by key and once by Edit > Paste
+(macOS): the chips keep that order. Click outside ChemDraft, or into the drawing, during a slow text paste: nothing is
+typed and Send is free again. Only HTML or RTF, a damaged picture, or an oversized one ("This picture is too large to
+paste (26 MB; the limit is 25 MB).") gives one sentence that names no clipboard format; an empty clipboard stays silent.
+- Add a large TIFF and press Send at once: Send waits and says why; remove the chip while it is read. With 10
+  chips, make the window as small as it goes: the chips scroll and the text box and Send stay visible. In the
+  Overlay Demo's Setup turn on Demo AI two and choose it with a PDF attached: the chip is marked, a sentence says
+  why and Send waits; remove the PDF or choose Demo AI one and Send works.
+- Send with files: the reply lists their names and kinds, and the names stand under your message. Send "Show a
+  problem" with files, and Stop a request with files: the text and the files come back. Close and reopen the
+  window, and press New chat: the chips stay. By keyboard reach + and each remove button; after removing a chip
+  the keyboard is on the next one or the text box; a screen reader names each remove button's file. An Assistant
+  built for an earlier plugin API has no +, and files dropped on its window open as documents.
+
+A long conversation and Stop:
+- Hold a long conversation (send "Show long text" many times, or chat with the Assistant until it has more than
+  50 entries): only the conversation scrolls, the window keeps its size, and nothing is cut off or scrolls
+  sideways at 320 px wide. Scroll up while replies arrive: the conversation stays put; back at the bottom it
+  follows new replies again. With a screen reader, a status change, a reply and a problem are each read once.
+- While a request runs, one spinner line ends the conversation (it stands still with Reduce Motion), Stop is
+  where Send was, and the next request can be typed meanwhile. Press Stop: the request ends and the window is
+  ready for the next one. Send while a request runs: the refusal shows and the draft stays.
+- Make the document answer a Send slowly (a busy machine, or a debugger pause over 10 seconds): the window says
+  it did not answer and keeps the draft; the plugin never receives that Send later, and a Send accepted just
+  before the limit clears the draft and the error once the answer arrives.
+
+Disabling the plugin while its window is open:
+- Disable the plugin in the Plugin Manager while its window is open, also while a request runs: the window
+  closes and nothing more is written to the drawing. Enable it and click its icon: the window shows a new
+  conversation, not the old one. Do the same with Uninstall and install.
+
+Drawings landing beside the window (the Assistant):
+- Put the chat window over the middle of the drawing and ask for a molecule without saying where: it lands beside
+  the window, in view. Undo takes it away in one step. Ask for three molecules in one request: they land together,
+  in their row or grid, beside the window. Ask for one more: it lands beside the earlier ones, not on them.
+- Move the window to the left part of the drawing, then the right part, and open a panel or the Insert Table
+  dialog as a second window over the page: drawings land clear of both.
+- Make the window cover nearly all of the visible page (or zoom in until no room is left): the drawing lands where
+  it would without the window, under it; the page does not grow and ChemDraft does not ask to enlarge it.
+- Ask for a label "right of" a molecule that is under the window: it lands right of that molecule, under the window.
+- Zoom in and scroll, then ask again: the drawing lands beside the window inside what is shown. Move the window to
+  another screen: drawings land in the middle of the view as usual. On native Wayland drawings land as without the
+  window (window positions are not known there).
+
 ## Plugin panel input and canvas overlay (macOS and Windows)
 
-On both platforms with a real mouse and Japanese IME, compose in the text tool and in the assistant/plugin overlay prompt and commit with ONE Return. Click the empty page: the composed text stays committed after that one Return, and canvas keyboard shortcuts work. Repeat after launch and after closing a dialog with nothing focused.
+The desktop chat window has its own section above. These checks are for plugin panels, the overlay's icon in the
+drawing, the content a plugin shows (in the chat window on the desktop, in the box in the web build), and the box
+in the page of the web build, run in a browser.
 
-On both platforms, shrink the window to 405 px high, resize the canvas region, and move between display scales: Send stays reachable, the collapsed icon stays inside, and growing restores the remembered height; flick-drag the resize grip outside its bounds and cancel/interruption then hover (no stuck resize); double-click the header/grip (no text selection) and select text normally in the prompt and transcript.
+On both platforms with a real mouse and Japanese IME, compose in the text tool, in a plugin panel's prompt and, in the web build, in the overlay box's prompt, and commit with ONE Return. Click the empty page: the composed text stays committed after that one Return, and canvas keyboard shortcuts work. Repeat after launch and after closing a dialog with nothing focused.
 
-With an API 0.1.12 overlay-only plugin, use its Plugins menu command to expand and focus the
-prompt; repeat `open` without `focus: true` while drawing and verify focus stays on the drawing.
+In the web build on both platforms, shrink the browser window to 405 px high, resize the canvas region, and move between display scales: Send stays reachable, the collapsed icon stays inside, and growing restores the remembered height; flick-drag the resize grip outside its bounds and cancel/interruption then hover (no stuck resize); double-click the header/grip (no text selection) and select text normally in the prompt and transcript.
+
+With an API 0.1.12 overlay-only plugin, use its Plugins menu command to open the chat window (the box in
+the web build) and focus the prompt; repeat `open` without `focus: true` while drawing and verify focus stays on the drawing.
 Show setup text, key/value rows, buttons and an image after the transcript. Content scrolls inside the
 conversation and never changes the window's size; its first row of buttons stays pinned above the
 text box. Repeat after resizing and moving the collapsed icon beside a ruler
@@ -1252,47 +1497,26 @@ clicking it: the stale control must not run. A plugin with no panel never shows 
 or opens a native panel on menu commands, prompt submissions, setup actions, or re-expansion.
 For a plugin that also has a panel, `showPanelLink: false` hides only the overlay's shortcut.
 
-In a development run (`./run-app --dev`, or `pnpm dev` on Windows and Linux), choose Plugins > Overlay Demo
-on each platform and check the window:
-- Drag the header: the window moves. Drag the left edge, right edge, top edge and both top corners: the
-  opposite edges stay put, the width stays within 320–640 px and the height at 320 px or more.
-  Double-click the header: 390 × 540 px again. Tab to the top and left edges and use the arrow keys, with
-  and without Shift; the focused edge is visible.
-- Shrink the document window until the overlay has to shrink, then enlarge it: the chosen size returns.
-  Restart: position, width and height are remembered. A profile from an older version opens at the default size.
+Choose Plugins > Overlay Demo on each platform, in a development run (`./run-app --dev`, or `pnpm dev` on
+Windows and Linux) and in the web build, and check its content, in the chat window and in the box:
 - Hover the two header buttons: each shows its name. Press both while idle and while a request runs.
 - New chat shows full-width suggestions just above the text box. Setup starts at its top. Toggle the
   checkboxes by mouse and with Space: focus stays on the checkbox, and the AI list in the composer follows.
-- Send "Show long text" at 320 px and 640 px wide: nothing is cut off and nothing scrolls sideways. While it
-  runs, one spinner line ends the conversation, and Stop is where Send was. Type the next request
-  meanwhile. Turn on Reduce Motion: the spinner stands still.
 - Send "Show a problem": a bordered card appears and the request is back in the text box.
 - Type or paste a long request: the text box grows from two lines to 190 px, then scrolls inside. Do this
-  in a window 320 px high too: Send and the line below it stay visible, and the conversation does not jump.
-- With VoiceOver, Narrator or Orca, a status change, a reply and a problem are each read once.
+  at a height of 320 px too: Send and the line below it stay visible, and the conversation does not jump.
 
-Files in a request, with the same Overlay Demo, on macOS, Windows at 150% scaling, and Linux on X11 and on Wayland:
-- Press +: the system's file window opens and takes several files. Cancel: nothing changes and the text box
-  has focus. Add a picture (on Linux one named .JPG too), a PDF, a Word file and a .cdxml: each has a chip
-  with a thumbnail or file icon, and a long name keeps its extension.
-- Drag files from the file manager over the window: all of it says "Drop to add to your request" and the page
-  shows nothing. Drag on to the page, back, and out of ChemDraft; press Escape during a drag: the message ends
-  each time. On Windows check that it starts and ends exactly at the window's edges.
-- Drop a .cdxml and a .mol on the window: they become chips, no tab opens and the page does not change. Drop
-  them on the page and on the collapsed icon: they open as before. Put a palette or a panel over the window
-  and drop there: it does not add them.
-- Drop a folder, a .zip and 12 files at once: each refusal is a sentence below the text box, gone when you type.
-- With 10 chips, shrink the window to its smallest size: the chips scroll, and the text box and Send stay visible.
-- Add a large TIFF and press Send at once: Send waits and says why. Remove the chip while it is read.
-- In Setup turn on Demo AI two and choose it with a PDF attached: the chip is marked, a sentence says why and
-  Send waits. Remove the PDF or choose Demo AI one: Send works.
-- Send with files: the reply lists their names and kinds, and the names stand under your message. Send "Show a
-  problem" with files: the text and the files come back. Collapse and reopen, and press New chat: chips stay.
-- By keyboard, reach + and each remove button; after removing a chip, focus is on the next one or the text box.
-  With a screen reader, each remove button names its file.
-- In an Assistant built for an earlier plugin API there is no +, and files dropped on its window open as before.
+In the web build only, check the box in the page:
+- Drag the header: the box moves. Drag the left edge, right edge, top edge and both top corners: the
+  opposite edges stay put, the width stays within 320–640 px and the height at 320 px or more.
+  Double-click the header: 390 × 540 px again. Tab to the top and left edges and use the arrow keys, with
+  and without Shift; the focused edge is visible.
+- Shrink the browser window until the box has to shrink, then enlarge it: the chosen size returns.
+  Reload: position, width and height are remembered. A profile from an older version opens at the default size.
+- Send "Show long text" at 320 px and 640 px wide: nothing is cut off and nothing scrolls sideways. While it
+  runs, one spinner line ends the conversation, and Stop is where Send was (Reduce Motion: it stands still).
 
-With an API 0.1.11 chat plugin, verify the compact overlay shows the latest reply and distinguishes
+In the web build, with an API 0.1.11 chat plugin, verify the box shows the latest reply and distinguishes
 user, assistant, tool, notice, and error entries. Scroll back while replies arrive: the reader stays
 put; returning to the bottom resumes following replies. Drag each edge: the opposite
 edge stays fixed and the box cannot cross rulers, scrollbars, or the status row. Shrink the document
@@ -1313,14 +1537,14 @@ draft must stay in the textarea. Also invoke a plugin contribution at location `
 its item appears and works in the native Plugins menu.
 
 Exercise an installed or DEV canvas-overlay fixture: expand and collapse its icon, type and submit a
-prompt, and check the status line. Drag it toward every viewport edge and resize the viewport; its
-frame must remain clamped inside. Quit/reopen or hide/re-show the window and confirm its position is
-remembered. Begin a drawing gesture and start an export: the overlay must be hidden in both cases
-(and absent from exported output). Press Esc from the expanded overlay: it collapses and returns
+prompt, and check the status line. Drag the icon toward every viewport edge and resize the viewport; it
+must remain clamped inside. Quit/reopen or hide/re-show the window and confirm its position is
+remembered. Begin a drawing gesture and start an export: the icon, and in the web build the open box, must be
+hidden in both cases (and absent from exported output); on the desktop the chat window stays open. Press Esc from the expanded overlay: it collapses and returns
 keyboard focus to the drawing. It takes focus only when clicked or explicitly opened with
 `focus: true`, never merely when content changes. Drag the collapsed icon more than four pixels: it must move without opening; a click
-or slight pointer jitter must still expand it. Resize the box upward, then collapse: the icon returns
-to its own position. Restart and verify both positions persist independently. Shrink the drawing area
+or slight pointer jitter must still expand it. In the web build, resize the box upward, then collapse: the icon
+returns to its own position. Reload and verify both positions persist independently. Shrink the drawing area
 while either mode is visible; neither mode may overlap rulers, scrollbars, or the status strip when
 next shown, and the box must fit even when the drawing area is narrower than 320 px.
 
@@ -1328,7 +1552,8 @@ For a plugin that contributes both surfaces (including older Assistant packages)
 "Open …" button and panel menu command. Each must show a titled report in a detached window.
 Close/reopen it and repeat after restarting the app; the initial report broadcast may precede the
 new webview, so the authenticated snapshot replay must also work. With the overlay-only Assistant,
-Plugins → ChemDraft Assistant… instead expands the one box; setup and conversation stay there.
+Plugins → ChemDraft Assistant… instead opens the one chat window (the box in the web build); setup and
+conversation stay there.
 
 On Windows specifically, confirm the detached panel has no taskbar entry, actions and report updates
 do not steal focus from the document or an actively typed prompt, and normal panel/overlay use does
@@ -3404,7 +3629,10 @@ a resize at once, before the (!) appears: none is refused.
 - On a dark page, and with light bond colors, the ring, the dashed line and the pointer's hand are readable.
 - A metal complex: nothing lights up, the cursor shows turning, and the first press on an atom says why.
 - Open 3D Workshop while an atom is lit: Spin 3D ends first, and the Workshop model has its own box.
-- Linux on aarch64 (no 3D engine): no atom lights and no press pulls; Spin 3D turns and flattens.
+- A desktop build whose shell reports no 3D engine: no atom lights and no press pulls; Spin 3D turns and
+  flattens. A browser has no shell to ask, so atoms light on hover as usual; if the engine cannot start
+  there, the first press on an atom says pulling isn't available, and from then on no atom lights, the
+  cursor shows turning, and Spin 3D turns and flattens.
 
 ## Pictures of a stored 3D model (macOS, Windows and Linux)
 

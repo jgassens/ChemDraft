@@ -36,6 +36,10 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
   emit: async () => undefined
 }));
+// The box in the page (the web build's) on the desktop runtime: these tests drive the box itself, so they turn the
+// native chat window off (`overlayWindows={false}`); MainWindow.overlayWindow.dom.test.tsx covers the window.
+// These tests drive the box in the page (the web build's) on the desktop runtime, so they turn the native chat
+// window off (`overlayWindows={false}`); MainWindow.overlayWindow.dom.test.tsx covers the window.
 vi.mock("./window-manager", async importOriginal => ({
   ...await importOriginal<typeof import("./window-manager")>(),
   isDesktopRuntime: () => true
@@ -99,7 +103,7 @@ describe("overlay Stop is bound to the request it stops", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () => root!.render(<MainWindow initialDocument={createPhase4Document("Overlay Stop")}
+    await act(async () => root!.render(<MainWindow overlayWindows={false} initialDocument={createPhase4Document("Overlay Stop")}
       initialPaletteMode="hidden" initialRulersVisible={false} nativePalette={false} />));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const pluginId = "org.chemdraft.assistant";
@@ -186,7 +190,7 @@ describe("overlay Stop while Send waits on the permission question", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () => root!.render(<MainWindow initialDocument={createPhase4Document("Stop at the question")}
+    await act(async () => root!.render(<MainWindow overlayWindows={false} initialDocument={createPhase4Document("Stop at the question")}
       initialPaletteMode="hidden" initialRulersVisible={false} nativePalette={false} />));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const pluginId = "org.chemdraft.assistant";
@@ -263,7 +267,7 @@ describe("an overlay command that is also an analyzer", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () => root!.render(<MainWindow initialDocument={createPhase4Document("Dual")}
+    await act(async () => root!.render(<MainWindow overlayWindows={false} initialDocument={createPhase4Document("Dual")}
       initialPaletteMode="hidden" initialRulersVisible={false} nativePalette={false} />));
     await act(async () => {
       native.runtime!.registerPlugin({
@@ -438,7 +442,7 @@ describe.each(["macos", "windows", "linux"] as const)("Undo from the overlay's t
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () => root!.render(<MainWindow initialDocument={drawing} initialPaletteMode="hidden"
+    await act(async () => root!.render(<MainWindow overlayWindows={false} initialDocument={drawing} initialPaletteMode="hidden"
       initialRulersVisible={false} nativePalette={false} shortcutPlatform={platform} />));
     let sends = 0;
     const send = async ({ documents }: PluginCommandContext) => {

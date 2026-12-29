@@ -3,6 +3,7 @@ use super::{
     catalog::RenderedRun,
     codex_auth::{CodexAuth, CodexAuthCleanup},
     env::ParentEnv,
+    probe::ProbePlatform,
 };
 use crate::{assistant_mcp::session::RunBinding, local_engine::platform, WithoutConsoleWindow};
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,7 @@ use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Condvar, Mutex,
@@ -24,6 +25,33 @@ pub const MAX_LINES: usize = 20_000;
 pub const MAX_LINE_BYTES: usize = 256 * 1024;
 /// How long the end of a sign-in waits for output still held open by something it started.
 const SIGN_IN_READER_WAIT: Duration = Duration::from_secs(1);
+const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
+const LINUX_SIGN_IN_QUIT_GRACE: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppExitStop {
+    InterruptThenKill,
+    KillNow,
+}
+
+/// A committed Linux session end kills runs and probes at once, beside its document flush. An
+/// ordinary quit keeps the usual two-second grace for runs and probes. Sign-ins are ended at once
+/// on macOS and Windows whenever the app quits (`quit_sign_in`); a Linux sign-in gets 500 ms.
+pub(super) fn app_exit_stop(linux_session_end: bool) -> AppExitStop {
+    if linux_session_end {
+        AppExitStop::KillNow
+    } else {
+        AppExitStop::InterruptThenKill
+    }
+}
+
+fn interrupt_grace(platform: ProbePlatform, sign_in: bool, reason: KillReason) -> Duration {
+    if platform == ProbePlatform::Linux && sign_in && reason == KillReason::AppExit {
+        LINUX_SIGN_IN_QUIT_GRACE
+    } else {
+        INTERRUPT_GRACE
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum KillReason {
@@ -104,11 +132,14 @@ struct Buffer {
     finished_at: Option<Instant>,
     captured_bytes: usize,
     output_limit_exceeded: bool,
+    /// Standard output of a run started with `RunExtras::whole_stdout`, kept apart from `lines`.
+    whole_stdout: Vec<u8>,
 }
 struct Shared {
     buffer: Mutex<Buffer>,
     changed: Condvar,
     output_limit: Option<usize>,
+    whole_stdout: Option<usize>,
 }
 impl Shared {
     fn push(&self, stream: OutputStream, bytes: &[u8], truncated: bool) {
@@ -144,9 +175,10 @@ pub struct ToolRun {
     pub pid: u32,
     pub cwd: PathBuf,
     pub started_at: String,
+    linux_sign_in: bool,
     shared: Arc<Shared>,
 }
-/// Includes short-lived Codex probes, which are not entries in the plugin run table.
+/// Includes short-lived status probes, which are not entries in the plugin run table.
 #[derive(Default)]
 pub(super) struct CodexProcesses(Mutex<CodexProcessList>);
 #[derive(Default)]
@@ -155,16 +187,22 @@ struct CodexProcessList {
     runs: Vec<Arc<ToolRun>>,
 }
 impl CodexProcesses {
-    pub(super) fn shutdown(&self) {
+    pub(super) fn signal_shutdown(&self, stop: AppExitStop) {
         let runs = {
             let mut list = self.0.lock().unwrap();
             list.shutting_down = true;
-            std::mem::take(&mut list.runs)
+            list.runs.clone()
         };
-        for run in &runs {
-            run.cancel(KillReason::AppExit);
+        for run in runs {
+            match stop {
+                AppExitStop::InterruptThenKill => run.cancel(KillReason::AppExit),
+                AppExitStop::KillNow => run.kill_now(KillReason::AppExit),
+            }
         }
-        for run in &runs {
+    }
+    pub(super) fn wait_shutdown(&self) {
+        let runs = self.0.lock().unwrap().runs.clone();
+        for run in runs {
             run.wait_finished(supervision_limit(Duration::from_secs(5)));
         }
     }
@@ -204,6 +242,11 @@ pub(super) struct RunExtras {
     pub(super) stdout_observer: Option<StdoutObserver>,
     /// Output that must never be kept, such as a sign-in's one-time addresses.
     pub(super) output_sink: Option<OutputSink>,
+    /// Reads standard output whole, whatever its lines, into a buffer of its own of at most this
+    /// many bytes, in place of the line buffer, the stdout observer and the sink; more ends the run
+    /// at once. `ToolRun::take_whole_stdout` hands it over. Standard error and every other run keep
+    /// the ordinary limits. Only the Codex model catalog, one long line of JSON, uses it.
+    pub(super) whole_stdout: Option<usize>,
     /// The run is a program's own login, which opens the user's browser. What the program starts
     /// may outlive it, and must not hold up its end:
     ///
@@ -211,14 +254,27 @@ pub(super) struct RunExtras {
     ///   that is what opens the browser, or the browser itself, and closing the user's browser is
     ///   not acceptable. ChemDraft only runs native programs, never script shims, so the login
     ///   itself is never one of the processes that leave.
-    /// - Unix: the process group is ended as for any run. Only a browser survives, which the system
-    ///   starts outside the group, or a process that left the group by itself.
+    /// - macOS: the process group is ended as for any run. The system starts the browser outside
+    ///   that group.
+    /// - Linux: only the login program itself is signalled. Its `xdg-open` child may be or start
+    ///   the browser in the same process group, which must stay alive. Other descendants are left
+    ///   alone, and the group is never swept. A sign-in already known at quit gets SIGINT first and
+    ///   SIGKILL after at most 500 ms if it is still unreaped; a late start is killed outright.
+    /// - Unix: a process that left the group by itself is left alone on either system.
     ///
+    /// A wrapper that does not pass signals on can leave its login running until it ends by itself.
     /// A survivor may have inherited an output pipe, which then stays open as long as it lives. Once
     /// the program has exited, the readers get `SIGN_IN_READER_WAIT` and are then left behind: such
     /// a thread holds only its end of the pipe and no lock, keeps draining it so the survivor never
     /// blocks on it, and ends when the survivor does.
     pub(super) sign_in: bool,
+}
+
+fn signals_process_group(platform: ProbePlatform, sign_in: bool) -> bool {
+    match platform {
+        ProbePlatform::MacOS | ProbePlatform::Windows => true,
+        ProbePlatform::Linux => !sign_in,
+    }
 }
 
 impl ToolRun {
@@ -241,7 +297,39 @@ impl ToolRun {
         timeout: Duration,
         output_limit: Option<usize>,
     ) -> Result<Arc<Self>, String> {
-        Self::spawn_with_auth(rendered, cwd, environment, timeout, output_limit, None)
+        Self::spawn_with_auth(
+            rendered,
+            cwd,
+            environment,
+            timeout,
+            output_limit,
+            None,
+            None,
+        )
+    }
+    /// As [`Self::spawn_with_output_limit`], but `start` starts the prepared command: the install's
+    /// version check tries a busy file again (`install::start_unpacked`).
+    pub(super) fn spawn_starting_with(
+        rendered: RenderedRun,
+        cwd: &Path,
+        environment: &ParentEnv,
+        timeout: Duration,
+        output_limit: Option<usize>,
+        start: impl FnOnce(&mut Command) -> std::io::Result<Child>,
+    ) -> Result<Arc<Self>, String> {
+        Self::spawn_supervised(
+            ProbePlatform::current(),
+            rendered,
+            cwd,
+            environment,
+            timeout,
+            output_limit,
+            None,
+            None,
+            RunExtras::default(),
+            start,
+            None,
+        )
     }
     pub(super) fn spawn_with_auth(
         rendered: RenderedRun,
@@ -250,8 +338,13 @@ impl ToolRun {
         timeout: Duration,
         output_limit: Option<usize>,
         codex_auth: Option<CodexAuth>,
+        processes: Option<&Arc<CodexProcesses>>,
     ) -> Result<Arc<Self>, String> {
+        let processes = processes
+            .cloned()
+            .or_else(|| codex_auth.as_ref().and_then(|auth| auth.processes.clone()));
         Self::spawn_supervised(
+            ProbePlatform::current(),
             rendered,
             cwd,
             environment,
@@ -260,6 +353,8 @@ impl ToolRun {
             None,
             codex_auth,
             RunExtras::default(),
+            Command::spawn,
+            processes,
         )
     }
     pub(super) fn spawn_bound(
@@ -272,6 +367,7 @@ impl ToolRun {
         extras: RunExtras,
     ) -> Result<Arc<Self>, String> {
         Self::spawn_supervised(
+            ProbePlatform::current(),
             rendered,
             cwd,
             environment,
@@ -280,10 +376,39 @@ impl ToolRun {
             binding,
             codex_auth,
             extras,
+            Command::spawn,
+            None,
+        )
+    }
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_bound_on(
+        platform: ProbePlatform,
+        rendered: RenderedRun,
+        cwd: &Path,
+        environment: &ParentEnv,
+        timeout: Duration,
+        binding: Option<RunBinding>,
+        codex_auth: Option<CodexAuth>,
+        extras: RunExtras,
+    ) -> Result<Arc<Self>, String> {
+        Self::spawn_supervised(
+            platform,
+            rendered,
+            cwd,
+            environment,
+            timeout,
+            None,
+            binding,
+            codex_auth,
+            extras,
+            Command::spawn,
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
     fn spawn_supervised(
+        platform: ProbePlatform,
         rendered: RenderedRun,
         cwd: &Path,
         environment: &ParentEnv,
@@ -292,11 +417,14 @@ impl ToolRun {
         binding: Option<RunBinding>,
         codex_auth: Option<CodexAuth>,
         extras: RunExtras,
+        start: impl FnOnce(&mut Command) -> std::io::Result<Child>,
+        processes: Option<Arc<CodexProcesses>>,
     ) -> Result<Arc<Self>, String> {
         let RunExtras {
             files,
             stdout_observer,
             output_sink,
+            whole_stdout,
             sign_in,
         } = extras;
         // Armed first: every early return below removes the staged files too.
@@ -308,7 +436,8 @@ impl ToolRun {
             final_environment.extend(rendered.env.clone());
             &super::test_support::isolated_parent(&final_environment, cwd)?
         };
-        let processes = codex_auth.as_ref().and_then(|auth| auth.processes.clone());
+        let processes =
+            processes.or_else(|| codex_auth.as_ref().and_then(|auth| auth.processes.clone()));
         // Hold through registration so shutdown cannot miss a just-spawned probe.
         let mut registration = processes.as_ref().map(|p| p.0.lock().unwrap());
         if registration.as_ref().is_some_and(|list| list.shutting_down) {
@@ -347,6 +476,9 @@ impl ToolRun {
             .stderr(Stdio::piped())
             .without_console_window();
         // Apply AFTER WithoutConsoleWindow: Windows creation_flags replaces, rather than ORs.
+        #[cfg(unix)]
+        platform::configure_unix_child(&mut command);
+        #[cfg(windows)]
         platform::current()?.configure_child(&mut command);
         // Contain the process before it can execute vendor code or create descendants.
         #[cfg(windows)]
@@ -357,9 +489,8 @@ impl ToolRun {
             };
             command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_SUSPENDED);
         }
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("Could not start external tool: {e}"))?;
+        let mut child =
+            start(&mut command).map_err(|e| format!("Could not start external tool: {e}"))?;
         #[cfg(windows)]
         let job = match WindowsJob::attach(&child, sign_in) {
             Ok(job) => job,
@@ -392,15 +523,18 @@ impl ToolRun {
                 finished_at: None,
                 captured_bytes: 0,
                 output_limit_exceeded: false,
+                whole_stdout: Vec::new(),
             }),
             changed: Condvar::new(),
             output_limit,
+            whole_stdout,
         });
         let started = Instant::now();
         let run = Arc::new(Self {
             pid: child.id(),
             cwd: cwd.to_owned(),
             started_at: chrono::Utc::now().to_rfc3339(),
+            linux_sign_in: platform == ProbePlatform::Linux && sign_in,
             shared: shared.clone(),
         });
         if let Some(list) = registration.as_mut() {
@@ -408,7 +542,7 @@ impl ToolRun {
             list.runs.push(run.clone());
         }
         if let Some(reason) = home.and_then(|home| home.fallback_reason) {
-            run.log_notice(&reason);
+            run.log_notice(&reason.to_string());
         }
         let stdout = reader(
             child.stdout.take().expect("piped stdout"),
@@ -442,6 +576,7 @@ impl ToolRun {
         };
         #[cfg(not(test))]
         let timeout_armed = || true;
+        let signal_group = signals_process_group(platform, sign_in);
         thread::spawn(move || {
             let pid = child.id();
             let mut interrupt_at = None;
@@ -456,16 +591,23 @@ impl ToolRun {
                 };
                 if reason.is_some() && interrupt_at.is_none() {
                     #[cfg(unix)]
-                    // SAFETY: the child has not been reaped and owns this process group.
+                    // SAFETY: the child has not been reaped. Ordinary runs and macOS sign-ins own
+                    // the group; a Linux sign-in signals only the login pid, never its browser.
                     unsafe {
-                        libc::killpg(pid as libc::pid_t, libc::SIGINT);
+                        if signal_group {
+                            libc::killpg(pid as libc::pid_t, libc::SIGINT);
+                        } else {
+                            libc::kill(pid as libc::pid_t, libc::SIGINT);
+                        }
                     }
                     interrupt_at = Some(Instant::now());
                 }
-                if kill_now || interrupt_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(2))
-                {
+                let grace = reason.map_or(INTERRUPT_GRACE, |reason| {
+                    interrupt_grace(platform, sign_in, reason)
+                });
+                if kill_now || interrupt_at.is_some_and(|at| at.elapsed() >= grace) {
                     // A Windows tree kill would also end the browser a sign-in opened.
-                    if cfg!(unix) || !sign_in {
+                    if signal_group && (cfg!(unix) || !sign_in) {
                         platform::kill_process_tree(pid);
                     }
                     #[cfg(windows)]
@@ -474,17 +616,22 @@ impl ToolRun {
                 }
                 // Never reap a Unix leader before sweeping its process group: PID reuse would
                 // make a later kill unsafe, and descendants can retain the stdout pipe forever.
-                let ready = match platform::sweep_exited_process_group(pid, false) {
-                    Ok(ready) => ready,
-                    Err(error) if error.kind() == std::io::ErrorKind::Unsupported => true,
-                    Err(error) => {
-                        platform::kill_process_tree(pid);
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break RunStatus::Failed {
-                            message: format!("Could not supervise external tool: {error}"),
-                        };
+                // A Linux sign-in instead reaps only its login pid and never sweeps the group.
+                let ready = if signal_group {
+                    match platform::sweep_exited_process_group(pid, false) {
+                        Ok(ready) => ready,
+                        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => true,
+                        Err(error) => {
+                            platform::kill_process_tree(pid);
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break RunStatus::Failed {
+                                message: format!("Could not supervise external tool: {error}"),
+                            };
+                        }
                     }
+                } else {
+                    true
                 };
                 if ready {
                     match child.try_wait() {
@@ -509,9 +656,13 @@ impl ToolRun {
                         }
                         Ok(None) => (),
                         Err(error) => {
-                            platform::kill_process_tree(pid);
+                            if signal_group {
+                                platform::kill_process_tree(pid);
+                            }
                             let _ = child.kill();
-                            let _ = platform::sweep_exited_process_group(pid, true);
+                            if signal_group {
+                                let _ = platform::sweep_exited_process_group(pid, true);
+                            }
                             let _ = child.wait();
                             break RunStatus::Failed {
                                 message: format!("Could not wait for external tool: {error}"),
@@ -553,7 +704,7 @@ impl ToolRun {
                 .unwrap_or(status);
             // Recorded before completion is published, so a caller that saw it finish can read it.
             #[cfg(test)]
-            super::test_support::record_finished(&test_cwd, timeout, b.status.clone());
+            super::test_support::record_finished(&test_cwd, timeout, b.status.clone(), b.kill_now);
             b.finished_at = Some(Instant::now());
             shared.changed.notify_all();
         });
@@ -599,6 +750,11 @@ impl ToolRun {
     }
     pub(super) fn output_limit_exceeded(&self) -> bool {
         self.shared.buffer.lock().unwrap().output_limit_exceeded
+    }
+    /// Hands over, once, the standard output a `RunExtras::whole_stdout` run read; the run keeps
+    /// none of it. Empty when the output passed its limit.
+    pub(super) fn take_whole_stdout(&self) -> Vec<u8> {
+        std::mem::take(&mut self.shared.buffer.lock().unwrap().whole_stdout)
     }
     /// Drain a bounded probe/version run, including output buffered before exit.
     pub(super) fn capture_output(
@@ -651,6 +807,19 @@ impl ToolRun {
         if b.status.is_running() && b.cancel.is_none() {
             b.cancel = Some(reason);
             self.shared.changed.notify_all();
+        }
+    }
+    /// Gives a Linux wrapper time to forward SIGINT to its login; every other sign-in ends at once.
+    pub(super) fn quit_sign_in(&self) {
+        if self.linux_sign_in {
+            let mut b = self.shared.buffer.lock().unwrap();
+            if b.status.is_running() {
+                // A quit also shortens a cancellation already in progress to the quit grace.
+                b.cancel = Some(KillReason::AppExit);
+                self.shared.changed.notify_all();
+            }
+        } else {
+            self.kill_now(KillReason::AppExit);
         }
     }
     /// Ends a process that has nothing to save at once, also one already being stopped politely.
@@ -759,6 +928,33 @@ fn observe(observer: &mut Option<StdoutObserver>, shared: &Shared, line: &[u8]) 
     }
 }
 
+/// Reads a stream to its end into `Buffer::whole_stdout`. Past `cap` bytes it drops what it read,
+/// marks the output limit and ends the run at once; closing the pipe also ends a program still
+/// writing.
+fn read_whole(mut input: impl Read, shared: &Shared, cap: usize) {
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        let n = match input.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let mut b = shared.buffer.lock().unwrap();
+        if b.whole_stdout.len() + n > cap {
+            b.whole_stdout = Vec::new();
+            b.output_limit_exceeded = true;
+            if b.status.is_running() {
+                b.cancel.get_or_insert(KillReason::Cancelled);
+                b.kill_now = true;
+            }
+            shared.changed.notify_all();
+            break;
+        }
+        b.whole_stdout.extend_from_slice(&chunk[..n]);
+    }
+}
+
 fn reader(
     input: impl Read + Send + 'static,
     stream: OutputStream,
@@ -767,6 +963,12 @@ fn reader(
     sink: Option<OutputSink>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
+        if let Some(cap) = shared
+            .whole_stdout
+            .filter(|_| stream == OutputStream::Stdout)
+        {
+            return read_whole(input, &shared, cap);
+        }
         let emit = |line: &[u8], truncated: bool| match &sink {
             Some(sink) => sink(line),
             None => shared.push(stream, line, truncated),
@@ -926,6 +1128,50 @@ impl Drop for WindowsJob {
 #[cfg(test)]
 mod retention_tests {
     use super::*;
+
+    #[test]
+    fn only_linux_sign_ins_leave_the_process_group_unsignalled() {
+        for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+            assert!(signals_process_group(platform, false));
+            assert!(signals_process_group(platform, true));
+        }
+        assert!(signals_process_group(ProbePlatform::Linux, false));
+        assert!(!signals_process_group(ProbePlatform::Linux, true));
+    }
+
+    #[test]
+    fn only_linux_session_end_skips_the_ordinary_quit_grace() {
+        assert_eq!(
+            app_exit_stop(false),
+            AppExitStop::InterruptThenKill,
+            "an ordinary quit keeps its two seconds"
+        );
+        assert_eq!(app_exit_stop(true), AppExitStop::KillNow);
+    }
+
+    #[test]
+    fn only_a_linux_sign_in_quit_has_a_half_second_forwarding_grace() {
+        for platform in [ProbePlatform::MacOS, ProbePlatform::Windows] {
+            for sign_in in [false, true] {
+                assert_eq!(
+                    interrupt_grace(platform, sign_in, KillReason::AppExit),
+                    INTERRUPT_GRACE
+                );
+            }
+        }
+        assert_eq!(
+            interrupt_grace(ProbePlatform::Linux, false, KillReason::AppExit),
+            INTERRUPT_GRACE
+        );
+        assert_eq!(
+            interrupt_grace(ProbePlatform::Linux, true, KillReason::AppExit),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            interrupt_grace(ProbePlatform::Linux, true, KillReason::Cancelled),
+            INTERRUPT_GRACE
+        );
+    }
 
     #[test]
     fn long_poll_wait_is_capped_at_one_second() {

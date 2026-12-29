@@ -43,9 +43,13 @@ export async function start() {
     if (!result) throw new Error(`Not an optimizeStep result: ${JSON.stringify(messages[0])}`);
     return { messages, result, coords: frameOf(messages) };
   };
-  const settle = (iterations?: number): Engine3DOptimizeStepResult[] => {
+  const settle = (iterations?: number, check?: (coords: Coords) => void): Engine3DOptimizeStepResult[] => {
     const results: Engine3DOptimizeStepResult[] = [];
-    do results.push(optimize(iterations).result); while (!results.at(-1)!.settled && results.length < 2_000);
+    do {
+      const { result, coords } = optimize(iterations);
+      results.push(result);
+      if (coords) check?.(coords);
+    } while (!results.at(-1)!.settled && results.length < 2_000);
     return results;
   };
   const pull = (atomId: string, target: Point): Pull => {
@@ -95,6 +99,26 @@ const unit = (v: Triple): Triple => v.map(value => value / Math.hypot(...v)) as 
 const dot = (a: Triple, b: Triple) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a: Triple, b: Triple): Triple =>
   [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+/** Plane through the centroid with the polygon's area normal. Give the atoms in ring order.
+ * Three ligands also work, to measure the height of their center above them. */
+export function ringPlane(coords: Coords, ring: readonly string[]) {
+  const center = { x: 0, y: 0, z: 0 };
+  for (const id of ring) {
+    center.x += coords[id].x / ring.length;
+    center.y += coords[id].y / ring.length;
+    center.z += coords[id].z / ring.length;
+  }
+  const arms = ring.map(id => minus(coords[id], center));
+  const area: Triple = [0, 0, 0];
+  arms.forEach((arm, i) => {
+    const face = cross(arm, arms[(i + 1) % arms.length]);
+    for (let j = 0; j < 3; j += 1) area[j] += face[j];
+  });
+  const normal = unit(area);
+  const height = (id: string) => Math.abs(dot(normal, minus(coords[id], center)));
+  return { normal, height, pucker: Math.max(...ring.map(height)) };
+}
 
 /** The point turned by `degrees` about the axis through `center`. */
 export function turnedAbout(point: Point, center: Point, direction: Triple, degrees: number): Point {
@@ -155,4 +179,28 @@ export function closestHydrogen(input: Input, coords: Coords): number {
     }
   }
   return closest;
+}
+
+/** Build a charged seed a branch at a time. Atom numbers are one-based, as in the molfile. */
+export function seedBuilder() {
+  const atoms: [string, number, number, number][] = [];
+  const bonds: Triple[] = [];
+  const charges: string[] = [];
+  const atom = (element: string, x: number, y: number, z = 0, charge = 0) => {
+    const index = atoms.push([element, x, y, z]);
+    if (charge) charges.push(String(index).padStart(4) + String(charge).padStart(4));
+    return index;
+  };
+  const bond = (a: number, b: number, order = 1) => bonds.push([a, b, order]);
+  const tiltBranch = (first: number, center: number, axis: Triple, degrees: number) => {
+    const [, x, y, z] = atoms[center - 1];
+    for (let i = first - 1; i < atoms.length; i += 1) {
+      const [element, px, py, pz] = atoms[i];
+      const p = turnedAbout({ x: px, y: py, z: pz }, { x, y, z }, axis, degrees);
+      atoms[i] = [element, p.x, p.y, p.z];
+    }
+  };
+  const input = () => moleculeInput(atoms, bonds,
+    charges.length ? ["M  CHG" + String(charges.length).padStart(3) + charges.join("")] : []);
+  return { atom, bond, tiltBranch, input };
 }

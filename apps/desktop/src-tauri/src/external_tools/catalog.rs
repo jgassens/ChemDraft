@@ -12,16 +12,37 @@ pub const CODEX_FEATURES_KEEP: &[&str] = &[
     "auth_elicitation",        // Authentication flow for the explicitly configured MCP server.
     "code_mode",               // MCP tools are offered inside exec in the pinned CLI.
     "code_mode_host",          // Required for exec to dispatch those MCP calls.
+    "code_mode_host_output_truncation", // Preserves MCP tool output across the code-mode boundary.
     "code_mode_interrupt",     // Control of that required code-mode host.
+    "command_sessions_world_state", // Message state shared with command sessions.
     "compaction_image_budget", // Context compaction accounting; does not expose image tools.
+    "concurrent_reasoning_summaries", // Message assembly for reasoning summaries.
     "content_item_kinds",      // Message content representation, not a tool registration.
+    "defer_async_user_messaging", // Delivery of asynchronous user messages.
+    "defer_goal_tools",        // Message plumbing for goal-tool dispatch.
+    "deferred_tool_world_state", // Message state shared with deferred tools.
     "enable_request_compression", // Compresses existing API traffic; adds no destination.
+    "hide_model_catalog_in_context", // Controls model metadata in request context.
+    "incremental_tools",       // Incremental MCP tool-message transport.
+    "incremental_tools_legacy", // Legacy incremental MCP tool-message transport.
+    "incremental_tools_legacy_gcp", // Legacy GCP incremental tool-message transport.
+    "mcp_connection_sharing",  // Transport sharing for MCP connections.
+    "mcp_lazy_stdio_startup",  // Startup policy for MCP stdio transport.
+    "mcp_oauth_refresh_coordination", // Coordinates MCP authentication refreshes.
+    "mcp_shared_repl_cwd",     // Working-directory state for MCP REPL transport.
+    "model_catalog_in_context", // Controls model metadata in request context.
+    "omit_skill_descriptions", // Controls descriptions in request messages.
+    "prediction_preserve_parent_tools", // Preserves parent tool calls in predicted messages.
+    "reasoning_effort_override", // Carries the requested reasoning effort in messages.
+    "retain_client_tool_outputs", // Retains client tool outputs in conversation messages.
     // Codex's own encrypted local secrets backend for its login, not a model-callable capability;
     // disabling could hide a user's existing Codex login. Default-on only on Windows.
     "secret_auth_storage",
     "system_proxy_fallback", // Transport for existing requests, not model-directed networking.
     "tool_call_mcp_elicitation", // Protocol replies for the explicitly configured MCP server.
     "unbounded_connection_retries", // Retry policy for existing connections, not new reach.
+    "unified_image_budget",  // Message accounting for images already in the request.
+    "untrusted_as_tool_output", // Marks untrusted content in tool-output messages.
 ];
 
 /// All other default-on features are denied, including removed compatibility switches (no-ops)
@@ -30,6 +51,7 @@ pub const CODEX_FEATURES_KEEP: &[&str] = &[
 pub const CODEX_FEATURES_DISABLE: &[&str] = &[
     "api_key_cyber_access_programs", // Additional access programs are unnecessary.
     "apps",                          // Connected applications.
+    "bedrock_setup_wizard",          // Unneeded cloud-provider setup flow.
     "browser_annotation_api",        // Browser interaction.
     "browser_use",                   // Browser tools.
     "browser_use_external",          // External browser access.
@@ -38,9 +60,14 @@ pub const CODEX_FEATURES_DISABLE: &[&str] = &[
     "collaboration_modes",           // Removed compatibility switch; no need to retain it.
     "computer_use",                  // Computer interaction tools.
     "daemon_auto_start",             // Background process startup.
+    "daemon_updates",                // Background daemon update machinery.
+    "external_agent_memory_import",  // Imports context from other agents.
     "fast_mode",                     // Unnecessary execution mode.
+    "gateway_setup_wizard",          // Unneeded gateway setup flow.
+    "gcp_setup_wizard",              // Unneeded cloud-provider setup flow.
     "goals",                         // Autonomous goal management.
     "guardian_approval",             // Alternative approval machinery; host uses never.
+    "guardian_include_additional_context", // Adds unaudited guardian context.
     "guardian_reuse_parent_compaction", // Guardian context reuse is unnecessary.
     "hooks",                         // User-configured command execution.
     "image_generation",              // External image generation tools.
@@ -54,8 +81,11 @@ pub const CODEX_FEATURES_DISABLE: &[&str] = &[
     "item_ids",                      // Removed compatibility switch.
     "memories",                      // Persistent context outside the conversation.
     "mentions_v2",                   // Extra context discovery.
+    "model_catalog_lookup",          // Unneeded model-catalog network lookup.
     "multi_agent",                   // Delegated agents.
     "multi_agent_v2",                // Also disable the newer delegation feature; not a tool gate.
+    "pets",                          // Unneeded interactive decoration.
+    "pets_creation",                 // Unneeded interactive decoration creation.
     "plugin_sharing",                // Plugin distribution.
     "plugins",                       // Additional plugin capabilities.
     "realtime_conversation",         // Realtime interaction surface.
@@ -72,6 +102,9 @@ pub const CODEX_FEATURES_DISABLE: &[&str] = &[
     "tool_search_always_defer_mcp_tools", // Removed tool-discovery switch.
     "tool_suggest",                  // Additional tool discovery.
     "tui_app_server",                // Removed compatibility switch.
+    "tui_extensions_statusline",     // Unneeded terminal status-line extensions.
+    "tui_multi_backend",             // Unneeded alternate terminal backends.
+    "tui_workspace",                 // Unneeded terminal workspace surface.
     "ultrafast_mode",                // Unnecessary execution mode.
     "unified_exec",                  // Process execution.
     "unified_exec_tty",              // Interactive process execution.
@@ -79,6 +112,44 @@ pub const CODEX_FEATURES_DISABLE: &[&str] = &[
     "workspace_dependencies",        // Workspace dependency discovery.
     "worktrees",                     // Worktree management.
     "write_stdin_approval",          // Process input approval is unnecessary without execution.
+];
+
+/// Classified features introduced after 0.163.0. The pinned parity check allows these to be absent;
+/// runtime discovery still decides whether each one may be passed to the selected executable.
+pub const CODEX_FEATURES_AFTER_PIN: &[&str] = &[
+    "bedrock_setup_wizard",
+    "code_mode_host_output_truncation",
+    "command_sessions_world_state",
+    "concurrent_reasoning_summaries",
+    "daemon_updates",
+    "defer_async_user_messaging",
+    "defer_goal_tools",
+    "deferred_tool_world_state",
+    "external_agent_memory_import",
+    "gateway_setup_wizard",
+    "gcp_setup_wizard",
+    "guardian_include_additional_context",
+    "hide_model_catalog_in_context",
+    "incremental_tools",
+    "incremental_tools_legacy",
+    "incremental_tools_legacy_gcp",
+    "mcp_connection_sharing",
+    "mcp_lazy_stdio_startup",
+    "mcp_oauth_refresh_coordination",
+    "mcp_shared_repl_cwd",
+    "model_catalog_in_context",
+    "model_catalog_lookup",
+    "omit_skill_descriptions",
+    "pets",
+    "pets_creation",
+    "prediction_preserve_parent_tools",
+    "reasoning_effort_override",
+    "retain_client_tool_outputs",
+    "tui_extensions_statusline",
+    "tui_multi_backend",
+    "tui_workspace",
+    "unified_image_budget",
+    "untrusted_as_tool_output",
 ];
 
 /// Features whose availability differs by platform, mapped to the platforms where they exist.
@@ -276,12 +347,105 @@ pub struct AuthStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolModel {
+    pub id: String,
+    pub label: String,
+}
+
+pub const CLAUDE_MODELS: &[(&str, &str)] = &[
+    ("opus", "Opus"),
+    ("sonnet", "Sonnet"),
+    ("haiku", "Haiku"),
+    ("fable", "Fable"),
+];
+
+pub fn claude_models() -> Vec<ToolModel> {
+    CLAUDE_MODELS
+        .iter()
+        .map(|(id, label)| ToolModel {
+            id: (*id).into(),
+            label: (*label).into(),
+        })
+        .collect()
+}
+
+pub(crate) fn valid_model_id(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
+}
+
+fn model_label(value: Option<&serde_json::Value>, slug: &str) -> Option<String> {
+    let display = value.and_then(|value| value.as_str()).map(str::trim);
+    let label = match display {
+        Some("") | None => slug,
+        Some(label) => label,
+    };
+    (label.chars().count() <= 60 && !label.chars().any(char::is_control)).then(|| label.to_owned())
+}
+
+/// Reads only the bounded stdout of `codex debug models --bundled`. A malformed entry loses its
+/// own place in the list; malformed JSON or a malformed top-level catalog has no usable answer. Of
+/// usable entries with the same id, the first in the catalog counts.
+pub(crate) fn parse_codex_models(stdout: &str) -> Option<Vec<ToolModel>> {
+    let catalog: serde_json::Value = serde_json::from_str(stdout).ok()?;
+    let entries = catalog.get("models")?.as_array()?;
+    let mut seen = std::collections::HashSet::new();
+    let mut models = entries
+        .iter()
+        .filter_map(|entry| {
+            let slug = entry.get("slug")?.as_str()?;
+            if !valid_model_id(slug)
+                || entry.get("visibility")?.as_str()? != "list"
+                || entry.get("priority")?.as_i64().is_none()
+                || !entry
+                    .get("input_modalities")?
+                    .as_array()?
+                    .iter()
+                    .any(|kind| kind.as_str() == Some("image"))
+            {
+                return None;
+            }
+            let efforts: std::collections::HashSet<_> = entry
+                .get("supported_reasoning_levels")?
+                .as_array()?
+                .iter()
+                .filter_map(|level| level.get("effort")?.as_str())
+                .collect();
+            if !["low", "medium", "high", "xhigh", "max"]
+                .iter()
+                .all(|effort| efforts.contains(effort))
+            {
+                return None;
+            }
+            Some((
+                entry.get("priority")?.as_i64()?,
+                ToolModel {
+                    id: slug.to_owned(),
+                    label: model_label(entry.get("display_name"), slug)?,
+                },
+            ))
+        })
+        .filter(|(_, model)| seen.insert(model.id.clone()))
+        .collect::<Vec<_>>();
+    models.sort_by_key(|(priority, _)| *priority);
+    models.truncate(12);
+    Some(models.into_iter().map(|(_, model)| model).collect())
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
     Low,
     Medium,
     High,
+    XHigh,
+    Max,
 }
 impl Effort {
     pub fn as_str(self) -> &'static str {
@@ -289,6 +453,8 @@ impl Effort {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
         }
     }
 }
@@ -320,17 +486,20 @@ pub struct RenderedRun {
 }
 
 pub fn render_run(spec: &ToolSpec, input: ToolRunInputs<'_>) -> Result<RenderedRun, String> {
+    render_run_with_features(spec, input, None)
+}
+
+/// Renders a run with the feature names reported by this Codex executable. `None` is the pinned
+/// compatibility fallback used when its list could not be read; Claude ignores the set.
+pub fn render_run_with_features(
+    spec: &ToolSpec,
+    input: ToolRunInputs<'_>,
+    codex_features: Option<&std::collections::BTreeSet<String>>,
+) -> Result<RenderedRun, String> {
     if input
         .resume_id
         .is_some_and(|s| !identifier(s, 1, 128) || s.starts_with('-'))
-        || input.model.is_some_and(|s| {
-            s.is_empty()
-                || s.starts_with('-')
-                || s.len() > 64
-                || !s
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
-        })
+        || input.model.is_some_and(|s| !valid_model_id(s))
     {
         return Err("Invalid resume id or model.".into());
     }
@@ -423,7 +592,13 @@ pub fn render_run(spec: &ToolSpec, input: ToolRunInputs<'_>) -> Result<RenderedR
                 .iter()
                 .all(|feature| !CODEX_FEATURES_DISABLE.contains(feature)));
             for feature in CODEX_FEATURES_DISABLE {
-                args.extend(strings(&["--disable", feature]));
+                let may_disable = match codex_features {
+                    Some(listed) => listed.contains(*feature),
+                    None => !CODEX_FEATURES_AFTER_PIN.contains(feature),
+                };
+                if may_disable {
+                    args.extend(strings(&["--disable", feature]));
+                }
             }
             for setting in [
                 "approval_policy=\"never\"",

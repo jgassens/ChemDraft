@@ -12,7 +12,7 @@ import {
   type AssistantFile, type AssistantFileKind, type PrepareAssistantFileResult
 } from "./assistantFileTypes";
 import { attachmentName } from "./attachmentNames";
-import type { AttachmentSource } from "./attachmentSources";
+import { pastedAttachmentSources, type AttachmentSource } from "./attachmentSources";
 
 export type PrepareAttachment = (source: AttachmentSource, signal: AbortSignal) => Promise<PrepareAssistantFileResult>;
 
@@ -75,6 +75,11 @@ interface Submitted {
   answered: boolean;
 }
 
+/** Why Send waits while the clipboard is read for a paste. */
+export const PASTE_WAIT = "Wait until the clipboard has been read.";
+/** Said when the system's file window could not be opened. */
+export const PICK_FAILURE = "The file window couldn't be opened. Drag the files onto this window instead.";
+
 /** Refusals kept word for word; a user can drop thousands of files. */
 export const MAX_LISTED_REFUSALS = 100;
 const NO_REFUSALS: readonly string[] = Object.freeze([]);
@@ -109,6 +114,7 @@ export class OverlayAttachments {
   #notice: string | undefined;
   #refusals: readonly { kind: AssistantFileKind; message: string }[] = [];
   #dropping = false;
+  #pasteReads = new Set<object>();
   #disposed = false;
   #nextKey = 1;
   #snapshot: OverlayAttachmentsSnapshot = Object.freeze({ items: [], notAdded: NO_REFUSALS, notAddedCount: 0, refusals: [], dropping: false });
@@ -120,6 +126,7 @@ export class OverlayAttachments {
   }
 
   getSnapshot = (): OverlayAttachmentsSnapshot => this.#snapshot;
+  get disposed(): boolean { return this.#disposed; }
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => { this.#listeners.delete(listener); };
@@ -130,12 +137,35 @@ export class OverlayAttachments {
     return new Set([...this.#entries, ...this.#submitted?.entries ?? []].flatMap(entry => entry.file ?? [])).size;
   }
 
-  /** Adds or refuses each file by itself, in order. */
-  add(sources: readonly AttachmentSource[]): void {
+  /** How many more files the draft takes now, by the count limit: those added past it are refused. */
+  get room(): number {
+    return this.#disposed ? 0 : Math.max(0, MAX_ASSISTANT_FILES - this.#entries.length - this.#waiting.length);
+  }
+
+  /** Adds or refuses each file by itself, in order. The sources from `fits` on are refused at once by the count limit
+   *  and never wait for a place (a pasted file copy past the room its files were allowed for). */
+  add(sources: readonly AttachmentSource[], fits = sources.length): void {
     if (this.#disposed || sources.length === 0) return;
     this.#clearNotices();
-    this.#waiting.push(...sources.map(source => ({ source, name: attachmentName(source.name) })));
+    this.#waiting.push(...sources.slice(0, fits).map(source => ({ source, name: attachmentName(source.name) })));
+    for (const source of sources.slice(fits)) this.#refuse(countRefusal(attachmentName(source.name)));
     this.#pump();
+  }
+
+  addPasted(sources: readonly AttachmentSource[]): void {
+    const names = new Set([...this.#entries, ...this.#waiting].map(entry => entry.name));
+    this.add(pastedAttachmentSources(sources, names));
+  }
+
+  /** Holds Send from the start of a native paste until its clipboard read has been applied. */
+  beginPaste(): () => void {
+    if (this.#disposed) return () => undefined;
+    const reading = {};
+    this.#pasteReads.add(reading);
+    this.#publish();
+    return () => {
+      if (this.#pasteReads.delete(reading)) this.#publish();
+    };
   }
 
   remove(key: string): void {
@@ -155,6 +185,7 @@ export class OverlayAttachments {
 
   /** Shown when files could not even be chosen. */
   fail(message: string): void {
+    if (this.#disposed) return;
     this.#clearNotices();
     this.#notice = message;
     this.#publish();
@@ -254,6 +285,7 @@ export class OverlayAttachments {
     this.#submitted = undefined;
     this.#clearNotices();
     this.#dropping = false;
+    this.#pasteReads.clear();
     this.#publish();
   }
 
@@ -343,9 +375,11 @@ export class OverlayAttachments {
       });
     });
     const refusals = this.#refusals.filter(refusal => items.some(item => item.kind === refusal.kind)).map(refusal => refusal.message);
-    const reading = items.filter(item => item.state === "reading").length;
+    const files = items.filter(item => item.state === "reading").length;
+    const reading = files + this.#pasteReads.size;
     const blocked = refusals[0] ?? (reading === 0 ? undefined
-      : reading === 1 ? "Wait until the file has been read." : "Wait until the files have been read.");
+      : files === 0 ? PASTE_WAIT
+        : reading === 1 ? "Wait until the file has been read." : "Wait until the files have been read.");
     this.#snapshot = Object.freeze({
       items: Object.freeze(items), notAdded: this.#notAdded, notAddedCount: this.#notAddedCount,
       refusals: Object.freeze(refusals), dropping: this.#dropping,

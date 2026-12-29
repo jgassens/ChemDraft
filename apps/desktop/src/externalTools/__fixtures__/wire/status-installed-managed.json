@@ -7,6 +7,12 @@
     "path": "C:\\ChemDraft\\external-tools\\codex.exe",
     "version": "0.163.0"
   },
+  "models": [
+    {
+      "id": "gpt-6.1-sol",
+      "label": "GPT-6.1-Sol"
+    }
+  ],
   "path": "C:\\ChemDraft\\external-tools\\codex.exe",
   "pinnedDownloadBytes": 167080091,
   "pinnedVersion": "0.163.0",

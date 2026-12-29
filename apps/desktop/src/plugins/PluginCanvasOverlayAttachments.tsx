@@ -2,12 +2,12 @@
  * refusals and the drop layer. File names are untrusted and drawn as text only. */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import type { PluginOverlayAttachmentKind } from "@chemdraft/plugin-api";
 import { attachmentName, splitAttachmentName } from "../assistantFiles/attachmentNames";
-import { attachmentExtensions, browserAttachmentSource, type AttachmentSource } from "../assistantFiles/attachmentSources";
-import type { OverlayAttachmentItem, OverlayAttachments, OverlayAttachmentsSnapshot } from "../assistantFiles/overlayAttachments";
+import { attachmentExtensions } from "../assistantFiles/attachmentSources";
+import type { OverlayAttachmentItem, OverlayAttachmentsSnapshot } from "../assistantFiles/overlayAttachments";
+import type { OverlayAttachmentsPort } from "../assistantFiles/overlayAttachmentsPort";
 
-export type PickAttachments = (kinds: readonly PluginOverlayAttachmentKind[]) => Promise<readonly AttachmentSource[]>;
+export type { PickAttachments } from "../assistantFiles/overlayAttachmentsPort";
 
 const NONE: OverlayAttachmentsSnapshot = Object.freeze({ items: [], notAdded: [], notAddedCount: 0, refusals: [], dropping: false });
 const subscribeNever = () => () => undefined;
@@ -51,7 +51,7 @@ function AttachmentChip({ item, typing, onRemove }: {
 const CHIPS_GAP = 10;
 
 function AttachmentChips({ store, items, typing, clipped, onClipped }: {
-  store: OverlayAttachments; items: readonly OverlayAttachmentItem[];
+  store: OverlayAttachmentsPort; items: readonly OverlayAttachmentItem[];
   /** The text box has focus, and keeps it when a file is removed. */
   typing: () => boolean;
   /** Not every chip is in view. Kept by the caller, because the text box is fitted again when it changes. */
@@ -151,7 +151,7 @@ export function AttachmentNotesView({ notes: { messages: [first, ...others], mor
   </div>;
 }
 
-function AddFilesButton({ store, onPick, focusText }: { store: OverlayAttachments; onPick?: PickAttachments; focusText: () => void }) {
+function AddFilesButton({ store, focusText }: { store: OverlayAttachmentsPort; focusText: () => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const picking = useRef(false);
   useEffect(() => {
@@ -159,15 +159,15 @@ function AddFilesButton({ store, onPick, focusText }: { store: OverlayAttachment
     const input = inputRef.current;
     input?.addEventListener("cancel", focusText);
     return () => input?.removeEventListener("cancel", focusText);
-  }, [focusText, onPick === undefined]);
+  }, [focusText, store.pick === undefined]);
   const pick = async () => {
     // Before the file window opens: the system gives focus back to what had it.
     focusText();
-    if (!onPick) { inputRef.current?.click(); return; }
+    if (!store.pick) { inputRef.current?.click(); return; }
     if (picking.current) return;
     picking.current = true;
-    try { store.add(await onPick(store.kinds)); }
-    catch { store.fail("The file window couldn't be opened. Drag the files onto this window instead."); }
+    // The port adds what was chosen, or says that the file window couldn't be opened.
+    try { await store.pick(); }
     finally {
       picking.current = false;
       focusText();
@@ -179,30 +179,29 @@ function AddFilesButton({ store, onPick, focusText }: { store: OverlayAttachment
       <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
         <path d="M9 3.5v11M3.5 9h11" /></svg>
     </button>
-    {onPick ? null : <input ref={inputRef} type="file" multiple hidden tabIndex={-1} aria-hidden="true"
+    {store.pick ? null : <input ref={inputRef} type="file" multiple hidden tabIndex={-1} aria-hidden="true"
       accept={attachmentExtensions(store.kinds).map(extension => `.${extension}`).join(",")}
       onChange={event => {
         const files = Array.from(event.target.files ?? []);
         // The same file can be chosen again after it was removed.
         event.target.value = "";
-        store.add(files.map(file => browserAttachmentSource(file)));
+        store.addFiles?.(files);
         focusText();
       }} />}
   </>;
 }
 
-/** The composer's slots and state for a store; undefined slots without one. */
-export function useOverlayAttachments(store: OverlayAttachments | undefined, onPick: PickAttachments | undefined,
-  rootRef: RefObject<HTMLElement | null>): { snapshot: OverlayAttachmentsSnapshot; slots?: { above?: ReactNode; start: ReactNode } } {
+/** The composer's slots and state for a port; undefined slots without one. `rootRef` holds the text box and the
+ * chips; the text box takes focus back only while the box is open. */
+export function useOverlayAttachments(store: OverlayAttachmentsPort | undefined, rootRef: RefObject<HTMLElement | null>,
+  expanded: boolean): { snapshot: OverlayAttachmentsSnapshot; slots?: { above?: ReactNode; start: ReactNode } } {
   const snapshot = useSyncExternalStore(store?.subscribe ?? subscribeNever, store?.getSnapshot ?? (() => NONE), () => NONE);
   const { items } = snapshot;
-  const pickRef = useRef(onPick);
-  pickRef.current = onPick;
-  const native = onPick !== undefined;
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
   const [clipped, setClipped] = useState(false);
   const focusText = useCallback(() => {
-    const root = rootRef.current;
-    if (root?.dataset.expanded === "true") root.querySelector("textarea")?.focus({ preventScroll: true });
+    if (expandedRef.current) rootRef.current?.querySelector("textarea")?.focus({ preventScroll: true });
   }, [rootRef]);
   const typing = useCallback(() => {
     const text = rootRef.current?.querySelector("textarea");
@@ -213,9 +212,9 @@ export function useOverlayAttachments(store: OverlayAttachments | undefined, onP
     if (!store) return undefined;
     return {
       ...(items.length ? { above: <AttachmentChips store={store} items={items} typing={typing} clipped={clipped} onClipped={setClipped} /> } : {}),
-      start: <AddFilesButton store={store} focusText={focusText} onPick={native ? kinds => pickRef.current!(kinds) : undefined} />
+      start: <AddFilesButton store={store} focusText={focusText} />
     };
-  }, [store, items, native, focusText, typing, clipped]);
+  }, [store, items, focusText, typing, clipped]);
   return { snapshot, slots };
 }
 

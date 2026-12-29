@@ -1001,6 +1001,12 @@ textarea:focus-visible,
 .plugin-canvas-overlay[data-expanded="false"] { border: 0; opacity: 0.5; }
 .plugin-canvas-overlay[data-expanded="false"]:hover { opacity: 1; }
 .plugin-canvas-overlay[data-expanded="false"]:focus-within { opacity: 1; }
+/* The open box as its own native window (PluginOverlayWindow): the window is the box, so it fills it with no
+   second frame, corner or shadow of its own (the native window has those). */
+.plugin-canvas-overlay[data-window="true"] {
+  position: fixed; inset: 0; width: auto; height: auto; max-width: none; max-height: none;
+  border: 0; border-radius: 0; box-shadow: none;
+}
 /* Scrolls as a whole only in a drawing area too short for the header and composer together. */
 .plugin-canvas-overlay-chat { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; }
 .plugin-canvas-overlay-chat[hidden] { display: none; }
@@ -1147,10 +1153,16 @@ textarea:focus-visible,
 .plugin-canvas-overlay[data-file-notes] .plugin-canvas-overlay-conversation::after { content: ""; flex: 0 0 16px; }
 .plugin-canvas-overlay-composer[data-files] > * { flex-shrink: 0; }
 .plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box { display: flex; flex-direction: column; }
-/* 100px is the box without chips: the two-line text box, to which it returns when room is short, and the row below it.
+/* The box never gets smaller than the chips' least height (44px, or 24px beside a refusal), the two-line text box (56px),
+   to which it returns when room is short, its border (2px) and the whole row below it, on as many lines as it wraps to.
+   The composer hands over the row's measured height; 42px, one line, is only the first frame's guess.
    The large factor makes the chips reach their least height before the notes shrink at all. */
-.plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box[data-chips] { flex-shrink: 99999; min-height: 144px; box-sizing: border-box; }
-.plugin-canvas-overlay[data-file-notes] .plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box[data-chips] { min-height: 124px; }
+.plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box[data-chips] {
+  flex-shrink: 99999; min-height: calc(102px + var(--plugin-canvas-overlay-row-height, 42px)); box-sizing: border-box;
+}
+.plugin-canvas-overlay[data-file-notes] .plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box[data-chips] {
+  min-height: calc(82px + var(--plugin-canvas-overlay-row-height, 42px));
+}
 .plugin-canvas-overlay-composer[data-files] > .plugin-canvas-overlay-composer-box > * { flex-shrink: 0; }
 .plugin-canvas-overlay-composer[data-files] .plugin-canvas-overlay-composer-above { flex-shrink: 1; min-height: 44px; box-sizing: border-box; scroll-padding: 24px 0 10px; }
 .plugin-canvas-overlay[data-file-notes] .plugin-canvas-overlay-composer[data-files] .plugin-canvas-overlay-composer-above { min-height: 24px; }
@@ -1213,18 +1225,20 @@ textarea:focus-visible,
   font: inherit; font-size: 14px; line-height: 1.5;
 }
 .plugin-canvas-overlay-composer textarea::placeholder { color: var(--cd-text-muted); }
+/* One wrapping line of controls: +, the lists and Send. A list that does not fit moves to the next
+   line instead of cutting its name; Send ends the last line. */
 .plugin-canvas-overlay-composer-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 6px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 6px 6px;
 }
-.plugin-canvas-overlay-composer-start { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.plugin-canvas-overlay-composer-start { display: contents; }
 .plugin-canvas-overlay-select {
-  height: 32px; min-width: 0; max-width: 100%; padding: 0 4px;
+  flex: 0 1 auto; height: 32px; min-width: 0; max-width: 100%; padding: 0 4px;
   border: 0; border-radius: 6px; color: var(--cd-text-secondary); background: transparent;
   font: inherit; text-overflow: ellipsis; cursor: pointer;
 }
 .plugin-canvas-overlay-select:not(:disabled):hover { background: var(--cd-bg-hover); }
 .plugin-canvas-overlay-select:disabled { color: var(--cd-text-disabled); cursor: default; }
-.plugin-canvas-overlay-composer-row > .plugin-report-action { flex-shrink: 0; padding: 0 16px; white-space: nowrap; }
+.plugin-canvas-overlay-composer-row > .plugin-report-action { flex-shrink: 0; margin-left: auto; padding: 0 16px; white-space: nowrap; }
 .plugin-canvas-overlay-counter { margin: 6px 2px 0; color: var(--cd-text-secondary); font-size: 12px; text-align: right; }
 .plugin-canvas-overlay-composer-error { margin: 7px 2px 0; color: var(--cd-danger-strong); font-size: 12px; overflow-wrap: anywhere; }
 .plugin-canvas-overlay-hint {

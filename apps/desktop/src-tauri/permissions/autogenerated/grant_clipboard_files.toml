@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-grant-clipboard-files"
+description = "Enables the grant_clipboard_files command without any pre-configured scope."
+commands.allow = ["grant_clipboard_files"]
+
+[[permission]]
+identifier = "deny-grant-clipboard-files"
+description = "Denies the grant_clipboard_files command without any pre-configured scope."
+commands.deny = ["grant_clipboard_files"]

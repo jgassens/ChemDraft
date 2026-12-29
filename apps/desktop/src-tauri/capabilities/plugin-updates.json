@@ -64,6 +64,18 @@
           "url": "https://github.com/jgassens/ChemDraft-Orthonym-Plugin/releases/download/*/orthonym-naming-*.zip.sha256"
         },
         {
+          "url": "https://api.github.com/repos/jgassens/ChemDraft-Assistant-Releases/releases/latest"
+        },
+        {
+          "url": "https://api.github.com/repos/jgassens/ChemDraft-Assistant-Releases/releases?per_page=20"
+        },
+        {
+          "url": "https://github.com/jgassens/ChemDraft-Assistant-Releases/releases/download/*/chemdraft-assistant-*.zip"
+        },
+        {
+          "url": "https://github.com/jgassens/ChemDraft-Assistant-Releases/releases/download/*/chemdraft-assistant-*.zip.sha256"
+        },
+        {
           "url": "https://release-assets.githubusercontent.com/github-production-release-asset/*"
         }
       ]

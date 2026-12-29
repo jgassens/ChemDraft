@@ -3,6 +3,7 @@ import { z } from "zod/v4";
 import { TABLE_LIMITS } from "@chemdraft/chem-core";
 import { TableSpecSchema } from "@chemdraft/document-workflow-core";
 import { MCP_PNG_MAX_DIMENSION } from "../mcpPng";
+import { supportsPluginAssistantLayoutTools } from "@chemdraft/plugin-api";
 
 // Zod 4 supplies the wire JSON schema. The shared builder's Zod 3 schema remains the
 // authority for cross-field validation (ragged rows, header totals, and matching spans).
@@ -56,6 +57,24 @@ const molecule = z.object({ kind: z.literal("molecule"), smiles: SMILES, label: 
 const group = z.object({ kind: z.literal("group"), label: z.string().trim().min(1).max(80)
   .describe("Native standalone abbreviation or condensed formula label, e.g. CH3 (methyl), Me, Et, Ph, Bn, Boc, OTs, OMe, NO2, CF3. No placeholders or bare element symbols.") }).strict();
 const textItem = z.object({ kind: z.literal("text"), text, style: textStyleSchema.optional() }).strict();
+const legacyMoveObjectsSchema = z.object({ objectIds: ids, to: z.union([
+  z.object({ relativeTo: id, side }).strict(), z.object({ arrange: z.enum(["row", "grid"]) }).strict()
+]) }).strict();
+/** What the model is told about an exact move and a turn (API 0.1.33); the 1.2.6 schema above stays as it was. */
+export const MOVE_BY_DESCRIPTION = "Move by an exact distance, in the same page units as x and y in get_document " +
+  "(96 per inch, not points). Positive dx moves right, positive dy moves down. Charges, radicals and lone pairs move with " +
+  "their molecule. Never asks to enlarge the page: a move that would overlap other objects, or take an object further " +
+  "off its page, is refused and says how far it can go.";
+export const ROTATE_DEGREES_DESCRIPTION = "Degrees to turn each molecule, -180 to 180. Positive turns clockwise on the page, " +
+  "negative counterclockwise, about the middle of the molecule's atoms (their average position). The smallest turn is 0.05 degrees. " +
+  "A turn that would overlap other objects or take a molecule off its page is refused; the page is never enlarged.";
+const moveBy = z.object({ by: z.object({
+  dx: z.number().finite().min(-2000).max(2000)
+    .describe("Horizontal distance in page units (96 per inch, as x in get_document); positive is right."),
+  dy: z.number().finite().min(-2000).max(2000)
+    .describe("Vertical distance in page units (96 per inch, as y in get_document); positive is down.")
+}).strict().refine(({ dx, dy }) => dx !== 0 || dy !== 0, "dx and dy cannot both be 0").describe(MOVE_BY_DESCRIPTION) }).strict();
+
 export const toolSchemas = {
   get_document: z.object({ includeSmiles: z.boolean().default(true), maxObjects: z.number().int().min(1).max(500).default(200) }).strict(),
   get_selection: z.object({}).strict(),
@@ -93,11 +112,18 @@ export const toolSchemas = {
     }).strict()).max(100).optional()
   }).strict() }).strict(),
   move_objects: z.object({ objectIds: ids, to: z.union([
-    z.object({ relativeTo: id, side }).strict(), z.object({ arrange: z.enum(["row", "grid"]) }).strict()
-  ]) }).strict()
+    z.object({ relativeTo: id, side }).strict(), z.object({ arrange: z.enum(["row", "grid"]) }).strict(), moveBy
+  ]) }).strict(),
+  rotate_objects: z.object({ objectIds: ids,
+    degrees: z.number().finite().min(-180).max(180).refine(value => value !== 0, "degrees cannot be 0")
+      .describe(ROTATE_DEGREES_DESCRIPTION) }).strict()
 };
 export type AssistantToolName = keyof typeof toolSchemas;
 export type ToolInput<N extends AssistantToolName> = z.output<(typeof toolSchemas)[N]>;
-export function toolJsonSchema(name: AssistantToolName): Record<string, unknown> {
-  return z.toJSONSchema(toolSchemas[name], { io: "input", target: "draft-7" });
+export function moveObjectsSchemaFor(declaredRange?: string) {
+  return supportsPluginAssistantLayoutTools(declaredRange ?? "") ? toolSchemas.move_objects : legacyMoveObjectsSchema;
+}
+export function toolJsonSchema(name: AssistantToolName, declaredRange?: string): Record<string, unknown> {
+  const schema = name === "move_objects" ? moveObjectsSchemaFor(declaredRange) : toolSchemas[name];
+  return z.toJSONSchema(schema, { io: "input", target: "draft-7" });
 }

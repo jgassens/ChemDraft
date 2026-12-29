@@ -2,20 +2,35 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateRawSync, gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { formatToolPin, hostToolPins, parityCommand, parityPlatformMessage, parseClaudeLatestVersion, pinDiff, singleArchiveEntryName, validateArchiveEntry, zipArchiveEntryNames } from "./pin-external-tools.mjs";
+import { CLAUDE_PLATFORMS, CODEX_ASSETS, formatToolPin, hostToolPins, parityCommand, parityPlatformMessage, parseClaudeLatestVersion, pinDiff, pinPlatformMismatch, pinRows, renderPins, singleArchiveEntryName, validateArchiveEntry, zipArchiveEntryNames } from "./pin-external-tools.mjs";
+
+const pinsRs = readFileSync(new URL("../apps/desktop/src-tauri/src/external_tools/pins.rs", import.meta.url), "utf8");
+
+// Reads versions and per-platform sizes/checksums from pins.rs: the inputs the script would fetch.
+function publishedFromPins(text: string) {
+  const constant = (name: string) => new RegExp(`pub const ${name}: &str = "([^"]*)";`).exec(text)![1];
+  const claude: Record<string, { size: number; checksum: string }> = {};
+  const codex: Record<string, { size: number; sha256: string }> = {};
+  for (const m of text.matchAll(/tool: ToolId::(\w+),\s*platform: ToolPlatform::(\w+),[\s\S]*?size: (\d+),\s*sha256: "([^"]*)",/g)) {
+    if (m[1] === "Claude") claude[m[2]] = { size: Number(m[3]), checksum: m[4] };
+    else codex[m[2]] = { size: Number(m[3]), sha256: m[4] };
+  }
+  return { claudeVersion: constant("CLAUDE_VERSION"), codexTag: constant("CODEX_TAG"), codexVersion: constant("CODEX_VERSION"), claude, codex };
+}
 
 describe("external tool pin script", () => {
-  it("selects both host binaries on macOS and Windows and skips unsupported hosts", () => {
-    const pins = ["DarwinArm64", "DarwinX64", "WindowsX64"].flatMap((platform) =>
+  it("selects both host binaries on macOS, Windows and Linux and skips unsupported hosts", () => {
+    const pins = ["DarwinArm64", "DarwinX64", "WindowsX64", "LinuxX64"].flatMap((platform) =>
       ["Claude", "Codex"].map((tool) => ({ tool, platform })));
     for (const [platform, arch, expected] of [
       ["darwin", "arm64", "DarwinArm64"],
       ["darwin", "x64", "DarwinX64"],
-      ["win32", "x64", "WindowsX64"]
+      ["win32", "x64", "WindowsX64"],
+      ["linux", "x64", "LinuxX64"]
     ]) {
       expect(hostToolPins(pins, platform, arch)).toEqual(pins.filter((pin) => pin.platform === expected));
     }
-    expect(hostToolPins(pins, "linux", "x64")).toEqual([]);
+    expect(hostToolPins(pins, "linux", "arm64")).toEqual([]);
     expect(hostToolPins(pins, "win32", "arm64")).toEqual([]);
     expect(hostToolPins(pins.filter((pin) => pin.tool === "Codex"), "darwin", "arm64")).toEqual([{ tool: "Codex", platform: "DarwinArm64" }]);
   });
@@ -36,9 +51,10 @@ describe("external tool pin script", () => {
   });
 
   it("states which platform was checked and which still needs a parity run", () => {
-    expect(parityPlatformMessage("darwin", "arm64")).toBe("Pinned CLI parity checked on host macOS (darwin-arm64); NOT checked on Windows. Run --check on a Windows host too.");
-    expect(parityPlatformMessage("win32", "x64")).toBe("Pinned CLI parity checked on host Windows (win32-x64); NOT checked on macOS. Run --check on a macOS host too.");
-    expect(parityPlatformMessage("linux", "x64")).toBe("Pinned CLI parity checked on host linux-x64 (no supported desktop platform); NOT checked on macOS and Windows. Run --check on macOS and Windows hosts too.");
+    expect(parityPlatformMessage("darwin", "arm64")).toBe("Pinned CLI parity checked on host macOS (darwin-arm64); NOT checked on Windows and Linux. Run --check on Windows and Linux hosts too.");
+    expect(parityPlatformMessage("win32", "x64")).toBe("Pinned CLI parity checked on host Windows (win32-x64); NOT checked on macOS and Linux. Run --check on macOS and Linux hosts too.");
+    expect(parityPlatformMessage("linux", "x64")).toBe("Pinned CLI parity checked on host Linux (linux-x64); NOT checked on macOS and Windows. Run --check on macOS and Windows hosts too.");
+    expect(parityPlatformMessage("freebsd", "x64")).toBe("Pinned CLI parity checked on host freebsd-x64 (no supported desktop platform); NOT checked on macOS, Windows and Linux. Run --check on macOS, Windows and Linux hosts too.");
   });
 
   it("does not inherit a parity binary for a tool absent on the host", () => {
@@ -93,12 +109,34 @@ describe("external tool pin script", () => {
     expect(pinDiff(`prefix\n${current}`, current)).toBe("");
   });
 
+  it("renders the pins.rs block byte for byte from its own sizes and checksums", () => {
+    const published = publishedFromPins(pinsRs);
+    const rendered = renderPins({ ...published, pins: pinRows(published) });
+    expect(rendered).toBe(pinsRs.match(/pub const CLAUDE_VERSION:[\s\S]*?^\];$/m)?.[0]);
+    expect(pinDiff(pinsRs, rendered)).toBe("");
+  });
+
+  it("knows every platform pins.rs pins, in pins.rs order, Linux x64 included", () => {
+    expect(pinPlatformMismatch(pinsRs)).toEqual({ unknown: [], missing: [], orderMatches: true });
+    expect(CLAUDE_PLATFORMS).toContainEqual(["linux-x64", "LinuxX64", "claude", "claude"]);
+    expect(CODEX_ASSETS).toContainEqual(["codex-package-x86_64-unknown-linux-musl.tar.gz", "LinuxX64", "TarGz", "bin/codex", "codex"]);
+  });
+
+  it("fails when pins.rs has a platform the script does not know", () => {
+    const extra = pinsRs.replace(/^\];$/m, "    ToolPin {\n        tool: ToolId::Codex,\n        platform: ToolPlatform::LinuxArm64,\n    },\n];");
+    expect(pinPlatformMismatch(extra).unknown).toEqual(["Codex LinuxArm64"]);
+    expect(pinPlatformMismatch(extra).orderMatches).toBe(false);
+    const published = publishedFromPins(pinsRs);
+    expect(pinDiff(extra, renderPins({ ...published, pins: pinRows(published) }))).toBe("Published external-tool pins differ from pins.rs. pins.rs pins Codex LinuxArm64, which this script does not know.");
+    const withoutLinux = { ...published, codex: Object.fromEntries(Object.entries(published.codex).filter(([platform]) => platform !== "LinuxX64")) };
+    expect(() => pinRows(withoutLinux)).toThrow("No Codex size/checksum for LinuxX64.");
+  });
+
   it("keeps the compared pins.rs block limited to pin declarations and ToolPin rows", () => {
-    const pins = readFileSync(new URL("../apps/desktop/src-tauri/src/external_tools/pins.rs", import.meta.url), "utf8");
-    const block = pins.match(/pub const CLAUDE_VERSION:[\s\S]*?^\];$/m)?.[0];
+    const block = pinsRs.match(/pub const CLAUDE_VERSION:[\s\S]*?^\];$/m)?.[0];
     expect(block).toBeDefined();
 
-    const allowedLine = /^(?:pub const (?:CLAUDE_VERSION|CODEX_TAG|CODEX_VERSION): &str = ".*";|pub const PINS: \[ToolPin; 6\] = \[|ToolPin \{|tool: ToolId::(?:Claude|Codex),|platform: ToolPlatform::(?:DarwinArm64|DarwinX64|WindowsX64),|version: (?:CLAUDE_VERSION|CODEX_VERSION),|url: ".*",|size: \d+,|sha256: ".*",|archive: ArchiveKind::(?:Raw|TarGz|Zip|ZipTree),|entry: ".*",|binary: ".*",|\},|\];)$/;
+    const allowedLine = /^(?:pub const (?:CLAUDE_VERSION|CODEX_TAG|CODEX_VERSION): &str = ".*";|pub const PINS: \[ToolPin; 8\] = \[|ToolPin \{|tool: ToolId::(?:Claude|Codex),|platform: ToolPlatform::(?:DarwinArm64|DarwinX64|WindowsX64|LinuxX64),|version: (?:CLAUDE_VERSION|CODEX_VERSION),|url: ".*",|size: \d+,|sha256: ".*",|archive: ArchiveKind::(?:Raw|TarGz|Zip|ZipTree),|entry: ".*",|binary: ".*",|\},|\];)$/;
     const unexpectedLines = block!.split("\n").filter((line) => !allowedLine.test(line.trim()));
     expect(unexpectedLines).toEqual([]);
   });

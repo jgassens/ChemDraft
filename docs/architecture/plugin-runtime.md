@@ -157,17 +157,21 @@ report replacement, stays enabled to retain input focus, and clears its draft on
 the main window accepts the action. Replacement autoscrolls only when the reader was at the bottom,
 or after that reader submitted; a report with a prompt hides the generic Run again action.
 
-`canvasOverlays` are host-rendered document-viewport chrome, not plugin React. The runtime permits
-one declaration per plugin and requires `ui.canvas`. The collapsed icon expands to the same prompt
-control, status line, and optional panel opener; its submissions are resolved by the same action
-path with `context.input.source = "overlay"`. Both the icon and expanded header are draggable; an
-icon click expands only if it has not moved at least four pixels. Each mode persists its own position
-per window and overlay id. Moving the icon anchors the next expansion nearby; subsequent expansions
-restore the box's saved position. Both positions clamp to the drawing area on resize, and the box is
-at most 300 px wide, further limited by that area's width and height. The overlay hides during canvas
-gestures and export, and Esc collapses it
-and returns focus to the drawing. It takes keyboard focus only after a click. `overlays.setStatus`
-is the permission-gated host capability that supplies the status line.
+`canvasOverlays` are host-rendered chrome, not plugin React. The runtime permits one declaration per
+plugin and requires `ui.canvas`. The collapsed icon sits in the document viewport and opens the same
+prompt control, status line, and optional panel opener; its submissions are resolved by the same action
+path with `context.input.source = "overlay"`. The icon is draggable; a click opens only if the icon has
+not moved at least four pixels. It hides during canvas gestures and export and takes keyboard focus only
+after a click. `overlays.setStatus` is the permission-gated host capability that supplies the status line.
+
+On the desktop the open box is its own native window (`useOverlayWindows`, `PluginOverlayWindow`; see
+[plugin-overlay-window.md](plugin-overlay-window.md)): the box in the page is never drawn there, the window
+stays open during canvas gestures, and its actions reach the same resolver in the document window through
+`overlayWindowBridge.ts`. Minus and Esc close it and return focus to the drawing. The web build has no windows
+and draws the open box in the page: its header is draggable, the icon and the box each persist their own
+position per window and overlay id, moving the icon anchors the next expansion nearby, both positions clamp to
+the drawing area on resize, and the box is 320–640 px wide and at least 320 px high (less only where the drawing
+area is). It hides during canvas gestures and export, and Esc collapses it and returns focus to the drawing.
 
 The overlay's panel link invokes the panel contribution's `commandId`, which must publish its report.
 For packages omitting that optional field, the host also accepts a unique owned menu command with

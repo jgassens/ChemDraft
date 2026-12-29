@@ -87,7 +87,7 @@ export function engine3dSwitchesFromShell(): Record<string, string> {
 
 /**
  * The 3D engine's status, from the shell's `engine3d_status`: whether this build has it (the shell
- * holds the one rule), the build target and the
+ * reports it available on every target), the build target and the
  * diagnostic flag. The engine is the WebAssembly module built into the app. `undefined` without a
  * desktop shell (the browser build) or a usable reply.
  */
@@ -138,8 +138,8 @@ export function logEngine3dDiagnostic(line: string): void {
 
 /**
  * Why atoms can't be pulled in this build, or `undefined` when they can (or when there is no desktop
- * shell to ask). `readEngine3dSidecarStatus` reports `available: false` only where the shell's rule
- * leaves the engine out (aarch64 Linux).
+ * shell to ask). The current shell reports the engine available on every target; an
+ * `available: false` reply (for example from an older shell) still gets this reason.
  */
 export function engine3dSidecarDisabledReason(status: Engine3dSidecarStatus | undefined): string | undefined {
   if (!status || status.available) return undefined;

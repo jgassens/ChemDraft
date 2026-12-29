@@ -5,11 +5,12 @@
  * stores structure, drawing and 3D record as one Undo step, all of it is picture, drawn through the camera held at the
  * press so that what the edit does not move stays put on the screen. An edit belongs to the document as it was at its
  * press: Esc, Undo, another tool or any other change of the document but the edit's own commit drops what is held,
- * running or queued (`ticket`, `documentChanged`).
+ * running or queued (`ticket`, `documentChanged`). The model storing its own record (a settled pull, a turn) is no such
+ * change to a press or a queued click.
  */
 import {
   attachModel3d, model3dDrawingCenter, moleculeBeforeTilt, readModel3d, withoutModel3d, type ChemDraftDocument, type Model3dQuaternion,
-  type Model3dRecordV1, type MoleculeObject
+  type Model3dReadonly, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import type { Model3DLayout, Model3DProjection } from "@chemdraft/layout-engine/model3d";
 import { moveDocumentObject } from "../../documentWorkflow";
@@ -117,6 +118,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private waiting?: Waiting;
   /** The document the edits held, running and queued belong to: the one at the press, or the one an edit stored. */
   private base?: ChemDraftDocument;
+  /** The newest of the model's own records seen in the document. */
+  private seenStored?: Model3dReadonly<Model3dRecordV1>;
   private queue: Queued[] = [];
   private target?: Target;
   /** The lit bond, for the words said of it after the frame. */
@@ -228,6 +231,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   documentChanged(): void {
     const document = this.options.document();
+    const unsaved = this.host.unsaved();
+    if (unsaved && holdsRecord(document, this.host.molecule().id, unsaved)) this.seenStored = unsaved;
     const waiting = this.waiting;
     if (waiting) {
       // Still committing: what the commit stored is judged right after it.
@@ -241,8 +246,27 @@ export class LiveEdit3d implements LiveModel3dEditor {
       return;
     }
     if (document === this.base) return;
+    if (!this.job && this.onlySaved(document)) {
+      // A press and queued clicks go on from what was stored. A drag's picture is of the shape before: the drag goes.
+      if (this.held?.dragged) {
+        this.held = undefined;
+        this.picture = undefined;
+        this.host.redraw();
+      }
+      this.base = document;
+      return;
+    }
     // Undo, Esc or any other change: what is held, running or queued was meant for the document before. No words.
     if (this.held || this.busy()) this.cancel();
+  }
+
+  /** `document` is `base` with the model's newest record stored in its molecule, and nothing else changed. */
+  private onlySaved(document: ChemDraftDocument): boolean {
+    const { id } = this.host.molecule();
+    const molecule = document.pages.flatMap(page => page.objects).find(object => object.id === id);
+    // Every patch stamps the document's time: that alone is no change.
+    return this.base !== undefined && molecule?.type === "molecule" && this.host.savedIn(molecule) &&
+      sameContent({ ...withObject(this.base, molecule), updatedAt: document.updatedAt }, document);
   }
 
   hover(pointer: LiveModel3dPointer | undefined): void {
@@ -255,8 +279,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   moleculeChanged(landed: boolean, own = false): void {
-    // The model's own record back (a show it stored at the press) changes nothing a held press was read in.
-    if (own && !this.busy()) return this.wantSpare();
+    // The model's own record back changes nothing a held press or a queued click was read in.
+    if (own && !this.job && !this.waiting) return this.wantSpare();
     const waiting = this.waiting;
     if (waiting) {
       this.waiting = undefined;
@@ -444,8 +468,19 @@ export class LiveEdit3d implements LiveModel3dEditor {
     return this.job !== undefined || this.waiting !== undefined || this.queue.length > 0;
   }
 
+  /**
+   * The model's own record is still on its way to the molecule: put off by the window, or stored and not drawn yet. One
+   * seen in the document and gone again (an Undo before the page drew it) never comes.
+   */
+  private comingBack(): boolean {
+    const unsaved = this.host.unsaved();
+    return unsaved !== undefined &&
+      (unsaved !== this.seenStored || holdsRecord(this.options.document(), this.host.molecule().id, unsaved));
+  }
+
   private next(): void {
-    if (this.job || this.waiting) return;
+    // An edit is made from the molecule, so it waits for that record.
+    if (this.job || this.waiting || this.comingBack()) return;
     const click = this.queue.shift();
     if (click && onBond(click)) this.order(click);
     else if (click) this.grow(click);
@@ -1036,7 +1071,7 @@ function othersAsBefore(before: ChemDraftDocument, after: ChemDraftDocument, id:
 }
 
 /** The molecule `id` in `document` holds `record`. */
-function holdsRecord(document: ChemDraftDocument, id: string, record: Model3dRecordV1): boolean {
+function holdsRecord(document: ChemDraftDocument, id: string, record: Model3dReadonly<Model3dRecordV1>): boolean {
   const molecule = document.pages.flatMap(page => page.objects).find(object => object.id === id);
   if (molecule?.type !== "molecule") return false;
   const read = readModel3d(molecule);

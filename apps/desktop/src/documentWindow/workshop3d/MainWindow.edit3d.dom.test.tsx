@@ -533,6 +533,37 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     expect(digits()).toBe(turned);
   });
 
+  it("keeps a click made while a pull still settles, and adds its carbon to the pulled shape once it is stored", async () => {
+    await mount();
+    await openWorkshop();
+    const before = digits();
+    await menuCommand("tool.select");
+    const held = atom(0);
+    await act(async () => { pointer("pointermove", held); frames(); });
+    await act(async () => pointer("pointerdown", held));
+    await act(async () => { await settle(); });
+    await act(async () => { pointer("pointermove", { x: held.x - 15, y: held.y }); frames(); });
+    const session = host.sessions.at(-1)!;
+    await act(async () => { expect(session.frame(0.15)).toBe(true); frames(); });
+    await act(async () => pointer("pointerup", { x: held.x - 15, y: held.y }));
+    expect(session.state.phase).toBe("settling");
+    await menuCommand("tool.bond");
+    await act(async () => { frames(); await settle(); });
+    await click(atom(2));
+    await act(async () => { frames(); await settle(); });
+    expect(digits()).toBe(before);
+    await act(async () => { expect(session.answer()).toBe(true); });
+    await until(() => object().atoms.length === 4);
+    const added = object().atoms.at(-1)!;
+    expect(object().bonds.some(bond => [bond.fromAtomId, bond.toAtomId].sort().join() === ["c", added.id].sort().join())).toBe(true);
+    // Two Undo steps: the carbon, then the pull under it.
+    expect(await undoLabel()).toContain("Add atom in 3D");
+    expect(object().atoms).toHaveLength(3);
+    expect(digits()).not.toBe(before);
+    expect(await undoLabel()).toContain("Pull atom in 3D");
+    expect(digits()).toBe(before);
+  });
+
   it("never lets a press on the model reach the drawing's Bond tool behind it", async () => {
     await mount();
     await openWorkshop();
