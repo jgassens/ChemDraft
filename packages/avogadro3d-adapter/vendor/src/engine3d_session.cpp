@@ -2620,6 +2620,7 @@ void emitEngine3dTiming(
 // Keep planar atoms in three- and four-membered rings flat, including
 // boron, for which UFF has no out-of-plane term. Keep trivalent cations flat too.
 // Move UFF's small-angle wall, meant for 120 degrees, to the ring's own angle.
+// Hold the bonds of a four- to six-coordinate zinc at measured lengths; UFF makes them 0.1 to 0.2 A too short.
 // These terms depend only on the graph, so they count in every step and every energy report.
 class SessionUFF final : public Avogadro::Calc::UFF {
 public:
@@ -2669,15 +2670,30 @@ public:
       }
     }
     baseTermCount_ = terms_.size();
+    for (std::size_t atom = 0; atom < elements.size(); ++atom) {
+      const auto& own = table.ligands_[atom];
+      if (elements[atom] != "Zn" || own.size() < 4 || own.size() > 6) {
+        continue;
+      }
+      for (const auto& ligand : own) {
+        const int row = zincLigandRow(table, elements, ligand.atom);
+        const double length = row < 0 ? 0.0 : kZincLengths[row][own.size() - 4];
+        if (length > 0.0) {
+          zincBonds_.push_back({atom, ligand.atom, length, length});
+        }
+      }
+    }
   }
 
   void setMolecule(Avogadro::Core::Molecule* molecule) override {
     UFF::setMolecule(molecule);
     terms_.resize(baseTermCount_);
     walls_.clear();
+    zinc_.clear();
     if (!molecule) {
       return;
     }
+    placeZincBonds(*molecule);
     const auto& graph = molecule->graph();
     for (std::size_t j = 0; j < molecule->atomCount(); ++j) {
       const auto own = graph.neighbors(j);
@@ -2723,7 +2739,7 @@ public:
 
   double evaluate(const Eigen::VectorXd& x, Eigen::VectorXd* gradient) override {
     double energy = UFF::evaluate(x, gradient);
-    if ((terms_.empty() && walls_.empty()) || !m_molecule ||
+    if ((terms_.empty() && walls_.empty() && zinc_.empty()) || !m_molecule ||
         x.size() != static_cast<Eigen::Index>(3 * m_molecule->atomCount())) {
       return energy;
     }
@@ -2807,6 +2823,19 @@ public:
         }
       }
     }
+    for (const ZincBond& bond : zinc_) {
+      const Avogadro::Vector3 d = x.segment<3>(3 * bond.ligand) - x.segment<3>(3 * bond.zinc);
+      const double r = d.norm();
+      if (r < 1e-3) {
+        continue;
+      }
+      energy += kZinc * (r - bond.r0) * (r - bond.r0);
+      if (gradient) {
+        const Avogadro::Vector3 g = (2 * kZinc * (r - bond.r0) / r) * d;
+        gradient->segment<3>(3 * bond.ligand) += g;
+        gradient->segment<3>(3 * bond.zinc) -= g;
+      }
+    }
     if (gradient) {
       // Apply the session's zero/one mask again. Frozen atoms still count in the energy.
       cleanGradients(*gradient);
@@ -2844,6 +2873,82 @@ private:
   static constexpr double kStraight = 500.0;
   // The beta-lactam ring angle at the carbonyl carbon drops from 102 degrees to 95.
   static constexpr double kSquare = 1500.0;
+  // Stiffness of the zinc bond terms, in kJ/mol/A^2, added to UFF's own.
+  static constexpr double kZinc = 1500.0;
+
+  // Medians of zinc sites in open crystal structures, in A, at four, five and six ligands. 0: no term.
+  enum ZincLigand { kZincO, kZincBridgingO, kZincPiN, kZincLinearN, kZincOtherN, kZincCl, kZincS, kZincI };
+  static constexpr double kZincLengths[][3] = {
+      {1.96, 2.03, 2.08},  // O bound to one zinc
+      {2.00, 2.04, 2.16},  // O bound to two or more zincs
+      {2.03, 2.08, 2.15},  // N with a double or aromatic bond of its own: pyridine, imine, imidazole
+      {2.00, 2.03, 0.0},   // N with a triple bond, or one other neighbor and a double bond: nitrile, azide, NCS
+      {2.13, 2.20, 2.20},  // any other N: ammonia, amine, amide
+      {2.25, 2.26, 0.0},   // Cl
+      {2.29, 0.0, 0.0},    // S
+      {2.55, 0.0, 0.0},    // I
+  };
+
+  // The row of kZincLengths for a ligand of zinc, or -1 for a ligand without one.
+  static int zincLigandRow(const BondTable& table, const std::vector<std::string>& elements, std::size_t ligand) {
+    const std::string& element = elements[ligand];
+    if (element == "Cl") {
+      return kZincCl;
+    }
+    if (element == "S") {
+      return kZincS;
+    }
+    if (element == "I") {
+      return kZincI;
+    }
+    int zincs = 0, others = 0;
+    bool pi = false, doubleBond = false, tripleBond = false;
+    for (const auto& next : table.ligands_[ligand]) {
+      if (elements[next.atom] == "Zn") {
+        ++zincs;
+        continue;
+      }
+      ++others;
+      pi |= next.order == 2 || next.aromatic;
+      doubleBond |= next.order == 2;
+      tripleBond |= next.order == 3;
+    }
+    if (element == "O") {
+      return zincs > 1 ? kZincBridgingO : kZincO;
+    }
+    if (element == "N") {
+      if (tripleBond || (others == 1 && doubleBond)) {
+        return kZincLinearN;
+      }
+      return pi ? kZincPiN : kZincOtherN;
+    }
+    return -1;
+  }
+
+  // UFF's own bond term pulls each zinc bond inward. Place r0 so that the sum of that term and this one
+  // has its minimum at the measured length, with UFF's pull for the atom types of this molecule.
+  void placeZincBonds(const Avogadro::Core::Molecule& molecule) {
+    if (zincBonds_.empty()) {
+      return;
+    }
+    const std::size_t atomCount = molecule.atomCount();
+    Eigen::VectorXd at = Eigen::VectorXd::Zero(3 * atomCount);
+    Eigen::VectorXd slope(at.size());
+    for (ZincBond bond : zincBonds_) {
+      if (bond.zinc >= atomCount || bond.ligand >= atomCount) {
+        continue;
+      }
+      // Every other atom sits on the zinc, and UFF gives a bond shorter than 1e-3 A no gradient,
+      // so the zinc's gradient is that of this bond alone.
+      at[3 * bond.ligand] = bond.length;
+      slope.setZero();
+      bondGradient(at, slope);
+      at[3 * bond.ligand] = 0.0;
+      const double pull = -slope[3 * bond.zinc] * Avogadro::KCAL_TO_KJ;
+      bond.r0 = bond.length + pull / (2 * kZinc);
+      zinc_.push_back(bond);
+    }
+  }
 
   struct Term {
     struct { std::size_t from, to; } bonds[3];
@@ -2858,6 +2963,13 @@ private:
     bool triangle;
   };
   std::vector<Wall> walls_;
+  struct ZincBond {
+    std::size_t zinc, ligand;
+    double length, r0;
+  };
+  // The zinc bonds of the graph, and those of the current molecule with r0 placed.
+  std::vector<ZincBond> zincBonds_;
+  std::vector<ZincBond> zinc_;
 
   // Inversion alone leaves tropylium in a boat. Share UFF's twofold sp2 barrier
   // (Uj = 2 for C and N, bond order 1.5) among the torsions of this ring bond.
