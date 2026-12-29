@@ -269,6 +269,7 @@ describe("actions", () => {
     expect(opened.map(entry => entry.focus)).toEqual([true, false]);
     // Marked as the plugin's own, which Rust lets take the keyboard only from the document or this chat window.
     expect(opened.map(entry => entry.fromPlugin)).toEqual([true, true]);
+    context.textEditing = false;
     host.openFromIcon(A.pluginId, A.overlayId);
     await flush();
     expect(opened.at(-1)).toMatchObject({ focus: true, fromPlugin: false });

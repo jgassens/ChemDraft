@@ -26,6 +26,7 @@
  */
 
 import type { PluginCanvasOverlayContribution, PluginOverlayTranscriptEntry } from "@chemdraft/plugin-api";
+import { invoke } from "@tauri-apps/api/core";
 import type { AssistantFileKind } from "../assistantFiles/assistantFileTypes";
 import type { NativeAttachmentPaste } from "../assistantFiles/attachmentPaste";
 import type { AttachmentSource } from "../assistantFiles/attachmentSources";
@@ -55,6 +56,8 @@ export const OVERLAY_STATE_INTERVAL_MS = 50;
 export const OVERLAY_ANSWER_TIMEOUT_MS = 10_000;
 /** A state publication or an open that has not returned by then is taken as lost: a complete state follows. */
 export const OVERLAY_PUBLISH_TIMEOUT_MS = 4_000;
+/** How long a chat waits for the windows hidden by a number box to come back. */
+export const OVERLAY_RESTORE_TIMEOUT_MS = 1_000;
 
 export const OVERLAY_NO_ANSWER = "ChemDraft did not answer. Your message is still in the box; try again.";
 export const OVERLAY_NOT_RECEIVED = "ChemDraft could not receive this action; try again.";
@@ -507,7 +510,7 @@ export interface OverlayHostContext {
   /** Paths dropped on a chat window, as sources the store reads (`nativeAttachmentSource`). */
   droppedAttachments(paths: readonly string[]): readonly AttachmentSource[];
   focusDrawing(): void;
-  /** A text edit is open in the drawing: a plugin's open does not take the keyboard from it. */
+  /** A text edit is open in the drawing: opening the chat must leave the keyboard there. */
   canvasTextEditing(): boolean;
 }
 
@@ -517,7 +520,7 @@ export interface OverlayHostTransport {
   onEvent(event: string, handler: (payload: unknown) => void): () => void;
   /** `fromPlugin`: the plugin's `overlays.open`, which Rust lets take the keyboard only from the document window
    * or this chat window (the icon's click is not). */
-  open(identity: OverlayIdentity, title: string, focus: boolean, fromPlugin: boolean): Promise<unknown>;
+  open(identity: OverlayIdentity, title: string, focus: boolean, fromPlugin: boolean, entries?: "ended"): Promise<unknown>;
   hide(label: string): Promise<unknown>;
   /** Events Rust evaluates in this page alone (file_drop.rs `chat_event_script`). */
   listenPage(event: string, handler: (payload: unknown) => void): () => void;
@@ -527,6 +530,8 @@ type HostWindow = OverlayIdentity & {
   key: string;
   label: string;
   open: boolean;
+  /** Only this request may send an open. A close drops it and a newer open replaces it. */
+  pendingOpen?: { focus: boolean };
   revision: number;
   /** What the last state message carried: the rest without its icon, the icon, and the files' snapshot (the store's
    * object, and as text). */
@@ -588,6 +593,19 @@ function withTimeout<T>(promise: Promise<T>, timers: Timers, ms: number): Promis
 }
 const TIMED_OUT = Symbol("timed out");
 
+// Later opens share the same release and its deadline, even if the release never answers.
+const restoreWaits = new WeakMap<Promise<void>, Promise<unknown>>();
+function endEntriesForChat(timers: Timers) {
+  const settled = endTransformEntriesBeforeWindowOpens();
+  if (!settled) return undefined;
+  let wait = restoreWaits.get(settled);
+  if (!wait) {
+    wait = withTimeout(settled, timers, OVERLAY_RESTORE_TIMEOUT_MS);
+    restoreWaits.set(settled, wait);
+  }
+  return wait;
+}
+
 const emptyTranscript: readonly PluginOverlayTranscriptEntry[] = Object.freeze([]);
 const emptyContent: readonly CanvasOverlayContentSection[] = Object.freeze([]);
 const keyOf = ({ pluginId, overlayId }: OverlayIdentity) => `${pluginId.length}:${pluginId}${overlayId}`;
@@ -636,6 +654,7 @@ export class OverlayWindowHost {
     return () => {
       for (const stop of stops) stop();
       for (const window of this.windows.values()) {
+        window.pendingOpen = undefined;
         if (window.timer !== undefined) this.timers.clearTimeout(window.timer);
         window.files?.stop();
         window.files = undefined;
@@ -718,23 +737,38 @@ export class OverlayWindowHost {
   }
 
   private open(window: HostWindow, focus: boolean, fromPlugin: boolean) {
-    const title = this.declaration(window)?.title ?? "";
-    if (!window.open) { window.open = true; this.notify(); }
-    // An open without focus (the plugin's opener right after the icon's click) keeps the icon's wish.
-    if (focus) { window.wantsFocus = true; window.focusAskedAt = window.revision; }
-    // The complete state goes first, so a window shown again never shows an older conversation.
-    this.sendComplete(window);
-    window.chain = window.chain.then(() => this.statesSent(window))
-      .then(() => window.removed ? undefined : withTimeout(this.transport.open(window, title, focus, fromPlugin), this.timers, OVERLAY_PUBLISH_TIMEOUT_MS))
-      .then(outcome => {
-        // An open that never returns does not hold up the window's later opens and hides; what it showed gets
-        // everything again.
-        if (outcome === TIMED_OUT && window.open) this.sendComplete(window);
-      }, () => {
-        if (!window.open) return;
-        window.open = false;
+    // The plugin's opener without focus can follow the icon's click before it reaches the window.
+    const request = { focus: focus || !!window.pendingOpen?.focus };
+    window.pendingOpen = request;
+    const wanted = () => !window.removed && window.pendingOpen === request && !!this.declaration(window);
+    window.chain = window.chain.then(async () => {
+      if (!wanted()) return;
+      const wait = endEntriesForChat(this.timers);
+      if (wait) await wait;
+      if (!wanted()) return;
+      if (this.context().canvasTextEditing()) window.wantsFocus = false;
+      else if (request.focus) { window.wantsFocus = true; window.focusAskedAt = window.revision; }
+      // The complete state goes first, so a window shown again never shows an older conversation.
+      this.sendComplete(window);
+      await this.statesSent(window);
+      if (!wanted()) return;
+      const takeFocus = request.focus && !this.context().canvasTextEditing();
+      if (!takeFocus && request.focus) window.wantsFocus = false;
+      const opening = this.transport.open(window, this.declaration(window)!.title, takeFocus, fromPlugin, "ended");
+      window.pendingOpen = undefined;
+      if (!window.open) {
+        window.open = true;
         this.notify();
-      });
+        this.schedule(window);
+      }
+      const outcome = await withTimeout(opening, this.timers, OVERLAY_PUBLISH_TIMEOUT_MS);
+      if (outcome === TIMED_OUT && window.open) this.sendComplete(window);
+    }).catch(() => {
+      if (window.removed || (window.pendingOpen && window.pendingOpen !== request)) return;
+      window.pendingOpen = undefined;
+      window.wantsFocus = false;
+      if (window.open) { window.open = false; this.notify(); }
+    });
   }
 
   private openRequested() {
@@ -744,11 +778,12 @@ export class OverlayWindowHost {
       this.seenOpens.set(overlayId, request);
       const entry = context.runtime.listCanvasOverlays().find(item => item.overlay.id === overlayId);
       const window = entry && this.window({ pluginId: entry.pluginId, overlayId });
-      if (window) this.open(window, request.focus && !context.canvasTextEditing(), true);
+      if (window) this.open(window, request.focus, true);
     }
   }
 
   private close(window: HostWindow, hide: boolean) {
+    window.pendingOpen = undefined;
     if (window.timer !== undefined) this.timers.clearTimeout(window.timer);
     window.timer = undefined;
     window.wantsFocus = false;
@@ -764,7 +799,7 @@ export class OverlayWindowHost {
   private nativeClosed(payload: unknown) {
     if (typeof payload !== "string") return;
     const window = [...this.windows.values()].find(item => item.label === payload);
-    if (window?.open) this.close(window, false);
+    if (window?.open || window?.pendingOpen) this.close(window, false);
   }
 
   private token(restore: CanvasOverlayDraftRestore) {
@@ -996,13 +1031,6 @@ export class OverlayWindowHost {
 // ---------------------------------------------------------------------------------------------------
 // Tauri transports.
 
-/** Loaded once and shared: answers, states, opens and hides go out concurrently. */
-let coreApi: Promise<typeof import("@tauri-apps/api/core")> | undefined;
-const invoke = async (command: string, args: Record<string, unknown>) => {
-  coreApi ??= import("@tauri-apps/api/core");
-  return (await coreApi).invoke(command, args);
-};
-
 function listenNative(event: string, handler: (payload: unknown) => void): () => void {
   let stopped = false;
   let stop: (() => void) | undefined;
@@ -1017,11 +1045,9 @@ export function tauriOverlayHostTransport(): OverlayHostTransport {
     // Rust evaluates it in the target window only: other windows never see a chat's messages.
     publish: async (targetLabel, event, payload) => { await invoke("open_plugin_panel_window", { publication: { targetLabel, event, payload } }); },
     onEvent: listenNative,
-    open: ({ pluginId, overlayId }, title, focus, fromPlugin) => {
-      // Like every window that opens: an open number box ends first and the windows it hid are back,
-      // or the chat opens over the box and takes the typing meant for it. Waits only when there is
-      // something to wait for, so an open with no box involved is sent as before.
-      const settled = endTransformEntriesBeforeWindowOpens();
+    open: ({ pluginId, overlayId }, title, focus, fromPlugin, entries) => {
+      // Direct opens end the box here. The host already did so before publishing focus.
+      const settled = entries === "ended" ? undefined : endEntriesForChat(realTimers);
       const send = () => invoke("open_plugin_overlay_window", { pluginId, overlayId, title, focus, fromPlugin });
       return settled ? settled.then(send) : send();
     },
