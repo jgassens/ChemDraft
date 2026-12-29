@@ -2418,7 +2418,7 @@ A new atom never takes what was kept under a deleted atom's number.
   with the deleted atom's number, and the new atom gets another number (once the app's allocators use
   `nextFreePartIds`).
 
-## Custom Color Swatches (macOS and Windows)
+## Custom Color Swatches (macOS, Windows and Linux)
 
 - In Customize Main Toolbar, place two different Custom Color Swatch items from Object Style.
   Each has two independent `?` slots; none are on the factory toolbar. Reorder them and restart:
@@ -2435,6 +2435,23 @@ A new atom never takes what was kept under a deleted atom's number.
 - Move the modeless dialog outside the document window and to a monitor with different scaling.
   Toolbars remain usable; reopening remembers its position. On Windows it has no taskbar entry
   and stays owned by the document window. Check Escape, Cmd/Ctrl+W and title-bar close.
+- On macOS, click Eyedropper and sample colors from ChemDraft and another application. Repeat in
+  Hex, RGB and CMYK: the sampled color appears directly in those fields and OK stores exactly it.
+  During a pick, Esc in the form leaves Picking… active; Esc in the system magnifier or a picker
+  answer ends it. Cancel and Cmd+W still close at once. Cancel the pick and repeat after a failure:
+  the fields stay unchanged; only the failure shows a message. Close the dialog during a pick: no
+  late color appears.
+- On Windows, repeat those checks with WebView2's eyedropper, including Esc, a double-click on
+  Eyedropper (one system picker), and Cancel while picking. During separate picks, press Esc twice
+  about 80 ms apart, press Ctrl+W, and invoke Cancel through a screen reader. Each wait must abort
+  the pick and send one close; after each closure, the drawing must take clicks. If a close is
+  refused or fails, each later Cancel, Esc or Ctrl+W must try again. On a WebView2 without the API,
+  the button remains visible and a click explains that this web component has no eyedropper.
+- On Linux, repeat with the desktop portal on the available desktop/Wayland session. During a pick,
+  Esc in the form leaves Picking… active, while Cancel and Ctrl+W still close at once. Picker
+  cancellation and failure leave the fields unchanged, and closing the dialog also dismisses the
+  portal request. Verify no Screen Recording prompt appears. Where KDE reports a backend failure as
+  a portal cancellation, record that backend behavior rather than treating it as a successful pick.
 
 ## 1.2 hands-on pass (macOS and Windows)
 
