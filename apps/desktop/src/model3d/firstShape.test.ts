@@ -215,10 +215,9 @@ describe("another start for a zinc complex", () => {
     expect(seeds).toEqual([undefined, 46]);
   });
 
-  const NO_SHAPE = "RDKit found no 3D shape for this zinc complex";
-  it("says in plain words that RDKit found no shape when four can't be used", async () => {
+  it("gives the first start's own reason when four can't be used", async () => {
     const { result, seeds, inputs } = await run(zincWithFourWaters(), ["first", "second", "third", "fourth"].map(fails));
-    expect(result).toEqual({ status: "unavailable", reason: NO_SHAPE });
+    expect(result).toEqual({ status: "unavailable", reason: "first" });
     expect(seeds).toEqual([undefined, 46, 50, 54]);
     expect(inputs.map(input => input.fallback)).toEqual([false, false, false, false]);
   });
@@ -234,8 +233,19 @@ describe("another start for a zinc complex", () => {
     let now = 5_000;
     const slow = (ms: number, reason: string): Start => () => { now += ms; return failed(reason); };
     const { result, seeds } = await run(zincWithFourWaters(), [slow(14_000, "first"), slow(6_000, "second"), slow(1, "third")], { clock: () => now });
-    expect(result).toEqual({ status: "unavailable", reason: NO_SHAPE });
+    expect(result).toEqual({ status: "unavailable", reason: "first" });
     expect(seeds).toEqual([undefined, 46, 50]);
+  });
+
+  it("names the stereo problem when every start contradicts the drawing", async () => {
+    const { result, seeds } = await run(zincWithFourWaters(), [good, good, good, good], { checkStereo: () => "C1 is mirrored" });
+    expect(result).toEqual({ status: "unavailable", reason: "the shape doesn't match the drawing: C1 is mirrored" });
+    expect(seeds).toEqual([undefined, 46, 50, 54]);
+  });
+
+  it("names RDKit as unavailable when every start is refused for that", async () => {
+    const { result } = await run(zincWithFourWaters(), [1, 2, 3, 4].map(() => fails("RDKit is unavailable")));
+    expect(result).toEqual({ status: "unavailable", reason: "RDKit is unavailable" });
   });
 
   it("ends when the view closes", async () => {

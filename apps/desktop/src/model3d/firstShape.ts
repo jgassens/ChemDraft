@@ -111,7 +111,7 @@ export async function firstModel3dShape(options: FirstModel3dShapeOptions): Prom
       const next = await start(EMBED_SEED + n * SPIN3D_EMBED_CANDIDATES);
       if (next.status === "ready") return next;
     }
-    return { status: "unavailable", reason: signal.aborted ? "the view closed" : "RDKit found no 3D shape for this zinc complex" };
+    return signal.aborted ? { status: "unavailable", reason: "the view closed" } : first;
   } catch (error) {
     return { status: "unavailable", reason: error instanceof Error ? error.message : String(error) };
   }

@@ -531,7 +531,7 @@ function cacheEntrySatisfies(
 }
 
 /** The answer to a request that allows only RDKit when RDKit can't be used: no shape, and why. */
-function embedRefused(request: ConformerWorkRequest, reason: string): Generate3DConformerResult {
+function embedRefused(request: ConformerWorkRequest): Generate3DConformerResult {
   const originalAtomCount = request.originalAtomCount ?? 0;
   return {
     mapping: {
@@ -544,7 +544,7 @@ function embedRefused(request: ConformerWorkRequest, reason: string): Generate3D
     generatedAtomCount: 0,
     hydrogens: { added: false, explicitInputHydrogensPreserved: false },
     engine: { name: "rdkit-wasm", version: "", parameters: {} },
-    embed: { status: "failed", failureReason: reason },
+    embed: { status: "failed", failureReason: "RDKit is unavailable" },
     unsupportedFeatures: [],
     warnings: []
   };
@@ -595,10 +595,7 @@ async function runGenerate(request: ConformerWorkRequest): Promise<void> {
     const engine = await currentEngine(request.enginePreference);
     const rdkitOnly = request.options?.fallback === false;
     if (rdkitOnly && engine !== "rdkit-wasm") {
-      if (!isPrefetch) {
-        const reason = request.enginePreference === "openchemlib" ? "OpenChemLib is the 3D engine chosen in the settings" : "RDKit is unavailable";
-        post({ id: request.id, stage: "embedded", result: embedRefused(request, reason) });
-      }
+      if (!isPrefetch) post({ id: request.id, stage: "embedded", result: embedRefused(request) });
       runSpan.complete({ cacheStatus: "miss" });
       return;
     }

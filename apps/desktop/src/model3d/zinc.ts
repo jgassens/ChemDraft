@@ -1,6 +1,6 @@
 /**
  * The zinc(II) complexes 3D Workshop can model, and what the 3D views need to read one. Pure: drawn molecules in,
- * sentences and molecules out, nothing else imported, so that the 3D editor can use the same rules.
+ * sentences and molecules out, importing only other pure code, so that the 3D editor can use the same rules.
  *
  * A zinc complex is drawn as Zn with charge +2 and dative (dashed single) bonds from its donors, or as Zn with
  * charge 0 or +1 and ordinary single bonds to its anionic partners beside dative ones. A dashed bond may be drawn

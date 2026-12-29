@@ -29,6 +29,8 @@ function assertZincBondsHoldNoStereo(rdkit: RdkitMinimalModule, molecule: Molecu
   const expanded = expandNativeMoleculeLabelGroups(molecule);
   const { placeholderAtoms } = expanded;
   // A placeholder is any atom the writer sends as a dummy: a group it can't write out ("Ar") or a label it can't spell ("R", "X").
+  // Narrower than the writer's: a label it sends as a dummy though it names an element ("cl", an NH4 with too many bonds)
+  // isn't in it; the writer numbers those by their label.
   const dummy = (atom: MoleculeObject["atoms"][number]) => placeholderAtoms.has(atom.id) ||
     (nativeElementFromAtomLabel(atom.element) === undefined && !nativeSingleHeavyElementLabelValence(atom.element));
   const dummies = expanded.molecule.atoms.filter(dummy);
