@@ -2320,13 +2320,13 @@ describe("a new model ended before it is finished", () => {
 
 describe("an editor and the bonds of the model", () => {
   /** An editor that takes the bond `ab` wherever `at` says, and records its presses. */
-  function withEditor(t: Live, at: (pointer: LiveModel3dPointer) => boolean) {
+  function withEditor(t: Live, at: (pointer: LiveModel3dPointer) => boolean, takes = true) {
     let host!: LiveModel3dEditHost;
     const pressed: (string | undefined)[] = [];
     t.live.setEditor(given => {
       host = given;
       return {
-        press: (_, hit) => { pressed.push(hit.bondId); return true; },
+        press: (_, hit) => { pressed.push(hit.bondId); return takes; },
         bondAt: asked => at(asked) ? "ab" : undefined,
         move: () => {}, release: () => {}, cancel: () => false, documentChanged: () => {}, hover: () => {},
         moleculeChanged: () => {}, dispose: () => {}, frame: () => undefined, marks: () => undefined
@@ -2373,14 +2373,43 @@ describe("an editor and the bonds of the model", () => {
     expect(t.owner.records.slice(before).map(each => each.label)).toEqual(["Turn 3D model"]);
   });
 
-  it("takes no bond on a model whose atoms can't be taken", LIMIT, async () => {
+  const gates = [
+    ["pulling was refused", (live: LiveModel3d) => { (live as unknown as { pullRefused: string }).pullRefused = "not this molecule"; }],
+    ["this build has no engine", (live: LiveModel3d) => { (live as unknown as { engineMissing: boolean }).engineMissing = true; }]
+  ] as const;
+
+  it.each(gates)("hands the editor bonds and atoms though %s; without an editor the model only turns", LIMIT, async (_, gate) => {
     const t = setup();
     await opened(t);
-    const spot = emptySpot(t);
-    withEditor(t, () => true);
-    expect(t.live.hitTest(pointer(spot.x, spot.y))).toBe("atom");
-    (t.live as unknown as { pullRefused?: string }).pullRefused = "the engine can't take this molecule";
-    expect(t.live.hitTest(pointer(spot.x, spot.y))).toBe("space");
+    const spot = emptySpot(t), at = atomSpot(t, 0);
+    gate(t.live);
+    expect(t.live.hitTest(pointer(at.x, at.y))).toBe("space");
+    const { pressed } = withEditor(t, asked => asked.x === spot.x && asked.y === spot.y);
+    for (const each of [spot, at]) {
+      expect(t.live.hitTest(pointer(each.x, each.y))).toBe("atom");
+      expect(t.live.press(pointer(each.x, each.y))).toBe("held");
+      t.live.release(1);
+    }
+    expect(pressed).toEqual(["ab", undefined]);
+    // The Select tool again: gated as before, and no pull starts.
+    t.live.setEditor(undefined);
+    expect(t.live.hitTest(pointer(at.x, at.y))).toBe("space");
+    expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+    expect(t.live.cursorAt()).toBe("turn");
+    t.live.release(1);
+    expect(t.sessions.flatMap(session => session.calls).filter(call => call.startsWith("grab"))).toEqual([]);
+  });
+
+  it("turns, and pulls nothing, for an atom the editor does not take where pulls can't work", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const at = atomSpot(t, 0);
+    gates[0][1](t.live);
+    withEditor(t, () => false, false);
+    expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+    expect(t.live.cursorAt()).toBe("turn");
+    t.live.release(1);
+    expect(t.sessions.flatMap(session => session.calls).filter(call => call.startsWith("grab"))).toEqual([]);
   });
 });
 

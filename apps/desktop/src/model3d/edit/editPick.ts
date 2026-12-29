@@ -34,7 +34,8 @@ export function bondAt(layout: Pick<Model3DLayout, "atoms">, atoms: readonly Mod
     if (!a || !b) continue;
     const [dx, dy] = [b.x - a.x, b.y - a.y];
     const length = Math.hypot(dx, dy);
-    if ((BOND_MIDDLE_TO - BOND_MIDDLE_FROM) * length * pxPerUnit < BOND_MIDDLE_LEAST_PX) continue;
+    // With room for rounding: (0.7 - 0.3) * 15 comes out a hair under 6.
+    if ((BOND_MIDDLE_TO - BOND_MIDDLE_FROM) * length * pxPerUnit < BOND_MIDDLE_LEAST_PX - 1e-9) continue;
     const t = ((pointer.x - a.x) * dx + (pointer.y - a.y) * dy) / (length * length);
     if (t < BOND_MIDDLE_FROM || t > BOND_MIDDLE_TO) continue;
     if (Math.abs((pointer.x - a.x) * dy - (pointer.y - a.y) * dx) / length > reach) continue;

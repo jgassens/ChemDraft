@@ -41,6 +41,9 @@ describe("pointing at a bond of the model", () => {
     expect(bondAt(short, drawn("a", "b"), ab, { x: 7, y: 0 }, 1)).toBeUndefined();
     const longer = { atoms: [ball(0, 0, 0, -0.5), ball(1, 16, 0, 0.5)] };
     expect(bondAt(longer, drawn("a", "b"), ab, { x: 8, y: 0 }, 1)).toBe("ab");
+    // 15 units: a middle part of just 6, though the multiplication comes out a hair under.
+    const just = { atoms: [ball(0, 0, 0), ball(1, 15, 0)] };
+    expect(bondAt(just, drawn("a", "b"), ab, { x: 7.5, y: 0 }, 1)).toBe("ab");
   });
 
   it("measures in screen pixels at any zoom", () => {
