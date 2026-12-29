@@ -54,21 +54,51 @@ const stub = vi.hoisted(() => ({
     const { drawn, hydrogens, hydrogenParents } = input.shape;
     const gone = order === "single" ? [] : ends.map(end => hydrogenParents.lastIndexOf(end));
     const kept = hydrogenParents.flatMap((_, h) => gone.includes(h) ? [] : [h]);
-    const added = order !== "single" ? [] : ends.flatMap(end => [-0.6, 0.6].map(dx => ({ parent: end, at: [drawn[3 * end]! + dx, drawn[3 * end + 1]! + 0.8, drawn[3 * end + 2]! + 0.4] })));
     const by = (parent: number, axis: number) => options.moved?.includes(parent) ? options.by![axis]! : 0;
-    const shape: EditShape = {
-      drawn: drawn.map((value, i) => value + by(Math.floor(i / 3), i % 3)),
-      hydrogens: Float64Array.from([
-        ...kept.flatMap(h => [0, 1, 2].map(axis => hydrogens[3 * h + axis]! + by(hydrogenParents[h]!, axis))),
-        ...added.flatMap(h => h.at.map((value, axis) => value + by(h.parent, axis)))
-      ]),
-      hydrogenParents: [...kept.map(h => hydrogenParents[h]!), ...added.map(h => h.parent)]
-    };
+    const shifted = drawn.map((value, i) => value + by(Math.floor(i / 3), i % 3));
+    const added = order !== "single" ? [] : ends.flatMap(end => [end, end]);
+    const parents = [...kept.map(h => hydrogenParents[h]!), ...added];
+    const places = [
+      ...kept.map(h => [0, 1, 2].map(axis => hydrogens[3 * h + axis]! + by(hydrogenParents[h]!, axis))),
+      ...added.map(() => [0, 0, 0])
+    ];
+    // The two ends take their new order's form: a flat double bond, a straight triple bond, else a tetrahedron.
+    for (const end of ends) {
+      const own = parents.flatMap((parent, h) => parent === end ? [h] : []);
+      hydrogenPlaces(molecule, shifted, end, own.length).forEach((place, k) => { places[own[k]!] = place; });
+    }
+    const shape: EditShape = { drawn: shifted, hydrogens: Float64Array.from(places.flat()), hydrogenParents: parents };
     input.onStart?.({ molecule, shape });
     const declared = { addedCarbons: [], addedBonds: [], testOrders: [[bond.id, order]] } as DeclaredChange;
     return { status: "set", molecule, order, shape, resting: true, settleOn: options.settleOn ?? false, times: {}, gone, declared };
   }
 }));
+/**
+ * Where `count` hydrogens of the drawn atom `end` stand, for a drawing that lies in the xy plane: on the engine's
+ * fake, a shape whose sides can be read as a sound one's can.
+ */
+function hydrogenPlaces(molecule: MoleculeObject, drawn: Float64Array, end: number, count: number): number[][] {
+  const id = molecule.atoms[end]!.id;
+  const bonds = molecule.bonds.filter(bond => bond.fromAtomId === id || bond.toAtomId === id);
+  const here = [0, 1, 2].map(axis => drawn[3 * end + axis]!);
+  const unit = (v: number[]) => v.map(value => value / Math.hypot(...v));
+  const mix = (...terms: [number, number[]][]) => [0, 1, 2].map(axis => terms.reduce((sum, [k, v]) => sum + k * v[axis]!, 0));
+  const near = bonds.map(bond => {
+    const other = molecule.atoms.findIndex(atom => atom.id === (bond.fromAtomId === id ? bond.toAtomId : bond.fromAtomId));
+    return unit([0, 1, 2].map(axis => drawn[3 * other + axis]! - here[axis]!));
+  });
+  const back = unit(mix(...near.map(v => [-1, v] as [number, number[]])));
+  const side = unit([-near[0]![1]!, near[0]![0]!, 0]);
+  const up = [0, 0, 1];
+  let ways: number[][];
+  if (bonds.some(bond => bond.order === "triple")) ways = [back];
+  else if (bonds.some(bond => bond.order === "double")) {
+    ways = near.length > 1 ? [back] : [1, -1].map(k => mix([0.5, back], [k * Math.sqrt(3) / 2, side]));
+  } else if (near.length > 1) ways = [1, -1].map(k => mix([Math.sqrt(1 / 3), back], [k * Math.sqrt(2 / 3), up]));
+  else ways = [0, 1, 2].map(k => mix([1 / 3, back], [Math.sqrt(8) / 3 * Math.cos(2 * Math.PI * k / 3), side],
+    [Math.sqrt(8) / 3 * Math.sin(2 * Math.PI * k / 3), up]));
+  return Array.from({ length: count }, (_, k) => mix([1, here], [1.09, ways[k]!]));
+}
 vi.mock("./closeRing", async original => {
   const actual = await original<typeof import("./closeRing")>();
   return { ...actual, closeRing: (input: Parameters<typeof actual.closeRing>[0]) => {
@@ -1982,14 +2012,16 @@ describe("a click on a bond of the model raises its order", () => {
     stub.setBondOrder = async input => { await opened; return stub.raise(input, options); };
     return open;
   }
+  /** The record atom the live model's own rule would take at `at`, bonds aside. */
+  const atomUnder = (t: T, at: { x: number; y: number }) =>
+    (t.live as unknown as { atomAt(pointer: LiveModel3dPointer): number | undefined }).atomAt(pointer(at.x, at.y));
   const editorOf = (t: T) => (t.live as unknown as { editor: { target?: { bondId: string } } }).editor;
 
   it("stores the next order in one Undo step and never adds a carbon; Undo brings the order before back; the atom still grows", async () => {
     const t = await setup();
     const spot = bondSpot(t);
-    // Within both atoms' reach: before bonds were targets, this click added a carbon to the nearer one.
-    const [a, b] = [atom(t, 0), atom(t, 1)];
-    expect(Math.min(Math.hypot(spot.x - a.x, spot.y - a.y), Math.hypot(spot.x - b.x, spot.y - b.y))).toBeLessThan(14);
+    // Within an atom's reach: before bonds were targets, this click added a carbon to that atom.
+    expect(atomUnder(t, spot)).toBeDefined();
     let declared: DeclaredChange | undefined;
     stub.setBondOrder = async input => {
       const result = stub.raise(input);
@@ -2074,12 +2106,16 @@ describe("a click on a bond of the model raises its order", () => {
   it("keeps the bond a click took while the pointer stays, though its shape moved away; gives it up when the pointer moves on or the model turns", async () => {
     const t = await setup();
     // The start shape moves both ends 1.5 Å: the bond leaves the pointer, the third atom holds the model still.
-    stub.setBondOrder = async input => stub.raise(input, { moved: [0, 1], by: [0, 1.5, 0] });
+    // With no first picture (one the page could not draw), the landing is held against the model on the screen.
+    stub.setBondOrder = async input => stub.raise({ ...input, onStart: undefined }, { moved: [0, 1], by: [0, 1.5, 0] });
     const spot = bondSpot(t);
+    const still = atom(t, 2);
     clickAt(t, spot);
     await until(t, () => orders(t) === 1);
     t.w.sync();
     await idle(t, 5);
+    // The atom the edit did not move is held where it was.
+    expect(Math.hypot(atom(t, 2).x - still.x, atom(t, 2).y - still.y)).toBeLessThan(0.5);
     const [a, b] = [atom(t, 0), atom(t, 1)];
     expect(Math.hypot((a.x + b.x) / 2 - spot.x, (a.y + b.y) / 2 - spot.y)).toBeGreaterThan(20);
     // A second click a few pixels off: the same bond, by name.
@@ -2113,12 +2149,16 @@ describe("a click on a bond of the model raises its order", () => {
     const t = await setup();
     const bonds = t.w.molecule().bonds;
     const spot = bondSpot(t);
+    // The bond's middle lies within an atom's reach: the drag turns all the same, and pulls nothing.
+    expect(atomUnder(t, spot)).toBeDefined();
     expect(t.live.press(pointer(spot.x, spot.y))).toBe("held");
     for (let k = 1; k <= 4; k += 1) {
       t.live.move(pointer(spot.x + 8 * k, spot.y + 3 * k));
       t.time.frame();
     }
     expect(t.live.cursorAt()).toBe("turn");
+    await settle();
+    expect(t.sessions.flatMap(session => session.calls).filter(call => call.startsWith("grab"))).toEqual([]);
     t.live.release(1, false, pointer(spot.x + 32, spot.y + 12));
     await idle(t);
     expect(t.w.labels.at(-1)).toBe("Turn 3D model");
@@ -2193,6 +2233,8 @@ describe("a click on a bond of the model raises its order", () => {
     const opened = new Promise<void>(resolve => { open = resolve; });
     stub.setBondOrder = async () => { await opened; return { status: "refused", reason: "C2 would have five bonds" }; };
     const before = t.w.doc;
+    // The atom click behind it starts at once after the refusal: it is held back to look at what the refusal left.
+    const atomClick = gateHydrogens(t);
     clickAt(t, bondSpot(t));
     await settle();
     click(t, 2);
@@ -2200,6 +2242,7 @@ describe("a click on a bond of the model raises its order", () => {
     open();
     await until(t, () => t.statuses.includes("Can't raise this bond: an atom would have five bonds."));
     expect(t.w.doc).toBe(before);
+    atomClick.open();
     await until(t, () => adds(t) === 1);
     t.w.sync();
     await until(t, () => stub.orderCalls.length === 2);
@@ -2234,7 +2277,7 @@ describe("a click on a bond of the model raises its order", () => {
     clickAt(t, bondSpot(t));
     await until(t, () => orders(t) === 1);
     const stored = t.w.molecule();
-    expect(stored.atoms.find(each => each.id === "d")!.y - stored.atoms.find(each => each.id === "c")!.y).toBeCloseTo(124 - 85, 6);
+    expect(stored.atoms.find(each => each.id === "d")!.y - stored.atoms.find(each => each.id === "c")!.y).toBeCloseTo(124 - 100, 6);
     expect(orderOf(t)).toBe("double");
     // Mirrored, but not said so: the moved atom is one change more than declared.
     t.w.sync();
@@ -2249,10 +2292,26 @@ describe("a click on a bond of the model raises its order", () => {
     expect(orders(t)).toBe(1);
   }, 60_000);
 
+  it("moves a mirrored drawing that would pass the page's edge back whole, in Both too", async () => {
+    const t = await setup({ molecule: chain(4), page: { width: 400, height: 130 }, show: "both" });
+    stub.setBondOrder = async input => {
+      // With its bounds, which say whether it passes the edge.
+      const mirrored = { ...input.molecule, height: 65, atoms: input.molecule.atoms.map(each => each.id === "d" ? { ...each, y: 150 } : each) };
+      const result = stub.raise({ ...input, molecule: mirrored });
+      return result.status === "set" ? { ...result, mirrored: { molecule: mirrored, over: ["bc"] } } : result;
+    };
+    clickAt(t, bondSpot(t));
+    await until(t, () => orders(t) === 1);
+    const ys = t.w.molecule().atoms.map(each => each.y);
+    expect(Math.max(...ys)).toBeLessThanOrEqual(130);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(150 - 85, 6);
+  }, 60_000);
+
   it("refuses a commit that changes one thing more than the order, and stores nothing", async () => {
     const t = await setup();
+    // An atom moved on the page: nothing the stored model's own reading would notice.
     t.w.tweak = final => replaced(final, { ...(final.pages[0]!.objects[0] as MoleculeObject),
-      atoms: (final.pages[0]!.objects[0] as MoleculeObject).atoms.map(each => each.id === "c" ? { ...each, formalCharge: 1 } : each) });
+      atoms: (final.pages[0]!.objects[0] as MoleculeObject).atoms.map(each => each.id === "c" ? { ...each, x: each.x + 1 } : each) });
     clickAt(t, bondSpot(t));
     await until(t, () => t.statuses.some(status => status.startsWith("Can't raise this bond: the edit would change more than it should")));
     expect(orders(t)).toBe(0);
@@ -2289,6 +2348,51 @@ describe("a click on a bond of the model raises its order", () => {
     expect(stub.orderCalls[1]!.signal!.aborted).toBe(true);
     expect(orders(t)).toBe(0);
     expect(t.w.molecule().atoms).toHaveLength(3);
+    // Another tool.
+    t.w.redo();
+    t.w.sync();
+    await idle(t, 5);
+    open = gateOrders(t);
+    clickAt(t, bondSpot(t));
+    await settle();
+    t.live.setEditor(undefined);
+    open();
+    await idle(t);
+    expect(stub.orderCalls).toHaveLength(3);
+    expect(stub.orderCalls[2]!.signal!.aborted).toBe(true);
+    expect(orders(t)).toBe(0);
+  }, 60_000);
+
+  it("keeps a refusal's words until the pointer goes to another target or something else is said", async () => {
+    const t = await setup();
+    const spot = bondSpot(t);
+    const words = "Click for a double bond.";
+    const refusal = "Can't raise this bond: an atom has a charge.";
+    const hover = async (at: { x: number; y: number }) => {
+      t.live.hoverAt(pointer(at.x, at.y));
+      await idle(t, 5);
+    };
+    stub.setBondOrder = async () => ({ status: "refused", reason: "C1 has a charge" });
+    // With no frame between the hover and the press, so nothing was said of the bond before the refusal.
+    clickAt(t, spot);
+    await idle(t);
+    expect(t.statuses.at(-1)).toBe(refusal);
+    // A move along the same bond: the same target.
+    await hover({ x: spot.x + 1, y: spot.y });
+    expect(t.statuses.at(-1)).toBe(refusal);
+    await hover({ x: spot.x, y: spot.y - 80 });
+    expect(t.statuses.at(-1)).toBe(refusal);
+    await hover(spot);
+    expect(t.statuses.at(-1)).toBe(words);
+    // The window refuses the commit, in words of its own: they stay too.
+    stub.setBondOrder = undefined;
+    t.w.commit = () => {
+      t.host.status("The window says no.");
+      return false;
+    };
+    clickAt(t, spot);
+    await idle(t);
+    expect(t.statuses.at(-1)).toBe("The window says no.");
   }, 60_000);
 
   it("lights the whole bond and says once what a click does; the words go with the light, only while they are its own", async () => {
@@ -2328,6 +2432,11 @@ describe("a click on a bond of the model raises its order", () => {
     await hover(c);
     expect(t.drawing.last()!.edit?.arrow).toBeDefined();
     expect(t.drawing.last()!.edit?.bond).toBeUndefined();
+    // Another tool: the words of a lit bond go with its light.
+    await hover(ab);
+    expect(t.statuses.at(-1)).toBe("Click for a double bond (trans, as the model shows it).");
+    t.live.setEditor(undefined);
+    expect(t.statuses.at(-1)).toBe("");
   }, 60_000);
 
   it("lights a bond for a finger only at its press, and after the click the light and the words follow to the next order", async () => {

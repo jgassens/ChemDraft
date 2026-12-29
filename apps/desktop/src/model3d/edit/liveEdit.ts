@@ -1,10 +1,11 @@
 /**
  * The Bond tool on a live 3D model, a try-out behind a switch (`shouldEnableEdit3dTryout`). A click on an atom adds a
  * carbon (`growCarbon`), a drag moves the atom (`moveAtom`), a drag let go while snapped onto another atom closes
- * a ring (`closeRing`), and a click on the middle of a bond raises its order (`setBondOrder`). Until one guarded commit stores structure, drawing and 3D record as one Undo step, all of it
- * is picture, drawn through the camera held at the press so that what the edit does not move stays put on the
- * screen. An edit belongs to the document as it was at its press: Esc, Undo, another tool or any other change of the
- * document but the edit's own commit drops what is held, running or queued (`ticket`, `documentChanged`).
+ * a ring (`closeRing`), and a click on the middle of a bond raises its order (`setBondOrder`). Until one guarded commit
+ * stores structure, drawing and 3D record as one Undo step, all of it is picture, drawn through the camera held at the
+ * press so that what the edit does not move stays put on the screen. An edit belongs to the document as it was at its
+ * press: Esc, Undo, another tool or any other change of the document but the edit's own commit drops what is held,
+ * running or queued (`ticket`, `documentChanged`).
  */
 import {
   attachModel3d, model3dDrawingCenter, moleculeBeforeTilt, readModel3d, withoutModel3d, type ChemDraftDocument, type Model3dQuaternion,
@@ -132,6 +133,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
    * nothing to say clears it, if nothing was written since.
    */
   private told?: { serial: number | undefined };
+  /** What was lit when a refusal was said: its words stay until the light goes elsewhere. */
+  private refused?: { lit: string | undefined };
 
   private disposed = false;
 
@@ -266,6 +269,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
       this.next();
     } else {
       this.cancel();
+      // An Undo or another change: the lit bond's words may be said of it anew.
+      this.refused = undefined;
     }
     this.wantSpare();
   }
@@ -385,8 +390,12 @@ export class LiveEdit3d implements LiveModel3dEditor {
    * nobody wrote since.
    */
   private speak(): void {
-    const said = this.said;
     const bondId = this.lit;
+    if (this.refused) {
+      if (this.refused.lit === bondId) return;
+      this.refused = undefined;
+    }
+    const said = this.said;
     if (bondId === undefined) {
       this.said = undefined;
       if (said && said.serial === this.host.statusSerial?.()) this.host.status("");
@@ -781,7 +790,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
     } : undefined;
     this.queue = job?.kind === "grow" || job?.kind === "order" ? this.queue.filter(still) : [];
     if (message) this.say(message);
-    else this.host.redraw();
+    else {
+      // The window refused, in words of its own.
+      this.keepWords();
+      this.host.redraw();
+    }
     this.next();
     this.wantSpare();
   }
@@ -805,6 +818,13 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private tell(message: string): void {
     this.host.status(message);
     this.told = { serial: this.host.statusSerial?.() };
+    this.keepWords();
+  }
+
+  /** The words just said are not to be written over by what a click on the lit bond does. */
+  private keepWords(): void {
+    this.said = undefined;
+    this.refused = { lit: this.litBond() };
   }
 
   private say(message: string): void {
@@ -899,7 +919,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     // Added, with what the shape still lacks; or nothing to say, and a refusal said before, still shown, is no longer true.
     if (change.note || (this.told && this.told.serial === this.host.statusSerial?.())) this.host.status(change.note ?? "");
     this.noted = job.kind === "order" && change.note ? { note: change.note, serial: this.host.statusSerial?.() } : undefined;
-    this.told = undefined;
+    this.told = this.refused = undefined;
     this.wantSpare();
   }
 

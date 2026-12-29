@@ -92,6 +92,13 @@ describe("pointing at a bond of the model", () => {
     expect(bondAt({ atoms: [...flat.atoms, ellipse] }, atoms, ab, { x: 19, y: 0 }, 1)).toBe("ab");
   });
 
+  it("takes dative and hydrogen bonds too, so that the refusal can say why", () => {
+    for (const order of ["dative", "hydrogen"]) {
+      const bonds = [{ ...ab[0]!, order }];
+      expect(bondAt(flat, drawn("a", "b"), bonds, { x: 15, y: 0 }, 1)).toBe("ab");
+    }
+  });
+
   it("never takes a bond to an added hydrogen: only the drawing's bonds count", () => {
     const atoms: Model3dAtom[] = [...drawn("a", "b"), { element: "H", parent: 0 }];
     const layout = { atoms: [...flat.atoms, ball(2, 0, 30)] };

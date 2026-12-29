@@ -2296,6 +2296,72 @@ describe("a new model ended before it is finished", () => {
   });
 });
 
+describe("an editor and the bonds of the model", () => {
+  /** An editor that takes the bond `ab` wherever `at` says, and records its presses. */
+  function withEditor(t: Live, at: (pointer: LiveModel3dPointer) => boolean) {
+    let host!: LiveModel3dEditHost;
+    const pressed: (string | undefined)[] = [];
+    t.live.setEditor(given => {
+      host = given;
+      return {
+        press: (_, hit) => { pressed.push(hit.bondId); return true; },
+        bondAt: asked => at(asked) ? "ab" : undefined,
+        move: () => {}, release: () => {}, cancel: () => false, documentChanged: () => {}, hover: () => {},
+        moleculeChanged: () => {}, dispose: () => {}, frame: () => undefined, marks: () => undefined
+      };
+    });
+    t.time.frame();
+    return { host: () => host, pressed };
+  }
+
+  it("asks the editor for a bond before atoms, the box's inside and outside; Option turns as before", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const inside = emptySpot(t);
+    const box = t.live.box()!;
+    const outside = { x: box.x - 60, y: box.y - 60 };
+    let taking = false;
+    const { pressed } = withEditor(t, () => taking);
+    expect(t.live.hitTest(pointer(inside.x, inside.y))).toBe("space");
+    expect(t.live.hitTest(pointer(outside.x, outside.y))).toBeUndefined();
+    taking = true;
+    for (const spot of [inside, atomSpot(t, 0), outside]) {
+      expect(t.live.cursorAt(pointer(spot.x, spot.y))).toBe("grab");
+      expect(t.live.press(pointer(spot.x, spot.y))).toBe("held");
+      t.live.release(1);
+    }
+    expect(pressed).toEqual(["ab", "ab", "ab"]);
+    expect(t.live.cursorAt(pointer(inside.x, inside.y, { altKey: true }))).toBe("turn");
+  });
+
+  it("turns the model for a press the editor hands back, though an atom is under it", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const { host, pressed } = withEditor(t, () => true);
+    const spot = atomSpot(t, 0);
+    const before = t.owner.records.length;
+    expect(t.live.press(pointer(spot.x, spot.y))).toBe("held");
+    host().turn(pointer(spot.x, spot.y), pointer(spot.x + 30, spot.y + 10));
+    expect(t.live.cursorAt()).toBe("turn");
+    t.live.release(1);
+    await settle();
+    t.time.frame();
+    expect(pressed).toEqual(["ab"]);
+    expect(t.sessions.flatMap(session => session.calls).filter(call => call.startsWith("grab"))).toEqual([]);
+    expect(t.owner.records.slice(before).map(each => each.label)).toEqual(["Turn 3D model"]);
+  });
+
+  it("takes no bond on a model whose atoms can't be taken", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const spot = emptySpot(t);
+    withEditor(t, () => true);
+    expect(t.live.hitTest(pointer(spot.x, spot.y))).toBe("atom");
+    (t.live as unknown as { pullRefused?: string }).pullRefused = "the engine can't take this molecule";
+    expect(t.live.hitTest(pointer(spot.x, spot.y))).toBe("space");
+  });
+});
+
 describe("an engine idle for the editor's spare", () => {
   const idle = (live: LiveModel3d) => (live as unknown as { editHost(): LiveModel3dEditHost }).editHost().engineIdle();
 

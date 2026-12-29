@@ -214,7 +214,7 @@ export interface LiveModel3dEditHost {
   recordFor(molecule: MoleculeObject, shape: LiveShape, place: LivePlace): Model3dRecordV1;
   /** When `record` comes back in the molecule, the model eases in from `from` (its record order), then settles on if asked. */
   land(landing: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean } | undefined): void;
-  /** The press this editor holds turns the model instead, from where it was pressed (as with Option) to `to`. */
+  /** The press this editor holds turns the model instead, as one beside it does, from where it was pressed to `to`. */
   turn(from: LiveModel3dPointer, to: LiveModel3dPointer): void;
 }
 
@@ -588,7 +588,10 @@ export class LiveModel3d {
       land: landing => { this.landing = landing; },
       turn: (from, to) => {
         if (this.editHeld !== undefined) this.release(this.editHeld, true);
-        if (this.press({ ...from, altKey: true }) === "held") this.move(to);
+        // About the model's own middle, whatever lies under the pointer.
+        if (this.phase !== "rest" || !this.model || !this.onScreen) return;
+        this.take(from, "space");
+        this.move(to);
       }
     };
   }
@@ -788,10 +791,12 @@ export class LiveModel3d {
     if (!box) return undefined;
     const atRest = this.phase !== "opening";
     const part = liveBoxPartAt(box, pointer, px, atRest && this.selected, this.options.reachable?.());
+    // Asked before the box: the bond a click took stays the target where the shape has since drawn back from it.
+    if (!pointer.altKey && (!part || part === "inside") && this.bondUnder(pointer)) return "atom";
     if (!part) return undefined;
     if (pointer.altKey) return "space";
     if (part !== "inside") return part;
-    return this.atomAt(pointer) !== undefined || (this.onScreen && this.editor?.bondAt?.(pointer, this.onScreen)) ? "atom" : "space";
+    return this.atomAt(pointer) !== undefined ? "atom" : "space";
   }
 
   /** The pointer over the page, or undefined when it left: the atom a press would take lights up. */
@@ -855,23 +860,28 @@ export class LiveModel3d {
       this.report();
       return "held";
     }
+    return this.take(pointer, part);
+  }
+
+  /** The model's own press on `part`: a pull, a turn, a move or a resize. */
+  private take(pointer: LiveModel3dPointer, part: LiveModel3dPart): "held" {
     const base = {
       pointerId: pointer.pointerId, pointerType: pointer.pointerType, press: { x: pointer.x, y: pointer.y },
       latest: { x: pointer.x, y: pointer.y }, moved: false, cancelled: false
     };
-    const start = placeOf(this.model.place);
+    const start = placeOf(this.model!.place);
     const atom = part === "atom" ? this.atomAt(pointer) : undefined;
     if (atom !== undefined) {
       this.startPull(base, atom);
     } else if (part === "space" || part === "atom") {
       this.gesture = { ...base, kind: "turn", start, last: base.press, center: this.center(), radius: this.turnRadius() };
     } else if (part === "outline") {
-      this.gesture = { ...base, kind: "move", start, box: liveModelBox(this.onScreen.layout.bounds, this.px()) };
+      this.gesture = { ...base, kind: "move", start, box: liveModelBox(this.onScreen!.layout.bounds, this.px()) };
     } else {
-      const full = drawingScale(this.molecule, this.model.shape.drawn);
+      const full = drawingScale(this.molecule, this.model!.shape.drawn);
       this.gesture = {
         ...base, kind: "resize", start, least: full * LIVE_SMALLEST, most: full * LIVE_LARGEST,
-        resize: { corner: part, units: start.unitsPerAngstrom, center: this.center(), bounds: { ...this.onScreen.layout.bounds } }
+        resize: { corner: part, units: start.unitsPerAngstrom, center: this.center(), bounds: { ...this.onScreen!.layout.bounds } }
       };
     }
     this.hold.holder = this;
@@ -2182,8 +2192,8 @@ export class LiveModel3d {
   /** The atom under the pointer, named by the record the frame on the screen was drawn from. */
   private hitAt(pointer: LiveModel3dPointer): LiveModel3dHit | undefined {
     const frame = this.onScreen;
-    const bondId = frame && this.editor?.bondAt?.(pointer, frame);
-    if (bondId) return { bondId, frame };
+    const bondId = this.bondUnder(pointer);
+    if (frame && bondId) return { bondId, frame };
     const index = this.atomAt(pointer, true);
     const atom = index === undefined ? undefined : frame?.atoms[index];
     if (!frame || !atom) return undefined;
@@ -2191,6 +2201,12 @@ export class LiveModel3d {
     const atomId = frame.atoms[atom.parent]?.id;
     return atomId === undefined ? undefined
       : { atomId, hydrogen: frame.atoms.slice(0, index).filter(each => each.parent === atom.parent).length, frame };
+  }
+
+  /** The bond an editor takes under the pointer, only on a model whose atoms can be taken. */
+  private bondUnder(pointer: LiveModel3dPointer): string | undefined {
+    if (!this.onScreen || this.engineMissing || this.pullRefused || this.preflightRefusal() !== undefined) return undefined;
+    return this.editor?.bondAt?.(pointer, this.onScreen);
   }
 
   private preflightRefusal(): string | undefined {
