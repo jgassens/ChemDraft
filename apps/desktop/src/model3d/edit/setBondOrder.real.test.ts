@@ -13,7 +13,7 @@ import { drawingScale } from "../liveFrame";
 import { buildModel3dRecordFromSession, model3dSessionSeed } from "../record";
 import { declaredChange } from "./declaredChange";
 import { drawingStereo } from "./drawingStereo";
-import { at, dihedral, dot, sideOf, sub, turned, unit } from "./geometry";
+import { at, dihedral, dist, dot, sideOf, sub, turned, unit } from "./geometry";
 import { sides } from "./ledger";
 import { mirrorProblem, nextBondOrder, setBondOrder, type SetBondOrderInput, type SetBondOrderResult } from "./setBondOrder";
 
@@ -328,5 +328,188 @@ describe("the rest of the molecule", () => {
       own.forEach((value, i) => expect(stored[i]).toBeCloseTo(value, 2));
     }
     agrees(await change({ molecule, shape: { drawn: seed.coords, hydrogens: seed.givenHydrogens.coords, hydrogenParents: seed.givenHydrogens.parents } }, 1, 3));
+  });
+});
+
+describe("a new double bond in a ring", () => {
+  /** A ring of `size` atoms with a nitrogen at its third or fourth atom, or without one. */
+  const ringOf = (size: number, nitrogen: boolean) => `C1${Array.from({ length: size - 1 }, (_, i) => nitrogen && i === Math.min(size, 4) - 2 ? "N" : "C").join("")}1`;
+  /** The torsion across the bond a-b (a is before b in the ring) between its two ring neighbors, in degrees; a ring of three has none. */
+  const across = (shape: ArrayLike<number>, size: number, a: number, b: number) =>
+    size < 4 ? 0 : torsion(shape, (a + size - 1) % size, a, b, (b + 1) % size);
+
+  it("ends cis and nearly flat in a ring of three to twelve, from several opening shapes", LIMIT, async () => {
+    let taken = 0;
+    for (const size of [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) for (const nitrogen of [false, true]) {
+      for (const seed of size === 7 || size === 8 ? [1, 2] : [1]) {
+        const start = await workshopModel(tools, rdkit, ringOf(size, nitrogen), undefined, seed);
+        // Every bond of the carbon ring, and the two bonds at the nitrogen.
+        const hetero = size === 3 ? 2 : 3;
+        const bonds = Array.from({ length: size }, (_, k) => k).filter(k => !nitrogen || k === hetero - 1 || k === hetero);
+        for (const k of bonds) {
+          const [a, b] = [k, (k + 1) % size];
+          const label = `${ringOf(size, nitrogen)} seed ${seed} bond ${a + 1}-${b + 1}`;
+          const bondId = bondOf(start.molecule, a, b).id;
+          const result = await setBondOrder({ ...start, bondId, tools, settle: true, timeLimitMs: SLOW });
+          if (result.status === "refused") {
+            // Only a ring that shows the new bond trans, or the other way round from its drawing, is refused.
+            expect(result.reason, label).toMatch(/bent so that the new double bond would be trans|other way round from the drawing/);
+            expect(nextBondOrder(start.molecule, start.shape, bondId), label).toEqual(result);
+            continue;
+          }
+          taken += 1;
+          expect(result.order).toBe("double");
+          expect(across(full({ ...result, shape: result.settled! }), size, a, b), label).toBeLessThan(30);
+          expect({ note: result.note, resting: result.resting }, label).toEqual({ note: undefined, resting: true });
+          expect(drawingStereo(rdkit, result.molecule).check(result.settled!.drawn), label).toBeUndefined();
+        }
+      }
+    }
+    expect(taken).toBeGreaterThan(80);
+  });
+
+  it("settles the two rings that were kept at 103 and 98 degrees", LIMIT, async () => {
+    // C1CCNCCC1 at N4-C5 and cycloheptane at C4-C5, from the opening the Workshop gives them.
+    for (const text of ["C1CCNCCC1", "C1CCCCCC1"]) {
+      const start = await model(text);
+      const result = await change(start, 3, 4);
+      expect(across(full(result), 7, 3, 4), text).toBeLessThan(30);
+      expect(result).toMatchObject({ resting: true, order: "double" });
+      expect(result.note).toBeUndefined();
+      // Opened again, the next edit reads the bond: no side is unreadable.
+      agrees(result);
+    }
+  });
+
+  it("keeps a bridgehead double bond that its rings can't make flat, and says it is tight", LIMIT, async () => {
+    // Norbornane's C2-C3 is at a bridgehead: it settles near 36 degrees, past flat and well short of trans.
+    const result = await change(await model("C1CC2CCC1C2"), 1, 2);
+    const turn = torsion(full(result), 0, 1, 2, 6);
+    expect(turn).toBeGreaterThan(30);
+    expect(turn).toBeLessThan(75);
+    expect(result).toMatchObject({ note: "tight", resting: true });
+  });
+});
+
+describe("the hydrogens a lowered triple bond gives back", () => {
+  /** The distance of the two nearest atoms of a shape. */
+  const nearest = (shape: EditShape) => {
+    const all = whole(shape);
+    let least = Infinity;
+    for (let i = 0; i < all.length / 3; i++) for (let j = i + 1; j < all.length / 3; j++) least = Math.min(least, dist(all, i, j));
+    return least;
+  };
+
+  it.each([["CC#CC", 1, 2], ["CC#CCC", 1, 2], ["CCC#CCC", 2, 3]] as const)("puts none of %s's on one point, in the start or the kept shape, also when the engine fails", LIMIT, async (text, a, b) => {
+    const start = await model(text);
+    const noEngine: EditTools = { ...tools, transport: () => { throw new Error("no engine"); } };
+    for (const using of [tools, noEngine]) {
+      const result = await setBondOrder({ ...start, bondId: bondOf(start.molecule, a, b).id, tools: using, settle: true, timeLimitMs: SLOW });
+      if (result.status !== "set") throw new Error(result.reason);
+      expect(result.order).toBe("single");
+      for (const shape of [result.shape, result.settled!]) expect(nearest(shape), text).toBeGreaterThan(1);
+      expect(result.note, text).toBe(using === tools ? undefined : "engine");
+      // And the next click on the kept shape reads every center of it.
+      const next = await setBondOrder({ molecule: result.molecule, shape: result.settled!, bondId: bondOf(result.molecule, 0, 1).id, tools, settle: true, timeLimitMs: SLOW });
+      expect(next.status, text).toBe("set");
+    }
+  });
+});
+
+describe("what the preview says and the click does", () => {
+  /** The bond between two atoms of `start`, clicked: the preview and the result agree in order and side. */
+  async function agree(start: Model, a: number, b: number): Promise<Set & Model> {
+    const asked = nextBondOrder(start.molecule, start.shape, bondOf(start.molecule, a, b).id);
+    const result = await change(start, a, b);
+    expect(asked).toMatchObject({ status: "next", order: result.order, side: result.side });
+    return result;
+  }
+
+  it("both say either where the drawing can't state the side: a straight end, or a wavy bond at one", LIMIT, async () => {
+    for (const text of ["CC#CC", "CC#CCC"]) {
+      // Lowered to single, the model is trans or cis and the drawing of the alkyne is a straight line.
+      const result = await agree(await change(await model(text), 1, 2), 1, 2);
+      expect(result.side, text).toBe("either");
+      expect(result.molecule.bonds.find(bond => bond.order === "double")!.stereo).toBe("either");
+    }
+    const butane = twisted(await model("CCCC"), 0, 1, 2, 3, 60);
+    const wavy = (from: number) => {
+      const [first, second] = [butane.molecule.atoms[from]!.id, butane.molecule.atoms[1 - from]!.id];
+      return { ...butane, molecule: { ...butane.molecule, bonds: butane.molecule.bonds.map((bond, k) => k ? bond
+        : { ...bond, fromAtomId: first, toAtomId: second, display: { bondStyle: "wavy" as const } }) } };
+    };
+    // A wavy bond beginning beyond the end stays, and reads as open, though the model is cis.
+    const beyond = await agree(wavy(0), 1, 2);
+    expect(beyond.side).toBe("either");
+    expect(beyond.molecule.bonds.find(bond => bond.order === "double")!.stereo).toBe("either");
+    // One beginning at the end goes with the change, and the drawing states the side.
+    const here = await agree(wavy(1), 1, 2);
+    expect(here.side).toBe("cis");
+    expect(here.molecule.bonds.some(bond => bond.display?.bondStyle === "wavy")).toBe(false);
+  });
+
+  it("agree on cis and trans too, and on a refusal", LIMIT, async () => {
+    for (const [turn, side] of [[180, "trans"], [60, "cis"]] as const) expect((await agree(twisted(await model("CCCC"), 0, 1, 2, 3, turn), 1, 2)).side).toBe(side);
+    const neopentane = await model("CC(C)(C)C");
+    const bondId = bondOf(neopentane.molecule, 0, 1).id;
+    expect(nextBondOrder(neopentane.molecule, neopentane.shape, bondId)).toEqual(await setBondOrder({ ...neopentane, bondId, tools }));
+  });
+});
+
+describe("marks elsewhere in the molecule", () => {
+  const marks = (molecule: MoleculeObject) => molecule.bonds.flatMap(({ id, display }) => display?.bondStyle ? [id] : []);
+
+  it("lets a wedge go that loses its meaning, and declares it", LIMIT, async () => {
+    // C3's two vinyl groups are equal after the click: it is no center any more.
+    const start = await model("C=C[C@H](F)CC");
+    const result = await change(start, 4, 5);
+    expect(smiles(result.molecule)).toBe(canonical("C=CC(F)C=C"));
+    expect(result.declared.changedBond!.marksGone).toEqual(marks(start.molecule));
+    expect(marks(result.molecule)).toEqual([]);
+    expect(declaredChange(start.molecule, result.molecule, result.declared)).toBeUndefined();
+    agrees(result);
+  });
+
+  it("lets a meaningless wedge go that would gain a meaning, and declares it", LIMIT, async () => {
+    // C3 has two ethyls, so its wedge says nothing; one becomes vinyl and C3 would be a center.
+    const plain = await model("CCC(F)CC");
+    const k = plain.molecule.bonds.findIndex(bond => [bond.fromAtomId, bond.toAtomId].includes(plain.molecule.atoms[3]!.id));
+    const [center, fluorine] = [plain.molecule.atoms[2]!.id, plain.molecule.atoms[3]!.id];
+    const start = { ...plain, molecule: { ...plain.molecule, bonds: plain.molecule.bonds.map((bond, i) => i === k
+      ? { ...bond, fromAtomId: center, toAtomId: fluorine, display: { bondStyle: "wedge" as const } } : bond) } };
+    const result = await change(start, 0, 1);
+    expect(smiles(result.molecule)).toBe(canonical("C=CC(F)CC"));
+    expect(result.declared.changedBond!.marksGone).toEqual([start.molecule.bonds[k]!.id]);
+    expect(marks(result.molecule)).toEqual([]);
+    expect(declaredChange(start.molecule, result.molecule, result.declared)).toBeUndefined();
+    agrees(result);
+  });
+
+  it("keeps the mark of a center that stays one, and its side in the model", LIMIT, async () => {
+    const start = await model("C[C@H](F)CCCCC");
+    const result = await change(start, 6, 7);
+    expect(smiles(result.molecule)).toBe(canonical("C[C@H](F)CCCC=C"));
+    expect(result.declared.changedBond!.marksGone).toEqual([]);
+    expect(marks(result.molecule)).toEqual(marks(start.molecule));
+    const center = (now: Model) => sides(engineMolecule(now.molecule, now.shape.hydrogenParents).graph, full(now)).get("center C2");
+    expect(center(result)).toBe(center(start));
+  });
+});
+
+describe("a chain of double bonds whose ends differ in their stereo", () => {
+  it("is refused when its two equal groups differ in a stated double bond or center, like any other", LIMIT, async () => {
+    for (const [text, a, b] of [["C/C=C/C(/C=C\\C)=CCC", 7, 8], ["CCC=C([C@H](C)CC)[C@@H](C)CC", 1, 2]] as const) {
+      const start = await model(text);
+      const bondId = bondOf(start.molecule, a, b).id;
+      const result = await setBondOrder({ ...start, bondId, tools, settle: true, timeLimitMs: SLOW });
+      expect(result, text).toMatchObject({ status: "refused", reason: expect.stringMatching(/chain of double bonds/) });
+      expect(nextBondOrder(start.molecule, start.shape, bondId), text).toEqual(result);
+    }
+  });
+
+  it("is not refused where the two groups of an end are plain and equal", LIMIT, async () => {
+    // 3-Ethylpent-2-ene to the allene: both ethyls at C3 are the same group.
+    const result = await change(await model("CCC(=CC)CC"), 3, 4);
+    expect(smiles(result.molecule)).toBe(canonical("CCC(=C=C)CC"));
   });
 });

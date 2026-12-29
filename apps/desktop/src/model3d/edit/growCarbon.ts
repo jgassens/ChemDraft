@@ -493,6 +493,8 @@ export interface KeepInput {
   /** A start that may not be settled as it is (growCarbon: the new bond through a ring), and the one tried first then. */
   threaded?: (full: Float64Array) => boolean;
   relief?: () => Float64Array;
+  /** The kept shape is strained in a way `soundShape` can't see: it is noted as tight. */
+  strained?: (full: Float64Array) => boolean;
 }
 
 export interface Kept {
@@ -571,7 +573,7 @@ export async function settleAndKeep(input: KeepInput): Promise<Kept | undefined>
   const keep = kept3?.shape ?? (relief() !== plain && right(relief()) ? relief() : plain);
   const clean = kept3?.clean === true;
   const note: GrowNote | undefined = bondThroughRing(after.graph, keep) ? "threaded" : !clean ? "engine"
-    : soundShape(after.graph, keep) ? "tight" : undefined;
+    : soundShape(after.graph, keep) || input.strained?.(keep) ? "tight" : undefined;
   return { shown, keep, resting: kept3?.resting ?? false, clean, ...(note ? { note } : {}) };
 }
 

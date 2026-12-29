@@ -1,0 +1,82 @@
+/**
+ * What a drawing's atoms and bonds say of equal groups, without RDKit: each atom's class (atoms of equal groups share
+ * one) and, from them, which double bonds certainly carry a side. The order edit's gate and preview, its declared change
+ * and the mirror check all ask the same.
+ */
+import type { MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
+import { drawnHydrogenCounts } from "../../atomPull/engineInput";
+import { atomClasses, editGraph, ringThrough, type EditGraph } from "./geometry";
+import { doubleBondRuns } from "./ledger";
+import { STRAIGHT_RING } from "./setBondOrderShape";
+
+export interface Classed { graph: EditGraph; classes: number[] }
+
+const MARKS = ["wedge", "hashed"];
+
+/**
+ * A molecule's graph with every hydrogen as an atom, drawn or not, and each atom's class: equal groups are in one class.
+ * With `stereo`, an atom that holds a stated center (the narrow end of a wedge or hashed bond) or a stated double bond is
+ * told from every other: such groups may differ in their stereo whatever their atoms are.
+ */
+export function classedGraph(molecule: MoleculeObject, stereo = false): Classed {
+  const own = ({ element, formalCharge, isotope, markRadicals }: Partial<MoleculeObject["atoms"][number]>) =>
+    JSON.stringify([element, formalCharge ?? 0, isotope, markRadicals]);
+  const parents = drawnHydrogenCounts(molecule).flatMap((count, i) => Array<number>(count ?? 0).fill(i));
+  const index = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
+  const graph = editGraph([...molecule.atoms.map(atom => atom.element), ...parents.map(() => "H")], [
+    ...molecule.bonds.filter(bond => bond.order !== "hydrogen").map(bond => ({ a: index.get(bond.fromAtomId)!, b: index.get(bond.toAtomId)!, order: bond.order })),
+    ...parents.map((a, h) => ({ a, b: molecule.atoms.length + h, order: "single" }))
+  ]);
+  const seeds = [...molecule.atoms.map(own), ...parents.map(() => own({ element: "H" }))];
+  const classes = atomClasses(graph, seeds);
+  if (!stereo) return { graph, classes };
+  const stated = new Set<number>(molecule.bonds.filter(bond => MARKS.includes(bond.display?.bondStyle ?? "")).map(bond => index.get(bond.fromAtomId)!));
+  for (const bond of molecule.bonds) {
+    const [a, b] = [index.get(bond.fromAtomId)!, index.get(bond.toAtomId)!];
+    if (bond.order === "double" && bondSided(molecule, { graph, classes }, a, b) && statesSide(molecule, bond)) stated.add(a).add(b);
+  }
+  return { graph, classes: stated.size ? atomClasses(graph, seeds.map((seed, i) => stated.has(i) ? `${seed}!${i}` : seed)) : classes };
+}
+
+/**
+ * A double bond whose side the drawing may state: not crossed, and no wavy bond at either end, in either direction (RDKit
+ * reads it as open), but for the marks in `goes`.
+ */
+export function statesSide(molecule: MoleculeObject, bond: MoleculeBond, goes: readonly string[] = []): boolean {
+  return bond.stereo !== "either" && !molecule.bonds.some(each => each.id !== bond.id && !goes.includes(each.id) && each.display?.bondStyle === "wavy" &&
+    [each.fromAtomId, each.toAtomId].some(id => id === bond.fromAtomId || id === bond.toAtomId));
+}
+
+/** Two different groups at `end`, seen from the double bond to `other`. */
+export const twoGroups = ({ graph, classes }: Classed, end: number, other: number) => {
+  const groups = graph.neighbors[end]!.filter(i => i !== other);
+  return groups.length === 2 && classes[groups[0]!] !== classes[groups[1]!];
+};
+
+/** Whether the double bond `a`-`b` certainly can be cis or trans: each end has two different groups (a nitrogen's lone pair is its second one). */
+export function bondSided(molecule: MoleculeObject, read: Classed, a: number, b: number): boolean {
+  const ring = ringThrough(read.graph, a, b).length;
+  if ((ring > 0 && ring < STRAIGHT_RING) || doubleBondRuns(read.graph).some(run => run.length > 2 && run.includes(a) && run.includes(b))) return false;
+  return ([[a, b], [b, a]] as const).every(([end, other]) => {
+    const { element, formalCharge } = molecule.atoms[end]!;
+    return element === "C" ? twoGroups(read, end, other) : element === "N" && !formalCharge && read.graph.neighbors[end]!.length === 2;
+  });
+}
+
+/** Which of an atom's neighbors are equal groups, as text: it changes when the atom's groups come to be equal or different. */
+export function groupsAt(molecule: MoleculeObject, atomId: string): string {
+  const { graph, classes } = classedGraph(molecule);
+  const near = [...graph.neighbors[molecule.atoms.findIndex(atom => atom.id === atomId)]!].sort((p, q) => p - q).map(i => classes[i]);
+  return near.map(each => near.indexOf(each)).join();
+}
+
+/**
+ * Whether the double bond `bondId` has a side the drawing states, as far as it can be told without RDKit: it certainly can
+ * be cis or trans (groups told apart by their stereo too), and is neither crossed nor open.
+ */
+export function hasStatedSide(molecule: MoleculeObject, bondId: string): boolean {
+  const bond = molecule.bonds.find(each => each.id === bondId);
+  if (bond?.order !== "double" || !statesSide(molecule, bond)) return false;
+  const [a, b] = [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
+  return bondSided(molecule, classedGraph(molecule, true), a, b);
+}

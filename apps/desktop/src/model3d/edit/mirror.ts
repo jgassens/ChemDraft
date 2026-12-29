@@ -9,6 +9,7 @@ import { normalizeNativeMoleculeGeometry } from "@chemdraft/document-workflow-co
 import { doubleBondReflectionEnd } from "../../documentWorkflow";
 import { stable } from "./declaredChange";
 import { groupsName } from "./exchange";
+import { hasStatedSide } from "./setBondOrderGroups";
 
 /** Whether something else in the document refers to one of these atoms or bonds, or (`moved`) would no longer hold them. */
 export type Referred = (atoms: ReadonlySet<string>, bonds: ReadonlySet<string>, moved?: boolean) => boolean;
@@ -76,6 +77,8 @@ export function mirrorProblem(before: MoleculeObject, mirrored: { molecule: Mole
     const bond = before.bonds.find(each => each.id === id);
     if (!bond || !["single", "double"].includes(bond.order)) return `the drawing can't be mirrored over ${id}`;
     if (!sidesOf(before, bond)) return `${id} is in a ring, so the drawing can't be mirrored over it`;
+    // Turned over, a double bond that has a side states the other one: that is another compound.
+    if ([before, mirrored.molecule].some(each => hasStatedSide(each, id))) return `${id} is a double bond with a stated side, which turning the drawing would change`;
     made = made.flatMap(each => sidesOf(each, bond)!.map(side => mirroredSide(each, bond, side)));
   }
   const text = stable(mirrored.molecule);

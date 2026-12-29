@@ -108,6 +108,13 @@ export function soundShape(graph: EditGraph, shape: ArrayLike<number>): string |
   return undefined;
 }
 
+/** Whether two atoms of a shape lie on one point (within a tenth of an Angstrom), bonded or not. */
+export function onOnePoint(shape: ArrayLike<number>): boolean {
+  const count = shape.length / 3;
+  for (let i = 0; i < count; i++) for (let j = i + 1; j < count; j++) if (dist(shape, i, j) < 0.1) return true;
+  return false;
+}
+
 /** Shortest path with the direct bond removed. No size cutoff for detecting ring bonds. */
 const paths = new WeakMap<EditGraph, Map<string, number[]>>();
 export function ringThrough(graph: EditGraph, a: number, b: number): readonly number[] {
