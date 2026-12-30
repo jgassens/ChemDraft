@@ -1772,6 +1772,8 @@ function committedMarksOfEdit(before: ChemDraftDocument, next: ChemDraftDocument
 /** A held Bond tool drag's release, planned for display: the page its marks are shown from, for the rubber band it belongs to. */
 type FreeformBondMarksPreview = { bond: FreeformNativeBondPreview; source: ChemDraftDocument; page: DocumentPage };
 const TABLE_DRAFT_RECOVERY_WARNING = "session.tableDraftDropped";
+/** The code of a warnings-list entry for an edit that removed a group's hidden structure (never stored in the document). */
+const STORED_STRUCTURE_REMOVED_WARNING = "edit.storedStructureRemoved";
 const AUTOSAVE_SKIPPED_TABLE_DRAFT_STATUS = "Autosave skipped the open table entry: it is over the size limit.";
 
 function clearTableDraftRecoveryWarnings(report: OpenWarningsReport | undefined): OpenWarningsReport | undefined {
@@ -2435,7 +2437,9 @@ export function MainWindow({
   }, []);
 
   const runMolecularProperties = useCallback(
-    async (molecule: MoleculeObject, interpretationOverride: string | undefined): Promise<void> => {
+    async (molecule: MoleculeObject, interpretationOverride: string | undefined, automatic = false): Promise<void> => {
+      // The re-analysis after an edit is no user action: it never replaces a notice that the edit removed chemistry.
+      const say = automatic ? setAutomaticStatus : setStatus;
       // The live atom/bond graph, not the object's `structure` string: that string is empty for an
       // imported molecule ("The structure input is empty.") and a lossy SMILES for a drawn fused ring
       // system, which analysed a different molecule than the one on the page.
@@ -2449,12 +2453,12 @@ export function MainWindow({
       const uncounted = uncountedLabels.length > 0 ? { uncountedLabels, uncountedAtomIndices: nativeUncountedGroupAtomIndices(molecule) } : {};
       const client = analysisClient();
       if (!client) {
-        setStatus("Analysis is unavailable in this runtime");
+        say("Analysis is unavailable in this runtime");
         return;
       }
       const thisRun = ++analysisRunRef.current;
       setAnalysisBusy(true);
-      setStatus("Analyzing structure…");
+      say("Analyzing structure…");
       let superseded = false;
       // Every await below can be overtaken, by a cancel or by a newer run.
       const overtaken = (answer: AnalysisRun) => (superseded = answer.status === "cancelled" || thisRun !== analysisRunRef.current);
@@ -2495,7 +2499,7 @@ export function MainWindow({
         setAnalysisSubject(subjectKey);
         setAnalysisInterpretation(interpretationOverride);
         const placeholderNote = nativePlaceholderAtomStatus(unspellableLabels, uncountedLabels);
-        setStatus([`${formatAnalysisRunStatus(run)}${placeholderNote ? `; ${placeholderNote}` : ""}`,
+        say([`${formatAnalysisRunStatus(run)}${placeholderNote ? `; ${placeholderNote}` : ""}`,
           ...writtenBeforeTiltWarnings(molecule, 1).map((warning) => warning.message)].join(". "));
       } finally {
         if (!superseded) setAnalysisBusy(false);
@@ -2994,10 +2998,21 @@ export function MainWindow({
   // Counted, so that a note added after an edit is told apart from one that would follow older words; a write that
   // changes nothing is not counted.
   const statusWrites = useMemo(() => statusWriteCounter("Blank native document"), []);
+  // The status of an edit that removed chemistry (a group's hidden structure), while nothing has replaced it. Any status write
+  // clears it: the next user action replaces the line as usual, and `setAutomaticStatus` leaves it alone.
+  const heldNoticeStatusRef = useRef<string | undefined>(undefined);
   const setStatus = useCallback((next: Parameters<typeof setStatusText>[0]) => {
+    heldNoticeStatusRef.current = undefined;
     statusWrites.write(next);
     setStatusText(next);
   }, [statusWrites]);
+  // Set by the Cut's delete when it kept a notice, read by the Cut's status step.
+  const cutNoticeKeptRef = useRef(false);
+  /** A status no user action caused (the Inspector's re-analysis): it never replaces a held notice that chemistry was removed. */
+  const setAutomaticStatus = useCallback((next: string) => {
+    if (heldNoticeStatusRef.current !== undefined) return;
+    setStatus(next);
+  }, [setStatus]);
   const lastAppHandoffStatus = useRef<{ message: string; feedback?: object }>(undefined);
   const handoffStatusLines = lastAppHandoffStatus.current?.message === status && status.includes("\n")
     ? status.split("\n") : undefined;
@@ -3017,6 +3032,30 @@ export function MainWindow({
   tabWarningsRef.current = openWarningsReport;
   const tabSaveWarningsRef = useRef<OpenWarningsReport | undefined>(saveWarningsReport);
   tabSaveWarningsRef.current = saveWarningsReport;
+  /**
+   * Keeps the notices of an edit that removed chemistry (`storedSourceNotices`: a group's hidden structure) in the warnings list, one
+   * entry for the edit, and holds `status` (when given) on the status line against automatic statuses. The list belongs to this
+   * window's tab; nothing is stored in the molecule or the file. Whether anything was kept.
+   */
+  const keepStoredSourceNotices = useCallback((notices: readonly string[], status?: string) => {
+    if (notices.length === 0) return false;
+    const entry = { code: STORED_STRUCTURE_REMOVED_WARNING, message: notices.join(" ") };
+    const report = tabWarningsRef.current;
+    const title = documentTabsRef.current.find((tab) => tab.id === activeDocumentTabIdRef.current)?.title ?? "Untitled";
+    const next: OpenWarningsReport = report
+      ? { ...report, warnings: [...report.warnings, entry] }
+      : { displayName: title, sourceLabel: "ChemDraft document", warnings: [entry] };
+    tabWarningsRef.current = next;
+    openWarningsRef.current = activeOpenWarnings(next) ?? tabSaveWarningsRef.current;
+    setOpenWarningsReport(next);
+    if (status !== undefined) heldNoticeStatusRef.current = status;
+    return true;
+  }, []);
+  /** `status` of an edit from `before` to `after` on the status line, with what the edit removed kept as above. */
+  const setStatusWithNotices = useCallback((before: ChemDraftDocument, after: ChemDraftDocument, status: string) => {
+    setStatus(status);
+    keepStoredSourceNotices(storedSourceNotices(before, after), status);
+  }, [keepStoredSourceNotices, setStatus]);
   const tabPageFitRef = useRef<ImportedPageFitPromptState | undefined>(undefined);
   const importedPageFitGateRef = useRef(new ImportedPageFitGate());
   const openWarningsRef = useRef<OpenWarningsReport | undefined>(openWarnings);
@@ -3472,7 +3511,7 @@ export function MainWindow({
     if (!inspectorSubject) return;
     const timer = window.setTimeout(() => {
       const molecule = getSelectedMolecule(documentRef.current);
-      if (molecule) void runMolecularProperties(molecule, analysisInterpretationRef.current);
+      if (molecule) void runMolecularProperties(molecule, analysisInterpretationRef.current, true);
     }, 250);
     return () => window.clearTimeout(timer);
   }, [inspectorVisible, inspectorSubject, runMolecularProperties]);
@@ -5857,7 +5896,7 @@ export function MainWindow({
       if (cleared !== currentDocument) {
         commitDocumentChange(cleared, undefined, false, undefined, CHEMISTRY_EDIT);
         setActiveAtomLabelEdit(undefined);
-        setStatus(atomLabelDeletedStatus(currentDocument, cleared));
+        setStatusWithNotices(currentDocument, cleared, atomLabelDeletedStatus(currentDocument, cleared));
         return;
       }
     }
@@ -5878,7 +5917,7 @@ export function MainWindow({
       if (!commitDocumentChange(nextDocument, undefined, false, undefined, policy)) return;
       if (result.kind === "atom-label") {
         setActiveAtomLabelEdit(undefined);
-        setStatus(atomLabelDeletedStatus(currentDocument, nextDocument));
+        setStatusWithNotices(currentDocument, nextDocument, atomLabelDeletedStatus(currentDocument, nextDocument));
         return;
       }
       const deletedObjectIds = new Set(selectedDeleteTargets.map((part) => part.objectId));
@@ -5908,7 +5947,7 @@ export function MainWindow({
           ? "Deleted selected molecule fragment"
           : only.kind === "atom" ? deletedAtomStatus(currentDocument, only.objectId, only.atomId)
           : nativeDeletedBondStatus(currentDocument, only.objectId, only.bondId, only.terminalAtomId);
-      setStatus(storedSourceNoticeStatus(currentDocument, nextDocument,
+      setStatusWithNotices(currentDocument, nextDocument, storedSourceNoticeStatus(currentDocument, nextDocument,
         wholeCount > 0 ? `${partsStatus} and ${objectsStatus}` : partsStatus));
       return;
     }
@@ -5933,7 +5972,7 @@ export function MainWindow({
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     setObjectContextMenu(undefined);
-    setStatus(storedSourceNoticeStatus(currentDocument, nextDocument, target.kind === "atom"
+    setStatusWithNotices(currentDocument, nextDocument, storedSourceNoticeStatus(currentDocument, nextDocument, target.kind === "atom"
       ? deletedAtomStatus(currentDocument, target.objectId, target.atomId)
       : nativeDeletedBondStatus(currentDocument, target.objectId, target.bondId, target.terminalAtomId)));
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange, hoveredNativeKeyTarget, reportChemistryRefusal, scopedCommitRefusal,
@@ -5971,7 +6010,7 @@ export function MainWindow({
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     setObjectContextMenu(undefined);
-    setStatus(storedSourceNoticeStatus(currentDocument, nextDocument, nativeTarget
+    setStatusWithNotices(currentDocument, nextDocument, storedSourceNoticeStatus(currentDocument, nextDocument, nativeTarget
       ? nativeTarget.kind === "atom" ? "Erased atom"
         : nativeDeletedBondStatus(currentDocument, nativeTarget.objectId, nativeTarget.bondId) === "Deleted hydrogen bond"
           ? "Deleted hydrogen bond" : "Erased bond"
@@ -5998,7 +6037,7 @@ export function MainWindow({
     setHoveredNativeAtom(undefined);
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
-    setStatus(nativeBondEditStatus(selectedDocument, nextDocument, madePlain ? "Made bond plain" : "Changed bond order"));
+    setStatusWithNotices(selectedDocument, nextDocument, nativeBondEditStatus(selectedDocument, nextDocument, madePlain ? "Made bond plain" : "Changed bond order"));
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange]);
 
   const setHoveredNativeBondOrder = useCallback((order: NativeBondOrderValue) => {
@@ -6046,7 +6085,7 @@ export function MainWindow({
     setHoveredNativeAtom(undefined);
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
-    setStatus(nativeBondEditStatus(selectedDocument, nextDocument, madePlain ? "Made bond plain"
+    setStatusWithNotices(selectedDocument, nextDocument, nativeBondEditStatus(selectedDocument, nextDocument, madePlain ? "Made bond plain"
       : nativeBondOrderEditStatus(selectedDocument, target, order, undefined, "Set hovered bond")));
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange, selectedNativeMoleculePart]);
 
@@ -6086,7 +6125,7 @@ export function MainWindow({
     setHoveredNativeAtom(undefined);
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
-    setStatus(nativeBondEditStatus(selectedDocument, nextDocument, outcome.status, true));
+    setStatusWithNotices(selectedDocument, nextDocument, nativeBondEditStatus(selectedDocument, nextDocument, outcome.status, true));
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange, selectedNativeMoleculePart]);
 
   const setHoveredNativeAtomElement = useCallback((element: NativeHotkeyElement) => {
@@ -9007,6 +9046,7 @@ export function MainWindow({
       // A lone labelled atom keeps its place and loses its label, as under Delete: the atom stays selected, and so does
       // the hover, so that the next Delete lands on the atom without re-aiming. The label clear says what it removed.
       setActiveAtomLabelEdit(undefined);
+      if (keepStoredSourceNotices(storedSourceNotices(currentDocument, nextDocument))) cutNoticeKeptRef.current = true;
       return { deleted: true, notes: [atomLabelDeletedStatus(currentDocument, nextDocument)] };
     }
     setActiveTextEditObjectId(undefined);
@@ -9017,6 +9057,7 @@ export function MainWindow({
     // What the committed edit says: a hidden structure removed with its group's atoms (as Delete says it). The stereo
     // limit of a copied fragment is said once, by the clipboard payload (`selectionClipboardContents`).
     const notes = storedSourceNotices(currentDocument, nextDocument);
+    if (keepStoredSourceNotices(notes)) cutNoticeKeptRef.current = true;
     // The selection is the Cut's own to clear only while the user has not made another since it began (a slow clipboard
     // write may outlast a click): a newer selection is never overwritten.
     if (selectionIsOwn) {
@@ -9026,7 +9067,7 @@ export function MainWindow({
       setActiveEditorObjectId((current) => current !== undefined && !findDocumentObject(nextDocument, current) ? undefined : current);
     }
     return { deleted: true, notes };
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, interactionSessions, scopedCommitRefusal]);
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, interactionSessions, keepStoredSourceNotices, scopedCommitRefusal]);
 
   // A Cut's clipboard write succeeded: delete, then record the paste run and the status. A Cut that deleted
   // nothing records its paste run as a copy's, so the next paste is offset from the surviving original.
@@ -9037,11 +9078,14 @@ export function MainWindow({
     notices: readonly string[],
     report: (status: string) => void = setStatus
   ) => {
+    cutNoticeKeptRef.current = false;
     const outcome = deleteSelectionAfterClipboardCut(payload, deleteTargets, origin);
     selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, outcome.deleted ? "cut" : "copy");
     const status = [outcome.deleted ? "Cut ChemDraft selection" : outcome.status,
       ...(outcome.deleted ? outcome.notes : []), ...notices].join("; ");
     report(status);
+    // The Cut's status says what it removed (a group's hidden structure, kept in the warnings list): no automatic status replaces it.
+    if (outcome.deleted && cutNoticeKeptRef.current) heldNoticeStatusRef.current = status;
     // After the refusal's own microtask, which would otherwise put back the refusal alone.
     if (!outcome.deleted && outcome.reported) queueMicrotask(() => report(status));
   }, [deleteSelectionAfterClipboardCut]);
@@ -19221,7 +19265,7 @@ export function MainWindow({
     setHoveredNativeAtom(undefined);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
-    setStatus(nativeBondEditStatus(currentDocument, nextDocument, outcome.status, true));
+    setStatusWithNotices(currentDocument, nextDocument, nativeBondEditStatus(currentDocument, nextDocument, outcome.status, true));
   }, [commitDocumentChange]);
 
   // What a click on a bond does with the active bond tool, shared by the click and by a drag that lands on
@@ -19265,7 +19309,7 @@ export function MainWindow({
     setHoveredNativeAtom(undefined);
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
-    setStatus(nativeBondEditStatus(selectedDocument, nextDocument, tool.bondStereo
+    setStatusWithNotices(selectedDocument, nextDocument, nativeBondEditStatus(selectedDocument, nextDocument, tool.bondStereo
       ? "Set double bond to E/Z unspecified"
       : nativeBondOrderEditStatus(selectedDocument, target, bondOrder, doubleBondStyle, "Set bond")));
   }, [applyNativeBondDisplayStyleDocumentTarget, assignHoveredNativeDeleteTarget, commitDocumentChange, cycleNativeBondOrder]);
@@ -22799,7 +22843,7 @@ export function MainWindow({
       selectionMarqueeRef.current = null;
       marqueeMachineRef.current = initialInteractionState();
       if (nextDocument === document) setStatus("Nothing erased");
-      else if (committed) setStatus(storedSourceNoticeStatus(document, nextDocument, eraserSweepStatus(sweep)));
+      else if (committed) setStatusWithNotices(document, nextDocument, storedSourceNoticeStatus(document, nextDocument, eraserSweepStatus(sweep)));
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId);
       }
@@ -23631,7 +23675,7 @@ export function MainWindow({
       toolbarStyleTargetRef.current = undefined;
       clearTransientInteractionChrome();
       setSelectedNativeMoleculePart(undefined);
-      setStatus(storedSourceNoticeStatus(document, nextDocument, status));
+      setStatusWithNotices(document, nextDocument, storedSourceNoticeStatus(document, nextDocument, status));
       return;
     }
 
