@@ -44,6 +44,7 @@ import {
   blendPoses, drawingScale, flatPose, layoutLiveRecord, liveFrameRecord, liveTopology, placeOf, recordCoords,
   type LivePlace, type LivePose, type LiveShape, type LiveTopology
 } from "./liveFrame";
+import type { AtomLabelEditorFont } from "../atomLabelEditorWidth";
 import { pageVectorInMoleculeFrame, shownTurn, smootherstep, turnOnScreen, type LivePoint } from "./liveGeometry";
 import type { LiveModel3dEditMarks, LiveModel3dPicture, LiveModel3dSurface } from "./livePaint";
 import { PressedHydrogens, liveAtomAt } from "./livePick";
@@ -195,6 +196,13 @@ export type LiveModel3dHit = { frame: { layout: Model3DLayout; atoms: readonly M
 /** What a key would act on in a live model with an editor: an atom (or a hydrogen of it), a bond, or a held press. */
 export type LiveModel3dKeyTarget = { kind: "atom"; atomId: string } | { kind: "bond"; bondId: string } | { kind: "held" };
 
+/**
+ * The label box an editor has open on an atom (Atom Label and Text tools): the name and charge it opened showing (`text`,
+ * selected; empty on a plain carbon), where the atom is drawn, in page units, and the font of the drawing's labels. `serial`:
+ * one for each opening.
+ */
+export interface LiveModel3dLabelBox { serial: number; atomId: string; text: string; at: LivePoint; font: AtomLabelEditorFont }
+
 /** What the live model lets an editor (the 3D editing try-out, `edit/liveEdit.ts`) see and do. */
 export interface LiveModel3dEditHost {
   molecule(): MoleculeObject;
@@ -230,10 +238,17 @@ export interface LiveModel3dEditHost {
   land(landing: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean; zinc?: (drawn: Float64Array) => string | undefined } | undefined): void;
   /** The press this editor holds turns the model instead, as one beside it does, from where it was pressed to `to`. */
   turn(from: LiveModel3dPointer, to: LiveModel3dPointer): void;
+  /** What the editor shows beyond the frame (its label box) changed: the owner draws again. */
+  changed(): void;
 }
 
 /** Takes presses on atoms first, and may draw in place of the model. */
 export interface LiveModel3dEditor {
+  /**
+   * Only the keys are this editor's (the Select arrow): a press, a drag, the box and the cursor are the model's own, as
+   * without an editor. What is lit under the pointer is still its key target.
+   */
+  readonly keysOnly?: boolean;
   /** A press on what `hit` names, read in the frame on the screen before anything moved; false: not taken. */
   press(pointer: LiveModel3dPointer, hit: LiveModel3dHit): boolean;
   /** The drawn bond under the pointer in `frame` that this editor takes, before any atom there. */
@@ -244,6 +259,12 @@ export interface LiveModel3dEditor {
   keyTarget?(): LiveModel3dKeyTarget | undefined;
   /** A key's command for what `keyTarget` names. */
   command?(commandId: string): void;
+  /** The label box open on an atom, if any; the editor owns what is typed in it until it is taken or given up. */
+  labelBox?(): LiveModel3dLabelBox | undefined;
+  /** The box's text changed: something was typed. */
+  labelDraft?(text: string): void;
+  /** The box ends: `take` the typed name, or give it up. Nothing when no box is open. */
+  finishLabel?(take: boolean): void;
   move(pointer: LiveModel3dPointer): void;
   /** `lost`: the pointer was lost or the window left, not let go: nothing is done. */
   release(lost: boolean): void;
@@ -628,6 +649,7 @@ export class LiveModel3d {
         engine: MODEL3D_ENGINE
       }),
       land: landing => { this.landing = landing; },
+      changed: () => this.owner.changed?.(),
       turn: (from, to) => {
         if (this.editHeld !== undefined) this.release(this.editHeld, true);
         // About the model's own middle, whatever lies under the pointer.
@@ -848,6 +870,24 @@ export class LiveModel3d {
     return this.disposed || this.gesture ? undefined : this.editor?.keyTarget?.();
   }
 
+  /** The label box open on an atom of this model, if any. */
+  labelBox(): LiveModel3dLabelBox | undefined {
+    return this.disposed ? undefined : this.editor?.labelBox?.();
+  }
+
+  /** Something was typed in the box. */
+  labelDraft(text: string): void {
+    if (!this.disposed) this.editor?.labelDraft?.(text);
+  }
+
+  /** The box ends: its typed name is taken (an edit that waits its turn), or given up. */
+  finishLabelBox(take: boolean): void {
+    if (this.disposed) return;
+    this.editor?.finishLabel?.(take);
+    this.requestDraw();
+    this.report();
+  }
+
   /** A key's command for what `editTarget` names. */
   editCommand(commandId: string): void {
     if (this.disposed) return;
@@ -906,7 +946,7 @@ export class LiveModel3d {
     if (!part) return undefined;
     const opening = this.phase === "opening" || this.phase === "settling";
     // An editor takes the atom drawn under the pointer, even in the opening's last frame, by name before anything moves.
-    const hit = this.editor && (part === "atom" || (opening && part === "space" && !pointer.altKey)) ? this.hitAt(pointer) : undefined;
+    const hit = this.takesPresses() && (part === "atom" || (opening && part === "space" && !pointer.altKey)) ? this.hitAt(pointer) : undefined;
     // A press during the opening ends it, with the shape Avogadro has reached, and takes hold.
     if (opening) this.endOpening();
     if (this.phase !== "rest" || !this.model || !this.onScreen) return undefined;
@@ -2228,10 +2268,11 @@ export class LiveModel3d {
       // The very squares `hitTest` takes a press on.
       picture.box = { rect, busy: gesture !== undefined, ...(this.selected ? { handles: liveHandles(rect, px, reachable) } : {}) };
     }
-    const edit = this.editor?.marks(this.onScreen!);
+    // An editor for keys alone marks only what a key would act on: not while the model's own gesture is held.
+    const edit = this.editor?.keysOnly && gesture ? undefined : this.editor?.marks(this.onScreen!);
     if (edit) picture.edit = edit;
     const lit = edit?.rings ? undefined : gesture?.kind === "pull" && !gesture.cancelled ? gesture.atom
-      : !gesture && this.hover && atRest ? this.atomAt(this.hover) : undefined;
+      : !gesture && this.hover && atRest ? this.atomAt(this.hover, false, this.editor?.keysOnly === true) : undefined;
     const drawnAtom = lit === undefined ? undefined : layout.atoms.find(atom => Number(atom.id) === lit);
     if (drawnAtom) {
       picture.lit = { x: drawnAtom.x, y: drawnAtom.y, radius: drawnAtom.radius + 3 * px, held: gesture?.kind === "pull" };
@@ -2264,11 +2305,11 @@ export class LiveModel3d {
   }
 
   /** The record atom under the pointer in the frame on the screen; `opening`: in an opening's frame too. */
-  private atomAt(pointer: LiveModel3dPointer, opening = false): number | undefined {
+  private atomAt(pointer: LiveModel3dPointer, opening = false, forKeys = false): number | undefined {
     const layout = this.onScreen?.layout;
     const model = this.model;
-    // An editor takes the atom all the same: its edit does without the pull engine, or says why not.
-    if (!layout || !model || (!this.editor && this.noPull())) return undefined;
+    // An editor takes the atom all the same: its edit does without the pull engine, or says why not. A key's target too.
+    if (!layout || !model || (!this.takesPresses() && !(forKeys && this.editor) && this.noPull())) return undefined;
     if (this.phase === "opening" && !opening) return undefined;
     return liveAtomAt(layout.atoms, pointer, 1 / this.px(), model.place.unitsPerAngstrom, spinBondPairs(this.molecule).chemicalBondPairs);
   }
@@ -2276,10 +2317,10 @@ export class LiveModel3d {
   /** The atom under the pointer, named by the record the frame on the screen was drawn from. */
   private hitAt(pointer: LiveModel3dPointer): LiveModel3dHit | undefined {
     const frame = this.onScreen;
-    const aimed = this.aimedUnder(pointer);
-    const bondId = aimed === undefined ? this.bondUnder(pointer) : undefined;
+    const aimed = this.aimedUnder(pointer, true);
+    const bondId = aimed === undefined ? this.bondUnder(pointer, true) : undefined;
     if (frame && bondId) return { bondId, frame };
-    const index = this.atomAt(pointer, true);
+    const index = this.atomAt(pointer, true, true);
     // With the pointer on the aimed atom itself, where it is on it still counts.
     if (frame && aimed !== undefined && (index === undefined || frame.atoms[index]?.id !== aimed)) {
       return { atomId: aimed, frame, aimed: true };
@@ -2293,13 +2334,18 @@ export class LiveModel3d {
   }
 
   /** The atom that stays an editor's target under the pointer. */
-  private aimedUnder(pointer: LiveModel3dPointer): string | undefined {
-    return this.onScreen && this.editor?.aimedAt?.(pointer);
+  private aimedUnder(pointer: LiveModel3dPointer, forKeys = false): string | undefined {
+    return this.onScreen && (forKeys || this.takesPresses()) ? this.editor?.aimedAt?.(pointer) : undefined;
   }
 
   /** The bond an editor takes under the pointer. */
-  private bondUnder(pointer: LiveModel3dPointer): string | undefined {
-    return this.onScreen && this.editor?.bondAt?.(pointer, this.onScreen);
+  private bondUnder(pointer: LiveModel3dPointer, forKeys = false): string | undefined {
+    return this.onScreen && (forKeys || this.takesPresses()) ? this.editor?.bondAt?.(pointer, this.onScreen) : undefined;
+  }
+
+  /** An editor that takes presses: its targets count for the pointer. One for keys alone leaves the pointer to the model. */
+  private takesPresses(): boolean {
+    return this.editor !== undefined && this.editor.keysOnly !== true;
   }
 
   /** The model's own pulls can't work here. */

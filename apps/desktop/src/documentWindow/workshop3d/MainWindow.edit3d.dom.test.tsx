@@ -17,6 +17,8 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MainWindow } from "../../MainWindow";
+import { DRAW_MODEL3D_VIEW_LABEL } from "./drawModel3dView";
+import { forceDocumentHistoryCommandId } from "../../editHistoryRouting";
 import { quatFromAxisAngle } from "../../interaction/rotation3d";
 import { saveKeybindingSettings } from "../../keybindingSettings";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dOptions, type LiveModel3dPicture } from "../../model3d";
@@ -78,15 +80,26 @@ vi.mock("../../model3d/edit/closeRing", async original => {
 });
 // The other half is not built: an atom that keeps a lower number of bonds becomes the element, the hydrogens it has no
 // room for gone.
+// A typed name comes as `{ element, typed, charge }` (the other half's `AtomChange`): its charge, even none, is the atom's.
+type Named = string | { element: string; typed?: true; charge?: number };
+const elementOf = (change: Named) => typeof change === "string" ? change : change.element;
 vi.mock("../../model3d/edit/changeElement", () => ({
-  elementPlan: (molecule: MoleculeObject, _shape: unknown, atomId: string, element: string) =>
-    ({ status: molecule.atoms.find(atom => atom.id === atomId)!.element === element ? "same" : "changes" }),
-  changeElement: async (input: ChangeElementInput): Promise<ChangeElementResult> => {
-    host.changeCalls.push(input);
+  elementPlan: (molecule: MoleculeObject, _shape: unknown, atomId: string, change: Named) => {
+    const atom = molecule.atoms.find(each => each.id === atomId)!;
+    const same = atom.element === elementOf(change) && (typeof change === "string" || !change.typed || (atom.formalCharge ?? 0) === (change.charge ?? 0));
+    return { status: same ? "same" : "changes" };
+  },
+  changeElement: async (input: Omit<ChangeElementInput, "element"> & { element: Named }): Promise<ChangeElementResult> => {
+    host.changeCalls.push(input as ChangeElementInput);
+    const symbol = elementOf(input.element);
+    const named = typeof input.element === "string" || !input.element.typed ? undefined : input.element.charge ?? 0;
     const index = input.molecule.atoms.findIndex(atom => atom.id === input.atomId);
-    const molecule = { ...input.molecule, atoms: input.molecule.atoms.map((atom, i) => i === index ? { ...atom, element: input.element } : atom) };
+    const molecule = {
+      ...input.molecule,
+      atoms: input.molecule.atoms.map((atom, i) => i === index ? { ...atom, element: symbol, ...(named === undefined ? {} : { formalCharge: named }) } : atom)
+    };
     const used = molecule.bonds.filter(bond => bond.fromAtomId === input.atomId || bond.toAtomId === input.atomId).length;
-    let room = ({ C: 4, N: 3, O: 2, S: 2 } as Record<string, number>)[input.element]! - used;
+    let room = ({ C: 4, N: 3, O: 2, S: 2, Zn: 0 } as Record<string, number>)[symbol]! - used;
     const { drawn, hydrogens, hydrogenParents } = input.shape;
     const gone = hydrogenParents.flatMap((parent, h) => parent !== index || room-- > 0 ? [] : [h]);
     const kept = hydrogenParents.flatMap((_, h) => gone.includes(h) ? [] : [h]);
@@ -95,21 +108,26 @@ vi.mock("../../model3d/edit/changeElement", () => ({
       hydrogenParents: kept.map(h => hydrogenParents[h]!)
     };
     input.onStart?.({ molecule, shape });
-    const declared = { addedCarbons: [], addedBonds: [], changedElement: { id: input.atomId, element: input.element, marksGone: [] } } as DeclaredChange;
+    const declared = {
+      addedCarbons: [], addedBonds: [], changedElement: { id: input.atomId, element: symbol, marksGone: [], ...(named === undefined ? {} : { charge: named }) }
+    } as DeclaredChange;
     return { status: "changed", molecule, shape, resting: true, settleOn: false, times: {}, gone, declared };
   }
 }));
 vi.mock("../../model3d/edit/declaredChange", async original => {
   const actual = await original<typeof import("../../model3d/edit/declaredChange")>();
   return { ...actual, declaredChange: (before: MoleculeObject, after: MoleculeObject, declared: DeclaredChange) => {
-    const { changedElement, ...rest } = declared as DeclaredChange & { changedElement?: { id: string; element: string } };
-    return actual.declaredChange({ ...before, atoms: before.atoms.map(atom =>
-      atom.id === changedElement?.id ? { ...atom, element: changedElement.element } : atom) }, after, rest);
+    const { changedElement, ...rest } = declared as DeclaredChange & { changedElement?: { id: string; element: string; charge?: number } };
+    return actual.declaredChange({ ...before, atoms: before.atoms.map(atom => atom.id === changedElement?.id
+      ? { ...atom, element: changedElement.element, ...(changedElement.charge === undefined ? {} : { formalCharge: changedElement.charge }) } : atom) }, after, rest);
   } };
 });
 vi.mock("../../model3d/edit/growCarbon", async original => {
   const actual = await original<typeof import("../../model3d/edit/growCarbon")>();
-  return { ...actual, growCarbon: async (input: Parameters<typeof actual.growCarbon>[0]) => {
+  // The other half's rule, as a stand-in: no zinc on a carbon.
+  return { ...actual, dativeGrowthRefusal: (molecule: MoleculeObject, _shape: unknown, atomId: string) =>
+    molecule.atoms.find(atom => atom.id === atomId)!.element === "C"
+      ? `C${molecule.atoms.findIndex(atom => atom.id === atomId) + 1} has no lone pair to give` : undefined, growCarbon: async (input: Parameters<typeof actual.growCarbon>[0]) => {
     const result = await actual.growCarbon(input);
     await host.growGate;
     return result;
@@ -532,11 +550,12 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     expect(digits()).toBe(before);
   });
 
-  it("adds the carbon for a click right after Text and back to Bond, before the new live model drew a frame (names 3)", async () => {
+  it("adds the carbon for a click right after the Eraser and back to Bond, before the new live model drew a frame (names 3)", async () => {
     await mount();
     await openWorkshop();
     const at = atom(1);
-    await menuCommand("tool.text");
+    // A tool the model is not edited with ends it; Text and Atom Label keep it (see their own tests).
+    await menuCommand("tool.eraser");
     await act(async () => { frames(); await settle(); });
     const models = host.models.length;
     await menuCommand("tool.bond");
@@ -921,7 +940,10 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     host.tools!.spare = { want: quiet => { quiets.push(quiet); }, end: () => { ends += 1; } };
     await mount();
     await openWorkshop();
-    expect(host.toolCalls).toBe(1);
+    // The Select arrow's editor (for its keys) opened with the model, and the Bond tool's took its place.
+    expect(host.toolCalls).toBe(2);
+    expect(ends).toBe(1);
+    ends = 0;
     expect(quiets.length).toBeGreaterThan(0);
     expect(quiets.at(-1)!()).toBe(true);
     const tools = host.tools!;
@@ -942,7 +964,7 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
       expect(quiets.at(-1)!()).toBe(true);
     });
     expect(ends).toBe(0);
-    await menuCommand("tool.select");
+    await menuCommand("tool.eraser");
     expect(ends).toBe(1);
     // An ended editor asks for nothing more.
     const after = quiets.length;
@@ -1156,18 +1178,341 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
       expect(host.changeCalls).toHaveLength(0);
     });
 
-    it("leaves the keys as before with the Select tool over a model", async () => {
-      await mount(drawing(chain(3)));
+    describe("with the Select arrow", () => {
+      /** The arrow on the model, as the Select arrow is when 3D was opened with the Bond tool. */
+      async function arrow(molecule = chain(3)) {
+        await mount(drawing(molecule));
+        await openWorkshop();
+        await menuCommand("tool.select");
+        await act(async () => { frames(); await settle(); });
+      }
+      const editCalls = () => host.changeCalls.length + host.closeCalls.length + host.moveCalls.length;
+
+      it("lights the atom and the bond quietly, and a key does what it does with the Bond tool, in one Undo step each", async () => {
+        await arrow();
+        const before = digits();
+        await point(atom(2));
+        // No arrow for a new carbon, and no sentence that promises a click.
+        expect(liveLayer()!.querySelector("[data-live-model3d-arrow]")).toBeNull();
+        expect(liveLayer()!.querySelector("[data-live-model3d-lit]")).not.toBeNull();
+        await point(middle());
+        expect(liveLayer()!.querySelector("[data-live-model3d-bond]")).not.toBeNull();
+        expect(status()).not.toContain("Click");
+        await point(atom(2));
+        await press("n");
+        await until(() => elements() === "CCN");
+        expect(status()).toBe("C3 is nitrogen now");
+        expect(activeTool()).toBe("tool.select");
+        await point(middle());
+        await press("2");
+        await until(() => object().bonds[0]!.order === "double");
+        expect(await undoLabel()).toContain("Change bond order in 3D");
+        expect(await undoLabel()).toContain("Change element");
+        expect(digits()).toBe(before);
+        await command("edit.redo");
+        expect(elements()).toBe("CCN");
+      });
+
+      it("says what the Bond tool says for a key that has no edit on a model, and for a model that can't be edited", async () => {
+        await arrow();
+        const before = digits();
+        await point(atom(1));
+        await press("2");
+        expect(status()).toBe("This doesn't work on a 3D model yet.");
+        await point(middle());
+        await press("o");
+        expect(status()).toBe("This doesn't work on a 3D model yet.");
+        await idle();
+        expect(digits()).toBe(before);
+        expect(editCalls()).toBe(0);
+      });
+
+      it("leaves a key over nothing, over a flat molecule and while a text box is open to the window, as before", async () => {
+        const other = { ...chain(2), id: "f", x: 400, atoms: chain(2).atoms.map(each => ({ ...each, id: `f${each.id}`, x: each.x + 300 })),
+          bonds: [{ id: "fab", fromAtomId: "fa", toAtomId: "fb", order: "single" as const }] } as MoleculeObject;
+        const { insertNativeTextObject } = await import("../../documentWorkflow");
+        const base = drawing();
+        const withOthers = insertNativeTextObject(
+          { ...base, pages: [{ ...base.pages[0]!, objects: [...base.pages[0]!.objects, other] }] }, { x: 150, y: 250 }, "Conditions");
+        await mount({ ...withOthers, selection: base.selection });
+        await openWorkshop();
+        await menuCommand("tool.select");
+        await act(async () => { frames(); await settle(); });
+        const before = digits();
+        // Over nothing: the key is not the model's, and no drawing is edited.
+        await point({ x: 20, y: 20 });
+        await press("n");
+        await idle();
+        expect(digits()).toBe(before);
+        expect(editCalls()).toBe(0);
+        expect(status()).not.toContain("3D model");
+        // Over a flat molecule: the drawing's own hover key.
+        await point({ x: other.atoms[0]!.x, y: other.atoms[0]!.y });
+        await press("n");
+        const flat = () => (snapshot().pages[0]!.objects.find(candidate => candidate.id === "f") as MoleculeObject).atoms.map(each => each.element).join("");
+        expect(flat()).toBe("NC");
+        expect(digits()).toBe(before);
+        // A text box open: a typed n is the box's, and the model under the pointer is not edited.
+        const text = snapshot().pages[0]!.objects.find(candidate => candidate.type === "text")!;
+        const glyph = container.querySelector(`[data-page-svg-object-visual="${text.id}"] text`)!;
+        await act(async () => glyph.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, clientX: text.x + 5, clientY: text.y + 5 })));
+        const box = container.querySelector<HTMLElement>(".text-object-editor");
+        expect(box).not.toBeNull();
+        await point(atom(2));
+        await act(async () => { box!.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true })); });
+        await idle();
+        expect(editCalls()).toBe(0);
+        expect(elements()).toBe("CCO");
+      });
+
+      it("leaves a click, a drag, a double click and the context menu to the model and the page, as before", async () => {
+        await arrow(chain(4));
+        const before = digits();
+        const spot = atom(1);
+        // A click selects; it adds no carbon and makes no step.
+        await click(spot);
+        await idle();
+        expect(digits()).toBe(before);
+        expect(editCalls()).toBe(0);
+        // A drag on an atom pulls it with the model's own pull: nothing of the edit's moves.
+        await act(async () => pointer("pointerdown", spot));
+        await act(async () => { pointer("pointermove", { x: spot.x + 12, y: spot.y + 9 }); frames(); });
+        await act(async () => pointer("pointerup", { x: spot.x + 12, y: spot.y + 9 }));
+        await idle();
+        expect(host.moveCalls).toHaveLength(0);
+        expect(host.closeCalls).toHaveLength(0);
+        expect(object().atoms).toHaveLength(4);
+        // A drag on empty space inside the box turns the model: one "Turn" step.
+        const empty = { x: atom(0).x - 12, y: atom(0).y - 12 };
+        const [turnedFrom, turnedAt] = [atom(3), { x: atom(3).x + 18, y: atom(3).y + 18 }];
+        await act(async () => pointer("pointerdown", empty));
+        await act(async () => { pointer("pointermove", turnedAt); frames(); });
+        await act(async () => pointer("pointerup", turnedAt));
+        await idle();
+        expect([turnedFrom.x, turnedFrom.y]).not.toEqual([atom(3).x, atom(3).y]);
+        expect(host.moveCalls).toHaveLength(0);
+        // A double click and the context menu are the page's.
+        await act(async () => page().dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, clientX: spot.x, clientY: spot.y })));
+        await act(async () => page().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: spot.x, clientY: spot.y })));
+        expect([...container.querySelectorAll("button")].some(button => button.textContent === DRAW_MODEL3D_VIEW_LABEL)).toBe(true);
+        expect(editCalls()).toBe(0);
+        expect(object().atoms).toHaveLength(4);
+      });
+    });
+  });
+  describe("with the Atom Label and Text tools", () => {
+    const LABEL = "Edit Atom Label";
+    const elements = () => object().atoms.map(each => each.element).join("");
+    const point = async (at: { x: number; y: number }) => act(async () => { pointer("pointermove", at); frames(); });
+    const boxes = () => container.querySelectorAll<HTMLInputElement>("[data-atom-label-editor][data-model3d-label-box]");
+    const box = () => container.querySelector<HTMLInputElement>("[data-atom-label-editor][data-model3d-label-box]");
+    async function idle() {
+      for (let round = 0; round < 20; round += 1) {
+        await act(async () => { frames(); await new Promise(resolve => setTimeout(resolve, 2)); });
+      }
+    }
+    /** The model with `tool` on, ready for a click. */
+    async function ready(tool: string, molecule = chain(3)) {
+      await mount(drawing(molecule));
       await openWorkshop();
-      await menuCommand("tool.select");
+      await menuCommand(tool);
       await act(async () => { frames(); await settle(); });
+    }
+    /** A click on drawn atom `index`, and the box that opens there. */
+    async function open(index: number) {
+      await click(atom(index));
+      await until(() => box() !== null);
+      return box()!;
+    }
+    /** Typing as the page's input gets it: the text, in one input event. */
+    async function type(text: string, input = box()!) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    const keyOn = (input: HTMLElement, key: string) =>
+      act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+
+    it.each(["tool.atom", "tool.text"])("opens the flat drawing's box on a click with %s, writes nothing while typing, and takes the name at Enter in one Undo step", async tool => {
+      await ready(tool);
       const before = digits();
-      await point(atom(0));
-      await press("n");
+      const input = await open(2);
+      expect(input.value).toBe("");
+      expect(document.activeElement).toBe(input);
+      expect(input.dataset.atomLabelEditor).toBe("true");
+      expect(input.style.left).toContain("var(--page-scale)");
+      // Pointing at atoms only: no arrow, no click sentence.
+      expect(liveLayer()!.querySelector("[data-live-model3d-arrow]")).toBeNull();
+      await type("N");
       await idle();
       expect(digits()).toBe(before);
-      expect(status()).not.toContain("3D model yet");
       expect(host.changeCalls).toHaveLength(0);
+      await keyOn(input, "Enter");
+      await until(() => elements() === "CCN");
+      expect(box()).toBeNull();
+      expect(status()).toBe("C3 is nitrogen now");
+      const after = digits();
+      expect(readModel3d(object()).status).toBe("current");
+      expect(await undoLabel()).toContain(LABEL);
+      expect(digits()).toBe(before);
+      await command("edit.redo");
+      expect(digits()).toBe(after);
+    });
+
+    it("shows the atom's name selected when it has one, and reads Zn2+ as zinc with its charge", async () => {
+      await ready("tool.atom", chain(3, i => i === 2 ? "O" : "C"));
+      const input = await open(2);
+      expect(input.value).toBe("O");
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(1);
+      await type("Zn2+");
+      await keyOn(input, "Enter");
+      await until(() => elements() === "CCZn");
+      expect(object().atoms[2]!.formalCharge).toBe(2);
+      expect(status()).toBe("O3 is zinc (2+) now");
+      expect(host.changeCalls[0]!.element).toEqual({ element: "Zn", typed: true, charge: 2 });
+      expect(await undoLabel()).toContain(LABEL);
+      expect(elements()).toBe("CCO");
+      expect(object().atoms[2]!.formalCharge).toBe(0);
+    });
+
+    it("gives up at Escape, changes nothing for an untouched or a blank box, and takes the name when the box loses focus", async () => {
+      await ready("tool.atom");
+      const before = digits();
+      let input = await open(1);
+      await type("O");
+      await keyOn(input, "Escape");
+      expect(box()).toBeNull();
+      input = await open(1);
+      await keyOn(input, "Enter");
+      expect(box()).toBeNull();
+      input = await open(1);
+      await type("  ");
+      await keyOn(input, "Enter");
+      await idle();
+      expect(digits()).toBe(before);
+      expect(host.changeCalls).toHaveLength(0);
+      // No step was made: the one Undo takes back what came before (the model), not a label.
+      expect(await undoLabel()).not.toContain(LABEL);
+    });
+
+    it("takes the name when the box loses focus while the window has it", async () => {
+      await ready("tool.atom");
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const input = await open(1);
+      await type("O");
+      await act(async () => { input.blur(); });
+      await until(() => elements() === "COC");
+      expect(await undoLabel()).toContain(LABEL);
+    });
+
+    it("takes the first name at a click on another atom and opens the next box there", async () => {
+      await ready("tool.atom");
+      const first = await open(2);
+      await type("N");
+      await act(async () => pointer("pointerdown", atom(0)));
+      await act(async () => pointer("pointerup", { x: atom(0).x + 2, y: atom(0).y + 2 }));
+      await until(() => elements() === "CCN");
+      await until(() => box()?.dataset.model3dLabelBox === "a");
+      expect(boxes()).toHaveLength(1);
+      expect(first.isConnected).toBe(false);
+    });
+
+    it("takes a name typed at once, in the first moment of the box, as it does one typed later", async () => {
+      await ready("tool.atom");
+      await click(atom(2));
+      await until(() => box() !== null);
+      // No frame between the opening and the typing.
+      await type("O");
+      await keyOn(box()!, "Enter");
+      await until(() => elements() === "CCO");
+    });
+
+    it("keeps the keys for the box while it is open", async () => {
+      await ready("tool.atom");
+      const input = await open(1);
+      await point(atom(2));
+      await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true })); });
+      await idle();
+      expect(host.changeCalls).toHaveLength(0);
+      expect(elements()).toBe("CCC");
+      await keyOn(input, "Escape");
+    });
+
+    it("closes with no change at Undo, at a switch to 2D, and when the model's object is deleted", async () => {
+      await ready("tool.atom");
+      const base = digits();
+      // Undo, after one change.
+      let input = await open(2);
+      await type("N");
+      await keyOn(input, "Enter");
+      await until(() => elements() === "CCN");
+      await open(0);
+      // Undo as a window without the box's focus forwards it: a focused field keeps its own text undo.
+      await command(forceDocumentHistoryCommandId("edit.undo"));
+      await until(() => box() === null);
+      expect(digits()).toBe(base);
+      // A switch to 2D.
+      await open(0);
+      await menuCommand("structure.model3d.show2d");
+      await act(async () => { frames(0); frames(1000); frames(); await settle(); });
+      expect(box()).toBeNull();
+      expect(digits()).not.toContain("CCN");
+      expect(host.changeCalls).toHaveLength(1);
+    });
+
+    it("says in the sentence it gives that another metal is not held yet, with the drawing, the model and Undo as they were", async () => {
+      await ready("tool.atom");
+      const before = digits();
+      for (const [name, word] of [["Fe", "iron"], ["Cu2+", "copper"], ["Pd", "palladium"], ["Mg", "magnesium"]]) {
+        const input = await open(1);
+        await type(name!);
+        await keyOn(input, "Enter");
+        await idle();
+        expect(status()).toBe(`The 3D model can hold zinc, but not ${word} yet.`);
+        expect(box()).toBeNull();
+        expect(digits()).toBe(before);
+      }
+      expect(host.changeCalls).toHaveLength(0);
+      expect(await undoLabel()).not.toContain(LABEL);
+    });
+
+    it("leaves the Text tool's empty paper, a flat molecule and a text as before", async () => {
+      const other = { ...chain(2), id: "f", atoms: chain(2).atoms.map(each => ({ ...each, id: `f${each.id}`, x: each.x + 300 })),
+        bonds: [{ id: "fab", fromAtomId: "fa", toAtomId: "fb", order: "single" as const }] } as MoleculeObject;
+      const base = drawing();
+      await mount({ ...base, pages: [{ ...base.pages[0]!, objects: [...base.pages[0]!.objects, other] }] });
+      await openWorkshop();
+      await menuCommand("tool.text");
+      await act(async () => { frames(); await settle(); });
+      // Empty paper: the Text tool opens its text box, not an atom's.
+      await click({ x: 50, y: 300 });
+      expect(box()).toBeNull();
+      expect(container.querySelector(".text-object-editor")).not.toBeNull();
+      await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+      // A flat molecule's atom: the drawing's own label box.
+      await click({ x: other.atoms[0]!.x, y: other.atoms[0]!.y });
+      expect(box()).toBeNull();
+      expect(host.changeCalls).toHaveLength(0);
+      expect(object().atoms.map(each => each.element).join("")).toBe("CCO");
+    });
+
+    it("leaves the Dative Bond tool on a flat drawing as the drawing's own, and on the model lights a dashed arrow", async () => {
+      await mount(drawing(chain(3, i => i === 2 ? "N" : "C")));
+      await menuCommand("tool.dativeBond");
+      await act(async () => { frames(); await settle(); });
+      expect(liveLayer()).toBeNull();
+      expect(container.querySelector("[data-live-model3d-dashed]")).toBeNull();
+      await openWorkshop();
+      await menuCommand("tool.dativeBond");
+      await act(async () => { frames(); await settle(); });
+      await point(atom(2));
+      expect(liveLayer()!.querySelector("[data-live-model3d-arrow][data-live-model3d-dashed]")).not.toBeNull();
+      // A carbon can't give: the sentence, and no arrow.
+      await point(atom(1));
+      expect(liveLayer()!.querySelector("[data-live-model3d-arrow]")).toBeNull();
+      expect(status()).toBe("Can't put a zinc on C2: carbon has no lone pair to give.");
     });
   });
 });

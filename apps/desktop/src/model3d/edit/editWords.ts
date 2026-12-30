@@ -43,24 +43,58 @@ export const NOT_ON_MODEL = "This doesn't work on a 3D model yet.";
 /** Said after an element key took a wedge, hashed or wavy mark out of the drawing. */
 export const MARK_GONE = "A wedge, hashed or wavy bond mark was removed.";
 
-/** The elements the app's keys name. */
+/** The elements the app's keys name, and the one metal the 3D model holds. */
 const ELEMENT_NAMES: Record<string, string> = {
   H: "hydrogen", B: "boron", C: "carbon", N: "nitrogen", O: "oxygen", F: "fluorine", P: "phosphorus", S: "sulfur", I: "iodine",
-  Cl: "chlorine", Br: "bromine", Li: "lithium", Si: "silicon"
+  Cl: "chlorine", Br: "bromine", Li: "lithium", Si: "silicon", Zn: "zinc"
 };
-const elementName = (symbol: string) => ELEMENT_NAMES[symbol] ?? symbol;
+export const elementName = (symbol: string) => ELEMENT_NAMES[symbol] ?? symbol;
 
-/** What an element key says of the atom it was pressed on, named as it was before (`C4`). */
-export const elementWords = (atom: string, symbol: string) => {
+/** `2+`, `-`: a charge as it is typed after a name. */
+const chargeMark = (charge: number) => `${Math.abs(charge) === 1 ? "" : Math.abs(charge)}${charge > 0 ? "+" : "-"}`;
+
+/**
+ * What an element key or a typed name says of the atom it was used on, named as it was before (`C4`). `charge`: a typed
+ * name's own, which the words say.
+ */
+export const elementWords = (atom: string, symbol: string, charge?: number) => {
   const element = elementName(symbol);
   return {
-    changed: `${atom} is ${element} now`,
+    changed: `${atom} is ${element}${charge ? ` (${chargeMark(charge)})` : ""} now`,
     added: `${element[0]!.toUpperCase()}${element.slice(1)} added to ${atom}`,
     already: `${atom} is ${element} already`,
     cantChange: `Can't change ${atom} to ${element}`,
     cantAdd: `Can't add ${element} to ${atom}`
   };
 };
+
+/** The Dative Bond tool's words: said when the tool points, and after what it did. Full stops are part of them. */
+export const DATIVE_CLICK = "Click to make this a dative bond.";
+export const dativeWords = (atom: string, bond: string) => ({
+  zincAdded: `Zinc added to ${atom} with a dative bond.`,
+  holds: `${atom} holds the zinc with a dative bond now.`,
+  already: `${bond} is a dative bond already.`,
+  cantPut: `Can't put a zinc on ${atom}`,
+  cantMake: `Can't make ${bond} a dative bond`
+});
+
+/**
+ * Why a zinc can't go on `atom` (named `C3`, of `symbol`), as one clause that does not name an atom by number: the
+ * function's reason, its atom's name taken for the element's ("carbon has no lone pair to give").
+ */
+export function noZincReason(atom: string, symbol: string, reason: string): string {
+  const text = reason.replace(/\s*\([^()]*\)\s*$/, "").replace(/[.\s]+$/, "");
+  return text.replace(new RegExp(`^${atom}\\b`), elementName(symbol));
+}
+
+/**
+ * Said for a drop that can't bond `atom` to `other` (named `N4`; `otherIsZinc`: said "the zinc"), when the reason is that
+ * the atom has no hydrogen to give for an ordinary bond: the other tool is told. Another reason reads as any ring's.
+ */
+export function bondRefusal(reason: string, atom: string, other: string, otherIsZinc: boolean): string | undefined {
+  if (!/\bhas no hydrogen to give( up)?\b/.test(reason)) return undefined;
+  return `Can't bond ${atom} to ${otherIsZinc ? "the zinc" : other}: it has no hydrogen to give up. Use the Dative Bond tool.`;
+}
 
 /** What an order key says of the bond it was pressed on (`C2-C3`). */
 export const orderWords = (bond: string, order: string) => ({
@@ -84,6 +118,13 @@ export function bondClickWords(next: NextBondOrder): string {
     : next.side === "either" ? " (cis or trans left open)" : ` (${next.side}, as the model shows it)`;
   const skipped = next.skipped ? ` A ${next.skipped.order} bond doesn't fit here: ${plainReason("order", next.skipped.reason, {}).text}.` : "";
   return `Click for a ${next.order} bond${side}.${skipped}`;
+}
+
+/** What a click of the Dative Bond tool will do to the lit bond, said once when it lights up. */
+export function dativeClickWords(plan: { status: "dative" } | { status: "same" } | { status: "refused"; reason: string }, bond: string): string {
+  if (plan.status === "dative") return DATIVE_CLICK;
+  if (plan.status === "same") return dativeWords("", bond).already;
+  return editStatus("order", plan.reason, {}, dativeWords("", bond).cantMake);
 }
 
 /** Atom names as the edit functions write them: element and number. */
