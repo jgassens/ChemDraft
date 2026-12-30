@@ -193,6 +193,24 @@ export const exposedBond: PointerGridDrawing = {
   ]
 };
 
+export const largeLabelStub: PointerGridDrawing = {
+  name: "large-label-stub",
+  description: "A short C-O-C chain whose O carries a large label (font size 20) and whose carbons are bare corners: only a short stub of each bond is painted, inside the corner's round target.",
+  build: () => {
+    const chain = molecule("m1", [
+      atom("a1", "C", 280, 310.5), atom("a2", "C", 280 + DX, 300), atom("a3", "O", 280 + DX + 0.85 * DX, 300 - 0.85 * DY),
+      atom("a4", "C", 280 + DX + 1.7 * DX, 300)
+    ], [["b1", "a1", "a2"], ["b2", "a2", "a3"], ["b3", "a3", "a4"]]);
+    return documentWith("large-label-stub", [{ ...chain, style: { atomLabelFontSizePx: 20 } }]);
+  },
+  claims: [
+    { kind: "label", objectId: "m1", atomId: "a3", label: "O" },
+    { kind: "exposed-bond", objectId: "m1", bondId: "b2", maxVisibleFraction: 0.45 },
+    { kind: "exposed-bond", objectId: "m1", bondId: "b3", maxVisibleFraction: 0.45 },
+    { kind: "bare", objectId: "m1", atomIds: ["a1", "a2", "a4"] }
+  ]
+};
+
 export const closeMolecules: PointerGridDrawing = {
   name: "close-molecules",
   description: "Two chains drawn close enough that their catchers overlap (m2 painted above m1).",
@@ -278,7 +296,8 @@ export const stereoBonds: PointerGridDrawing = {
 };
 
 export const pointerGridDrawings: readonly PointerGridDrawing[] = [
-  benzeneChain, subscriptLabels, chargedLabels, exposedBond, closeMolecules, objectOverMolecule, metalLigand, fusedRings, stereoBonds
+  benzeneChain, subscriptLabels, chargedLabels, exposedBond, largeLabelStub, closeMolecules, objectOverMolecule, metalLigand, fusedRings,
+  stereoBonds
 ];
 
 export function drawingByName(name: string): PointerGridDrawing {

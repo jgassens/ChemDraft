@@ -57,6 +57,10 @@ export interface AfterChangePoint extends Point {
   /** The kind of ink at the point before and after the edit. Checked before anything is measured, so a case whose edit
    * does not change the picture the way its name says fails. */
   ink: [before: InkKind, after: InkKind];
+  /** Blank paper on the edited picture: the selection tools (Select and the Eraser) must light and act on nothing there,
+   * in the stages that show the edited picture (the edit and its redo). Checked while recording, so that rewriting the
+   * baseline cannot bless a part taken where nothing of it shows. */
+  takesNothing?: boolean;
 }
 
 type InkKind = "label-run" | "digit" | "sign" | "bond" | "atom" | "blank";
@@ -66,14 +70,17 @@ type InkKind = "label-run" | "digit" | "sign" | "bond" | "atom" | "blank";
 export const AFTER_CHANGE_TOOLS = ["tool.select", "tool.bond", "tool.eraser", "tool.benzene", "tool.plus", "tool.atom", "tool.mechanismArrow"] as const;
 
 const r2 = (value: number) => Math.round(value * 100) / 100;
-const at = (name: string, point: Point, before: InkKind, after: InkKind): AfterChangePoint =>
-  ({ name, x: r2(point.x), y: r2(point.y), ink: [before, after] });
+const at = (name: string, point: Point, before: InkKind, after: InkKind, takesNothing = false): AfterChangePoint =>
+  ({ name, x: r2(point.x), y: r2(point.y), ink: [before, after], ...(takesNothing ? { takesNothing } : {}) });
+
+/** The tools whose hover and press must take nothing at a point that `takesNothing`: they act on exactly what lights. */
+const TAKES_NOTHING_TOOLS: readonly string[] = ["tool.select", "tool.eraser"];
 
 const modelOf = (document: ChemDraftDocument) => independentPlanModel(document);
 
 /** A point whose ink the edit changes from one kind to another, found by scanning the drawing: the middle one in reading
  * order. */
-function inkChange(name: string, before: View, after: View, from: InkKind, to: InkKind): AfterChangePoint {
+function inkChange(name: string, before: View, after: View, from: InkKind, to: InkKind, takesNothing = false): AfterChangePoint {
   const was = modelOf(before.document), now = modelOf(after.document), found: Point[] = [];
   const object = before.document.pages[0]!.objects[0]!;
   for (let y = Math.floor(object.y) - 20; y <= object.y + object.height + 20; y += 0.5) {
@@ -83,7 +90,7 @@ function inkChange(name: string, before: View, after: View, from: InkKind, to: I
     }
   }
   if (!found.length) throw new Error(`pointer-grid after-change: ${name}: no ink goes from ${from} to ${to}`);
-  return at(name, found[Math.floor(found.length / 2)]!, from, to);
+  return at(name, found[Math.floor(found.length / 2)]!, from, to, takesNothing);
 }
 
 /** The molecule of a plain document (the edits work on the drawing's own) or of a view (by the drawing's own id). */
@@ -127,6 +134,23 @@ function besideBond(document: View, objectId: string, bondId: string, distance: 
   const [a, b] = [bond.fromAtomId, bond.toAtomId].map(id => object.atoms.find(atom => atom.id === id)!);
   const length = Math.hypot(b!.x - a!.x, b!.y - a!.y);
   return { x: (a!.x + b!.x) / 2 - ((b!.y - a!.y) / length) * distance, y: (a!.y + b!.y) / 2 + ((b!.x - a!.x) / length) * distance };
+}
+
+/** A point `distance` px off the middle of the longest drawn piece of a bond, perpendicular to it. */
+function besideBondPiece(view: View, objectId: string, bondId: string, distance: number): Point {
+  const piece = bondHitSegments(view.document).filter(segment => segment.objectId === view.id(objectId) && segment.bondId === bondId)
+    .sort((a, b) => Math.hypot(b.b.x - b.a.x, b.b.y - b.a.y) - Math.hypot(a.b.x - a.a.x, a.b.y - a.a.y))[0];
+  if (!piece) throw new Error(`pointer-grid after-change: bond ${objectId}:${bondId} is not drawn`);
+  const length = Math.hypot(piece.b.x - piece.a.x, piece.b.y - piece.a.y);
+  return { x: (piece.a.x + piece.b.x) / 2 - ((piece.b.y - piece.a.y) / length) * distance,
+    y: (piece.a.y + piece.b.y) / 2 + ((piece.b.x - piece.a.x) / length) * distance };
+}
+
+/** The molecule's atom label font size, set to `size`. */
+function withLabelFontSize(document: ChemDraftDocument, objectId: string, size: number): ChemDraftDocument {
+  const object = molecule(document, objectId);
+  return selectDocumentObjects(applyPatches(document, [{ op: "updateObject", objectId,
+    changes: { style: { ...object.style, atomLabelFontSizePx: size } } }]), document.pages[0]!.id, []);
 }
 
 function relabel(document: ChemDraftDocument, objectId: string, atomId: string, label: string): ChemDraftDocument {
@@ -178,7 +202,10 @@ export const AFTER_CHANGE_CASES: readonly AfterChangeCase[] = [
       at("bond b1 visible after", bondVisible(after, "m1", "b1"), "blank", "bond"),
       at("new label run", runCentre(after, "m1", "a1", "label-run"), "bond", "label-run"),
       at("new digit", runCentre(after, "m1", "a1", "digit"), "blank", "digit"),
-      inkChange("covered bond, now blank", before, after, "bond", "blank")
+      // The relabel puts the new label over most of the bond. The middle one of the points that lost the bond's ink is on
+      // blank paper beside what shows of it (no ink, no catcher): Select and the Eraser take nothing there, however near the
+      // bond's own line it lies. (MainWindow.pointerLifetime.dom.test.tsx asks the same of the window.)
+      inkChange("covered bond, now blank", before, after, "bond", "blank", true)
     ]
   },
   {
@@ -194,6 +221,20 @@ export const AFTER_CHANGE_CASES: readonly AfterChangeCase[] = [
       inkChange("exposed bond, blank before", before, after, "blank", "bond"),
       at("bond b1 visible before", bondVisible(before, "m1", "b1"), "bond", "bond"),
       at("bond b1 visible after", bondVisible(after, "m1", "b1"), "label-run", "bond")
+    ]
+  },
+  {
+    // A large label leaves a short bond only a stub between a bare corner and the label's box; the corner's round target
+    // covers it. Shrinking the label draws more of the bond and the label's box leaves it.
+    name: "shrink a large label on a short bond",
+    drawing: "large-label-stub",
+    label: "Label Size",
+    edit: document => withLabelFontSize(document, "m1", 12),
+    points: (before, after) => [
+      at("stub middle", bondVisible(before, "m1", "b2"), "bond", "bond"),
+      at("stub middle after", bondVisible(after, "m1", "b2"), "bond", "bond"),
+      inkChange("old label letters, now bond", before, after, "label-run", "bond"),
+      at("blank off the stub", besideBondPiece(before, "m1", "b2", 12), "blank", "blank", true)
     ]
   },
   {
@@ -312,6 +353,9 @@ export async function recordAfterChange(testCase: AfterChangeCase, tools: readon
             x: point.x, y: point.y, catcher: plan.part, surface: plan.surface, visible, front, incident: incidentParts(changedTo, visible), inside,
             hoverBefore, hover, fresh, press: pressed, outcome: outcomeOf(pressed, front), disagree: []
           });
+          if (point.takesNothing && stage !== "undo" && TAKES_NOTHING_TOOLS.includes(tool) && (record.hover !== "none" || record.outcome !== "none")) {
+            throw new Error(`pointer-grid after-change: ${testCase.name} ${stage} ${tool}: blank paper at ${point.name} (${point.x}, ${point.y}) lights ${record.hover} and the press gives ${record.outcome} (${record.press}); it must take nothing`);
+          }
           if (refusal && (record.outcome === "new" || record.outcome === "none")) record.refusal = refusal;
           records.push(record);
           if (!await restoreTo(window, changedTo.pages, tool)) record.restoreFailed = true;

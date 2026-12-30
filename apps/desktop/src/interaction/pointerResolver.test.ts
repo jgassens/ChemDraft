@@ -3,7 +3,7 @@ import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdra
 import { describe, expect, it } from "vitest";
 
 import { commitNativeAtomLabelTarget, moveNativeMoleculeParts } from "../documentWorkflow";
-import { benzeneChain, metalLigand, objectOverMolecule, subscriptLabels } from "../pointerGrid/drawings";
+import { benzeneChain, exposedBond, largeLabelStub, metalLigand, objectOverMolecule, subscriptLabels } from "../pointerGrid/drawings";
 import { clientToPage, type CameraTransform } from "./camera";
 import {
   POINTER_PRIORITIES, pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer,
@@ -227,6 +227,76 @@ describe("the middle of a bond between two labelled atoms, on the bare page", ()
       const drawing = nitrogenBoron();
       expect(named(at(drawing, 304, 300, { tool, surface: page() }))).toBe("atom n");
       expect(named(at(drawing, 314, 290, { tool, surface: page() }))).toBe("blank");
+    });
+  });
+});
+
+describe("blank paper beside a bond that a label covers", () => {
+  const page = () => document.createElement("div");
+  // The first atom becomes CH3, whose letters cover the start of its bond to the N: what shows of the bond is a sliver of about
+  // 3 px, and (289.5, 293.5) is on no ink, under no catcher and under no label box, beside the covered part of the line.
+  const covered = () => commitNativeAtomLabelTarget(exposedBond.build(),
+    { kind: "atom", objectId: "m1", atomId: "a1", distanceToPointer: 0 }, "CH3").document;
+
+  describe.each(families)("%s", tool => {
+    it("takes nothing, and is not lit, though it lies within the bond's reach and near its middle", () => {
+      const drawing = covered();
+      expect(named(at(drawing, 289.5, 293.5, { tool, surface: page() }))).toBe("blank");
+    });
+
+    it("still gives the bond what shows of it, and a letter its own atom", () => {
+      const drawing = covered();
+      expect(named(at(drawing, 290.5, 293.93, { tool, surface: page() }))).toBe("bond b1");
+      expect(named(at(drawing, 271, 300, { tool, surface: page() }))).toBe("label a1");
+    });
+  });
+});
+
+describe("the painted stub of a short bond between a bare corner and a large label", () => {
+  const page = () => document.createElement("div");
+  // C-C-O-C at label font size 20: the O's box leaves only a 6.6 px stub of the bond a2-a3, from the bare carbon a2 (298.2, 300)
+  // to (303.95, 296.68), and the carbon's round target (radius 8) reaches over all of it.
+  const stub = () => largeLabelStub.build();
+  const stubMiddle = { x: 301.08, y: 298.34 };
+
+  describe.each(families)("%s", tool => {
+    it("hits the bond at the middle of the painted stub, as the corner's round target would have taken it", () => {
+      const drawing = stub();
+      for (const surface of [page(), undefined]) expect(named(at(drawing, stubMiddle.x, stubMiddle.y, { tool, ...(surface ? { surface } : {}) }))).toBe("bond b2");
+      // Along the stub up to its end, on its line and a pixel to either side.
+      for (const [x, y] of [[301.6, 298.0], [302.9, 297.3], [301.8, 298.9], [303.7, 296.9]] as const) {
+        expect(named(at(drawing, x, y, { tool, surface: page() })), `${x}, ${y}`).toBe("bond b2");
+      }
+    });
+
+    it("keeps the bare corner for the point on it and near it, on the side away from the bond too", () => {
+      const drawing = stub();
+      expect(named(at(drawing, 298.2, 300, { tool, surface: page() }))).toBe("atom a2");
+      expect(named(at(drawing, 299.2, 299.4, { tool, surface: page() }))).toBe("atom a2");
+      expect(named(at(drawing, 293, 303, { tool, surface: page() }))).toBe("atom a2");
+      // Past the end of the painted stub, still in the corner's circle: the dead stretch before the box is the corner's.
+      expect(named(at(drawing, 304.6, 296.1, { tool, surface: page() }))).toBe("atom a2");
+    });
+
+    it("gives the label's box to the label's atom, within the corner's circle too", () => {
+      const drawing = stub();
+      expect(named(at(drawing, 313.67, 291.08, { tool, surface: page() }))).toBe("atom a3");
+      expect(named(at(drawing, 307, 286, { tool, surface: page() }))).toBe("label a3");
+      // Inside both the box and the corner's circle, on the bond's side: the box.
+      expect(named(at(drawing, 305.95, 298.4, { tool, surface: page() }))).toBe("label a3");
+    });
+
+    it("leaves blank paper off the stroke blank", () => {
+      const drawing = stub();
+      // 12 px off the middle of the stub, past its catcher and outside the corner's circle.
+      expect(named(at(drawing, 307.08, 308.73, { tool, surface: page() }))).toBe("blank");
+      expect(named(at(drawing, 295.1, 289.4, { tool, surface: page() }))).toBe("blank");
+    });
+
+    it("takes the stub only for a corner with no label, and not for a hydrogen bond", () => {
+      const drawing = stub();
+      const labelled = commitNativeAtomLabelTarget(drawing, { kind: "atom", objectId: "m1", atomId: "a2", distanceToPointer: 0 }, "CH2").document;
+      expect(named(at(labelled, stubMiddle.x, stubMiddle.y, { tool, surface: page() }))).not.toBe("bond b2");
     });
   });
 });

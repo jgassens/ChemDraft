@@ -12,7 +12,7 @@ import { act } from "react";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { commitNativeAtomLabelTarget, createPhase4Document, selectDocumentObjects } from "./documentWorkflow";
-import { benzeneChain, exposedBond, objectOverMolecule, subscriptLabels } from "./pointerGrid/drawings";
+import { benzeneChain, exposedBond, largeLabelStub, objectOverMolecule, subscriptLabels } from "./pointerGrid/drawings";
 import { installGlobals, MountedWindow, setClockAdvance, uninstallGlobals } from "./pointerGrid/harness";
 import { commitUserEditForTests } from "./testing/userEditCommit";
 
@@ -258,6 +258,34 @@ describe("the eraser", () => {
       await window.click({ x: 289.5, y: 293.5 });
       expect(moleculeOf(window.document()).bonds.map(each => each.id)).toEqual(moleculeOf(edited).bonds.map(each => each.id));
       expect(window.snapshot().selectedNativeMoleculePart).toBeUndefined();
+    });
+  }, 30_000);
+});
+
+describe("the painted stub of a short bond between a bare corner and a large label", () => {
+  // C-C-O-C at label font size 20: of the bond a2-a3 only a 6.6 px stub from the bare carbon a2 (298.2, 300) is painted, and
+  // the carbon's round target reaches over all of it.
+  const stubMiddle = { x: 301.08, y: 298.34 };
+
+  it.each(["tool.eraser", "tool.select"])("%s: the middle of the painted stub is the bond's, the label's box its atom's, blank paper off the stroke nothing", async tool => {
+    await withWindow(largeLabelStub.build(), tool, async window => {
+      await window.hover(stubMiddle);
+      expect(window.readHover()).toBe("bond m1:b2");
+      await window.hover({ x: 298.8, y: 299.6 });
+      expect(window.readHover()).toBe("atom m1:a2");
+      await window.hover({ x: 307, y: 286 });
+      expect(window.readHover()).toBe("atom m1:a3");
+      await window.hover({ x: 307.08, y: 308.73 });
+      expect(window.readHover()).toBe("none");
+      // What lights is what the press acts on.
+      await window.hover(stubMiddle);
+      await window.click(stubMiddle);
+      if (tool === "tool.eraser") {
+        expect(moleculeOf(window.document()).bonds.map(each => each.id)).not.toContain("b2");
+        expect(moleculeOf(window.document()).atoms).toHaveLength(4);
+      } else {
+        expect(window.snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "bond", bondId: "b2" });
+      }
     });
   }, 30_000);
 });

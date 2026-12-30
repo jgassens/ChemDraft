@@ -1,6 +1,6 @@
 # Pointer grid
 
-A tests-only harness. It records, for nine small drawings, what the canvas does with the pointer: which part
+A tests-only harness. It records, for ten small drawings, what the canvas does with the pointer: which part
 lights up when the pointer is over a point, and which part every canvas tool acts on when it is pressed there. The
 answers are checked in as an exact baseline.
 
@@ -54,6 +54,14 @@ for every difference, a disagreement that disappears included.
 a moved molecule, a bond order change, and Undo and Redo of each). HOVER and PRESS are compared with FRESH on the new
 picture. The points of interest are found on independent copies of the before and after pictures with ids of their own,
 so nothing they ask layout-engine for is kept under an id the mounted window uses too.
+
+A point of a case may be marked `takesNothing`: blank paper on the edited picture, where Select and the Eraser must light and act on
+nothing (the edit and its redo; the undo shows the old picture). The recorder fails when they do, so that rewriting the baseline
+cannot bless a part taken where nothing of it shows. Two cases carry it: "lengthen label to cover a bond" on `exposed-bond`
+("covered bond, now blank": a relabel makes a label cover most of a bond, and the blank paper beside what shows of it takes
+nothing), and "shrink a large label on a short bond" on `large-label-stub` ("blank off the stub"). The same drawing, `large-label-stub`
+(a C-C-O-C chain at label font size 20, the carbons bare corners), is also in the full grid, where the middle of each painted
+stub of a bond between a bare corner and the large label is the bond's for the four selection tools.
 
 ## How the answers are judged
 
@@ -129,7 +137,7 @@ keeps the harness itself honest; it does not replace the full grid.
 
 ## Files
 
-- `drawings.ts`: the nine drawings. `tools.ts`: the covered tools and the sampling. `points.ts`: the points.
+- `drawings.ts`: the ten drawings. `tools.ts`: the covered tools and the sampling. `points.ts`: the points.
 - `planParts.ts`: the plan model (catcher, event surface, visible part). `independent.ts`: independent copies.
 - `harness.ts`: drives a mounted `MainWindow` with real DOM events. `gridRun.ts`, `afterChange.ts`,
   `selectionCoverage.ts`: the recordings. `rotateHandle.ts`: where the rotate-handle drag starts and ends. `outcomes.ts`: the rules. `baseline.ts`: records, summary, comparison.
