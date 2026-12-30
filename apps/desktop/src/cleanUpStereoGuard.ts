@@ -1,7 +1,7 @@
 import { chemicalBonds, isDativeBond, molfileWritableBonds, tetrahedralParity, v3000DativeBondEnds, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   expandNativeMoleculeLabelGroups, moleculeBeforeTilt, moleculeSmiles, nativeElementFromAtomLabel, nativeMoleculeUnspellableLabels,
-  nativeSingleBondGraphMetadata, nativeSingleHeavyElementLabelValence, type ComputeStructureIdentifiers
+  nativeSingleBondGraphMetadata, nativeSingleHeavyElementLabelValence, smilesStereoElementCounts, type ComputeStructureIdentifiers
 } from "@chemdraft/document-workflow-core";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { errorStatusText, isTransientEngineFailure, withoutRawEngineWording } from "./engineFailureStatus";
@@ -316,6 +316,32 @@ export interface CleanUpStereoVerdict {
   detail: string;
 }
 
+/** Imported molfiles can retain atom parity or enhanced stereo in their stored source. */
+function molfileSourceMayCarryStereo(molecule: MoleculeObject): boolean {
+  if (molecule.structureFormat === "molfile-v2000") {
+    const lines = molecule.structure.split(/\r?\n/);
+    const count = Number(lines[3]?.slice(0, 3));
+    if (lines.slice(4, 4 + count).some(line => /[1-9]/.test(line.slice(39, 42)))) return true;
+  }
+  return molecule.structureFormat === "molfile-v3000" && (
+    /\bMDLV30\/STE(?:ABS|REL\d*|RAC\d*)\b/i.test(molecule.structure) ||
+    /\bCFG=[1-9]/.test(molecule.structure.split(/BEGIN ATOM|END ATOM/)[1] ?? "")
+  );
+}
+
+/**
+ * Whether the source stored with a molecule (its SMILES or molfile, whatever the format) says anything of stereo: a
+ * tetrahedral tag or a directed double bond in a SMILES, atom parity or enhanced stereo in a molfile. Only the stored
+ * source is read: neither the drawing nor the file records kept beside it (`compatibility.unknown`).
+ */
+export function storedSourceMayCarryStereo(molecule: MoleculeObject): boolean {
+  if (molecule.structureFormat === "smiles") {
+    const counts = smilesStereoElementCounts(molecule.structure);
+    return counts.tetrahedral + counts.doubleBonds > 0;
+  }
+  return molfileSourceMayCarryStereo(molecule);
+}
+
 /** Stereo evidence in the drawn model, including annotations retained from imports. */
 export function cleanUpDrawingMayCarryStereo(molecule: MoleculeObject): boolean {
   if (molecule.chemistry?.stereochemistry.length) return true;
@@ -327,16 +353,7 @@ export function cleanUpDrawingMayCarryStereo(molecule: MoleculeObject): boolean 
       return entries && typeof entries === "object" && Object.keys(entries).length > 0;
     })) return true;
 
-  // Imported molfiles can retain atom parity or enhanced stereo in their stored source.
-  if (molecule.structureFormat === "molfile-v2000") {
-    const lines = molecule.structure.split(/\r?\n/);
-    const count = Number(lines[3]?.slice(0, 3));
-    if (lines.slice(4, 4 + count).some(line => /[1-9]/.test(line.slice(39, 42)))) return true;
-  }
-  if (molecule.structureFormat === "molfile-v3000" && (
-    /\bMDLV30\/STE(?:ABS|REL\d*|RAC\d*)\b/i.test(molecule.structure) ||
-    /\bCFG=[1-9]/.test(molecule.structure.split(/BEGIN ATOM|END ATOM/)[1] ?? "")
-  )) return true;
+  if (molfileSourceMayCarryStereo(molecule)) return true;
 
   if (molecule.bonds.some(bond => {
     const style = bond.display?.bondStyle;

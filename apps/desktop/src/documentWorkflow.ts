@@ -19475,16 +19475,22 @@ export function moveCanvasSelection(
   return moveCanvasSelectionWithPositions(document, fragments, delta).document;
 }
 
+/**
+ * `wholeObjectIds` are the objects that move whole (the selected objects by default). A caller whose selection also holds
+ * a part's molecule and its enclosing group by implication passes only what was selected on its own
+ * (`partScopedSelection`), so a part never moves its group.
+ */
 export function moveCanvasSelectionWithPositions(
   document: ChemDraftDocument,
   fragments: readonly NativeMoleculeFragmentSelection[],
-  delta: PagePoint
+  delta: PagePoint,
+  wholeObjectIds: readonly string[] = document.selection.objectIds
 ): { document: ChemDraftDocument; positions: ReadonlyMap<string, readonly number[]> } {
-  const selectedId = document.selection.objectIds[0];
+  const selectedId = wholeObjectIds[0];
   const page = selectedId ? pageContainingObject(document, selectedId) : undefined;
   // A molecule's part selection takes precedence over its object highlight, as in a part drag.
   const fragmentIds = new Set(fragments.map(fragment => fragment.objectId));
-  const ids = page ? resolveGroupedDocumentObjectIds(page.objects, document.selection.objectIds)
+  const ids = page ? resolveGroupedDocumentObjectIds(page.objects, wholeObjectIds)
     .filter(id => !fragmentIds.has(id)) : [];
   let moved = document;
   if (ids.length > 1) moved = moveDocumentObjects(moved, ids, delta.x, delta.y, { preserveCarriedMarkAnchors: true });
@@ -19503,12 +19509,13 @@ export function moveCanvasSelectionWithPositions(
 
 /** Read moved objects at their original positions; selection moves preserve page and object order. */
 export function canvasSelectionMovePairs(
-  before: ChemDraftDocument, after: ChemDraftDocument, fragments: readonly NativeMoleculeFragmentSelection[]
+  before: ChemDraftDocument, after: ChemDraftDocument, fragments: readonly NativeMoleculeFragmentSelection[],
+  wholeObjectIds: readonly string[] = before.selection.objectIds
 ): Array<[DocumentObject, DocumentObject]> {
-  const selectedId = before.selection.objectIds[0];
+  const selectedId = wholeObjectIds[0];
   const page = selectedId ? pageContainingObject(before, selectedId) : undefined;
   const ids = new Set([
-    ...(page ? resolveGroupedDocumentObjectIds(page.objects, before.selection.objectIds) : []),
+    ...(page ? resolveGroupedDocumentObjectIds(page.objects, wholeObjectIds) : []),
     ...fragments.map(fragment => fragment.objectId)
   ]);
   const located: Array<{ pageIndex: number; position: number; pair: [DocumentObject, DocumentObject] }> = [];
@@ -20793,9 +20800,17 @@ function remapCopiedReactionReferences(
   }
 }
 
-export function rotateSelectedDocumentObjects90(document: ChemDraftDocument): ChemDraftDocument {
+/**
+ * Rotate the selected objects by 90°, or, with `objectIds`, exactly those objects (groups resolved down to their members,
+ * never up): the selection is neither read nor changed, so a caller whose selection holds a part's molecule and group by
+ * implication turns only what it names.
+ */
+export function rotateSelectedDocumentObjects90(
+  document: ChemDraftDocument,
+  objectIds: readonly string[] = document.selection.objectIds
+): ChemDraftDocument {
   const page = firstPage(document);
-  const objectIds = selectedTransformObjectIds(document);
+  objectIds = resolveGroupedDocumentObjectIds(page.objects, objectIds);
   const bounds = selectionBounds(page.objects, objectIds);
   if (!bounds) {
     return document;
@@ -21120,12 +21135,14 @@ export function scaleDocumentObjectsAroundPoint(
 
 export type DocumentFlipAxis = "horizontal" | "vertical";
 
+/** Flip the selected objects, or, with `objectIds`, exactly those (groups resolved down to their members, never up; the selection is untouched). */
 export function flipSelectedDocumentObjects(
   document: ChemDraftDocument,
-  axis: DocumentFlipAxis
+  axis: DocumentFlipAxis,
+  objectIds: readonly string[] = document.selection.objectIds
 ): ChemDraftDocument {
   const page = firstPage(document);
-  const objectIds = selectedTransformObjectIds(document);
+  objectIds = resolveGroupedDocumentObjectIds(page.objects, objectIds);
   const bounds = selectionBounds(page.objects, objectIds);
   if (!bounds) {
     return document;

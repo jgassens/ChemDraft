@@ -5,6 +5,7 @@
  * carry the whole molecule, pressing a handle never rewrites the selection, a box or shift-click over several molecules
  * drags and turns only what it covers in each, and Delete of a ring never takes the molecule it hangs on.
  */
+import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { applyPatches, type ChemDraftDocument, type ElectronMarkObject, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { act } from "react";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,7 +16,7 @@ import {
 } from "../../documentWorkflow";
 import { benzeneChain, closeMolecules, metalLigand } from "../../pointerGrid/drawings";
 import { installGlobals, MountedWindow, setClockAdvance, uninstallGlobals } from "../../pointerGrid/harness";
-import { rotateHandlePoint } from "../../pointerGrid/rotateHandle";
+import { ROTATE_HANDLE_TILT_SHIFT_PX, rotateHandlePoint } from "../../pointerGrid/rotateHandle";
 import { selectionItems } from "../../pointerGrid/selectionCoverage";
 
 const clipboard = vi.hoisted(() => ({ writes: [] as Array<Array<{ type: string; text?: string }>>, texts: [] as string[] }));
@@ -387,53 +388,136 @@ describe("Cut changes the page exactly as Delete does, for the same selection", 
   // the selected member atoms"), whose window can press on a bracket glyph (the pointer-grid namer does not model brackets).
 });
 
+const STEREO_LIMIT = /stored stereochemistry/;
+const occurrences = (text: string, pattern: RegExp) => text.match(new RegExp(pattern.source, "g"))?.length ?? 0;
+
+/** Two stereocentres, each on a wedge, as a CDXML file states them (an AS attribute and a stereo tag on each): CH3-CHF-CHCl-CH3. */
+function twoCentreCdxml(options: { wedges: boolean } = { wedges: true }): ChemDraftDocument {
+  const tag = (label: string) => `<objecttag TagType="String" Name="stereo"><t><s>${label}</s></t></objecttag>`;
+  const wedge = options.wedges ? ' Display="WedgeBegin"' : "";
+  const { document } = openChemDraftPayload(`<CDXML><page id="1"><fragment id="2">
+    <n id="3" p="100 114"/><n id="4" p="112 107" AS="S">${tag("(S)")}</n><n id="5" Element="9" p="112 93"/>
+    <n id="6" p="124 114" AS="R">${tag("(R)")}</n><n id="7" Element="17" p="124 128"/><n id="8" p="136 107"/>
+    <b id="9" B="3" E="4"/><b id="10" B="4" E="5"${wedge}/><b id="11" B="4" E="6"/>
+    <b id="12" B="6" E="7"${wedge}/><b id="13" B="6" E="8"/></fragment></page></CDXML>`);
+  return selectDocumentObjects(document!, document!.pages[0]!.id, []);
+}
+const objectIdOf = (document: ChemDraftDocument) => moleculesOf(document)[0]!.id;
+const bondsAt = (window: MountedWindow, ids: readonly string[]) => async () => {
+  for (const [index, id] of ids.entries()) await window.click(bondPoint(window, id), undefined, { shiftKey: index > 0 });
+};
+
 describe("Cut of part of a molecule with stored stereo", () => {
-  it("tells the limit of the clipboard before the delete, and what the committed edit lost after it", async () => {
+  it("says the limit of the clipboard once, on the copy and on the status line, and nothing of what is left", async () => {
     const drawing = stereoMolecule({ wedge: false });
     await withWindow(drawing, async window => {
-      await window.click(bondPoint(window, "b2"), undefined, { shiftKey: false });
-      await window.click(bondPoint(window, "b3"), undefined, { shiftKey: true });
+      await bondsAt(window, ["b2", "b3"])();
       await window.command("clipboard.cut");
       const left = moleculeOf(window.document());
       expect(left.chemistry?.stereochemistry ?? []).not.toContain("c:R");
-      // On the clipboard: what the cut part cannot carry, which stays true whatever the delete then does.
-      const warning = copiedPayload().warnings?.join(" ") ?? "";
-      expect(warning).toMatch(/c:R/);
-      expect(warning).toMatch(/not carried by the cut part/);
-      expect(warning).not.toMatch(/neither|what is left|stays with the whole molecule/);
-      // On the status line: the loss the committed edit confirmed.
-      expect(window.status()).toContain(warning);
-      expect(window.status()).toMatch(/c:R\) is kept by neither the cut part nor what is left/);
+      const warnings = copiedPayload().warnings ?? [];
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/not carried by the cut part/);
+      expect(warnings[0]).not.toMatch(/c:R|neither|what is left|stays with the whole molecule/);
+      // The status line holds the one warning once, and no second note about a record the edit lost.
+      expect(window.status()).toContain(warnings[0]!);
+      expect(occurrences(window.status(), STEREO_LIMIT)).toBe(1);
+      expect(window.status()).not.toMatch(/kept by neither|c:R/);
     });
   });
 
-  it("an opened file's record of the same R, kept by the copy and by what is left, does not hide the loss of the chemistry record", async () => {
+  it("is told for a stored assignment with no wedge on the drawing, and for a stored SMILES alone", async () => {
     const base = stereoMolecule({ wedge: false });
-    const imported = applyPatches(base, [{ op: "updateObject", objectId: "m1", changes: { compatibility: { warnings: [],
-      unknown: { cdxmlAtomStereochemistryByAtomId: { c: { assignment: "R", cdxmlAtomId: "7" } } } } } }]);
-    await withWindow(imported, async window => {
-      await window.click(bondPoint(window, "b2"), undefined, { shiftKey: false });
-      await window.click(bondPoint(window, "b3"), undefined, { shiftKey: true });
+    const smilesOnly = applyPatches(base, [{ op: "updateObject", objectId: "m1", changes: {
+      chemistry: { formula: "C2H4BrCl", isotopeLabels: [], stereochemistry: [], warnings: [] } } }]);
+    for (const drawing of [base, smilesOnly]) {
+      expect(moleculeOf(drawing).bonds.some(bond => bond.display?.bondStyle === "wedge")).toBe(false);
+      await withWindow(drawing, async window => {
+        await bondsAt(window, ["b2", "b3"])();
+        await window.command("clipboard.cut");
+        expect(copiedPayload().warnings).toHaveLength(1);
+        expect(occurrences(window.status(), STEREO_LIMIT)).toBe(1);
+      });
+    }
+  });
+
+  it("an opened file with two stereocentres: cutting one side gives one warning, and none about the centre that stays", async () => {
+    const drawing = twoCentreCdxml();
+    expect(moleculeOf(drawing, objectIdOf(drawing)).chemistry?.stereochemistry).toHaveLength(2);
+    await withWindow(drawing, async window => {
+      const id = objectIdOf(drawing);
+      // The CHCl end: its centre, the Cl and the methyl go; the CHF centre, which the edit does not touch, stays.
+      await window.click(bondPoint(window, "bond_004"), undefined, { shiftKey: false });
+      await window.click(bondPoint(window, "bond_005"), undefined, { shiftKey: true });
       await window.command("clipboard.cut");
-      // The record is on the copy and in the remainder, as the file wrote it.
-      const record = (molecule: MoleculeObject) => molecule.compatibility?.unknown.cdxmlAtomStereochemistryByAtomId;
-      expect(record(copiedPayload().objects[0]!)).toMatchObject({ c: { assignment: "R" } });
-      expect(record(moleculeOf(window.document()))).toMatchObject({ c: { assignment: "R" } });
-      // The chemistry record is gone from both, and the stale imported record of a centre that is no longer stereogenic is no
-      // evidence that it is kept: the loss is reported.
-      expect(moleculeOf(window.document()).chemistry?.stereochemistry ?? []).not.toContain("c:R");
-      expect(window.status()).toMatch(/c:R\) is kept by neither the cut part nor what is left/);
+      const warnings = copiedPayload().warnings ?? [];
+      expect(warnings).toHaveLength(1);
+      expect(moleculeOf(window.document(), id).atoms.map(atom => atom.id)).toEqual(expect.arrayContaining(["atom_001", "atom_002", "atom_003"]));
+      expect(moleculeOf(window.document(), id).atoms.length).toBeLessThan(moleculeOf(drawing, id).atoms.length);
+      expect(occurrences(window.status(), STEREO_LIMIT)).toBe(1);
+      expect(window.status()).not.toMatch(/atom_00\d|neither|what is left/);
     });
   });
 
-  it("Copy of the same part still says the record stays with the molecule, which is untouched", async () => {
+  it("a cut remote from both centres says the same single limit, and leaves the page as Delete leaves it", async () => {
+    const drawing = twoCentreCdxml();
+    const id = objectIdOf(drawing);
+    const after = async (act: (window: MountedWindow) => Promise<void>) => {
+      let page: ChemDraftDocument | undefined;
+      await withWindow(drawing, async window => {
+        await clickAtom(window, moleculeOf(drawing, id), "atom_006", false);
+        await act(window);
+        page = window.document();
+        if (act === cutIt) {
+          expect(copiedPayload().warnings).toHaveLength(1);
+          expect(occurrences(window.status(), STEREO_LIMIT)).toBe(1);
+        }
+      });
+      return page!;
+    };
+    const cutIt = (window: MountedWindow) => window.command("clipboard.cut");
+    const deleted = await after(window => window.key("Delete"));
+    const cut = await after(cutIt);
+    expect(moleculeOf(cut, id).atoms.map(atom => atom.id)).not.toContain("atom_006");
+    expect(normalizedPages(cut)).toEqual(normalizedPages(deleted));
+  });
+
+  it("Copy of the same part says the stored stereo stays with the molecule, which is untouched", async () => {
     const drawing = stereoMolecule({ wedge: false });
     await withWindow(drawing, async window => {
-      await window.click(bondPoint(window, "b2"), undefined, { shiftKey: false });
-      await window.click(bondPoint(window, "b3"), undefined, { shiftKey: true });
+      await bondsAt(window, ["b2", "b3"])();
       await window.command("clipboard.copy");
       expect(moleculeOf(window.document()).chemistry?.stereochemistry).toEqual(["c:R"]);
+      expect(copiedPayload().warnings).toHaveLength(1);
       expect(copiedPayload().warnings?.join(" ")).toMatch(/stays with the whole molecule/);
+    });
+  });
+
+  it("a Cut the drawing refuses says it deleted nothing, and makes no note about what the delete would have done", async () => {
+    const drawing = stereoMolecule({ wedge: false });
+    await withWindow(drawing, async window => {
+      await bondsAt(window, ["b2", "b3"])();
+      let answer!: () => void;
+      const { writeClipboardItems } = await import("../../clipboard");
+      vi.mocked(writeClipboardItems).mockImplementationOnce(async items => {
+        await new Promise<void>(resolve => { answer = resolve; });
+        return { ok: true, written: items.map(item => item.type), failed: [], warnings: [] };
+      });
+      // The command returns while the write is pending.
+      await window.command("clipboard.cut");
+      expect(answer).toBeDefined();
+      // The drawing changes while the clipboard is being written: the cut objects are no longer as they were copied.
+      await window.key("ArrowRight");
+      const changed = window.document();
+      expect(changed).not.toBe(drawing);
+      await act(async () => answer());
+      await act(async () => { await Promise.resolve(); });
+      expect(window.status()).toMatch(/^Cut copied the selection but deleted nothing: the selection changed while it was being copied/);
+      // The clipboard's own limit, said once; nothing the delete would have done (it did not happen) is reported.
+      expect(occurrences(window.status(), STEREO_LIMIT)).toBe(1);
+      expect(window.status()).not.toMatch(/kept by neither|rewritten|cleared|Deleted/);
+      expect(window.document()).toBe(changed);
+      expect(moleculeOf(window.document()).atoms).toHaveLength(4);
     });
   });
 });
@@ -501,11 +585,34 @@ function frameOf(window: MountedWindow, molecule: MoleculeObject) {
   return { x: molecule.x + read(frame.style.left), y: molecule.y + read(frame.style.top), width: read(frame.style.width),
     height: read(frame.style.height), tilt: frame.getAttribute("data-has-tilt3d") === "true" };
 }
-const handleOf = (window: MountedWindow, molecule: MoleculeObject) => {
-  const handle = window.container.querySelector(`[data-object-controls="${molecule.id}"] .object-transform-frame [data-selection-rotate-handle]`);
-  if (!handle) throw new Error(`no rotate handle on ${molecule.id}`);
+const handleOf = (window: MountedWindow, molecule: MoleculeObject, kind: "rotate" | "tilt" = "rotate") => {
+  const handle = window.container.querySelector(`[data-object-controls="${molecule.id}"] .object-transform-frame [data-selection-${kind === "rotate" ? "rotate" : "tilt3d"}-handle]`);
+  if (!handle) throw new Error(`no ${kind} handle on ${molecule.id}`);
   const frame = frameOf(window, molecule);
-  return { handle, point: rotateHandlePoint(frame, frame.tilt) };
+  const point = rotateHandlePoint(frame, frame.tilt);
+  // The tilt handle stands to the right of the centre line where the rotate handle stands to the left of it.
+  return { handle, point: kind === "rotate" ? point : { x: point.x + 2 * ROTATE_HANDLE_TILT_SHIFT_PX, y: point.y } };
+};
+
+/** One gesture on a transform handle, each ending a different way: a press and release in place, a drag and release, and a drag that is cancelled. */
+const HANDLE_GESTURES = {
+  "press and release": async (window: MountedWindow, handle: Element, point: { x: number; y: number }) => {
+    await window.pointer("pointerdown", point, handle, { shiftKey: true });
+    await window.pointer("pointerup", point, handle, { shiftKey: true });
+  },
+  "drag and release": async (window: MountedWindow, handle: Element, point: { x: number; y: number }) => {
+    await window.drag(point, { x: point.x + 24, y: point.y + 30 }, handle, { shiftKey: true });
+  },
+  "drag, then Escape": async (window: MountedWindow, handle: Element, point: { x: number; y: number }) => {
+    await window.pointer("pointerdown", point, handle, { shiftKey: true });
+    await window.pointer("pointermove", { x: point.x + 24, y: point.y + 30 }, handle, { shiftKey: true });
+    await window.key("Escape");
+  },
+  "drag, then the pointer is cancelled": async (window: MountedWindow, handle: Element, point: { x: number; y: number }) => {
+    await window.pointer("pointerdown", point, handle, { shiftKey: true });
+    await window.pointer("pointermove", { x: point.x + 24, y: point.y + 30 }, handle, { shiftKey: true });
+    await window.pointer("pointercancel", point, handle, { shiftKey: true });
+  }
 };
 
 describe("pressing a transform handle", () => {
@@ -527,6 +634,55 @@ describe("pressing a transform handle", () => {
       const after = moleculeOf(window.document());
       expect(after.atoms.map(({ id }) => id).sort()).toEqual(molecule.atoms.map(({ id }) => id).sort());
       expect(after.bonds.map(({ id }) => id).sort()).toEqual(molecule.bonds.filter(({ id }) => id !== "b2" && id !== "b8").map(({ id }) => id).sort());
+    });
+  });
+
+  // The expanded transform target (the selected bonds with the atoms at their ends) is the handle's own business: it was written
+  // back as the selection, which then held atoms the user never selected, and a later Delete or Cut removed them.
+  describe.each(["rotate", "tilt"] as const)("the %s handle", kind => {
+    describe.each(Object.keys(HANDLE_GESTURES) as Array<keyof typeof HANDLE_GESTURES>)("%s", gesture => {
+      it.each(["Delete", "Cut"])("leaves two selected bonds as selected, so %s removes only those bonds", async removal => {
+        const drawing = benzeneChain.build();
+        await withWindow(drawing, async window => {
+          const molecule = moleculeOf(drawing);
+          await window.click(bondPoint(window, "b2"), undefined, { shiftKey: false });
+          await window.click(bondPoint(window, "b8"), undefined, { shiftKey: true });
+          const selected = selectionItems(window);
+          const part = window.snapshot().selectedNativeMoleculePart;
+          await window.withShiftHeld(async () => {
+            const { handle, point } = handleOf(window, molecule, kind);
+            await HANDLE_GESTURES[gesture](window, handle, point);
+          });
+          // The part the user selected, not the transform target built from it: no atom is in it.
+          expect(window.snapshot().selectedNativeMoleculePart).toEqual(part);
+          expect(selectionItems(window)).toEqual(selected);
+          if (removal === "Delete") await window.key("Delete"); else await window.command("clipboard.cut");
+          const after = moleculeOf(window.document());
+          expect(after.atoms.map(({ id }) => id).sort()).toEqual(molecule.atoms.map(({ id }) => id).sort());
+          expect(after.bonds.map(({ id }) => id).sort())
+            .toEqual(molecule.bonds.filter(({ id }) => id !== "b2" && id !== "b8").map(({ id }) => id).sort());
+        });
+      }, 20_000);
+
+      it("keeps the selected parts of every molecule, so Delete removes each of them and nothing else", async () => {
+        const drawing = closeMolecules.build();
+        await withWindow(drawing, async window => {
+          const first = moleculeOf(drawing, "m1");
+          for (const [index, [objectId, atomId]] of ([["m1", "a1"], ["m1", "a2"], ["m2", "a1"], ["m2", "a2"]] as const).entries()) {
+            await clickAtom(window, moleculeOf(drawing, objectId), atomId, index > 0);
+          }
+          const selected = selectionItems(window);
+          await window.withShiftHeld(async () => {
+            const { handle, point } = handleOf(window, first, kind);
+            await HANDLE_GESTURES[gesture](window, handle, point);
+          });
+          expect(selectionItems(window)).toEqual(selected);
+          await window.key("Delete");
+          const after = window.document();
+          expect(moleculeOf(after, "m1").atoms.map(({ id }) => id).sort()).toEqual(["a3", "a4"]);
+          expect(moleculeOf(after, "m2").atoms.map(({ id }) => id).sort()).toEqual(["a3", "a4"]);
+        });
+      }, 20_000);
     });
   });
 });

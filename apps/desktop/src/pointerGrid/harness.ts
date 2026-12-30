@@ -443,7 +443,7 @@ export class MountedWindow {
   }
 
   /** One pointer event, on `target` or, while an element holds the pointer, on that element. */
-  async pointer(type: "pointermove" | "pointerdown" | "pointerup", point: Point, target: Element, init: { shiftKey?: boolean; altKey?: boolean } = {}) {
+  async pointer(type: "pointermove" | "pointerdown" | "pointerup" | "pointercancel", point: Point, target: Element, init: { shiftKey?: boolean; altKey?: boolean } = {}) {
     const buttons = type === "pointerdown" ? 1 : type === "pointermove" && this.held ? 1 : 0;
     const event = new MouseEvent(type, {
       bubbles: true, cancelable: true, button: 0, buttons, clientX: point.x, clientY: point.y, detail: 1,
@@ -456,7 +456,7 @@ export class MountedWindow {
       if (captures.get(POINTER_ID)?.isConnected === false) loseCapture(POINTER_ID);
       const receiver = type === "pointerdown" ? target : captures.get(POINTER_ID) ?? target;
       receiver.dispatchEvent(event);
-      if (type === "pointerup") loseCapture(POINTER_ID);
+      if (type === "pointerup" || type === "pointercancel") loseCapture(POINTER_ID);
     });
   }
 

@@ -117,7 +117,7 @@ export function cutDeleteFromCopiedDrawing(
   live: ChemDraftDocument,
   targets: DocumentSelectionDeleteTargets
 ): DocumentSelectionDeleteResult | undefined {
-  if (copied === live) return deleteEffectOf(live, targets).next;
+  if (copied === live) return deleteDocumentSelection(live, targets);
   const copiedPageId = selectionPageId(copied);
   if (copiedPageId === undefined || !live.pages.some(page => page.id === copiedPageId)) return undefined;
   const livePageId = selectionPageId(live);

@@ -1333,7 +1333,7 @@ import {
   nativeMoleculeSelectionDragIntent, nativeMoleculeSelectionHasVisibleTargets, nativeSelectionColorTarget,
   nativeSelectionContextContainsHit, nativeSelectionFromHit, nativeSelectionRenderKey, nativeSelectionWithHitToggled,
   nativeTransformableSelectionPart, nativeWarningSuppressionScopeForSelection, pruneNativeMoleculePart,
-  companionPartDragTargets, coveredFragmentSelections, copyAsSelectionDocument, partDragCompanions, selectionClipboardContents, selectionDeleteTargets, cutStereoLossNotes, flipSelection, moleculeIdsFlippedWhole, nativeSelectionCoveredAtomIds, nativeTransformTarget, rotateSelection90
+  companionPartDragTargets, copyAsSelectionDocument, partScopedSelection, partDragCompanions, selectionClipboardContents, selectionDeleteTargets, flipSelection, moleculeIdsFlippedWhole, nativeSelectionCoveredAtomIds, nativeTransformTarget, rotateSelection90
 } from "./documentWindow/selection/nativeSelectionParts";
 import {
   activeNativeTargetShortcutCommand, hoveredNativeTargetShortcutCommand, nativeDeleteTargetFromSelectionPart,
@@ -3933,9 +3933,11 @@ export function MainWindow({
     ),
     [shortcutOverrides, shortcutPlatform, toolsetRegistry]
   );
-  const hasSearchableStructure = useMemo(() => structureSearchDocument(
-    document, coveredFragmentSelections(document, selectedNativeMoleculeParts)
-  ) !== undefined, [document, selectedNativeMoleculeParts]);
+  // A part selection is searched as the part, never widened to the molecule or the group a click on it also selected.
+  const hasSearchableStructure = useMemo(() => {
+    const scoped = partScopedSelection(document, selectedNativeMoleculeParts);
+    return structureSearchDocument(scoped.document, scoped.fragments) !== undefined;
+  }, [document, selectedNativeMoleculeParts]);
   const customSwatches = useCustomSwatches();
   const customSwatchActions = useMemo(() => createCustomSwatchActions(customSwatches,
     document.selection.objectIds.length > 0 || selectedNativeMoleculeParts.length > 0 || activeTextEditObjectId !== undefined),
@@ -8979,17 +8981,16 @@ export function MainWindow({
       // A lone labelled atom keeps its place and loses its label, as under Delete: the atom stays selected, and so does
       // the hover, so that the next Delete lands on the atom without re-aiming. The label clear says what it removed.
       setActiveAtomLabelEdit(undefined);
-      return { deleted: true, notes: [atomLabelDeletedStatus(currentDocument, nextDocument),
-        ...cutStereoLossNotes(currentDocument, nextDocument, payload)] };
+      return { deleted: true, notes: [atomLabelDeletedStatus(currentDocument, nextDocument)] };
     }
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
-    // What the committed edit says: a hidden structure removed with its group's atoms (as Delete says it), a stereo
-    // record the edit lost.
-    const notes = [...storedSourceNotices(currentDocument, nextDocument), ...cutStereoLossNotes(currentDocument, nextDocument, payload)];
+    // What the committed edit says: a hidden structure removed with its group's atoms (as Delete says it). The stereo
+    // limit of a copied fragment is said once, by the clipboard payload (`selectionClipboardContents`).
+    const notes = storedSourceNotices(currentDocument, nextDocument);
     // The selection is the Cut's own to clear only while the user has not made another since it began (a slow clipboard
     // write may outlast a click): a newer selection is never overwritten.
     if (selectionIsOwn) {
@@ -9081,12 +9082,13 @@ export function MainWindow({
     // gesture's copy is refused before it gets here).
     const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
     const cutOrigin = captureClipboardCutOrigin(source);
-    const { payload, deleteTargets } = selectionClipboardContents(source, selectedNativeMoleculePartsRef.current, mode,
-      selectionDeleteTargetsNow(source));
+    const payload = selectionClipboardContents(source, selectedNativeMoleculePartsRef.current, mode);
     if (!payload) {
       setStatus(mode === "copy" ? "Select objects before copying" : "Select objects before cutting");
       return;
     }
+    // What a Cut removes is what Delete removes for the selection as it is now, captured before the clipboard write.
+    const cutTargets = mode === "cut" ? selectionDeleteTargetsNow(source) : undefined;
     const copyNumber = ++clipboardCopyCountRef.current;
 
     let copy: { items: Parameters<typeof writeClipboardItems>[0]; warnings: string[] } | undefined
@@ -9128,8 +9130,8 @@ export function MainWindow({
     selectionClipboardPayloadRef.current = payload;
     const notices = [...(payload.warnings ?? []), ...(copy?.warnings ?? []), ...clipboardWriteNotices(result)];
 
-    if (mode === "cut") {
-      finishClipboardCut(payload, deleteTargets, cutOrigin, notices, report);
+    if (cutTargets) {
+      finishClipboardCut(payload, cutTargets, cutOrigin, notices, report);
       return;
     }
 
@@ -9184,11 +9186,17 @@ export function MainWindow({
   const performCopyAs = useCallback(async (commandId: string) => {
     // The flush base, as Save writes it: a held, typed or hover preview is never copied. Open table and
     // repeat-label drafts are copied as Save writes them; one that fails validation is left out. A part selection copies
-    // what it covers, as Copy does.
-    const current = copyAsSelectionDocument(
+    // what it covers, as Copy does: a fragment that cannot be built is refused, never replaced by its whole molecule, and
+    // a fragment that cannot carry what is stored with its molecule says so (`copyAsSelectionDocument`).
+    const scope = copyAsSelectionDocument(
       documentWithPrivateDrafts(interactionSessions.flushBaseDocument() ?? documentRef.current),
       commandSelectionParts()
     );
+    if (scope.refusal !== undefined || scope.document === undefined) {
+      setStatus(scope.refusal ?? "Nothing to copy");
+      return;
+    }
+    const current = scope.document;
     const writeText = async (text: string | undefined, label: string, rawWarnings: readonly string[] = []) => {
       // A warning that carries an engine failure's raw text says so in a plain sentence instead.
       if (!text) {
@@ -9207,7 +9215,7 @@ export function MainWindow({
 
     switch (commandId) {
       case "clipboard.copyAs.smiles": {
-        const warnings: string[] = [];
+        const warnings: string[] = [...scope.warnings];
         try {
           await writeText(await copyAsSmiles(current, warnings), "SMILES", warnings);
         } catch (error) {
@@ -9217,7 +9225,7 @@ export function MainWindow({
         return;
       }
       case "clipboard.copyAs.mol": {
-        const warnings: string[] = [];
+        const warnings: string[] = [...scope.warnings];
         try {
           await writeText(await copyAsMolfile(current, "v3000", warnings), "MOL text", warnings);
         } catch (error) {
@@ -9228,7 +9236,7 @@ export function MainWindow({
         return;
       }
       case "clipboard.copyAs.molV2000": {
-        const warnings: string[] = [];
+        const warnings: string[] = [...scope.warnings];
         try {
           await writeText(await copyAsMolfile(current, "v2000", warnings), "MOL V2000 text", warnings);
         } catch (error) {
@@ -9242,7 +9250,7 @@ export function MainWindow({
         const scoped = copyAsScopedDocument(current);
         const result = exportPhase4Cdxml(scoped);
         const warnings = [...result.warnings, ...await tiltedCdxmlWarnings(documentMolecules(scoped))];
-        await writeText(result.contents, "CDXML text", warnings.map(warning => warning.message));
+        await writeText(result.contents, "CDXML text", [...scope.warnings, ...warnings.map(warning => warning.message)]);
         return;
       }
       case "clipboard.copyAs.svg": {
@@ -9261,7 +9269,7 @@ export function MainWindow({
       case "clipboard.copyAs.inchi":
       case "clipboard.copyAs.inchiKey": {
         const label = commandId === "clipboard.copyAs.inchi" ? "InChI" : "InChI Key";
-        const warnings: string[] = [];
+        const warnings: string[] = [...scope.warnings];
         try {
           const molfile = serializeCopyAsMolfile(current, "v2000", warnings, { coordinateUnits: "raw", flatDrawings: true });
           if (!molfile) {
@@ -13907,14 +13915,17 @@ export function MainWindow({
         isArrowNudgeEditorTarget(globalThis.document.activeElement) || isBlockedByModalDialog(globalThis.document.activeElement) ||
         isSnapshotSessionActive()) return;
       const current = documentRef.current;
-      const fragments = coveredFragmentSelections(current, selectedNativeMoleculePartsRef.current);
-      if (!current.selection.objectIds.length && !fragments.length) return;
+      // A part nudges as the part: the molecule and group a click on it also selected stay where they are (`partScopedSelection`).
+      // The UI selection is not rewritten; only the objects selected on their own move whole.
+      const { document: scopedSelection, fragments } = partScopedSelection(current, selectedNativeMoleculePartsRef.current);
+      const wholeObjectIds = scopedSelection.selection.objectIds;
+      if (!wholeObjectIds.length && !fragments.length) return;
       const keys = action.shortcut!.split("+");
       const delta = arrowNudgeOffset(keys.at(-1)!, keys.length > 1)!;
       const burst = arrowNudgeBurstRef.current;
       const now = Date.now();
       const continuesBurst = burst?.history === documentHistoryRef.current && arrowNudgeContinuesBurst(burst.lastPress, now);
-      const { document: transformed, positions } = moveCanvasSelectionWithPositions(current, fragments, delta);
+      const { document: transformed, positions } = moveCanvasSelectionWithPositions(current, fragments, delta, wholeObjectIds);
       const result = resolveElectronMarksInSelectionTransform(current, transformed);
       const moved = result.document;
       if (moved === current) {
@@ -13959,7 +13970,7 @@ export function MainWindow({
         if (Math.abs(y) > Math.abs(dy)) dy = y;
       };
       const fragmentIds = new Set(fragments.map(fragment => fragment.objectId));
-      canvasSelectionMovePairs(current, moved, fragments).forEach(([object, next]) => {
+      canvasSelectionMovePairs(current, moved, fragments, wholeObjectIds).forEach(([object, next]) => {
         if (object.type === "molecule" && next.type === "molecule") {
           if (fragmentIds.has(object.id)) {
             for (const index of positions.get(object.id) ?? []) {
@@ -14839,9 +14850,8 @@ export function MainWindow({
         const site = structureSearchSite(action.id);
         if (!site) return;
         try {
-          const opened = await structureSearchController.current!(site, structureSearchDocument(
-            documentRef.current, coveredFragmentSelections(documentRef.current, selectedNativeMoleculePartsRef.current)
-          ));
+          const scoped = partScopedSelection(documentRef.current, selectedNativeMoleculePartsRef.current);
+          const opened = await structureSearchController.current!(site, structureSearchDocument(scoped.document, scoped.fragments));
           if (opened) setStatus(`Opened ${site === "pubchem" ? "PubChem" : "Reaxys"} search`);
         } catch (error) {
           setStatus(structureSearchErrorStatus(error));
@@ -16984,8 +16994,7 @@ export function MainWindow({
       // The flush base, as copySelectionToClipboard reads it: a typed or hover preview is never copied.
       const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
       const cutOrigin = captureClipboardCutOrigin(source);
-      const { payload, deleteTargets } = selectionClipboardContents(source, selectedNativeMoleculePartsRef.current, mode,
-        selectionDeleteTargetsNow(source));
+      const payload = selectionClipboardContents(source, selectedNativeMoleculePartsRef.current, mode);
       if (!payload) {
         // Nothing of ours to copy. Stop the event anyway: letting it reach the WebView's own copy
         // puts the app's page markup on the pasteboard, and the next paste read that back as text
@@ -17011,6 +17020,8 @@ export function MainWindow({
         return false;
       }
 
+      // What a Cut removes is what Delete removes for the selection as it is now.
+      const cutTargets = mode === "cut" ? selectionDeleteTargetsNow(source) : undefined;
       const tableCopy = tableSelectionClipboardItems(payload);
       const didWrite = writeClipboardDataTransfer(event.clipboardData, tableCopy?.items ?? selectionClipboardTextItems(payload));
       if (!didWrite) {
@@ -17023,8 +17034,8 @@ export function MainWindow({
       selectionClipboardPayloadRef.current = payload;
       // What the desktop path says too: a part copied without a record stored with its whole molecule warns of it.
       const notices = [...(payload.warnings ?? []), ...(tableCopy?.warnings ?? [])];
-      if (mode === "cut") {
-        finishClipboardCut(payload, deleteTargets, cutOrigin, notices);
+      if (cutTargets) {
+        finishClipboardCut(payload, cutTargets, cutOrigin, notices);
         return true;
       }
       selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, mode);
@@ -17606,7 +17617,6 @@ export function MainWindow({
     }
     projectedPlaneTiltMachineRef.current = initialInteractionState();
     if (!projectedPlaneTiltDrag.spin3dModel) replacePresentDocument(projectedPlaneTiltDrag.startDocument);
-    setSelectedNativeMoleculePart(projectedPlaneTiltDrag.target);
     clearProjectedPlaneTiltDrag();
     setProjectedPlaneTiltReadout(undefined);
     setStatus("3D rotate canceled");
@@ -22030,7 +22040,6 @@ export function MainWindow({
         setActiveTextEditObjectId(undefined);
         setActiveAtomLabelEdit(undefined);
         setHoveredNativeAtom(undefined);
-        setSelectedNativeMoleculePart(projectedPlaneTiltDrag.target);
         setFreeformNativeBond(undefined);
         setNativeDoubleBondSidePreview(undefined);
         assignHoveredNativeDeleteTarget(undefined);
@@ -22485,7 +22494,6 @@ export function MainWindow({
         setProjectedPlaneTiltReadout(undefined);
         setStatus("3D rotate canceled");
       }
-      setSelectedNativeMoleculePart(projectedPlaneTiltDrag.target);
       clearProjectedPlaneTiltDrag(event);
       return;
     }
@@ -22905,7 +22913,6 @@ export function MainWindow({
       if (projectedPlaneTiltDrag.dragging && !projectedPlaneTiltDrag.spin3dModel) {
         replacePresentDocument(projectedPlaneTiltDrag.startDocument);
       }
-      setSelectedNativeMoleculePart(projectedPlaneTiltDrag.target);
       clearProjectedPlaneTiltDrag(event);
       setProjectedPlaneTiltReadout(undefined);
       setStatus("3D rotate canceled");

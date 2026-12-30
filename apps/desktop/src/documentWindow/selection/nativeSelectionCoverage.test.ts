@@ -123,11 +123,37 @@ describe("a ligand selected with its bond to the metal", () => {
 
   it("is read by Copy As as the ligand alone; with no part selected the drawing is untouched", () => {
     for (const document of [selectingHost(drawing), drawing]) {
-      const scoped = copyAsSelectionDocument(document, [ligandAndBond]);
+      const scope = copyAsSelectionDocument(document, [ligandAndBond]);
+      expect(scope.refusal).toBeUndefined();
+      const scoped = scope.document!;
       expect(moleculeOf(scoped).atoms.map(atom => atom.id).sort()).toEqual(["c1", "c2", "c3", "p"]);
       expect(moleculeOf(scoped).bonds.map(bond => bond.id).sort()).toEqual(["b3", "b4", "b5"]);
       expect(scoped.selection.objectIds).toEqual(["m1"]);
+      expect(scope.warnings).toEqual([]);
     }
-    expect(copyAsSelectionDocument(drawing, [])).toBe(drawing);
+    expect(copyAsSelectionDocument(drawing, [])).toEqual({ document: drawing, warnings: [] });
+    expect(copyAsSelectionDocument(drawing, []).document).toBe(drawing);
+  });
+
+  it("Copy As warns once of stored stereochemistry the ligand cannot carry, as Copy does", () => {
+    const stored: ChemDraftDocument = { ...drawing, pages: [{ ...drawing.pages[0]!, objects: drawing.pages[0]!.objects.map(object =>
+      object.type === "molecule" ? { ...object, chemistry: { formula: "C3H9ClPPd", isotopeLabels: [], stereochemistry: ["p:R"], warnings: [] } } : object) }] };
+    const scope = copyAsSelectionDocument(stored, [ligandAndBond]);
+    expect(scope.warnings).toHaveLength(1);
+    expect(scope.warnings[0]).toMatch(/stored stereochemistry/);
+    expect(scope.warnings[0]).not.toMatch(/p:R/);
+    expect(copyAsSelectionDocument(drawing, [ligandAndBond]).warnings).toEqual([]);
+  });
+
+  it("Copy As refuses a part it cannot build, never copying the whole molecule or the whole page instead", () => {
+    // A part naming atoms the molecule does not have builds no fragment.
+    const nothingBuilt: NativeMoleculeSelectionPart = { objectId: "m1", kind: "parts", atomIds: ["nope"], bondIds: [] };
+    const refused = copyAsSelectionDocument(selectingHost(drawing), [nothingBuilt]);
+    expect(refused.document).toBeUndefined();
+    expect(refused.refusal).toMatch(/^Copy As refused/);
+    // A part of a molecule that is not on the page is not copied as the page either.
+    const missing = copyAsSelectionDocument(drawing, [{ objectId: "ghost", kind: "atom", atomId: "x" }]);
+    expect(missing.document).toBeUndefined();
+    expect(missing.refusal).toMatch(/^Copy As refused/);
   });
 });

@@ -72,7 +72,9 @@ describe("deleteDocumentSelection", () => {
     const result = deleteDocumentSelection(document, { wholeObjectIds: [noteId], partTargets: [] });
     expect(result.kind).toBe("objects");
     expect(objectsOf(result.document).some(object => object.id === noteId)).toBe(false);
-    expect(deleteDocumentSelection(document, { wholeObjectIds: [], partTargets: [] })).toEqual({ document, kind: "none" });
+    const nothing = deleteDocumentSelection(document, { wholeObjectIds: [], partTargets: [] });
+    expect(nothing).toEqual({ document, kind: "none", removedWholeObjectIds: [], appliedPartTargets: [] });
+    expect(nothing.document).toBe(document);
   });
 
   it("resolves parts, labels and mark ownership on the selection's page, not the first", () => {

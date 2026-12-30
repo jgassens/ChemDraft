@@ -1,18 +1,13 @@
 // Review of step Q, round 5: a part selection never widens to the group its host sits in; the stereo warning of a Cut says
-// what the clipboard cannot carry and, after the committed edit, only what that edit actually lost (imported records included).
+// what the clipboard cannot carry, once, without naming centres (the one warning Cut, Copy and Copy As share).
 import { describe, expect, it } from "vitest";
 import { applyPatches, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   deleteDocumentSelection, groupSelectedDocumentObjects, insertNativeSingleBondMolecule, insertNativeTextObject, selectDocumentObjects
 } from "../../documentWorkflow";
 import { metalLigand } from "../../pointerGrid/drawings";
-import {
-  clipboardScopedSelection, cutStereoLossNotes, selectionClipboardContents, selectionDeleteTargets, storedStereoRecords
-} from "./nativeSelectionParts";
+import { clipboardScopedSelection, selectionClipboardContents, selectionDeleteTargets } from "./nativeSelectionParts";
 
-const importedOf = (object: { type: string; compatibility?: MoleculeObject["compatibility"] }) =>
-  Object.entries((object.compatibility?.unknown.cdxmlAtomStereochemistryByAtomId ?? {}) as Record<string, { assignment: string }>)
-    .map(([atomId, record]) => `${atomId}:${record.assignment}`);
 const objectsOf = (document: ChemDraftDocument) => document.pages[0]!.objects;
 const moleculeOf = (document: ChemDraftDocument, id = "m1") =>
   objectsOf(document).find((object): object is MoleculeObject => object.type === "molecule" && object.id === id)!;
@@ -56,7 +51,7 @@ describe("a part selection never widens to the group its molecule is in", () => 
   it("Copy and Cut copy the atom's fragment, not the group with its note", () => {
     const { document } = groupedWithNote();
     for (const mode of ["copy", "cut"] as const) {
-      const { payload } = selectionClipboardContents(document, [c1], mode);
+      const payload = selectionClipboardContents(document, [c1], mode);
       expect(payload!.objects.map(({ type }) => type)).toEqual(["molecule"]);
       const [copy] = payload!.objects;
       expect(copy!.type === "molecule" ? copy.atoms.map(({ id }) => id) : []).toEqual(["c1"]);
@@ -74,105 +69,67 @@ describe("a part selection never widens to the group its molecule is in", () => 
   });
 });
 
-/** The metal-ligand molecule with `stereochemistry` as its chemistry records and `imported` as an opened CDXML's records. */
-function stereoDrawingWith(stereochemistry: string[], imported: Record<string, { assignment: "R" | "S"; cdxmlAtomId: string }> | undefined): ChemDraftDocument {
+/** The metal-ligand molecule with `stereochemistry` as its chemistry records, and `structure` (a SMILES) as the source stored with it. */
+function stereoDrawingWith(stereochemistry: string[], stored?: string): ChemDraftDocument {
   const base = metalLigand.build();
   const pageId = base.pages[0]!.id;
   const molecule = moleculeOf(base);
-  const stored: MoleculeObject = {
+  const changes: MoleculeObject = {
     ...molecule,
     chemistry: { formula: "C3H9ClPPd", isotopeLabels: [], stereochemistry, warnings: [] },
-    ...(imported ? { compatibility: { unknown: { cdxmlAtomStereochemistryByAtomId: imported }, warnings: [] } } : {})
+    ...(stored === undefined ? {} : { structureFormat: "smiles" as const, structure: stored })
   };
-  return selectDocumentObjects(applyPatches(base, [{ op: "updateObject", objectId: "m1", changes: stored }]), pageId, []);
+  return selectDocumentObjects(applyPatches(base, [{ op: "updateObject", objectId: "m1", changes }]), pageId, []);
 }
 
-/** P carries a stored R, and with `imported` an opened CDXML's record of it too. */
-function stereoDrawing(imported: boolean): ChemDraftDocument {
-  return stereoDrawingWith(["p:R"], imported ? { p: { assignment: "R", cdxmlAtomId: "9" } } : undefined);
-}
-
-describe("storedStereoRecords", () => {
-  it("counts the id-qualified entries and the opened file's records once each", () => {
-    expect(storedStereoRecords(moleculeOf(stereoDrawing(true)))).toEqual(["p:R"]);
-    expect(storedStereoRecords(moleculeOf(stereoDrawing(false)))).toEqual(["p:R"]);
-    expect(storedStereoRecords(moleculeOf(metalLigand.build()))).toEqual([]);
-  });
-});
-
-describe("the stereo warning of a Cut", () => {
-  // Two bonds of P: the cut part holds P, which stays on the page, and the two carbons, which go.
+describe("the one stereo warning of a part taken from a molecule", () => {
+  // Two bonds of P: the part holds P and the two carbons, which is a real part of the molecule.
   const parts = [{ objectId: "m1", kind: "bond" as const, bondId: "b4" }, { objectId: "m1", kind: "bond" as const, bondId: "b5" }];
+  const wholeMolecule = (document: ChemDraftDocument) =>
+    moleculeOf(document).bonds.map(bond => ({ objectId: "m1", kind: "bond" as const, bondId: bond.id }));
 
-  it("before the delete, says only what the clipboard cannot carry, and never that the remainder lost it", () => {
-    const { payload } = selectionClipboardContents(stereoDrawing(false), parts, "cut");
-    const text = (payload!.warnings ?? []).join(" ");
-    expect(text).toMatch(/p:R/);
+  it("a Cut says what the clipboard cannot carry, once, without naming a centre or saying what is left", () => {
+    const payload = selectionClipboardContents(stereoDrawingWith(["p:R"]), parts, "cut");
+    expect(payload!.warnings).toHaveLength(1);
+    const text = payload!.warnings!.join(" ");
     expect(text).toMatch(/cut part/i);
-    expect(text).not.toMatch(/neither|what is left/i);
+    expect(text).toMatch(/stored stereochemistry/);
+    expect(text).not.toMatch(/p:R|neither|what is left/i);
   });
 
-  it("still names the chemistry record the copy lacks when the copy carries the opened file's record of it", () => {
-    const { payload } = selectionClipboardContents(stereoDrawing(true), parts, "cut");
-    expect(importedOf(payload!.objects[0]!)).toEqual(["p:R"]);
-    expect((payload!.warnings ?? []).join(" ")).toMatch(/p:R/);
+  it("a Copy says it too", () => {
+    const payload = selectionClipboardContents(stereoDrawingWith(["p:R"]), parts, "copy");
+    expect(payload!.warnings).toHaveLength(1);
+    expect(payload!.warnings![0]).toMatch(/^Copied part of a molecule/);
   });
 
-  it("names nothing when the copy carries both the chemistry record and the opened file's", () => {
-    const wholeMolecule = moleculeOf(stereoDrawing(true)).bonds.map(bond => ({ objectId: "m1", kind: "bond" as const, bondId: bond.id }));
-    const { payload } = selectionClipboardContents(stereoDrawing(true), wholeMolecule, "copy");
-    expect((payload?.warnings ?? []).join(" ")).not.toMatch(/p:R/);
+  it("the stored source of the molecule is enough: a stereo SMILES stored with a part that holds none of the records", () => {
+    const payload = selectionClipboardContents(stereoDrawingWith([], "C[C@H](F)Cl"), parts, "copy");
+    expect(payload!.warnings).toHaveLength(1);
   });
 
-  it("after the committed edit names the record the edit lost, and no other", () => {
-    const before = stereoDrawing(false);
+  it("says nothing when the molecule holds no stereo", () => {
+    expect(selectionClipboardContents(stereoDrawingWith([], "CC"), parts, "cut")!.warnings ?? []).toEqual([]);
+    expect(selectionClipboardContents(stereoDrawingWith([]), parts, "cut")!.warnings ?? []).toEqual([]);
+  });
+
+  it("says nothing when the selection covers the whole molecule, which is copied whole with everything stored", () => {
+    const document = stereoDrawingWith(["p:R"], "C[C@H](F)Cl");
+    expect(selectionClipboardContents(document, wholeMolecule(document), "copy")!.warnings ?? []).toEqual([]);
+  });
+
+  it("never reads the records an opened file keeps beside the molecule (`compatibility.unknown`)", () => {
+    const base = stereoDrawingWith([]);
+    const imported = applyPatches(base, [{ op: "updateObject", objectId: "m1", changes: { ...moleculeOf(base),
+      compatibility: { unknown: { cdxmlAtomStereochemistryByAtomId: { p: { assignment: "R", cdxmlAtomId: "9" } } }, warnings: [] } } }]);
+    expect(selectionClipboardContents(imported, parts, "cut")!.warnings ?? []).toEqual([]);
+  });
+
+  it("a Cut's committed delete adds no second stereo note: the payload's warning is the one", () => {
+    const before = stereoDrawingWith(["p:R"]);
     const targets = selectionDeleteTargets(before, parts);
-    const { payload } = selectionClipboardContents(before, parts, "cut", targets);
     const after = deleteDocumentSelection(before, targets).document;
-    expect(moleculeOf(after).chemistry?.stereochemistry ?? []).not.toContain("p:R");
-    expect(cutStereoLossNotes(before, after, payload!).join(" ")).toMatch(/p:R/);
-    // Nothing deleted, nothing lost.
-    expect(cutStereoLossNotes(before, before, payload!)).toEqual([]);
-  });
-
-  it("an opened file's record that stays does not hide the loss of the chemistry record of the same centre", () => {
-    const before = stereoDrawing(true);
-    const targets = selectionDeleteTargets(before, parts);
-    const { payload } = selectionClipboardContents(before, parts, "cut", targets);
-    const after = deleteDocumentSelection(before, targets).document;
-    expect(moleculeOf(after).compatibility?.unknown.cdxmlAtomStereochemistryByAtomId).toMatchObject({ p: { assignment: "R" } });
-    expect(moleculeOf(after).chemistry?.stereochemistry ?? []).not.toContain("p:R");
-    expect(cutStereoLossNotes(before, after, payload!).join(" ")).toMatch(/p:R/);
-  });
-
-  it("a lost chemistry record is named whatever imported record remains, and an imported record of an untouched centre is not", () => {
-    const before = stereoDrawingWith(["p:R"], { c1: { assignment: "S", cdxmlAtomId: "3" } });
-    const targets = selectionDeleteTargets(before, parts);
-    const { payload } = selectionClipboardContents(before, parts, "cut", targets);
-    const after = deleteDocumentSelection(before, targets).document;
-    expect(moleculeOf(after).compatibility?.unknown.cdxmlAtomStereochemistryByAtomId).toMatchObject({ c1: { assignment: "S" } });
-    const notes = cutStereoLossNotes(before, after, payload!).join(" ");
-    expect(notes).toMatch(/\(p:R\)/);
-    expect(notes).not.toMatch(/c1:S/);
-  });
-
-  it("an imported record that stays on a centre that is no longer stereogenic counts as lost", () => {
-    // The file stated R for P; the engine read S, and the edit leaves P with no chemistry record at all.
-    const before = stereoDrawingWith(["p:S"], { p: { assignment: "R", cdxmlAtomId: "9" } });
-    const targets = selectionDeleteTargets(before, parts);
-    const { payload } = selectionClipboardContents(before, parts, "cut", targets);
-    const after = deleteDocumentSelection(before, targets).document;
-    expect(moleculeOf(after).compatibility?.unknown.cdxmlAtomStereochemistryByAtomId).toMatchObject({ p: { assignment: "R" } });
-    expect(moleculeOf(after).chemistry?.stereochemistry ?? []).toEqual([]);
-    expect(cutStereoLossNotes(before, after, payload!).join(" ")).toMatch(/p:S, p:R/);
-  });
-
-  it("an imported record on a centre that is still stereogenic is no loss", () => {
-    const before = stereoDrawing(true);
-    const { payload } = selectionClipboardContents(before, parts, "cut");
-    // An edit that leaves the molecule and its records as they are.
-    const after = insertNativeTextObject(before, { x: 420, y: 400 }, "note");
-    expect(moleculeOf(after).chemistry?.stereochemistry).toEqual(["p:R"]);
-    expect(cutStereoLossNotes(before, after, payload!)).toEqual([]);
+    expect(after).not.toBe(before);
+    expect(selectionClipboardContents(before, parts, "cut")!.warnings).toHaveLength(1);
   });
 });

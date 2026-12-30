@@ -5,8 +5,9 @@ import {
   type ChemDraftSelectionClipboardPayload, type DocumentSelectionDeleteTargets, type NativeMoleculeDeleteHit, type NativeMoleculeFragmentSelection, type NativeWarningSuppressionScope, type ToolbarColorSelection,
   createSelectionClipboardPayload, type DocumentFlipAxis, flipSelectedDocumentObjects, nativeMoleculePartBounds,
   nativeMoleculePartRotationPivot, phase4Timestamp, promoteDocumentObjectIdsToSelectableGroups,
-  resolveGroupedDocumentObjectIds, rotateNativeMoleculeParts, rotateSelectedDocumentObjects90, selectDocumentObjects
+  resolveGroupedDocumentObjectIds, rotateNativeMoleculeParts, rotateSelectedDocumentObjects90
 } from "../../documentWorkflow";
+import { storedSourceMayCarryStereo } from "../../cleanUpStereoGuard";
 import { findDocumentObject } from "../documentLookup";
 import type { ClientPoint } from "../types/canvasTypes";
 import type {
@@ -298,7 +299,7 @@ export function coveredFragmentSelections(
  * what the user chose). They are never removed, copied or turned whole for the parts' sake: only an object the user
  * selected on its own is. A group that holds none of `hostIds` is not implied.
  */
-function implicitlySelectedObjectIds(document: ChemDraftDocument, hostIds: ReadonlySet<string>): Set<string> {
+export function implicitlySelectedObjectIds(document: ChemDraftDocument, hostIds: ReadonlySet<string>): Set<string> {
   const implicit = new Set(hostIds);
   if (hostIds.size === 0) return implicit;
   const page = document.pages.find((candidate) => candidate.id === document.selection.pageId) ?? document.pages[0];
@@ -405,134 +406,65 @@ export function selectionDeleteTargets(
   };
 }
 
-/** The keys of `compatibility.unknown` that hold an atom's stored R or S as an opened file or a plugin wrote it. */
-const IMPORTED_ATOM_STEREO_KEYS = ["cdxmlAtomStereochemistryByAtomId", "atomStereochemistryByAtomId", "stereochemistryByAtomId"] as const;
-
 /** The records of `chemistry.stereochemistry` ("c:R", a bond's E or Z, a count of unspecified centres), each once. */
 function chemistryStereoRecords(molecule: MoleculeObject | undefined): string[] {
   return [...new Set(molecule?.chemistry?.stereochemistry ?? [])];
 }
 
-/** The R or S an opened file or a plugin keeps under an atom id in `compatibility.unknown`, as "<atom id>:R", each once. */
-function importedStereoRecords(molecule: MoleculeObject | undefined): string[] {
-  const records = new Set<string>();
-  const unknown = molecule?.compatibility?.unknown;
-  for (const key of IMPORTED_ATOM_STEREO_KEYS) {
-    const held = unknown?.[key];
-    if (typeof held !== "object" || held === null || Array.isArray(held)) continue;
-    for (const [atomId, value] of Object.entries(held as Record<string, unknown>)) {
-      const assignment = typeof value === "object" && value !== null ? (value as { assignment?: unknown }).assignment : value;
-      if (assignment === "R" || assignment === "S") records.add(`${atomId}:${assignment}`);
-    }
-  }
-  return [...records];
-}
-
-/** The atom id a "<atom id>:R" record names (undefined for a record that names no atom, such as "atom 3 (R)"). */
-function stereoRecordAtomId(record: string): string | undefined {
-  const split = record.lastIndexOf(":");
-  return split > 0 ? record.slice(0, split) : undefined;
-}
-
 /**
- * Every stored stereo record a molecule holds, each named once: the entries of `chemistry.stereochemistry` and the R or S an
- * opened file or a plugin keeps under an atom id (`compatibility.unknown`), as "<atom id>:R". A file opened from CDXML holds
- * one assignment in both places, but they are two records: the chemistry record is the engine's reading of the drawing and the
- * imported one is the file's statement, so a loss of either is judged on its own (`cutStereoLossNotes`,
- * `notCarriedStereoRecords`), never by whichever of the two remains.
- */
-export function storedStereoRecords(molecule: MoleculeObject | undefined): string[] {
-  if (!molecule) return [];
-  return [...new Set([...chemistryStereoRecords(molecule), ...importedStereoRecords(molecule)])];
-}
-
-/**
- * The clipboard payload of a selection as Copy and Cut take it (`clipboardScopedSelection`), and, for Cut, what the delete
- * half removes (`deleteTargets`, by default `selectionDeleteTargets`: what Delete removes, never what the payload holds).
- * Where a copied fragment cannot carry a stereo record stored with its molecule (a record is of the whole), the payload says
- * so, and only that: it is a limit of the clipboard, true whether or not a Cut then deletes anything. After a Copy the
- * molecule is untouched, so the record stays with it. What a Cut actually loses is known only once its delete is committed
- * (`cutStereoLossNotes`).
+ * The clipboard payload of a selection as Copy and Cut take it (`clipboardScopedSelection`). Where a copied fragment cannot
+ * carry the stereochemistry stored with its molecule (`partStereoWarning`: a record is of the whole), the payload says so,
+ * and only that: it is a limit of the clipboard, true whether or not a Cut then deletes anything. What a Cut removes is not
+ * decided here: it is what Delete removes (`selectionDeleteTargets`).
  */
 export function selectionClipboardContents(
   document: ChemDraftDocument,
   parts: readonly NativeMoleculeSelectionPart[],
-  mode: "copy" | "cut" = "copy",
-  deleteTargets: DocumentSelectionDeleteTargets = selectionDeleteTargets(document, parts)
-): { payload: ChemDraftSelectionClipboardPayload | undefined; deleteTargets: DocumentSelectionDeleteTargets } {
+  mode: "copy" | "cut" = "copy"
+): ChemDraftSelectionClipboardPayload | undefined {
   const scoped = clipboardScopedSelection(document, parts);
   const payload = createSelectionClipboardPayload(scoped.document, scoped.fragments);
-  if (!payload) return { payload, deleteTargets };
+  if (!payload) return payload;
   const warnings = scoped.fragments.flatMap((fragment) => {
-    const left = notCarriedStereoRecords(document, payload, fragment.objectId);
-    if (left.length === 0) return [];
-    return [mode === "copy"
-      ? `Copied part of a molecule: its stored stereochemistry (${left.join(", ")}) stays with the whole molecule; the part keeps only what is drawn`
-      : `Cut part of a molecule: its stored stereochemistry (${left.join(", ")}) is not carried by the cut part, which keeps only what is drawn`];
+    const warning = partStereoWarning(document, payload, fragment.objectId, mode);
+    return warning === undefined ? [] : [warning];
   });
-  return {
-    payload: warnings.length > 0 ? { ...payload, warnings: [...(payload.warnings ?? []), ...warnings] } : payload,
-    deleteTargets
-  };
+  return warnings.length > 0 ? { ...payload, warnings: [...(payload.warnings ?? []), ...warnings] } : payload;
 }
 
 /**
- * The stored stereo records of molecule `objectId` in `document` that its copy in `payload` does not hold: a chemistry record
- * the copy's chemistry lacks is not carried whatever imported record the copy holds, and an imported record the copy lacks is not.
+ * The `chemistry.stereochemistry` records of molecule `objectId` in `document` that its copy in `payload` does not hold.
+ * Compared on the molecule's chemistry only: the file records kept beside it (`compatibility.unknown`) are not read.
  */
 function notCarriedStereoRecords(document: ChemDraftDocument, payload: ChemDraftSelectionClipboardPayload, objectId: string): string[] {
   const copy = payload.objects.find((object) => object.id === objectId && object.type === "molecule");
   const copied = copy?.type === "molecule" ? copy : undefined;
-  const molecule = nativeMoleculeById(document, objectId);
-  const chemistryCarried = new Set(chemistryStereoRecords(copied));
-  const importedCarried = new Set(importedStereoRecords(copied));
-  return [...new Set([
-    ...chemistryStereoRecords(molecule).filter((record) => !chemistryCarried.has(record)),
-    ...importedStereoRecords(molecule).filter((record) => !importedCarried.has(record))
-  ])];
+  const carried = new Set(chemistryStereoRecords(copied));
+  return chemistryStereoRecords(nativeMoleculeById(document, objectId)).filter((record) => !carried.has(record));
 }
 
 /**
- * What a Cut's committed delete (`after`, from `before`) actually lost of the stereo records stored with the molecules it
- * copied a part of. A `chemistry.stereochemistry` record `before` held is lost when `after` no longer holds it and the copy's
- * chemistry does not carry it either, whatever imported record remains beside it: the imported one is the file's statement,
- * and it cannot stand in for the engine's record. An imported record (`compatibility.unknown`) is lost when it is gone from
- * `after` and the copy does not carry it, and also when it stays on a centre whose chemistry record the edit removed: that
- * centre is no longer stereogenic, so what stays is stale. Nothing is said of a record that stayed, or that the copy carries,
- * or of a delete that changed nothing: only a loss the committed edit confirms.
+ * The one warning for a fragment taken from a molecule (Copy, Cut and Copy As say it alike): said when the molecule's
+ * `chemistry.stereochemistry` holds a record the fragment does not carry, or when the source stored with the molecule
+ * (`storedSourceMayCarryStereo`) says anything of stereo and the fragment is a real part of it. It does not name or predict
+ * which centres a part loses: it states the limit once. Undefined when nothing stored is left behind.
  */
-export function cutStereoLossNotes(
-  before: ChemDraftDocument,
-  after: ChemDraftDocument,
-  payload: ChemDraftSelectionClipboardPayload
-): string[] {
-  if (after === before) return [];
-  const notes: string[] = [];
-  for (const object of payload.objects) {
-    if (object.type !== "molecule") continue;
-    const molecule = nativeMoleculeById(before, object.id);
-    const left = nativeMoleculeById(after, object.id);
-    if (!molecule || !left) continue;
-    const chemistryStays = new Set([...chemistryStereoRecords(left), ...chemistryStereoRecords(object)]);
-    const lostChemistry = chemistryStereoRecords(molecule).filter((record) => !chemistryStays.has(record));
-    const centresBefore = new Set(chemistryStereoRecords(molecule).flatMap((record) => stereoRecordAtomId(record) ?? []));
-    // An imported record stays only on a centre the molecule that holds it still reads as stereogenic; a centre that had a
-    // chemistry record before and has none now is not one any more, in what is left and in the copy alike.
-    const stillHeld = (holder: MoleculeObject) => {
-      const centres = new Set(chemistryStereoRecords(holder).flatMap((record) => stereoRecordAtomId(record) ?? []));
-      return importedStereoRecords(holder).filter((record) => {
-        const centre = stereoRecordAtomId(record);
-        return centre === undefined || !centresBefore.has(centre) || centres.has(centre);
-      });
-    };
-    const importedStays = new Set([...stillHeld(left), ...stillHeld(object)]);
-    const lostImported = importedStereoRecords(molecule).filter((record) => !importedStays.has(record));
-    const lost = [...new Set([...lostChemistry, ...lostImported])];
-    if (lost.length > 0) {
-      notes.push(`Cut part of a molecule: its stored stereochemistry (${lost.join(", ")}) is kept by neither the cut part nor what is left; both keep only what is drawn`);
-    }
+function partStereoWarning(
+  document: ChemDraftDocument,
+  payload: ChemDraftSelectionClipboardPayload,
+  objectId: string,
+  mode: "copy" | "cut"
+): string | undefined {
+  const molecule = nativeMoleculeById(document, objectId);
+  const copy = payload.objects.find((object) => object.id === objectId && object.type === "molecule");
+  if (!molecule || copy?.type !== "molecule") return undefined;
+  const realPart = copy.atoms.length < molecule.atoms.length;
+  if (notCarriedStereoRecords(document, payload, objectId).length === 0 && !(realPart && storedSourceMayCarryStereo(molecule))) {
+    return undefined;
   }
-  return notes;
+  return mode === "cut"
+    ? "Cut part of a molecule: its stored stereochemistry is not carried by the cut part, which keeps only what is drawn"
+    : "Copied part of a molecule: its stored stereochemistry stays with the whole molecule; the part keeps only what is drawn";
 }
 
 /**
@@ -546,12 +478,11 @@ export function rotateSelection90(
 ): ChemDraftDocument {
   const scoped = partScopedSelection(document, parts);
   if (scoped.fragments.length === 0) return rotateSelectedDocumentObjects90(document);
-  const pageId = document.pages[0]!.id;
-  let next = document;
-  if (scoped.document.selection.objectIds.length > 0) {
-    const turned = rotateSelectedDocumentObjects90(selectDocumentObjects(document, pageId, scoped.document.selection.objectIds));
-    next = selectDocumentObjects(turned, pageId, document.selection.objectIds);
-  }
+  // The objects selected on their own turn, named outright: the selection (which also holds each part's molecule and
+  // group) is neither read nor rewritten, so a part never turns its group.
+  let next = scoped.document.selection.objectIds.length > 0
+    ? rotateSelectedDocumentObjects90(document, scoped.document.selection.objectIds)
+    : document;
   for (const fragment of scoped.fragments) {
     next = rotateNativeMoleculeParts(next, { ...fragment, kind: "parts" }, 90);
   }
@@ -564,17 +495,20 @@ export function rotateSelection90(
  *
  * Second named exception to the one coverage rule (the first is Clean Up, `selectionCoveredAtomIdsForCleanUp`): when the
  * selection is exactly one atom and nothing else, Flip and Copy As act on the whole molecule, as they did before they were
- * part-scoped. One atom has nothing to turn about itself, and "No selected object" would be untrue.
+ * part-scoped. One atom has nothing to turn about itself, and "No selected object" would be untrue. "Nothing else" is read
+ * on the part-scoped selection (`wholeCoverageSplit`), so the molecule's own enclosing group, which a click on the atom also
+ * selects, is not something else: the molecule is acted on, and its group's other members are not.
  */
 function partsAndWholes(document: ChemDraftDocument, parts: readonly NativeMoleculeSelectionPart[]) {
-  const lone = parts.length === 1 && parts[0]!.kind === "atom" ? parts[0]!.objectId : undefined;
-  if (lone !== undefined && document.selection.objectIds.every((objectId) => objectId === lone)) {
-    return { partial: [] as NativeMoleculeFragmentSelection[], wholeObjectIds: [lone] };
-  }
   const { scoped, whole, partial } = wholeCoverageSplit(document, parts);
+  const selectedOnTheirOwn = scoped.document.selection.objectIds;
+  const only = parts.length === 1 ? parts[0]! : undefined;
+  if (only?.kind === "atom" && selectedOnTheirOwn.length === 0) {
+    return { partial: [] as NativeMoleculeFragmentSelection[], wholeObjectIds: [only.objectId] };
+  }
   return {
     partial: partial.filter((fragment) => fragment.atomIds.length > 0),
-    wholeObjectIds: [...scoped.document.selection.objectIds, ...whole]
+    wholeObjectIds: [...selectedOnTheirOwn, ...whole]
   };
 }
 
@@ -592,12 +526,9 @@ export function flipSelection(
 ): ChemDraftDocument {
   if (parts.length === 0) return flipSelectedDocumentObjects(document, axis);
   const { partial, wholeObjectIds } = partsAndWholes(document, parts);
-  const pageId = document.pages[0]!.id;
-  let next = document;
-  if (wholeObjectIds.length > 0) {
-    const flipped = flipSelectedDocumentObjects(selectDocumentObjects(document, pageId, wholeObjectIds), axis);
-    if (flipped.pages !== document.pages) next = selectDocumentObjects(flipped, pageId, document.selection.objectIds);
-  }
+  // The whole objects are named outright, resolved down to their members and never up to a group: the selection is neither
+  // read nor rewritten.
+  let next = wholeObjectIds.length > 0 ? flipSelectedDocumentObjects(document, axis, wholeObjectIds) : document;
   for (const fragment of partial) next = mirrorNativeMoleculeAtoms(next, fragment, axis);
   return next;
 }
@@ -648,17 +579,29 @@ function mirrorNativeMoleculeAtoms(
   );
 }
 
+/** What Copy As reads a selection as: the drawing to export, the one stereo warning for each fragment, or a refusal. */
+export interface CopyAsSelectionScope {
+  /** The drawing as Copy As reads the selection. Undefined when `refusal` is set. */
+  readonly document?: ChemDraftDocument;
+  /** Said with the copy: a fragment cannot carry what is stored with its molecule (`partStereoWarning`). */
+  readonly warnings: readonly string[];
+  /** Why nothing is copied: a selected part cannot be built as a structure of its own. */
+  readonly refusal?: string;
+}
+
 /**
  * The drawing as Copy As reads a selection with molecule parts, scoped as Copy is: each molecule with parts selected is
  * cut down to what the parts cover, with the marks on those atoms, and arrows that point at what was left out go too.
  * Selected objects stay selected. With no part selected, or parts that cover their molecules entirely, the molecules
- * are untouched.
+ * are untouched. A fragment that cannot be built is refused: it is never replaced by its whole molecule, and a selection
+ * that names nothing never becomes the whole page. A fragment that cannot carry the stereochemistry stored with its molecule
+ * says so, once (`partStereoWarning`, as Copy says it).
  */
 export function copyAsSelectionDocument(
   document: ChemDraftDocument,
   parts: readonly NativeMoleculeSelectionPart[]
-): ChemDraftDocument {
-  if (parts.length === 0) return document;
+): CopyAsSelectionScope {
+  if (parts.length === 0) return { document, warnings: [] };
   const { partial, wholeObjectIds } = partsAndWholes(document, parts);
   const pageId = document.pages[0]!.id;
   const page = document.pages[0]!;
@@ -667,6 +610,14 @@ export function copyAsSelectionDocument(
     ? createSelectionClipboardPayload({ ...document, selection: { ...document.selection, objectIds: [] } }, partial)
     : undefined;
   const copied = new Map((payload?.objects ?? []).map((object) => [object.id, object]));
+  const unbuilt = [...hosts].filter((objectId) => copied.get(objectId)?.type !== "molecule");
+  if (unbuilt.length > 0) {
+    return { warnings: [], refusal: "Copy As refused: the selected part of a molecule cannot be copied as a structure of its own" };
+  }
+  const warnings = payload === undefined ? [] : [...hosts].flatMap((objectId) => {
+    const warning = partStereoWarning(document, payload, objectId, "copy");
+    return warning === undefined ? [] : [warning];
+  });
   const kept = new Map([...hosts].flatMap((objectId) => {
     const molecule = copied.get(objectId);
     return molecule?.type === "molecule"
@@ -679,7 +630,7 @@ export function copyAsSelectionDocument(
     return ids !== undefined && id !== undefined && !ids.has(id);
   };
   const objects = page.objects.flatMap((object): DocumentObject[] => {
-    if (hosts.has(object.id)) return kept.has(object.id) ? [copied.get(object.id)!] : [object];
+    if (hosts.has(object.id)) return [copied.get(object.id)!];
     if (object.type === "electron-mark" && leftOut(object.anchor)) return [];
     if (object.type === "mechanism-arrow" && [object.source, object.target].some(leftOut)) return [];
     if (object.type === "reaction-arrow" && [object.start, object.end].some(leftOut)) return [];
@@ -687,10 +638,15 @@ export function copyAsSelectionDocument(
   });
   const present = new Set(objects.map((object) => object.id));
   const objectIds = [...new Set([...wholeObjectIds, ...hosts])].filter((objectId) => present.has(objectId));
+  // Parts were selected, so an empty selection is not "copy everything": nothing here can be copied.
+  if (objectIds.length === 0) return { warnings: [], refusal: "Copy As refused: the selected part cannot be copied as a structure of its own" };
   return {
-    ...document,
-    pages: [{ ...page, objects }, ...document.pages.slice(1)],
-    selection: { ...document.selection, pageId, objectIds }
+    document: {
+      ...document,
+      pages: [{ ...page, objects }, ...document.pages.slice(1)],
+      selection: { ...document.selection, pageId, objectIds }
+    },
+    warnings
   };
 }
 
