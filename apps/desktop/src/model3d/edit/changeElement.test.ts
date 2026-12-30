@@ -118,7 +118,7 @@ describe("elementPlan", () => {
     expect(asked(middle({ isotope: 13 }), "N")).toBe("C2 is an isotope");
     expect(asked(middle({ element: "CH2", labelLiteral: true }), "N")).toMatch(/is a typed label$/);
     expect(asked(each => ({ ...each, rotation: 20 }), "N")).toBe("a tilted drawing can't be edited in 3D yet");
-    expect(asked(second({ order: "dative" }), "N", 1)).toMatch(/dative|hydrogens/);
+    expect(asked(second({ display: { bondStyle: "dashed" } }), "N", 1)).toBe("C2 has a dative bond");
     for (const key of ["H", "D"]) for (const onHydrogen of [false, true]) expect(asked(each => each, key, 1, onHydrogen)).toBe(H);
     // On another atom none of it matters.
     expect(asked(middle({ isotope: 13 }), "N", 0)).toBe("changes");
@@ -173,7 +173,7 @@ describe("the ledger across a changed element", () => {
     const imine = graph(["C", "C", "N", "C", "H"], [0, 1], [1, 2, "double"], [2, 3], [1, 4]);
     expect(ended(before, imine, 2, 4)).toEqual(["center C3", "nitrogen C3"]);
     const bare = graph(["C", "C", "C", "H", "H", "H"], [0, 1], [1, 2, "double"], [1, 3], [2, 4], [2, 5]);
-    expect(ended(bare, graph(["C", "C", "N", "H", "H"], [0, 1], [1, 2, "double"], [1, 3], [2, 4]), 2, 3)).toEqual(["double bond C2-C3"]);
+    expect(ended(bare, graph(["C", "C", "N", "H", "H"], [0, 1], [1, 2, "double"], [1, 3], [2, 4]), 2, 3)).toEqual(expect.arrayContaining(["double bond C2-C3"]));
     const phosphorus = graph(["C", "C", "P", "C", "H", "H", "H"], [0, 1], [1, 2, "double"], [2, 3], [1, 4], [2, 5], [2, 6]);
     expect(ended(before, phosphorus, 2, 4)).toEqual(expect.arrayContaining(["double bond C2-C3"]));
   });

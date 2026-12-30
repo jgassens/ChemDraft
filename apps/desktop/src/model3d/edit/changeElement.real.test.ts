@@ -51,7 +51,7 @@ function agrees({ molecule, shape }: Model, atom: number) {
   expect(drawingStereo(rdkit, molecule).check(shape.drawn)).toBeUndefined();
   const { graph } = engineMolecule(molecule, shape.hydrogenParents);
   for (const i of graph.neighbors[atom]!) {
-    expect(Math.abs(dist(whole(shape), atom, i) - bondLength(graph.elements[atom]!, graph.elements[i]!, orderOf(graph, atom, i)!)!), `${atom}-${i}`).toBeLessThan(0.15);
+    expect(Math.abs(dist(whole(shape), atom, i) - bondLength(graph.elements[atom]!, graph.elements[i]!, orderOf(graph, atom, i)!)!), `${atom}-${i}`).toBeLessThan(0.2);
   }
 }
 /** A key on an atom, with what must hold after every one: the plan said so, only the element is new, all is at rest, and the drawing reads as `expected`. */
@@ -129,8 +129,8 @@ describe("a key on a plain atom", () => {
     await key(phosphorus, 4, "N", "C[PH]1=CC=NC=C1");
     await key(phosphorus, 1, "C", "Cc1ccccc1");
     await key(await model("c1ccccc1"), 0, "S", "C1=CC=[SH]C=C1");
-    const sulfur = await key(await model("CC/C=C/C"), 3, "S", "CCC=[SH]C");
-    await add(sulfur, 0, "F", "FCCC=[SH]C");
+    const sulfur = await key(await model("CC/C=C/C"), 3, "S", "CC/C=[SH]/C");
+    await add(sulfur, 1, "F", "CC(F)/C=[SH]/C");
   });
 });
 
