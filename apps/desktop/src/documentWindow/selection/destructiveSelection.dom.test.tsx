@@ -407,7 +407,7 @@ describe("Cut of part of a molecule with stored stereo", () => {
     });
   });
 
-  it("an opened file's record of the same R, kept by the copy and by what is left, is not said to be lost", async () => {
+  it("an opened file's record of the same R, kept by the copy and by what is left, does not hide the loss of the chemistry record", async () => {
     const base = stereoMolecule({ wedge: false });
     const imported = applyPatches(base, [{ op: "updateObject", objectId: "m1", changes: { compatibility: { warnings: [],
       unknown: { cdxmlAtomStereochemistryByAtomId: { c: { assignment: "R", cdxmlAtomId: "7" } } } } } }]);
@@ -419,8 +419,10 @@ describe("Cut of part of a molecule with stored stereo", () => {
       const record = (molecule: MoleculeObject) => molecule.compatibility?.unknown.cdxmlAtomStereochemistryByAtomId;
       expect(record(copiedPayload().objects[0]!)).toMatchObject({ c: { assignment: "R" } });
       expect(record(moleculeOf(window.document()))).toMatchObject({ c: { assignment: "R" } });
-      expect(window.status()).not.toMatch(/c:R/);
-      expect(window.status()).not.toMatch(/neither/);
+      // The chemistry record is gone from both, and the stale imported record of a centre that is no longer stereogenic is no
+      // evidence that it is kept: the loss is reported.
+      expect(moleculeOf(window.document()).chemistry?.stereochemistry ?? []).not.toContain("c:R");
+      expect(window.status()).toMatch(/c:R\) is kept by neither the cut part nor what is left/);
     });
   });
 
@@ -611,5 +613,31 @@ describe("Delete of a selected ring", () => {
     } finally {
       await window.unmount();
     }
+  });
+});
+
+describe("The Delete status says what the delete removed, not how many parts were selected", () => {
+  /** Two molecules side by side; the second holds a bond to an atom it does not have, which the part delete refuses to edit. */
+  function withRefusedMolecule(): ChemDraftDocument {
+    const first = drawingOf([atom("a", "C", 200, 300), atom("b", "C", 260, 300), atom("c", "C", 320, 300)], [["b1", "a", "b"], ["b2", "b", "c"]]);
+    const atoms = [atom("x", "C", 500, 300), atom("y", "C", 560, 300)];
+    const bonds: MoleculeBond[] = [{ id: "d1", fromAtomId: "x", toAtomId: "y", order: "single" },
+      { id: "d2", fromAtomId: "y", toAtomId: "missing", order: "single" }];
+    const second: MoleculeObject = { id: "m2", type: "molecule", x: 0, y: 0, width: 1, height: 1, rotation: 0, style: {},
+      structureFormat: "smiles", structure: "", superatoms: [], rGroups: [], atoms, bonds };
+    return selectDocumentObjects(applyPatches(first, [{ op: "addObject", pageId: first.pages[0]!.id, object: second }]), first.pages[0]!.id, []);
+  }
+
+  it("a part the part delete refuses is not a fragment deleted", async () => {
+    const drawing = withRefusedMolecule();
+    await withWindow(drawing, async window => {
+      await clickAtom(window, moleculeOf(drawing), "c", false);
+      await clickAtom(window, moleculeOf(drawing, "m2"), "x");
+      await window.key("Delete");
+      expect(moleculeOf(window.document()).atoms.map(({ id }) => id)).toEqual(["a", "b"]);
+      expect(moleculeOf(window.document(), "m2").atoms.map(({ id }) => id)).toEqual(["x", "y"]);
+      // Two parts were selected and one edit was made: the status counts the edit.
+      expect(window.status()).toBe("Deleted carbon atom");
+    });
   });
 });

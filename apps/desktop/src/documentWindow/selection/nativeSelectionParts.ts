@@ -408,16 +408,15 @@ export function selectionDeleteTargets(
 /** The keys of `compatibility.unknown` that hold an atom's stored R or S as an opened file or a plugin wrote it. */
 const IMPORTED_ATOM_STEREO_KEYS = ["cdxmlAtomStereochemistryByAtomId", "atomStereochemistryByAtomId", "stereochemistryByAtomId"] as const;
 
-/**
- * Every stored stereo record a molecule holds, each named once: the entries of `chemistry.stereochemistry` ("c:R", a bond's
- * E or Z, a count of unspecified centres) and the R or S an opened file or a plugin keeps under an atom id
- * (`compatibility.unknown`), as "<atom id>:R". Both places hold one assignment in a file opened from CDXML, so a record is
- * kept or lost as the molecule holds it in either, not in one only.
- */
-export function storedStereoRecords(molecule: MoleculeObject | undefined): string[] {
-  if (!molecule) return [];
-  const records = new Set<string>(molecule.chemistry?.stereochemistry ?? []);
-  const unknown = molecule.compatibility?.unknown;
+/** The records of `chemistry.stereochemistry` ("c:R", a bond's E or Z, a count of unspecified centres), each once. */
+function chemistryStereoRecords(molecule: MoleculeObject | undefined): string[] {
+  return [...new Set(molecule?.chemistry?.stereochemistry ?? [])];
+}
+
+/** The R or S an opened file or a plugin keeps under an atom id in `compatibility.unknown`, as "<atom id>:R", each once. */
+function importedStereoRecords(molecule: MoleculeObject | undefined): string[] {
+  const records = new Set<string>();
+  const unknown = molecule?.compatibility?.unknown;
   for (const key of IMPORTED_ATOM_STEREO_KEYS) {
     const held = unknown?.[key];
     if (typeof held !== "object" || held === null || Array.isArray(held)) continue;
@@ -427,6 +426,24 @@ export function storedStereoRecords(molecule: MoleculeObject | undefined): strin
     }
   }
   return [...records];
+}
+
+/** The atom id a "<atom id>:R" record names (undefined for a record that names no atom, such as "atom 3 (R)"). */
+function stereoRecordAtomId(record: string): string | undefined {
+  const split = record.lastIndexOf(":");
+  return split > 0 ? record.slice(0, split) : undefined;
+}
+
+/**
+ * Every stored stereo record a molecule holds, each named once: the entries of `chemistry.stereochemistry` and the R or S an
+ * opened file or a plugin keeps under an atom id (`compatibility.unknown`), as "<atom id>:R". A file opened from CDXML holds
+ * one assignment in both places, but they are two records: the chemistry record is the engine's reading of the drawing and the
+ * imported one is the file's statement, so a loss of either is judged on its own (`cutStereoLossNotes`,
+ * `notCarriedStereoRecords`), never by whichever of the two remains.
+ */
+export function storedStereoRecords(molecule: MoleculeObject | undefined): string[] {
+  if (!molecule) return [];
+  return [...new Set([...chemistryStereoRecords(molecule), ...importedStereoRecords(molecule)])];
 }
 
 /**
@@ -459,18 +476,30 @@ export function selectionClipboardContents(
   };
 }
 
-/** The stored stereo records of molecule `objectId` in `document` that its copy in `payload` does not hold. */
+/**
+ * The stored stereo records of molecule `objectId` in `document` that its copy in `payload` does not hold: a chemistry record
+ * the copy's chemistry lacks is not carried whatever imported record the copy holds, and an imported record the copy lacks is not.
+ */
 function notCarriedStereoRecords(document: ChemDraftDocument, payload: ChemDraftSelectionClipboardPayload, objectId: string): string[] {
   const copy = payload.objects.find((object) => object.id === objectId && object.type === "molecule");
-  const carried = new Set(storedStereoRecords(copy?.type === "molecule" ? copy : undefined));
-  return storedStereoRecords(nativeMoleculeById(document, objectId)).filter((record) => !carried.has(record));
+  const copied = copy?.type === "molecule" ? copy : undefined;
+  const molecule = nativeMoleculeById(document, objectId);
+  const chemistryCarried = new Set(chemistryStereoRecords(copied));
+  const importedCarried = new Set(importedStereoRecords(copied));
+  return [...new Set([
+    ...chemistryStereoRecords(molecule).filter((record) => !chemistryCarried.has(record)),
+    ...importedStereoRecords(molecule).filter((record) => !importedCarried.has(record))
+  ])];
 }
 
 /**
  * What a Cut's committed delete (`after`, from `before`) actually lost of the stereo records stored with the molecules it
- * copied a part of: the records `before` held that `after` no longer holds and the copy (`payload`) does not carry either.
- * Counted in both places a record is kept (`storedStereoRecords`). Nothing is said of a record that stayed, or that the
- * copy carries, or of a delete that changed nothing: only a loss the committed edit confirms.
+ * copied a part of. A `chemistry.stereochemistry` record `before` held is lost when `after` no longer holds it and the copy's
+ * chemistry does not carry it either, whatever imported record remains beside it: the imported one is the file's statement,
+ * and it cannot stand in for the engine's record. An imported record (`compatibility.unknown`) is lost when it is gone from
+ * `after` and the copy does not carry it, and also when it stays on a centre whose chemistry record the edit removed: that
+ * centre is no longer stereogenic, so what stays is stale. Nothing is said of a record that stayed, or that the copy carries,
+ * or of a delete that changed nothing: only a loss the committed edit confirms.
  */
 export function cutStereoLossNotes(
   before: ChemDraftDocument,
@@ -484,8 +513,21 @@ export function cutStereoLossNotes(
     const molecule = nativeMoleculeById(before, object.id);
     const left = nativeMoleculeById(after, object.id);
     if (!molecule || !left) continue;
-    const stays = new Set([...storedStereoRecords(left), ...storedStereoRecords(object)]);
-    const lost = storedStereoRecords(molecule).filter((record) => !stays.has(record));
+    const chemistryStays = new Set([...chemistryStereoRecords(left), ...chemistryStereoRecords(object)]);
+    const lostChemistry = chemistryStereoRecords(molecule).filter((record) => !chemistryStays.has(record));
+    const centresBefore = new Set(chemistryStereoRecords(molecule).flatMap((record) => stereoRecordAtomId(record) ?? []));
+    // An imported record stays only on a centre the molecule that holds it still reads as stereogenic; a centre that had a
+    // chemistry record before and has none now is not one any more, in what is left and in the copy alike.
+    const stillHeld = (holder: MoleculeObject) => {
+      const centres = new Set(chemistryStereoRecords(holder).flatMap((record) => stereoRecordAtomId(record) ?? []));
+      return importedStereoRecords(holder).filter((record) => {
+        const centre = stereoRecordAtomId(record);
+        return centre === undefined || !centresBefore.has(centre) || centres.has(centre);
+      });
+    };
+    const importedStays = new Set([...stillHeld(left), ...stillHeld(object)]);
+    const lostImported = importedStereoRecords(molecule).filter((record) => !importedStays.has(record));
+    const lost = [...new Set([...lostChemistry, ...lostImported])];
     if (lost.length > 0) {
       notes.push(`Cut part of a molecule: its stored stereochemistry (${lost.join(", ")}) is kept by neither the cut part nor what is left; both keep only what is drawn`);
     }

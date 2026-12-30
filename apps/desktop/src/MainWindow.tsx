@@ -3332,7 +3332,7 @@ export function MainWindow({
   // commit. The hotkeys are declared far above `updateNativeCanvasHover`, so a direct reference
   // would be a use-before-initialization in the deps array (same reason `invokeCommandRef`
   // exists); the render-body assignment keeps the binding current without a stale closure.
-  const rederiveNativeCanvasHoverRef = useRef<(sourceDocument: ChemDraftDocument, aimed?: LitNativeHover, restingPagePoint?: ClientPoint) => void>(() => undefined);
+  const rederiveNativeCanvasHoverRef = useRef<(sourceDocument: ChemDraftDocument, aimed?: LitNativeHover) => void>(() => undefined);
   // The atom a hover key just acted on, while it stays the target (`updateNativeCanvasHover` sets it). It belongs to the
   // drawing it was set on: another drawing (an edit, undo, redo, a replaced document) never takes it over.
   const hoverAimRef = useRef<{ aimed: LitNativeHover; document: ChemDraftDocument } | undefined>(undefined);
@@ -5862,9 +5862,11 @@ export function MainWindow({
         return;
       }
       const deletedObjectIds = new Set(selectedDeleteTargets.map((part) => part.objectId));
-      const wholeCount = deleteTargets.wholeObjectIds.length;
+      // The status says what the delete removed (`result`), not what was selected: a part the part delete refused, or one an
+      // earlier part already took with it, is not a fragment deleted, nor is a selected object that was not removed.
+      const wholeCount = result.removedWholeObjectIds.length;
       toolbarStyleTargetRef.current = undefined;
-      setActiveEditorObjectId((current) => current && (wholeCount > 0 || deletedObjectIds.has(current)) ? undefined : current);
+      setActiveEditorObjectId((current) => current && (deleteTargets.wholeObjectIds.length > 0 || deletedObjectIds.has(current)) ? undefined : current);
       setActiveTextEditObjectId(undefined);
       setActiveAtomLabelEdit(undefined);
       setHoveredNativeAtom(undefined);
@@ -5878,9 +5880,10 @@ export function MainWindow({
         setStatus(wholeCount === 1 ? "Deleted selected object" : `Deleted ${objectsStatus}`);
         return;
       }
-      const only = selectedDeleteTargets[0]!;
-      const partsStatus = selectedDeleteTargets.length > 1
-        ? `Deleted ${selectedDeleteTargets.length} selected fragments`
+      const applied = result.appliedPartTargets;
+      const only = applied[0]!;
+      const partsStatus = applied.length > 1
+        ? `Deleted ${applied.length} selected fragments`
         : only.kind === "parts"
           ? "Deleted selected molecule fragment"
           : only.kind === "atom" ? deletedAtomStatus(currentDocument, only.objectId, only.atomId)
@@ -19451,12 +19454,7 @@ export function MainWindow({
 
   // Hover-key edits, keyboard history navigation and label continuation all reuse pointermove's
   // hover derivation at the last canvas pointer position, against the updated document.
-  // `restingPagePoint`: the page point the hover was last resolved at, which a tool change (the pointer has not moved) asks
-  // again when no canvas pointer position is on record. The page's own pointer events lit that hover, so the pointer is on
-  // the page; a host that never reports the canvas's rectangle (jsdom) has no canvas position, and the hover is not dropped
-  // for that. A pointer that left the page cleared the hover and this point with it.
-  const rederiveNativeCanvasHoverFromLastPointer = useCallback((sourceDocument: ChemDraftDocument, aimed?: LitNativeHover,
-      restingPagePoint?: ClientPoint) => {
+  const rederiveNativeCanvasHoverFromLastPointer = useCallback((sourceDocument: ChemDraftDocument, aimed?: LitNativeHover) => {
     // Menu history navigation shares the keyboard path's editor and gesture guards.
     if (activeAtomLabelEditRef.current || activeTextEditObjectIdRef.current ||
         isSnapshotSessionActive() || disarmedGesturePointerIdsRef.current.size > 0 ||
@@ -19479,7 +19477,7 @@ export function MainWindow({
     // or put a bond under it, and the pointer has not moved: that atom stays the target of the next key, and stays lit,
     // until the pointer moves, the tool changes or the atom is gone, whatever the pointer hits now (`updateNativeCanvasHover`
     // decides). If the atom is gone, nothing is the target and nothing is lit.
-    updateNativeCanvasHover(sourceDocument, clientPoint ? pagePointFromClientPoint(clientPoint) : restingPagePoint, eventTarget, aimed);
+    updateNativeCanvasHover(sourceDocument, clientPoint ? pagePointFromClientPoint(clientPoint) : undefined, eventTarget, aimed);
   }, [isSnapshotSessionActive, pagePointFromClientPoint, updateNativeCanvasHover]);
   rederiveNativeCanvasHoverRef.current = rederiveNativeCanvasHoverFromLastPointer;
 
@@ -19503,8 +19501,7 @@ export function MainWindow({
     const aimed = !toolChanged && kept?.document === documentRef.current ? kept.aimed : undefined;
     if (kept && !aimed) hoverAimRef.current = undefined;
     if (!pointerToolFamily(tool) && !toolChanged && !cameraChanged && !replaced) return;
-    rederiveNativeCanvasHoverRef.current(documentRef.current, aimed,
-      toolChanged && !cameraChanged && !replaced ? hoverPagePointRef.current : undefined);
+    rederiveNativeCanvasHoverRef.current(documentRef.current, aimed);
   }, [hoveredPageObjects, documentHistory.past, activeToolState.activeCommandId, viewport.scale, viewport.translateX, viewport.translateY]);
 
   // Scrolling moves the page under a resting pointer as a zoom does: the canvas region's ref callback (`attachCanvasRegion`)

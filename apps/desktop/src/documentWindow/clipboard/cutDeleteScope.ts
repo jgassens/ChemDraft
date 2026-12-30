@@ -133,13 +133,12 @@ export function cutDeleteFromCopiedDrawing(
   }
   if (copiedEffect.outsideObjects.length !== liveEffect.outsideObjects.length
     || copiedEffect.outsideObjects.some((entry, index) => entry !== liveEffect.outsideObjects[index])) return undefined;
-  const { kind } = liveDelete.next;
-  if (liveDelete.next.document === onCopiedPage) return { document: live, kind };
+  if (liveDelete.next.document === onCopiedPage) return { ...liveDelete.next, document: live };
   if (onCopiedPage === live) return liveDelete.next;
   // Put back the selection the user moved to: its objects, on its page, that the delete left in place.
   const selectedPage = liveDelete.next.document.pages.find(page => page.id === livePageId);
   const surviving = new Set(selectedPage?.objects.map(object => object.id));
-  return { kind, document: applyPatches(liveDelete.next.document, [{
+  return { ...liveDelete.next, document: applyPatches(liveDelete.next.document, [{
     op: "setSelection", pageId: livePageId, objectIds: live.selection.objectIds.filter(id => surviving.has(id))
   }], { now: phase4Timestamp }) };
 }

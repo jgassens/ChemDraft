@@ -10000,6 +10000,10 @@ export type DocumentSelectionDeleteKind = "none" | "atom-label" | "parts" | "obj
 export interface DocumentSelectionDeleteResult {
   readonly document: ChemDraftDocument;
   readonly kind: DocumentSelectionDeleteKind;
+  /** The objects selected whole (`targets.wholeObjectIds`) that the delete actually removed. */
+  readonly removedWholeObjectIds: readonly string[];
+  /** The part targets whose delete was applied, in order: not one the part delete refused, nor one on a molecule that went whole. */
+  readonly appliedPartTargets: readonly NativeSelectionDeletePartTarget[];
 }
 
 /**
@@ -10028,18 +10032,20 @@ export function deleteDocumentSelection(
   if (lone?.kind === "atom") {
     const cleared = applyNativeAtomLabelClearTarget(document,
       { objectId: lone.objectId, kind: "atom", atomId: lone.atomId, distanceToPointer: 0 }, pageId);
-    if (cleared !== document) return { document: cleared, kind: "atom-label" };
+    if (cleared !== document) return { document: cleared, kind: "atom-label", removedWholeObjectIds: [], appliedPartTargets: [] };
   }
   const wholeRemovals = selectedObjectRemovalPatches(document, wholeObjectIds);
   const removedIds = new Set(wholeRemovals.map(patch => patch.objectId));
   const parts = applyPartDeletePatches(document, partTargets, pageId, removedIds);
   const partPatches = parts.patches, touched = parts.touchedObjectIds, partsApplied = parts.document;
-  if (!wholeRemovals.length && !partPatches.length) return { document, kind: "none" };
+  if (!wholeRemovals.length && !partPatches.length) return { document, kind: "none", removedWholeObjectIds: [], appliedPartTargets: [] };
   const after = !wholeRemovals.length ? partsApplied
     : applyPatches(document, [...wholeRemovals, ...partPatches], { now: phase4Timestamp });
   return {
     document: withOwnedElectronMarksRemoved(document, after, [...removedIds, ...touched], pageId),
-    kind: partPatches.length ? "parts" : "objects"
+    kind: partPatches.length ? "parts" : "objects",
+    removedWholeObjectIds: wholeObjectIds.filter(id => removedIds.has(id)),
+    appliedPartTargets: parts.appliedTargets
   };
 }
 
@@ -13008,10 +13014,11 @@ function applyPartDeletePatches(
   targets: readonly NativeSelectionDeletePartTarget[],
   pageId?: string,
   skipObjectIds: ReadonlySet<string> = new Set()
-): { document: ChemDraftDocument; patches: DocumentPatch[]; touchedObjectIds: string[] } {
+): { document: ChemDraftDocument; patches: DocumentPatch[]; touchedObjectIds: string[]; appliedTargets: NativeSelectionDeletePartTarget[] } {
   let after = document;
   const patches: DocumentPatch[] = [];
   const touchedObjectIds: string[] = [];
+  const appliedTargets: NativeSelectionDeletePartTarget[] = [];
   for (const target of targets) {
     if (skipObjectIds.has(target.objectId)) continue;
     const patch = nativeMoleculePartDeletePatch(after, target, pageId);
@@ -13019,8 +13026,9 @@ function applyPartDeletePatches(
     after = applyPatch(after, patch, { now: phase4Timestamp });
     patches.push(patch);
     touchedObjectIds.push(target.objectId);
+    appliedTargets.push(target);
   }
-  return { document: after, patches, touchedObjectIds };
+  return { document: after, patches, touchedObjectIds, appliedTargets };
 }
 
 /** The patch that deletes `target` from its molecule on page `pageId` (default: the first page), or undefined when it changes nothing. */
