@@ -21,7 +21,7 @@ export interface OrderStart {
 }
 
 /** The direction of `v` across `axis` (a unit vector); undefined where they are nearly in line. */
-function across(v: Vec3, axis: Vec3): Vec3 | undefined {
+export function across(v: Vec3, axis: Vec3): Vec3 | undefined {
   const off = add(v, axis, -dot(v, axis));
   return norm(off) < 0.1 * (norm(v) || 1) ? undefined : unit(off);
 }
@@ -118,7 +118,7 @@ function* choices(own: readonly number[], count: number): Generator<number[]> {
 }
 
 /** The hydrogens of `own` that come nearest to `places`, one for each, and how far they are, squared and summed. */
-function nearest(full: Float64Array, own: readonly number[], places: readonly Vec3[]): { chosen: number[]; cost: number } {
+export function nearest(full: Float64Array, own: readonly number[], places: readonly Vec3[]): { chosen: number[]; cost: number } {
   let best = { chosen: own.slice(0, places.length), cost: Infinity };
   for (const chosen of choices(own, places.length)) {
     const cost = chosen.reduce((sum, h, k) => sum + norm(sub(at(full, h), places[k]!)) ** 2, 0);
@@ -141,12 +141,9 @@ export interface OrderShapeInput {
   right: readonly number[];
 }
 
-const inRing = ({ graph, a, b }: OrderShapeInput) => ringThrough(graph, a, b).length > 0;
-
-/** The smaller side moved along the bond to the new order's length; in a ring, nothing: the engine shortens it. */
-function slid(input: OrderShapeInput): { full: Float64Array; moving: number[] } {
-  const { graph, full, a, b, order } = input;
-  if (inRing(input)) return { full: full.slice(), moving: [] };
+/** The smaller side moved along the bond `a`-`b` to the length its order has between the two elements; in a ring, nothing: the engine shortens it. */
+export function slid({ graph, full, a, b, order }: { graph: EditGraph; full: Float64Array; a: number; b: number; order: string }): { full: Float64Array; moving: number[] } {
+  if (ringThrough(graph, a, b).length) return { full: full.slice(), moving: [] };
   const [sideA, sideB] = [sideOf(graph, a, b), sideOf(graph, b, a)];
   const moving = sideA.length < sideB.length ? sideA : sideB;
   const length = bondLength(graph.elements[a]!, graph.elements[b]!, order);
@@ -250,18 +247,25 @@ export function raisedShape(input: OrderShapeInput, lines: number, side: SideSig
   const best = tries.reduce((x, y) => cost(y) < cost(x) - 1e-9 ? y : x);
   const stays = new Map(best.flatMap(({ chosen, spots }) => chosen.map((h, k) => [h, spots[k]!] as const)));
   const gone = [a, b].flatMap(end => own(end).filter(h => !stays.has(h)).map(h => h - n)).sort((i, j) => i - j);
-  return assembled(input, full, stays, gone, []);
+  return assembled({ graph, drawnCount: n, ends: [a, b] }, full, stays, gone, []);
 }
+
+/** The atoms of the graph whose hydrogens an edit changes. */
+interface Ends { graph: EditGraph; drawnCount: number; ends: readonly number[] }
 
 /**
  * Going down by `lines`: each end gets that many hydrogens back. `placed`: for each end the places of all its
  * hydrogens (RDKit's, or `openPlaces`); those it has take the nearest ones, the new ones the rest.
  */
-export function loweredShape(input: OrderShapeInput, full: Float64Array, placed: readonly [readonly Vec3[], readonly Vec3[]]): OrderStart {
-  const { graph, drawnCount: n, a, b } = input;
+export const loweredShape = ({ graph, drawnCount, a, b }: OrderShapeInput, full: Float64Array, placed: readonly [readonly Vec3[], readonly Vec3[]]) =>
+  filledShape({ graph, drawnCount, ends: [a, b] }, full, placed);
+
+/** `full` with every place of `placed`, a list for each of the ends, taken by a hydrogen: the ones there take the nearest, new ones the rest. */
+export function filledShape(input: Ends, full: Float64Array, placed: readonly (readonly Vec3[])[]): OrderStart {
+  const { graph, drawnCount: n, ends } = input;
   const stays = new Map<number, Vec3>();
   const fresh: { parent: number; place: Vec3 }[] = [];
-  for (const [k, end] of [a, b].entries()) {
+  for (const [k, end] of ends.entries()) {
     const own = graph.neighbors[end]!.filter(i => i >= n).sort((i, j) => i - j);
     let best: { taken: number[]; cost: number } = { taken: own.map((_, i) => i), cost: Infinity };
     for (const taken of choices(placed[k]!.map((_, i) => i), own.length)) {
@@ -290,13 +294,14 @@ export function staggered(full: Float64Array, end: number, other: number, places
 /** The slid shape the new hydrogens of a lowered bond are placed on. */
 export const loweredHeavy = (input: OrderShapeInput) => slid(input).full;
 
-function assembled({ graph, drawnCount: n, a, b }: OrderShapeInput, full: Float64Array, stays: ReadonlyMap<number, Vec3>, gone: number[],
+/** The start shape: the hydrogens of the ends that stay at `stays`, without the ones in `gone` (added ones, by index), and the new ones. */
+export function assembled({ graph, drawnCount: n, ends }: Ends, full: Float64Array, stays: ReadonlyMap<number, Vec3>, gone: number[],
   fresh: { parent: number; place: Vec3 }[]): OrderStart {
   const kept = graph.elements.slice(n).flatMap((_, h) => gone.includes(h) ? [] : [h]);
   const parentOf = (h: number) => graph.neighbors[n + h]![0]!;
   return {
     drawn: full.slice(0, 3 * n), gone,
-    hydrogens: [...kept.map(h => [a, b].includes(parentOf(h)) ? stays.get(n + h)! : at(full, n + h)), ...fresh.map(({ place }) => place)],
+    hydrogens: [...kept.map(h => ends.includes(parentOf(h)) ? stays.get(n + h)! : at(full, n + h)), ...fresh.map(({ place }) => place)],
     parents: [...kept.map(parentOf), ...fresh.map(({ parent }) => parent)]
   };
 }
@@ -321,9 +326,9 @@ export function hydrogensApart(graph: EditGraph, drawnCount: number, full: Float
 
 /**
  * Without RDKit's: `count` places for hydrogens on `end` beside its drawn neighbors, flat (two in a plane) or
- * tetrahedral. `across`: the way out, where it is known better.
+ * tetrahedral. `across`: the way out, where it is known better; `length`: how far out.
  */
-export function openPlaces(full: Float64Array, end: number, heavy: readonly number[], count: number, flat: boolean, across?: Vec3): Vec3[] {
+export function openPlaces(full: Float64Array, end: number, heavy: readonly number[], count: number, flat: boolean, across?: Vec3, length = 1.09): Vec3[] {
   const rays = heavy.map(i => unit(sub(at(full, i), at(full, end))));
   const out = unit(rays.reduce<Vec3>((sum, ray) => sub(sum, ray), [0, 0, 0]));
   const some = (axis: Vec3) => unit(cross(axis, Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
@@ -338,5 +343,5 @@ export function openPlaces(full: Float64Array, end: number, heavy: readonly numb
     : rays.length === 2 ? [1, -1].map(k => add(add([0, 0, 0], lead, Math.sqrt(1 / 3)), side, k * Math.sqrt(2 / 3)))
     : flat ? [1, -1].map(k => add(add([0, 0, 0], lead, 0.5), side, k * Math.sqrt(0.75)))
     : [0, 1, 2].map(k => round(0, Math.acos(1 / 3), k));
-  return directions.slice(0, count).map(direction => add(at(full, end), direction, 1.09));
+  return directions.slice(0, count).map(direction => add(at(full, end), direction, length));
 }
