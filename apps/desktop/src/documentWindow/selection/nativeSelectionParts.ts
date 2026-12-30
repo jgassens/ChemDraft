@@ -607,11 +607,12 @@ function mirrorNativeMoleculeAtoms(
   const center = nativeMoleculePartRotationPivot(molecule, target) ??
     { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
   const mirrored = new Set(fragment.atomIds);
+  // A stored `rotation` turns the drawing about the frame centre: keep it, or every unselected atom moves on screen.
   const moved = normalizeNativeMoleculeGeometry({
     ...molecule,
     atoms: molecule.atoms.map((atom) => !mirrored.has(atom.id) ? atom
       : axis === "horizontal" ? { ...atom, x: 2 * center.x - atom.x } : { ...atom, y: 2 * center.y - atom.y })
-  });
+  }, molecule.rotation !== 0);
   if (moved.atoms.every((atom, index) => atom.x === molecule.atoms[index]!.x && atom.y === molecule.atoms[index]!.y)) {
     return document;
   }

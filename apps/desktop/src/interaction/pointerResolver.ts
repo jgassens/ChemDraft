@@ -18,7 +18,7 @@ import { STORED_MODEL_HIT_SCREEN_PX, moleculeDrawingHidden, storedModelAtPoint }
 import {
   atomLabelAtPoint, inverseTransformPointForObject, nativeAtomLabelPressBoxes, nativePointOnDrawnBondInk, nativePointOnDrawnBondLine
 } from "@chemdraft/layout-engine";
-import { nativeAtomHitRadiusPx, nativeLabelPressTarget } from "../documentWorkflow";
+import { nativeAtomHitRadiusPx, nativeBondKeepsMiddleAt, nativeLabelPressTarget, nativeMoleculeAsPainted } from "../documentWorkflow";
 import { findDocumentObject, isNativeMoleculeGraph } from "../documentWindow/documentLookup";
 import { nativeMoleculeRingSelectionFromPointerTarget } from "../documentWindow/selection/nativeSelectionParts";
 import type { NativeMoleculeRingSelectionPart } from "../documentWindow/types/selectionTypes";
@@ -111,7 +111,7 @@ export function pageCanReachPart(
   const molecule = findDocumentObject(document, part.objectId);
   if (molecule?.type !== "molecule") return false;
   const bond = molecule.bonds.find((candidate) => candidate.id === part.bondId);
-  return bond !== undefined && nativeAtomLabelPressBoxes(molecule).labels
+  return bond !== undefined && nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule)).labels
     .some(({ atomId }) => atomId === bond.fromAtomId || atomId === bond.toAtomId);
 }
 
@@ -148,8 +148,10 @@ function pointerCandidates(
   const byLabel = onDash ? undefined : nativeLabelPressTarget(page, point, geometric, modelSlack);
   // A bond only near the point is no catcher's: on blank paper (the browser delivers the event to no catcher of a
   // molecule) a bond has the point only where its own drawn line does. Beside a label the catcher is as short as the line
-  // that shows, so a bond within the hit radius of the line but off it must not light or take the press.
-  const hit = onDash ?? (deliveredToBarePage(element) && !onDrawnLine(document, point, geometric) ? undefined : geometric);
+  // that shows, so a bond within the hit radius of the line but off it must not light or take the press. The middle of a
+  // bond between two labelled atoms is the bond's even where no ink is (`nativeBondKeepsMiddleAt`).
+  const hit = onDash ?? (deliveredToBarePage(element) && !onDrawnLine(document, point, geometric) &&
+    !(geometric?.kind === "bond" && nativeBondKeepsMiddleAt(page, geometric, point)) ? undefined : geometric);
 
   // On a mark's grab area a part counts only when it is nearer than the mark; a label's letters always do.
   const markDistance = grabArea && owner
@@ -188,9 +190,11 @@ function onDrawnLine(document: ChemDraftDocument, point: Point, target: Interact
   if (target?.kind !== "bond") return true;
   const molecule = findDocumentObject(document, target.objectId);
   return molecule?.type !== "molecule" ||
-    nativePointOnDrawnBondInk(molecule, target.bondId, inverseTransformPointForObject(molecule, point));
+    nativePointOnDrawnBondInk(nativeMoleculeAsPainted(molecule), target.bondId, inverseTransformPointForObject(molecule, point));
 }
 
+// The label and bond-line checks below measure the molecule as painted (`nativeMoleculeAsPainted`: a handwriting label font that has
+// not loaded is drawn in its sans fallback), as the label press lookup does.
 const hydrogenBondMolecules = new WeakMap<MoleculeObject, boolean>();
 
 /** Whether the molecule draws a hydrogen bond (kept per molecule object, which is immutable). */
@@ -222,8 +226,8 @@ function hydrogenBondLineOverAtom(
   // A stored `rotation`, which only very old files have, is left to the atom, as labels leave it.
   if (molecule?.type !== "molecule" || molecule.rotation !== 0 ||
     molecule.bonds.find((bond) => bond.id === under.bondId)?.order !== "hydrogen" ||
-    !nativePointOnDrawnBondLine(molecule, under.bondId, point)) return undefined;
+    !nativePointOnDrawnBondLine(nativeMoleculeAsPainted(molecule), under.bondId, point)) return undefined;
   const onLetter = objects.some((object) => object.type === "molecule" && object.rotation === 0 &&
-    !moleculeDrawingHidden(object) && atomLabelAtPoint(nativeAtomLabelPressBoxes(object), point)?.drawn);
+    !moleculeDrawingHidden(object) && atomLabelAtPoint(nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(object)), point)?.drawn);
   return onLetter ? undefined : under;
 }

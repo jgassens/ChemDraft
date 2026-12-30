@@ -199,3 +199,52 @@ describe("a pointer the browser delivers to the bare page", () => {
     });
   });
 });
+
+describe("the middle of a bond between two labelled atoms, on the bare page", () => {
+  const page = () => document.createElement("div");
+  // N-B at the default bond length: the labels leave next to none of the bond bare. With jsdom metrics the middle is
+  // on ink, so only x=316 and 316.5 exercise the rule (a point on the bond but under no catcher and under no letter).
+  const nitrogenBoron = (): ChemDraftDocument => {
+    const base = metalLigand.build();
+    return { ...base, pages: [{ ...base.pages[0]!, objects: base.pages[0]!.objects.map(object => object.type !== "molecule" ? object : {
+      ...object,
+      atoms: [{ id: "n", element: "N", x: 300, y: 300, formalCharge: 0 }, { id: "b", element: "B", x: 328, y: 300, formalCharge: 0 }],
+      bonds: [{ id: "nb", fromAtomId: "n", toAtomId: "b", order: "single" as const }]
+    }) }] };
+  };
+
+  describe.each(families)("%s", tool => {
+    it("belongs to the bond, which is what lights and what a press acts on", () => {
+      const drawing = nitrogenBoron();
+      for (const x of [311.5, 312, 314, 316, 316.5]) {
+        const target = at(drawing, x, 300, { tool, surface: page() });
+        expect(named(target)).toBe("bond nb");
+        expect(pageCanReachPart(drawing, target)).toBe(true);
+      }
+    });
+
+    it("still belongs to the atom within its circle, and to nothing a few pixels off the middle's reach", () => {
+      const drawing = nitrogenBoron();
+      expect(named(at(drawing, 304, 300, { tool, surface: page() }))).toBe("atom n");
+      expect(named(at(drawing, 314, 290, { tool, surface: page() }))).toBe("blank");
+    });
+  });
+});
+
+describe("a handwriting label font that has not loaded", () => {
+  // Two hydrogen-bonded oxygens drawn in Patrick Hand 12 px. The face is not loaded here (no font set in jsdom), so the canvas
+  // paints the labels in the sans fallback, and the label and the bond line are measured in that face (`nativeMoleculeAsPainted`).
+  const o = (id: string, x: number) => ({ id, element: "O", x, y: 300, formalCharge: 0 });
+  const bonded = (): ChemDraftDocument => {
+    const base = metalLigand.build();
+    return { ...base, pages: [{ ...base.pages[0]!, objects: base.pages[0]!.objects.map(object => object.type !== "molecule" ? object : {
+      ...object, atoms: [o("o1", 300), o("o2", 322)], bonds: [{ id: "h1", fromAtomId: "o1", toAtomId: "o2", order: "hydrogen" as const }],
+      style: { ...object.style, atomLabelFontFamily: "Patrick Hand", atomLabelFontSize: 12 }
+    }) }] };
+  };
+
+  it.each(families)("%s takes the atom under the painted letter, not the hydrogen bond line beside it", tool => {
+    // The painted (sans) letter of the first O reaches 305.8; in the stored face it ends at 303.5, and the line shows from 305.7.
+    expect(named(at(bonded(), 305.75, 300, { tool }))).toBe("atom o1");
+  });
+});

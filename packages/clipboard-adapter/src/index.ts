@@ -1020,6 +1020,8 @@ interface MolfilePasteAtomRow {
   element: string;
   z?: number;
   mapped: boolean;
+  /** Set only when the record names an isotope (mass difference column, `M  ISO`, or V3000 `MASS=`). */
+  isotope?: true;
 }
 
 interface MolfilePasteBondRow {
@@ -1068,11 +1070,18 @@ function readV2000PasteTable(lines: string[]): MolfilePasteTable {
   const bondLines = records.slice(atomCount, atomCount + bondCount);
   const properties = records.slice(atomCount + bondCount);
   const misplacedBondRows = atomLines.map(line => !isV2000AtomLine(line) && isV2000BondLine(line));
+  const isotopeAtoms = new Set<number>();
+  for (const line of properties) {
+    const match = /^M {2}ISO\s+\d+((?:\s+[+-]?\d+)+)\s*$/.exec(line);
+    const fields = match?.[1]!.trim().split(/\s+/).map(Number) ?? [];
+    for (let at = 0; at + 1 < fields.length; at += 2) isotopeAtoms.add(fields[at]!);
+  }
   const atoms = atomLines.map((line, index) => {
-    const { element, depthField } = parseV2000AtomLine(line);
+    const { element, depthField, massDifference } = parseV2000AtomLine(line);
     return {
       number: index + 1,
       element,
+      ...(massDifference !== 0 || isotopeAtoms.has(index + 1) ? { isotope: true as const } : {}),
       z: misplacedBondRows[index] ? undefined : readMolfileDepth(depthField),
       mapped: nonzeroMolfileField(line.length >= 34 ? line.slice(60, 63) : line.trim().split(/\s+/)[13])
     };
@@ -1183,6 +1192,7 @@ function readV3000PasteTable(lines: string[]): MolfilePasteTable {
       const [x, y, z, map, ...properties] = fields;
       atoms.push({ number: Number(id), element: (quoted?.type ?? type ?? "").trim(),
         z: readMolfileDepth(v3000DepthField(z, map)),
+        ...(properties.some(field => /^MASS=/.test(field)) ? { isotope: true as const } : {}),
         mapped: nonzeroMolfileField(map) || nonzeroMolfileField(/\bAAMAP\s*=\s*([+-]?\d+)/i.exec(quoted?.rest ?? line)?.[1]) });
       if (!match || (!quoted && type?.startsWith('"')) || !/^\d+$/.test(id ?? "") ||
         ![x, y].every(field => field !== undefined && field !== "" && Number.isFinite(Number(field))) ||

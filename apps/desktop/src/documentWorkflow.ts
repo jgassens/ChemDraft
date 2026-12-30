@@ -12604,7 +12604,7 @@ function nativePageBond(page: NativePageObjects, target: NativeMoleculeDeleteTar
  * caller asks only for a point on a drawn letter, which is then the letter's. Its dashes stay the bond's wherever no letter
  * is (`nativeLabelPressTarget`).
  */
-function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
+export function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
   const bond = nativePageBond(page, target);
   const molecule = page.objects.find((object) => object.id === target?.objectId);
   if (!bond || molecule?.type !== "molecule" || distance(point, bond.middle) > bondMiddleRadius) return false;
@@ -12807,7 +12807,7 @@ const nativeMoleculeCanvasFontFallbacks = new WeakMap<MoleculeObject, MoleculeOb
  * label in its sans fallback (`canvasFontFallback`) until the bundled face has loaded, and for good if it never
  * does, so a sign laid out in the stored face would sit somewhere other than the painted one.
  */
-function nativeMoleculeAsPainted(molecule: MoleculeObject): MoleculeObject {
+export function nativeMoleculeAsPainted(molecule: MoleculeObject): MoleculeObject {
   let fallback = nativeMoleculeCanvasFontFallbacks.get(molecule);
   if (!fallback) {
     fallback = nativeMoleculeCanvasFontFallback(molecule);
@@ -17462,12 +17462,13 @@ export function rotateNativeMoleculeParts(
 
   const center = nativeMoleculePartRotationPivot(molecule, target) ?? objectCenter(bounds);
   const angleRadians = angleDegrees * Math.PI / 180;
+  // The frame centre is the pivot a stored `rotation` turns the drawing about: keep it, or every unselected atom moves on screen.
   const rotated = refreshNativeCyclicDoubleBondSides(molecule, normalizeNativeMoleculeGeometry({
     ...molecule,
     atoms: molecule.atoms.map((atom) => targetAtomIds.has(atom.id)
       ? { ...atom, ...rotatePointAround(atom, center, angleRadians) }
       : atom)
-  }));
+  }, molecule.rotation !== 0));
 
   return applyPatch(
     document,

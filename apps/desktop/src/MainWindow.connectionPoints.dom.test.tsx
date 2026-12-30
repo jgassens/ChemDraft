@@ -476,10 +476,15 @@ it("keeps the redone markers selected through redo of a later whole-object edit,
   expect(nativeSelection()).toEqual([markerId, ...otherAtomIds]);
   const ring = drawn().atoms.filter(atom => atom.id !== markerId);
   const other = drawnOther();
+  expect(present().selection.objectIds).toContain(otherMolecule.id);
   await menu("edit.forwardDeleteHoveredNativeTarget");
   // Delete acts on the selected marker first (its label), never on the ring.
   expect(drawn().atoms.filter(atom => atom.id !== markerId)).toEqual(ring);
   expect(drawn().atoms.find(atom => atom.id === markerId)?.element).not.toBe("X");
+  // The other molecule is selected whole beside the marker: a mixed selection removes its parts and its selected
+  // objects (`deleteDocumentSelection`), so it goes, and one Undo brings it back exactly.
+  expect(drawnOther()).toBeUndefined();
+  await menu("edit.undo");
   expect(drawnOther()).toEqual(other);
 });
 
@@ -494,8 +499,12 @@ it("keeps a live atom selection through redo of a whole-object edit with no mark
   expect(present()).toEqual(after);
   expect(nativeSelection()).toEqual(["a", ...otherAtomIds]);
   const other = drawnOther();
+  expect(present().selection.objectIds).toContain(otherMolecule.id);
   await menu("edit.forwardDeleteHoveredNativeTarget");
   expect(drawn().atoms.map(atom => atom.id)).toEqual([..."bcdef"]);
+  // The selected atom and the other molecule, selected whole, are a mixed selection: both go (`deleteDocumentSelection`).
+  expect(drawnOther()).toBeUndefined();
+  await menu("edit.undo");
   expect(drawnOther()).toEqual(other);
 });
 
@@ -521,10 +530,15 @@ it("marks, nudges the marker with another molecule added to the selection, undoe
   expect(present().selection.objectIds).toEqual([source.id, otherMolecule.id]);
   expect(nativeSelection()).toEqual([markerId, ...otherAtomIds]);
   const other = drawnOther();
+  expect(present().selection.objectIds).toContain(otherMolecule.id);
   await menu("edit.forwardDeleteHoveredNativeTarget");
   // Delete takes the selected marker's label first; no ring atom changes.
   expect(drawn().atoms.filter(atom => atom.id !== markerId)).toEqual(ring);
   expect(drawn().atoms.find(atom => atom.id === markerId)?.element).not.toBe("X");
+  // The other molecule is selected whole beside the marker: a mixed selection removes its parts and its selected
+  // objects (`deleteDocumentSelection`), so it goes, and one Undo brings it back exactly.
+  expect(drawnOther()).toBeUndefined();
+  await menu("edit.undo");
   expect(drawnOther()).toEqual(other);
 });
 

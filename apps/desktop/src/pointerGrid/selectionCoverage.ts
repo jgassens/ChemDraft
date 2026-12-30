@@ -113,7 +113,7 @@ export const SELECTION_VARIANTS: readonly SelectionVariant[] = [
       await click(window, atomPoint(second!, "a2"), true);
     },
     dragFrom: ([first]) => atomPoint(first!, "a1"),
-    handleOn: { objectId: "m1", pivotAtomId: "a3" }
+    handleOn: { objectId: "m1", pivotAtomId: "a2" }
   }
 ];
 
@@ -136,6 +136,19 @@ export function selectionItems(window: MountedWindow): string[] {
 }
 
 const sorted = (values: Iterable<string>) => [...new Set(values)].sort();
+
+/** The whole selection: `selectionItems` (the snapshot holds only the last molecule's part, so a change to an earlier
+ * molecule's part would not show there) and, per molecule, the atoms and bonds lit as selected. */
+export function selectionSignature(window: MountedWindow): string[] {
+  const molecules = moleculesOf(window.document());
+  const several = molecules.length > 1;
+  const lit = molecules.flatMap(molecule => {
+    const scope = several ? `[data-object-chrome="${molecule.id}"] ` : "";
+    const ids = (attribute: string) => [...window.container.querySelectorAll(`${scope}[${attribute}]`)].map(element => element.getAttribute(attribute)!);
+    return [...ids("data-selected-atom-id").map(id => `lit ${molecule.id}:atom ${id}`), ...ids("data-selected-bond-id").map(id => `lit ${molecule.id}:bond ${id}`)];
+  });
+  return sorted([...selectionItems(window), ...lit]);
+}
 
 /** An atom or bond as the records name it: plain in a drawing of one molecule, `<molecule>:<id>` in a drawing of several. */
 const named = (document: ChemDraftDocument, molecule: { id: string }, id: string) =>
@@ -282,6 +295,7 @@ export async function recordSelectionCoverage(capture: ClipboardCapture): Promis
         await window.mount(document, "tool.select");
         await variant.select(window, moleculesOf(window.document()));
         const selected = selectionItems(window);
+        const signature = selectionSignature(window);
         const record: SelectionRecord = { section: "selection", drawing: variant.drawing, tool: "tool.select", point: `${variant.name} | ${measure}`, selected };
         const before = window.document();
         const first = moleculesOf(before)[0]!;
@@ -325,7 +339,7 @@ export async function recordSelectionCoverage(capture: ClipboardCapture): Promis
           if (unobservable) {
             record.deleted = unobservable;
           } else {
-            record.selectionKept = isDeepStrictEqual(selectionItems(window), selected);
+            record.selectionKept = isDeepStrictEqual(selectionSignature(window), signature);
             await window.key("Delete");
             record.deleted = removedAtoms(before, window.document().pages[0]!.objects);
             record.deletedBonds = removedBonds(before, window.document().pages[0]!.objects);

@@ -1781,6 +1781,20 @@ function clearTableDraftRecoveryWarnings(report: OpenWarningsReport | undefined)
 }
 const VibeCodeGuideForm = lazy(() => import("./dialogs/VibeCodeGuideForm").then(module => ({ default: module.VibeCodeGuideForm })));
 const StructureTemplatePicker = lazy(() => import("./dialogs/StructureTemplatePicker").then(module => ({ default: module.StructureTemplatePicker })));
+/** How far the parts moved between two documents, in page terms: the drawn shift of the atom that moved most (the others stay or move alike). */
+function partDrawnShift(before: ChemDraftDocument, after: ChemDraftDocument, objectId: string): { x: number; y: number } {
+  const was = findDocumentObject(before, objectId), now = findDocumentObject(after, objectId);
+  let shift = { x: 0, y: 0 };
+  if (was?.type !== "molecule" || now?.type !== "molecule") return shift;
+  for (const atom of was.atoms) {
+    const next = now.atoms.find(candidate => candidate.id === atom.id);
+    if (!next) continue;
+    const from = transformPointForObject(was, atom), to = transformPointForObject(now, next);
+    const moved = { x: to.x - from.x, y: to.y - from.y };
+    if (Math.hypot(moved.x, moved.y) > Math.hypot(shift.x, shift.y)) shift = moved;
+  }
+  return shift;
+}
 /** Starts in the background for the document webview under the existing probe gate. */
 export function startMainWindowPerfProbe(): void {
   perfHook(() => startPerfProbe(CURRENT_BUILD_STAMP));
@@ -21042,8 +21056,16 @@ export function MainWindow({
     const moved = moveNativeMoleculeParts(drag.startDocument, drag.target, delta, "molecule");
     // The parts of other molecules the selection holds move by what the pressed one did (its snap included), in page terms.
     const along = partDragCompanions.get(drag) ?? [];
-    const pageDelta = moleculeFrameDelta(molecule, delta, true);
-    return along.reduce((current, target) => moveNativeMoleculeParts(current, target, pageDelta), moved);
+    if (along.length === 0) return moved;
+    const wanted = moleculeFrameDelta(molecule, delta, true);
+    // The page edge stops each part on its own, so the parts take the least any of them moved: one delta for all, or their spacing changes.
+    const shifts = [partDrawnShift(drag.startDocument, moved, drag.objectId),
+      ...along.map(target => partDrawnShift(drag.startDocument, moveNativeMoleculeParts(drag.startDocument, target, wanted), target.objectId))];
+    const least = (axis: "x" | "y") => shifts.reduce((found, shift) => Math.abs(shift[axis]) < Math.abs(found) ? shift[axis] : found, wanted[axis]);
+    const common = { x: least("x"), y: least("y") };
+    const stopped = Math.hypot(common.x - wanted.x, common.y - wanted.y) > 1e-6;
+    return along.reduce((current, target) => moveNativeMoleculeParts(current, target, stopped ? common : wanted),
+      stopped ? moveNativeMoleculeParts(drag.startDocument, drag.target, common) : moved);
   }, []);
 
   const previewNativePartDrag = useCallback((drag: NativePartDragState, point: ClientPoint) => {

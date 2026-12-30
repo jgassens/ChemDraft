@@ -3460,7 +3460,11 @@ describe("ChemDraft desktop shell", () => {
   });
 
   it("keeps selected molecule fragments highlighted while projected-plane 3D rotate drags", () => {
-    expect(mainWindowSource.match(/setSelectedNativeMoleculePart\(projectedPlaneTiltDrag\.target\)/g) ?? []).toHaveLength(4);
+    // A handle press never rewrites the selection (decided in round 7: the tilt target is kept apart, in the drag state).
+    // So the drag no longer writes its target back as the selection on press, drag, Escape or pointer cancel, and the
+    // selection stays lit as it was; it also never clears it (the check below).
+    expect(mainWindowSource.match(/setSelectedNativeMoleculePart\(projectedPlaneTiltDrag\.target\)/g) ?? []).toHaveLength(0);
+    expect(mainWindowSource.match(/setSelectedNativeMoleculePart\([^)]*\b(?:projectedPlaneTiltDrag|drag)\.target\b/g) ?? []).toHaveLength(0);
     expect(mainWindowSource).not.toContain("projectedPlaneTiltDrag.dragging = true;\n        setActiveEditorObjectId(undefined);\n        setActiveTextEditObjectId(undefined);\n        setActiveAtomLabelEdit(undefined);\n        setHoveredNativeAtom(undefined);\n        setSelectedNativeMoleculePart(undefined);");
   });
 
