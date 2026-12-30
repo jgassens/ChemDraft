@@ -15,8 +15,7 @@ import {
   applyNativeAtomLabelClearTarget,
   applyNativeMoleculeDeleteTarget,
   applyNativeMoleculePartDeleteTarget,
-  createSelectionClipboardPayload,
-  deleteClipboardSelection,
+  deleteDocumentSelection,
   deleteSelectedDocumentObjects,
   normalizeCommittedDocument,
   selectDocumentObject,
@@ -147,11 +146,10 @@ describe("desktop delete and clear routes", () => {
     });
   }
 
-  it("delete-leaves-charge-mark | deleteClipboardSelection (Cut) | carried mark is already removed", () => {
+  it("delete-leaves-charge-mark | deleteDocumentSelection (Delete and Cut) | the deleted atom's mark goes with it", () => {
     const observation = removalObservation(before => {
       const selected = selectDocumentObjects(before, before.pages[0]!.id, ["na"]);
-      const payload = createSelectionClipboardPayload(selected)!;
-      return deleteClipboardSelection(selected, payload, ["na"]);
+      return deleteDocumentSelection(selected, { wholeObjectIds: ["na"], partTargets: [] }).document;
     });
     expect(observation).toEqual(futureRemoval);
   });

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// delete-leaves-charge-mark (lane M): the six live delete commits of MainWindow other than Cut — the
-// four Delete branches (hovered arrow, selected parts, selected objects, hovered atom or bond), the
-// eraser click and the eraser sweep — are checked under their own scope (`deleteCommitChemistry`)
+// delete-leaves-charge-mark (lane M): the live delete commits of MainWindow other than Cut — the
+// Delete branches (hovered arrow, the one selection delete of selected parts and objects,
+// `deleteDocumentSelection`, hovered atom or bond), the eraser click and the eraser sweep — are checked under their own scope (`deleteCommitChemistry`)
 // before they commit. These drive real gestures through the mounted window on macOS and Windows:
 // a delete that removes a mark, or a mark with its atom, is accepted and leaves every other molecule
 // as it was; a delete whose builder would also change a molecule it did not touch is refused with the
@@ -30,7 +30,7 @@ vi.mock("./documentWorkflow", async original => {
     ...actual,
     deleteSelectedDocumentObjects: vi.fn(actual.deleteSelectedDocumentObjects),
     applyNativeMoleculeDeleteTarget: vi.fn(actual.applyNativeMoleculeDeleteTarget),
-    applyNativeMoleculePartDeleteTargets: vi.fn(actual.applyNativeMoleculePartDeleteTargets),
+    deleteDocumentSelection: vi.fn(actual.deleteDocumentSelection),
     normalizeCommittedDocument: vi.fn(actual.normalizeCommittedDocument)
   };
 });
@@ -125,7 +125,7 @@ beforeAll(async () => {
 function restoreBuilders() {
   vi.mocked(workflow.deleteSelectedDocumentObjects).mockImplementation(actual.workflow.deleteSelectedDocumentObjects);
   vi.mocked(workflow.applyNativeMoleculeDeleteTarget).mockImplementation(actual.workflow.applyNativeMoleculeDeleteTarget);
-  vi.mocked(workflow.applyNativeMoleculePartDeleteTargets).mockImplementation(actual.workflow.applyNativeMoleculePartDeleteTargets);
+  vi.mocked(workflow.deleteDocumentSelection).mockImplementation(actual.workflow.deleteDocumentSelection);
   vi.mocked(workflow.normalizeCommittedDocument).mockImplementation(actual.workflow.normalizeCommittedDocument);
   vi.mocked(regionSelection.applyEraserSweep).mockImplementation(actual.region.applyEraserSweep);
 }
@@ -421,6 +421,11 @@ describe.each(["macos", "windows"] as const)("delete commits scoped to what they
   });
 
   describe("refused when the builder would also charge B", () => {
+    /** The selection delete (Delete of selected parts and objects), made to charge B as well. */
+    const wrongSelectionDelete = () => vi.mocked(workflow.deleteDocumentSelection).mockImplementation((...args) => {
+      const result = actual.workflow.deleteDocumentSelection(...args);
+      return { ...result, document: chargeB(result.document) };
+    });
     /** Runs `gesture` with `wrap` making its builder wrong, and checks that nothing changed but the status. */
     async function expectRefused(operation: "delete" | "erase", wrap: () => void, gesture: () => Promise<void>) {
       const before = { objects: objectsOf(doc()), canUndo: canUndo(), selection: doc().selection,
@@ -436,8 +441,7 @@ describe.each(["macos", "windows"] as const)("delete commits scoped to what they
 
     it("selected objects: T selected, Delete", async () => {
       await mount(drawing(["T"]).document);
-      await expectRefused("delete", () => vi.mocked(workflow.deleteSelectedDocumentObjects)
-        .mockImplementation((...args) => chargeB(actual.workflow.deleteSelectedDocumentObjects(...args))), remove);
+      await expectRefused("delete", wrongSelectionDelete, remove);
     });
 
     it("pending typing in the reopened text T: the refused Delete records no typing entry and leaves the editor open", async () => {
@@ -459,8 +463,7 @@ describe.each(["macos", "windows"] as const)("delete commits scoped to what they
           .mockImplementation((...args) => chargeB(actual.workflow.deleteSelectedDocumentObjects(...args)));
         vi.mocked(workflow.applyNativeMoleculeDeleteTarget)
           .mockImplementation((...args) => chargeB(actual.workflow.applyNativeMoleculeDeleteTarget(...args)));
-        vi.mocked(workflow.applyNativeMoleculePartDeleteTargets)
-          .mockImplementation((...args) => chargeB(actual.workflow.applyNativeMoleculePartDeleteTargets(...args)));
+        wrongSelectionDelete();
       }, remove);
       expect(canUndo()).toBe("false");
       expect(editor()?.value).toBe("ab");
@@ -481,8 +484,7 @@ describe.each(["macos", "windows"] as const)("delete commits scoped to what they
       await mount(drawing().document);
       await click("P", { x: 350, y: 400 }, 12);
       await hover(undefined, { x: 700, y: 300 });
-      const before = await expectRefused("delete", () => vi.mocked(workflow.applyNativeMoleculePartDeleteTargets)
-        .mockImplementation((...args) => chargeB(actual.workflow.applyNativeMoleculePartDeleteTargets(...args))), remove);
+      const before = await expectRefused("delete", wrongSelectionDelete, remove);
       expect(before.nativePart).toMatchObject({ objectId: "P", kind: "atom", atomId: "p2" });
       expect(agent().selectedNativeMoleculePart).toStrictEqual(before.nativePart);
     });

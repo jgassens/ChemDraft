@@ -5,12 +5,14 @@
  * carry the whole molecule, pressing a handle never rewrites the selection, a box or shift-click over several molecules
  * drags and turns only what it covers in each, and Delete of a ring never takes the molecule it hangs on.
  */
-import { applyPatches, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { applyPatches, type ChemDraftDocument, type ElectronMarkObject, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { act } from "react";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadCommitStereoEngine } from "../../commitChemistryGuard";
-import { CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, createPhase4Document, refreshNativeSingleBondGraph, selectDocumentObjects } from "../../documentWorkflow";
+import {
+  CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, createPhase4Document, insertNativeTextObject, refreshNativeSingleBondGraph, selectDocumentObjects
+} from "../../documentWorkflow";
 import { benzeneChain, closeMolecules, metalLigand } from "../../pointerGrid/drawings";
 import { installGlobals, MountedWindow, setClockAdvance, uninstallGlobals } from "../../pointerGrid/harness";
 import { rotateHandlePoint } from "../../pointerGrid/rotateHandle";
@@ -152,7 +154,7 @@ describe("Copy and Cut of parts that cover every atom of a molecule", () => {
     });
   });
 
-  it("Cut carries it too, and removes the whole molecule", async () => {
+  it("Cut carries it too (what Cut leaves on the page is what Delete leaves, below)", async () => {
     const drawing = stereoMolecule({ wedge: false });
     await withWindow(drawing, async window => {
       await selectAllBonds(window);
@@ -160,7 +162,6 @@ describe("Copy and Cut of parts that cover every atom of a molecule", () => {
       const [copy] = copiedPayload().objects;
       expect(copy!.chemistry?.stereochemistry).toEqual(["c:R"]);
       expect(copy!.chemistry?.isotopeLabels).toEqual(["13C"]);
-      expect(moleculesOf(window.document())).toHaveLength(0);
     });
   });
 
@@ -178,48 +179,225 @@ describe("Copy and Cut of parts that cover every atom of a molecule", () => {
   });
 });
 
-describe("Cut removes exactly what Delete removes", () => {
-  const graphOf = (document: ChemDraftDocument) => moleculesOf(document).map(molecule =>
-    `${molecule.id}: ${molecule.atoms.map(({ id }) => id).sort().join(",")} | ${molecule.bonds.map(({ id }) => id).sort().join(",")}`);
+/** A lone pair beside an atom, owned by it (its anchor names the atom). */
+const lonePair = (id: string, objectId: string, atomId: string, center: { x: number; y: number }): ElectronMarkObject => ({
+  id, type: "electron-mark", markKind: "lone-pair", atomAssociation: "explicit", anchor: { kind: "atom", objectId, atomId },
+  x: center.x - 6, y: center.y - 6, width: 12, height: 12, rotation: 0, style: {}
+});
 
-  async function afterKey(drawing: ChemDraftDocument, select: (window: MountedWindow) => Promise<void>, act: (window: MountedWindow) => Promise<void>) {
-    let result: ChemDraftDocument | undefined;
+/** The metal-ligand drawing with a lone pair owned by Pd and one owned by P, and a text note away from the molecule. */
+function markedMetalLigand(): ChemDraftDocument {
+  const base = metalLigand.build();
+  const pageId = base.pages[0]!.id;
+  const withMarks = applyPatches(base, [
+    { op: "addObject", pageId, object: lonePair("pd-pair", "m1", "pd", { x: 300, y: 286 }) },
+    { op: "addObject", pageId, object: lonePair("p-pair", "m1", "p", { x: 324, y: 314 }) }
+  ]);
+  const noted = insertNativeTextObject(withMarks, { x: 420, y: 400 }, "note");
+  return selectDocumentObjects(noted, pageId, []);
+}
+const noteOf = (document: ChemDraftDocument) => document.pages[0]!.objects.find(object => object.type === "text")!;
+const centerOf = (object: { x: number; y: number; width: number; height: number }) =>
+  ({ x: object.x + object.width / 2, y: object.y + object.height / 2 });
+
+/** One molecule of `atoms` and `bonds`, alone on a page, with nothing selected. */
+function drawingOf(atoms: MoleculeAtom[], bonds: Array<[string, string, string]>): ChemDraftDocument {
+  const built: MoleculeBond[] = bonds.map(([id, fromAtomId, toAtomId]) => ({ id, fromAtomId, toAtomId, order: "single" }));
+  const base: MoleculeObject = { id: "m1", type: "molecule", x: 0, y: 0, width: 1, height: 1, rotation: 0, style: {},
+    structureFormat: "smiles", structure: "", superatoms: [], rGroups: [], atoms, bonds: built };
+  const empty = createPhase4Document("parity");
+  return selectDocumentObjects(applyPatches(empty, [{ op: "addObject", pageId: empty.pages[0]!.id,
+    object: refreshNativeSingleBondGraph(base, atoms, built) }]), empty.pages[0]!.id, []);
+}
+
+/**
+ * Every page of the drawing as a comparison reads it: each object by id, a molecule with its atoms (element, place,
+ * charge, isotope, radical, label and every other stored field), its bonds (ends, order, display) and its stored stereo
+ * records; an electron mark with its kind, charge, anchor and place; any other object with its type and box.
+ */
+function normalizedPages(document: ChemDraftDocument) {
+  const byId = <T extends { id: string }>(items: readonly T[]) => [...items].sort((a, b) => a.id.localeCompare(b.id));
+  return document.pages.map(page => ({ id: page.id, objects: byId(page.objects).map(object => {
+    if (object.type === "molecule") {
+      return { id: object.id, type: object.type, atoms: byId(object.atoms), bonds: byId(object.bonds),
+        stereo: object.chemistry?.stereochemistry ?? [], formula: object.chemistry?.formula };
+    }
+    if (object.type === "electron-mark") {
+      return { id: object.id, type: object.type, markKind: object.markKind, charge: object.charge, anchor: object.anchor,
+        x: object.x, y: object.y };
+    }
+    return { id: object.id, type: object.type, x: object.x, y: object.y, width: object.width, height: object.height };
+  }) }));
+}
+
+describe("Cut changes the page exactly as Delete does, for the same selection", () => {
+  /** The page after `act` on the selection `select` makes, and the starting page, and (when asked) the page after an Undo. */
+  async function afterKey(drawing: ChemDraftDocument, select: (window: MountedWindow) => Promise<void>,
+    act: (window: MountedWindow) => Promise<void>) {
+    let result: { before: ChemDraftDocument; after: ChemDraftDocument; undone: ChemDraftDocument } | undefined;
     await withWindow(drawing, async window => {
       await select(window);
+      const before = window.document();
       await act(window);
-      result = window.document();
+      const after = window.document();
+      await window.command("edit.undo");
+      result = { before, after, undone: window.document() };
     });
     return result!;
   }
-
-  it("a bond selected with neither end takes neither end atom nor their other bonds", async () => {
-    const drawing = metalLigand.build();
-    const select = async (window: MountedWindow) => { await window.click(bondPoint(window, "b2"), undefined, { shiftKey: false }); };
+  /** Delete and Cut of one selection, each in its own window; the two pages must be the same. */
+  async function deleteAndCut(drawing: ChemDraftDocument, select: (window: MountedWindow) => Promise<void>) {
     const deleted = await afterKey(drawing, select, window => window.key("Delete"));
     const cut = await afterKey(drawing, select, window => window.command("clipboard.cut"));
-    expect(graphOf(deleted)[0]).not.toContain("b2");
-    expect(graphOf(cut)).toEqual(graphOf(deleted));
+    const copied = copiedPayload();
+    expect(normalizedPages(cut.after)).toEqual(normalizedPages(deleted.after));
+    // One Undo puts the drawing back as it was, after either.
+    expect(normalizedPages(cut.undone)).toEqual(normalizedPages(cut.before));
+    expect(normalizedPages(deleted.undone)).toEqual(normalizedPages(deleted.before));
+    expect(cut.after).not.toBe(cut.before);
+    return { deleted: deleted.after, cut: cut.after, copied };
+  }
+  const marksOf = (document: ChemDraftDocument) =>
+    document.pages[0]!.objects.filter(object => object.type === "electron-mark").map(object => object.id).sort();
+  const kindsOf = (copied: { objects: readonly { id: string; type: string }[] }, type: string) =>
+    copied.objects.filter(object => object.type === type).map(({ id }) => id).sort();
+  const clickBond = (bondId: string, shiftKey = false) => async (window: MountedWindow) => {
+    await window.click(bondPoint(window, bondId), undefined, { shiftKey });
+  };
+
+  it("an internal bond: only the bond goes", async () => {
+    const drawing = benzeneChain.build();
+    const { deleted, copied } = await deleteAndCut(drawing, clickBond("b2"));
+    expect(moleculeOf(deleted).bonds.map(({ id }) => id)).not.toContain("b2");
+    expect(moleculeOf(deleted).atoms).toHaveLength(moleculeOf(drawing).atoms.length);
+    expect(copied.objects[0]!.bonds.map(({ id }) => id)).toEqual(["b2"]);
   });
 
-  it("still copies the bond's two end atoms", async () => {
-    const drawing = metalLigand.build();
+  it("a bond with marks on both ends (P-Pd): the bond goes and both marks stay", async () => {
+    const drawing = markedMetalLigand();
+    const { deleted, cut, copied } = await deleteAndCut(drawing, clickBond("b2"));
+    expect(marksOf(deleted)).toEqual(["p-pair", "pd-pair"]);
+    expect(marksOf(cut)).toEqual(["p-pair", "pd-pair"]);
+    expect(moleculeOf(cut).atoms.map(({ id }) => id).sort()).toEqual(["c1", "c2", "c3", "cl", "p", "pd"]);
+    // The copy keeps the bond with both its ends and the marks they own.
+    expect(copied.objects.find(object => object.type === "molecule")!.atoms.map(({ id }) => id).sort()).toEqual(["p", "pd"]);
+    expect(kindsOf(copied, "electron-mark")).toEqual(["p-pair", "pd-pair"]);
+  });
+
+  it("a terminal bond (Pd-Cl): the bond and its end atom go, and the mark on Pd stays", async () => {
+    const drawing = markedMetalLigand();
+    const { cut } = await deleteAndCut(drawing, clickBond("b1"));
+    expect(moleculeOf(cut).atoms.map(({ id }) => id)).not.toContain("cl");
+    expect(marksOf(cut)).toEqual(["p-pair", "pd-pair"]);
+  });
+
+  it.each([["the left", 0.2], ["the right", 0.8]])("the bond of a two-atom molecule, pointed at near %s end", async (_end, at) => {
+    const drawing = drawingOf([atom("a", "C", 280, 300), atom("b", "C", 340, 300)], [["b1", "a", "b"]]);
+    const { cut, copied } = await deleteAndCut(drawing, async window => {
+      const point = { x: 280 + 60 * at, y: 300 };
+      await window.click(point, undefined, { shiftKey: false });
+      expect(window.snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "bond", bondId: "b1" });
+      // The pointer rests on the bond: Delete and Cut both take the end nearer it.
+      await window.hover(point);
+      expect(window.readHover()).toBe("bond m1:b1");
+    });
+    // The end nearer the pointer goes with its bond, under both; the other atom stays.
+    expect(moleculeOf(cut).atoms.map(({ id }) => id)).toEqual([at < 0.5 ? "b" : "a"]);
+    expect(copied.objects[0]!.atoms.map(({ id }) => id).sort()).toEqual(["a", "b"]);
+  });
+
+  it("bonds that cover every atom: the page keeps what Delete keeps, and the copy is the whole molecule with its stereo", async () => {
+    const drawing = stereoMolecule({ wedge: false });
+    const { cut, copied } = await deleteAndCut(drawing, async window => {
+      await window.click(bondPoint(window, "b1"), undefined, { shiftKey: false });
+      await window.click(bondPoint(window, "b2"), undefined, { shiftKey: true });
+      await window.click(bondPoint(window, "b3"), undefined, { shiftKey: true });
+    });
+    expect(moleculesOf(cut).flatMap(molecule => molecule.bonds)).toEqual([]);
+    expect(copied.objects[0]!.chemistry?.stereochemistry).toEqual(["c:R"]);
+    expect(copied.objects[0]!.chemistry?.isotopeLabels).toEqual(["13C"]);
+  });
+
+  it("every atom selected: the molecule goes whole, with its marks", async () => {
+    const drawing = markedMetalLigand();
+    const molecule = moleculeOf(drawing);
+    const { cut } = await deleteAndCut(drawing, async window => {
+      for (const [index, { id }] of molecule.atoms.entries()) await clickAtom(window, molecule, id, index > 0);
+    });
+    expect(moleculesOf(cut)).toHaveLength(0);
+    expect(marksOf(cut)).toEqual([]);
+    expect(noteOf(cut)).toBeDefined();
+  });
+
+  it("a lone labelled atom with no bonds goes", async () => {
+    const drawing = drawingOf([atom("zn", "Zn", 300, 300)], []);
+    const { cut, copied } = await deleteAndCut(drawing, async window => { await clickAtom(window, moleculeOf(drawing), "zn", false); });
+    expect(moleculesOf(cut)).toHaveLength(0);
+    expect(copied.objects[0]!.atoms.map(({ element }) => element)).toEqual(["Zn"]);
+  });
+
+  it("a bonded labelled atom loses its label and becomes carbon, under both", async () => {
+    const drawing = markedMetalLigand();
+    const { cut, copied } = await deleteAndCut(drawing, async window => { await clickAtom(window, moleculeOf(drawing), "cl", false); });
+    expect(moleculeOf(cut).atoms.find(({ id }) => id === "cl")?.element).toBe("C");
+    expect(copied.objects[0]!.atoms.map(({ element }) => element)).toEqual(["Cl"]);
+  });
+
+  it("a ligand with the bond that joins it to the metal", async () => {
+    const drawing = markedMetalLigand();
+    const molecule = moleculeOf(drawing);
+    const { cut } = await deleteAndCut(drawing, async window => {
+      for (const [index, id] of ["p", "c1", "c2", "c3"].entries()) await clickAtom(window, molecule, id, index > 0);
+      await window.click(bondPoint(window, "b2"), undefined, { shiftKey: true });
+    });
+    expect(moleculeOf(cut).atoms.map(({ id }) => id).sort()).toEqual(["cl", "pd"]);
+    // The mark P owned goes with P; the one Pd owns stays.
+    expect(marksOf(cut)).toEqual(["pd-pair"]);
+  });
+
+  it("a ligand and a text note selected together: both go, the rest of the molecule stays", async () => {
+    const drawing = markedMetalLigand();
+    const molecule = moleculeOf(drawing);
+    const { cut, copied } = await deleteAndCut(drawing, async window => {
+      await window.click(centerOf(noteOf(drawing)), undefined, { shiftKey: false });
+      for (const id of ["p", "c1", "c2", "c3"]) await clickAtom(window, molecule, id);
+      expect(selectionItems(window)).toEqual(expect.arrayContaining([`object ${noteOf(drawing).id}`, "atom p"]));
+    });
+    expect(noteOf(cut)).toBeUndefined();
+    expect(moleculeOf(cut).atoms.map(({ id }) => id).sort()).toEqual(["cl", "pd"]);
+    expect(copied.objects.map(({ type }) => type).sort()).toEqual(["electron-mark", "molecule", "text"]);
+  });
+
+  // A bracket and its member atom selected together: MainWindow.pageEnlargement.dom.test.tsx ("takes the selected glyph and all
+  // the selected member atoms"), whose window can press on a bracket glyph (the pointer-grid namer does not model brackets).
+});
+
+describe("Cut of part of a molecule with stored stereo", () => {
+  it("says the stored record is kept by neither the cut part nor what is left, and what is left has lost it", async () => {
+    const drawing = stereoMolecule({ wedge: false });
     await withWindow(drawing, async window => {
       await window.click(bondPoint(window, "b2"), undefined, { shiftKey: false });
+      await window.click(bondPoint(window, "b3"), undefined, { shiftKey: true });
       await window.command("clipboard.cut");
-      expect(copiedPayload().objects[0]!.atoms.map(({ id }) => id).sort()).toEqual(["p", "pd"]);
+      const left = moleculeOf(window.document());
+      expect(left.chemistry?.stereochemistry ?? []).not.toContain("c:R");
+      const warning = copiedPayload().warnings?.join(" ") ?? "";
+      expect(warning).toMatch(/c:R/);
+      expect(warning).not.toMatch(/stays with the whole molecule/);
+      expect(warning).toMatch(/neither/);
+      expect(window.status()).toContain(warning);
     });
   });
 
-  it("a molecule whose atoms are all selected is cut whole, as Delete takes it", async () => {
-    const drawing = metalLigand.build();
-    const molecule = moleculeOf(drawing);
-    const select = async (window: MountedWindow) => {
-      for (const [index, atomId] of molecule.atoms.entries()) await clickAtom(window, molecule, atomId.id, index > 0);
-    };
-    const deleted = await afterKey(drawing, select, window => window.key("Delete"));
-    const cut = await afterKey(drawing, select, window => window.command("clipboard.cut"));
-    expect(moleculesOf(deleted)).toHaveLength(0);
-    expect(graphOf(cut)).toEqual(graphOf(deleted));
+  it("Copy of the same part still says the record stays with the molecule, which is untouched", async () => {
+    const drawing = stereoMolecule({ wedge: false });
+    await withWindow(drawing, async window => {
+      await window.click(bondPoint(window, "b2"), undefined, { shiftKey: false });
+      await window.click(bondPoint(window, "b3"), undefined, { shiftKey: true });
+      await window.command("clipboard.copy");
+      expect(moleculeOf(window.document()).chemistry?.stereochemistry).toEqual(["c:R"]);
+      expect(copiedPayload().warnings?.join(" ")).toMatch(/stays with the whole molecule/);
+    });
   });
 });
 

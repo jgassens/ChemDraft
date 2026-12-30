@@ -9,7 +9,7 @@
 //
 // Stage 4 handoff (no production signature changes now): copy-whole and copy-parts register at
 // createSelectionClipboardPayload, paste at pasteSelectionClipboardPayload, duplicate at
-// duplicateSelectedDocumentObjects, cut at deleteClipboardSelection, and mol-import and cdxml-import
+// duplicateSelectedDocumentObjects, cut at deleteDocumentSelection, and mol-import and cdxml-import
 // at admission (STAGE_4_REGISTRATION below names each point; the row tests name it in their titles).
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -114,7 +114,7 @@ const STAGE_4_REGISTRATION = {
   "copy-parts": "createSelectionClipboardPayload",
   paste: "pasteSelectionClipboardPayload",
   duplicate: "duplicateSelectedDocumentObjects",
-  cut: "deleteClipboardSelection",
+  cut: "deleteDocumentSelection",
   "mol-import": "admission of applyClipboardPastePayload's document (the paste commit)",
   "cdxml-import": "admission of the CDXML reader's document (normalizeCommittedDocument(admitParsedDocument(...)))"
 } as const satisfies Readonly<Partial<Record<ElectronMarkPayloadProducerId, string>>>;
@@ -451,7 +451,7 @@ const PAYLOAD_CALLBACKS: { readonly [Id in ElectronMarkPayloadProducerId]: Elect
   },
   cut: async ({ angle, fixture }) => {
     const payload = copyWhole("cut", angle, fixture);
-    const next = workflow.deleteClipboardSelection(fixture, payload, ["A"]);
+    const next = workflow.deleteDocumentSelection(fixture, { wholeObjectIds: ["A"], partTargets: [] }).document;
     return commitModelEdit(`Cut ${workflow.serializeSelectionClipboardPayload(payload)}`, fixture, next, CHEMISTRY_EDIT);
   },
   delete: async ({ fixture }) => commitModelEdit("delete the selected Na", fixture, workflow.deleteSelectedDocumentObjects(fixture), CHEMISTRY_EDIT),

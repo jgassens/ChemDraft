@@ -487,7 +487,10 @@ describe.each(["macos", "windows"] as const)("mounted page commits on %s", platf
     expect(current().pages[0].objects).toEqual(before.pages[0].objects);
   });
 
-  it("cuts the selected glyph and all the selected member atoms in one undo entry", async () => {
+  // Cut changes the page exactly as Delete does (one shared selection delete): the same selection, each in its own window,
+  // leaves the same page, and the second run compares its page with the first's.
+  const glyphAndMemberAfter = new Map<string, unknown>();
+  it.each(["clipboard.cut", "Delete"])("%s takes the selected glyph and all the selected member atoms in one undo entry", async action => {
     const size = 400;
     const blank = initial(size);
     const molecule = createSmilesMolecule(blank, { x: 140, y: 140 }, depictSmiles2D("CCC"), "CCC");
@@ -522,10 +525,17 @@ describe.each(["macos", "windows"] as const)("mounted page commits on %s", platf
     expect(bridge.snapshot().selectedNativeMoleculePart).toMatchObject({ kind: "parts", atomIds: [member.id], bondIds: [adjacent.id] });
     const before = current();
     expect(before.selection.objectIds).toEqual([open.id]);
-    await command("clipboard.cut");
-    expect(write).toHaveBeenCalledOnce();
+    if (action === "Delete") {
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true })); });
+      expect(write).not.toHaveBeenCalled();
+    } else {
+      await command(action);
+      expect(write).toHaveBeenCalledOnce();
+    }
     const after = current();
-    // Cut follows the one coverage rule: the selected bond has one end selected, so it adds nothing and its far atom
+    glyphAndMemberAfter.set(action, after.pages[0].objects);
+    if (glyphAndMemberAfter.size === 2) expect(glyphAndMemberAfter.get("Delete")).toEqual(glyphAndMemberAfter.get("clipboard.cut"));
+    // Cut and Delete follow the one coverage rule: the selected bond has one end selected, so it adds nothing and its far atom
     // stays with the rest; only the selected member atom leaves.
     expect(after.pages[0].objects).toMatchObject([{ id: molecule.id,
       atoms: molecule.atoms.filter(atom => atom.id !== member.id).map(atom => ({ id: atom.id })) }]);

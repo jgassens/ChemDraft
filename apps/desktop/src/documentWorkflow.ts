@@ -6797,9 +6797,10 @@ function withoutAtomAttachments(attachments: unknown, atomId: string): Record<st
  * when the edit began. Done for a finished edit only, never for a draft keystroke.
  */
 function withRetypedClosedGroupRemoved(
-  document: ChemDraftDocument, objectId: string, before: MoleculeAtom
+  document: ChemDraftDocument, objectId: string, before: MoleculeAtom, pageId?: string
 ): { document: ChemDraftDocument; message?: string } {
-  const molecule = firstPage(document).objects.find((object): object is MoleculeObject => object.id === objectId && object.type === "molecule");
+  const page = (pageId === undefined ? undefined : document.pages.find(candidate => candidate.id === pageId)) ?? firstPage(document);
+  const molecule = page.objects.find((object): object is MoleculeObject => object.id === objectId && object.type === "molecule");
   const atom = molecule?.atoms.find((candidate) => candidate.id === before.id);
   const records = molecule?.compatibility?.unknown.cdxmlAbbreviations;
   if (!molecule || !atom || !Array.isArray(records) || atom.element === before.element) return { document };
@@ -9888,8 +9889,9 @@ function validateNativeMoleculeColorTarget(
 }
 
 /**
- * Delete the selection — or `selectedObjectIds` in its place, for a caller (Cut) that deletes what
- * it captured earlier rather than what is selected now. Passing the ids keeps `document` the engine
+ * Delete the selection — or `selectedObjectIds` in its place, for a caller that deletes what it
+ * captured earlier rather than what is selected now (`deleteDocumentSelection`, which selection
+ * Delete and Cut share, takes captured ids the same way). Passing the ids keeps `document` the engine
  * document it is: the alternative, a spread with a replaced selection, is unknown to the patch
  * engine, which then deep-copies and re-validates the whole page (385 ms against 2 ms on a
  * 5,000-molecule page) and leaves the undo snapshot sharing nothing with the one before it.
@@ -9970,25 +9972,79 @@ function selectedObjectRemovalPatches(
   return [...new Set([...selectedChildIds, ...affectedGroupIds])].map(objectId => ({ op: "removeObject", objectId }));
 }
 
-/** Cut whole objects and copied fragments together so a partly selected pair still has its
- * original membership when the patch engine checks for orphaned glyphs. */
-export function deleteClipboardSelection(
+/**
+ * A selected part as selection Delete and Cut remove it: a part target, where a lone selected bond the pointer is on may
+ * name the end that goes with it (`terminalAtomId`, as the hovered delete chooses), so the two commands choose alike.
+ */
+export type NativeSelectionDeletePartTarget =
+  | Exclude<NativeMoleculePartReorderTarget, { kind: "bond" }>
+  | { objectId: string; kind: "bond"; bondId: string; terminalAtomId?: string };
+
+/**
+ * What selection Delete and Cut remove, captured once from the selection: the objects selected whole (never a molecule
+ * a selected part is on: a part selection never widens to its molecule) and the selected parts, as Delete takes them.
+ */
+export interface DocumentSelectionDeleteTargets {
+  readonly wholeObjectIds: readonly string[];
+  readonly partTargets: readonly NativeSelectionDeletePartTarget[];
+}
+
+/** What `deleteDocumentSelection` did: nothing, cleared a lone atom's label, removed parts (and any whole objects with them), or removed whole objects only. */
+export type DocumentSelectionDeleteKind = "none" | "atom-label" | "parts" | "objects";
+
+export interface DocumentSelectionDeleteResult {
+  readonly document: ChemDraftDocument;
+  readonly kind: DocumentSelectionDeleteKind;
+}
+
+/**
+ * The one selection delete: what selection Delete removes, and what Cut removes after its clipboard write, so the two
+ * change the page alike for the same selection. Everything resolves on the selection's page (`selectionPage`).
+ *
+ * - A lone selected labelled atom (one atom part, nothing else selected) loses its label first and becomes a skeleton
+ *   carbon (`applyNativeAtomLabelClearTarget`); an atom with no bond to revert to goes as any other part.
+ * - Otherwise the selected parts and the objects selected whole go together, in one patch set, so a bracket pair partly
+ *   selected keeps its original membership while the patch engine looks for orphaned glyphs. Each part's patch is built
+ *   on the page the parts before it left, as successive deletes would; a part the part delete refuses is skipped, and a
+ *   part whose molecule goes whole (in a selected group) adds nothing.
+ * - An electron mark goes only with the atom that owns it, decided once against the starting page
+ *   (`withOwnedElectronMarksRemoved`): a mark owned by an atom that stays, stays.
+ *
+ * The targets are explicit, never read from `document.selection`: Cut passes what it captured when it copied. What the
+ * clipboard holds never decides what is removed.
+ */
+export function deleteDocumentSelection(
   document: ChemDraftDocument,
-  payload: ChemDraftSelectionClipboardPayload,
-  wholeObjectIds: readonly string[]
-): ChemDraftDocument {
-  const carriedMarkIds = payload.objects.filter(object => object.type === "electron-mark").map(object => object.id);
-  const wholeRemovals = selectedObjectRemovalPatches(document, [...wholeObjectIds, ...carriedMarkIds]);
-  const removedIds = new Set(wholeRemovals.map(patch => patch.objectId));
-  const patches: DocumentPatch[] = [...wholeRemovals];
-  for (const object of payload.objects) {
-    if (object.type !== "molecule" || removedIds.has(object.id)) continue;
-    const patch = nativeMoleculePartDeletePatch(document, {
-      kind: "parts", objectId: object.id, atomIds: object.atoms.map(atom => atom.id), bondIds: object.bonds.map(bond => bond.id)
-    });
-    if (patch) patches.push(patch);
+  targets: DocumentSelectionDeleteTargets
+): DocumentSelectionDeleteResult {
+  const pageId = selectionPage(document).id;
+  const { wholeObjectIds, partTargets } = targets;
+  const lone = wholeObjectIds.length === 0 && partTargets.length === 1 ? partTargets[0]! : undefined;
+  if (lone?.kind === "atom") {
+    const cleared = applyNativeAtomLabelClearTarget(document,
+      { objectId: lone.objectId, kind: "atom", atomId: lone.atomId, distanceToPointer: 0 }, pageId);
+    if (cleared !== document) return { document: cleared, kind: "atom-label" };
   }
-  return applyPatches(document, patches, { now: phase4Timestamp });
+  const wholeRemovals = selectedObjectRemovalPatches(document, wholeObjectIds);
+  const removedIds = new Set(wholeRemovals.map(patch => patch.objectId));
+  const partPatches: DocumentPatch[] = [];
+  const touched: string[] = [];
+  let partsApplied = document;
+  for (const target of partTargets) {
+    if (removedIds.has(target.objectId)) continue;
+    const patch = nativeMoleculePartDeletePatch(partsApplied, target, pageId);
+    if (!patch) continue;
+    partsApplied = applyPatch(partsApplied, patch, { now: phase4Timestamp });
+    partPatches.push(patch);
+    touched.push(target.objectId);
+  }
+  if (!wholeRemovals.length && !partPatches.length) return { document, kind: "none" };
+  const after = !wholeRemovals.length ? partsApplied
+    : applyPatches(document, [...wholeRemovals, ...partPatches], { now: phase4Timestamp });
+  return {
+    document: withOwnedElectronMarksRemoved(document, after, [...removedIds, ...touched], pageId),
+    kind: partPatches.length ? "parts" : "objects"
+  };
 }
 
 export function applySingleBondToolAtPoint(
@@ -12951,11 +13007,14 @@ export function applyNativeMoleculePartDeleteTargets(
   return withOwnedElectronMarksRemoved(document, after, touched);
 }
 
+/** The patch that deletes `target` from its molecule on page `pageId` (default: the first page), or undefined when it changes nothing. */
 export function nativeMoleculePartDeletePatch(
   document: ChemDraftDocument,
-  target: NativeMoleculePartReorderTarget
+  target: NativeSelectionDeletePartTarget,
+  pageId?: string
 ): DocumentPatch | undefined {
-  const molecule = firstPage(document).objects.find((object): object is MoleculeObject =>
+  const page = (pageId === undefined ? undefined : document.pages.find(candidate => candidate.id === pageId)) ?? firstPage(document);
+  const molecule = page.objects.find((object): object is MoleculeObject =>
     object.id === target.objectId && object.type === "molecule"
   );
   if (!molecule || !isEditableNativeMoleculeGraph(molecule)) return undefined;
@@ -13822,15 +13881,17 @@ export function clearSelectedAtomIsotopes(
   return patches.length === 0 ? document : applyPatches(document, patches, { now: phase4Timestamp });
 }
 
+/** Strip a bonded atom's label, leaving a skeleton carbon, on page `pageId` (default: the first page). */
 export function applyNativeAtomLabelClearTarget(
   document: ChemDraftDocument,
-  target: NativeMoleculeDeleteTarget
+  target: NativeMoleculeDeleteTarget,
+  pageId?: string
 ): ChemDraftDocument {
   if (target.kind !== "atom") {
     return document;
   }
 
-  const page = firstPage(document);
+  const page = (pageId === undefined ? undefined : document.pages.find(candidate => candidate.id === pageId)) ?? firstPage(document);
   const molecule = page.objects.find((object): object is MoleculeObject =>
     object.id === target.objectId && object.type === "molecule"
   );
@@ -13860,7 +13921,7 @@ export function applyNativeAtomLabelClearTarget(
     { op: "updateObject", objectId: molecule.id, changes: nextMolecule },
     { now: phase4Timestamp }
   );
-  return withRetypedClosedGroupRemoved(reverted, molecule.id, atom).document;
+  return withRetypedClosedGroupRemoved(reverted, molecule.id, atom, page.id).document;
 }
 
 export function applyNativeAtomElementTarget(
@@ -28844,14 +28905,14 @@ function deleteNativeCarbonBond(
 
 function nativeMoleculeAfterPartDelete(
   molecule: MoleculeObject,
-  target: NativeMoleculePartReorderTarget
+  target: NativeSelectionDeletePartTarget
 ): MoleculeObject | undefined {
   if (target.kind === "atom") {
     return deleteNativeCarbonAtom(molecule, target.atomId);
   }
 
   if (target.kind === "bond") {
-    return deleteNativeCarbonBond(molecule, target.bondId, undefined);
+    return deleteNativeCarbonBond(molecule, target.bondId, target.terminalAtomId);
   }
 
   const atomIdsToRemove = new Set(target.atomIds);
