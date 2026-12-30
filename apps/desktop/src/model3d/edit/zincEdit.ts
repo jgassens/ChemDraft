@@ -4,7 +4,7 @@
  * here is asked further. Which complexes there are is `model3d/zinc.ts`'s to say.
  */
 import type { MoleculeObject } from "@chemdraft/chem-core";
-import { at, cross, dist, dot, sub, unit, type EditGraph } from "./geometry";
+import { at, cross, dist, dot, editGraph, sub, unit, type EditGraph } from "./geometry";
 
 /**
  * Angstrom: how long a bond to zinc may be, by the partner's element. A quarter of an Angstrom, as for every other
@@ -89,4 +89,15 @@ export function zincChange(graph: EditGraph, shape: ArrayLike<number>, before: A
     }
   }
   return undefined;
+}
+
+/**
+ * For a settle that goes on after an edit stored `kept`: why a frame of the drawn atoms, which is all such a settle's
+ * checks are given, has not the zinc `kept` had, or undefined. No function where there is no zinc.
+ */
+export function zincKept(graph: EditGraph, kept: Float64Array, drawnCount: number): ((drawn: Float64Array) => string | undefined) | undefined {
+  if (!graph.zincs) return undefined;
+  const drawn = editGraph(graph.elements.slice(0, drawnCount), graph.bonds.filter(({ a, b }) => a < drawnCount && b < drawnCount));
+  const before = kept.slice(0, 3 * drawnCount);
+  return frame => zincChange(drawn, frame, before, drawnCount);
 }

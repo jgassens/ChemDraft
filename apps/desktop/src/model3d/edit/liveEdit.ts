@@ -27,7 +27,7 @@ import { hasZinc } from "../zinc";
 import { changeElement, elementPlan, type ElementPlan } from "./changeElement";
 import { closeRing, nearestHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
-import { messageOf, whole, type EditShape, type EditTools } from "./editEngine";
+import { engineMolecule, messageOf, whole, type EditShape, type EditTools } from "./editEngine";
 import { onlyExchanged, referredIn } from "./exchange";
 import { add, at, bondLength, dot, norm, sub, unit, type Vec3 } from "./geometry";
 import { defaultGrowPlace, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
@@ -40,7 +40,7 @@ import {
 import { moveAtom } from "./moveAtom";
 import { mirrorProblem, nextBondOrder, setBondOrder, type BondOrderValue } from "./setBondOrder";
 import { snap, SNAP_ON_PX, type SnapState } from "./snap";
-import { zincAtomRefusal } from "./zincEdit";
+import { zincAtomRefusal, zincKept } from "./zincEdit";
 
 /** Screen pixels a press may wander and still be a click, as in the flat drawing. */
 export const EDIT_CLICK_PX = 6;
@@ -1168,7 +1168,16 @@ export class LiveEdit3d implements LiveModel3dEditor {
       else molecule = centeredAs(document, molecule, before);
     }
     const shift = { x: molecule.atoms[0]!.x - change.molecule.atoms[0]!.x, y: molecule.atoms[0]!.y - change.molecule.atoms[0]!.y };
-    let record, from, stored;
+    let record, from, stored, zinc;
+    // A settle that goes on is held to the zinc this shape has; where that can't be told it does not go on.
+    let settleOn = change.settleOn;
+    if (settleOn && hasZinc(molecule)) {
+      try {
+        zinc = zincKept(engineMolecule(molecule, change.shape.hydrogenParents).graph, change.shape.drawn, molecule.atoms.length);
+      } catch {
+        settleOn = false;
+      }
+    }
     try {
       const topology = liveTopology(molecule, change.shape, rest.place);
       from = recordCoords(change.from, topology);
@@ -1200,7 +1209,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       keeps ? { molecule: rest.molecule, from: rest.shape, to: change.shape } : undefined);
     const waiting: Waiting = { follow };
     this.waiting = waiting;
-    this.host.land({ record, from, settleOn: change.settleOn });
+    this.host.land({ record, from, settleOn, ...(zinc ? { zinc } : {}) });
     let kept: boolean | string;
     try {
       kept = this.options.commit(current => current === document ? stored : current, label, change.structure, check);

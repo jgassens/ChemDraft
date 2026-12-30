@@ -12,12 +12,14 @@ import {
 import { checkedEdit, withoutMark, type DeclaredChange } from "./declaredChange";
 import { drawingChange, NEW_SIDE_UNSEEN, type DrawingStereo } from "./drawingStereo";
 import { refused, type EditShape, type Refusal } from "./editEngine";
-import { sideOf, type EditGraph } from "./geometry";
+import { sideOf, withoutDativeToZinc, type EditGraph } from "./geometry";
 import { mirroredOver, type Referred } from "./mirror";
 import { shownSide, type BondOrderValue, type SideSign } from "./setBondOrderShape";
 
 /** The drawn neighbors of the two ends but each other, the bigger branch first, then carbon: cis and trans are said of those. */
-export function neighborsOf(graph: EditGraph, drawnCount: number, a: number, b: number): { left: number[]; right: number[] } {
+export function neighborsOf(whole: EditGraph, drawnCount: number, a: number, b: number): { left: number[]; right: number[] } {
+  // The ligand's: a dative bond to zinc is no group of a double bond's end, and no way from one branch to the other.
+  const graph = withoutDativeToZinc(whole);
   const of = (end: number, other: number) => {
     const size = (i: number) => sideOf(graph, i, end).filter(j => j < drawnCount).length;
     return graph.neighbors[end]!.filter(i => i !== other && i < drawnCount).map(i => ({ i, size: size(i), other: graph.elements[i] === "C" ? 0 : 1 }))

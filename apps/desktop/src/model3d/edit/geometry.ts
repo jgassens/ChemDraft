@@ -39,6 +39,15 @@ export function withoutDativeToZinc(graph: EditGraph): EditGraph {
   return made;
 }
 
+const ligand = new WeakMap<EditGraph, EditGraph>();
+/** The graph without any bond to zinc, dative or ordinary: what a biaryl axis is protected by is the ligand's alone. */
+function withoutZincBonds(graph: EditGraph): EditGraph {
+  if (!graph.zincs) return graph;
+  let made = ligand.get(graph);
+  if (!made) ligand.set(graph, made = editGraph(graph.elements, graph.bonds.filter(({ a, b }) => !graph.zincs!.includes(a) && !graph.zincs!.includes(b))));
+  return made;
+}
+
 export const at = (shape: ArrayLike<number>, i: number): Vec3 => [shape[3 * i]!, shape[3 * i + 1]!, shape[3 * i + 2]!];
 export const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 export const add = (a: Vec3, b: Vec3, k = 1): Vec3 => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
@@ -246,7 +255,9 @@ export function dihedral(shape: ArrayLike<number>, a: number, b: number, c: numb
 }
 
 /** HeldStereo::addBiarylAxis in the pull engine, also protecting explicitly marked axes. */
-export function protectedAxis(graph: EditGraph, a: number, b: number): boolean {
+export function protectedAxis(whole: EditGraph, a: number, b: number): boolean {
+  // A ring that closes through zinc turns nothing over, so it is no ring here.
+  const graph = withoutZincBonds(whole);
   const places = (end: number, other: number) => {
     const near = graph.neighbors[end]!.filter(n => n !== other);
     const sp2 = hasDouble(graph, end) || (graph.elements[end] === "N" && near.every(n => hasDouble(graph, n)));

@@ -1,5 +1,5 @@
 import {
-  amideBonds, at, cross, dot, norm, orderOf, protectedAxis, ringThrough, sub, unit, type EditGraph
+  amideBonds, at, cross, dot, norm, orderOf, protectedAxis, ringThrough, sub, unit, withoutDativeToZinc, type EditGraph
 } from "./geometry";
 
 type Side = "+" | "-" | "cis" | "trans" | "unreadable";
@@ -34,7 +34,9 @@ function centerKind(graph: EditGraph, i: number): "center" | "nitrogen" | undefi
 }
 
 /** The runs of double bonds, each as its atoms from the end with the lower index: only a linear cumulene has more than two. */
-export function doubleBondRuns(graph: EditGraph): number[][] {
+export function doubleBondRuns(whole: EditGraph): number[][] {
+  // The ligand's: a dative bond to zinc gives a double bond's end no substituent.
+  const graph = withoutDativeToZinc(whole);
   const doubles = graph.neighbors.map(() => [] as number[]);
   for (const { a, b, order } of graph.bonds) {
     if (order !== "double") continue;
@@ -53,7 +55,8 @@ export function doubleBondRuns(graph: EditGraph): number[][] {
  * Whether a run of double bonds can have a side at all: not where an end is no flat atom. A phosphorus or sulfur with three
  * more neighbors is tetrahedral, and a sulfur with one double bond and two more neighbors is a pyramid: a center.
  */
-function flatEnds(graph: EditGraph, run: readonly number[]): boolean {
+function flatEnds(whole: EditGraph, run: readonly number[]): boolean {
+  const graph = withoutDativeToZinc(whole);
   return [run[0]!, run.at(-1)!].every(i => {
     const near = graph.neighbors[i]!;
     return near.length < 4 && !(near.length === 3 && ["S", "Se"].includes(graph.elements[i]!) && near.filter(j => orderOf(graph, i, j) === "double").length === 1);
@@ -68,8 +71,13 @@ function flatEnds(graph: EditGraph, run: readonly number[]): boolean {
 export function sides(graph: EditGraph, shape: ArrayLike<number>, index = (i: number) => i, elements?: readonly string[]): Ledger {
   const result = new Map<string, Side>();
   const name = (i: number) => (elements?.[index(i)] ?? graph.elements[i]) + String(index(i) + 1);
-  const near = graph.neighbors.map(list => [...list].sort((a, b) => a - b));
-  const others = (a: number, b: number) => near[a]!.filter(i => i !== b);
+  const sorted = (of: EditGraph) => of.neighbors.map(list => [...list].sort((a, b) => a - b));
+  const near = sorted(graph);
+  // A double bond's, an axis's and an amide's substituents are the ligand's: a bond to zinc gives them no side.
+  const ligand = withoutDativeToZinc(graph);
+  const flat = ligand === graph ? near : sorted(ligand);
+  const others = (a: number, b: number) => flat[a]!.filter(i => i !== b);
+  const bare = (list: number[]) => list.filter(i => !graph.zincs?.includes(i));
 
   for (const [i, list] of near.entries()) {
     const kind = centerKind(graph, i);
@@ -91,7 +99,7 @@ export function sides(graph: EditGraph, shape: ArrayLike<number>, index = (i: nu
   };
 
   for (const { a, b, order } of graph.bonds) {
-    if (order === "single" && protectedAxis(graph, a, b)) read("axis", a, b, others(a, b), others(b, a));
+    if (order === "single" && protectedAxis(graph, a, b)) read("axis", a, b, bare(others(a, b)), bare(others(b, a)));
   }
   for (const run of doubleBondRuns(graph)) {
     if (!flatEnds(graph, run)) continue;
