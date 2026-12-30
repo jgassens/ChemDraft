@@ -127,7 +127,7 @@ dirs = "6"
 # Already locked through Tauri's single-instance plugin. Listen for termination signals and
 # take a bounded logind shutdown delay where available.
 tokio = { version = "=1.52.3", features = ["signal"] }
-zbus = "5.9"
+zbus = "5.19.2"
 futures-lite = "2"
 # Match Tauri's locked platform webview type for the web-process-terminated signal.
 webkit2gtk = { version = "=2.0.2", features = ["v2_20"] }
