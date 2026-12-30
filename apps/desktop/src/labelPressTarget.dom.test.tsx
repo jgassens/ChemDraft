@@ -15,7 +15,8 @@ import {
   type ChemDraftDocument, type ChemDraftStylePreset, type DocumentObject, type MoleculeObject, type Point
 } from "@chemdraft/chem-core";
 import {
-  atomLabelInkBoxes, atomLabelRunAdvance, atomLabelRunClipShapes, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, planMoleculeAtomLabels
+  atomLabelAtPoint, atomLabelInkBoxes, atomLabelRunAdvance, atomLabelRunClipShapes, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes,
+  nativeAtomLabelPressBoxes, planMoleculeAtomLabels
 } from "@chemdraft/layout-engine";
 import { nativeMoleculeHitFromPointerTarget } from "./interaction/hitTest";
 import { MainWindow } from "./MainWindow";
@@ -1096,7 +1097,7 @@ describe("a press on a label's letters", () => {
     const labels = [["NH2", () => pasted("NC")], ["CO2H", () => typed("OC", "O", "CO2H")]] as const;
     const slopes = [["level", [278, 300]], ["at 30 degrees", [280.95, 311]]] as const;
     it.each(labels.flatMap(([label, make]) => slopes.flatMap(([slope, carbon]) => ["tool.bond", "tool.chain"].map((tool) =>
-      [tool, label, slope, make, carbon] as const))))("%s: everywhere round %s and its bond, %s", async (tool, _label, _slope, make, carbon) => {
+      [tool, label, slope, make, carbon] as const))))("%s: everywhere round %s and its bond, %s", async (tool, _label, slope, make, carbon) => {
       const document = drawnAt(make(), [[300, 300], carbon]);
       await mount(tool, document);
       const [molecule] = molecules(current());
@@ -1120,8 +1121,11 @@ describe("a press on a label's letters", () => {
           }
         }
       }
-      // One bond, one result, whichever element the browser gave the press to.
-      expect(new Set(onBond.map(({ onPage }) => onPage))).toEqual(new Set([true, false]));
+      // One bond, one result, whichever element the browser gave the press to. On the page only where the part of the bond
+      // nearest the point is bare: beside a part a label covers the page takes nothing of it (the unlit points above), so at
+      // some slopes no point of this grid on the page has the bond.
+      expect(onBond.some(({ onPage }) => !onPage)).toBe(true);
+      if (slope === "level") expect(onBond.some(({ onPage }) => onPage)).toBe(true);
       for (const { did } of onBond) expect(did).toEqual(onBond[0]!.did);
     });
   });
@@ -1312,16 +1316,29 @@ describe("a press on a label's letters", () => {
         const { atom, runs } = labelOf(molecule!, "NH2");
         const near = Array.from({ length: 49 }, (_, index) => plus(middle, index % 7 - 3, Math.floor(index / 7) - 3))
           .filter((point) => gap(point, middle) < 2.99);
-        const lit = { atom: 0, bond: 0 };
+        const lit = { atom: 0, bond: 0, nothing: 0 };
+        const bondTarget = { objectId: molecule!.id, kind: "bond", bondId: bond!.id, fromAtomId: bond!.fromAtomId, toAtomId: bond!.toAtomId,
+          distanceToPointer: 0 } as const;
         for (const point of near) {
           const name = `${point.x}, ${point.y}`;
           await mount(tool, document);
+          // Blank paper (the page, in no label's box) beside a part of the bond that a label covers takes nothing of it, as with
+          // the selection tools (`withBlankPaperBondRule`).
+          const beside = elementAt(point) === page() && !atomLabelAtPoint(nativeAtomLabelPressBoxes(molecule!), point) &&
+            workflow.nativeBondLineCoveredNearest(document.pages[0], bondTarget, point);
           await hover(point);
           const { atomId, bond: bondLit } = highlight();
           const onLetter = !covered && runs.some((run) => inBox(run, point));
-          expect({ atomId, bondLit }, name).toEqual(onLetter ? { atomId: atom.id, bondLit: false } : { atomId: undefined, bondLit: true });
-          lit[bondLit ? "bond" : "atom"] += 1;
+          expect({ atomId, bondLit }, name).toEqual(onLetter ? { atomId: atom.id, bondLit: false }
+            : beside ? { atomId: undefined, bondLit: false } : { atomId: undefined, bondLit: true });
+          lit[beside ? "nothing" : bondLit ? "bond" : "atom"] += 1;
           await click(point);
+          if (beside) {
+            const [kept] = molecules(current());
+            expect(kept!.atoms, name).toEqual(molecule!.atoms);
+            expect(kept!.bonds, name).toEqual(molecule!.bonds);
+            continue;
+          }
           expect(molecules(current()), name).toHaveLength(1);
           const [after] = molecules(current());
           const added = after!.bonds.slice(1);
@@ -1339,8 +1356,8 @@ describe("a press on a label's letters", () => {
           }
         }
         expect(lit.bond).toBeGreaterThan(10);
-        if (covered) expect(lit.atom).toBe(0);
-        else expect(lit.atom).toBeGreaterThan(5);
+        if (covered) expect([lit.atom, lit.nothing > 0]).toEqual([0, true]);
+        else expect([lit.atom > 5, lit.nothing]).toEqual([true, 0]);
       });
 
     it("is the letters' where the pointer is near it but not on the bond", async () => {
@@ -1809,13 +1826,16 @@ describe("a press on a label's letters", () => {
     const document = pasted("NN");
     const [molecule] = molecules(document);
     const rings: number[][][] = [];
-    for (const [from, to] of [[-1, 1], [1, -1]] as const) {
+    // One point on each side of the bond, within 3 px of its middle. (301, 302), the mirror of the first, is blank paper beside
+    // the part of the bond a label covers, which takes nothing of it (`withBlankPaperBondRule`).
+    const sides = [{ x: 299, y: 298 }, { x: 300, y: 302 }] as const;
+    for (const [from, to] of [[sides[0], sides[1]], [sides[1], sides[0]]] as const) {
       await mount("tool.cyclohexane", document);
-      await hover({ x: 300 + from, y: 300 + 2 * from });
-      await hover({ x: 300 + to, y: 300 + 2 * to });
+      await hover(from);
+      await hover(to);
       expect(highlight()).toEqual({ atomId: undefined, bond: true });
       rings.push(ringLines());
-      await click({ x: 300 + to, y: 300 + 2 * to });
+      await click(to);
       expect(molecules(current())).toHaveLength(1);
       expect(addedLines(molecule!)).toEqual(rings.at(-1));
     }

@@ -39,13 +39,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { isDeepStrictEqual } from "node:util";
 import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
 import { STORED_MODEL_HIT_SCREEN_PX } from "@chemdraft/document-workflow-core";
-import { mechanismArrowKindForToolCommand } from "../documentWindow/commands/toolCommandSpecs";
+import { chargeValueForToolCommand, mechanismArrowKindForToolCommand } from "../documentWindow/commands/toolCommandSpecs";
 import { MainWindow } from "../MainWindow";
 import { nativeBondStyleForToolCommand, nativeLabelPressTarget } from "../documentWorkflow";
 import { nativeTemplateForToolCommand } from "../ringTemplates";
 import { canonicalCommandId } from "../renamedCommands";
 import { hitToleranceForScale, nativeMoleculeCanvasHoverTarget, nativeMoleculeTemplateHoverTarget } from "../interaction/hitTest";
-import { pointerPart, pointerToolFamily, resolvePointer } from "../interaction/pointerResolver";
+import { pointerPart, pointerToolFamily, resolvePointer, withBlankPaperBondRule } from "../interaction/pointerResolver";
 import { saveKeybindingSettings } from "../keybindingSettings";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT } from "../window-manager";
@@ -190,13 +190,16 @@ export function pageObjects(document: ChemDraftDocument): readonly DocumentObjec
 }
 
 /** The tool families the app itself derives from the active tool (MainWindow: `activeNativeTemplateId`,
- * `bondToolActive`, `chainToolActive`, `drawsFromAtomToolActive`), from the same exported functions. */
+ * `bondToolActive`, `chainToolActive`, `drawsFromAtomToolActive`, `toolEditsDrawingsActive` without the Eraser, which
+ * the one resolver serves), from the same exported functions. */
 export function toolFamily(commandId: string) {
   const id = canonicalCommandId(commandId);
   const template = nativeTemplateForToolCommand(id) !== undefined;
   const bond = nativeBondStyleForToolCommand(id) !== undefined;
   const chain = id === "tool.chain" || id === "tool.chainFlexible";
-  return { template, drawsFromAtom: bond || chain || template, mechanismArrow: mechanismArrowKindForToolCommand(id) !== undefined };
+  const mechanismArrow = mechanismArrowKindForToolCommand(id) !== undefined;
+  const editsDrawings = bond || chain || template || mechanismArrow || chargeValueForToolCommand(id) !== undefined || id === "tool.atom";
+  return { template, drawsFromAtom: bond || chain || template, mechanismArrow, editsDrawings };
 }
 
 export function targetName(target: { kind: string; objectId: string; atomId?: string; bondId?: string } | undefined): AnswerName {
@@ -587,11 +590,13 @@ export class MountedWindow {
     const targetAtPoint = () => family.template
       ? nativeMoleculeTemplateHoverTarget(copy.document, point, tolerance)
       : nativeMoleculeCanvasHoverTarget(copy.document, point, hinted, tolerance);
-    const target = owner ? undefined : targetAtPoint();
-    const labelPress = family.drawsFromAtom && (!owner || grabArea)
-      ? nativeLabelPressTarget(copy.document.pages[0]!, point, owner ? targetAtPoint() : target, STORED_MODEL_HIT_SCREEN_PX / this.zoom)
+    const found = owner ? undefined : targetAtPoint();
+    const foundByLabel = family.drawsFromAtom && (!owner || grabArea)
+      ? nativeLabelPressTarget(copy.document.pages[0]!, point, owner ? targetAtPoint() : found, STORED_MODEL_HIT_SCREEN_PX / this.zoom)
       : undefined;
-    return copy.original(targetName(labelPress ?? target));
+    // The tools that edit drawings take no bond on blank paper beside a part of it a label covers (`updateNativeCanvasHover`).
+    const rule = (part: typeof found) => family.editsDrawings ? withBlankPaperBondRule(copy.document, point, hinted, part, { drawing: true }) : part;
+    return copy.original(targetName(rule(foundByLabel) ?? rule(found)));
   }
 
   /** Press and release at `point` (no movement), dispatched on what the plan puts there; then read what it acted on

@@ -103,7 +103,9 @@ import { Icon } from "./icons";
 import { snapRotationDegrees } from "./rotationSnap";
 import { createRotationSweep } from "./interaction/rotationSweep";
 import { followScrollListener } from "./documentWindow/selection/followScrollListener";
-import { pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer, type PointerTarget } from "./interaction/pointerResolver";
+import {
+  pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer, withBlankPaperBondRule, type PointerTarget
+} from "./interaction/pointerResolver";
 import { planDisplayPage } from "./plannedDisplayPage";
 import { snapPlacementDegrees } from "./placementSnap";
 import { listenTauriEvent } from "./window-manager/tauriEvents";
@@ -2938,6 +2940,12 @@ export function MainWindow({
     },
     []
   );
+  // A press on a transform handle of a whole object drops that object's own part only. Every other molecule keeps exactly
+  // the parts it had: it stays in the document's selection, so dropping its parts would select it whole.
+  const forgetSelectedPartOfObject = useCallback((objectId: string) => {
+    setSelectedNativeMoleculeParts((parts) =>
+      parts.some((part) => part.objectId === objectId) ? parts.filter((part) => part.objectId !== objectId) : parts);
+  }, []);
   const [selectionMarquee, setSelectionMarquee] = useState<SelectionMarqueeState | undefined>();
   // What an Eraser marquee will remove on release, recomputed on every move by the same function
   // the release applies, so the live highlight and the result cannot disagree.
@@ -19404,16 +19412,22 @@ export function MainWindow({
         );
     // The selection tools ask the one resolver, which their press asks too; the other tools look up on their own.
     const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
-    const target = workshop3d.takesPoint(point, eventTarget) ? undefined
+    const found = workshop3d.takesPoint(point, eventTarget) ? undefined
       : resolverFamily ? pointerPart(resolvePointer({
           document: sourceDocument, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: eventTarget
         }))
       : overNonMolecule ? undefined : targetAtPoint();
     // The empty part of a mark's grab area covers no letter: a press there reaches the label, as it does an atom.
-    const labelPress = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
-      ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target,
+    const foundByLabel = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
+      ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : found,
         STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale)
       : undefined;
+    // The tools that edit drawings take no bond on blank paper beside a part of it a label covers, as the selection tools
+    // take none there (`withBlankPaperBondRule`, its drawing form), and their presses ask the same rule.
+    const blankPaperBondRule = (part: typeof found) => !resolverFamily && toolEditsDrawingsActive
+      ? withBlankPaperBondRule(sourceDocument, point, eventTarget, part, { drawing: true }) : part;
+    const target = blankPaperBondRule(found);
+    const labelPress = blankPaperBondRule(foundByLabel);
     // A key has just acted on the atom `aimed`, and the pointer has not moved: that atom stays the target, and stays lit,
     // until the pointer moves, the tool changes or the atom is gone, also where its new label no longer reaches the
     // pointer. Whatever the pointer hits now, a bond or another atom, does not take its place; gone, nothing is the target.
@@ -19490,6 +19504,7 @@ export function MainWindow({
     activeToolState.activeCommandId,
     assignHoveredNativeDeleteTarget,
     drawsFromAtomToolActive,
+    toolEditsDrawingsActive,
     updateBondGrowthPreview,
     workshop3d
   ]);
@@ -21786,8 +21801,9 @@ export function MainWindow({
         templateHoverTargetRef.current,
         viewportRef.current.scale
       );
-      const pressTarget = nativeLabelPressTarget(document.pages[0], point, templateTarget,
-        STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) ?? templateTarget;
+      // A bond on blank paper is taken as the hover takes it (`withBlankPaperBondRule`).
+      const pressTarget = withBlankPaperBondRule(document, point, event.target, nativeLabelPressTarget(document.pages[0], point,
+        templateTarget, STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) ?? templateTarget, { drawing: true });
       if (pressTarget) {
         applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId, pressTarget);
       } else if (!startNativePlacementDrag(event, point, { kind: "template", templateId: activeNativeTemplateId })) {
@@ -21847,10 +21863,11 @@ export function MainWindow({
       // A drawn label takes no pointer events, so a press on its letters beyond the atom's circle reaches the
       // page: it is a press on that atom, handled where the presses on the circle are. So is a press on a bond the
       // hover lights: beside a label the bond's catcher is as short as the line that shows, and the press misses it.
+      // A bond on blank paper is taken as the hover takes it (`withBlankPaperBondRule`).
       const target = nativeMoleculeCanvasHoverTarget(document, point, event.target, hitToleranceForScale(viewportRef.current.scale));
-      const pressTarget = nativeLabelPressTarget(document.pages[0], point, target,
+      const pressTarget = withBlankPaperBondRule(document, point, event.target, nativeLabelPressTarget(document.pages[0], point, target,
         STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) ??
-        (target?.kind === "bond" ? target : undefined);
+        (target?.kind === "bond" ? target : undefined), { drawing: true });
       if (pressTarget) {
         handleObjectPointerDownRef.current(pressTarget.objectId, event);
         return;
@@ -22109,7 +22126,7 @@ export function MainWindow({
         setActiveAtomLabelEdit(undefined);
         setHoveredNativeAtom(undefined);
         if (!objectRotateDrag.target) {
-          setSelectedNativeMoleculePart(undefined);
+          forgetSelectedPartOfObject(objectRotateDrag.objectId);
         }
         assignHoveredNativeDeleteTarget(undefined);
       }
@@ -22135,7 +22152,7 @@ export function MainWindow({
         setActiveAtomLabelEdit(undefined);
         setHoveredNativeAtom(undefined);
         if (!objectResizeDrag.target) {
-          setSelectedNativeMoleculePart(undefined);
+          forgetSelectedPartOfObject(objectResizeDrag.objectId);
         }
         setFreeformNativeBond(undefined);
         setNativeDoubleBondSidePreview(undefined);
@@ -24237,8 +24254,9 @@ export function MainWindow({
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
     // The selection is the user's: a handle press never rewrites it (the part's expanded transform target is
-    // `selectedFragmentTarget`, kept apart). Only a press on a whole object clears the parts.
-    if (!selectedFragmentTarget) setSelectedNativeMoleculePart(undefined);
+    // `selectedFragmentTarget`, kept apart). A press on a whole object drops that object's own part only; the other
+    // molecules keep theirs (`forgetSelectedPartOfObject`).
+    if (!selectedFragmentTarget) forgetSelectedPartOfObject(objectId);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     assignHoveredNativeDeleteTarget(undefined);
@@ -24430,8 +24448,9 @@ export function MainWindow({
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
     // The selection is the user's: a handle press never rewrites it (the part's expanded transform target is
-    // `selectedFragmentTarget`, kept apart). Only a press on a whole object clears the parts.
-    if (!selectedFragmentTarget) setSelectedNativeMoleculePart(undefined);
+    // `selectedFragmentTarget`, kept apart). A press on a whole object drops that object's own part only; the other
+    // molecules keep theirs (`forgetSelectedPartOfObject`).
+    if (!selectedFragmentTarget) forgetSelectedPartOfObject(objectId);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     setProjectedPlaneTiltReadout(undefined);
@@ -24961,8 +24980,9 @@ export function MainWindow({
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
     // The selection is the user's: a handle press never rewrites it (the part's expanded transform target is
-    // `selectedFragmentTarget`, kept apart). Only a press on a whole object clears the parts.
-    if (!selectedFragmentTarget) setSelectedNativeMoleculePart(undefined);
+    // `selectedFragmentTarget`, kept apart). A press on a whole object drops that object's own part only; the other
+    // molecules keep theirs (`forgetSelectedPartOfObject`).
+    if (!selectedFragmentTarget) forgetSelectedPartOfObject(objectId);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     assignHoveredNativeDeleteTarget(undefined);
@@ -25424,7 +25444,7 @@ export function MainWindow({
         setActiveAtomLabelEdit(undefined);
         setHoveredNativeAtom(undefined);
         if (!objectRotateDrag.target) {
-          setSelectedNativeMoleculePart(undefined);
+          forgetSelectedPartOfObject(objectRotateDrag.objectId);
         }
         assignHoveredNativeDeleteTarget(undefined);
       }
@@ -25449,7 +25469,7 @@ export function MainWindow({
         setActiveTextEditObjectId(undefined);
         setActiveAtomLabelEdit(undefined);
         setHoveredNativeAtom(undefined);
-        setSelectedNativeMoleculePart(undefined);
+        forgetSelectedPartOfObject(objectResizeDrag.objectId);
         setFreeformNativeBond(undefined);
         setNativeDoubleBondSidePreview(undefined);
         assignHoveredNativeDeleteTarget(undefined);

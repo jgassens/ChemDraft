@@ -83,6 +83,11 @@ const at = (name: string, point: Point, before: InkKind, after: InkKind, takesNo
 
 /** The tools whose hover and press must take nothing at a point that `takesNothing`: they act on exactly what lights. */
 const TAKES_NOTHING_TOOLS: readonly string[] = ["tool.select", "tool.eraser"];
+/** The drawing tools, which take no bond on blank paper beside a part of it a label covers: at a point that `takesNothing` a press
+ * acts on no part (it may still make something new there, as on any blank paper). Their hover is not checked here: after an
+ * edit with the pointer resting, the window asks again only for the selection tools, so these tools still show what was lit
+ * before the edit (MainWindow.pointerLifetime.dom.test.tsx checks their hover after a real pointer move). */
+const TAKES_NO_PART_TOOLS: readonly string[] = ["tool.bond", "tool.benzene", "tool.plus", "tool.atom", "tool.mechanismArrow"];
 
 const modelOf = (document: ChemDraftDocument) => independentPlanModel(document);
 
@@ -177,6 +182,13 @@ function withLabelFontSize(document: ChemDraftDocument, objectId: string, size: 
   const object = molecule(document, objectId);
   return selectDocumentObjects(applyPatches(document, [{ op: "updateObject", objectId,
     changes: { style: { ...object.style, atomLabelFontSizePx: size } } }]), document.pages[0]!.id, []);
+}
+
+/** The molecule's atom labels at font size `size` on a background of `color`. */
+function withLargeLabelsOnBackground(document: ChemDraftDocument, objectId: string, size: number, color: string): ChemDraftDocument {
+  const object = molecule(document, objectId);
+  return selectDocumentObjects(applyPatches(document, [{ op: "updateObject", objectId,
+    changes: { style: { ...object.style, atomLabelFontSizePx: size, atomLabelBackgroundColor: color } } }]), document.pages[0]!.id, []);
 }
 
 function relabel(document: ChemDraftDocument, objectId: string, atomId: string, label: string): ChemDraftDocument {
@@ -277,6 +289,19 @@ export const AFTER_CHANGE_CASES: readonly AfterChangeCase[] = [
       at("stub past the middle", alongStub(after, "m1", "b2", "a2", 0.8), "bond", "bond"),
       at("label letters", runCentre(after, "m1", "a3", "label-run"), "bond", "label-run"),
       at("blank off the stub", alongStub(after, "m1", "b2", "a2", 0.8, 9), "blank", "blank", true)
+    ]
+  },
+  {
+    // The same bond to an OH at label font size 20 on a background: the painted stub ends a clearance short of the OH's box,
+    // inside the corner's round target. That clearance is the bond's, as the stub is: never the corner's again.
+    name: "relabel a short bond's end to a large OH on a background at 300%",
+    drawing: "short-label-bond",
+    label: "Edit Label",
+    zoom: 3,
+    edit: document => withLargeLabelsOnBackground(relabel(document, "m1", "a3", "OH"), "m1", 20, "#ffff00"),
+    points: (_before, after) => [
+      at("stub past the middle", alongStub(after, "m1", "b2", "a2", 0.8), "bond", "bond"),
+      at("past the stub's end, before the label's box", alongStub(after, "m1", "b2", "a2", 1.1), "bond", "blank")
     ]
   },
   {
@@ -413,6 +438,10 @@ export async function recordAfterChange(testCase: AfterChangeCase, tools: readon
           });
           if (point.takesNothing && stage !== "undo" && TAKES_NOTHING_TOOLS.includes(tool) && (record.hover !== "none" || record.outcome !== "none")) {
             throw new Error(`pointer-grid after-change: ${testCase.name} ${stage} ${tool}: blank paper at ${point.name} (${point.x}, ${point.y}) lights ${record.hover} and the press gives ${record.outcome} (${record.press}); it must take nothing`);
+          }
+          if (point.takesNothing && stage !== "undo" && TAKES_NO_PART_TOOLS.includes(tool) &&
+            (record.outcome === "target" || record.outcome === "unresolved")) {
+            throw new Error(`pointer-grid after-change: ${testCase.name} ${stage} ${tool}: blank paper at ${point.name} (${point.x}, ${point.y}): the press gives ${record.outcome} (${record.press}); it must act on no part`);
           }
           if (refusal && (record.outcome === "new" || record.outcome === "none")) record.refusal = refusal;
           records.push(record);

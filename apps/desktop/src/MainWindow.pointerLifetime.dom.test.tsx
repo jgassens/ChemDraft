@@ -252,6 +252,42 @@ describe("hover then press on the painted stub of a short bond to an OH, at ever
   });
 });
 
+describe("outward along a short bond from a bare carbon to a large OH with a background", () => {
+  // C-C-OH, the OH at label font size 20 on a yellow background: the bond b2 from the bare carbon a2 is painted as a short stub
+  // that ends a clearance short of the OH's box, inside a2's round target. Going out along it, the carbon comes first, then
+  // the bond, then the label's atom; never the carbon again in the clearance before the box.
+  const drawing = () => {
+    const base = shortLabelBond.build();
+    const styled: ChemDraftDocument = { ...base, pages: [{ ...base.pages[0]!, objects: base.pages[0]!.objects.map(object => object.type !== "molecule" ? object
+      : { ...object, style: { ...object.style, atomLabelFontSizePx: 20, atomLabelBackgroundColor: "#ffff00" } }) }] };
+    return commitNativeAtomLabelTarget(styled, { kind: "atom", objectId: "m1", atomId: "a3", distanceToPointer: 0 }, "OH").document;
+  };
+
+  it.each([1, 2, 3])("at %s00 %, the Select tool lights and takes carbon, bond, then the label's atom", async zoom => {
+    const document = drawing();
+    const [, corner, oxygen] = moleculeOf(document).atoms as [unknown, Point, Point];
+    const length = Math.hypot(oxygen.x - corner.x, oxygen.y - corner.y);
+    const along = (distance: number) => ({ x: corner.x + (oxygen.x - corner.x) * distance / length, y: corner.y + (oxygen.y - corner.y) * distance / length });
+    const window = new MountedWindow();
+    try {
+      await window.mount(document, "tool.select", { zoom, zoomAbout: along(4) });
+      const sequence: string[] = [];
+      // From the carbon to well inside the label's box, every 0.2 page units (0.2 to 0.6 screen pixels).
+      for (let distance = 0; distance <= 8; distance += 0.2) {
+        const at = along(distance);
+        await window.hover(at);
+        const lit = window.readHover();
+        const { press } = await window.press(at);
+        expect(press, `what a press at ${distance.toFixed(1)} takes`).toBe(lit);
+        if (sequence.at(-1) !== lit) sequence.push(lit);
+      }
+      expect(sequence.join(", ")).toMatch(/^atom m1:a2, bond m1:b2(, atom m1:a3)+$/);
+    } finally {
+      await window.unmount();
+    }
+  }, 120_000);
+});
+
 describe("the eraser", () => {
   /** Two OCH3 labels on one spot, each on a bond of its own: `near` is painted over `far`, and listed first. */
   function stackedLabels(): ChemDraftDocument {
@@ -320,6 +356,24 @@ describe("the eraser", () => {
       await window.click({ x: 289.5, y: 293.5 });
       expect(moleculeOf(window.document()).bonds.map(each => each.id)).toEqual(moleculeOf(edited).bonds.map(each => each.id));
       expect(window.snapshot().selectedNativeMoleculePart).toBeUndefined();
+    });
+  }, 30_000);
+});
+
+describe("the drawing tools on blank paper beside a bond a label now covers", () => {
+  // The selection tools' rule (`withBlankPaperBondRule`): (289.5, 293.5) is 6.5 px from what shows of the bond b1 once CH3
+  // covers its start, inside its reach but on no ink and under no catcher. Nothing lights there, and a click leaves the bond.
+  const covered = { x: 289.5, y: 293.5 };
+  it.each(["tool.bond", "tool.chain", "tool.benzene", "tool.plus", "tool.atom", "tool.mechanismArrow"])("%s lights nothing and leaves the bond", async tool => {
+    const edited = commitNativeAtomLabelTarget(exposedBond.build(), { kind: "atom", objectId: "m1", atomId: "a1", distanceToPointer: 0 }, "CH3").document;
+    await withWindow(edited, tool, async window => {
+      await window.hover(covered);
+      expect(window.readHover()).toBe("none");
+      await window.click(covered);
+      const before = moleculeOf(edited), after = moleculeOf(window.document());
+      expect(after.bonds.find(bond => bond.id === "b1")).toEqual(before.bonds.find(bond => bond.id === "b1"));
+      expect(after.bonds.map(bond => bond.id)).toEqual(before.bonds.map(bond => bond.id));
+      expect(after.atoms.map(atom => atom.id)).toEqual(before.atoms.map(atom => atom.id));
     });
   }, 30_000);
 });

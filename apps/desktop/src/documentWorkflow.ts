@@ -12630,9 +12630,22 @@ export function nativeBondKeepsBareMiddleAt(page: NativePageObjects, target: Nat
   const boxes = nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule));
   if (atomLabelAtPoint(boxes, local)) return true;
   // On blank paper: the part of the line nearest the point.
+  return !nativeBondLineCoveredNearest(page, target, point);
+}
+
+/**
+ * Whether the part of the line of the bond `target` names (from atom to atom) that is nearest `point` lies under a label's
+ * box: blank paper there is beside a part of the bond that a label covers. False where `target` names no bond. `point` is a
+ * page point; the line and the boxes are measured in the molecule's own frame.
+ */
+export function nativeBondLineCoveredNearest(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
+  const bond = nativePageBond(page, target);
+  const molecule = page.objects.find((object) => object.id === target?.objectId);
+  if (!bond || molecule?.type !== "molecule") return false;
+  const local = inverseTransformPointForObject(molecule, point);
   const [dx, dy] = [bond.to.x - bond.from.x, bond.to.y - bond.from.y], squared = dx * dx + dy * dy;
   const along = squared === 0 ? 0 : Math.min(Math.max(((local.x - bond.from.x) * dx + (local.y - bond.from.y) * dy) / squared, 0), 1);
-  return atomLabelAtPoint(boxes, { x: bond.from.x + dx * along, y: bond.from.y + dy * along }) === undefined;
+  return atomLabelAtPoint(nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule)), { x: bond.from.x + dx * along, y: bond.from.y + dy * along }) !== undefined;
 }
 
 /** The atom whose round target holds `point`, the nearest one in any molecule; at the same distance the one in front. */
