@@ -122,10 +122,15 @@ describe("a key on a plain atom", () => {
     await key(await model("C[N+](C)(C)C"), 1, "P", "C[P+](C)(C)C");
   });
 
-  it("settles a phosphorus with five bonds beside a double bond whose side it ends", LIMIT, async () => {
-    const start = await model("Cc1ccccc1");
-    const result = await changeElement({ ...start, atomId: start.molecule.atoms[1]!.id, element: "P", tools, settle: true, timeLimitMs: SLOW });
-    expect(result.status).toBe("changed");
+  it("goes on from a phosphorus or sulfur at a double bond, which is no flat atom and leaves it no side", LIMIT, async () => {
+    // Tetrahedral, in a ring; a pyramid, in a ring and in a chain; and the double bond has its side again with the carbon.
+    const phosphorus = await key(await model("Cc1ccccc1"), 1, "P", "C[PH]1=CC=CC=C1");
+    await add(phosphorus, 3, "F", "C[PH]1=CC(F)=CC=C1");
+    await key(phosphorus, 4, "N", "C[PH]1=CC=NC=C1");
+    await key(phosphorus, 1, "C", "Cc1ccccc1");
+    await key(await model("c1ccccc1"), 0, "S", "C1=CC=[SH]C=C1");
+    const sulfur = await key(await model("CC/C=C/C"), 3, "S", "CCC=[SH]C");
+    await add(sulfur, 0, "F", "FCCC=[SH]C");
   });
 });
 

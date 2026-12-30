@@ -32,17 +32,20 @@ afterAll(() => { if (RUN) resetRdkitForTesting(); });
 const KEYS = ["C", "N", "O", "F", "Cl", "Br", "S", "P", "I"];
 /** 72 carbons in a row and a methyl on every fourth: 90 heavy atoms, 272 in all. */
 const LARGE = branchedAlkane(72, 4);
-/** The molecules of the bond orders' trial. */
+/** The molecules of the bond orders' trial, and three more. */
 const CASES: { smiles: string; name?: string; seeds: number; keys: number; coords?: () => Float64Array }[] = [
   ...["CCc1cccc(c1)C(=O)CN(C(C)(C)C)CC(C)C", "CCCCCC", "CC(C)Cc1ccc(cc1)C(C)C(=O)O", "C1CCCCC1", "c1ccc2ccccc2c1", "Cc1ccccc1",
     "CC(C)N(C(C)C)C(=O)C(C)(C)C", "CC(C)N(C(C)C)C(=O)c1c(C)cccc1C", "C1CCNCCC1", "C1CCCCCC1", "C=C[C@H](F)CC", "C[C@H]1CC[C@@H](C)CC1"].map(smiles => ({ smiles, seeds: 4, keys: 14 })),
+  // Double bonds in a chain, with a side and without.
+  ...["C/C=C/CCO", "CC(C)=CC", "C/C=C\\C=O"].map(smiles => ({ smiles, seeds: 4, keys: 14 })),
   { ...LARGE, name: "branched alkane, 272 atoms", seeds: 1, keys: 20 }
 ];
 
 /** What chemistry says, by name; any other refusal is one the rule forbids. */
 const CHEMISTRY = [
   /^[A-Z][a-z]? can't hold (one|two|three|four|five|six|seven) bonds?( with a charge of [+−]\d)? \(an atom\)$/, /^[A-Z][a-z]? can't hold a (double|triple) bond \(an atom\)$/,
-  /^an atom already has all its bonds$/, /^an atom carries a wedge or hashed bond$/, /^the edit would (end|create) a protected axis$/, /chain of double bonds/, /no Kekulé structure$/
+  /^an atom already has all its bonds$/, /^an atom carries a wedge or hashed bond$/, /^the edit would (end|create) a protected axis$/, /chain of double bonds/, /no Kekulé structure$/,
+  /^the bonds of an atom would not fit any more$/
 ];
 
 /** Repeatable numbers from 0 to 1 (mulberry32). */
@@ -59,10 +62,22 @@ function random(seed: number): () => number {
 type Model = { molecule: MoleculeObject; shape: EditShape };
 const graphOf = ({ molecule, shape }: Model) => engineMolecule(molecule, shape.hydrogenParents).graph;
 
-/** The rows of the ledger before the key, and how each reads after it; `number`: what an engine atom after it was before. */
-function sidesChanged(before: Model, after: Model, number: (i: number) => number, ended: ReadonlySet<string>): string[] {
-  const elements = graphOf(before).elements;
-  const now = sides(graphOf(after), whole(after.shape), number, elements);
+/** The hydrogens of `before` that stay, by their index. */
+const kept = ({ shape }: Model, gone: readonly number[]) => shape.hydrogenParents.flatMap((_, h) => gone.includes(h) ? [] : [h]);
+
+/** How the ledger reads after a key: a new atom counts as the hydrogen whose place it took, `place`. */
+function readAfter(before: Model, after: Model, gone: readonly number[], place?: number) {
+  const n = before.molecule.atoms.length, stay = kept(before, gone);
+  if (place !== undefined) {
+    const { drawn, hydrogens } = after.shape, old = before.shape.hydrogenParents;
+    const spots = old.flatMap((_, h) => h === place ? [...drawn.slice(3 * n)] : [...hydrogens.slice(3 * stay.indexOf(h), 3 * stay.indexOf(h) + 3)]);
+    return sides(graphOf(before), Float64Array.from([...drawn.slice(0, 3 * n), ...spots]));
+  }
+  return sides(graphOf(after), whole(after.shape), i => i < n ? i : n + (stay[i - n] ?? before.shape.hydrogenParents.length + i - n - stay.length), graphOf(before).elements);
+}
+
+/** The rows of the ledger before the key that read otherwise after it. */
+function sidesChanged(before: Model, now: ReturnType<typeof sides>, ended: ReadonlySet<string>): string[] {
   return [...sides(graphOf(before), whole(before.shape))].filter(([row, side]) => !ended.has(row) && side !== "unreadable" && now.get(row) !== side)
     .map(([row, side]) => `${row} was ${side}, is ${now.get(row)}`);
 }
@@ -109,11 +124,12 @@ describe.runIf(RUN)("element keys, a trial", () => {
           let shown = NaN;
           const input = { molecule, shape, atomId, element, tools, settle: true, onStart: () => { shown = performance.now() - started; } };
           const place = onHydrogen ? h : defaultGrowPlace(molecule, shape, atomId);
-          // A plan that says neither: the edits must agree, so both are asked.
-          const result = plan.status === "adds" ? await growCarbon({ ...input, place }) : await changeElement(input);
+          // What the plan refuses the edit must refuse too.
+          const result = onHydrogen || plan.status === "adds" ? await growCarbon({ ...input, place }) : await changeElement(input);
           const took = performance.now() - started;
           if (result.status === "refused") {
             const reason = (plan.status === "refused" ? plan.reason : result.reason).replace(/\b[A-Z][a-z]?\d+\b/g, "an atom");
+            // On a hydrogen the edit may have found another of the atom's reasons first.
             const agrees = plan.status === "same" || (plan.status === "refused" && (onHydrogen || plan.reason === result.reason));
             if (!agrees) { different++; wrong.push(`${where}: the plan ${JSON.stringify(plan)}, the result ${result.reason}`); }
             if (plan.status === "same") did.push("same");
@@ -132,12 +148,8 @@ describe.runIf(RUN)("element keys, a trial", () => {
           const after: Model = { molecule: result.molecule, shape: result.settled! };
           const n = molecule.atoms.length;
           const gone = result.status === "grown" ? [place!] : result.gone;
-          const kept = shape.hydrogenParents.flatMap((_, k) => gone.includes(k) ? [] : [k]);
-          const drawnCount = after.molecule.atoms.length;
-          // The new atom stands in the place of its hydrogen; the hydrogens that stay come first.
-          const number = (i: number) => i < n ? i : i < drawnCount ? n + place! : n + (kept[i - drawnCount] ?? shape.hydrogenParents.length + i - drawnCount - kept.length);
           const ended = result.status === "grown" ? new Set<string>() : rowsEndedAt(graphOf(now), graphOf(after), index, n);
-          for (const row of sidesChanged(now, after, number, ended)) { sidesTurned++; wrong.push(`${where}: ${row}`); }
+          for (const row of sidesChanged(now, readAfter(now, after, gone, result.status === "grown" ? place : undefined), ended)) { sidesTurned++; wrong.push(`${where}: ${row}`); }
           const problem = drawingStereo(rdkit, after.molecule).check(after.shape.drawn);
           if (problem) wrong.push(`${where}: ${problem}`);
           if (result.status === "changed" && result.declared.changedElement!.marksGone.length) marksOut.push(where);

@@ -178,6 +178,16 @@ describe("the ledger across a changed element", () => {
     expect(ended(before, phosphorus, 2, 4)).toEqual(expect.arrayContaining(["double bond C2-C3"]));
   });
 
+  it("reads no side where an end is a pyramid or tetrahedral, and says nothing changed there", () => {
+    // C1-C2=X3-C4 in a plane, X3 with nothing more, with one or with two hydrogens.
+    const flat = [0, 1, 0, 1, 0, 0, 2.6, 0, 0, 3.4, 1.2, 0];
+    const read = (element: string, count: number) => sides(
+      graph(["C", "C", element, "C", ...Array<string>(count).fill("H")], [0, 1], [1, 2, "double"], [2, 3], ...Array.from({ length: count }, (_, h): [number, number] => [2, 4 + h])),
+      Float64Array.from([...flat, ...[3.2, -0.9, 0, 3, 0, 1].slice(0, 3 * count)])).has(`double bond C2-${element}3`);
+    expect([read("C", 1), read("N", 0), read("P", 0)]).toEqual([true, true, true]);
+    expect([read("S", 1), read("Se", 1), read("P", 2), read("S", 2)]).toEqual([false, false, false, false]);
+  });
+
   it("ends an amide that is none any more, and names every row by the old elements", () => {
     const amide = (n: string) => graph(["O", "C", "C", n, "C", "C"], [0, 1, "double"], [1, 2], [1, 3], [3, 4], [3, 5]);
     expect(ended(amide("N"), amide("P"), 3, 6)).toEqual(expect.arrayContaining(["amide C2-N4 at C5", "amide C2-N4 at C6"]));
