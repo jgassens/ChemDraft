@@ -331,13 +331,21 @@ function molfileSourceMayCarryStereo(molecule: MoleculeObject): boolean {
 }
 
 /**
- * Whether the molfile stored with a molecule marks a bond as stereo: a V2000 bond stereo code (wedge, hash, either) or a V3000
- * bond CFG. Read with the clipboard adapter's molfile reader, which exposes these codes; nothing here parses a molfile.
+ * Whether the molfile stored with a molecule says anything of bond stereo: a V2000 bond stereo code (wedge, hash, either) or a
+ * V3000 bond CFG, or a double bond with another neighbor at each end, whose E/Z a molfile gives by its coordinates alone (every
+ * code 0). Read with the clipboard adapter's molfile reader, which exposes these; nothing here parses a molfile.
  */
 function molfileBondStereo(molecule: MoleculeObject): boolean {
   if (molecule.structureFormat !== "molfile-v2000" && molecule.structureFormat !== "molfile-v3000") return false;
   try {
-    return readMolfilePasteTable(molecule.structure, molecule.structureFormat).bonds.some(bond => bond.stereoCode !== 0);
+    const { bonds } = readMolfilePasteTable(molecule.structure, molecule.structureFormat);
+    if (bonds.some(bond => bond.stereoCode !== 0)) return true;
+    const neighbors = new Map<number, number>();
+    for (const bond of bonds) {
+      neighbors.set(bond.fromIndex, (neighbors.get(bond.fromIndex) ?? 0) + 1);
+      neighbors.set(bond.toIndex, (neighbors.get(bond.toIndex) ?? 0) + 1);
+    }
+    return bonds.some(bond => bond.orderCode === 2 && (neighbors.get(bond.fromIndex) ?? 0) > 1 && (neighbors.get(bond.toIndex) ?? 0) > 1);
   } catch {
     // A source that cannot be read cannot be shown to hold no stereo.
     return true;

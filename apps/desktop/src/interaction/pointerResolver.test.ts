@@ -199,3 +199,21 @@ describe("a pointer the browser delivers to the bare page", () => {
     });
   });
 });
+
+describe("a handwriting label font that has not loaded", () => {
+  // Two hydrogen-bonded oxygens drawn in Patrick Hand 12 px. The face is not loaded here (no font set in jsdom), so the canvas
+  // paints the labels in the sans fallback, and the label and the bond line are measured in that face (`nativeMoleculeAsPainted`).
+  const o = (id: string, x: number) => ({ id, element: "O", x, y: 300, formalCharge: 0 });
+  const bonded = (): ChemDraftDocument => {
+    const base = metalLigand.build();
+    return { ...base, pages: [{ ...base.pages[0]!, objects: base.pages[0]!.objects.map(object => object.type !== "molecule" ? object : {
+      ...object, atoms: [o("o1", 300), o("o2", 322)], bonds: [{ id: "h1", fromAtomId: "o1", toAtomId: "o2", order: "hydrogen" as const }],
+      style: { ...object.style, atomLabelFontFamily: "Patrick Hand", atomLabelFontSize: 12 }
+    }) }] };
+  };
+
+  it.each(families)("%s takes the atom under the painted letter, not the hydrogen bond line beside it", tool => {
+    // The painted (sans) letter of the first O reaches 305.8; in the stored face it ends at 303.5, and the line shows from 305.7.
+    expect(named(at(bonded(), 305.75, 300, { tool }))).toBe("atom o1");
+  });
+});

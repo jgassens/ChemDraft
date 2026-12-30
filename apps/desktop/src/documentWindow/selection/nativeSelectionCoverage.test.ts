@@ -1,12 +1,13 @@
 import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it } from "vitest";
 
+import { transformPointForObject } from "@chemdraft/layout-engine";
 import { createSelectionClipboardPayload, moveNativeMoleculeParts } from "../../documentWorkflow";
 import { metalLigand } from "../../pointerGrid/drawings";
 import type { NativeMoleculeSelectionPart } from "../types/selectionTypes";
 import {
   copyAsSelectionDocument, coveredFragmentSelections, flipSelection, nativeSelectionContextContainsHit,
-  nativeSelectionCoveredAtomIds, nativeTransformTarget, partScopedSelection, rotateSelection90
+  nativeSelectionCoveredAtomIds, nativeTransformTarget, partScopedSelection, rotateSelection90, selectionClipboardContents
 } from "./nativeSelectionParts";
 
 /** PMe3 and its bond to Pd, as a box over the ligand takes them: P, the carbons, and every bond at P. */
@@ -143,6 +144,60 @@ describe("a ligand selected with its bond to the metal", () => {
     expect(scope.warnings[0]).toMatch(/stored stereochemistry/);
     expect(scope.warnings[0]).not.toMatch(/p:R/);
     expect(copyAsSelectionDocument(drawing, [ligandAndBond]).warnings).toEqual([]);
+  });
+
+  describe("Copy As and the stored molfile's E/Z, which a molfile may give by coordinates alone", () => {
+    const v2000 = (bonds: string[], atomCount: number) => [
+      "", "  test", "",
+      `${String(atomCount).padStart(3)}${String(bonds.length).padStart(3)}  0  0  0  0  0  0  0  0999 V2000`,
+      ...[[0, 0], [1.2, 0.6], [2.4, 0], [3.6, 0.6]].slice(0, atomCount)
+        .map(([x, y]) => `${x!.toFixed(4).padStart(10)}${y!.toFixed(4).padStart(10)}${(0).toFixed(4).padStart(10)} C   0  0  0  0  0  0  0  0  0  0  0  0`),
+      ...bonds, "M  END"
+    ].join("\n");
+    const v3000 = (bonds: string[], atomCount: number) => [
+      "", "  test", "", "  0  0  0     0  0            999 V3000", "M  V30 BEGIN CTAB", `M  V30 COUNTS ${atomCount} ${bonds.length} 0 0 0`,
+      "M  V30 BEGIN ATOM",
+      ...[[0, 0], [1.2, 0.6], [2.4, 0], [3.6, 0.6]].slice(0, atomCount).map(([x, y], index) => `M  V30 ${index + 1} C ${x} ${y} 0 0`),
+      "M  V30 END ATOM", "M  V30 BEGIN BOND", ...bonds.map((bond, index) => `M  V30 ${index + 1} ${bond}`), "M  V30 END BOND",
+      "M  V30 END CTAB", "M  END"
+    ].join("\n");
+    // but-2-ene, the double bond between the middle atoms, with every bond stereo code 0; and propene, whose double bond is terminal.
+    const butene = { v2000: v2000(["  1  2  1  0", "  2  3  2  0", "  3  4  1  0"], 4), v3000: v3000(["1 1 2", "2 2 3", "1 3 4"], 4) };
+    const propene = { v2000: v2000(["  1  2  2  0", "  2  3  1  0"], 3), v3000: v3000(["2 1 2", "1 2 3"], 3) };
+    const withSource = (format: "molfile-v2000" | "molfile-v3000", structure: string): ChemDraftDocument => ({
+      ...drawing, pages: [{ ...drawing.pages[0]!, objects: drawing.pages[0]!.objects.map(object =>
+        object.type === "molecule" ? { ...object, structureFormat: format, structure } : object) }]
+    });
+    it.each(["v2000", "v3000"] as const)("warns once of a %s source whose double bond has a substituent at each end", format => {
+      const stored = withSource(`molfile-${format}`, butene[format]);
+      expect(copyAsSelectionDocument(stored, [ligandAndBond]).warnings).toHaveLength(1);
+      expect(selectionClipboardContents(stored, [ligandAndBond])?.warnings).toHaveLength(1);
+    });
+    it.each(["v2000", "v3000"] as const)("stays silent for a %s source whose only double bond is terminal", format => {
+      const stored = withSource(`molfile-${format}`, propene[format]);
+      expect(copyAsSelectionDocument(stored, [ligandAndBond]).warnings).toEqual([]);
+      expect(selectionClipboardContents(stored, [ligandAndBond])?.warnings ?? []).toEqual([]);
+    });
+  });
+
+  it.each([
+    ["Rotate 90", (document: ChemDraftDocument) => rotateSelection90(document, [ligandAndBond])],
+    ["Flip horizontal", (document: ChemDraftDocument) => flipSelection(document, [ligandAndBond], "horizontal")],
+    ["Flip vertical", (document: ChemDraftDocument) => flipSelection(document, [ligandAndBond], "vertical")]
+  ])("%s of the ligand of a molecule with a frame rotation leaves the unselected atoms where they are drawn", (_name, run) => {
+    const base = metalLigand.build();
+    const tilted: ChemDraftDocument = { ...base, pages: [{ ...base.pages[0]!, objects: base.pages[0]!.objects.map(object =>
+      object.type === "molecule" ? { ...object, rotation: 45 } : object) }] };
+    const drawn = (document: ChemDraftDocument, id: string) => {
+      const molecule = moleculeOf(document);
+      return transformPointForObject(molecule, molecule.atoms.find(atom => atom.id === id)!);
+    };
+    const turned = run(tilted);
+    expect(turned).not.toBe(tilted);
+    for (const id of ["pd", "cl"]) {
+      expect(drawn(turned, id).x).toBeCloseTo(drawn(tilted, id).x, 6);
+      expect(drawn(turned, id).y).toBeCloseTo(drawn(tilted, id).y, 6);
+    }
   });
 
   it("Copy As refuses a part it cannot build, never copying the whole molecule or the whole page instead", () => {
