@@ -358,9 +358,27 @@ export class MountedWindow {
     if (!this.shown) throw new Error("pointer-grid: elementFromPoint asked outside an event");
     if (this.redraws?.takeRecords().length) this.redrawn = true;
     const { document, ringsLive } = this.redrawn ? { document: this.document(), ringsLive: this.ringCatchersLive() } : this.shown;
+    // The picture as it is, what presses added included: a foreground object a press just made is under the pointer too.
+    // Only where the namer cannot model what was added is the picture without it answered (and the reason kept).
+    const model = this.planCache.get(document)?.get(ringsLive) ?? this.tryModel(document, ringsLive);
+    if (model) return this.element(model.plan(point).target);
     const namable = withoutAdded(document, this.mountedIds);
-    const model = this.planCache.get(namable)?.get(ringsLive) ?? this.buildModel(namable, ringsLive);
-    return this.element(model.plan(point).target);
+    const fallback = this.planCache.get(namable)?.get(ringsLive) ?? this.buildModel(namable, ringsLive);
+    return this.element(fallback.plan(point).target);
+  }
+
+  /** Why the picture with the objects a press added could not be named (so `elementFromPoint` answered without them). */
+  unnamedAdded: string[] = [];
+
+  private tryModel(document: ChemDraftDocument, ringsLive: boolean): PlanModel | undefined {
+    const added = document.pages[0]!.objects.filter((object) => !this.mountedIds.has(object.id));
+    if (added.length === 0) return this.buildModel(document, ringsLive);
+    try {
+      return this.buildModel(document, ringsLive);
+    } catch (error) {
+      this.unnamedAdded.push(`${added.map((object) => object.type).join(", ")}: ${(error as Error).message}`);
+      return undefined;
+    }
   }
 
   /** One pointer event, on `target` or, while an element holds the pointer, on that element. */

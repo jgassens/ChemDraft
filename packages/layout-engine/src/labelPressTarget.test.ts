@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DocumentPage, MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import {
   atomLabelAtPoint, atomLabelInkBoxes, atomLabelPressBoxes, depthCuedLabelScale, nativeAtomHitRadiusPx,
-  nativeAtomLabelChargeHitBoxes, nativeAtomLabelPressBoxes, planMoleculeAtomLabels, planPageSvgRender, type LayoutBounds
+  nativeAtomLabelChargeHitBoxes, nativeAtomLabelPressBoxes, nativePointOnDrawnBondInk, nativePointOnDrawnBondLine, planMoleculeAtomLabels, planPageSvgRender, type LayoutBounds
 } from "./index";
 
 type Atom = Partial<MoleculeAtom> & Pick<MoleculeAtom, "element" | "x" | "y">;
@@ -461,5 +461,70 @@ describe("a label with its hydrogens on a line of its own", () => {
     // Outside every box nothing is held, the gap's neighborhood included.
     expect(atomLabelAtPoint(boxes, { x: 0, y: 4 - 0.1 })).toMatchObject({ drawn: true });
     expect(atomLabelAtPoint(boxes, { x: -6, y: 5 })).toBeUndefined();
+  });
+});
+
+// Labels are painted far to near by their depth weight (`orderedAtomLabels` in index.ts), the nearer one last, so the one
+// a press reads at a point both cover is the one drawn over the other, whatever order the atoms are listed in.
+describe("two labels that the depth cue stacks on one anchor", () => {
+  /** `near` and `far` stand on the same spot, each with a bond of its own to a carbon to the right; the nearer is listed first. */
+  const stacked = (order: "near-first" | "far-first") => {
+    const atoms = [
+      { id: "near", element: "OCH3", x: 300, y: 300, labelLiteral: true }, { id: "c1", element: "C", x: 344, y: 300 },
+      { id: "far", element: "OCH3", x: 300, y: 300, labelLiteral: true }, { id: "c2", element: "C", x: 344, y: 300 }
+    ].map((atom) => ({ formalCharge: 0, ...atom }));
+    const bonds = [
+      { id: "b1", fromAtomId: "near", toAtomId: "c1", order: "single", display: { depthWeight: 1 } },
+      { id: "b2", fromAtomId: "far", toAtomId: "c2", order: "single", display: { depthWeight: 0 } }
+    ];
+    const listed = order === "near-first" ? [0, 1, 2, 3] : [2, 3, 0, 1];
+    return {
+      id: "m", type: "molecule", x: 200, y: 200, width: 200, height: 200, rotation: 0, style: {},
+      atoms: listed.map((index) => atoms[index]!), bonds: order === "near-first" ? bonds : [bonds[1]!, bonds[0]!],
+      structure: "", structureFormat: "smiles", superatoms: [], rGroups: []
+    } as unknown as MoleculeObject;
+  };
+
+  it.each(["near-first", "far-first"] as const)("the nearer label is the one a press reads, atoms listed %s", (order) => {
+    const object = stacked(order);
+    const boxes = nativeAtomLabelPressBoxes(object);
+    const lookup = (id: string) => boxes.labels.find((label) => label.atomId === id)!;
+    // The last letter of the smaller (farther) label lies inside the bigger one too: both labels hold the point.
+    const letter = lookup("far").letters.at(-1)!;
+    const point = { x: letter.x + letter.width / 2, y: letter.y + letter.height / 2 };
+    for (const id of ["near", "far"]) {
+      expect(atomLabelAtPoint({ ...boxes, labels: [lookup(id)] }, point)?.atomId, `${id} holds the point`).toBe(id);
+    }
+    expect(atomLabelAtPoint(boxes, point)?.atomId).toBe("near");
+    // The boxes are in paint order, the nearer last.
+    expect(boxes.labels.map((label) => label.atomId)).toEqual(["far", "near"]);
+  });
+
+  it("a nearer label beats a farther one whose center is nearer the point", () => {
+    const label = (atomId: string, x: number, depth?: number) => ({ atomId, atom: { x, y: 0 }, depth,
+      letters: [{ x: x - 10, y: -5, width: 20, height: 10 }] });
+    const boxes = atomLabelPressBoxes([label("front", 4, 1), label("back", 0, 0)]);
+    expect(atomLabelAtPoint(boxes, { x: 1, y: 0 })?.atomId).toBe("front");
+    // Without a depth cue it is the nearer center, as before.
+    expect(atomLabelAtPoint(atomLabelPressBoxes([label("a", 4), label("b", 0)]), { x: 1, y: 0 })?.atomId).toBe("b");
+  });
+});
+
+describe("the ink of a bond a label cuts short", () => {
+  const object = molecule([{ element: "N", x: 300, y: 300 }, { element: "C", x: 344, y: 300 }]);
+
+  it("ends square where the label cuts it: the line's own tolerance reaches past, the ink does not", () => {
+    let first: number | undefined;
+    for (let x = 300; x <= 344 && first === undefined; x += 0.05) if (nativePointOnDrawnBondInk(object, "b0", { x, y: 300 })) first = x;
+    expect(first).toBeGreaterThan(305);
+    // Just before the cut end, on the axis: within the line tolerance (a stroke's half width, 1 px at least) but past the ink.
+    const before = { x: first! - 0.5, y: 300 };
+    expect(nativePointOnDrawnBondLine(object, "b0", before)).toBe(true);
+    expect(nativePointOnDrawnBondInk(object, "b0", before)).toBe(false);
+    // Along the line and across it, within the stroke, the two agree; beyond the stroke neither holds.
+    expect(nativePointOnDrawnBondInk(object, "b0", { x: first! + 10, y: 300.5 })).toBe(true);
+    expect(nativePointOnDrawnBondInk(object, "b0", { x: first! + 10, y: 303 })).toBe(false);
+    expect(nativePointOnDrawnBondInk(object, "b0", { x: 344.5, y: 300 })).toBe(false);
+    expect(nativePointOnDrawnBondInk(object, "nope", { x: first! + 10, y: 300 })).toBe(false);
   });
 });

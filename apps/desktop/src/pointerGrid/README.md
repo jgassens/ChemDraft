@@ -33,6 +33,14 @@ family, which hovers the whole grid but does not press it (art tools draw new ar
 other tools hover a quarter of the grid, each from its own offset, and press none of it. Points where jsdom cannot tell what a browser hits (the edge of a text's glyph
 cells) are listed beside the points as *unobservable*, never answered.
 
+**What the window asks the page about.** While an event runs, the harness answers `document.elementFromPoint` from the plan
+of the picture on screen. After a press or a commit that added objects (a text, an arrow, a symbol) the answer is the plan of
+the picture *with* them, so a new foreground object takes the pointer as it does in a browser; only where the plan model
+cannot name something that was added is the picture without it answered, and the reason is kept in `window.unnamedAdded`
+(`MainWindow.pointerLifetime.dom.test.tsx` asserts it stays empty for the cases it covers). A label's depth-cue scale is part of
+the plan (`translate(x y) scale(k)` about its anchor). Every recorder sets its window up inside its `try`, so a mount that
+fails part way is unmounted (`setupCleanup.dom.test.tsx`).
+
 The records are in `baseline/`, one file per drawing and half of the tools (`grid-<drawing>-<part>of2.jsonl`), the ring
 pass with the ring inspector open (`rings-…`), the after-change run (`after-change.jsonl`) and the selection coverage of
 the metal-ligand drawing (`selection.jsonl`). The comparison is exact, and names drawing, tool, point and both answers

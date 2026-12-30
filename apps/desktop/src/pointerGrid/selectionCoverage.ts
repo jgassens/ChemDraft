@@ -277,8 +277,9 @@ export async function recordSelectionCoverage(capture: ClipboardCapture): Promis
     const several = moleculesOf(document).length > 1;
     for (const measure of MEASURES) {
       const window = new MountedWindow();
-      await window.mount(document, "tool.select");
+      // Setting up is inside the `try`: a window that fails to mount part way is still unmounted.
       try {
+        await window.mount(document, "tool.select");
         await variant.select(window, moleculesOf(window.document()));
         const selected = selectionItems(window);
         const record: SelectionRecord = { section: "selection", drawing: variant.drawing, tool: "tool.select", point: `${variant.name} | ${measure}`, selected };

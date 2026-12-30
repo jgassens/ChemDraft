@@ -172,3 +172,30 @@ describe("a changed drawing", () => {
     expect(pointerPart(at(ligand, 300, 260))).toBeUndefined();
   });
 });
+
+describe("a pointer the browser delivers to the bare page", () => {
+  // The browser's answer for blank paper: an element that is no catcher of a molecule.
+  const page = () => document.createElement("div");
+  const catcher = (kind: "bond" | "atom") => {
+    const element = document.createElement("div");
+    element.setAttribute("data-hit-target", kind);
+    return element;
+  };
+
+  describe.each(families)("%s", tool => {
+    // The Pd-Cl bond is cut short by the Cl's letters; (289.5, 293.5) is 6.5 px from its line, inside the 8 px of the
+    // hit radius but on no ink and under no catcher.
+    const ligand = metalLigand.build();
+
+    it("is not on a bond it is only near: blank paper does not light, select or erase it", () => {
+      expect(named(at(ligand, 289.5, 293.5, { tool, surface: page() }))).toBe("blank");
+      // Under the bond's own catcher the same point is the bond.
+      expect(named(at(ligand, 289.5, 293.5, { tool, surface: catcher("bond") }))).toBe("bond b1");
+    });
+
+    it("is on a bond where the point is on its drawn line", () => {
+      expect(named(at(ligand, 288, 300, { tool, surface: page() }))).toBe("bond b1");
+      expect(pageCanReachPart(ligand, at(ligand, 288, 300, { tool, surface: page() }))).toBe(true);
+    });
+  });
+});

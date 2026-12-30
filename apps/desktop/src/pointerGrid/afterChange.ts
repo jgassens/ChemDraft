@@ -270,8 +270,9 @@ export async function recordAfterChange(testCase: AfterChangeCase, tools: readon
   }
   const records: PointRecord[] = [];
   const window = new MountedWindow();
-  await window.mount(original, "tool.select");
+  // Setting up is inside the `try`: a window that fails to mount part way is still unmounted.
   try {
+    await window.mount(original, "tool.select");
     for (const tool of tools) {
       for (const point of points) {
         for (const stage of ["edit", "undo", "redo"] as Stage[]) {

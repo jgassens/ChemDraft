@@ -102,7 +102,7 @@ import { useInAppModalUtilitySuspension } from "./useInAppModalUtilitySuspension
 import { Icon } from "./icons";
 import { snapRotationDegrees } from "./rotationSnap";
 import { createRotationSweep } from "./interaction/rotationSweep";
-import { pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer } from "./interaction/pointerResolver";
+import { pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer, type PointerTarget } from "./interaction/pointerResolver";
 import { planDisplayPage } from "./plannedDisplayPage";
 import { snapPlacementDegrees } from "./placementSnap";
 import { listenTauriEvent } from "./window-manager/tauriEvents";
@@ -1911,6 +1911,12 @@ function textEditTimelineWithCurrentFrame(
   };
 }
 
+/** A press the page's handler hands on to a molecule's: the point it converted and what the resolver named there. */
+interface ForwardedPress {
+  point: { x: number; y: number };
+  resolution: PointerTarget;
+}
+
 /** What was lit at the pointer when a key was pressed: what the pointer hit, and the atom a drawing tool lit by its letters. */
 interface LitNativeHover {
   target?: NativeMoleculeDeleteTarget;
@@ -3272,8 +3278,11 @@ export function MainWindow({
   // would be a use-before-initialization in the deps array (same reason `invokeCommandRef`
   // exists); the render-body assignment keeps the binding current without a stale closure.
   const rederiveNativeCanvasHoverRef = useRef<(sourceDocument: ChemDraftDocument, aimed?: LitNativeHover) => void>(() => undefined);
-  // The atom a hover key just acted on, while it stays the target (`updateNativeCanvasHover` sets it).
-  const hoverAimRef = useRef<LitNativeHover | undefined>(undefined);
+  // The atom a hover key just acted on, while it stays the target (`updateNativeCanvasHover` sets it). It belongs to the
+  // drawing it was set on: another drawing (an edit, undo, redo, a replaced document) never takes it over.
+  const hoverAimRef = useRef<{ aimed: LitNativeHover; document: ChemDraftDocument } | undefined>(undefined);
+  // What the hover was last resolved for by `useLayoutEffect`: a tool or camera change asks the pointer's place again.
+  const hoverResolvedForRef = useRef<{ tool: string; scale: number; translateX: number; translateY: number; identity: number } | undefined>(undefined);
   const [selectedNativeMoleculePartRef] = useState(() => shownRef<NativeMoleculeSelectionPart | undefined>(undefined,
     part => shownPart(part, documentRef.current.pages[0].objects)));
   const displayedGroupSelectionBoundsRef = useRef<SelectionBounds | undefined>(undefined);
@@ -19231,7 +19240,7 @@ export function MainWindow({
   ) => {
     hoverPagePointRef.current = point;
     // A key's aim lasts until something other than the re-resolve after that key's own edit asks again.
-    hoverAimRef.current = aimed;
+    hoverAimRef.current = aimed ? { aimed, document: sourceDocument } : undefined;
     if (!point) {
       setHoveredNativeAtom(undefined);
       setNativeDoubleBondSidePreview(undefined);
@@ -19387,14 +19396,37 @@ export function MainWindow({
   }, [isSnapshotSessionActive, pagePointFromClientPoint, updateNativeCanvasHover]);
   rederiveNativeCanvasHoverRef.current = rederiveNativeCanvasHoverFromLastPointer;
 
-  // The selection tools' highlight is what a press would act on, so every committed edit, undo and redo resolves it
-  // again at the pointer's resting place. A layout effect: the new drawing is on screen, so the element under the
-  // pointer is the new one. A gesture in progress keeps its own hover (`rederiveNativeCanvasHoverFromLastPointer`).
+  // The highlight is what a press would act on, so it is resolved again at the pointer's resting place whenever what it was
+  // resolved on has changed: every tool change, the zoom or scroll, a replaced document, and, for the selection tools, every
+  // committed edit, undo and redo. A layout effect: the new drawing is on screen, so the element under the pointer is the new
+  // one. A key's aim holds only for the drawing that key made (`hoverAimRef`), and never across a tool change. A gesture in
+  // progress keeps its own hover (`rederiveNativeCanvasHoverFromLastPointer`).
   const hoveredPageObjects = document.pages[0].objects;
   useLayoutEffect(() => {
-    if (!pointerToolFamily(activeToolCommandIdRef.current)) return;
-    rederiveNativeCanvasHoverRef.current(documentRef.current, hoverAimRef.current);
-  }, [hoveredPageObjects, documentHistory.past, activeToolState.activeCommandId]);
+    const tool = activeToolCommandIdRef.current;
+    const resolved = { tool, scale: viewport.scale, translateX: viewport.translateX, translateY: viewport.translateY,
+      identity: documentIdentityRef.current };
+    const before = hoverResolvedForRef.current;
+    hoverResolvedForRef.current = resolved;
+    const toolChanged = before !== undefined && before.tool !== tool;
+    const cameraChanged = before !== undefined && (before.scale !== resolved.scale ||
+      before.translateX !== resolved.translateX || before.translateY !== resolved.translateY);
+    const replaced = before !== undefined && before.identity !== resolved.identity;
+    const kept = hoverAimRef.current;
+    const aimed = !toolChanged && kept?.document === documentRef.current ? kept.aimed : undefined;
+    if (kept && !aimed) hoverAimRef.current = undefined;
+    if (!pointerToolFamily(tool) && !toolChanged && !cameraChanged && !replaced) return;
+    rederiveNativeCanvasHoverRef.current(documentRef.current, aimed);
+  }, [hoveredPageObjects, documentHistory.past, activeToolState.activeCommandId, viewport.scale, viewport.translateX, viewport.translateY]);
+
+  // Scrolling moves the page under a resting pointer as a zoom does.
+  useEffect(() => {
+    const canvas = canvasRegionRef.current;
+    if (!canvas) return undefined;
+    const resolveAgain = () => rederiveNativeCanvasHoverRef.current(documentRef.current, undefined);
+    canvas.addEventListener("scroll", resolveAgain, { passive: true });
+    return () => canvas.removeEventListener("scroll", resolveAgain);
+  }, []);
 
   useEffect(() => {
     const clearCanvasHover = () => {
@@ -21459,7 +21491,7 @@ export function MainWindow({
   }, [clearTransientInteractionChrome]);
 
   // Set below, where the object presses are defined.
-  const handleObjectPointerDownRef = useRef<(objectId: string, event: ObjectPointerEvent) => void>(() => undefined);
+  const handleObjectPointerDownRef = useRef<(objectId: string, event: ObjectPointerEvent, forwarded?: ForwardedPress) => void>(() => undefined);
 
   const handlePagePointerDown = useCallback((event: ObjectPointerEvent) => {
     if (event.button !== 0 || event.defaultPrevented) {
@@ -21492,6 +21524,13 @@ export function MainWindow({
       return;
     }
 
+    // The selection tools ask the one resolver, once for this press: a press the page hands on to a molecule's handler
+    // carries this point and answer with it, and the model check below reads the same answer.
+    const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
+    const resolved = resolverFamily && !selectionChromeConsumesPointerTarget(event.target)
+      ? resolvePointer({ document, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: event.target })
+      : undefined;
+
     // A stored 3D model is an object of the page: the Select tool takes it whole, and a tool that edits drawings has
     // nothing to edit where the drawing is hidden. Its drawn shape decides, not its box.
     {
@@ -21507,7 +21546,10 @@ export function MainWindow({
         // A model on top takes the press from a tool that edits drawings: nothing under it is touched.
         const model = storedModelAtPoint(pageObjects, point, modelSlack);
         const tolerance = hitToleranceForScale(viewportRef.current.scale);
-        if (model && !nativeMoleculeCanvasHoverTarget(document, point, undefined, tolerance)) {
+        // A part in front of the model is found by what the tool's own lookup names (a label's letters beyond its atom's
+        // circle are not in the geometric one), so the model's refusal never answers for it.
+        const partInFront = resolved ? pointerPart(resolved) : nativeMoleculeCanvasHoverTarget(document, point, undefined, tolerance);
+        if (model && !partInFront) {
           const covers = pageObjects.slice(0, model.layerIndex).some(object => object.type === "molecule" &&
             !moleculeDrawingHidden(object) && nativeMoleculeHitFromPointerTarget(object, point, undefined, tolerance));
           if (model.hidesDrawing || covers) {
@@ -21523,15 +21565,9 @@ export function MainWindow({
     // A press on the page can still be on a part: the label letters take no pointer events, and beside a label a
     // bond's catcher is as short as the line that shows. What the resolver names there is what the hover lit, and the
     // press goes to that molecule as a press on its catcher does. Everywhere else the page is blank paper.
-    const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
-    if (resolverFamily && !selectionChromeConsumesPointerTarget(event.target)) {
-      const resolved = resolvePointer({
-        document, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: event.target
-      });
-      if (pageCanReachPart(document, resolved)) {
-        handleObjectPointerDownRef.current(resolved.part.objectId, event);
-        return;
-      }
+    if (resolved && pageCanReachPart(document, resolved)) {
+      handleObjectPointerDownRef.current(resolved.part.objectId, event, { point, resolution: resolved });
+      return;
     }
 
     if (activeToolState.activeKind === "selection") {
@@ -22936,14 +22972,15 @@ export function MainWindow({
     assignHoveredNativeDeleteTarget(undefined);
   }, [cancelPendingCanvasContextMenu]);
 
-  const handleObjectPointerDown = useCallback((objectId: string, event: ObjectPointerEvent) => {
+  const handleObjectPointerDown = useCallback((objectId: string, event: ObjectPointerEvent, forwarded?: ForwardedPress) => {
     if (event.button !== 0) {
       return;
     }
 
     setPageContextMenu(undefined);
 
-    const point = pagePointFromPointerEvent(event);
+    // A press the page handed on has been converted and resolved there, for this same event: not again.
+    const point = forwarded?.point ?? pagePointFromPointerEvent(event);
     // Slice 1b: resolve the press by geometry, not by whichever overlapping wrapper the
     // browser happened to deliver the event to. A molecule's rectangular wrapper otherwise
     // swallows a press meant for a molecule beneath it (the rotaxane-overlap bug: hover
@@ -22962,10 +22999,10 @@ export function MainWindow({
     let labelPress: NativeMoleculeDeleteTarget | undefined;
     // The selection tools act on exactly what the one resolver names, which is what their hover lit.
     const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
-    const resolution = resolverFamily && point ? resolvePointer({
+    const resolution = forwarded?.resolution ?? (resolverFamily && point ? resolvePointer({
       document, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: event.target, objectId,
       includeRings: ringInspectorOpen
-    }) : undefined;
+    }) : undefined);
     if (resolution) {
       // A part of another molecule than the one pressed, or a model covering it, takes the press: capture moves too.
       const taken = resolution.kind === "part" ? resolution.part.objectId

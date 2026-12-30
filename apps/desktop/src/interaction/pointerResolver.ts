@@ -13,9 +13,11 @@
  * The point is in page coordinates: the window converts a client position once (`pagePointFromClientPoint`, the camera's
  * `clientToPage`) and hands the result here.
  */
-import type { ChemDraftDocument, DocumentObject } from "@chemdraft/chem-core";
+import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
 import { STORED_MODEL_HIT_SCREEN_PX, moleculeDrawingHidden, storedModelAtPoint } from "@chemdraft/document-workflow-core";
-import { atomLabelAtPoint, nativeAtomLabelPressBoxes, nativePointOnDrawnBondLine } from "@chemdraft/layout-engine";
+import {
+  atomLabelAtPoint, inverseTransformPointForObject, nativeAtomLabelPressBoxes, nativePointOnDrawnBondInk, nativePointOnDrawnBondLine
+} from "@chemdraft/layout-engine";
 import { nativeAtomHitRadiusPx, nativeLabelPressTarget } from "../documentWorkflow";
 import { findDocumentObject, isNativeMoleculeGraph } from "../documentWindow/documentLookup";
 import { nativeMoleculeRingSelectionFromPointerTarget } from "../documentWindow/selection/nativeSelectionParts";
@@ -144,7 +146,10 @@ function pointerCandidates(
   const geometric = nativeMoleculeCanvasHoverTarget(document, point, element, hitToleranceForScale(scale));
   const onDash = hydrogenBondLineOverAtom(document, point, scale, geometric);
   const byLabel = onDash ? undefined : nativeLabelPressTarget(page, point, geometric, modelSlack);
-  const hit = onDash ?? geometric;
+  // A bond only near the point is no catcher's: on blank paper (the browser delivers the event to no catcher of a
+  // molecule) a bond has the point only where its own drawn line does. Beside a label the catcher is as short as the line
+  // that shows, so a bond within the hit radius of the line but off it must not light or take the press.
+  const hit = onDash ?? (deliveredToBarePage(element) && !onDrawnLine(document, point, geometric) ? undefined : geometric);
 
   // On a mark's grab area a part counts only when it is nearer than the mark; a label's letters always do.
   const markDistance = grabArea && owner
@@ -172,6 +177,32 @@ function pointerCandidates(
   return candidates;
 }
 
+/** Whether the element the browser names is no catcher of a molecule's: the page itself, where a label's letters (which
+ * take no pointer events) and the blank beside a cut-short bond catcher lie. Not so with no element named. */
+function deliveredToBarePage(element: Element | undefined): boolean {
+  return element !== undefined && element.closest("[data-hit-target], [data-electron-mark-hit-target]") === null;
+}
+
+/** False for a bond `target` names whose own drawn line does not hold `point`; true for every other target. */
+function onDrawnLine(document: ChemDraftDocument, point: Point, target: InteractionTarget | undefined): boolean {
+  if (target?.kind !== "bond") return true;
+  const molecule = findDocumentObject(document, target.objectId);
+  return molecule?.type !== "molecule" ||
+    nativePointOnDrawnBondInk(molecule, target.bondId, inverseTransformPointForObject(molecule, point));
+}
+
+const hydrogenBondMolecules = new WeakMap<MoleculeObject, boolean>();
+
+/** Whether the molecule draws a hydrogen bond (kept per molecule object, which is immutable). */
+function hasHydrogenBond(molecule: MoleculeObject): boolean {
+  let has = hydrogenBondMolecules.get(molecule);
+  if (has === undefined) {
+    has = molecule.bonds.some((bond) => bond.order === "hydrogen");
+    hydrogenBondMolecules.set(molecule, has);
+  }
+  return has;
+}
+
 /**
  * The hydrogen bond whose drawn line holds `point` where an atom's circle would take it. A letter drawn there keeps the
  * point for its atom. Undefined everywhere else.
@@ -180,6 +211,9 @@ function hydrogenBondLineOverAtom(
   document: ChemDraftDocument, point: Point, scale: number, target: InteractionTarget | undefined
 ): InteractionTarget | undefined {
   if (target?.kind !== "atom" || target.distanceToPointer > nativeAtomHitRadiusPx) return undefined;
+  // Almost no drawing has one: the second lookup, over the whole page, is for the atom's own molecule if it draws one.
+  const owner = findDocumentObject(document, target.objectId);
+  if (owner?.type !== "molecule" || !hasHydrogenBond(owner)) return undefined;
   // The same lookup with the atom circles set aside names the bond under them.
   const under = nativeMoleculeCanvasHoverTarget(document, point, undefined, { ...hitToleranceForScale(scale), atomHitRadius: 0 });
   if (under?.kind !== "bond" || under.objectId !== target.objectId) return undefined;

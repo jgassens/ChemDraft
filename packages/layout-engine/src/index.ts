@@ -2368,6 +2368,29 @@ const drawnBondSegmentCache = new WeakMap<MoleculeObject, PageMoleculeBondSegmen
  * coordinates, so an unrotated molecule's page point.
  */
 export function nativePointOnDrawnBondLine(object: MoleculeObject, bondId: string, point: LayoutPoint): boolean {
+  return drawnBondSegments(object, bondId).some(({ segment, halfWidth }) =>
+    distanceToSegment(point, { x: segment.x1, y: segment.y1 }, { x: segment.x2, y: segment.y2 }) <= halfWidth);
+}
+
+/**
+ * Whether `point` lies on the ink of a line the bond `bondId` draws: `nativePointOnDrawnBondLine` with the ends of a line
+ * square, as the bond is stroked (`stroke-linecap: butt`), so the point just beyond the last of a line, where a label cuts it
+ * short, is no more on it than any other point of the blank beside it. For the press that reaches the bare page, which has
+ * a bond only where its ink is.
+ */
+export function nativePointOnDrawnBondInk(object: MoleculeObject, bondId: string, point: LayoutPoint): boolean {
+  return drawnBondSegments(object, bondId).some(({ segment, halfWidth }) => {
+    const [dx, dy] = [segment.x2 - segment.x1, segment.y2 - segment.y1];
+    const length = Math.hypot(dx, dy);
+    if (length === 0) return Math.hypot(point.x - segment.x1, point.y - segment.y1) <= halfWidth;
+    const along = ((point.x - segment.x1) * dx + (point.y - segment.y1) * dy) / length;
+    const across = Math.abs((point.x - segment.x1) * dy - (point.y - segment.y1) * dx) / length;
+    return along >= 0 && along <= length && across <= halfWidth;
+  });
+}
+
+/** The lines the bond draws, each with the half of its width (1 px at least) that counts as on it. */
+function drawnBondSegments(object: MoleculeObject, bondId: string) {
   let groups = drawnBondSegmentCache.get(object);
   if (!groups) {
     const resolution = nativeBondOrderResolution(object.atoms, object.bonds);
@@ -2375,9 +2398,8 @@ export function nativePointOnDrawnBondLine(object: MoleculeObject, bondId: strin
       planMoleculeAtomLabels(object, resolution));
     drawnBondSegmentCache.set(object, groups);
   }
-  return groups.some(({ bond, drawingStyle, segments }) => bond.id === bondId && segments.some((segment) =>
-    distanceToSegment(point, { x: segment.x1, y: segment.y1 }, { x: segment.x2, y: segment.y2 }) <=
-      Math.max(nativeBondSegmentStrokeWidth(segment, drawingStyle) / 2, 1)));
+  return groups.flatMap(({ bond, drawingStyle, segments }) => bond.id !== bondId ? [] : segments.map((segment) =>
+    ({ segment, halfWidth: Math.max(nativeBondSegmentStrokeWidth(segment, drawingStyle) / 2, 1) })));
 }
 
 function planNativeMoleculeGraphSvg(
@@ -11522,7 +11544,9 @@ function planAtomLabelPressBoxes(
   plans: readonly AtomLabelPlan[],
   depthWeights: ReadonlyMap<string, number | undefined> = moleculeLabelDepthWeights(object, plans.map((plan) => plan.atom.id))
 ): AtomLabelPressBoxes {
-  return atomLabelPressBoxes(plans.map((plan) => {
+  // In paint order (far to near, as `planNativeMoleculeGraphSvg` draws them), so the label a press reads is the one on top.
+  const painted = [...plans].sort((a, b) => (depthWeights.get(a.atom.id) ?? 0.5) - (depthWeights.get(b.atom.id) ?? 0.5));
+  return atomLabelPressBoxes(painted.map((plan) => {
     const scale = depthCuedLabelScale(depthWeights.get(plan.atom.id));
     const onPage = (box: LayoutBounds): LayoutBounds => ({
       x: plan.anchor.x + box.x * scale, y: plan.anchor.y + box.y * scale, width: box.width * scale, height: box.height * scale
@@ -11572,6 +11596,7 @@ function planAtomLabelPressBoxes(
     return {
       atomId: plan.atom.id,
       atom: { x: plan.atom.x, y: plan.atom.y },
+      ...(depthWeights.get(plan.atom.id) !== undefined ? { depth: depthWeights.get(plan.atom.id) } : {}),
       letters: (sign ? [...drawn, sign] : drawn).map(onPage),
       hanging: letters.filter((box, index) => drawn[index] !== box).map(onPage),
       ...(space.length > 0 ? { space: space.map(onPage) } : {}),

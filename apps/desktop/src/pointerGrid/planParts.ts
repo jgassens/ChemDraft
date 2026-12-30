@@ -273,15 +273,16 @@ export function buildPlanModel(
           const atomId = element.key.slice(`label-${object.id}-`.length);
           const labelPlan = labelPlans.get(atomId);
           if (!labelPlan) throw new Error(`pointer-grid: no label plan for ${object.id}:${atomId}`);
-          // Only a plain translate to the label anchor is modelled (no depth-cue scale).
-          const translate = /^translate\(([-\d.e]+) ([-\d.e]+)\)$/.exec(String(element.attrs.transform));
+          // A translate to the label anchor, with the depth cue's scale about it where the label is cued.
+          const translate = /^translate\(([-\d.e]+) ([-\d.e]+)\)(?: scale\(([-\d.e]+)\))?$/.exec(String(element.attrs.transform));
           if (!translate || Math.abs(Number(translate[1]) - labelPlan.anchor.x) > 0.01 || Math.abs(Number(translate[2]) - labelPlan.anchor.y) > 0.01) {
             throw new Error(`pointer-grid: label ${object.id}:${atomId} has an unmodelled transform ${String(element.attrs.transform)}`);
           }
+          const cue = translate[3] === undefined ? 1 : Number(translate[3]);
           const boxes = atomLabelInkBoxes(labelPlan);
           labelPlan.layout.runs.forEach((run, index) => {
             const box = boxes[index] ?? boxes[0]!;
-            const onPage = { x: labelPlan.anchor.x + box.x, y: labelPlan.anchor.y + box.y, width: box.width, height: box.height };
+            const onPage = { x: labelPlan.anchor.x + box.x * cue, y: labelPlan.anchor.y + box.y * cue, width: box.width * cue, height: box.height * cue };
             ink.push({ part: labelRunPart(object.id, atomId, index, run.text, run.script === "superscript" && /[+\-−]/.test(run.text)), contains: p => boxContains(p, onPage) });
           });
         }
