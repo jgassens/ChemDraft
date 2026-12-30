@@ -1328,7 +1328,7 @@ import {
   nativeMoleculeSelectionDragIntent, nativeMoleculeSelectionHasVisibleTargets, nativeSelectionColorTarget,
   nativeSelectionContextContainsHit, nativeSelectionFromHit, nativeSelectionRenderKey, nativeSelectionWithHitToggled,
   nativeTransformableSelectionPart, nativeWarningSuppressionScopeForSelection, pruneNativeMoleculePart,
-  coveredFragmentSelections, copyAsSelectionDocument, flipSelection, nativeTransformTarget, partScopedSelection, rotateSelection90
+  coveredFragmentSelections, copyAsSelectionDocument, selectionClipboardContents, flipSelection, moleculeIdsFlippedWhole, nativeTransformTarget, rotateSelection90
 } from "./documentWindow/selection/nativeSelectionParts";
 import {
   activeNativeTargetShortcutCommand, hoveredNativeTargetShortcutCommand, nativeDeleteTargetFromSelectionPart,
@@ -3369,6 +3369,9 @@ export function MainWindow({
   hoveredNativeDeleteTargetRef.current = hoveredNativeDeleteTarget;
   selectedNativeMoleculePartRef.current = selectedNativeMoleculePart;
   selectedNativeMoleculePartsRef.current = selectedNativeMoleculeParts;
+  // The held part of one molecule: a selection over several keeps one per molecule, and the primary is only the last.
+  const selectedPartOfObject = useCallback((objectId: string): NativeMoleculeSelectionPart | undefined =>
+    selectedNativeMoleculePartsRef.current.find(part => part.objectId === objectId), []);
   visibleToolsetIdsRef.current = visibleToolsetIds;
   toolsetRegistryRef.current = toolsetRegistry;
 
@@ -8992,9 +8995,7 @@ export function MainWindow({
     // gesture's copy is refused before it gets here).
     const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
     const cutOrigin = captureClipboardCutOrigin(source);
-    const scoped = partScopedSelection(source, selectedNativeMoleculePartsRef.current);
-    const wholeObjectIds = [...scoped.document.selection.objectIds];
-    const payload = createSelectionClipboardPayload(scoped.document, scoped.fragments);
+    const { payload, wholeObjectIds } = selectionClipboardContents(source, selectedNativeMoleculePartsRef.current);
     if (!payload) {
       setStatus(mode === "copy" ? "Select objects before copying" : "Select objects before cutting");
       return;
@@ -13648,8 +13649,8 @@ export function MainWindow({
 
     const currentDocument = documentRef.current;
     const object = findDocumentObject(currentDocument, objectId);
-    const selectedFragmentTarget = object?.type === "molecule" && selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformTarget(object, selectedNativeMoleculePart)
+    const selectedFragmentTarget = object?.type === "molecule" && selectedPartOfObject(objectId) !== undefined
+      ? nativeTransformTarget(object, selectedPartOfObject(objectId))
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -13658,7 +13659,7 @@ export function MainWindow({
       object.type !== "molecule"
         ? documentObjectSupportsArtTransform(object, directElectronMarkEditing) && currentDocument.selection.objectIds.includes(objectId)
         : isNativeMoleculeGraph(object) && (
-            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart) ||
+            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId)) ||
             selectedFragmentBounds !== undefined
           )
     );
@@ -14461,8 +14462,12 @@ export function MainWindow({
 
         if (action.id === "layout.flipHorizontal" || action.id === "layout.flipVertical") {
           const axis = action.id === "layout.flipHorizontal" ? "horizontal" : "vertical";
-          commitSelectionTransform(current => flipSelection(current, commandSelectionParts(), axis),
-            "No selected object", "mirror", flipChemistry);
+          // Only a molecule flipped whole is exempt from the stereo read-back: a part mirrored alone can land exactly
+          // where the whole molecule's mirror image would (its pivot on the axis) and still invert a centre.
+          const parts = commandSelectionParts();
+          const wholes = moleculeIdsFlippedWhole(documentRef.current, parts);
+          commitSelectionTransform(current => flipSelection(current, parts, axis),
+            "No selected object", "mirror", (operation, marks) => flipChemistry(operation, marks, wholes));
           return;
         }
 
@@ -16891,9 +16896,7 @@ export function MainWindow({
       // The flush base, as copySelectionToClipboard reads it: a typed or hover preview is never copied.
       const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
       const cutOrigin = captureClipboardCutOrigin(source);
-      const scoped = partScopedSelection(source, selectedNativeMoleculePartsRef.current);
-      const wholeObjectIds = [...scoped.document.selection.objectIds];
-      const payload = createSelectionClipboardPayload(scoped.document, scoped.fragments);
+      const { payload, wholeObjectIds } = selectionClipboardContents(source, selectedNativeMoleculePartsRef.current);
       if (!payload) {
         // Nothing of ours to copy. Stop the event anyway: letting it reach the WebView's own copy
         // puts the app's page markup on the pasteboard, and the next paste read that back as text
@@ -24028,8 +24031,8 @@ export function MainWindow({
       return;
     }
     const point = pagePointFromPointerEvent(event);
-    const selectedFragmentTarget = object?.type === "molecule" && selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformTarget(object, selectedNativeMoleculePart)
+    const selectedFragmentTarget = object?.type === "molecule" && selectedPartOfObject(objectId) !== undefined
+      ? nativeTransformTarget(object, selectedPartOfObject(objectId))
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24038,7 +24041,7 @@ export function MainWindow({
       object?.type === "text" ||
       (object !== undefined && documentObjectSupportsArtTransform(object, directElectronMarkEditing) && (currentDocument.selection.objectIds.includes(objectId) || shiftArrowTarget)) ||
       (object?.type === "molecule" && (
-        isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart) ||
+        isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId)) ||
         selectedFragmentBounds !== undefined
       ));
     if (!object || !point || !canRotateObject) {
@@ -24057,7 +24060,9 @@ export function MainWindow({
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
-    setSelectedNativeMoleculePart(selectedFragmentTarget);
+    // The selection is the user's: a handle press never rewrites it (the part's expanded transform target is
+    // `selectedFragmentTarget`, kept apart). Only a press on a whole object clears the parts.
+    if (!selectedFragmentTarget) setSelectedNativeMoleculePart(undefined);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     assignHoveredNativeDeleteTarget(undefined);
@@ -24130,8 +24135,8 @@ export function MainWindow({
 
     const currentDocument = documentRef.current;
     const object = findDocumentObject(currentDocument, objectId);
-    const selectedFragmentTarget = selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformTarget(object, selectedNativeMoleculePart)
+    const selectedFragmentTarget = selectedPartOfObject(objectId) !== undefined
+      ? nativeTransformTarget(object, selectedPartOfObject(objectId))
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24141,7 +24146,7 @@ export function MainWindow({
       object.type !== "molecule"
         ? documentObjectSupportsArtTransform(object, directElectronMarkEditing) && currentDocument.selection.objectIds.includes(objectId)
         : isNativeMoleculeGraph(object) && (
-            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart) ||
+            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId)) ||
             selectedFragmentBounds !== undefined
           )
     );
@@ -24214,8 +24219,8 @@ export function MainWindow({
       return;
     }
     const point = pagePointFromPointerEvent(event);
-    const selectedFragmentTarget = selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformTarget(object, selectedNativeMoleculePart)
+    const selectedFragmentTarget = selectedPartOfObject(objectId) !== undefined
+      ? nativeTransformTarget(object, selectedPartOfObject(objectId))
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24227,7 +24232,7 @@ export function MainWindow({
         : isNativeMoleculeGraph(object) &&
           object.atoms.length > 0 &&
           (
-            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart) ||
+            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId)) ||
             selectedFragmentBounds !== undefined
           )
     );
@@ -24248,7 +24253,9 @@ export function MainWindow({
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
-    setSelectedNativeMoleculePart(selectedFragmentTarget);
+    // The selection is the user's: a handle press never rewrites it (the part's expanded transform target is
+    // `selectedFragmentTarget`, kept apart). Only a press on a whole object clears the parts.
+    if (!selectedFragmentTarget) setSelectedNativeMoleculePart(undefined);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     setProjectedPlaneTiltReadout(undefined);
@@ -24339,8 +24346,8 @@ export function MainWindow({
 
     const currentDocument = documentRef.current;
     const object = findDocumentObject(currentDocument, objectId);
-    const selectedFragmentTarget = selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformTarget(object, selectedNativeMoleculePart)
+    const selectedFragmentTarget = selectedPartOfObject(objectId) !== undefined
+      ? nativeTransformTarget(object, selectedPartOfObject(objectId))
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24349,7 +24356,7 @@ export function MainWindow({
       object.type !== "molecule"
         ? documentObjectSupportsArtTransform(object, directElectronMarkEditing) && currentDocument.selection.objectIds.includes(objectId)
         : isNativeMoleculeGraph(object) && (
-            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart) ||
+            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId)) ||
             selectedFragmentBounds !== undefined
           )
     );
@@ -24738,7 +24745,7 @@ export function MainWindow({
     // selection keeps dragging, see openObjectResizeInput).
     const secondPressOpensEntry = object !== undefined && (
       object.type === "molecule"
-        ? isNativeMoleculeGraph(object) && isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart)
+        ? isNativeMoleculeGraph(object) && isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId))
         : documentObjectSupportsArtTransform(object, directElectronMarkEditing)
     );
     if (secondPressOpensEntry && isTransformHandleSecondPress(objectId, `resize-${corner}`, event)) {
@@ -24746,8 +24753,8 @@ export function MainWindow({
       return;
     }
     const point = pagePointFromPointerEvent(event);
-    const selectedFragmentTarget = selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformTarget(object, selectedNativeMoleculePart)
+    const selectedFragmentTarget = selectedPartOfObject(objectId) !== undefined
+      ? nativeTransformTarget(object, selectedPartOfObject(objectId))
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24757,7 +24764,7 @@ export function MainWindow({
         ? documentObjectSupportsArtTransform(object, directElectronMarkEditing) && (currentDocument.selection.objectIds.includes(objectId) || shiftArrowTarget)
         : object.atoms.length > 0 &&
           (
-            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart) ||
+            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId)) ||
             selectedFragmentBounds !== undefined
           )
     );
@@ -24777,7 +24784,9 @@ export function MainWindow({
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
-    setSelectedNativeMoleculePart(selectedFragmentTarget);
+    // The selection is the user's: a handle press never rewrites it (the part's expanded transform target is
+    // `selectedFragmentTarget`, kept apart). Only a press on a whole object clears the parts.
+    if (!selectedFragmentTarget) setSelectedNativeMoleculePart(undefined);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     assignHoveredNativeDeleteTarget(undefined);

@@ -2,7 +2,7 @@ import { applyPatch, type Anchor, type ChemDraftDocument, type DocumentObject, t
 import { normalizeNativeMoleculeGeometry, selectionCoveredAtomIds } from "@chemdraft/document-workflow-core";
 import { nativeMoleculeRings, reconcileRingDoubleBondSides } from "@chemdraft/layout-engine";
 import {
-  type NativeMoleculeDeleteHit, type NativeMoleculeFragmentSelection, type NativeWarningSuppressionScope, type ToolbarColorSelection,
+  type ChemDraftSelectionClipboardPayload, type NativeMoleculeDeleteHit, type NativeMoleculeFragmentSelection, type NativeWarningSuppressionScope, type ToolbarColorSelection,
   createSelectionClipboardPayload, type DocumentFlipAxis, flipSelectedDocumentObjects, nativeMoleculePartBounds,
   nativeMoleculePartRotationPivot, phase4Timestamp, promoteDocumentObjectIdsToSelectableGroups,
   resolveGroupedDocumentObjectIds, rotateNativeMoleculeParts, rotateSelectedDocumentObjects90, selectDocumentObjects
@@ -313,6 +313,53 @@ export function partScopedSelection(
 }
 
 /**
+ * What Copy and Cut read from a selection with molecule parts. `partScopedSelection`, except that a molecule whose every atom
+ * the parts cover goes whole, as a selected object: its payload is the whole-object one, carrying everything stored with the
+ * molecule (stereo records, isotope labels, file records), and Cut deletes the whole molecule. A molecule covered only in
+ * part is copied as the fragment it is, which cannot carry what is stored for the whole; `selectionClipboardContents` warns
+ * of what stays behind.
+ */
+export function clipboardScopedSelection(
+  document: ChemDraftDocument,
+  parts: readonly NativeMoleculeSelectionPart[]
+): { document: ChemDraftDocument; fragments: NativeMoleculeFragmentSelection[] } {
+  const scoped = partScopedSelection(document, parts);
+  const covered = scoped.fragments.filter((fragment) => fragment.atomIds.length > 0 &&
+    nativeMoleculeById(document, fragment.objectId)?.atoms.length === fragment.atomIds.length);
+  if (covered.length === 0) return scoped;
+  const whole = new Set(covered.map((fragment) => fragment.objectId));
+  return {
+    document: { ...scoped.document, selection: { ...scoped.document.selection,
+      objectIds: [...scoped.document.selection.objectIds, ...whole] } },
+    fragments: scoped.fragments.filter((fragment) => !whole.has(fragment.objectId))
+  };
+}
+
+/**
+ * The clipboard payload of a selection as Copy and Cut take it, and the objects Cut then deletes whole. Where a copied
+ * fragment cannot carry a record stored with its molecule (a stereo record is of the whole), the payload says so.
+ */
+export function selectionClipboardContents(
+  document: ChemDraftDocument,
+  parts: readonly NativeMoleculeSelectionPart[]
+): { payload: ChemDraftSelectionClipboardPayload | undefined; wholeObjectIds: string[] } {
+  const scoped = clipboardScopedSelection(document, parts);
+  const wholeObjectIds = [...scoped.document.selection.objectIds];
+  const payload = createSelectionClipboardPayload(scoped.document, scoped.fragments);
+  if (!payload) return { payload, wholeObjectIds };
+  const warnings = scoped.fragments.flatMap((fragment) => {
+    const host = nativeMoleculeById(document, fragment.objectId);
+    const copy = payload.objects.find((object) => object.id === fragment.objectId && object.type === "molecule");
+    const kept = copy?.type === "molecule" ? copy.chemistry?.stereochemistry ?? [] : [];
+    const left = (host?.chemistry?.stereochemistry ?? []).filter((record) => !kept.includes(record));
+    return left.length > 0
+      ? [`Copied part of a molecule: its stored stereochemistry (${left.join(", ")}) stays with the whole molecule; the part keeps only what is drawn`]
+      : [];
+  });
+  return { payload: warnings.length > 0 ? { ...payload, warnings: [...(payload.warnings ?? []), ...warnings] } : payload, wholeObjectIds };
+}
+
+/**
  * Rotate 90 for a selection with molecule parts: the covered atoms of each molecule turn by the part transform the
  * drag handle uses (about the junction atom where there is one), and whole selected objects turn together. With no
  * part selected it is the whole-object Rotate 90.
@@ -335,9 +382,19 @@ export function rotateSelection90(
   return next;
 }
 
-/** The fragments that are only part of their molecule, and the objects that go whole: the selected ones, and a molecule
- * whose every atom the parts cover. */
+/**
+ * The fragments that are only part of their molecule, and the objects that go whole: the selected ones, and a molecule
+ * whose every atom the parts cover.
+ *
+ * Second named exception to the one coverage rule (the first is Clean Up, `selectionCoveredAtomIdsForCleanUp`): when the
+ * selection is exactly one atom and nothing else, Flip and Copy As act on the whole molecule, as they did before they were
+ * part-scoped. One atom has nothing to turn about itself, and "No selected object" would be untrue.
+ */
 function partsAndWholes(document: ChemDraftDocument, parts: readonly NativeMoleculeSelectionPart[]) {
+  const lone = parts.length === 1 && parts[0]!.kind === "atom" ? parts[0]!.objectId : undefined;
+  if (lone !== undefined && document.selection.objectIds.every((objectId) => objectId === lone)) {
+    return { partial: [] as NativeMoleculeFragmentSelection[], wholeObjectIds: [lone] };
+  }
   const scoped = partScopedSelection(document, parts);
   const whole = new Set(scoped.fragments
     .filter((fragment) => nativeMoleculeById(document, fragment.objectId)?.atoms.length === fragment.atomIds.length)
@@ -370,6 +427,24 @@ export function flipSelection(
   }
   for (const fragment of partial) next = mirrorNativeMoleculeAtoms(next, fragment, axis);
   return next;
+}
+
+/**
+ * The molecules `flipSelection` mirrors as wholes, for the commit policy (`flipChemistry`): every molecule but those of which
+ * only a part is mirrored. A part mirrored within its molecule is never a mirror image of it, even where, with the atom it
+ * turns about on the axis, every atom lands where the whole molecule's mirror image puts it, and stored stereo records
+ * are mirrored only with a whole molecule. Undefined when no part is mirrored alone (every molecule counts).
+ */
+export function moleculeIdsFlippedWhole(
+  document: ChemDraftDocument,
+  parts: readonly NativeMoleculeSelectionPart[]
+): ReadonlySet<string> | undefined {
+  if (parts.length === 0) return undefined;
+  const { partial } = partsAndWholes(document, parts);
+  if (partial.length === 0) return undefined;
+  const alone = new Set(partial.map((fragment) => fragment.objectId));
+  return new Set(document.pages.flatMap((page) => page.objects)
+    .filter((object) => object.type === "molecule" && !alone.has(object.id)).map((object) => object.id));
 }
 
 /** The mirror counterpart of `rotateNativeMoleculeParts`. */

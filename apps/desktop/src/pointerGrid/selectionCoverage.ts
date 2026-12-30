@@ -87,7 +87,7 @@ function moleculeOf(document: ChemDraftDocument): MoleculeObject {
   return found;
 }
 
-function selectionItems(window: MountedWindow): string[] {
+export function selectionItems(window: MountedWindow): string[] {
   const part = window.snapshot().selectedNativeMoleculePart as
     | { kind: "atom"; atomId: string } | { kind: "bond"; bondId: string } | { kind: "parts"; atomIds: string[]; bondIds: string[] }
     | { kind: string } | undefined;
