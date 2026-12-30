@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyAnalysisRun } from "@chemdraft/analysis-core";
 import { sourceInterpretation } from "@chemdraft/rdkit-adapter/constants";
@@ -61,13 +62,22 @@ const statusLine = () => container.querySelector("[data-status-message]")!.textC
 const warningsButton = () => container.querySelector<HTMLButtonElement>("[data-open-warnings-button]");
 const moleculeOf = () => window.__CHEMDRAFT_AGENT__!.snapshot().document.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
 
-async function mountAndDeleteLabel() {
+/** `held`: the first Inspector run is one the user started and that has not answered when the label is deleted; the returned function lets it answer. */
+async function mountAndDeleteLabel(held = false) {
+  let release = () => {};
+  let userRun: Promise<void> | undefined;
   await act(async () => root.render(createElement(MainWindow, { initialDocument: opened(), initialActiveToolCommandId: "tool.select",
     initialPaletteMode: "hidden", initialRulersVisible: false, initialCrosshairsVisible: false, nativePalette: true })));
   const rect = { x: 0, y: 0, left: 0, top: 0, right: 792, bottom: 612, width: 792, height: 612, toJSON: () => ({}) } as DOMRect;
   for (const element of container.querySelectorAll<HTMLElement>(".page, .canvas-region")) element.getBoundingClientRect = () => rect;
   // The Inspector opens on the selected molecule and analyzes it.
-  await command("analyze.molecularProperties");
+  if (held) {
+    const answer = host.analyze.getMockImplementation()!;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    host.analyze.mockImplementationOnce(async (...args: unknown[]) => { await gate; return answer(...args); });
+    userRun = Promise.resolve(window.__CHEMDRAFT_AGENT__!.command("analyze.molecularProperties")).then(() => undefined);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  } else await command("analyze.molecularProperties");
   expect(host.analyze).toHaveBeenCalledTimes(1);
   const group = moleculeOf().atoms.find(atom => atom.element === "CONH")!;
   await act(async () => {
@@ -78,6 +88,7 @@ async function mountAndDeleteLabel() {
   expect(window.__CHEMDRAFT_AGENT__!.snapshot().hoveredNativeTarget).toMatchObject({ kind: "atom", atomId: group.id });
   await command("edit.deleteHoveredNativeTarget");
   expect(moleculeOf().atoms.find(atom => atom.id === group.id)!.element).toBe("C");
+  return { answerUserRun: async () => { release(); await act(async () => { await userRun; }); } };
 }
 
 describe("the notice that a group's hidden structure was removed", () => {
@@ -120,5 +131,36 @@ describe("the notice that a group's hidden structure was removed", () => {
     // The mocked run declines everything, so its status is the run's own warning.
     expect(statusLine()).toBe("Test result");
     expect(warningsButton()?.textContent).toBe("1 warning");
+  });
+
+  it("lists the notice under its own heading, naming the molecule, not as a warning of the file's open", async () => {
+    await mountAndDeleteLabel();
+    await wait(400);
+    await act(async () => warningsButton()!.click());
+    expect(warningsButton()?.getAttribute("title")).toContain("editing");
+    const headings = [...container.querySelectorAll(".open-warnings-heading")].map(heading => heading.textContent);
+    expect(headings).toEqual(["Edited Imported CDXML.chemdraft: 1 warning"]);
+    expect(container.textContent).not.toMatch(/Opened .* as /);
+    expect(container.textContent).not.toContain("Whole file");
+    expect(container.textContent).toMatch(/Molecule \(CDXML fragment/);
+  });
+
+  it("is not replaced by the answer of an Inspector run the user started before the edit", async () => {
+    const { answerUserRun } = await mountAndDeleteLabel(true);
+    const notice = statusLine();
+    expect(notice).toContain('group "CONH"');
+    await answerUserRun();
+    expect(statusLine()).toBe(notice);
+  });
+
+  it("is told by every hydrogen-bond drawing path through the notice path, never by a plain status write", () => {
+    const text = readFileSync("apps/desktop/src/MainWindow.tsx", "utf8");
+    expect(text).not.toMatch(/setStatus\(\s*nativeDrawnBondStatus/);
+    for (const use of text.matchAll(/nativeDrawnBondStatus\(/g)) {
+      const before = text.slice(Math.max(0, use.index! - 900), use.index!);
+      expect(before, `a use of nativeDrawnBondStatus at ${use.index}`).toMatch(/setStatusWithNotices\(|placementStatus|drawnStatus = $/);
+    }
+    expect(text).toContain("setStatusWithNotices(drag.startDocument, bond?.document ?? drag.placementDocument, placementStatus)");
+    expect(text).toMatch(/setStatusWithNotices\(sourceDocument, nextDocument,\s*nextDocument === sourceDocument/);
   });
 });

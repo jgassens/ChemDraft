@@ -130,6 +130,7 @@ import {
   statusMessageTitle,
   TOGGLE_OPEN_WARNINGS_COMMAND_ID,
   warningCountLabel,
+  withoutEditWarnings,
   type OpenWarning,
   type OpenWarningSelection,
   type OpenWarningsReport
@@ -1537,7 +1538,7 @@ interface ClipboardCutOrigin { tabId: string; documentIdentity: number; source: 
  * structure removed with its group's atoms, a stereo record the edit lost). `reported`: the commit already put its refusal on
  * the status line (and again in a microtask).
  */
-type ClipboardCutDeleteOutcome = { deleted: true; notes: readonly string[] } | { deleted: false; status: string; reported?: boolean };
+type ClipboardCutDeleteOutcome = { deleted: true; notes: readonly string[]; /** The edit removed chemistry, kept in the warnings list. */ kept: boolean } | { deleted: false; status: string; reported?: boolean };
 
 /** Whether the selection now is the one a Cut began with: the same selected objects of the same page, and the same parts. */
 function selectionIsTheCutsOwn(origin: ClipboardCutOrigin, live: ChemDraftDocument, liveParts: readonly NativeMoleculeSelectionPart[]): boolean {
@@ -1774,6 +1775,29 @@ type FreeformBondMarksPreview = { bond: FreeformNativeBondPreview; source: ChemD
 const TABLE_DRAFT_RECOVERY_WARNING = "session.tableDraftDropped";
 /** The code of a warnings-list entry for an edit that removed a group's hidden structure (never stored in the document). */
 const STORED_STRUCTURE_REMOVED_WARNING = "edit.storedStructureRemoved";
+/** The code a molecule's note carries for a stored text an edit had to rewrite (documentWorkflow.ts `STORED_SOURCE_REWRITTEN_CODE`). */
+const STORED_SOURCE_REWRITTEN_WARNING = "chemistry.stored_source_rewritten";
+
+/**
+ * The warnings-list entries of what the edit from `before` to `after` lost (`storedSourceNotices`), one per notice. A rewritten stored
+ * text keeps its own code and names its molecule; a removed hidden structure names the molecule when the edit changed exactly one.
+ */
+function editNoticeWarnings(before: ChemDraftDocument, after: ChemDraftDocument): OpenWarning[] {
+  const notices = storedSourceNotices(before, after);
+  if (notices.length === 0) return [];
+  const molecules = after.pages.flatMap((page) => page.objects.filter((object): object is MoleculeObject => object.type === "molecule"));
+  const rewritten = new Map<string, string>();
+  for (const molecule of molecules) {
+    for (const note of molecule.compatibility?.warnings ?? []) if (note.code === STORED_SOURCE_REWRITTEN_WARNING) rewritten.set(note.message, molecule.id);
+  }
+  const changed = molecules.filter((molecule) => findDocumentObject(before, molecule.id) !== molecule);
+  return notices.map((message): OpenWarning => {
+    const own = rewritten.get(message);
+    const sourceObjectId = own ?? (changed.length === 1 ? changed[0].id : undefined);
+    return { code: own === undefined ? STORED_STRUCTURE_REMOVED_WARNING : STORED_SOURCE_REWRITTEN_WARNING, message, edit: true,
+      ...(sourceObjectId === undefined ? {} : { sourceObjectId }) };
+  });
+}
 const AUTOSAVE_SKIPPED_TABLE_DRAFT_STATUS = "Autosave skipped the open table entry: it is over the size limit.";
 
 function clearTableDraftRecoveryWarnings(report: OpenWarningsReport | undefined): OpenWarningsReport | undefined {
@@ -2499,7 +2523,11 @@ export function MainWindow({
         setAnalysisSubject(subjectKey);
         setAnalysisInterpretation(interpretationOverride);
         const placeholderNote = nativePlaceholderAtomStatus(unspellableLabels, uncountedLabels);
-        say([`${formatAnalysisRunStatus(run)}${placeholderNote ? `; ${placeholderNote}` : ""}`,
+        // A run asked for before an edit that has since changed what is selected answers for a molecule that is gone: no user action
+        // now, so it is as automatic as the re-analysis, and never replaces a notice the edit left.
+        const current = getSelectedMolecule(documentRef.current);
+        const stale = !current || analysisSubjectKey(current, documentRef.current) !== subjectKey;
+        (stale ? setAutomaticStatus : say)([`${formatAnalysisRunStatus(run)}${placeholderNote ? `; ${placeholderNote}` : ""}`,
           ...writtenBeforeTiltWarnings(molecule, 1).map((warning) => warning.message)].join(". "));
       } finally {
         if (!superseded) setAnalysisBusy(false);
@@ -3000,17 +3028,15 @@ export function MainWindow({
   const statusWrites = useMemo(() => statusWriteCounter("Blank native document"), []);
   // The status of an edit that removed chemistry (a group's hidden structure), while nothing has replaced it. Any status write
   // clears it: the next user action replaces the line as usual, and `setAutomaticStatus` leaves it alone.
-  const heldNoticeStatusRef = useRef<string | undefined>(undefined);
+  const noticeHeldRef = useRef(false);
   const setStatus = useCallback((next: Parameters<typeof setStatusText>[0]) => {
-    heldNoticeStatusRef.current = undefined;
+    noticeHeldRef.current = false;
     statusWrites.write(next);
     setStatusText(next);
   }, [statusWrites]);
-  // Set by the Cut's delete when it kept a notice, read by the Cut's status step.
-  const cutNoticeKeptRef = useRef(false);
   /** A status no user action caused (the Inspector's re-analysis): it never replaces a held notice that chemistry was removed. */
   const setAutomaticStatus = useCallback((next: string) => {
-    if (heldNoticeStatusRef.current !== undefined) return;
+    if (noticeHeldRef.current) return;
     setStatus(next);
   }, [setStatus]);
   const lastAppHandoffStatus = useRef<{ message: string; feedback?: object }>(undefined);
@@ -3033,28 +3059,29 @@ export function MainWindow({
   const tabSaveWarningsRef = useRef<OpenWarningsReport | undefined>(saveWarningsReport);
   tabSaveWarningsRef.current = saveWarningsReport;
   /**
-   * Keeps the notices of an edit that removed chemistry (`storedSourceNotices`: a group's hidden structure) in the warnings list, one
-   * entry for the edit, and holds `status` (when given) on the status line against automatic statuses. The list belongs to this
-   * window's tab; nothing is stored in the molecule or the file. Whether anything was kept.
+   * Keeps the notices of the edit from `before` to `after` that removed chemistry (`storedSourceNotices`: a group's hidden structure, a
+   * stored text it had to rewrite) in the warnings list, as edit notices (their own heading, each naming its molecule when it can), and
+   * holds `status` (when given) on the status line against automatic statuses. The list belongs to this window's tab and a session
+   * does not restore it; nothing is stored in the molecule or the file. Whether anything was kept.
    */
-  const keepStoredSourceNotices = useCallback((notices: readonly string[], status?: string) => {
-    if (notices.length === 0) return false;
-    const entry = { code: STORED_STRUCTURE_REMOVED_WARNING, message: notices.join(" ") };
+  const keepStoredSourceNotices = useCallback((before: ChemDraftDocument, after: ChemDraftDocument, status?: string) => {
+    const entries = editNoticeWarnings(before, after);
+    if (entries.length === 0) return false;
     const report = tabWarningsRef.current;
     const title = documentTabsRef.current.find((tab) => tab.id === activeDocumentTabIdRef.current)?.title ?? "Untitled";
     const next: OpenWarningsReport = report
-      ? { ...report, warnings: [...report.warnings, entry] }
-      : { displayName: title, sourceLabel: "ChemDraft document", warnings: [entry] };
+      ? { ...report, warnings: [...report.warnings, ...entries] }
+      : { displayName: title, sourceLabel: "ChemDraft document", warnings: entries };
     tabWarningsRef.current = next;
-    openWarningsRef.current = activeOpenWarnings(next) ?? tabSaveWarningsRef.current;
+    openWarningsRef.current = fileWarningReports(next, tabSaveWarningsRef.current)[0];
     setOpenWarningsReport(next);
-    if (status !== undefined) heldNoticeStatusRef.current = status;
+    if (status !== undefined) noticeHeldRef.current = true;
     return true;
   }, []);
   /** `status` of an edit from `before` to `after` on the status line, with what the edit removed kept as above. */
   const setStatusWithNotices = useCallback((before: ChemDraftDocument, after: ChemDraftDocument, status: string) => {
     setStatus(status);
-    keepStoredSourceNotices(storedSourceNotices(before, after), status);
+    keepStoredSourceNotices(before, after, status);
   }, [keepStoredSourceNotices, setStatus]);
   const tabPageFitRef = useRef<ImportedPageFitPromptState | undefined>(undefined);
   const importedPageFitGateRef = useRef(new ImportedPageFitGate());
@@ -9046,8 +9073,8 @@ export function MainWindow({
       // A lone labelled atom keeps its place and loses its label, as under Delete: the atom stays selected, and so does
       // the hover, so that the next Delete lands on the atom without re-aiming. The label clear says what it removed.
       setActiveAtomLabelEdit(undefined);
-      if (keepStoredSourceNotices(storedSourceNotices(currentDocument, nextDocument))) cutNoticeKeptRef.current = true;
-      return { deleted: true, notes: [atomLabelDeletedStatus(currentDocument, nextDocument)] };
+      const kept = keepStoredSourceNotices(currentDocument, nextDocument);
+      return { deleted: true, notes: [atomLabelDeletedStatus(currentDocument, nextDocument)], kept };
     }
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
@@ -9057,7 +9084,7 @@ export function MainWindow({
     // What the committed edit says: a hidden structure removed with its group's atoms (as Delete says it). The stereo
     // limit of a copied fragment is said once, by the clipboard payload (`selectionClipboardContents`).
     const notes = storedSourceNotices(currentDocument, nextDocument);
-    if (keepStoredSourceNotices(notes)) cutNoticeKeptRef.current = true;
+    const kept = keepStoredSourceNotices(currentDocument, nextDocument);
     // The selection is the Cut's own to clear only while the user has not made another since it began (a slow clipboard
     // write may outlast a click): a newer selection is never overwritten.
     if (selectionIsOwn) {
@@ -9066,7 +9093,7 @@ export function MainWindow({
     } else {
       setActiveEditorObjectId((current) => current !== undefined && !findDocumentObject(nextDocument, current) ? undefined : current);
     }
-    return { deleted: true, notes };
+    return { deleted: true, notes, kept };
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange, interactionSessions, keepStoredSourceNotices, scopedCommitRefusal]);
 
   // A Cut's clipboard write succeeded: delete, then record the paste run and the status. A Cut that deleted
@@ -9078,14 +9105,13 @@ export function MainWindow({
     notices: readonly string[],
     report: (status: string) => void = setStatus
   ) => {
-    cutNoticeKeptRef.current = false;
     const outcome = deleteSelectionAfterClipboardCut(payload, deleteTargets, origin);
     selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, outcome.deleted ? "cut" : "copy");
     const status = [outcome.deleted ? "Cut ChemDraft selection" : outcome.status,
       ...(outcome.deleted ? outcome.notes : []), ...notices].join("; ");
     report(status);
     // The Cut's status says what it removed (a group's hidden structure, kept in the warnings list): no automatic status replaces it.
-    if (outcome.deleted && cutNoticeKeptRef.current) heldNoticeStatusRef.current = status;
+    if (outcome.deleted && outcome.kept) noticeHeldRef.current = true;
     // After the refusal's own microtask, which would otherwise put back the refusal alone.
     if (!outcome.deleted && outcome.reported) queueMicrotask(() => report(status));
   }, [deleteSelectionAfterClipboardCut]);
@@ -12775,11 +12801,13 @@ export function MainWindow({
           : snapshot.file;
         const displayName = tab.title;
         const warning = draft?.warning;
+        // An edit's notice is for the window it was made in: the session does not carry it.
+        const fileWarnings = withoutEditWarnings(snapshot.warnings);
         const openWarnings = warning ? {
-          displayName, sourceLabel: snapshot.warnings?.sourceLabel ?? "a recovered session",
-          warnings: [...(snapshot.warnings?.warnings ?? []).filter(existing =>
+          displayName, sourceLabel: fileWarnings?.sourceLabel ?? "a recovered session",
+          warnings: [...(fileWarnings?.warnings ?? []).filter(existing =>
             existing.code !== warning.code || existing.sourceObjectId !== warning.sourceObjectId), warning]
-        } : snapshot.warnings;
+        } : fileWarnings;
         // Each tab's native JSON, built once per document: not the save payload, whose CDXML envelope
         // carries that JSON base64-encoded again (every picture's data a second time).
         return {
@@ -19024,10 +19052,10 @@ export function MainWindow({
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
     setFreeformNativeBond(undefined);
-    setStatus(nativeDrawnBondStatus(sourceDocument, nextDocument, bondStyle) ?? (atomCount > 2
+    setStatusWithNotices(sourceDocument, nextDocument, nativeDrawnBondStatus(sourceDocument, nextDocument, bondStyle) ?? (atomCount > 2
       ? `Extended carbon chain to ${atomCount} atoms`
       : `Inserted ${bondOrder === "single" || bondStyle === "dashed-second-line" ? nativeBondToolStatusLabel(bondStyle) : `${bondOrder} bond`} molecule`));
-  }, [commitDocumentChange]);
+  }, [commitDocumentChange, setStatusWithNotices]);
 
   const applyNativeTemplateDocumentAtPoint = useCallback((
     point: ClientPoint,
@@ -19368,7 +19396,7 @@ export function MainWindow({
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
     setFreeformNativeBond(undefined);
-    setStatus(
+    setStatusWithNotices(sourceDocument, nextDocument,
       nextDocument === sourceDocument
         ? covered ? MODEL_COVERS_STATUS
           : sproutRefusal === "sprout-page-edge"
@@ -19380,7 +19408,7 @@ export function MainWindow({
           ? `Connected carbon atoms; molecule has ${atomCount} atoms`
           : `Placed freeform carbon bond; molecule has ${atomCount} atoms`
     );
-  }, [commitDocumentChange]);
+  }, [commitDocumentChange, setStatusWithNotices]);
 
   /** The arrow of the bond a click grows from `source`, the atom pressed or hovered; `point` only steers it. */
   const updateBondGrowthPreview = useCallback((sourceDocument: ChemDraftDocument, source: NativeChainAnchor | undefined, point: ClientPoint) => {
@@ -19955,7 +19983,7 @@ export function MainWindow({
       setActiveToolState(selectToolState);
       void broadcastToolsetActiveTool(selectToolState.activeCommandId).catch(() => undefined);
     }
-    setStatus(drag.kind === "lone-pair"
+    const placementStatus = (drag.kind === "lone-pair"
       ? changed ? "Placed lone pair on hovered atom" : drag.dragging
         ? "Cannot place the lone pair there: it would fall outside the page. Drag toward the page."
         : "Cannot place a lone pair on this atom: there is no room inside the page."
@@ -19970,9 +19998,12 @@ export function MainWindow({
         : drag.dragging ? `${draggedVerb} ${label}` : `Inserted ${label}`)
       : (drag.dragging ? refusedForWant(drag.chainRefusal ?? nativePlacementSayings.get(drag)?.press) : undefined)
         ?? drag.chainRefusal ?? nativePlacementSayings.get(drag)?.press ?? `${capitalizeLabel(label)} not placed`);
+    // A bond drawn between existing atoms may have rewritten a stored source: said, and kept in the warnings list, as the other edits do.
+    if (drag.kind === "single-bond" && changed) setStatusWithNotices(drag.startDocument, bond?.document ?? drag.placementDocument, placementStatus);
+    else setStatus(placementStatus);
     clearNativePlacementDrag(event);
     if (drag.kind === "lone-pair" && changed) rederiveNativeCanvasHoverRef.current(documentRef.current);
-  }, [clearNativePlacementDrag, commitNativePlacementDrag, pagePointFromPointerEvent]);
+  }, [clearNativePlacementDrag, commitNativePlacementDrag, pagePointFromPointerEvent, setStatusWithNotices]);
 
   const startNativeFreehandArtDrag = useCallback((
     event: ObjectPointerEvent,
@@ -27576,7 +27607,7 @@ export function MainWindow({
                 aria-haspopup="dialog"
                 aria-expanded={openWarningsListShown}
                 aria-controls={useHtmlFileWarnings && openWarningsListShown ? OPEN_WARNINGS_LIST_ID : undefined}
-                title={`${openWarningsListShown ? "Hide" : "Show"} the warnings from ${warningReports.length > 1 ? "opening and saving" : openWarnings.operation === "save" ? "saving" : "opening"} this document`}
+                title={`${openWarningsListShown ? "Hide" : "Show"} the warnings from ${warningReports.length > 1 ? "opening and saving" : openWarnings.operation === "save" ? "saving" : openWarnings.operation === "edit" ? "editing" : "opening"} this document`}
                 // Keep keyboard focus where it was (the canvas), so tool shortcuts work straight after.
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
