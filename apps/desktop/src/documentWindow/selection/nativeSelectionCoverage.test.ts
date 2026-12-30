@@ -180,6 +180,62 @@ describe("a ligand selected with its bond to the metal", () => {
     });
   });
 
+  describe("Copy As and a stored molfile's double bonds that cannot carry E/Z", () => {
+    /** A V2000 molfile of the atoms `[element, x, y]` and bonds `[from, to, order]` (1-based atoms), every bond stereo code 0. */
+    const molfile = (atoms: [string, number, number][], bonds: [number, number, number][]) => [
+      "", "  test", "",
+      `${String(atoms.length).padStart(3)}${String(bonds.length).padStart(3)}  0  0  0  0  0  0  0  0999 V2000`,
+      ...atoms.map(([element, x, y]) => `${x.toFixed(4).padStart(10)}${y.toFixed(4).padStart(10)}${(0).toFixed(4).padStart(10)} ${element.padEnd(3)} 0  0  0  0  0  0  0  0  0  0  0  0`),
+      ...bonds.map(([from, to, order]) => `${String(from).padStart(3)}${String(to).padStart(3)}${String(order).padStart(3)}  0`),
+      "M  END"
+    ].join("\n");
+    const stored = (structure: string): ChemDraftDocument => ({
+      ...drawing, pages: [{ ...drawing.pages[0]!, objects: drawing.pages[0]!.objects.map(object =>
+        object.type === "molecule" ? { ...object, structureFormat: "molfile-v2000" as const, structure } : object) }]
+    });
+    const ring = (size: number): [string, number, number][] => Array.from({ length: size }, (_, index) =>
+      ["C", Math.cos(2 * Math.PI * index / size) * 1.4, Math.sin(2 * Math.PI * index / size) * 1.4]);
+    const around = (size: number, doubles: number[]): [number, number, number][] => Array.from({ length: size }, (_, index) =>
+      [index + 1, (index + 1) % size + 1, doubles.includes(index) ? 2 : 1]);
+    const warnings = (structure: string) => ({
+      copyAs: copyAsSelectionDocument(stored(structure), [ligandAndBond]).warnings,
+      copy: selectionClipboardContents(stored(structure), [ligandAndBond])?.warnings ?? []
+    });
+
+    it("stay silent for a Kekule benzene, a cyclohexene and an ethylene with explicit hydrogens", () => {
+      const kekule = molfile(ring(6), around(6, [0, 2, 4]));
+      const cyclohexene = molfile(ring(6), around(6, [0]));
+      const ethylene = molfile([["C", 0, 0], ["C", 1.3, 0], ["H", -0.5, 0.9], ["H", -0.5, -0.9], ["H", 1.8, 0.9], ["H", 1.8, -0.9]],
+        [[1, 2, 2], [1, 3, 1], [1, 4, 1], [2, 5, 1], [2, 6, 1]]);
+      for (const structure of [kekule, cyclohexene, ethylene]) expect(warnings(structure)).toEqual({ copyAs: [], copy: [] });
+    });
+
+    it("stay silent for a double bond in a ring of 3 to 7 atoms, and warn for one in a ring of 8", () => {
+      for (const size of [3, 4, 5, 6, 7]) expect(warnings(molfile(ring(size), around(size, [0]))), `ring of ${size}`).toEqual({ copyAs: [], copy: [] });
+      const cyclooctene = warnings(molfile(ring(8), around(8, [0])));
+      expect(cyclooctene.copyAs).toHaveLength(1);
+      expect(cyclooctene.copy).toHaveLength(1);
+    });
+
+    it("still warn for an acyclic double bond with a carbon at each end, with or without explicit hydrogens", () => {
+      const butene = molfile([["C", 0, 0], ["C", 1.2, 0.6], ["C", 2.4, 0], ["C", 3.6, 0.6]], [[1, 2, 1], [2, 3, 2], [3, 4, 1]]);
+      const withHydrogens = molfile(
+        [["C", 0, 0], ["C", 1.2, 0.6], ["C", 2.4, 0], ["C", 3.6, 0.6], ["H", 1.2, 1.6], ["H", 2.4, -1]],
+        [[1, 2, 1], [2, 3, 2], [3, 4, 1], [2, 5, 1], [3, 6, 1]]);
+      for (const structure of [butene, withHydrogens]) {
+        expect(warnings(structure).copyAs).toHaveLength(1);
+        expect(warnings(structure).copy).toHaveLength(1);
+      }
+    });
+
+    it("stay silent for a double bond with only hydrogens at one end, as in propene with explicit hydrogens", () => {
+      // Propene with explicit hydrogens: the terminal CH2 has only hydrogens besides the double bond.
+      const propene = molfile([["C", 0, 0], ["C", 1.2, 0.6], ["C", 2.4, 0], ["H", 1.2, 1.6], ["H", 2.4, -1]],
+        [[1, 2, 1], [2, 3, 2], [2, 4, 1], [3, 5, 1]]);
+      expect(warnings(propene)).toEqual({ copyAs: [], copy: [] });
+    });
+  });
+
   it.each([
     ["Rotate 90", (document: ChemDraftDocument) => rotateSelection90(document, [ligandAndBond])],
     ["Flip horizontal", (document: ChemDraftDocument) => flipSelection(document, [ligandAndBond], "horizontal")],

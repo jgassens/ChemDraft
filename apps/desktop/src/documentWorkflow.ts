@@ -12604,7 +12604,7 @@ function nativePageBond(page: NativePageObjects, target: NativeMoleculeDeleteTar
  * caller asks only for a point on a drawn letter, which is then the letter's. Its dashes stay the bond's wherever no letter
  * is (`nativeLabelPressTarget`).
  */
-function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
+export function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
   const bond = nativePageBond(page, target);
   const molecule = page.objects.find((object) => object.id === target?.objectId);
   if (!bond || molecule?.type !== "molecule" || distance(point, bond.middle) > bondMiddleRadius) return false;

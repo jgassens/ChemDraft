@@ -18,7 +18,7 @@ import { STORED_MODEL_HIT_SCREEN_PX, moleculeDrawingHidden, storedModelAtPoint }
 import {
   atomLabelAtPoint, inverseTransformPointForObject, nativeAtomLabelPressBoxes, nativePointOnDrawnBondInk, nativePointOnDrawnBondLine
 } from "@chemdraft/layout-engine";
-import { nativeAtomHitRadiusPx, nativeLabelPressTarget, nativeMoleculeAsPainted } from "../documentWorkflow";
+import { nativeAtomHitRadiusPx, nativeBondKeepsMiddleAt, nativeLabelPressTarget, nativeMoleculeAsPainted } from "../documentWorkflow";
 import { findDocumentObject, isNativeMoleculeGraph } from "../documentWindow/documentLookup";
 import { nativeMoleculeRingSelectionFromPointerTarget } from "../documentWindow/selection/nativeSelectionParts";
 import type { NativeMoleculeRingSelectionPart } from "../documentWindow/types/selectionTypes";
@@ -148,8 +148,10 @@ function pointerCandidates(
   const byLabel = onDash ? undefined : nativeLabelPressTarget(page, point, geometric, modelSlack);
   // A bond only near the point is no catcher's: on blank paper (the browser delivers the event to no catcher of a
   // molecule) a bond has the point only where its own drawn line does. Beside a label the catcher is as short as the line
-  // that shows, so a bond within the hit radius of the line but off it must not light or take the press.
-  const hit = onDash ?? (deliveredToBarePage(element) && !onDrawnLine(document, point, geometric) ? undefined : geometric);
+  // that shows, so a bond within the hit radius of the line but off it must not light or take the press. The middle of a
+  // bond between two labelled atoms is the bond's even where no ink is (`nativeBondKeepsMiddleAt`).
+  const hit = onDash ?? (deliveredToBarePage(element) && !onDrawnLine(document, point, geometric) &&
+    !(geometric?.kind === "bond" && nativeBondKeepsMiddleAt(page, geometric, point)) ? undefined : geometric);
 
   // On a mark's grab area a part counts only when it is nearer than the mark; a label's letters always do.
   const markDistance = grabArea && owner

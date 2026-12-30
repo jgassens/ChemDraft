@@ -200,6 +200,37 @@ describe("a pointer the browser delivers to the bare page", () => {
   });
 });
 
+describe("the middle of a bond between two labelled atoms, on the bare page", () => {
+  const page = () => document.createElement("div");
+  // N-B at the default bond length: the labels leave next to none of the bond bare, so its ink is no more than a few
+  // pixels beside each label and the middle is on no ink, under no catcher and under no letter.
+  const nitrogenBoron = (): ChemDraftDocument => {
+    const base = metalLigand.build();
+    return { ...base, pages: [{ ...base.pages[0]!, objects: base.pages[0]!.objects.map(object => object.type !== "molecule" ? object : {
+      ...object,
+      atoms: [{ id: "n", element: "N", x: 300, y: 300, formalCharge: 0 }, { id: "b", element: "B", x: 328, y: 300, formalCharge: 0 }],
+      bonds: [{ id: "nb", fromAtomId: "n", toAtomId: "b", order: "single" as const }]
+    }) }] };
+  };
+
+  describe.each(families)("%s", tool => {
+    it("belongs to the bond, which is what lights and what a press acts on", () => {
+      const drawing = nitrogenBoron();
+      for (const x of [311.5, 312, 314, 316, 316.5]) {
+        const target = at(drawing, x, 300, { tool, surface: page() });
+        expect(named(target)).toBe("bond nb");
+        expect(pageCanReachPart(drawing, target)).toBe(true);
+      }
+    });
+
+    it("still belongs to the atom within its circle, and to nothing a few pixels off the middle's reach", () => {
+      const drawing = nitrogenBoron();
+      expect(named(at(drawing, 304, 300, { tool, surface: page() }))).toBe("atom n");
+      expect(named(at(drawing, 314, 290, { tool, surface: page() }))).toBe("blank");
+    });
+  });
+});
+
 describe("a handwriting label font that has not loaded", () => {
   // Two hydrogen-bonded oxygens drawn in Patrick Hand 12 px. The face is not loaded here (no font set in jsdom), so the canvas
   // paints the labels in the sans fallback, and the label and the bond line are measured in that face (`nativeMoleculeAsPainted`).

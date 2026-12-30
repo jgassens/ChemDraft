@@ -1796,7 +1796,6 @@ function partDrawnShift(before: ChemDraftDocument, after: ChemDraftDocument, obj
   return shift;
 }
 /** Starts in the background for the document webview under the existing probe gate. */
-
 export function startMainWindowPerfProbe(): void {
   perfHook(() => startPerfProbe(CURRENT_BUILD_STAMP));
 }

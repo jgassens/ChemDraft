@@ -3,11 +3,10 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyPatches, type MoleculeObject } from "@chemdraft/chem-core";
-import { nativePointOnDrawnBondInk } from "@chemdraft/layout-engine";
 import { MainWindow } from "./MainWindow";
 import {
   applyNativeAtomElementTarget, applyNativeBondDisplayStyleTarget, applySingleBondToolAtPoint,
-  createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule, nativeMoleculeAsPainted, type NativeBondOrderTarget
+  createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule, type NativeBondOrderTarget
 } from "./documentWorkflow";
 import { DOM_COMMAND_EVENT } from "./window-manager";
 import { MemoryStorage } from "./testSupport/memoryStorage";
@@ -39,37 +38,6 @@ function ammoniaBorane(reverse = false, withSecondBond = false) {
     bonds: molecule.bonds.map(candidate => candidate.id === bond.id ? directed : candidate)
   } }]);
   return applyNativeBondDisplayStyleTarget(oriented, target, "dashed");
-}
-
-/**
- * The same drawing with its first bond `factor` times as long, about its midpoint. A bond between two labels
- * draws only the stretch the labels leave bare, and on the bare page the pointer reaches a bond only where its own
- * line is drawn (the one pointer resolver): at the default length that is a fraction of a pixel, so a hover has
- * no point to land on. The chemistry is untouched; only the coordinates move.
- */
-function withLongBond(document: ReturnType<typeof createPhase4Document>, factor = 3) {
-  const molecule = getSelectedMolecule(document)!;
-  const [first, second] = molecule.atoms;
-  const centre = { x: (first!.x + second!.x) / 2, y: (first!.y + second!.y) / 2 };
-  return applyPatches(document, [{ op: "updateObject", objectId: molecule.id, changes: {
-    atoms: molecule.atoms.map(atom => ({
-      ...atom, x: centre.x + (atom.x - centre.x) * factor, y: centre.y + (atom.y - centre.y) * factor
-    }))
-  } }]);
-}
-
-/** A point on the bond's own drawn line, which is where a pointer on the bare page reaches the bond. */
-function pointOnDrawnBond(mol: MoleculeObject, bondId: string) {
-  const bond = mol.bonds.find(candidate => candidate.id === bondId)!;
-  const from = mol.atoms.find(a => a.id === bond.fromAtomId)!, to = mol.atoms.find(a => a.id === bond.toAtomId)!;
-  const painted = nativeMoleculeAsPainted(mol);
-  // From the middle outward, so the point is the midpoint wherever the midpoint is drawn.
-  for (let step = 0; step <= 200; step++) for (const sign of step === 0 ? [1] : [1, -1]) {
-    const t = 0.5 + sign * step / 400;
-    const point = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t };
-    if (nativePointOnDrawnBondInk(painted, bondId, point)) return point;
-  }
-  throw new Error(`Bond ${bondId} draws no line to point at.`);
 }
 
 function literalAmmoniaBorane() {
@@ -131,9 +99,11 @@ describe("MainWindow wavy bond undo", () => {
     await click(container.querySelector(`[data-object-id="${mol.id}"]`)!, (from.x + to.x) / 2, (from.y + to.y) / 2, shiftKey);
   }
   async function hoverBond(bondId = molecule()!.bonds[0]!.id) {
-    const point = pointOnDrawnBond(molecule()!, bondId);
+    const mol = molecule()!, bond = mol.bonds.find(candidate => candidate.id === bondId)!;
+    const from = mol.atoms.find(a => a.id === bond.fromAtomId)!, to = mol.atoms.find(a => a.id === bond.toAtomId)!;
     await act(async () => {
-      const event = new MouseEvent("pointermove", { bubbles: true, clientX: point.x, clientY: point.y, buttons: 0 });
+      const event = new MouseEvent("pointermove", { bubbles: true, clientX: (from.x + to.x) / 2,
+        clientY: (from.y + to.y) / 2, buttons: 0 });
       Object.defineProperties(event, { pointerId: { value: 77 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
       container.querySelector(".page")!.dispatchEvent(event);
     });
@@ -159,7 +129,7 @@ describe("MainWindow wavy bond undo", () => {
     for (const route of ["hover 1", "Single Bond click"]) {
       it.each(["wedge", "hashed", "wavy"] as const)(`makes %s plain via ${route} in exactly one labeled undo (${platform})`, async bondStyle => {
         Object.defineProperty(navigator, "platform", { configurable: true, value: platform });
-        const seed = withLongBond(applySingleBondToolAtPoint(createPhase4Document("Make plain"), { x: 260, y: 260 }, { bondStyle }));
+        const seed = applySingleBondToolAtPoint(createPhase4Document("Make plain"), { x: 260, y: 260 }, { bondStyle });
         const mol = getSelectedMolecule(seed)!;
         const bond = mol.bonds[0]!;
         const initialDocument = applyPatches(seed, [{ op: "updateObject", objectId: mol.id, changes: {
@@ -176,9 +146,10 @@ describe("MainWindow wavy bond undo", () => {
         for (const element of container.querySelectorAll<HTMLElement>(".page, .canvas-region")) element.getBoundingClientRect = () => rect;
         const original = molecule()!;
         if (route === "hover 1") {
-          const point = pointOnDrawnBond(original, bond.id);
+          const [from, to] = original.atoms;
           await act(async () => {
-            const event = new MouseEvent("pointermove", { bubbles: true, clientX: point.x, clientY: point.y, buttons: 0 });
+            const event = new MouseEvent("pointermove", { bubbles: true, clientX: (from!.x + to!.x) / 2,
+              clientY: (from!.y + to!.y) / 2, buttons: 0 });
             Object.defineProperties(event, { pointerId: { value: 77 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
             container.querySelector(".page")!.dispatchEvent(event);
           });
@@ -333,7 +304,7 @@ describe("MainWindow wavy bond undo", () => {
   }, 20_000);
 
   it("changes a dashed H3N-BH3 bond through hotkeys 1, 2 and 3 with a formula notice and exact Undo", async () => {
-    await mountDashed(withLongBond(ammoniaBorane()));
+    await mountDashed();
     const originalDocument = snapshot().document;
     const original = molecule()!;
     for (const [key, order] of [["1", "single"], ["2", "double"], ["3", "triple"]] as const) {
@@ -402,7 +373,7 @@ describe("MainWindow wavy bond undo", () => {
   });
 
   it("keeps the existing status when un-dashing leaves the formula unchanged", async () => {
-    await mountDashed(withLongBond(literalAmmoniaBorane()));
+    await mountDashed(literalAmmoniaBorane());
     await hoverBond();
     await press("1");
     expect(molecule()!.chemistry?.formula).toBe("BH6N");

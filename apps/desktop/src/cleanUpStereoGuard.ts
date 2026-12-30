@@ -330,22 +330,48 @@ function molfileSourceMayCarryStereo(molecule: MoleculeObject): boolean {
   );
 }
 
+/** The largest ring whose double bond cannot be trans: a ring of up to 7 atoms holds only the cis form. */
+const largestRingWithoutEZ = 7;
+
+/** Whether the bond between atoms `from` and `to` lies in a ring of 3 to 7 atoms: a path between its ends, not through it, of at most 6 bonds. */
+function inSmallRing(adjacent: ReadonlyMap<number, readonly number[]>, from: number, to: number): boolean {
+  let frontier = [from];
+  const seen = new Set(frontier);
+  for (let length = 1; length < largestRingWithoutEZ && frontier.length > 0; length++) {
+    const next: number[] = [];
+    for (const atom of frontier) for (const other of adjacent.get(atom) ?? []) {
+      // The bond itself is no way round: the first step off `from` may not be straight to `to`.
+      if (atom === from && other === to && length === 1) continue;
+      if (other === to) return true;
+      if (!seen.has(other)) { seen.add(other); next.push(other); }
+    }
+    frontier = next;
+  }
+  return false;
+}
+
 /**
  * Whether the molfile stored with a molecule says anything of bond stereo: a V2000 bond stereo code (wedge, hash, either) or a
- * V3000 bond CFG, or a double bond with another neighbor at each end, whose E/Z a molfile gives by its coordinates alone (every
- * code 0). Read with the clipboard adapter's molfile reader, which exposes these; nothing here parses a molfile.
+ * V3000 bond CFG, or an acyclic double bond with a neighbor other than a hydrogen at each end, whose E/Z a molfile gives by its
+ * coordinates alone (every code 0). A double bond in a ring of 3 to 7 atoms, or with only hydrogens at an end, has no E/Z to lose.
+ * Read with the clipboard adapter's molfile reader, which exposes these; nothing here parses a molfile.
  */
 function molfileBondStereo(molecule: MoleculeObject): boolean {
   if (molecule.structureFormat !== "molfile-v2000" && molecule.structureFormat !== "molfile-v3000") return false;
   try {
-    const { bonds } = readMolfilePasteTable(molecule.structure, molecule.structureFormat);
+    const { atoms, bonds } = readMolfilePasteTable(molecule.structure, molecule.structureFormat);
     if (bonds.some(bond => bond.stereoCode !== 0)) return true;
-    const neighbors = new Map<number, number>();
+    const hydrogens = new Set(atoms.filter(atom => /^[HDT]$/.test(atom.element)).map(atom => atom.number));
+    const adjacent = new Map<number, number[]>();
     for (const bond of bonds) {
-      neighbors.set(bond.fromIndex, (neighbors.get(bond.fromIndex) ?? 0) + 1);
-      neighbors.set(bond.toIndex, (neighbors.get(bond.toIndex) ?? 0) + 1);
+      adjacent.set(bond.fromIndex, [...adjacent.get(bond.fromIndex) ?? [], bond.toIndex]);
+      adjacent.set(bond.toIndex, [...adjacent.get(bond.toIndex) ?? [], bond.fromIndex]);
     }
-    return bonds.some(bond => bond.orderCode === 2 && (neighbors.get(bond.fromIndex) ?? 0) > 1 && (neighbors.get(bond.toIndex) ?? 0) > 1);
+    // An end carries E/Z only with another neighbor that is not a hydrogen; two hydrogens (or none) at an end leave nothing to tell apart.
+    const hasSubstituent = (end: number, partner: number) =>
+      (adjacent.get(end) ?? []).some(other => other !== partner && !hydrogens.has(other));
+    return bonds.some(bond => bond.orderCode === 2 && hasSubstituent(bond.fromIndex, bond.toIndex) &&
+      hasSubstituent(bond.toIndex, bond.fromIndex) && !inSmallRing(adjacent, bond.fromIndex, bond.toIndex));
   } catch {
     // A source that cannot be read cannot be shown to hold no stereo.
     return true;
