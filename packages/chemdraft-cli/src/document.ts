@@ -52,7 +52,7 @@ import {
   applyMoleculeDrawingStyle,
   assertEngineAtomStates,
   assertMolfileHasKnownBondOrders,
-  expandNativeMoleculeLabelGroups,
+  molfileWriterInput,
   isRadicalRepresentationRefusal,
   molfileDescribesRadical,
   RadicalRepresentationError,
@@ -532,15 +532,13 @@ function identityMolfile(
   warnings?: string[],
   externalNominalBondLength?: number
 ): { contents: string; format: "molfile-v2000" | "molfile-v3000" } {
-  const unsupportedRadical = drawn.atoms.find((atom) => (atom.markRadicals ?? 0) > 2);
-  if (unsupportedRadical) {
-    throw new Error(`Atom ${unsupportedRadical.id} (${unsupportedRadical.element}) has ${unsupportedRadical.markRadicals} radical electrons; MDL radical codes cannot represent this count.`);
-  }
+  assertRadicalCountsRepresentable(drawn);
   // A valid group label ("Me", "OMe") is written as its atoms, appended after the drawn atoms and
   // bonds, so the identity is the molecule the label means and every drawn bond index still holds.
-  // A bonded "Ar" (aryl) is a warned placeholder, never argon. A hydrogen bond is no chemical bond:
+  // A bonded "Ar" (aryl) is a warned placeholder, never argon, and so is a spelled label carrying a radical, as in Copy As
+  // (`molfileWriterInput`). A hydrogen bond is no chemical bond:
   // it is left out here, also from an external molfile, so bond indices count only the bonds written.
-  const { molecule, placeholderAtoms } = expandNativeMoleculeLabelGroups(chemicalMolecule(drawn));
+  const { molecule, placeholderAtoms } = molfileWriterInput(chemicalMolecule(drawn));
   const write = (flavor: "v2000" | "v3000", options: Parameters<typeof moleculeToMolfileV2000>[1]) =>
     externalNominalBondLength === undefined
       ? (flavor === "v2000" ? moleculeToMolfileV2000 : moleculeToMolfileV3000)(molecule, options)
@@ -572,11 +570,36 @@ function identityMolfile(
   };
 }
 
+/** Refuses an atom carrying more radical electrons than a molfile can state. */
+export function assertRadicalCountsRepresentable(drawn: MoleculeObject): void {
+  const unsupportedRadical = drawn.atoms.find((atom) => (atom.markRadicals ?? 0) > 2);
+  if (unsupportedRadical) {
+    throw new Error(`Atom ${unsupportedRadical.id} (${unsupportedRadical.element}) has ${unsupportedRadical.markRadicals} radical electrons; MDL radical codes cannot represent this count.`);
+  }
+}
+
 /** Preserve the verified raw CTAB's E/Z intent, then normalize only external output. */
 export function externalIdentityMolfile(built: BuiltSmilesDocument): string {
   const nominal = typeof built.molecule.style.bondLengthPx === "number"
     ? built.molecule.style.bondLengthPx : CLI_DEFAULT_BOND_LENGTH_PX;
   return identityMolfile(built.molecule, sourceBondSemantics(built.identityMolfile), undefined, nominal).contents;
+}
+
+/**
+ * The molecule's chemical molfile as the identity pass writes it (`currentMoleculeIdentityMolfile`), without the engine's
+ * atom-state check: each typed group written out as its atoms, so a bonded "Ac" is acetyl, never actinium. The render
+ * check reads a drawing with diagnostics through it, so it parses the same chemical the normal path does.
+ */
+export function currentMoleculeChemicalMolfile(drawn: MoleculeObject, warnings: string[] = []) {
+  return uncheckedCurrentMoleculeIdentityMolfile(drawn, warnings);
+}
+
+/**
+ * The atoms whose label names hydrogens beside a radical ("CH2•"), which every writer leaves as a placeholder
+ * (`molfileWriterInput`): the molecule's chemistry cannot be stated through such an atom.
+ */
+export function radicalLabelAtomIds(drawn: MoleculeObject): string[] {
+  return molfileWriterInput(chemicalMolecule(moleculeBeforeTilt(drawn))).radicalLabelAtomIds;
 }
 
 /** Regenerate the current graph, preserving legacy stored-only unknown E/Z flags only when the
@@ -645,7 +668,8 @@ export async function currentMoleculeIdentityMolfile(
 export async function documentWithPhysicalStyle(document: ChemDraftDocument, warnings: ExportWarning[] = []): Promise<ChemDraftDocument> {
   const sources = new Map<string, { canonical: string; semantics: SourceBondSemantics }>();
   for (const page of document.pages) for (const molecule of page.objects) {
-    if (molecule.type !== "molecule") continue;
+    // A radical beside a label's stated hydrogens cannot be verified: its figure is restyled, its stored text left alone.
+    if (molecule.type !== "molecule" || radicalLabelAtomIds(molecule).length > 0) continue;
     const verified = await currentMoleculeIdentityMolfile(molecule);
     sources.set(molecule.id, { canonical: await canonicalSmiles(verified.contents, "input"),
       semantics: sourceBondSemantics(verified.contents) });
@@ -655,7 +679,8 @@ export async function documentWithPhysicalStyle(document: ChemDraftDocument, war
   warnings.push(...styleWarnings.map((warning) => ({ ...warning, severity: "warning" as const })));
   for (const page of styled.pages) for (const molecule of page.objects) {
     if (molecule.type !== "molecule") continue;
-    const source = sources.get(molecule.id)!;
+    const source = sources.get(molecule.id);
+    if (!source) continue;
     const serialized = identityMolfile(moleculeBeforeTilt(molecule), source.semantics);
     await assertCanonicalIdentity(source.canonical, serialized.contents);
     styled = replaceMolecule(styled, { ...molecule, structure: serialized.contents, structureFormat: serialized.format });

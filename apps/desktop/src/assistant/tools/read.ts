@@ -1,5 +1,5 @@
-import { readerMolfile } from "@chemdraft/chem-core";
-import { moleculeBeforeTilt, stereoPerceptionMolfile, writtenBeforeTiltWarnings } from "@chemdraft/document-workflow-core";
+import { readerMolfile, warningsBesideDashedSecondLine } from "@chemdraft/chem-core";
+import { chemicalAnswerSource, writtenBeforeTiltWarnings } from "@chemdraft/document-workflow-core";
 import { requireDocument, type AssistantToolContext } from "../AssistantToolContext";
 import { documentSummary } from "../documentSummary";
 import { findObject, inspectMolecule } from "../writeBuilder";
@@ -19,8 +19,13 @@ export async function getStructure(context: AssistantToolContext, input: ToolInp
   const tilted = writtenBeforeTiltWarnings(object, 1).map(warning => warning.message);
   if (input.format === "molfile") {
     const warnings: string[] = [...tilted];
-    return { ...input, structure: readerMolfile(stereoPerceptionMolfile(moleculeBeforeTilt(object), warnings)), warnings };
+    // Every typed group as its atoms, from the drawing before any tilt, as the SMILES branch reads it.
+    return { ...input, structure: readerMolfile(chemicalAnswerSource(object, warnings, "v2000").molfile), warnings };
   }
+  // A radical beside a label's stated hydrogens has no SMILES to give: refuse with the writer's own reason.
+  const losses: string[] = [];
+  const answer = chemicalAnswerSource(object, losses, "v2000");
+  if (answer.radicalLabelAtomIds.length) throw new Error(warningsBesideDashedSecondLine(losses, answer.molecule.bonds).join(" "));
   const result = await inspectMolecule(context, object);
   return { ...input, structure: result.canonicalSmiles, warnings: [...tilted, ...result.warnings] };
 }
