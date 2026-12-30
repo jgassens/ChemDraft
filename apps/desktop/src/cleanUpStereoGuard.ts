@@ -359,9 +359,10 @@ function inSmallRing(adjacent: ReadonlyMap<number, readonly number[]>, from: num
 function molfileBondStereo(molecule: MoleculeObject): boolean {
   if (molecule.structureFormat !== "molfile-v2000" && molecule.structureFormat !== "molfile-v3000") return false;
   try {
-    const { atoms, bonds, unreadRecords, countMismatch } = readMolfilePasteTable(molecule.structure, molecule.structureFormat);
-    // A partly read molfile cannot be shown to hold no stereo: treat it like an unreadable one.
-    if (unreadRecords || countMismatch) return true;
+    const { atoms, bonds, unreadStructure, countMismatch } = readMolfilePasteTable(molecule.structure, molecule.structureFormat);
+    // An atom or bond record that failed to read (or a count mismatch) could hold stereo. Property lines and skipped blocks
+    // (M lines, S-group and R-group sections) cannot, so app-written molfiles with abbreviations or charges stay quiet.
+    if (unreadStructure || countMismatch) return true;
     if (bonds.some(bond => bond.stereoCode !== 0)) return true;
     const hydrogens = new Set(atoms.filter(atom => atom.element === "H" && !atom.isotope).map(atom => atom.number));
     const adjacent = new Map<number, number[]>();

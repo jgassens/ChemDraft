@@ -1,4 +1,5 @@
-import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
+import { moleculeToMolfileV2000, moleculeToMolfileV3000, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { readMolfilePasteTable } from "@chemdraft/clipboard-adapter";
 import { describe, expect, it } from "vitest";
 
 import { transformPointForObject } from "@chemdraft/layout-engine";
@@ -244,6 +245,37 @@ describe("a ligand selected with its bond to the metal", () => {
       for (const structure of [unreadBond, wrongCount]) {
         expect(warnings(structure).copyAs).toHaveLength(1);
         expect(warnings(structure).copy).toHaveLength(1);
+      }
+    });
+
+    it("stays silent for a part copy of an app-written molfile with a charge or an abbreviation S-group, in V2000 and V3000", () => {
+      const host = moleculeOf(drawing);
+      const charged: MoleculeObject = { ...host, atoms: host.atoms.map(atom => atom.id === "cl" ? { ...atom, formalCharge: -1 } : atom) };
+      const options = { kekuleBondOrders: new Map<string, number>(), superatomGroups: [{ label: "PMe3", atomIds: ligandAtoms }] };
+      for (const [write, format] of [[moleculeToMolfileV2000, "molfile-v2000"], [moleculeToMolfileV3000, "molfile-v3000"]] as const) {
+        for (const molecule of [charged, host]) {
+          const structure = write(molecule, options).contents;
+          // The writer's S-group lines are skipped records, yet no atom or bond record is unread.
+          const table = readMolfilePasteTable(structure, format);
+          expect(table.unreadRecords, `${format} S-group`).toBe(true);
+          expect(table.unreadStructure, format).toBe(false);
+          const asStored = { ...drawing, pages: [{ ...drawing.pages[0]!, objects: drawing.pages[0]!.objects.map(object =>
+            object.type === "molecule" ? { ...object, structureFormat: format, structure } : object) }] };
+          expect(copyAsSelectionDocument(asStored, [ligandAndBond]).warnings, format).toEqual([]);
+          expect(selectionClipboardContents(asStored, [ligandAndBond])?.warnings ?? [], format).toEqual([]);
+        }
+      }
+    });
+
+    it("warns for a V3000 molfile with an unreadable bond line and for a V3000 count mismatch", () => {
+      const v3000 = moleculeToMolfileV3000(moleculeOf(drawing), { kekuleBondOrders: new Map() }).contents;
+      const asStored = (structure: string) => ({ ...drawing, pages: [{ ...drawing.pages[0]!, objects: drawing.pages[0]!.objects.map(object =>
+        object.type === "molecule" ? { ...object, structureFormat: "molfile-v3000" as const, structure } : object) }] });
+      const badBond = v3000.replace(/^(M {2}V30 1 1 \d+ \d+)/m, "$1 CFG=9");
+      const badCount = v3000.replace(/^(M {2}V30 COUNTS )\d+/m, "$1 99");
+      for (const structure of [badBond, badCount]) {
+        expect(structure).not.toBe(v3000);
+        expect(copyAsSelectionDocument(asStored(structure), [ligandAndBond]).warnings).toHaveLength(1);
       }
     });
 
