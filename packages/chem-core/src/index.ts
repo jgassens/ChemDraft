@@ -212,6 +212,7 @@ export {
 } from "./documentRead";
 export { compareNativeVersions, nativeExtensionObjectScope, type NativeDocumentWriteWarning } from "./nativeCompatibilityState";
 export {
+  documentFileStrings,
   nextObjectId,
   renumberDuplicatePageObjectIds,
   type ObjectIdSource,

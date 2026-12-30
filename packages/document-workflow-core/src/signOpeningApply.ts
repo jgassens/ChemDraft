@@ -1,12 +1,12 @@
 import {
   adoptDerivedDocument,
+  documentFileStrings,
   type ChemDraftDocument,
   type DocumentPage,
   type ElectronMarkObject,
   type MoleculeAtom,
   type MoleculeObject
 } from "@chemdraft/chem-core";
-import { documentFileStrings } from "../../chem-core/src/objectIds";
 import {
   electronMarkFrameOnPage,
   nativeChargeMarkSizePx,
