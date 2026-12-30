@@ -764,7 +764,6 @@ import {
   alignSelectedDocumentObjects,
   distributeSelectedDocumentObjects,
   duplicateSelectedDocumentObjects,
-  flipSelectedDocumentObjects,
   groupSelectedDocumentObjects,
   moveDocumentObject,
   moveDocumentObjects,
@@ -1328,7 +1327,7 @@ import {
   nativeMoleculeSelectionDragIntent, nativeMoleculeSelectionHasVisibleTargets, nativeSelectionColorTarget,
   nativeSelectionContextContainsHit, nativeSelectionFromHit, nativeSelectionRenderKey, nativeSelectionWithHitToggled,
   nativeTransformableSelectionPart, nativeWarningSuppressionScopeForSelection, pruneNativeMoleculePart,
-  coveredFragmentSelections, nativeTransformTarget, partScopedSelection, rotateSelection90
+  coveredFragmentSelections, copyAsSelectionDocument, flipSelection, nativeTransformTarget, partScopedSelection, rotateSelection90
 } from "./documentWindow/selection/nativeSelectionParts";
 import {
   activeNativeTargetShortcutCommand, hoveredNativeTargetShortcutCommand, nativeDeleteTargetFromSelectionPart,
@@ -8000,6 +7999,18 @@ export function MainWindow({
   }, [replacePresentDocument]);
 
   /**
+   * The selected parts a command acts on. An open atom label editor's own atom is not one: it was selected only so the
+   * editor could open on it, and the command takes the molecule, as it did before commands read selected parts.
+   */
+  const commandSelectionParts = useCallback((): NativeMoleculeSelectionPart[] => {
+    const parts = selectedNativeMoleculePartsRef.current;
+    const edit = activeAtomLabelEditRef.current;
+    const editorsOwn = edit !== undefined && parts.length === 1 && parts[0]?.kind === "atom" &&
+      parts[0].objectId === edit.objectId && parts[0].atomId === edit.atomId;
+    return editorsOwn ? [] : parts;
+  }, []);
+
+  /**
    * The page point under the pointer, or undefined when the pointer has never been over the
    * canvas this session (a paste straight from the menu bar after launch). Paste aims here, the
    * way ChemDraw pastes at the cursor.
@@ -9081,8 +9092,12 @@ export function MainWindow({
 
   const performCopyAs = useCallback(async (commandId: string) => {
     // The flush base, as Save writes it: a held, typed or hover preview is never copied. Open table and
-    // repeat-label drafts are copied as Save writes them; one that fails validation is left out.
-    const current = documentWithPrivateDrafts(interactionSessions.flushBaseDocument() ?? documentRef.current);
+    // repeat-label drafts are copied as Save writes them; one that fails validation is left out. A part selection copies
+    // what it covers, as Copy does.
+    const current = copyAsSelectionDocument(
+      documentWithPrivateDrafts(interactionSessions.flushBaseDocument() ?? documentRef.current),
+      commandSelectionParts()
+    );
     const writeText = async (text: string | undefined, label: string, rawWarnings: readonly string[] = []) => {
       // A warning that carries an engine failure's raw text says so in a plain sentence instead.
       if (!text) {
@@ -14370,8 +14385,10 @@ export function MainWindow({
     });
 
     layerActions.forEach((action) => {
-      // Rotate 90 turns selected parts too, which a box or lasso selects without selecting their molecule.
-      const spec = action.id === "layout.rotate90" && selectedNativeMoleculeParts.length > 0
+      // Rotate 90 and Flip act on selected parts too, which a box or lasso selects without selecting their molecule.
+      const actsOnParts = action.id === "layout.rotate90" || action.id === "layout.flipHorizontal" ||
+        action.id === "layout.flipVertical";
+      const spec = actsOnParts && selectedNativeMoleculeParts.length > 0
         ? { ...action, enabled: true, disabledReason: undefined } : action;
       register(spec, () => {
         const layoutUndoLabel = (before: ChemDraftDocument, after: ChemDraftDocument) =>
@@ -14442,12 +14459,15 @@ export function MainWindow({
 
         if (action.id === "layout.flipHorizontal" || action.id === "layout.flipVertical") {
           const axis = action.id === "layout.flipHorizontal" ? "horizontal" : "vertical";
-          commitSelectionTransform(current => flipSelectedDocumentObjects(current, axis), "No selected object", "mirror", flipChemistry);
+          commitSelectionTransform(current => flipSelection(current, commandSelectionParts(), axis),
+            "No selected object", "mirror", flipChemistry);
           return;
         }
 
         const alignMode = alignModeForCommandId(action.id);
         if (alignMode) {
+          // Align widens a part selection on purpose: it places whole objects, so a molecule with selected parts
+          // moves as one and its bonds are never stretched.
           commitSelectionTransform(current => alignSelectedDocumentObjects(current, alignMode, null), "Select at least two objects");
           return;
         }
@@ -14463,12 +14483,14 @@ export function MainWindow({
         if (action.id === "layout.rotateMolecule") return rotateSelectedMolecule();
 
         if (action.id === "layout.rotate90") {
-          commitSelectionTransform(current => rotateSelection90(current, selectedNativeMoleculePartsRef.current),
+          commitSelectionTransform(current => rotateSelection90(current, commandSelectionParts()),
             "No selected object", "turn");
           return;
         }
 
         if (action.id === "layout.duplicate") {
+          // Duplicate widens a part selection on purpose: it copies the selected objects whole. Copy and Paste is the
+          // part-scoped copy.
           const warnings: string[] = [];
           // The page-fit commit may call the update twice (checked, then after the typing checkpoint).
           const changed = commitDocumentChangeWithPageFit((current) => { warnings.length = 0; return duplicateSelectedDocumentObjects(current, undefined, warnings); },

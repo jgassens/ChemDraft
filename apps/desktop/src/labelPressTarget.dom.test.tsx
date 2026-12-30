@@ -1885,7 +1885,8 @@ describe("a press on a label's letters", () => {
     }
   });
 
-  // The letters belong to the atom for the drawing tools only. Everything here is as it was before they did.
+  // The letters belong to the atom for the drawing tools, Select, Lasso, Direct Edit and the eraser. For the mark and
+  // text tools everything here is as it was before they did.
   describe("with the other tools and the hover keys", () => {
     /** The NH2 at the right end of its chain: a point on its H, clear of everything, and one on the N over the bond's end. */
     const setUp = () => {
@@ -1898,34 +1899,44 @@ describe("a press on a label's letters", () => {
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
     });
 
-    it("Select: no hover and no pick on the H; the bond where its catcher lies under a letter", async () => {
-      const { document, molecule, onH, overBond } = setUp();
-      await mount("tool.select", document);
+    const selectedPart = () => window.__CHEMDRAFT_AGENT__!.snapshot().selectedNativeMoleculePart;
+
+    it("Select: the H lights and picks its atom, also where a bond's catcher lies under a letter", async () => {
+      const { document, molecule, atom, onH, overBond } = setUp();
+      // Nothing selected, so a click picks the atom (on an atom of a selected molecule it keeps the whole molecule).
+      await mount("tool.select", selectDocumentObjects(document, document.pages[0].id, []));
+      // New: for Select a label's letters are their atom, so the H is lit and picked as the N.
       await hover(onH);
-      expect(highlight()).toEqual({ atomId: undefined, bond: false });
+      expect(highlight()).toEqual({ atomId: atom.id, bond: false });
       await click(onH);
-      expect(current().selection.objectIds).toEqual([]);
+      expect(selectedPart()).toEqual({ objectId: molecule.id, kind: "atom", atomId: atom.id });
+      // New: the N over the bond's end is a letter too, so it is the atom there and not the bond.
       await hover(overBond);
-      expect(highlight()).toEqual({ atomId: undefined, bond: true });
+      expect(highlight()).toEqual({ atomId: atom.id, bond: false });
       expect(molecules(current())).toEqual([molecule]);
       const covered = bondUnderLetters();
       await mount("tool.select", selectDocumentObjects(covered.document, covered.document.pages[0].id, []));
       await hover(covered.point);
-      expect(highlight()).toEqual({ atomId: undefined, bond: true });
+      // New: the point is on a letter of the NH2, so the atom is lit and picked, not the bond under it.
+      expect(highlight()).toEqual({ atomId: covered.atom.id, bond: false });
       await click(covered.point);
-      expect(container.querySelector(`[data-selected-native-bond-id="${covered.bond.id}"]`)).not.toBeNull();
+      expect(selectedPart()).toEqual({ objectId: covered.molecule.id, kind: "atom", atomId: covered.atom.id });
       expect(molecules(current())).toEqual([covered.molecule]);
     });
 
-    it("Eraser: nothing on the H, the bond where its catcher lies under a letter", async () => {
-      const { document, molecule, onH } = setUp();
+    it("Eraser: the H erases its atom, also where a bond's catcher lies under a letter", async () => {
+      const { document, atom, onH } = setUp();
+      const atomIds = () => molecules(current()).flatMap((candidate) => candidate.atoms.map((each) => each.id));
       await mount("tool.eraser", document);
+      // New: for the eraser a label's letters are their atom.
       await click(onH);
-      expect(molecules(current())).toEqual([molecule]);
+      expect(atomIds()).not.toContain(atom.id);
       const covered = bondUnderLetters();
       await mount("tool.eraser", covered.document);
+      // New: the letter takes the press from the bond under it, which is not one of that atom's and stays.
       await click(covered.point);
-      expect(molecules(current()).flatMap((candidate) => candidate.bonds.map((bond) => bond.id))).not.toContain(covered.bond.id);
+      expect(atomIds()).not.toContain(covered.atom.id);
+      expect(molecules(current()).flatMap((candidate) => candidate.bonds.map((bond) => bond.id))).toContain(covered.bond.id);
     });
 
     it.each([["tool.plus", { kind: "charge", charge: 1 }], ["tool.lonePair", { kind: "lone-pair" }]] as const)(
@@ -1995,13 +2006,18 @@ describe("a press on a label's letters", () => {
       expect(grown[0]).toEqual(grown[1]);
     });
 
-    it("taking up another tool drops the highlight the letters gave", async () => {
+    it("taking up a tool that reads no letters drops the highlight the letters gave", async () => {
       const { document, atom, onH } = setUp();
       await mount("tool.bond", document);
       await hover(onH);
       expect(highlight().atomId).toBe(atom.id);
-      await command("tool.select");
+      await command("tool.text");
       expect(highlight()).toEqual({ atomId: undefined, bond: false });
+      // New: Select reads the letters too, so taking it up keeps the atom lit.
+      await mount("tool.bond", document);
+      await hover(onH);
+      await command("tool.select");
+      expect(highlight()).toEqual({ atomId: atom.id, bond: false });
     });
   });
   // A drawing tool lights up the atom whose letters are under the pointer, also where they lie beyond its 8 px circle (the
@@ -2244,12 +2260,13 @@ describe("a press on a label's letters", () => {
         expect(atomNow(atom.id)).toBe("O");
       });
 
-      it("the select tool on the H of phenol at 180 degrees, which lights nothing", async () => {
+      it("the select tool on the H of phenol at 180 degrees, which lights its O", async () => {
         const document = turned("Oc1ccccc1", 180);
         const { atom, far } = await aim(document, "tool.select");
-        expect(highlight()).toEqual({ atomId: undefined, bond: false });
+        // New: for Select the H is its O, so the O is lit and the key reaches it, not the selected atom.
+        expect(highlight()).toEqual({ atomId: atom.id, bond: false });
         await key("s");
-        expect([atomNow(atom.id), atomNow(far.id)]).toEqual(["O", "S"]);
+        expect([atomNow(atom.id), atomNow(far.id)]).toEqual(["S", "C"]);
       });
     });
 

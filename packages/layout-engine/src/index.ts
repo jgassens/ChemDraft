@@ -2360,6 +2360,26 @@ function planNativeMoleculeBondSegmentGroups(
   return bondSegmentGroups;
 }
 
+const drawnBondSegmentCache = new WeakMap<MoleculeObject, PageMoleculeBondSegmentGroup[]>();
+
+/**
+ * Whether `point` lies on a line the bond `bondId` draws, as drawn: between the ends the atoms' labels cut it to, and
+ * within half its width (1 px at least) of it. The gaps of a dashed line count as the line. The molecule's own
+ * coordinates, so an unrotated molecule's page point.
+ */
+export function nativePointOnDrawnBondLine(object: MoleculeObject, bondId: string, point: LayoutPoint): boolean {
+  let groups = drawnBondSegmentCache.get(object);
+  if (!groups) {
+    const resolution = nativeBondOrderResolution(object.atoms, object.bonds);
+    groups = planNativeMoleculeBondSegmentGroups(object, resolution, nativeDrawingStyleFromObjectStyle(object.style),
+      planMoleculeAtomLabels(object, resolution));
+    drawnBondSegmentCache.set(object, groups);
+  }
+  return groups.some(({ bond, drawingStyle, segments }) => bond.id === bondId && segments.some((segment) =>
+    distanceToSegment(point, { x: segment.x1, y: segment.y1 }, { x: segment.x2, y: segment.y2 }) <=
+      Math.max(nativeBondSegmentStrokeWidth(segment, drawingStyle) / 2, 1)));
+}
+
 function planNativeMoleculeGraphSvg(
   object: MoleculeObject,
   layerIndex: number,

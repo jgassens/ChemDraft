@@ -525,7 +525,11 @@ describe.each(["macos", "windows"] as const)("mounted page commits on %s", platf
     await command("clipboard.cut");
     expect(write).toHaveBeenCalledOnce();
     const after = current();
-    expect(after.pages[0].objects).toMatchObject([{ id: molecule.id, atoms: [{ id: retained.id }] }]);
+    // Cut follows the one coverage rule: the selected bond has one end selected, so it adds nothing and its far atom
+    // stays with the rest; only the selected member atom leaves.
+    expect(after.pages[0].objects).toMatchObject([{ id: molecule.id,
+      atoms: molecule.atoms.filter(atom => atom.id !== member.id).map(atom => ({ id: atom.id })) }]);
+    expect(molecule.atoms.filter(atom => atom.id !== member.id).map(atom => atom.id)).toContain(retained.id);
     await command("edit.undo");
     expect(current()).toEqual(before);
     await command("edit.redo");

@@ -5,8 +5,8 @@ import { createSelectionClipboardPayload, moveNativeMoleculeParts } from "../../
 import { metalLigand } from "../../pointerGrid/drawings";
 import type { NativeMoleculeSelectionPart } from "../types/selectionTypes";
 import {
-  coveredFragmentSelections, nativeSelectionContextContainsHit, nativeSelectionCoveredAtomIds, nativeTransformTarget,
-  partScopedSelection, rotateSelection90
+  copyAsSelectionDocument, coveredFragmentSelections, flipSelection, nativeSelectionContextContainsHit,
+  nativeSelectionCoveredAtomIds, nativeTransformTarget, partScopedSelection, rotateSelection90
 } from "./nativeSelectionParts";
 
 /** PMe3 and its bond to Pd, as a box over the ligand takes them: P, the carbons, and every bond at P. */
@@ -93,5 +93,41 @@ describe("a ligand selected with its bond to the metal", () => {
     expect(copied).toHaveLength(1);
     expect(copied[0]!.atoms.map(atom => atom.element).sort()).toEqual(["C", "C", "C", "P"]);
     expect(copied[0]!.bonds).toHaveLength(3);
+  });
+
+  it.each([["clicked", selectingHost(drawing)], ["box-selected", drawing]])(
+    "flips alone when %s, about the P that joins it to the metal, as Rotate 90 turns it: the Pd and Cl stay", (_how, document) => {
+      for (const axis of ["horizontal", "vertical"] as const) {
+        const flipped = flipSelection(document, [ligandAndBond], axis);
+        expect(places(flipped, ["pd", "cl"])).toEqual(places(document, ["pd", "cl"]));
+        expect(flipped.selection.objectIds).toEqual(document.selection.objectIds);
+        const p = places(document, ["p"])[0]!;
+        const mirrored = places(document, ligandAtoms).map(at => axis === "horizontal"
+          ? { ...at, x: 2 * p.x - at.x } : { ...at, y: 2 * p.y - at.y });
+        places(flipped, ligandAtoms).forEach((at, index) => {
+          expect(at.x).toBeCloseTo(mirrored[index]!.x, 6);
+          expect(at.y).toBeCloseTo(mirrored[index]!.y, 6);
+        });
+      }
+    });
+
+  it("flips as a whole object when the molecule is selected, or when the parts cover all of it", () => {
+    const whole = flipSelection(selectingHost(drawing), [], "horizontal");
+    expect(places(whole, ["pd", "cl"])).not.toEqual(places(drawing, ["pd", "cl"]));
+    const every: NativeMoleculeSelectionPart = {
+      objectId: "m1", kind: "parts", atomIds: ["pd", "cl", ...ligandAtoms], bondIds: []
+    };
+    expect(places(flipSelection(drawing, [every], "horizontal"), ["pd", "cl", ...ligandAtoms]))
+      .toEqual(places(whole, ["pd", "cl", ...ligandAtoms]));
+  });
+
+  it("is read by Copy As as the ligand alone; with no part selected the drawing is untouched", () => {
+    for (const document of [selectingHost(drawing), drawing]) {
+      const scoped = copyAsSelectionDocument(document, [ligandAndBond]);
+      expect(moleculeOf(scoped).atoms.map(atom => atom.id).sort()).toEqual(["c1", "c2", "c3", "p"]);
+      expect(moleculeOf(scoped).bonds.map(bond => bond.id).sort()).toEqual(["b3", "b4", "b5"]);
+      expect(scoped.selection.objectIds).toEqual(["m1"]);
+    }
+    expect(copyAsSelectionDocument(drawing, [])).toBe(drawing);
   });
 });

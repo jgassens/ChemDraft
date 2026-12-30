@@ -16,8 +16,8 @@ export interface ConstrainedCleanupEngines {
 
 /**
  * The one answer to which atoms a selection of atoms and bonds covers, read by the highlight, the frame, drag,
- * rotate, Delete, Copy and Clean Up. The selected atoms; and both ends of a selected bond that has neither end
- * selected. A selected bond with one end selected adds nothing, so a ligand selected with its bond to a metal
+ * rotate, flip, nudge and Copy (Clean Up is the one exception, `selectionCoveredAtomIdsForCleanUp`). The selected
+ * atoms; and both ends of a selected bond that has neither end selected. A selected bond with one end selected adds nothing, so a ligand selected with its bond to a metal
  * does not take the metal with it. Atoms come back in the molecule's own order.
  */
 export function selectionCoveredAtomIds(molecule: MoleculeObject, selection: CleanupMoleculeSelection): Set<string> {
@@ -33,8 +33,25 @@ export function selectionCoveredAtomIds(molecule: MoleculeObject, selection: Cle
   return new Set(molecule.atoms.filter(atom => covered.has(atom.id)).map(atom => atom.id));
 }
 
-/** The atoms Clean Up Selection lays out: exactly those the selection covers. */
-export const cleanupSelectionAtomIds = selectionCoveredAtomIds;
+/**
+ * Clean Up's exception to `selectionCoveredAtomIds`: every selected bond covers both its ends, also the far end of a
+ * bond whose other end is selected (a box selection's crossing bonds). Clean Up only moves what it covers, so under
+ * the one rule it would have fewer atoms free to move and would refuse cases it handles; it keeps the old rule.
+ */
+export function selectionCoveredAtomIdsForCleanUp(molecule: MoleculeObject, selection: CleanupMoleculeSelection): Set<string> {
+  const covered = new Set(selection.atomIds);
+  const bonds = new Set(selection.bondIds);
+  for (const bond of molecule.bonds) {
+    if (bonds.has(bond.id)) {
+      covered.add(bond.fromAtomId);
+      covered.add(bond.toAtomId);
+    }
+  }
+  return new Set(molecule.atoms.filter(atom => covered.has(atom.id)).map(atom => atom.id));
+}
+
+/** The atoms Clean Up Selection lays out. */
+export const cleanupSelectionAtomIds = selectionCoveredAtomIdsForCleanUp;
 
 /** Lay out only selected connected parts. Unselected atoms and bond topology are retained.
  * Isolated selected atoms are deliberately no-ops. Full selections use the caller's existing

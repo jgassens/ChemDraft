@@ -1,7 +1,7 @@
 /**
  * Selection coverage on the metal-ligand drawing (Pd bonded to Cl and to the P of a PMe3 ligand): which atoms a
- * selection covers for each thing done with it. Today both ends of every selected bond are added, so selecting the
- * ligand with its P-Pd bond sweeps the metal in; these records keep that as it is.
+ * selection covers for each thing done with it. A selected bond with one end selected adds nothing, so selecting the
+ * ligand with its P-Pd bond leaves the metal out; a bond selected with neither end covers both.
  *
  * Selections are made with real pointer events on the Select tool: shift-clicks, a marquee drag over blank paper, or
  * a marquee then a shift-click. For each, from a fresh mount: what the selection holds; which atoms light up

@@ -1,7 +1,7 @@
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it } from "vitest";
 
-import { cleanupSelectionAtomIds, selectionCoveredAtomIds } from "./cleanupSelection";
+import { cleanupSelectionAtomIds, selectionCoveredAtomIds, selectionCoveredAtomIdsForCleanUp } from "./cleanupSelection";
 
 /** pd–cl, p–pd and p–c. */
 const molecule = {
@@ -32,7 +32,11 @@ describe("the atoms a selection covers", () => {
     expect(covered([], ["b1", "b2"])).toEqual(["pd", "cl", "p"]);
   });
 
-  it("is the rule Clean Up lays out by", () => {
-    expect([...cleanupSelectionAtomIds(molecule, { atomIds: ["p"], bondIds: ["b2"] })]).toEqual(["p"]);
+  it("is not the rule Clean Up lays out by: Clean Up still takes the far end of a crossing bond", () => {
+    // The named exception. What a drag moves (`selectionCoveredAtomIds`) leaves the metal; Clean Up lays it out too.
+    const crossing = { atomIds: ["p", "c"], bondIds: ["b2", "b3"] };
+    expect([...selectionCoveredAtomIds(molecule, crossing)]).toEqual(["p", "c"]);
+    expect([...selectionCoveredAtomIdsForCleanUp(molecule, crossing)]).toEqual(["pd", "p", "c"]);
+    expect(cleanupSelectionAtomIds).toBe(selectionCoveredAtomIdsForCleanUp);
   });
 });

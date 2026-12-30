@@ -15,7 +15,7 @@
  */
 import type { ChemDraftDocument, DocumentObject } from "@chemdraft/chem-core";
 import { STORED_MODEL_HIT_SCREEN_PX, moleculeDrawingHidden, storedModelAtPoint } from "@chemdraft/document-workflow-core";
-import { nativeAtomLabelPressBoxes } from "@chemdraft/layout-engine";
+import { atomLabelAtPoint, nativeAtomLabelPressBoxes, nativePointOnDrawnBondLine } from "@chemdraft/layout-engine";
 import { nativeAtomHitRadiusPx, nativeLabelPressTarget } from "../documentWorkflow";
 import { findDocumentObject, isNativeMoleculeGraph } from "../documentWindow/documentLookup";
 import { nativeMoleculeRingSelectionFromPointerTarget } from "../documentWindow/selection/nativeSelectionParts";
@@ -34,7 +34,8 @@ export type PointerToolFamily = "select" | "lasso" | "directEdit" | "eraser";
  *   or the blank of a charge sign's box beside a bond.
  * - `sign`: a charge sign or a moved hydrogen beyond its atom's circle, where the label rule does not answer (a rotated
  *   molecule).
- * - `bond`: a bond within the hit radius.
+ * - `bond`: a bond within the hit radius. A hydrogen bond also has the points of its own drawn line that lie inside an
+ *   atom's circle: its line starts at the labels, so the circles would take much of what shows of it.
  * - `ring`: a ring's interior, offered only while the ring inspector is open.
  * - `mark-grab`: the empty part of an electron mark's grab area. Any part nearer than the mark's centre wins over it.
  * - `model`: a stored 3D model.
@@ -141,7 +142,9 @@ function pointerCandidates(
   const modelSlack = STORED_MODEL_HIT_SCREEN_PX / scale;
   // Atom, charge sign, moved hydrogen or bond, the nearest across molecules; then the letters of a label.
   const geometric = nativeMoleculeCanvasHoverTarget(document, point, element, hitToleranceForScale(scale));
-  const byLabel = nativeLabelPressTarget(page, point, geometric, modelSlack);
+  const onDash = hydrogenBondLineOverAtom(document, point, scale, geometric);
+  const byLabel = onDash ? undefined : nativeLabelPressTarget(page, point, geometric, modelSlack);
+  const hit = onDash ?? geometric;
 
   // On a mark's grab area a part counts only when it is nearer than the mark; a label's letters always do.
   const markDistance = grabArea && owner
@@ -152,8 +155,8 @@ function pointerCandidates(
     candidates[tier] = { kind: "part", tier, part };
   };
   if (byLabel?.kind === "atom") offer("label", byLabel);
-  if (geometric && geometric.distanceToPointer < markDistance) {
-    offer(geometric.kind === "bond" ? "bond" : geometric.distanceToPointer <= nativeAtomHitRadiusPx ? "atom" : "sign", geometric);
+  if (hit && hit.distanceToPointer < markDistance) {
+    offer(hit.kind === "bond" ? "bond" : hit.distanceToPointer <= nativeAtomHitRadiusPx ? "atom" : "sign", hit);
   }
   if (grabArea && owner) candidates["mark-grab"] = { kind: "object", tier: "mark-grab", objectId: owner.id };
 
@@ -167,4 +170,26 @@ function pointerCandidates(
   }
   if (model) candidates.model = { kind: "object", tier: "model", objectId: model.objectId };
   return candidates;
+}
+
+/**
+ * The hydrogen bond whose drawn line holds `point` where an atom's circle would take it. A letter drawn there keeps the
+ * point for its atom. Undefined everywhere else.
+ */
+function hydrogenBondLineOverAtom(
+  document: ChemDraftDocument, point: Point, scale: number, target: InteractionTarget | undefined
+): InteractionTarget | undefined {
+  if (target?.kind !== "atom" || target.distanceToPointer > nativeAtomHitRadiusPx) return undefined;
+  // The same lookup with the atom circles set aside names the bond under them.
+  const under = nativeMoleculeCanvasHoverTarget(document, point, undefined, { ...hitToleranceForScale(scale), atomHitRadius: 0 });
+  if (under?.kind !== "bond" || under.objectId !== target.objectId) return undefined;
+  const objects = document.pages[0]!.objects;
+  const molecule = objects.find((object) => object.id === under.objectId);
+  // A stored `rotation`, which only very old files have, is left to the atom, as labels leave it.
+  if (molecule?.type !== "molecule" || molecule.rotation !== 0 ||
+    molecule.bonds.find((bond) => bond.id === under.bondId)?.order !== "hydrogen" ||
+    !nativePointOnDrawnBondLine(molecule, under.bondId, point)) return undefined;
+  const onLetter = objects.some((object) => object.type === "molecule" && object.rotation === 0 &&
+    !moleculeDrawingHidden(object) && atomLabelAtPoint(nativeAtomLabelPressBoxes(object), point)?.drawn);
+  return onLetter ? undefined : under;
 }

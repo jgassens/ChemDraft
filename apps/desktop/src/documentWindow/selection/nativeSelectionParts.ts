@@ -1,10 +1,11 @@
-import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
-import { selectionCoveredAtomIds } from "@chemdraft/document-workflow-core";
-import { nativeMoleculeRings } from "@chemdraft/layout-engine";
+import { applyPatch, type Anchor, type ChemDraftDocument, type DocumentObject, type MoleculeObject } from "@chemdraft/chem-core";
+import { normalizeNativeMoleculeGeometry, selectionCoveredAtomIds } from "@chemdraft/document-workflow-core";
+import { nativeMoleculeRings, reconcileRingDoubleBondSides } from "@chemdraft/layout-engine";
 import {
   type NativeMoleculeDeleteHit, type NativeMoleculeFragmentSelection, type NativeWarningSuppressionScope, type ToolbarColorSelection,
-  promoteDocumentObjectIdsToSelectableGroups, resolveGroupedDocumentObjectIds, rotateNativeMoleculeParts,
-  rotateSelectedDocumentObjects90, selectDocumentObjects
+  createSelectionClipboardPayload, type DocumentFlipAxis, flipSelectedDocumentObjects, nativeMoleculePartBounds,
+  nativeMoleculePartRotationPivot, phase4Timestamp, promoteDocumentObjectIdsToSelectableGroups,
+  resolveGroupedDocumentObjectIds, rotateNativeMoleculeParts, rotateSelectedDocumentObjects90, selectDocumentObjects
 } from "../../documentWorkflow";
 import { findDocumentObject } from "../documentLookup";
 import type { ClientPoint } from "../types/canvasTypes";
@@ -332,6 +333,117 @@ export function rotateSelection90(
     next = rotateNativeMoleculeParts(next, { ...fragment, kind: "parts" }, 90);
   }
   return next;
+}
+
+/** The fragments that are only part of their molecule, and the objects that go whole: the selected ones, and a molecule
+ * whose every atom the parts cover. */
+function partsAndWholes(document: ChemDraftDocument, parts: readonly NativeMoleculeSelectionPart[]) {
+  const scoped = partScopedSelection(document, parts);
+  const whole = new Set(scoped.fragments
+    .filter((fragment) => nativeMoleculeById(document, fragment.objectId)?.atoms.length === fragment.atomIds.length)
+    .map((fragment) => fragment.objectId));
+  return {
+    partial: scoped.fragments.filter((fragment) => !whole.has(fragment.objectId) && fragment.atomIds.length > 0),
+    wholeObjectIds: [...scoped.document.selection.objectIds, ...whole]
+  };
+}
+
+/**
+ * Flip Horizontal or Vertical for a selection with molecule parts, scoped as Rotate 90 is: the covered atoms of each
+ * molecule mirror about the junction atom where there is one (else the middle of their bounds), and whole selected
+ * objects flip together. A molecule the parts cover entirely flips as a whole object, which also mirrors what is stored
+ * with it. With no part selected it is the whole-object flip. A part mirrored within its molecule is not a mirror image
+ * of the molecule, so the commit guard reads its stereochemistry back and refuses one that changes it.
+ */
+export function flipSelection(
+  document: ChemDraftDocument,
+  parts: readonly NativeMoleculeSelectionPart[],
+  axis: DocumentFlipAxis
+): ChemDraftDocument {
+  if (parts.length === 0) return flipSelectedDocumentObjects(document, axis);
+  const { partial, wholeObjectIds } = partsAndWholes(document, parts);
+  const pageId = document.pages[0]!.id;
+  let next = document;
+  if (wholeObjectIds.length > 0) {
+    const flipped = flipSelectedDocumentObjects(selectDocumentObjects(document, pageId, wholeObjectIds), axis);
+    if (flipped.pages !== document.pages) next = selectDocumentObjects(flipped, pageId, document.selection.objectIds);
+  }
+  for (const fragment of partial) next = mirrorNativeMoleculeAtoms(next, fragment, axis);
+  return next;
+}
+
+/** The mirror counterpart of `rotateNativeMoleculeParts`. */
+function mirrorNativeMoleculeAtoms(
+  document: ChemDraftDocument,
+  fragment: NativeMoleculeFragmentSelection,
+  axis: DocumentFlipAxis
+): ChemDraftDocument {
+  const molecule = nativeMoleculeById(document, fragment.objectId);
+  const target = { ...fragment, kind: "parts" as const };
+  const bounds = molecule && nativeMoleculePartBounds(molecule, target);
+  if (!molecule || !bounds) return document;
+  const center = nativeMoleculePartRotationPivot(molecule, target) ??
+    { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+  const mirrored = new Set(fragment.atomIds);
+  const moved = normalizeNativeMoleculeGeometry({
+    ...molecule,
+    atoms: molecule.atoms.map((atom) => !mirrored.has(atom.id) ? atom
+      : axis === "horizontal" ? { ...atom, x: 2 * center.x - atom.x } : { ...atom, y: 2 * center.y - atom.y })
+  });
+  if (moved.atoms.every((atom, index) => atom.x === molecule.atoms[index]!.x && atom.y === molecule.atoms[index]!.y)) {
+    return document;
+  }
+  return applyPatch(
+    document,
+    { op: "updateObject", objectId: molecule.id, changes: { ...moved, bonds: reconcileRingDoubleBondSides(molecule, moved) } },
+    { now: phase4Timestamp }
+  );
+}
+
+/**
+ * The drawing as Copy As reads a selection with molecule parts, scoped as Copy is: each molecule with parts selected is
+ * cut down to what the parts cover, with the marks on those atoms, and arrows that point at what was left out go too.
+ * Selected objects stay selected. With no part selected, or parts that cover their molecules entirely, the molecules
+ * are untouched.
+ */
+export function copyAsSelectionDocument(
+  document: ChemDraftDocument,
+  parts: readonly NativeMoleculeSelectionPart[]
+): ChemDraftDocument {
+  if (parts.length === 0) return document;
+  const { partial, wholeObjectIds } = partsAndWholes(document, parts);
+  const pageId = document.pages[0]!.id;
+  const page = document.pages[0]!;
+  const hosts = new Set(partial.map((fragment) => fragment.objectId));
+  const payload = hosts.size > 0
+    ? createSelectionClipboardPayload({ ...document, selection: { ...document.selection, objectIds: [] } }, partial)
+    : undefined;
+  const copied = new Map((payload?.objects ?? []).map((object) => [object.id, object]));
+  const kept = new Map([...hosts].flatMap((objectId) => {
+    const molecule = copied.get(objectId);
+    return molecule?.type === "molecule"
+      ? [[objectId, new Set([...molecule.atoms, ...molecule.bonds].map((item) => item.id))] as const]
+      : [];
+  }));
+  const leftOut = (anchor: Anchor) => {
+    const ids = anchor.objectId === undefined ? undefined : kept.get(anchor.objectId);
+    const id = anchor.kind === "atom" ? anchor.atomId : anchor.kind === "bond" ? anchor.bondId : undefined;
+    return ids !== undefined && id !== undefined && !ids.has(id);
+  };
+  const objects = page.objects.flatMap((object): DocumentObject[] => {
+    if (hosts.has(object.id)) return kept.has(object.id) ? [copied.get(object.id)!] : [object];
+    if (object.type === "electron-mark" && leftOut(object.anchor)) return [];
+    if (object.type === "mechanism-arrow" && [object.source, object.target].some(leftOut)) return [];
+    if (object.type === "reaction-arrow" && [object.start, object.end].some(leftOut)) return [];
+    return [copied.get(object.id) ?? object];
+  });
+  const present = new Set(objects.map((object) => object.id));
+  const objectIds = [...new Set([...wholeObjectIds, ...hosts])].filter((objectId) => present.has(objectId));
+  return {
+    ...document,
+    pages: [{ ...page, objects }, ...document.pages.slice(1)],
+    selection: { ...document.selection, pageId, objectIds }
+  };
 }
 
 /**
