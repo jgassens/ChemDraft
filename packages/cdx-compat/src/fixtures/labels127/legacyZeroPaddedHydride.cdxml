@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An atom as earlier releases wrote a charged spelled label with a zero-padded count: a generic nickname node naming
+     the text before the charge, the element, hydrogens and charge it stands for, and the text as shown. -->
+<CDXML>
+ <page id="1">
+  <fragment id="2">
+   <n id="10" p="100 100"/>
+   <n id="11" p="114.4 100" NodeType="GenericNickname" GenericNickname="H3N01" Element="7" NumHydrogens="3" Charge="1">
+    <t id="12" p="111 103.5" LabelJustification="Left"><s font="3" size="10" face="96">H3N01+</s></t>
+   </n>
+   <b id="20" B="10" E="11"/>
+  </fragment>
+ </page>
+</CDXML>

@@ -7,21 +7,27 @@ import { expandNativeMoleculeLabelGroups } from "./atoms";
 import { moleculeBeforeTilt } from "./flatDrawing";
 
 /**
- * A drawing as Copy As MOL hands it to the writer: each valid group label written out as its atoms
+ * A drawing as Copy As MOL, the assistant's structure answers (`chemicalAnswerSource`) and the CLI's identity pass hand
+ * it to the writer: each valid group label written out as its atoms
  * (`expandNativeMoleculeLabelGroups`), and the labels the writer must leave as placeholders. A label
  * that spells one element and its hydrogens ("NH3") stays a placeholder where the atom carries
  * radical electrons, since its hydrogen count would then be wrong.
  */
-export function molfileWriterInput(molecule: MoleculeObject): ReturnType<typeof expandNativeMoleculeLabelGroups> {
+export function molfileWriterInput(molecule: MoleculeObject): ReturnType<typeof expandNativeMoleculeLabelGroups> & {
+  /** The atoms left as placeholders for their radical electrons, which no other reason already made one. */
+  radicalLabelAtomIds: string[];
+} {
   const input = expandNativeMoleculeLabelGroups(molecule);
+  const radicalLabelAtomIds: string[] = [];
   for (const atom of input.molecule.atoms) {
     if ((atom.markRadicals ?? 0) <= 0 || input.placeholderAtoms.has(atom.id)) continue;
     const spelled = nativeSingleHeavyElementLabelValence(atom.element);
     if (spelled && spelled.element !== atom.element) {
       input.placeholderAtoms.set(atom.id, "it carries radical electrons, so its stated hydrogen count cannot be preserved");
+      radicalLabelAtomIds.push(atom.id);
     }
   }
-  return input;
+  return { ...input, radicalLabelAtomIds };
 }
 
 /** External 2D MOL/SDF units. Call after label expansion, once per complete CTAB.

@@ -1,16 +1,16 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, extname } from "node:path";
 import { exportDocumentToCdxml } from "@chemdraft/cdx-compat";
-import { isEngineDocument, NativeDocumentBaselineAppVersion, parseDocument, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
-import { assertMolfileHasKnownBondOrders, committedElectronMarkAssignments, exportPageGrownToContent, moleculeBeforeTilt, nativeMoleculeExportWarnings,
-  stereoPerceptionMolfile, writtenBeforeTiltWarnings } from "@chemdraft/document-workflow-core";
+import { isEngineDocument, NativeDocumentBaselineAppVersion, parseDocument, UnknownBondOrderError, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { assertMolfileHasKnownBondOrders, committedElectronMarkAssignments, exportPageGrownToContent, nativeAtomValidationState,
+  nativeBondOrderResolution, nativeMoleculeExportWarnings, writtenBeforeTiltWarnings } from "@chemdraft/document-workflow-core";
 import { ensureSvgFontsLoaded, exportDocumentToSvg, type ExportWarning } from "@chemdraft/export-engine";
 import { DocumentStyleScale } from "@chemdraft/layout-engine";
 import { perceiveStereoCentersFromMolfile } from "@chemdraft/ocl-adapter";
 import { numericOption, parseOptions, stringOption } from "../args";
 import { figureStyleHelp, figureStyleOptions, figureStyleResult, parseFigureStyle, validateFigureDpi } from "../figureStyle";
-import { canonicalSmiles, cropDocumentSvgToContent, currentMoleculeIdentityMolfile, documentWithPhysicalStyle, renderDefaults,
-  stereoCenterCounts, svgToPng, validateRasterWidth } from "../document";
+import { canonicalSmiles, cropDocumentSvgToContent, currentMoleculeChemicalMolfile, currentMoleculeIdentityMolfile, documentWithPhysicalStyle,
+  assertRadicalCountsRepresentable, radicalLabelAtomIds, renderDefaults, stereoCenterCounts, svgToPng, validateRasterWidth } from "../document";
 import { loadAgentDocument, validateDocumentOutputPath } from "../documentInput";
 import { installNodeEngines } from "../engine";
 import { installNodeRendering } from "../nodeRendering";
@@ -39,29 +39,85 @@ SVG/PNG/PDF render the first page. SVG/PNG crop to content; PDF draws the page, 
 reaches past it as the app's Page export grows it. ChemDraft retains every page.
 Input limit: 5 MB, 100 pages, 2000 objects/page, 500 heavy atoms/molecule, 2000 atoms/molecule, 4000 bonds/molecule.
 Result: canonical SMILES and stereo counts per molecule, minAppVersion, documentWarnings and every export warning.
-Unparseable invalid drawings still write; chemistryStatus is unverified and SMILES/stereo counts are null.
+Drawings whose chemistry cannot be checked (unparseable invalid ones, and a radical beside a label's stated hydrogens,
+as in "CH2" with a radical) still write; chemistryStatus is unverified and SMILES/stereo counts are null.
 Exit 0 success, 1 export/chemistry failure (ok:false), 2 invalid input or arguments.`;
 
-async function moleculeResults(document: ChemDraftDocument, warnings: ExportWarning[]) {
+/**
+ * Whether the chemical a drawing with diagnostics means can be read at all: the molfile the identity pass writes
+ * (`currentMoleculeChemicalMolfile`, each typed group as its atoms, so a bonded "Ac" is acetyl, never actinium) parsed by
+ * the engine. A query bond keeps its refusal, named by the drawn bonds' own ids; what the writer refuses is refused, but
+ * for its size: written out, the groups can pass what V2000 holds, and such a drawing cannot be read (said in `warnings`).
+ */
+export async function renderCheckCanReadDiagnosedMolecule(molecule: MoleculeObject, warnings: ExportWarning[] = []): Promise<boolean> {
+  installNodeEngines();
+  refuseUnknownBondOrders(molecule);
+  let molfile: string;
+  try {
+    molfile = currentMoleculeChemicalMolfile(molecule).contents;
+  } catch (error) {
+    if (!(error instanceof Error && error.message.startsWith("V2000 supports at most 999"))) throw error;
+    warnings.push({ code: "export.smiles_atom_state_unverified", severity: "warning", objectId: molecule.id,
+      message: `No canonical SMILES or stereo counts for ${molecule.id}: with its group labels written out, ${error.message}` });
+    return false;
+  }
+  assertMolfileHasKnownBondOrders(molfile);
+  try { await canonicalSmiles(molfile, `molecule ${molecule.id}`); }
+  catch { return false; }
+  return true;
+}
+
+/** A query bond's chemistry is never guessed: refused, naming the drawn bonds. */
+function refuseUnknownBondOrders(molecule: MoleculeObject): void {
+  const unknown = molecule.bonds.filter((bond) => bond.order === "unknown").map((bond) => bond.id);
+  if (unknown.length) throw new UnknownBondOrderError(unknown);
+}
+
+/**
+ * Whether each of these labels states a hydrogen count its bonds, charge and radicals can hold ("CH2" with one bond and one
+ * radical, "PH3" or "SH2" at a higher valence): a valid drawing that only cannot be checked. "CH3" with two radicals states
+ * a count it cannot have. Judged by the app's own literal-label check (`nativeAtomValidationState`, the one that badges the
+ * drawing), which counts the radicals as bonds and accepts every valence the element completes at, so a typed and a
+ * file-read label are judged alike.
+ */
+function statedHydrogensFit(molecule: MoleculeObject, atomIds: readonly string[]): boolean {
+  const resolution = nativeBondOrderResolution(molecule.atoms, molecule.bonds);
+  return molecule.atoms.filter((atom) => atomIds.includes(atom.id)).every((atom) =>
+    nativeAtomValidationState({ ...atom, labelLiteral: true }, molecule.bonds, atom.formalCharge, molecule.atoms, resolution).valid);
+}
+
+/** Canonical SMILES and stereo counts per molecule, as render-document reports them. */
+export async function renderDocumentMoleculeResults(document: ChemDraftDocument, warnings: ExportWarning[]) {
   installNodeEngines();
   const molecules = document.pages.flatMap((page) => page.objects.filter(
     (object): object is MoleculeObject => object.type === "molecule"));
   const results = [];
   for (const [index, molecule] of molecules.entries()) {
     const diagnostics = nativeMoleculeExportWarnings(molecule);
+    const unverified = () => results.push({ objectId: molecule.id, canonicalSmiles: null, chemistryStatus: "unverified" as const,
+      stereoCenters: null, unspecifiedStereoCenters: null, unspecifiedDoubleBonds: null });
+    // A label stating its hydrogens beside a radical is a placeholder to every writer, so reading the rest says nothing
+    // of this drawing: valid, or already diagnosed, it is written unverified, after the refusals every drawing gets. A
+    // count the label cannot have, in a drawing with no diagnostic to say so, is refused by the identity pass below.
+    const radicalLabels = radicalLabelAtomIds(molecule);
+    if (radicalLabels.length > 0 && (diagnostics.length > 0 || statedHydrogensFit(molecule, radicalLabels))) {
+      refuseUnknownBondOrders(molecule);
+      assertRadicalCountsRepresentable(molecule);
+      warnings.push({ code: "export.smiles_radical_loss", severity: "warning" as const, objectId: molecule.id,
+        message: `No canonical SMILES or stereo counts for ${molecule.id}: atom ${radicalLabels.join(", ")} has a label ` +
+          "naming its hydrogens beside radical electrons, so its stated hydrogen count cannot be preserved." },
+        ...diagnostics);
+      unverified();
+      continue;
+    }
     if (diagnostics.length > 0) {
       // Rendering and native saves preserve the authored graph, including invalid drawings.
       // Never claim canonical identity or stereo counts for a graph we have not verified.
-      // Keep the existing unknown-order refusal rather than guessing its chemistry.
-      const molfile = stereoPerceptionMolfile(moleculeBeforeTilt(molecule));
-      assertMolfileHasKnownBondOrders(molfile);
-      let parseable = true;
-      try { await canonicalSmiles(molfile, `molecule ${molecule.id}`); }
-      catch { parseable = false; }
-      if (!parseable) {
+      // Keep the existing unknown-order refusal rather than guessing its chemistry. The check reads the same chemical
+      // the identity pass below writes, so a typed group is never parsed as the element its letters spell.
+      if (!await renderCheckCanReadDiagnosedMolecule(molecule, warnings)) {
         warnings.push(...diagnostics);
-        results.push({ objectId: molecule.id, canonicalSmiles: null, chemistryStatus: "unverified" as const,
-          stereoCenters: null, unspecifiedStereoCenters: null, unspecifiedDoubleBonds: null });
+        unverified();
         continue;
       }
     }
@@ -141,7 +197,7 @@ export async function runRenderDocumentCommand(
       const warnings: ExportWarning[] = opened.warnings.map((warning) => ({ ...warning,
         objectId: warning.sourceObjectId, severity: "warning" }));
       if (figure.style === "document") document = await documentWithPhysicalStyle(document, warnings);
-      const molecules = await moleculeResults(document, warnings);
+      const molecules = await renderDocumentMoleculeResults(document, warnings);
       const files: string[] = [];
       let physicalSize: { width: number; height: number } | undefined;
       const save = async (path: string, contents: string | Uint8Array) => {
