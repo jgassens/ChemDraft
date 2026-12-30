@@ -16,6 +16,7 @@ import {
   statusMessageTitle,
   TOGGLE_OPEN_WARNINGS_COMMAND_ID,
   warningCountLabel,
+  withoutEditWarnings,
   type OpenWarning
 } from "./openWarnings";
 import { SHELL_COMMAND_IDS } from "./shellCommandIds";
@@ -129,6 +130,26 @@ describe("open warnings model", () => {
     expect(openWarningsHeading({ ...report, warnings: [...report.warnings, ...report.warnings] }))
       .toBe("Saved table.chemdraft: 2 warnings");
     expect(activeOpenWarnings({ ...report, warnings: [] })).toBeUndefined();
+  });
+
+  it("gives an edit's notice its own heading and target, apart from the file's open warnings", () => {
+    const notice: OpenWarning = { code: "edit.storedStructureRemoved", message: "The structure stored for a group was removed.", edit: true, sourceObjectId: "m1" };
+    const opened = { displayName: "Untitled", sourceLabel: "ChemDraft document", warnings: [notice] };
+    // Alone: no heading that says a file was opened.
+    expect(fileWarningReports(opened, undefined).map(openWarningsHeading)).toEqual(["Edited Untitled: 1 warning"]);
+    // Beside a real open warning: two reports, the open one unchanged.
+    const imported = { code: "import", message: "Imported a subset." };
+    const both = fileWarningReports({ displayName: "a.cdxml", sourceLabel: "CDXML", warnings: [imported, notice] }, undefined);
+    expect(both.map(openWarningsHeading)).toEqual(["Opened a.cdxml as CDXML: 1 warning", "Edited a.cdxml: 1 warning"]);
+    expect(both[0]!.warnings).toEqual([imported]);
+    expect(both[1]!.warnings).toEqual([notice]);
+    // Nothing to name when the edit changed no single molecule.
+    const { document } = openFixture("ten-metals.cdxml");
+    expect(describeOpenWarningTarget(document, { ...notice, sourceObjectId: undefined })).toEqual({ label: "Whole document", missing: false });
+    // The session drops edit notices, and a report that held only them.
+    expect(withoutEditWarnings(opened)).toBeUndefined();
+    expect(withoutEditWarnings({ ...opened, warnings: [imported, notice] })?.warnings).toEqual([imported]);
+    expect(restoreParsedSessionWarningReports({ openWarnings: { ...opened, warnings: [imported, notice] } }).warnings?.warnings).toEqual([imported]);
   });
 
   it("combines independent reports in open/save order and labels their tooltip messages", () => {

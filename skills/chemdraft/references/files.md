@@ -167,7 +167,10 @@ Native drawings with chemistry problems can still render and save through `rende
 (MCP `render_document`). Always report the returned per-atom `export.invalid_structure`
 warnings, such as `C1 has unsupported valence 5.`, including when the user hid the canvas badge.
 For an unparseable molecule, `chemistryStatus` is `"unverified"`, and `canonicalSmiles`,
-`stereoCenters`, `unspecifiedStereoCenters` and `unspecifiedDoubleBonds` are `null`.
+`stereoCenters`, `unspecifiedStereoCenters` and `unspecifiedDoubleBonds` are `null`. The same holds
+for a radical on an atom whose label spells its hydrogens ("CH2" with a radical electron), even in a
+sound drawing: the output is written, with an `export.smiles_radical_loss` warning naming the atom,
+and is not a verified answer. A hydrogen count the label cannot have beside its bonds, charge and radicals (a lone "CH3" with two radical electrons) is refused, with no output (exit 1), only when nothing else has flagged the drawing (for example a label read from a file); a typed label is written unverified instead (exit 0). Two cases are always refused, with no output (exit 1): a bond of unknown order, and more than two radical electrons on an atom.
 Do not treat a null count as zero or claim its identity was verified. SMILES-input exports
 still refuse when identity cannot be preserved; do not remove chemistry to force success.
 

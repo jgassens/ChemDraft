@@ -137,8 +137,11 @@ The dictionary loads only on the first OPSIN parse miss; engine failures remain 
 Invalid native drawings still render and save with the CLI's shared atom warnings, including
 suppressed badges (`export.invalid_structure`, e.g. `C1 has unsupported valence 5.`).
 An unparseable molecule returns `chemistryStatus: "unverified"`, with `canonicalSmiles` and
-all stereo counts set to `null`. Treat this as an unverified drawing, never as verified
-chemistry. `export_structure` retains its SMILES-input identity checks.
+all stereo counts set to `null`. So does a radical on an atom whose label spells its hydrogens
+("CH2" with a radical electron), even in an otherwise sound drawing, with an
+`export.smiles_radical_loss` warning naming the atom: its stated hydrogen count cannot be kept
+beside the radical. Treat this as an unverified drawing, never as verified
+chemistry. A hydrogen count the label cannot have beside its bonds, charge and radicals (a lone "CH3" with two radical electrons) is refused, with no output (exit 1), only when nothing else has flagged the drawing (for example a label read from a file); a typed label is written unverified instead (exit 0). Two cases are always refused, with no output (exit 1): a bond of unknown order, and more than two radical electrons on an atom. `export_structure` retains its SMILES-input identity checks.
 
 `render_document` uses the app's tolerant native reader for both `documentJson` and `documentPath`.
 The first JSON text block includes `minAppVersion` (effective minimum; `1.1.1` for legacy files)

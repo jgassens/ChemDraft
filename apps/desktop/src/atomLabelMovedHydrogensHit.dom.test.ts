@@ -303,44 +303,47 @@ const importedElements = (host: SessionHost, objectId: string, ...ids: string[])
   return Object.fromEntries(ids.map(id => [id, object.atoms.find(atom => atom.id === id)?.element ?? "gone"]));
 };
 
-describe.each(SESSION_PLATFORMS)("an imported NH's unmoved H keeps main's click behavior ($platform)", platform => {
-  it.each<ImportedLabel>(["typed", "off-atom element"])("%s: Backspace acts on the atom main hits, not on a moved H", async kind => {
+describe.each(SESSION_PLATFORMS)("an imported NH's unmoved H belongs to its N ($platform)", platform => {
+  it.each<ImportedLabel>(["typed", "off-atom element"])("%s: Backspace acts on the atom its H belongs to", async kind => {
     const here = await importedScene(kind, platform, "tool.select");
     try {
       await here.host.key("Backspace");
       await here.host.keyUp("Backspace");
-      // The typed H is inside N's circle, so N becomes C and the selected lower C stays. The off-atom H has no target,
-      // so main deletes the selected lower C and leaves N unchanged.
-      expect(importedElements(here.host, here.object.id, here.nitrogen, here.lower)).toEqual(kind === "typed"
-        ? { [here.nitrogen]: "C", [here.lower]: "C" } : { [here.nitrogen]: "N", [here.lower]: "gone" });
+      // New: a label's letters are their atom for Select, so the off-atom H lights N as the typed one does: N becomes C
+      // and the selected lower C stays.
+      expect(importedElements(here.host, here.object.id, here.nitrogen, here.lower))
+        .toEqual({ [here.nitrogen]: "C", [here.lower]: "C" });
     } finally { await here.host.dispose(); }
   });
 
-  it.each<ImportedLabel>(["typed", "off-atom element"])("%s: the s key changes the atom main hits", async kind => {
+  it.each<ImportedLabel>(["typed", "off-atom element"])("%s: the s key changes the atom its H belongs to", async kind => {
     const here = await importedScene(kind, platform, "tool.select");
     try {
       await here.host.key("s");
       await here.host.keyUp("s");
-      expect(importedElements(here.host, here.object.id, here.nitrogen, here.lower)).toEqual(kind === "typed"
-        ? { [here.nitrogen]: "S", [here.lower]: "C" } : { [here.nitrogen]: "N", [here.lower]: "S" });
+      // New: the H under the pointer lights N, typed or not, so the key reaches N and not the selected atom.
+      expect(importedElements(here.host, here.object.id, here.nitrogen, here.lower))
+        .toEqual({ [here.nitrogen]: "S", [here.lower]: "C" });
     } finally { await here.host.dispose(); }
   });
 
-  it.each<ImportedLabel>(["typed", "off-atom element"])("%s: the eraser acts only where main has a target", async kind => {
+  it.each<ImportedLabel>(["typed", "off-atom element"])("%s: the eraser takes the atom its H belongs to", async kind => {
     const here = await importedScene(kind, platform, "tool.eraser");
     try {
       await importedClick(here);
-      expect(importedElements(here.host, here.object.id, here.nitrogen, here.lower)).toEqual(kind === "typed"
-        ? { [here.nitrogen]: "gone", [here.lower]: "C" } : { [here.nitrogen]: "N", [here.lower]: "C" });
+      // New: a label's letters are their atom for the eraser, so it erases N at the off-atom H too.
+      expect(importedElements(here.host, here.object.id, here.nitrogen, here.lower))
+        .toEqual({ [here.nitrogen]: "gone", [here.lower]: "C" });
     } finally { await here.host.dispose(); }
   });
 
-  it.each<ImportedLabel>(["typed", "off-atom element"])("%s: Select takes the atom main hits", async kind => {
+  it.each<ImportedLabel>(["typed", "off-atom element"])("%s: Select takes the atom its H belongs to", async kind => {
     const here = await importedScene(kind, platform, "tool.select");
     try {
       await importedClick(here);
-      expect(here.host.snapshot().selectedNativeMoleculePart).toEqual(kind === "typed"
-        ? { objectId: here.object.id, kind: "atom", atomId: here.nitrogen } : undefined);
+      // New: a label's letters are their atom for Select, so the off-atom H picks N as the typed one does.
+      expect(here.host.snapshot().selectedNativeMoleculePart)
+        .toEqual({ objectId: here.object.id, kind: "atom", atomId: here.nitrogen });
     } finally { await here.host.dispose(); }
   });
 

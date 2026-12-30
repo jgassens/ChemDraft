@@ -113,6 +113,14 @@ describe("parseDocumentSessionEnvelope", () => {
     }
   });
 
+  it("does not restore an edit's notice as an open warning", () => {
+    const notice = { code: "edit.storedStructureRemoved", message: "The structure stored for a group was removed.", edit: true, sourceObjectId: "m1" };
+    const withNotice = { ...openWarnings, warnings: [...openWarnings.warnings, notice] };
+    expect(parseDocumentSessionEnvelope(JSON.parse(JSON.stringify({ ...valid, openWarnings: withNotice })), true)).toEqual({ ...valid, openWarnings });
+    // A report that held only the notice is no report.
+    expect(parseDocumentSessionEnvelope({ ...valid, openWarnings: { ...openWarnings, warnings: [notice] } }, true)).toEqual(valid);
+  });
+
   it.each(["openWarnings", "saveWarnings"] as const)("drops malformed %s independently", field => {
     const malformed = [null, [], { ...openWarnings, displayName: 42 },
       { ...openWarnings, sourceLabel: null }, { ...openWarnings, warnings: "bad" },

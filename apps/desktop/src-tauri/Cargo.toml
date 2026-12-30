@@ -143,10 +143,10 @@ block2 = "0.6"
 dirs = "6"
 objc2 = { version = "0.6", default-features = false }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
-  "NSAlert", "NSApplication", "NSButton", "NSColor", "NSControl", "NSEvent", "NSGraphics",
-  "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSRunningApplication",
-  "NSSavePanel", "NSScrollView", "NSText",
-  "NSTextContainer", "NSTextView", "NSView", "NSWindow", "block2",
+  "NSAlert", "NSApplication", "NSButton", "NSColor", "NSColorSampler", "NSColorSpace",
+  "NSControl", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPasteboard", "NSPasteboardItem",
+  "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScrollView", "NSText",
+  "NSTextContainer", "NSTextView", "NSView", "NSWindow", "block2", "objc2-core-foundation",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSBundle", "NSData", "NSString", "NSGeometry", "NSNotification", "NSOperation", "NSProcessInfo", "NSTimer", "NSURL", "block2"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKWebView", "objc2-app-kit"] }

@@ -103,6 +103,8 @@ export type CommitChemistryPolicy =
     readonly independentlyMovedMarkIds?: ReadonlySet<string>;
     /** Flip Horizontal / Vertical only (`flipChemistry`): see `CommitChemistryCheck.mirrorIsTheOperation`. */
     readonly mirrorIsTheOperation?: boolean;
+    /** With `mirrorIsTheOperation`: only these molecules are mirrored as wholes; any other is checked as under no Flip. */
+    readonly mirrorMoleculeIds?: ReadonlySet<string>;
     /** A tilt out of the page only (`tiltChemistry`): see `CommitChemistryCheck.tilt`. */
     readonly tilt?: boolean;
   }
@@ -202,10 +204,16 @@ export function selectionTransformChemistry(operation?: string, independentlyMov
  * Flip Horizontal / Vertical: a selection transform (`selectionTransformChemistry`) whose whole
  * point is the mirror image, so an exact affine image of a molecule, mirror included, with its
  * wedges unchanged is not read back for stereo (`mirrorIsTheOperation`). Only the Flip command path
- * passes it; nothing infers it from geometry.
+ * passes it; nothing infers it from geometry. `mirrorMoleculeIds` names the molecules the command flipped
+ * whole (their stored stereo records are mirrored with them): a molecule whose part alone was mirrored is
+ * not one of them, however exactly the result happens to be a reflection of it, and is read back like any
+ * other change.
  */
-export function flipChemistry(operation?: string, independentlyMovedMarkIds?: IndependentMarkMoves): CommitChemistryPolicy {
-  return withIndependentlyMovedMarks({ kind: "preserve", operation, mirrorIsTheOperation: true }, independentlyMovedMarkIds);
+export function flipChemistry(
+  operation?: string, independentlyMovedMarkIds?: IndependentMarkMoves, mirrorMoleculeIds?: ReadonlySet<string>
+): CommitChemistryPolicy {
+  return withIndependentlyMovedMarks({ kind: "preserve", operation, mirrorIsTheOperation: true,
+    ...(mirrorMoleculeIds ? { mirrorMoleculeIds } : {}) }, independentlyMovedMarkIds);
 }
 
 /** A tilt out of the page under `policy`: the picture it makes is never a reason to refuse it. */
@@ -263,6 +271,8 @@ export interface PreexistingChemistryOptions {
   stereoEngine?: CommitStereoEngineOption;
   /** See `CommitChemistryCheck.mirrorIsTheOperation`. */
   mirrorIsTheOperation?: boolean;
+  /** See `CommitChemistryCheck.mirrorMoleculeIds`. */
+  mirrorMoleculeIds?: ReadonlySet<string>;
   /** See `CommitChemistryCheck.tilt`. */
   tilt?: boolean;
   /** See `CommitChemistryCheck.marksShown`. */
@@ -386,7 +396,8 @@ export function preexistingMoleculeChemistryChanges(
         if (options.exemptAtomKeys?.has(atomChemistryKey(page.id, molecule.id, change.atomId))) continue;
         changes.push({ pageId: page.id, moleculeId: molecule.id, ...change });
       }
-      for (const change of moleculeInvariantChanges(molecule, found, options.stereoEngine, options.mirrorIsTheOperation,
+      for (const change of moleculeInvariantChanges(molecule, found, options.stereoEngine,
+        options.mirrorIsTheOperation && (options.mirrorMoleculeIds?.has(molecule.id) ?? true),
         { tilt: options.tilt, marked: options.marksShown?.(molecule) })) {
         if (change.atomId !== undefined && options.exemptAtomKeys?.has(atomChemistryKey(page.id, molecule.id, change.atomId))) continue;
         changes.push({ pageId: page.id, moleculeId: molecule.id, ...change });
@@ -474,6 +485,8 @@ export interface CommitChemistryCheck {
    * Otherwise only an orientation-preserving one (move, align, rotate, scale) skips the read-back.
    */
   mirrorIsTheOperation?: boolean;
+  /** With `mirrorIsTheOperation`: the molecules the operation mirrored as wholes (`flipChemistry`); every molecule when absent. */
+  mirrorMoleculeIds?: ReadonlySet<string>;
   /**
    * The operation is a tilt out of the page (`tiltChemistry`): a tilted molecule's picture is not checked then. Any
    * other operation on one is checked on its flat drawing and on its picture (`tiltedPictureChanges`).
@@ -506,7 +519,8 @@ export function commitChemistryRefusals(check: CommitChemistryCheck): string[] {
   const baseline = check.normalize(check.before);
   let changes = [
     ...preexistingMoleculeChemistryChanges(baseline, check.after,
-      { stereoEngine: check.stereoEngine, mirrorIsTheOperation: check.mirrorIsTheOperation, tilt: check.tilt, marksShown: check.marksShown }),
+      { stereoEngine: check.stereoEngine, mirrorIsTheOperation: check.mirrorIsTheOperation, mirrorMoleculeIds: check.mirrorMoleculeIds,
+        tilt: check.tilt, marksShown: check.marksShown }),
     ...lonePairCountChanges(baseline, check.after,
       operationAccountedLonePairKeys(check.before, check.next, check.independentlyMovedMarkIds))
   ];
@@ -745,14 +759,14 @@ export function structurallyEditedMoleculeKeys(before: ChemDraftDocument, next: 
  */
 export function policyChemistryRefusals(
   policy: CommitChemistryPolicy,
-  check: Omit<CommitChemistryCheck, "operation" | "structureEdit" | "editedMoleculeIds" | "independentlyMovedMarkIds" | "mirrorIsTheOperation" | "tilt">,
+  check: Omit<CommitChemistryCheck, "operation" | "structureEdit" | "editedMoleculeIds" | "independentlyMovedMarkIds" | "mirrorIsTheOperation" | "mirrorMoleculeIds" | "tilt">,
   operation?: string
 ): string[] {
   if (policy.kind !== "preserve") return [];
   return commitChemistryRefusals({ ...check, operation: policy.operation ?? operation,
     structureEdit: policy.structureEdit, editedMoleculeIds: policy.editedMoleculeIds,
     independentlyMovedMarkIds: policy.independentlyMovedMarkIds, mirrorIsTheOperation: policy.mirrorIsTheOperation,
-    tilt: policy.tilt });
+    mirrorMoleculeIds: policy.mirrorMoleculeIds, tilt: policy.tilt });
 }
 
 /**
@@ -1581,7 +1595,22 @@ type StereoReading = {
   allenes: MoleculeAtom[];
   /** The drawn atom whose group label holds each perceived axis or allene centre that lies inside one. */
   groupOwners: Map<string, string>;
+  /** Whether the molfile holds a pseudo-atom (an R-group, or a placeholder the writer made), whose rank is no real atom's. */
+  placeholders: boolean;
 };
+
+/**
+ * Whether a V2000 molfile holds a pseudo-atom: an R-group or "*" atom, or an R-group line. The live spelling writes one for
+ * every label it cannot read as atoms (a typed "Ac" with a second bond to carbon, a placeholder, unknown text), so a
+ * successful live reading can hold one too, and CIP over it ranks a pseudo-atom, not a chemical ligand.
+ */
+function molfileHasPlaceholder(molfile: string): boolean {
+  const lines = molfile.split(/\r?\n/);
+  const count = Number(lines[3]?.slice(0, 3));
+  if (!Number.isInteger(count)) return true;
+  return lines.slice(4, 4 + count).some((line) => ["R#", "*", "R", "A", "Q"].includes(line.slice(31, 34).trim())) ||
+    lines.some((line) => line.startsWith("M  RGP"));
+}
 
 /**
  * How the read-back spells the molecule for OpenChemLib. `live`: as its atoms mean it
@@ -1677,7 +1706,7 @@ function readStereo(scan: StereoScan, engine: CommitStereoEngine, which: string,
         doubleCounts.set(atomId, count);
       }
     }
-    return { molfile, centres, doubleBonds, axes, allenes, groupOwners };
+    return { molfile, centres, doubleBonds, axes, allenes, groupOwners, placeholders: molfileHasPlaceholder(molfile) };
   }
   try {
     const unrepresentable = engine.perceiveUnrepresentableStereo(molfile);
@@ -1706,7 +1735,7 @@ function readStereo(scan: StereoScan, engine: CommitStereoEngine, which: string,
   } catch (error) {
     return { unreadable: `the atropisomer perceiver failed on ${drawing} (${errorText(error)})` };
   }
-  return { molfile, centres, doubleBonds, axes, allenes, groupOwners };
+  return { molfile, centres, doubleBonds, axes, allenes, groupOwners, placeholders: molfileHasPlaceholder(molfile) };
 }
 
 const centreReading = (value: string | undefined) => value === undefined ? "no stereocentre"
@@ -1724,7 +1753,8 @@ const doubleBondReading = (value: string | undefined) => value === undefined ? "
  * two labels naming the same group ("CH3", "Me", a drawn methyl) are the same ligand and an alkene
  * end or a centre carrying two of them has no E/Z or R/S to change; when either drawing cannot be
  * read that way, both are read in the R-group spelling instead (`stereoPerceptionMolfile`), which
- * ranks every distinct label apart: never "unchanged" by default. The adapter reports axes and allene
+ * ranks every distinct label apart: never "unchanged" by default. That spelling ranks a label as a pseudo-atom, not as
+ * what it means, so a change read there is refused without naming R, S, E or Z. The adapter reports axes and allene
  * centres but not their configuration one by one (an
  * allene centre always reads as an unspecified stereocentre), so axial stereo is
  * compared as OpenChemLib's canonical identity (idcode, which carries every stereo parity) of the
@@ -1744,21 +1774,30 @@ function stereoReadBackChanges(scanBefore: StereoScan, scanAfter: StereoScan, en
     return { readBefore, readAfter };
   };
   let readings = read("live");
-  if ("unreadable" in readings) readings = read("rgroup");
+  // The R-group spelling ranks labels as pseudo-atoms, so what it reads can't be named to the user, only compared.
+  let nameDescriptors = !("unreadable" in readings);
+  if (!nameDescriptors) readings = read("rgroup");
   if ("unreadable" in readings) return readings;
   const { readBefore, readAfter } = readings;
+  // A live reading that wrote a pseudo-atom for a label it could not read as atoms ranks that, not a ligand: still compared,
+  // never named, as the right-click menu declines to name it.
+  if (readBefore.placeholders || readAfter.placeholders) nameDescriptors = false;
   const changes: MoleculeInvariantChange[] = [];
   for (const atom of before.atoms) {
     const was = readBefore.centres.get(atom.id);
     const now = readAfter.centres.get(atom.id);
-    if (was !== now) changes.push({ atomId: atom.id, place: atom.id, detail: `its atom "${atom.id}" would read as ${centreReading(now)} instead of ${centreReading(was)}` });
+    if (was !== now) changes.push({ atomId: atom.id, place: atom.id, detail: nameDescriptors
+      ? `its atom "${atom.id}" would read as ${centreReading(now)} instead of ${centreReading(was)}`
+      : `the stereochemistry at its atom "${atom.id}" would read differently` });
   }
   for (const key of new Set([...readBefore.doubleBonds.keys(), ...readAfter.doubleBonds.keys()])) {
     const was = readBefore.doubleBonds.get(key);
     const now = readAfter.doubleBonds.get(key);
     if (was === now) continue;
     const [from, to] = JSON.parse(key) as [string, string];
-    changes.push({ place: key, detail: `its double bond between atoms "${from}" and "${to}" would read ${doubleBondReading(now)} instead of ${doubleBondReading(was)}` });
+    changes.push({ place: key, detail: nameDescriptors
+      ? `its double bond between atoms "${from}" and "${to}" would read ${doubleBondReading(now)} instead of ${doubleBondReading(was)}`
+      : `the stereochemistry of its double bond between atoms "${from}" and "${to}" would read differently` });
   }
   const axisIds = new Set([...readBefore.axes, ...readAfter.axes].map((bond) => bond.id));
   const axes = before.bonds.filter((bond) => axisIds.has(bond.id));

@@ -204,6 +204,56 @@ describe("preset colour and handwriting regression coverage", () => {
     expect(partFrame.x).toBeGreaterThan(160);
   });
 
+  it.each(presetRenderingCases)("$name: the frame holds a depth-cued label as it is painted, scaled about its anchor", ({ style }) => {
+    // A near label is painted at up to 108% (`depthCuedLabelScale`); a frame measured on its unscaled box fell short of its ink.
+    const molecule = presetRenderingMolecule(style);
+    molecule.atoms = [
+      { id: "c", element: "C", x: 140, y: 160, formalCharge: 0 },
+      { id: "o", element: "OCH3", labelLiteral: true, x: 184, y: 160, formalCharge: 0 }
+    ];
+    molecule.bonds = [{ id: "b1", fromAtomId: "c", toAtomId: "o", order: "single", display: { depthWeight: 1 } }];
+    molecule.x = 140; molecule.y = 160; molecule.width = 44; molecule.height = 0;
+    const scale = depthCuedLabelScale(1);
+    expect(scale).toBeCloseTo(1.08);
+    const partFrame = moleculeSelectionBounds(molecule, { x: 184, y: 160, width: 0, height: 0 }, new Set(["o"]));
+    for (const [bounds, only] of [[moleculeSelectionBounds(molecule), undefined], [partFrame, "o"]] as const) {
+      for (const plan of planMoleculeAtomLabels(molecule).filter(candidate => !only || candidate.atom.id === only)) {
+        const ink = atomLabelGlyphBounds(plan);
+        expect(bounds.x).toBeLessThanOrEqual(plan.anchor.x + ink.x * scale + 1e-6);
+        expect(bounds.x + bounds.width).toBeGreaterThanOrEqual(plan.anchor.x + (ink.x + ink.width) * scale - 1e-6);
+        expect(bounds.y).toBeLessThanOrEqual(plan.anchor.y + ink.y * scale + 1e-6);
+        expect(bounds.y + bounds.height).toBeGreaterThanOrEqual(plan.anchor.y + (ink.y + ink.height) * scale - 1e-6);
+      }
+    }
+  });
+
+  it.each(presetRenderingCases)("$name: the drawn bounds (export crop, page fit) ignore the depth cue, as before the frame held it", ({ name, style }) => {
+    // The depth cue scales a label for the selection frame and handles only. `moleculeDrawnBounds` feeds the Copy As crop,
+    // the page-fit and the live 3D model, and stays the unscaled box.
+    const molecule = presetRenderingMolecule(style);
+    molecule.atoms = [
+      { id: "c", element: "C", x: 140, y: 160, formalCharge: 0 },
+      { id: "o", element: "OCH3", labelLiteral: true, x: 184, y: 160, formalCharge: 0 }
+    ];
+    molecule.bonds = [{ id: "b1", fromAtomId: "c", toAtomId: "o", order: "single", display: { depthWeight: 1 } }];
+    molecule.x = 140; molecule.y = 160; molecule.width = 44; molecule.height = 0;
+    const drawn = moleculeDrawnBounds(molecule)!;
+    // The values this bound had before the depth cue entered the selection frame (the label at its planned box).
+    const earlier: Record<string, [number, number, number, number]> = {
+      default: [138.6, 149.9, 67.35000000000002, 22.816000000000003],
+      "ChemDraft Synthetic": [138.6, 149.9, 67.35000000000002, 22.816000000000003],
+      "Document style": [138.78725, 149.75, 67.53219444444443, 23.164444444444456],
+      "ACS 1996-style": [139.44, 150.8, 64.29333333333332, 20.72533333333334],
+      "RSC journal-style": [139.53333333333333, 152.96, 58.879999999999995, 15.707733333333323],
+      Sketch: [138.6, 149.9, 64.62840000000003, 22.816000000000003]
+    };
+    const expected = earlier[name]!;
+    expect([drawn.x, drawn.y, drawn.width, drawn.height].map((value, index) => value - expected[index]!)).toEqual([0, 0, 0, 0].map(() => expect.closeTo(0, 9)));
+    const frame = moleculeSelectionBounds(molecule);
+    // The frame, unlike the export bound, holds the label scaled up to 108%.
+    expect(frame.x + frame.width).toBeGreaterThan(drawn.x + drawn.width + 1e-6);
+  });
+
   it.each(presetRenderingCases)("$name returns the frame itself when every label fits inside it", ({ style }) => {
     const molecule = presetRenderingMolecule(style);
     molecule.atoms = [{ id: "n", element: "N", x: 160, y: 160, formalCharge: 0 }];

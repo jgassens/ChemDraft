@@ -890,7 +890,9 @@ describe("the panel title bar and its close button", () => {
 
   it("keeps the close button styles in App.css, including hover and keyboard focus", () => {
     expect(appCss).toContain(".web-palette-close");
-    expect(demoCss).not.toContain(".web-palette-close");
+    expect(demoCss).not.toMatch(/palette-close/);
+    // Computed styles are checked in webFloatingPalette.dom.test.tsx; jsdom cannot distinguish
+    // :focus-visible from :focus, and this also checks which file contains the rules.
     for (const state of ["hover", "focus-visible"]) {
       expect(appCss, state).toMatch(new RegExp(`\\.web-palette-close:${state} \\{[^}]*(?:background|outline): `));
     }
