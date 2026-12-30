@@ -16,7 +16,7 @@ import { createSmilesMolecule, pastedStructureDepictionFromMolfile } from "@chem
 import {
   atomLabelAnchorOffset, atomLabelBondDirections, atomLabelLayout, atomLabelLayoutsClearOfNeighbourLabels, atomLabelRunAdvance, atomLabelRunClipShapes,
   nativeElementFromAtomLabel, nonElementAtomLabelPlacement, type PageSvgFragment, planMoleculeAtomLabels,
-  planPageSvgRender, recordedLabelBondSide
+  planPageSvgRender, preparedMoleculeAtomLabelPreparationsForTesting, recordedLabelBondSide
 } from "@chemdraft/layout-engine";
 import { boxStrokeGap, bondEndsFastPathWorkForTesting, plannedBondStrokes } from "@chemdraft/layout-engine/testing";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
@@ -288,6 +288,41 @@ describe("Spin 3D overlay labels", () => {
     expect(page.labelAnchor).toEqual({ side: "start", length: 1 });
     expect(spin.label).toBe(page.label);
     expect(spin.labelAnchor).toEqual(page.labelAnchor);
+  });
+
+  it("prepares once across fresh state copies, and rebuilds when a label input changes", () => {
+    const state = session("CCO");
+    const projection = projectSpin(state.coords3d, state.bondPairs, frames(1)[0]!, state.placement);
+    const before = preparedMoleculeAtomLabelPreparationsForTesting();
+    for (const quat of frames(4)) {
+      const frame = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+      spinOverlayLabelLayouts({ ...state }, frame, state.drawingStyle);
+    }
+    expect(preparedMoleculeAtomLabelPreparationsForTesting()).toBe(before + 1);
+
+    const rebuild = (run: () => void) => {
+      spinOverlayLabelLayouts({ ...state }, projection, state.drawingStyle);
+      const prepared = preparedMoleculeAtomLabelPreparationsForTesting();
+      run();
+      expect(preparedMoleculeAtomLabelPreparationsForTesting()).toBe(prepared + 1);
+    };
+    rebuild(() => spinOverlayLabelLayouts({
+      ...state,
+      sourceMolecule: { ...state.sourceMolecule, atoms: state.atoms.map((atom, index) => index === 2 ? { ...atom, formalCharge: -1 } : atom) }
+    }, projection, state.drawingStyle));
+    rebuild(() => spinOverlayLabelLayouts({ ...state }, projection,
+      { ...state.drawingStyle, atomLabelColor: "#123456" }));
+    rebuild(() => spinOverlayLabelLayouts({
+      ...state,
+      atomLabelStyles: state.atomLabelStyles.map((style) => style
+        ? { ...style, atomLabelFontFamily: "Courier New", atomLabelFontSizePx: style.atomLabelFontSizePx + 1 } : style)
+    }, projection, { ...state.drawingStyle, atomLabelFontFamily: "Courier New", atomLabelFontSizePx: state.drawingStyle.atomLabelFontSizePx + 1 }));
+    const atomLabels = [...state.atomLabels];
+    atomLabels[2] = undefined;
+    rebuild(() => {
+      const labels = spinOverlayLabelLayouts({ ...state, atomLabels }, projection, state.drawingStyle);
+      expect(labels.some((label) => label.atom.index === 2)).toBe(false);
+    });
   });
 
   describe.each(turnedLabels)("$name", ({ name, molecule, reads }) => {
@@ -744,6 +779,22 @@ describe.skipIf(!bench)("Spin 3D overlay label cost per frame (CHEMDRAFT_SPIN_LA
     const current = time(state, (projection) => spinOverlayLabelLayouts(state, projection, state.drawingStyle));
     const cut = 1 - (current - old) / (round9 - old);
     console.log(`[spin-label-bench] ${name}: ${state.atoms.length} atoms, ${labelled} labels; ms/frame (median of 93): `
+      + `old-style ${old.toFixed(3)}, round 9 ${round9.toFixed(3)}, new ${current.toFixed(3)}; `
+      + `J2b added cost cut ${(cut * 100).toFixed(1)}%`);
+    expect(cut).toBeGreaterThanOrEqual(0.6);
+  }, 120_000);
+
+  it.each([
+    { name: "peptide", smiles: peptideSmiles },
+    { name: "charged peptide", smiles: chargedPeptideSmiles }
+  ])("cuts J2b's added cost with a fresh state copy each frame by at least 60 percent: $name", ({ name, smiles }) => {
+    const state = session(smiles);
+    const labelled = state.atomLabels.filter(Boolean).length;
+    const old = time(state, (projection) => oldStyleLabels(state, projection));
+    const round9 = time(state, (projection) => round9Labels(state, projection));
+    const current = time(state, (projection) => spinOverlayLabelLayouts({ ...state }, projection, state.drawingStyle));
+    const cut = 1 - (current - old) / (round9 - old);
+    console.log(`[spin-label-bench] fresh state ${name}: ${state.atoms.length} atoms, ${labelled} labels; ms/frame (median of 93): `
       + `old-style ${old.toFixed(3)}, round 9 ${round9.toFixed(3)}, new ${current.toFixed(3)}; `
       + `J2b added cost cut ${(cut * 100).toFixed(1)}%`);
     expect(cut).toBeGreaterThanOrEqual(0.6);
