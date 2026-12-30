@@ -696,14 +696,20 @@ describe("a mark elsewhere in declaredChange", () => {
     return declaredChange(before, after, { addedCarbons: [], addedBonds: [], changedBond: { id: bondId(before, k), order, either: false, marksGone: [bondId(before, mark)] } });
   }
 
-  it("may go on an atom that has become a center, not on one that has stopped being one", () => {
+  it("never goes from a carbon whose four groups already differed", () => {
+    // 3-Fluorohexane with its wedge at C3, C5-C6 raised far from it.
+    const hexane = drawn([...line("C", "C", "C", "C", "C", "C"), ["F", 34, 20]], [...chain(6), [3, 7, 1, 1]]);
+    expect(gone(hexane, 4, "double", 5)).toMatch(/may have stated nothing before/);
+  });
+
+  it("may go on an atom that has become a center, not on one that was surely one and stops", () => {
     // 3-Fluoropent-1-ene: C3 with C1=C2, F and an ethyl; raising C4-C5 gives it two vinyls.
     const pentene = (order: number) => drawn([...line("C", "C", "C", "C", "C"), ["F", 34, 20]], [...chain(5, { 0: 2, 3: order }), [3, 6, 1, 1]]);
-    expect(gone(pentene(1), 3, "double", 4)).toMatch(/nor on an atom that has become a center/);
+    expect(gone(pentene(1), 3, "double", 4)).toMatch(/may have stated nothing before/);
     expect(gone(pentene(2), 3, "single", 4)).toBeUndefined();
   });
 
-  it("may go on a ring's paired center when its partner becomes one, or its own ring paths come to differ", () => {
+  it("may go wherever the atom was not surely a center: whether it has become one is not asked here again", () => {
     // 4,4-Diethyl-1-methylcyclohexane with a wedge to the methyl at C2: raising one ethyl makes C5, and so C2, a center.
     const atoms: Atoms = [["C", -40, 0], ["C", -20, 0], ["C", -10, -17], ["C", 10, -17], ["C", 20, 0], ["C", 10, 17], ["C", -10, 17],
       ["C", 40, -10], ["C", 55, -5], ["C", 40, 10], ["C", 55, 5]];
@@ -712,9 +718,9 @@ describe("a mark elsewhere in declaredChange", () => {
     expect(gone(diethyl, 8, "double", 0)).toBeUndefined();
     // C3=C4 raised: C2's two ring paths differ by themselves.
     expect(gone(diethyl, 2, "double", 0)).toBeUndefined();
-    // Nothing in its ring becomes one by a change in an ethyl that stays equal to nothing new.
+    // Also where the graph alone sees no new center: RDKit answered that before the mark was declared.
     const vinyl = drawn(atoms, bonds.map((bond, k) => k === 8 ? [8, 9, 2] : bond) as Bonds);
-    expect(gone(vinyl, 10, "double", 0)).toMatch(/nor on an atom that has become a center/);
+    expect(gone(vinyl, 10, "double", 0)).toBeUndefined();
   });
 });
 

@@ -1,6 +1,6 @@
 // The status line's words for the 3D editing try-out: short, no atom numbers, and what to do where something can be done.
 import { describe, expect, it } from "vitest";
-import { asStatusSentence, bondClickWords, CHANGED_NOTE, editStatus, GROWN_NOTE } from "./editWords";
+import { asStatusSentence, bondClickWords, CHANGED_NOTE, changedNote, editStatus, GROWN_NOTE } from "./editWords";
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import { NO_ROOM_ON_PAGE } from "./growCarbon";
 
@@ -67,6 +67,12 @@ describe("edit status words", () => {
     for (const note of Object.values(CHANGED_NOTE)) expect(note).toMatch(/^Changed\. /);
     expect(CHANGED_NOTE.engine).toBe("Changed. The 3D engine could not settle it there: the shape may be strained.");
     expect(Object.keys(CHANGED_NOTE).sort()).toEqual(Object.keys(GROWN_NOTE).sort());
+  });
+
+  it("says of marks that went what is true of one or several, contradicting the model or only no longer fitting", () => {
+    const removed = "Wedges or hashed bonds elsewhere that didn't fit the 3D model were removed.";
+    expect(changedNote(undefined, true)).toBe(`Changed. ${removed}`);
+    expect(changedNote("tight", true)).toBe(`${CHANGED_NOTE.tight} ${removed}`);
   });
 
   it("makes a clause a sentence", () => {

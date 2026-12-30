@@ -1,7 +1,7 @@
 import { isDativeBond, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { doubleBondRuns } from "./ledger";
-import { becameCenter, bondSided, classedGraph } from "./setBondOrderGroups";
+import { bondSided, classedGraph, surelyCenter } from "./setBondOrderGroups";
 
 /** What an edit means to change, and nothing else. */
 export interface DeclaredChange {
@@ -12,8 +12,8 @@ export interface DeclaredChange {
   addedBonds: readonly (readonly [string, string])[];
   /**
    * One bond's new order (`setBondOrder`): `either` when its side is stated as unknown, and the other bonds whose wedge,
-   * hashed or wavy mark goes: at its ends, or (wedge and hashed only) on an atom that has become a center, where the mark
-   * says other than the model shows. `opened`: other double bonds, without a side
+   * hashed or wavy mark goes: at its ends, or (wedge and hashed only) on an atom that was not surely a center, where
+   * RDKit found it says other than the model shows (`orderDrawing`). `opened`: other double bonds, without a side
    * until now, that are stated as unknown too, because the model shows none for them: only a bond whose side can be there
    * only since the change, which is read from the two molecules here.
    */
@@ -78,7 +78,7 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
   for (const bond of before.bonds) {
     const now = afterBonds.get(bond.id);
     const problem = bond === old ? orderChange(bond, now, changed!)
-      : marksGone.includes(bond.id) ? markGone(bond, now, ends, before, after)
+      : marksGone.includes(bond.id) ? markGone(bond, now, ends, before)
       : nowOpen.includes(bond.id) ? opened(bond, now, old, before, after)
       : same(bond, now) ? undefined : "";
     if (problem !== undefined) return `the bond ${bond.id} changed${problem && `: ${problem}`}`;
@@ -141,13 +141,14 @@ function orderChange(old: MoleculeBond, now: MoleculeBond | undefined, declared:
 
 /**
  * Why `now` is not `old`, a marked bond, with only its mark gone; or undefined. Its narrow end is one of `ends`, or (a wedge
- * or hashed bond) an atom that has become a center: only there can a mark that stayed come to say something wrong.
+ * or hashed bond) an atom that was not surely a center: one that was keeps what its mark says. Whether another has become
+ * a center is RDKit's question, answered once (`orderDrawing`), not again here.
  */
-function markGone(old: MoleculeBond, now: MoleculeBond | undefined, ends: readonly string[], before: MoleculeObject, after: MoleculeObject): string | undefined {
+function markGone(old: MoleculeBond, now: MoleculeBond | undefined, ends: readonly string[], before: MoleculeObject): string | undefined {
   const style = old.display?.bondStyle ?? "";
   if (!MARKS.includes(style)) return "it had no mark to lose";
-  if (!ends.includes(old.fromAtomId) && (style === "wavy" || !becameCenter(before, after, old.fromAtomId))) {
-    return "its mark is not one of the edited bond's ends, nor on an atom that has become a center";
+  if (!ends.includes(old.fromAtomId) && (style === "wavy" || surelyCenter(before, old.fromAtomId))) {
+    return "its mark is not one of the edited bond's ends, nor a wedge or hashed bond that may have stated nothing before";
   }
   return same(withoutMark(old), now) ? undefined : "more than its mark changed";
 }

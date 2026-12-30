@@ -29,7 +29,7 @@ import { closeRing, nearestHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
 import { messageOf, whole, type EditShape, type EditTools } from "./editEngine";
 import { onlyExchanged, referredIn } from "./exchange";
-import { add, at, bondLength, norm, sub, unit, type Vec3 } from "./geometry";
+import { add, at, bondLength, dot, norm, sub, unit, type Vec3 } from "./geometry";
 import { defaultGrowPlace, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
 import { cameraProjection, frozenLayout, holdCamera, type EditCamera } from "./liveEditView";
 import { bondAt } from "./editPick";
@@ -89,14 +89,14 @@ interface Job {
 }
 /**
  * The atom by id and, when chosen, the hydrogen's index among the added hydrogens of `on`: the frame for a direct
- * hit, the editor's view for a direction. A landed edit carries the index forward (`renumber`).
+ * hit (`onHydrogen`), the editor's view for a direction on the atom. A landed edit carries the index forward (`renumber`).
  */
 interface Click {
   atomId: string; hydrogen?: number; on: LiveTopology["atoms"];
   /** An element key's: what the atom becomes, or what the new atom on it is. */
   element?: string;
-  /** The key was pressed on one of the atom's hydrogens: always a new atom there. */
-  onHydrogen?: boolean;
+  /** Pressed on one of the atom's drawn hydrogens; an element key there always makes a new atom. */
+  onHydrogen?: true;
 }
 /** A click on a drawn bond, by id: its order goes to the next one that fits, or to the `order` of a key. */
 interface BondClick { bondId: string; on: LiveTopology["atoms"]; order?: BondOrderValue }
@@ -253,7 +253,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (aimed?.bondId !== id.bondId || aimed?.atomId !== id.atomId) {
       this.target = { ...id, at: { x: pointer.x, y: pointer.y }, px: this.host.px(), touch: false };
     }
-    this.queue.push({ ...click, ...asked, ...(hit.hydrogen === undefined ? {} : { onHydrogen: true }) });
+    this.queue.push({ ...click, ...asked });
     this.next();
     this.host.redraw();
   }
@@ -790,15 +790,22 @@ export class LiveEdit3d implements LiveModel3dEditor {
   /**
    * An edit landed that took the added hydrogens `gone` of the numbering `before`: the others keep their order, and a
    * new carbon's come after them. Every click remembered in `before`, queued or held, follows. One whose hydrogen went
-   * takes its atom's default place (after a carbon: a second one there, on purpose); with `drop` (after a new order or
-   * element, where that place may be another side of the atom) it goes, unless a key named the atom itself.
+   * takes its atom's default place (after a carbon: a second one there, on purpose), as an element key on the atom does.
+   * With `order` (after a new order or element, where that place may be another side of the atom) a press on that drawn
+   * hydrogen goes; one on the atom itself takes the atom's hydrogen that now lies nearest the same way.
    */
-  private renumber(before: Click["on"], after: Click["on"], gone: readonly number[], drop: boolean): (click: Queued) => Queued | undefined {
+  private renumber(before: Click["on"], after: Click["on"], gone: readonly number[],
+    order?: { molecule: MoleculeObject; from: LiveShape; to: LiveShape }): (click: Queued) => Queued | undefined {
     const follow = (click: Queued): Queued | undefined => {
       if (!sameAtoms(click.on, before)) return click;
       if (onBond(click)) return { ...click, on: after };
       const { hydrogen, ...rest } = click;
-      if (hydrogen !== undefined && gone.includes(hydrogen)) return drop && !keyOnAtom(click) ? undefined : { ...rest, on: after };
+      if (hydrogen !== undefined && gone.includes(hydrogen)) {
+        if (!order || keyOnAtom(click)) return { ...rest, on: after };
+        if (click.onHydrogen) return undefined;
+        const index = order.molecule.atoms.findIndex(atom => atom.id === click.atomId);
+        return { ...rest, on: after, hydrogen: likeHydrogen(order.from, order.to, index, hydrogen) };
+      }
       return { ...rest, on: after, ...(hydrogen === undefined ? {} : { hydrogen: hydrogen - gone.filter(h => h < hydrogen).length }) };
     };
     this.queue = this.queue.flatMap(click => follow(click) ?? []);
@@ -818,7 +825,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const pressed = on.findIndex(atom => atom.id === atomId);
     if (hit.hydrogen !== undefined) {
       const record = on.flatMap((atom, i) => atom.parent === pressed ? [i] : [])[hit.hydrogen];
-      return { atomId, on, ...(record === undefined ? {} : { hydrogen: record - on.filter(atom => atom.id !== undefined).length }) };
+      return { atomId, on, onHydrogen: true, ...(record === undefined ? {} : { hydrogen: record - on.filter(atom => atom.id !== undefined).length }) };
     }
     const drawn = drawnAt(layout, pressed);
     if (!drawn) return { atomId, on };
@@ -1189,7 +1196,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
     // may come back inside it. Not kept, the edit is refused: restore the press and queue.
     const { held, queue } = this;
     const pressed = held?.click;
-    const follow = this.renumber(rest.topology.atoms, record.atoms, change.gone ?? [], keeps);
+    const follow = this.renumber(rest.topology.atoms, record.atoms, change.gone ?? [],
+      keeps ? { molecule: rest.molecule, from: rest.shape, to: change.shape } : undefined);
     const waiting: Waiting = { follow };
     this.waiting = waiting;
     this.host.land({ record, from, settleOn: change.settleOn });
@@ -1280,7 +1288,7 @@ type AtomHit = Extract<LiveModel3dHit, { atomId: string }>;
 /**
  * A click read on an edit's picture, in the numbering from before the edit; undefined when what it named was not there
  * then, or can't be told. `gone`: the hydrogens the edit takes, where known. Without that, an atom left with fewer can't
- * say which ones are left.
+ * say which ones are left. A press on the atom itself is never lost: it takes the hydrogen that lay nearest the same way.
  */
 function unnumber({ rest, topology, shape }: Picture, gone?: readonly number[]): (click: Queued) => Queued | undefined {
   const { molecule } = rest;
@@ -1296,9 +1304,15 @@ function unnumber({ rest, topology, shape }: Picture, gone?: readonly number[]):
     const hydrogen = gone ? rest.shape.hydrogenParents.flatMap((_, h) => gone.includes(h) ? [] : [h])[click.hydrogen]
       : after.length < before.length ? undefined : before[after.indexOf(click.hydrogen)];
     if (hydrogen !== undefined && before.includes(hydrogen)) return { ...click, on, hydrogen };
-    const { hydrogen: _place, ...atom } = click;
-    return keyOnAtom(click) ? { ...atom, on } : undefined;
+    return click.onHydrogen ? undefined : { ...click, on, hydrogen: likeHydrogen(shape, rest.shape, index, click.hydrogen) };
   };
+}
+
+/** The hydrogen of drawn atom `index` in `to` that lies nearest the way `hydrogen` of `from` did; none when it has none. */
+function likeHydrogen(from: LiveShape, to: LiveShape, index: number, hydrogen: number): number | undefined {
+  const way = (shape: LiveShape, h: number) => unit(sub(at(shape.hydrogens, h), at(shape.drawn, index)));
+  const was = way(from, hydrogen);
+  return own(to, index).sort((a, b) => dot(way(to, b), was) - dot(way(to, a), was))[0];
 }
 
 /** The drawn atoms an edit left where they were (the same coordinates in `start`), or all of them if none: held still on the screen. */

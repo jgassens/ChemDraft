@@ -13,7 +13,7 @@ import { angleFloor, editGraph, soundShape, withoutDativeToZinc, type EditGraph,
 import { editedAtomRefusal } from "./growCarbon";
 import { ledgerChange, sides } from "./ledger";
 import { nextBondOrder } from "./setBondOrder";
-import { bondSided, classedGraph, groupsAt } from "./setBondOrderGroups";
+import { bondSided, classedGraph } from "./setBondOrderGroups";
 import { ringBent, ringTwisted } from "./setBondOrderShape";
 import { ZINC_CHANGED, zincAtomRefusal, zincChange } from "./zincEdit";
 import { zincDiamine, zincImine, zincWithWedge } from "./zincEditKit";
@@ -155,7 +155,7 @@ describe("one reading of a zinc complex", () => {
     expect([molecule.atoms[7]!.element, molecule.atoms[8]!.element]).toEqual(["C", "N"]);
     expect(bondSided(molecule, classedGraph(molecule), 7, 8)).toBe(true);
     // The two ends of the chelate ring's nitrogen are the carbons, not the zinc.
-    expect(groupsAt(molecule, molecule.atoms[8]!.id).split(",")).toHaveLength(2);
+    expect(classedGraph(molecule).graph.neighbors[8]).toHaveLength(2);
   });
 
   it("knows no trans ring, and no bent one, where only a dative bond closes it", () => {
