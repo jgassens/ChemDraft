@@ -2360,6 +2360,60 @@ function planNativeMoleculeBondSegmentGroups(
   return bondSegmentGroups;
 }
 
+const drawnBondSegmentCache = new WeakMap<MoleculeObject, PageMoleculeBondSegmentGroup[]>();
+
+/**
+ * Whether `point` lies on a line the bond `bondId` draws, as drawn: between the ends the atoms' labels cut it to, and
+ * within half its width (1 px at least) of it. The gaps of a dashed line count as the line. The molecule's own
+ * coordinates, so an unrotated molecule's page point.
+ */
+export function nativePointOnDrawnBondLine(object: MoleculeObject, bondId: string, point: LayoutPoint): boolean {
+  return drawnBondSegments(object, bondId).some(({ segment, halfWidth }) =>
+    distanceToSegment(point, { x: segment.x1, y: segment.y1 }, { x: segment.x2, y: segment.y2 }) <= halfWidth);
+}
+
+/**
+ * Whether `point` lies on the ink of a line the bond `bondId` draws: `nativePointOnDrawnBondLine` with the ends of a line
+ * square, as the bond is stroked (`stroke-linecap: butt`), so the point just beyond the last of a line, where a label cuts it
+ * short, is no more on it than any other point of the blank beside it. For the press that reaches the bare page, which has
+ * a bond only where its ink is.
+ */
+export function nativePointOnDrawnBondInk(object: MoleculeObject, bondId: string, point: LayoutPoint): boolean {
+  return drawnBondSegments(object, bondId).some(({ segment, halfWidth }) => {
+    const [dx, dy] = [segment.x2 - segment.x1, segment.y2 - segment.y1];
+    const length = Math.hypot(dx, dy);
+    if (length === 0) return Math.hypot(point.x - segment.x1, point.y - segment.y1) <= halfWidth;
+    const along = ((point.x - segment.x1) * dx + (point.y - segment.y1) * dy) / length;
+    const across = Math.abs((point.x - segment.x1) * dy - (point.y - segment.y1) * dx) / length;
+    return along >= 0 && along <= length && across <= halfWidth;
+  });
+}
+
+/**
+ * The lines the bond `bondId` draws, as `nativePointOnDrawnBondLine` measures them: each between the ends the atoms'
+ * labels cut it to, with the half of its width (1 px at least) that counts as on it. The molecule's own coordinates.
+ * Empty for a bond that draws no line (a bond that is not there, or one whose labels cover all of it).
+ */
+export function nativeDrawnBondLines(
+  object: MoleculeObject, bondId: string
+): readonly { from: LayoutPoint; to: LayoutPoint; halfWidth: number }[] {
+  return drawnBondSegments(object, bondId).map(({ segment, halfWidth }) =>
+    ({ from: { x: segment.x1, y: segment.y1 }, to: { x: segment.x2, y: segment.y2 }, halfWidth }));
+}
+
+/** The lines the bond draws, each with the half of its width (1 px at least) that counts as on it. */
+function drawnBondSegments(object: MoleculeObject, bondId: string) {
+  let groups = drawnBondSegmentCache.get(object);
+  if (!groups) {
+    const resolution = nativeBondOrderResolution(object.atoms, object.bonds);
+    groups = planNativeMoleculeBondSegmentGroups(object, resolution, nativeDrawingStyleFromObjectStyle(object.style),
+      planMoleculeAtomLabels(object, resolution));
+    drawnBondSegmentCache.set(object, groups);
+  }
+  return groups.flatMap(({ bond, drawingStyle, segments }) => bond.id !== bondId ? [] : segments.map((segment) =>
+    ({ segment, halfWidth: Math.max(nativeBondSegmentStrokeWidth(segment, drawingStyle) / 2, 1) })));
+}
+
 function planNativeMoleculeGraphSvg(
   object: MoleculeObject,
   layerIndex: number,
@@ -2506,9 +2560,13 @@ function planNativeMoleculeGraphSvg(
   // the coordinate lookup reads (`nativeAtomLabelChargeHitBoxes`, `nativeAtomLabelHydrogensHitBoxes`). Under the atom
   // circles, so a circle keeps any point both cover.
   const labelHitBoxes = atomLabelHitBoxes(object, atomLabels, labelDepthWeightByAtomId);
-  if (!atomLabelHitBoxCache.has(object)) atomLabelHitBoxCache.set(object, labelHitBoxes);
-  if (!atomLabelPressBoxCache.has(object)) {
-    atomLabelPressBoxCache.set(object, planAtomLabelPressBoxes(object, atomLabels, labelDepthWeightByAtomId));
+  // Kept for the pointer lookups only when these are the object's own labels. Labels planned beforehand
+  // (`atomLabelPlans`, the Spin 3D overlay) are another drawing's, and a lookup must never read their boxes.
+  if (!plannedAtomLabels) {
+    if (!atomLabelHitBoxCache.has(object)) atomLabelHitBoxCache.set(object, labelHitBoxes);
+    if (!atomLabelPressBoxCache.has(object)) {
+      atomLabelPressBoxCache.set(object, planAtomLabelPressBoxes(object, atomLabels, labelDepthWeightByAtomId));
+    }
   }
   const atomHitFragments = [
     ...labelHitBoxes.signs.map((box) =>
@@ -11423,7 +11481,9 @@ function atomLabelHitBoxes(
 
 const noAtomLabelHitBoxes: AtomLabelHitBoxes = { signs: [], hydrogens: [] };
 
-// Molecule objects are immutable, so a pointer move reads the boxes the canvas render computed.
+// Molecule objects are immutable and a change makes a new object, so both label box caches, keyed by the object,
+// cannot answer a changed drawing from before the change. They are filled from the object's own labels only, and a
+// pointer move reads the boxes the canvas render computed.
 const atomLabelHitBoxCache = new WeakMap<MoleculeObject, AtomLabelHitBoxes>();
 
 function nativeAtomLabelHitBoxesOf(object: MoleculeObject): AtomLabelHitBoxes {
@@ -11495,7 +11555,9 @@ function planAtomLabelPressBoxes(
   plans: readonly AtomLabelPlan[],
   depthWeights: ReadonlyMap<string, number | undefined> = moleculeLabelDepthWeights(object, plans.map((plan) => plan.atom.id))
 ): AtomLabelPressBoxes {
-  return atomLabelPressBoxes(plans.map((plan) => {
+  // In paint order (far to near, as `planNativeMoleculeGraphSvg` draws them), so the label a press reads is the one on top.
+  const painted = [...plans].sort((a, b) => (depthWeights.get(a.atom.id) ?? 0.5) - (depthWeights.get(b.atom.id) ?? 0.5));
+  return atomLabelPressBoxes(painted.map((plan) => {
     const scale = depthCuedLabelScale(depthWeights.get(plan.atom.id));
     const onPage = (box: LayoutBounds): LayoutBounds => ({
       x: plan.anchor.x + box.x * scale, y: plan.anchor.y + box.y * scale, width: box.width * scale, height: box.height * scale
@@ -11545,6 +11607,7 @@ function planAtomLabelPressBoxes(
     return {
       atomId: plan.atom.id,
       atom: { x: plan.atom.x, y: plan.atom.y },
+      ...(depthWeights.get(plan.atom.id) !== undefined ? { depth: depthWeights.get(plan.atom.id) } : {}),
       letters: (sign ? [...drawn, sign] : drawn).map(onPage),
       hanging: letters.filter((box, index) => drawn[index] !== box).map(onPage),
       ...(space.length > 0 ? { space: space.map(onPage) } : {}),
@@ -12089,13 +12152,29 @@ export function moleculeSelectionBounds(
   frame: LayoutBounds = object,
   atomIds?: ReadonlySet<string>
 ): LayoutBounds {
-  const labels = planMoleculeAtomLabels(object).filter(plan => !atomIds || atomIds.has(plan.atom.id)).map(plan => ({
-    x: plan.anchor.x + plan.layout.bounds.x, y: plan.anchor.y + plan.layout.bounds.y,
-    width: plan.layout.bounds.width, height: plan.layout.bounds.height
-  }));
+  const planned = planMoleculeAtomLabels(object).filter(plan => !atomIds || atomIds.has(plan.atom.id));
+  const weights = moleculeLabelDepthWeights(object, planned.map(plan => plan.atom.id));
+  const labels = planned.map(plan => depthCuedLabelBox(plan, depthCuedLabelScale(weights.get(plan.atom.id))));
   if (labels.every(box => box.x >= frame.x && box.y >= frame.y && box.x + box.width <= frame.x + frame.width &&
     box.y + box.height <= frame.y + frame.height)) return frame;
   return unionLayoutBounds([frame, ...labels])!;
+}
+
+/**
+ * The page box of a label as it is painted: its layout box scaled about its anchor by the depth cue
+ * (`depthCuedLabelScale`, up to 108%), as the label's own transform does. A terminal ammonium's sign drawn clear
+ * of its bond is already in `bounds` scaled (`withDepthCuedChargeBounds`), so the body and the sign are scaled
+ * apart and joined, never the joined box twice. Held too is the label's glyph ink (`atomLabelGlyphBounds`).
+ */
+function depthCuedLabelBox(plan: AtomLabelPlan, scale: number): LayoutBounds {
+  const { bounds, bodyBounds, chargeBounds } = plan.layout;
+  const place = (box: LayoutBounds, factor: number): LayoutBounds => ({
+    x: plan.anchor.x + box.x * factor, y: plan.anchor.y + box.y * factor, width: box.width * factor, height: box.height * factor
+  });
+  // The glyphs can reach a little past the padded layout box (a long label in a narrow face), so the ink is held too.
+  const ink = place(atomLabelGlyphBounds(plan), scale);
+  if (scale === 1) return unionLayoutBounds([place(bounds, 1), ink])!;
+  return unionLayoutBounds(bodyBounds && chargeBounds ? [place(bodyBounds, scale), place(chargeBounds, scale), ink] : [place(bounds, scale), ink])!;
 }
 
 /** Page-axis bounds of a caption's stored frame, using the same pivot as text SVG rendering. */
@@ -12260,6 +12339,8 @@ export function moleculeDrawnBounds(object: MoleculeObject): LayoutBounds | null
     include(point.x - r, point.y - r); include(point.x + r, point.y + r);
     if (turned && r > 0) { include(point.x - r, point.y + r); include(point.x + r, point.y - r); }
   };
+  // The label's layout box as planned, never scaled by the depth cue: this bound feeds the Copy As crop, the page fit and
+  // the live 3D model, which are not the selection frame (`moleculeSelectionBounds` holds the cue).
   for (const plan of labels) {
     const box = plan.layout.bounds, x = plan.anchor.x + box.x, y = plan.anchor.y + box.y;
     add({ x, y }); add({ x: x + box.width, y: y + box.height });

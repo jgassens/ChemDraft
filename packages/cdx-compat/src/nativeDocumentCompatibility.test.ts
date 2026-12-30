@@ -88,7 +88,7 @@ describe("native document compatibility inside a CDXML envelope", () => {
     expect(visibleMolecule.atoms[0].markRadicals).toBe(1);
 
     raw.pages[0].objects[0].chemistry.radicalCount = 2;
-    raw.pages[0].objects[0].chemistry.stereochemistry = ["missing-atom:R"];
+    raw.pages[0].objects[0].chemistry.stereochemistry = [`${raw.pages[0].objects[0].atoms[0].id}:R`];
     const unrepresentable = readDocument(raw).document;
     const lost = exportDocumentToCdx(unrepresentable, { embedNativePayload });
     expect(lost.warnings).toContainEqual(expect.objectContaining({

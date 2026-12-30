@@ -3060,11 +3060,9 @@ describe("CDXML import warnings name their atoms and bonds", () => {
     expect(kept.bonds.map((bond) => bond.id)).toEqual(["bond_001"]);
     expect(skipped.warnings.some(({ code }) => code === "cdxml.bond_endpoints_invalid")).toBe(true);
     const aromatic = skipped.warnings.filter(({ code }) => code === "cdxml.aromatic_bond_import_approximation");
-    expect(aromatic.map((item) => item.bondIds)).toEqual([["bond_001"], undefined]);
+    expect(aromatic.map((item) => item.bondIds)).toEqual([["bond_001"]]);
     expect(aromatic.every((item) => item.sourceObjectId === kept.id)).toBe(true);
-    const dashed = skipped.warnings.find(({ code }) => code === "cdxml.dashed_single_metal_bond_read_as_single");
-    expect(dashed).toMatchObject({ sourceObjectId: kept.id });
-    expect(dashed && "bondIds" in dashed).toBe(false);
+    expect(skipped.warnings.some(({ code }) => code === "cdxml.dashed_single_metal_bond_read_as_single")).toBe(false);
   });
 
   it("keeps the document's stored warnings to code, message and object", () => {

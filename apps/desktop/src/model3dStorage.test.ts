@@ -21,7 +21,7 @@ import {
   applyFreeformSingleBondToolAtPoint, applyMoleculeBaseStylePatch, applyNativeAtomElementTarget,
   applyNativeMoleculePartDeleteTarget, applyToolbarColorToSelection, cleanUpNativeMolecules2d,
   conformerGraphSignature, copyAsMolfile, copyAsSmiles, createNativeSavePayload, createPhase4Document, createSelectionClipboardPayload,
-  deleteClipboardSelection, duplicateSelectedDocumentObjects, exportPhase4Cdxml, exportPhase4Pdf, exportPhase4Svg,
+  deleteDocumentSelection, duplicateSelectedDocumentObjects, exportPhase4Cdxml, exportPhase4Pdf, exportPhase4Svg,
   flipDocumentObjectsAroundPoint, groupSelectedDocumentObjects, moveDocumentObjects, normalizeCommittedDocument, openNativeDocument,
   parseSelectionClipboardPayload, pasteSelectionClipboardPayload, rotateDocumentObjectsAroundPoint,
   rotateNativeMoleculeObjectAroundPoint, rotateSelectedDocumentObjects90,
@@ -201,7 +201,7 @@ describe("copies have their own, current model", () => {
   it("cut removes the original and the paste brings the model back", () => {
     const { document, model } = documentWithModel();
     const payload = createSelectionClipboardPayload(document)!;
-    const cut = deleteClipboardSelection(document, payload, ["mol"]);
+    const cut = deleteDocumentSelection(document, { wholeObjectIds: ["mol"], partTargets: [] }).document;
     expect(molecules(cut)).toHaveLength(0);
     const pasted = pasteSelectionClipboardPayload(cut, parseSelectionClipboardPayload(serializeSelectionClipboardPayload(payload))!, { x: 150, y: 90 });
     expect(readModel3d(molecules(pasted)[0]!)).toEqual({ status: "current", model });

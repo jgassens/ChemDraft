@@ -315,17 +315,18 @@ it.each([
   const end = source.indexOf("\n      case ", start + 1);
   const branch = source.slice(start, end)
     .replace('case "clipboard.copyAs.inchiKey": ', "")
-    .replace("const warnings: string[]", "const warnings")
+    .replace("const warnings: string[] =", "const warnings =")
     .replace('import("./rdkitWasmLoader")', "loadWasm()")
     .replace('import("@chemdraft/rdkit-adapter/identifiers")', "loadIdentifiers()");
   const runCommand = new Function("commandId", "current", "serializeCopyAsMolfile", "setStatus", "writeText",
-    "loadWasm", "loadIdentifiers", `return (async () => ${branch})();`);
+    "loadWasm", "loadIdentifiers", "scope", `return (async () => ${branch})();`);
   const setStatus = vi.fn();
   const writeText = vi.fn();
   const expected = (await computeStructureIdentifiers("CN"))?.[identifier];
   expect(expected).toBeTruthy();
   await runCommand(commandId, documentWithLabel("NH2"), copyAsMolfile, setStatus, writeText,
-    async () => ({ registerRdkitWasmLoader: vi.fn() }), async () => ({ computeStructureIdentifiers }));
+    async () => ({ registerRdkitWasmLoader: vi.fn() }), async () => ({ computeStructureIdentifiers }),
+    { warnings: [] });
   expect(setStatus.mock.calls).toEqual([[`Computing ${label}…`]]);
   expect(writeText).toHaveBeenCalledExactlyOnceWith(expected, label, []);
 });
