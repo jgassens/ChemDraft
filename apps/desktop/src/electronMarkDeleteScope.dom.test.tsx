@@ -287,7 +287,8 @@ describe.each(["macos", "windows"] as const)("delete commits scoped to what they
       expect(agent().selectedNativeMoleculePart).toMatchObject({ objectId: "A", kind: "atom", atomId: "n" });
       await hover(undefined, { x: 700, y: 300 });
       await remove();
-      expect(status()).toBe("Deleted carbon atom");
+      // Named from the atom that went (a labelled N), not "carbon".
+      expect(status()).toBe("Deleted N atom");
       expect(chemistry()).toStrictEqual({ n: undefined, plus: false, ...neutralB });
       await expectOneUndoRestores();
     });

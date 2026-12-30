@@ -6734,7 +6734,12 @@ function addedMoleculeNotes(before: ChemDraftDocument, after: ChemDraftDocument,
 
 /** `status`, and what the edit from `before` to `after` lost: a stored text it had to replace, or a group's hidden structure. */
 export function storedSourceNoticeStatus(before: ChemDraftDocument, after: ChemDraftDocument, status: string): string {
-  return [status, ...addedMoleculeNotes(before, after, [STORED_SOURCE_REWRITTEN_CODE]), ...addedRemovalNotes(before, after)].join(". ");
+  return [status, ...storedSourceNotices(before, after)].join(". ");
+}
+
+/** What the edit from `before` to `after` lost of what was stored, as sentences (`storedSourceNoticeStatus` without a status of its own): for an edit that puts its status together with other notes, as Cut does. */
+export function storedSourceNotices(before: ChemDraftDocument, after: ChemDraftDocument): string[] {
+  return [...addedMoleculeNotes(before, after, [STORED_SOURCE_REWRITTEN_CODE]), ...addedRemovalNotes(before, after)];
 }
 
 /**
@@ -10027,17 +10032,8 @@ export function deleteDocumentSelection(
   }
   const wholeRemovals = selectedObjectRemovalPatches(document, wholeObjectIds);
   const removedIds = new Set(wholeRemovals.map(patch => patch.objectId));
-  const partPatches: DocumentPatch[] = [];
-  const touched: string[] = [];
-  let partsApplied = document;
-  for (const target of partTargets) {
-    if (removedIds.has(target.objectId)) continue;
-    const patch = nativeMoleculePartDeletePatch(partsApplied, target, pageId);
-    if (!patch) continue;
-    partsApplied = applyPatch(partsApplied, patch, { now: phase4Timestamp });
-    partPatches.push(patch);
-    touched.push(target.objectId);
-  }
+  const parts = applyPartDeletePatches(document, partTargets, pageId, removedIds);
+  const partPatches = parts.patches, touched = parts.touchedObjectIds, partsApplied = parts.document;
   if (!wholeRemovals.length && !partPatches.length) return { document, kind: "none" };
   const after = !wholeRemovals.length ? partsApplied
     : applyPatches(document, [...wholeRemovals, ...partPatches], { now: phase4Timestamp });
@@ -12996,15 +12992,35 @@ export function applyNativeMoleculePartDeleteTargets(
   document: ChemDraftDocument,
   targets: readonly NativeMoleculePartReorderTarget[]
 ): ChemDraftDocument {
+  const applied = applyPartDeletePatches(document, targets);
+  return withOwnedElectronMarksRemoved(document, applied.document, applied.touchedObjectIds);
+}
+
+/**
+ * The one loop that applies part deletes: each target's patch is built on the page the targets before it left, as successive
+ * deletes would, and a target the part delete refuses (or one of `skipObjectIds`, a molecule that goes whole) adds nothing.
+ * Returns the document the parts left, their patches, and the molecules they touched. Both the legacy callers
+ * (`applyNativeMoleculePartDeleteTargets`) and the selection delete (`deleteDocumentSelection`) apply parts through it; which
+ * marks go is decided by neither here but by `withOwnedElectronMarksRemoved` on the starting page.
+ */
+function applyPartDeletePatches(
+  document: ChemDraftDocument,
+  targets: readonly NativeSelectionDeletePartTarget[],
+  pageId?: string,
+  skipObjectIds: ReadonlySet<string> = new Set()
+): { document: ChemDraftDocument; patches: DocumentPatch[]; touchedObjectIds: string[] } {
   let after = document;
-  const touched: string[] = [];
+  const patches: DocumentPatch[] = [];
+  const touchedObjectIds: string[] = [];
   for (const target of targets) {
-    const patch = nativeMoleculePartDeletePatch(after, target);
+    if (skipObjectIds.has(target.objectId)) continue;
+    const patch = nativeMoleculePartDeletePatch(after, target, pageId);
     if (!patch) continue;
     after = applyPatch(after, patch, { now: phase4Timestamp });
-    touched.push(target.objectId);
+    patches.push(patch);
+    touchedObjectIds.push(target.objectId);
   }
-  return withOwnedElectronMarksRemoved(document, after, touched);
+  return { document: after, patches, touchedObjectIds };
 }
 
 /** The patch that deletes `target` from its molecule on page `pageId` (default: the first page), or undefined when it changes nothing. */

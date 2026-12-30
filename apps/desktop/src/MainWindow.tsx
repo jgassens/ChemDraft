@@ -597,6 +597,7 @@ import {
   nativeBondCycleMakesPlain,
   nativeBondEditStatus,
   storedSourceNoticeStatus,
+  storedSourceNotices,
   nativeBondOrderEditStatus,
   nativeBondOrderEditIsDisplayOnly,
   applyNativeMoleculeDeleteTarget,
@@ -1332,7 +1333,7 @@ import {
   nativeMoleculeSelectionDragIntent, nativeMoleculeSelectionHasVisibleTargets, nativeSelectionColorTarget,
   nativeSelectionContextContainsHit, nativeSelectionFromHit, nativeSelectionRenderKey, nativeSelectionWithHitToggled,
   nativeTransformableSelectionPart, nativeWarningSuppressionScopeForSelection, pruneNativeMoleculePart,
-  companionPartDragTargets, coveredFragmentSelections, copyAsSelectionDocument, partDragCompanions, selectionClipboardContents, selectionDeleteTargets, flipSelection, moleculeIdsFlippedWhole, nativeSelectionCoveredAtomIds, nativeTransformTarget, rotateSelection90
+  companionPartDragTargets, coveredFragmentSelections, copyAsSelectionDocument, partDragCompanions, selectionClipboardContents, selectionDeleteTargets, cutStereoLossNotes, flipSelection, moleculeIdsFlippedWhole, nativeSelectionCoveredAtomIds, nativeTransformTarget, rotateSelection90
 } from "./documentWindow/selection/nativeSelectionParts";
 import {
   activeNativeTargetShortcutCommand, hoveredNativeTargetShortcutCommand, nativeDeleteTargetFromSelectionPart,
@@ -1495,6 +1496,15 @@ function copyHoldsPicture(objects: readonly DocumentObject[], pageObjects: reado
   });
   return holds(objects);
 }
+/**
+ * What a delete of one atom says, named from the atom itself: a labelled atom that goes with its label intact (a bond-less
+ * "Zn", or one removed beside other parts) is named by its element, a bare skeleton carbon is "carbon".
+ */
+function deletedAtomStatus(document: ChemDraftDocument, objectId: string, atomId: string): string {
+  const object = findDocumentObject(document, objectId);
+  const atom = object?.type === "molecule" ? object.atoms.find((candidate) => candidate.id === atomId) : undefined;
+  return `Deleted ${atom && nativeAtomHasExplicitLabel(atom) ? atom.element : "carbon"} atom`;
+}
 /** Whether the hovered atom or bond is the one part the selection holds. */
 function hoverIsLoneSelectedPart(hovered: NativeMoleculeDeleteTarget, parts: readonly NativeSelectionDeletePartTarget[]): boolean {
   const part = parts.length === 1 ? parts[0]! : undefined;
@@ -1518,9 +1528,21 @@ function selectionDeleteChemistry(
   return structureEditChemistry(operation, [...(policy.editedMoleculeIds ?? []), cleared]);
 }
 
-interface ClipboardCutOrigin { tabId: string; documentIdentity: number; source: ChemDraftDocument }
-/** What the delete half of a Cut did. `reported`: the commit already put its refusal on the status line (and again in a microtask). */
-type ClipboardCutDeleteOutcome = { deleted: true; note?: string } | { deleted: false; status: string; reported?: boolean };
+/** Where a Cut began: the tab and document it copied from, the flush base it copied, and the parts selected when it began. */
+interface ClipboardCutOrigin { tabId: string; documentIdentity: number; source: ChemDraftDocument; parts: readonly NativeMoleculeSelectionPart[] }
+/**
+ * What the delete half of a Cut did. `notes`: what the committed edit lost or said (a label's cleared structure, a hidden
+ * structure removed with its group's atoms, a stereo record the edit lost). `reported`: the commit already put its refusal on
+ * the status line (and again in a microtask).
+ */
+type ClipboardCutDeleteOutcome = { deleted: true; notes: readonly string[] } | { deleted: false; status: string; reported?: boolean };
+
+/** Whether the selection now is the one a Cut began with: the same selected objects of the same page, and the same parts. */
+function selectionIsTheCutsOwn(origin: ClipboardCutOrigin, live: ChemDraftDocument, liveParts: readonly NativeMoleculeSelectionPart[]): boolean {
+  return live.selection.pageId === origin.source.selection.pageId
+    && JSON.stringify(live.selection.objectIds) === JSON.stringify(origin.source.selection.objectIds)
+    && JSON.stringify(liveParts) === JSON.stringify(origin.parts);
+}
 /**
  * A copy of a pointerdown, to send again in its place (the one-gesture gate, when ending a stranded gesture removed
  * the element pressed). A PointerEvent where the WebView has one; otherwise a MouseEvent carrying the pointer fields.
@@ -5784,22 +5806,23 @@ export function MainWindow({
       }
     }
 
-    // A lasso fragment selection ("parts") takes precedence over a hovered atom/bond:
-    // delete every selected atom and bond in one step. A non-fragment selected part
-    // (single atom/bond) still routes through the same part-delete path.
-    // Delete EVERY selected native part, across molecules (Phase 7 cross-molecule selection), not
-    // just the primary slot — otherwise selecting a bond on A then Shift-selecting a bond on B and
-    // pressing Delete would remove only B. A ring deletes its own atoms and bonds (never the molecule it is on). A lasso
-    // "parts" fragment or a genuine multi-molecule selection takes precedence over a hovered
-    // atom/bond; a lone atom/bond part still defers to the hovered target (single-select feel).
-    // Read through the ref, not the captured array. The deps below track only the LAST part's
-    // identity, so the array could shrink — part pruning, a double-click dropping back to one
-    // part — while that element stayed the same, leaving this callback holding the pre-shrink
-    // array. Delete then destroyed a bond the user had just deselected.
+    // A selection of more than one kind of thing is what Delete removes, never the atom under the pointer: the selected
+    // parts and the objects selected whole go together (`deleteDocumentSelection`, which Cut runs too). That is a lasso
+    // fragment or several parts, and a part together with an object selected whole (a note and an atom). The hover key acts
+    // on the atom or bond lit only when no such selection is held: with nothing selected, with a lone selected atom or bond
+    // (the single-select feel: the key acts on what is lit, and on the selection when the pointer is on it), or with objects
+    // alone selected (a hovered atom is then the one thing the key names).
+    // Delete EVERY selected native part, across molecules (Phase 7 cross-molecule selection), not just the primary slot.
+    // A ring deletes its own atoms and bonds (never the molecule it is on). Read through the ref, not the captured array:
+    // the deps below track only the LAST part's identity, so the array could shrink — part pruning, a double-click dropping
+    // back to one part — while that element stayed the same, leaving this callback holding the pre-shrink array. Delete
+    // then destroyed a bond the user had just deselected.
     const deleteTargets = selectionDeleteTargetsNow(currentDocument);
     const selectedDeleteTargets = deleteTargets.partTargets;
+    const wholeObjectIds = deleteTargets.wholeObjectIds;
     const selectionTakesPrecedence = selectedDeleteTargets.length > 1
-      || selectedDeleteTargets.some((part) => part.kind === "parts");
+      || selectedDeleteTargets.some((part) => part.kind === "parts")
+      || (selectedDeleteTargets.length > 0 && wholeObjectIds.length > 0);
     const hovered = selectionTakesPrecedence ? undefined : hoveredNativeKeyTarget();
     // The pointer on the lone selected atom or bond is the selection: it goes by the selection delete, which Cut runs too
     // (the pointer only picks the end of a terminal bond, `selectionDeleteTargetsNow`), so Delete and Cut agree.
@@ -5860,21 +5883,13 @@ export function MainWindow({
         ? `Deleted ${selectedDeleteTargets.length} selected fragments`
         : only.kind === "parts"
           ? "Deleted selected molecule fragment"
-          : only.kind === "atom" ? "Deleted carbon atom"
-          : nativeDeletedBondStatus(currentDocument, only.objectId, only.bondId);
+          : only.kind === "atom" ? deletedAtomStatus(currentDocument, only.objectId, only.atomId)
+          : nativeDeletedBondStatus(currentDocument, only.objectId, only.bondId, only.terminalAtomId);
       setStatus(storedSourceNoticeStatus(currentDocument, nextDocument,
         wholeCount > 0 ? `${partsStatus} and ${objectsStatus}` : partsStatus));
       return;
     }
 
-    // Name what actually went: a bond-less "Zn" reaches this path with its label intact (the
-    // label-clear step leaves such an atom alone), and "Deleted carbon atom" would be a lie.
-    const deletedAtom = target.kind === "atom"
-      ? currentDocument.pages[0]?.objects
-          .find((object): object is MoleculeObject => object.id === target.objectId && object.type === "molecule")
-          ?.atoms.find((atom) => atom.id === target.atomId)
-      : undefined;
-    const deletedAtomName = deletedAtom && nativeAtomHasExplicitLabel(deletedAtom) ? deletedAtom.element : "carbon";
     const nextDocument = applyNativeMoleculeDeleteTarget(currentDocument, target);
     if (nextDocument === currentDocument) {
       setStatus("No hovered atom or bond");
@@ -5896,7 +5911,7 @@ export function MainWindow({
     setNativeDoubleBondSidePreview(undefined);
     setObjectContextMenu(undefined);
     setStatus(storedSourceNoticeStatus(currentDocument, nextDocument, target.kind === "atom"
-      ? `Deleted ${deletedAtomName} atom`
+      ? deletedAtomStatus(currentDocument, target.objectId, target.atomId)
       : nativeDeletedBondStatus(currentDocument, target.objectId, target.bondId, target.terminalAtomId)));
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange, hoveredNativeKeyTarget, reportChemistryRefusal, scopedCommitRefusal,
     selectedNativeMoleculePart, selectionDeleteTargetsNow]);
@@ -8897,7 +8912,8 @@ export function MainWindow({
   // Where a Cut started: the tab, the document installed there (a tab switch or an Open replaces it), and
   // the flush base it copied from. Read once, before the clipboard write.
   const captureClipboardCutOrigin = useCallback((source: ChemDraftDocument): ClipboardCutOrigin => ({
-    tabId: activeDocumentTabIdRef.current, documentIdentity: documentIdentityRef.current, source
+    tabId: activeDocumentTabIdRef.current, documentIdentity: documentIdentityRef.current, source,
+    parts: selectedNativeMoleculePartsRef.current
   }), []);
 
   // The delete half of a Cut, once its clipboard write succeeded. It deletes only on the tab and document the
@@ -8932,6 +8948,7 @@ export function MainWindow({
     // A preview that could not be rolled back is never committed under the delete.
     if (interactionSessions.flushBaseDocument() !== undefined || !unchangedIn(documentRef.current)) return refused(CUT_OBJECTS_CHANGED_STATUS);
     const currentDocument = documentRef.current;
+    const selectionIsOwn = selectionIsTheCutsOwn(origin, currentDocument, selectedNativeMoleculePartsRef.current);
     // Use the selection that produced the successful clipboard write. It may include both
     // whole objects and parts, and the user may have changed selection while it was writing.
     const result = cutDeleteFromCopiedDrawing(origin.source, currentDocument, deleteTargets);
@@ -8955,17 +8972,30 @@ export function MainWindow({
       return commitRefusal === undefined ? refused(CUT_DELETED_NOTHING_STATUS)
         : { deleted: false, status: `${CUT_DELETED_NOTHING_STATUS}: ${commitRefusal}`, reported: true };
     }
-    setActiveEditorObjectId(undefined);
+    if (result.kind === "atom-label") {
+      // A lone labelled atom keeps its place and loses its label, as under Delete: the atom stays selected, and so does
+      // the hover, so that the next Delete lands on the atom without re-aiming. The label clear says what it removed.
+      setActiveAtomLabelEdit(undefined);
+      return { deleted: true, notes: [atomLabelDeletedStatus(currentDocument, nextDocument),
+        ...cutStereoLossNotes(currentDocument, nextDocument, payload)] };
+    }
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
-    setSelectedNativeMoleculePart(undefined);
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
-    // A lone labelled atom keeps its place and loses its label, as under Delete: say so.
-    return result.kind === "atom-label"
-      ? { deleted: true, note: atomLabelDeletedStatus(currentDocument, nextDocument) }
-      : { deleted: true };
+    // What the committed edit says: a hidden structure removed with its group's atoms (as Delete says it), a stereo
+    // record the edit lost.
+    const notes = [...storedSourceNotices(currentDocument, nextDocument), ...cutStereoLossNotes(currentDocument, nextDocument, payload)];
+    // The selection is the Cut's own to clear only while the user has not made another since it began (a slow clipboard
+    // write may outlast a click): a newer selection is never overwritten.
+    if (selectionIsOwn) {
+      setActiveEditorObjectId(undefined);
+      setSelectedNativeMoleculePart(undefined);
+    } else {
+      setActiveEditorObjectId((current) => current !== undefined && !findDocumentObject(nextDocument, current) ? undefined : current);
+    }
+    return { deleted: true, notes };
   }, [assignHoveredNativeDeleteTarget, commitDocumentChange, interactionSessions, scopedCommitRefusal]);
 
   // A Cut's clipboard write succeeded: delete, then record the paste run and the status. A Cut that deleted
@@ -8980,7 +9010,7 @@ export function MainWindow({
     const outcome = deleteSelectionAfterClipboardCut(payload, deleteTargets, origin);
     selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, outcome.deleted ? "cut" : "copy");
     const status = [outcome.deleted ? "Cut ChemDraft selection" : outcome.status,
-      ...(outcome.deleted && outcome.note ? [outcome.note] : []), ...notices].join("; ");
+      ...(outcome.deleted ? outcome.notes : []), ...notices].join("; ");
     report(status);
     // After the refusal's own microtask, which would otherwise put back the refusal alone.
     if (!outcome.deleted && outcome.reported) queueMicrotask(() => report(status));
