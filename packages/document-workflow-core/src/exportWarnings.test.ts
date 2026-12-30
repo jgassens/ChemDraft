@@ -10,7 +10,7 @@ import { createEmptyDocument, type ChemDraftDocument, type DocumentObject } from
 describe("unassigned opening signs in export warnings", () => {
   const warning = {
     code: "export.unresolved_electron_mark",
-    message: "A charge or radical sign belongs to no atom; the exported chemistry uses the saved charges.",
+    message: "Some charge or radical signs do not match an atom's saved charge; the exported chemistry uses the saved charges.",
     severity: "warning"
   };
   const documentWith = (objects: DocumentObject[]): ChemDraftDocument => {
@@ -44,6 +44,18 @@ describe("unassigned opening signs in export warnings", () => {
   ])("appears for %s", (_name, objects) => {
     expect(nativeDocumentExportWarnings(documentWith(objects))).toEqual([warning]);
   });
+
+  it("appears for a nonzero uncovered share even when every sign is owned", () => {
+    const owned = {
+      ...sign("explicit"), anchor: { kind: "atom", objectId: "m", atomId: "c" }
+    } as DocumentObject;
+    expect(nativeDocumentExportWarnings(documentWith([molecule({ charge: 1 }), owned]))).toEqual([warning]);
+  });
+
+  it.each([{}, { charge: 0 }, { radicals: 0 }, { charge: 0, radicals: 0 }])(
+    "is absent for an empty or zero-valued uncovered-share record %j", markShareUncovered => {
+      expect(nativeDocumentExportWarnings(documentWith([molecule(markShareUncovered), sign("explicit")]))).toEqual([]);
+    });
 
   it("appears once per document when several pages and records need it", () => {
     const document = documentWith([molecule({ charge: 1 }), sign("unresolved")]);

@@ -50,6 +50,16 @@ describe("1.2.7 opening electron-mark features", () => {
     expect(Released111DocumentSchema.safeParse(saved).success).toBe(false);
   });
 
+  it.each([
+    ["unresolved", [mark], [{ ...mark, atomAssociation: undefined }]],
+    ["markShareUncovered", [molecule({ charge: 1 })], [molecule(undefined)]]
+  ])("proves the previous reader refuses %s, with a readable control", (_name, objects, controlObjects) => {
+    const control = JSON.parse(serializeDocument(documentWith(controlObjects)));
+    expect(Released111DocumentSchema.safeParse(control).success).toBe(true);
+    const saved = JSON.parse(serializeDocument(documentWith(objects)));
+    expect(Released111DocumentSchema.safeParse(saved).success).toBe(false);
+  });
+
   it("keeps the feature inventory exact against the released schema", () => {
     const released = nativeSchemaInventory(Released111DocumentSchema);
     const additions = [...nativeSchemaInventory(ChemDraftDocumentSchema)].filter(token => !released.has(token)).sort();

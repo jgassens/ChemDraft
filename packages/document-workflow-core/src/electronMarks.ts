@@ -34,6 +34,7 @@ export function electronMarkAtomContribution(mark: ElectronMarkObject): { charge
 }
 
 /** Explicit point anchors and opening-unresolved marks stay floating; explicit atom anchors stay bound at any distance.
+ * An explicit atom anchor whose atom is missing or ineligible floats instead of falling through to proximity.
  * Legacy anchors are sticky within radius.
  * Other marks use the nearest atom in radius without valence-based reassignment.
  * Evaluate on the original page before any geometry changes. Point marks outside the radius float. */
@@ -118,6 +119,10 @@ export function nativeElectronMarkAssignments(
   // Pass 2 — everything else associates with its nearest atom in radius, or floats.
   electronMarks.forEach((mark) => {
     if (anchorByMarkId.has(mark.id)) {
+      return;
+    }
+    if (mark.atomAssociation === "explicit" && mark.anchor.kind === "atom") {
+      anchorByMarkId.set(mark.id, undefined);
       return;
     }
 

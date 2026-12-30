@@ -399,7 +399,7 @@ function carriesRadical(mark: ElectronMarkObject): boolean {
 export function verifyRadicalMarks(molecule: MoleculeObject, objects: readonly DocumentObject[]): void {
   const counts = new Map(molecule.atoms.map(atom => [atom.id, 0]));
   for (const object of objects) {
-    if (object.type !== "electron-mark" || !carriesRadical(object)) continue;
+    if (object.type !== "electron-mark" || object.atomAssociation === "unresolved" || !carriesRadical(object)) continue;
     const { anchor } = object;
     if (anchor.kind !== "atom" || anchor.objectId !== molecule.id) continue;
     const count = anchor.atomId === undefined ? undefined : counts.get(anchor.atomId);

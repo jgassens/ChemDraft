@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   createEmptyDocument,
@@ -19,7 +19,7 @@ import { fileRecord } from "./report";
 import { signOpeningDecisions } from "../../packages/document-workflow-core/src/signOpeningRule";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const tsxLoader = createRequire(join(repo, "package.json")).resolve("tsx");
+const tsxLoader = pathToFileURL(createRequire(join(repo, "package.json")).resolve("tsx")).href;
 const MARKER = "Zq7SecretMarkerXv4";
 const LONG = 180_000;
 
@@ -27,7 +27,7 @@ type Run = { code: number | null; stdout: string; stderr: string };
 
 function cli(args: string[], env: Record<string, string> = {}, cwd = repo): Promise<Run> {
   return new Promise((done, failed) => {
-    const child = spawn(process.execPath, ["--import", cwd === repo ? "tsx" : tsxLoader,
+    const child = spawn(process.execPath, ["--import", tsxLoader,
       join(repo, "tools", "sign-opening-report", "cli.ts"), ...args], {
       cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: { ...process.env, ...env }
     });

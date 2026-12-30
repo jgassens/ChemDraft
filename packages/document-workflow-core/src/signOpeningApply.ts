@@ -14,7 +14,7 @@ import {
   nativeRadicalDotFrameAtPoint,
   nativeRadicalPlacementPointForAtom
 } from "@chemdraft/layout-engine";
-import { nativeChargeMarkCenter } from "./electronMarks";
+import { nativeChargeMarkCenter, nativeChargeMarkMaxMagnitude } from "./electronMarks";
 import { nextObjectId } from "./shared";
 import {
   signOpeningDecisions,
@@ -41,6 +41,7 @@ export type SignOpeningReportLine =
   | SignOpeningAtomLine<"uncovered-beside-sign", "UNCOVERED-BESIDE-SIGN">;
 
 const unresolvedReasons = new Set<SignOpeningSignReason>(["RIVAL", "AMOUNT", "MAYBE-FREE", "NO-TAKER", "NO-CANDIDATE"]);
+const maxDrawnRadicals = 3;
 
 function applyToPage(
   document: ChemDraftDocument,
@@ -60,7 +61,7 @@ function applyToPage(
     if (!mark) continue;
     used.add(mark);
     // A recorded opening decision is never decided by distance again.
-    if (mark.atomAssociation === "unresolved") continue;
+    if (mark.atomAssociation !== undefined) continue;
     const index = objects.indexOf(mark);
     if (decision.reason === "ADOPTED" && decision.owner) {
       objects[index] = {
@@ -104,6 +105,23 @@ function applyToPage(
     };
     changed = true;
   };
+  const recordUncovered = (objectId: string, atomId: string, action: { charge?: number; radicals?: number }) => {
+    const molecule = moleculeFor(objectId);
+    const atom = molecule?.atoms.find(candidate => candidate.id === atomId);
+    if (!atom) return;
+    const chargeRecorded = action.charge === undefined || atom.markShareUncovered?.charge === action.charge;
+    const radicalsRecorded = action.radicals === undefined || atom.markShareUncovered?.radicals === action.radicals;
+    if (chargeRecorded && radicalsRecorded) return;
+    replaceAtom(objectId, atomId, current => ({
+      ...current,
+      markShareUncovered: {
+        ...current.markShareUncovered,
+        ...(action.charge !== undefined ? { charge: action.charge } : {}),
+        ...(action.radicals !== undefined ? { radicals: action.radicals } : {})
+      }
+    }));
+    atomLine("uncovered-beside-sign", objectId, atomId, "UNCOVERED-BESIDE-SIGN", action);
+  };
   const addMark = (mark: ElectronMarkObject, objectId: string, atomId: string,
     reason: "DRAW-CHARGE" | "DRAW-RADICAL", action: { charge?: number; radicals?: number }) => {
     objects.push(mark);
@@ -125,39 +143,33 @@ function applyToPage(
         });
         atomLine("converted", decision.objectId, decision.atomId, action.action, action);
       } else if (action.action === "UNCOVERED-BESIDE-SIGN") {
-        const molecule = moleculeFor(decision.objectId);
-        const atom = molecule?.atoms.find(candidate => candidate.id === decision.atomId);
-        if (!atom) continue;
-        const chargeRecorded = action.charge === undefined || atom.markShareUncovered?.charge === action.charge;
-        const radicalsRecorded = action.radicals === undefined || atom.markShareUncovered?.radicals === action.radicals;
-        if (chargeRecorded && radicalsRecorded) continue;
-        replaceAtom(decision.objectId, decision.atomId, current => ({
-          ...current,
-          markShareUncovered: {
-            ...current.markShareUncovered,
-            ...(action.charge !== undefined ? { charge: action.charge } : {}),
-            ...(action.radicals !== undefined ? { radicals: action.radicals } : {})
-          }
-        }));
-        atomLine("uncovered-beside-sign", decision.objectId, decision.atomId, action.action, action);
+        recordUncovered(decision.objectId, decision.atomId, action);
       } else if (action.action === "DRAW-CHARGE" && action.charge !== undefined) {
+        const charge = Math.sign(action.charge) * Math.min(Math.abs(action.charge), nativeChargeMarkMaxMagnitude);
+        const remainder = action.charge - charge;
+        if (remainder !== 0) recordUncovered(decision.objectId, decision.atomId, { charge: remainder });
+        if (charge === 0) continue;
         const molecule = moleculeFor(decision.objectId);
         const point = molecule && nativeChargePlacementPointForAtom(
           molecule, decision.atomId, objects, page.width, page.height, undefined,
-          { charge: action.charge, alreadyCounted: true }
+          { charge, alreadyCounted: true }
         );
         if (!molecule || !point) {
-          throw new Error(`Sign opening could not place charge mark for atom ${decision.atomId} in molecule ${decision.objectId}.`);
+          recordUncovered(decision.objectId, decision.atomId, { charge });
+          continue;
         }
         const { x, y } = electronMarkFrameOnPage(point, page.width, page.height);
         addMark({
           id: nextObjectId(document, "charge", reservedIds), type: "electron-mark", markKind: "charge",
-          charge: action.charge, x, y, width: nativeChargeMarkSizePx, height: nativeChargeMarkSizePx,
+          charge, x, y, width: nativeChargeMarkSizePx, height: nativeChargeMarkSizePx,
           rotation: 0, style: { source: "chemdraft-native-charge" },
           anchor: { kind: "atom", objectId: decision.objectId, atomId: decision.atomId }, atomAssociation: "explicit"
-        }, decision.objectId, decision.atomId, action.action, action);
+        }, decision.objectId, decision.atomId, action.action, { ...action, charge });
       } else if (action.action === "DRAW-RADICAL" && action.radicals !== undefined) {
-        for (let ordinal = 1; ordinal <= action.radicals; ordinal += 1) {
+        const drawCount = Math.min(maxDrawnRadicals, Math.max(0, action.radicals));
+        const remainder = action.radicals - drawCount;
+        if (remainder > 0) recordUncovered(decision.objectId, decision.atomId, { radicals: remainder });
+        for (let ordinal = 1; ordinal <= drawCount; ordinal += 1) {
           const molecule = moleculeFor(decision.objectId)!;
           const atom = molecule.atoms.find(candidate => candidate.id === decision.atomId)!;
           const found = nativeRadicalPlacementPointForAtom(molecule, decision.atomId, objects, page.width, page.height);

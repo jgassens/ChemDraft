@@ -79,12 +79,18 @@ describe("nativeElectronMarkAssignments", () => {
       .toEqual({ objectId: molecule.id, atomId: "oxygen" });
   });
 
-  it("falls back to distance when an explicit anchor references a missing atom", () => {
+  it("floats when an explicit anchor references a missing atom instead of using proximity", () => {
     const { page, molecule, mark } = fixture();
+    const nearby: MoleculeObject = {
+      ...molecule, id: "nearby", atoms: [{ id: "other", element: "N", x: 110, y: 100, formalCharge: 1, markCharge: 1 }],
+      bonds: []
+    };
+    page.objects.push(nearby);
     mark.anchor = { kind: "atom", objectId: molecule.id, atomId: "missing" };
     mark.atomAssociation = "explicit";
-    expect(nativeElectronMarkAssignments(page).anchorByMarkId.get(mark.id))
-      .toEqual({ objectId: molecule.id, atomId: "oxygen" });
+    const result = nativeElectronMarkAssignments(page);
+    expect(result.anchorByMarkId.get(mark.id)).toBeUndefined();
+    expect(result.assignedChargeByAtomKey.get(nativeElectronMarkAtomKey("nearby", "other")) ?? 0).toBe(0);
   });
 
   it("scales legacy capture with the molecule's drawing style", () => {

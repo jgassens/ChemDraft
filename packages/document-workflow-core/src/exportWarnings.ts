@@ -47,10 +47,11 @@ export function nativeDocumentExportWarnings(document: ChemDraftDocument): Expor
     object.type === "molecule" ? nativeMoleculeExportWarnings(object) : []));
   const hasUnassignedSign = document.pages.some(page => page.objects.some(object =>
     object.type === "electron-mark" && object.atomAssociation === "unresolved" ||
-    object.type === "molecule" && object.atoms.some(atom => atom.markShareUncovered !== undefined)));
+    object.type === "molecule" && object.atoms.some(atom =>
+      Object.values(atom.markShareUncovered ?? {}).some(amount => amount !== 0))));
   if (hasUnassignedSign) warnings.push({
     code: "export.unresolved_electron_mark",
-    message: "A charge or radical sign belongs to no atom; the exported chemistry uses the saved charges.",
+    message: "Some charge or radical signs do not match an atom's saved charge; the exported chemistry uses the saved charges.",
     severity: "warning"
   });
   return warnings;
