@@ -571,7 +571,7 @@ import {
   committedElectronMarkAtoms,
   committedNormalForm,
   applyDocumentObjectProjectedPlaneTilt,
-  applyNativeAtomLabelClearTarget,
+  applyNativeAtomLabelClearTarget, atomLabelDeletedStatus,
   applyNativeWarningSuppressionToScope,
   nativeAtomSproutHotkeyTarget,
   applyNativeBondToolStyleTarget,
@@ -1209,7 +1209,7 @@ import {
 import { useWorkshop3dPanel } from "./documentWindow/workshop3d/useWorkshop3dPanel";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
-import { DemoPaletteTitle } from "./webDemo/DemoPaletteTitle";
+import { WebPaletteTitle } from "./WebPaletteTitle";
 import { openWebDemoIssuePage, webDemoAboutText, webDemoKeptDialogWords, webDemoSaveStatus, webDemoStamp, WEB_DEMO_COPY_STATUS } from "./webDemo/text";
 import { webDemoAsksAfterDownload } from "./webDemo/closeAfterDownload";
 import { webDemoMenuBarInvoke } from "./webDemo/menuBarPaste";
@@ -1234,6 +1234,7 @@ import { ObjectLayerContextMenu, PageContextMenu } from "./documentWindow/canvas
 import {
   type DocumentObjectProjectionMatrix, documentObjectSupportsArtTransform, projectArtPoint, textSelectionFrame
 } from "./documentWindow/canvas/objectProjection";
+import { objectShiftRotationHandles, type ObjectShiftRotationHandles } from "./documentWindow/canvas/rotationHandles";
 import { PageInteractionPortal, objectHoverOwner } from "./documentWindow/canvas/pageInteraction";
 import { objectOverlayFragmentsByObjectId, reuseUnchangedFragments } from "./documentWindow/canvas/pageSvgFragments";
 import {
@@ -5760,7 +5761,7 @@ export function MainWindow({
       if (cleared !== currentDocument) {
         commitDocumentChange(cleared, undefined, false, undefined, CHEMISTRY_EDIT);
         setActiveAtomLabelEdit(undefined);
-        setStatus("Deleted atom label");
+        setStatus(atomLabelDeletedStatus(currentDocument, cleared));
         return;
       }
     }
@@ -6575,7 +6576,8 @@ export function MainWindow({
     return gesturePagePreview.page.objects.filter(object => !before.has(object)).map(object => object.id);
   }, [gesturePagePreview, document]);
   const { layer: workshop3dLayer, workshop: workshop3d, standInKey: workshop3dStandIns,
-    unsettledKey: workshop3dUnsettled, gestureEnded: workshop3dGestureEnded } = useWorkshop3d({
+    hiddenDrawingKey: workshop3dHiddenDrawings, unsettledKey: workshop3dUnsettled,
+    gestureEnded: workshop3dGestureEnded } = useWorkshop3d({
     tabId: activeDocumentTabId, document, page: activePage, paper: model3dPaper,
     nativePartObjectId: selectedNativeMoleculePart?.objectId,
     selectToolActive: activeToolState.activeCommandId === "tool.select",
@@ -26119,23 +26121,35 @@ export function MainWindow({
     const selectedIds = resolveGroupedDocumentObjectIds(document.pages[0].objects, document.selection.objectIds);
     const selectedIdSet = new Set(selectedIds);
     const groupSelected = selectedIds.length > 1 && !selectedNativeMoleculePart;
-    const canRevealRotation = Boolean(selectedNativeMoleculePart && nativeTransformableSelectionPart(selectedNativeMoleculePart)) ||
-      document.pages[0].objects.some((object) => {
-        if (!selectedIdSet.has(object.id)) return false;
-        if (object.type === "text") return true;
-        if (object.type === "molecule") return isNativeMoleculeGraph(object);
-        if (!documentObjectSupportsArtTransform(object, directElectronMarkEditing)) return false;
-        if (object.type === "graphic" && (activeToolState.activeCommandId === "tool.art.directEdit" || activeGraphicTransformObjectId !== object.id)) {
-          // Direct path/gradient controls occupy the frame until the object enters transform mode.
-          return !nativeGraphicPathEditPoints(object) && !nativeGraphicPathNodeEditPoints(object) &&
-            !nativeGraphicLinearGradientHandlePoints(object, effectiveArtPaintTarget) &&
-            !nativeGraphicRadialGradientHandlePoints(object, effectiveArtPaintTarget);
-        }
-        return true;
+    const partHostIds = new Set(selectedNativeMoleculeParts.map(part => part.objectId));
+    const hiddenDrawingIds = new Set(workshop3d.layerModels().flatMap(model => model.hidesDrawing ? [model.id] : []));
+    const transformablePart = selectedNativeMoleculePart && nativeTransformableSelectionPart(selectedNativeMoleculePart);
+    let objectRotationHandles: ObjectShiftRotationHandles = "none";
+    if (!groupSelected) document.pages[0].objects.some((object) => {
+      const selectedPart = transformablePart?.objectId === object.id;
+      const wholeObject = selectedIdSet.has(object.id) && !partHostIds.has(object.id);
+      if (!selectedPart && !wholeObject) return false;
+      if (object.type === "molecule" && !isNativeMoleculeGraph(object)) return false;
+      const directControls = wholeObject &&
+        (activeToolState.activeCommandId === "tool.art.directEdit" || activeGraphicTransformObjectId !== object.id);
+      // Direct path/gradient controls occupy the frame until the object enters transform mode.
+      const gradientControls = directControls && (object.type === "graphic" || object.type === "molecule") &&
+        (nativeGraphicLinearGradientHandlePoints(object, effectiveArtPaintTarget) !== undefined ||
+          nativeGraphicRadialGradientHandlePoints(object, effectiveArtPaintTarget) !== undefined);
+      const pathControls = directControls && object.type === "graphic" &&
+        (nativeGraphicPathEditPoints(object) !== undefined || nativeGraphicPathNodeEditPoints(object) !== undefined);
+      const handles = objectShiftRotationHandles(object, {
+        directElectronMarkEditing,
+        frameHidden: hiddenDrawingIds.has(object.id) || Boolean(gradientControls || pathControls),
+        handlesAlreadyVisible: object.type === "graphic" && nativeOrbitalAnchorPoint(object) !== undefined
       });
+      if (handles === "none") return false;
+      objectRotationHandles = handles;
+      return true;
+    });
     const selectionHandles = groupSelected
       ? nativeMoleculeObjectIdsForGroupProjectedPlaneTilt(document.pages[0].objects, selectedIds).length > 1 ? "tilt" : "none"
-      : canRevealRotation ? "rotate" : "none";
+      : objectRotationHandles;
     const markerObject = graphicMarkerDragRef.current
       ? findDocumentObject(graphicMarkerDragRef.current.startDocument, graphicMarkerDragRef.current.objectId)
       : undefined;
@@ -26154,7 +26168,8 @@ export function MainWindow({
       lassoSubtracting: selectionLassoRef.current?.subtracting
     };
     const held = heldHintModifiersRef.current;
-    const inputs = JSON.stringify([context, Boolean(held.shiftKey), Boolean(held.altKey), Boolean(held.metaKey), Boolean(held.ctrlKey)]);
+    const inputs = JSON.stringify([context, Boolean(held.shiftKey), Boolean(held.altKey), Boolean(held.metaKey), Boolean(held.ctrlKey),
+      workshop3dHiddenDrawings]);
     if (inputs !== modifierHintInputsRef.current) {
       modifierHintInputsRef.current = inputs;
       setStatusModifierHint(modifierHint(context, held));
@@ -26420,12 +26435,10 @@ export function MainWindow({
                   onPointerUp={stopWebPaletteDrag}
                   onPointerCancel={stopWebPaletteDrag}
                 >
-                  {WEB_DEMO
-                    ? <DemoPaletteTitle
-                        label={paletteTitle}
-                        onClose={toolset.id === DEFAULT_TOOLSET_ID ? undefined : () => void toggleToolset(toolset.id)}
-                      />
-                    : <span className="palette-title-label" title={paletteTitle}>{paletteTitle}</span>}
+                  <WebPaletteTitle
+                    label={paletteTitle}
+                    onClose={toolset.id === DEFAULT_TOOLSET_ID ? undefined : () => void toggleToolset(toolset.id)}
+                  />
                 </div>
                 {customizingThis ? (
                   <ToolbarCustomizeController
