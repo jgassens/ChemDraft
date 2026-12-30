@@ -1228,6 +1228,8 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     const fixture = distantAttachedElectronMarkFixture({ kind: "charge", charge, radical: true });
     await mount(fixture.document);
     const distant = snapshot(), original = dropMark(distant);
+    // A real window reports the canvas's rectangle, so the pointer's place on the canvas is on record when the tool changes.
+    container.querySelector<HTMLElement>(".canvas-region")!.getBoundingClientRect = page().getBoundingClientRect;
     await act(async () => pointer(page(), "pointermove", fixture.sourceAtom));
     await command(charge > 0 ? "tool.minus" : "tool.plus");
     await act(async () => pointer(page(), "pointerdown", fixture.sourceAtom));

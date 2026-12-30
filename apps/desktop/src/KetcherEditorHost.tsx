@@ -40,20 +40,23 @@ interface KetcherRuntimeModules {
  * Saves the editor's molecule and hands it to `onApply`. The success status is shown only when
  * `onApply` reports the edit applied: a refused edit has already put its reason on the status line,
  * and it must stay there. Returns the save error message, if the save itself failed.
+ *
+ * `successFirst` is for an `onApply` that writes to the same status line (the app's warning about what
+ * a save had to change): the success status is shown before it, so whatever it says is shown last.
  */
 export async function applyKetcherSave(
   adapter: Pick<EditorAdapter, "saveObject">,
   onApply: (result: EditorSaveResult) => boolean,
-  onStatus: (message: string) => void
+  onStatus: (message: string) => void,
+  { successFirst = false }: { successFirst?: boolean } = {}
 ): Promise<string | undefined> {
   try {
     const result = await adapter.saveObject();
-    if (!onApply(result)) return undefined;
-    onStatus(
-      result.warnings.length > 0
-        ? `Applied Ketcher edit with ${result.warnings.length} warning(s)`
-        : "Applied Ketcher molecule edit"
-    );
+    const success = result.warnings.length > 0
+      ? `Applied Ketcher edit with ${result.warnings.length} warning(s)`
+      : "Applied Ketcher molecule edit";
+    if (successFirst) onStatus(success);
+    if (onApply(result) && !successFirst) onStatus(success);
     return undefined;
   } catch (saveError) {
     const message = saveError instanceof Error ? saveError.message : String(saveError);
@@ -145,9 +148,12 @@ export function KetcherEditorHost({
         if (!active) {
           return;
         }
+        // A reload of the molecule already open (after Apply or a canvas edit) is not announced: it
+        // would overwrite what the edit just said.
+        const opened = loadedObjectIdRef.current !== molecule.id;
         loadedObjectIdRef.current = molecule.id;
         setError(null);
-        onStatus(`Loaded ${molecule.id} into Ketcher`);
+        if (opened) onStatus(`Loaded ${molecule.id} into Ketcher`);
       })
       .catch((loadError: unknown) => {
         if (!active) {
@@ -176,7 +182,7 @@ export function KetcherEditorHost({
 
     setBusy(true);
     try {
-      const saveError = await applyKetcherSave(adapter, onApply, onStatus);
+      const saveError = await applyKetcherSave(adapter, onApply, onStatus, { successFirst: true });
       if (saveError !== undefined) setError(saveError);
     } finally {
       setBusy(false);

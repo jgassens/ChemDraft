@@ -218,6 +218,8 @@ export class Workshop3dController {
   readonly snapshot = (): number => this.revision;
   /** Changes when a live view hides or gives back a drawing the record does not: picks are asked again. */
   readonly standInKey = (): string => this.standInIds;
+  /** The exact models whose layer rules hide their drawing's transform frame. */
+  readonly hiddenDrawingKey = (): string => this.layerModels().flatMap(model => model.hidesDrawing ? [model.id] : []).join(" ");
   /** Whether the live model of `id` is not at rest, so that its record is not yet what is on show. */
   readonly unsettled = (id: string): boolean => this.entries.get(id)?.live?.unsettled() === true;
   /** Changes when a live model starts or stops moving: the window asks its menus again. */
@@ -1195,6 +1197,8 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
   workshop: Workshop3dController;
   /** Changes when a live view hides or shows a drawing the record does not: the window filters its picks again. */
   standInKey: string;
+  /** Changes when the layer starts or stops hiding a drawing's transform frame. */
+  hiddenDrawingKey: string;
   /** `Workshop3dController.unsettledKey`: what is enabled for a model at rest is asked again when it changes. */
   unsettledKey: string;
   /** A held gesture ended: what waited for it goes on. */
@@ -1204,6 +1208,7 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
   latest.current = options;
   const controller = useMemo(() => new Workshop3dController(latest.current.createLive), [options.tabId]);
   const standInKey = useSyncExternalStore(controller.subscribe, controller.standInKey, controller.standInKey);
+  const hiddenDrawingKey = useSyncExternalStore(controller.subscribe, controller.hiddenDrawingKey, controller.hiddenDrawingKey);
   const unsettledKey = useSyncExternalStore(controller.subscribe, controller.unsettledKey, controller.unsettledKey);
   const [gesturesEnded, setGesturesEnded] = useState(0);
   const waiting = useRef(controller);
@@ -1265,5 +1270,5 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
   const layer = useMemo(
     () => createElement(Workshop3dLayer, { controller, pageElement: options.pageElement, pxPerUnit: options.pxPerUnit }),
     [controller, options.pageElement, options.pxPerUnit]);
-  return { layer, workshop: controller, standInKey, unsettledKey, gestureEnded };
+  return { layer, workshop: controller, standInKey, hiddenDrawingKey, unsettledKey, gestureEnded };
 }

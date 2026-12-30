@@ -13,6 +13,7 @@ mod clipboard_files;
 mod clipboard_formats;
 mod clipboard_images;
 mod clipboard_limits;
+mod color_picker;
 mod dialog_windows;
 mod document_session;
 mod download_diagnosis;
@@ -2181,6 +2182,7 @@ pub fn run() {
             ocsr_engine::ocsr_engine_uninstall,
             ocsr_engine::ocsr_recognize_image,
             ocsr_engine::ocsr_recognize_cancel,
+            color_picker::pick_screen_color,
             screen_capture::screen_capture_available,
             screen_capture::screen_capture_permission_status,
             screen_capture::request_screen_capture_permission,
