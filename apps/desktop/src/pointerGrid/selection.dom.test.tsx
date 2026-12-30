@@ -3,10 +3,10 @@
  * Selection coverage records for the metal-ligand drawing (see selectionCoverage.ts), compared exactly with
  * `baseline/selection.jsonl`.
  */
-import { afterAll, beforeAll, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { checkBaseline, formatDifferences } from "./baseline";
 import { installGlobals, setClockAdvance, uninstallGlobals } from "./harness";
-import { recordSelectionCoverage, type ClipboardCapture } from "./selectionCoverage";
+import { recordSelectionCoverage, SELECTION_VARIANTS, type ClipboardCapture } from "./selectionCoverage";
 import { SHARD_TIMEOUT_MS } from "./budget";
 
 const capture = vi.hoisted((): ClipboardCapture => ({ writes: [] }));
@@ -34,6 +34,13 @@ afterAll(() => uninstallGlobals(vi));
 
 it("metal-ligand selection coverage matches the baseline", async () => {
   const records = await recordSelectionCoverage(capture);
+  // Cut removes exactly what Delete removes for the same selection (it copies what it copied, never taking more than Delete would).
+  const at = (name: string, measure: string) => records.find(record => record.point === `${name} | ${measure}`)!;
+  for (const variant of SELECTION_VARIANTS) {
+    const cut = at(variant.name, "cut"), deleted = at(variant.name, "delete");
+    expect({ variant: variant.name, deleted: cut.deleted, deletedBonds: cut.deletedBonds })
+      .toEqual({ variant: variant.name, deleted: deleted.deleted, deletedBonds: deleted.deletedBonds });
+  }
   const differences = checkBaseline("selection", records);
   if (differences.length) throw new Error(formatDifferences("selection", differences));
 }, SHARD_TIMEOUT_MS);

@@ -102,6 +102,8 @@ import { useInAppModalUtilitySuspension } from "./useInAppModalUtilitySuspension
 import { Icon } from "./icons";
 import { snapRotationDegrees } from "./rotationSnap";
 import { createRotationSweep } from "./interaction/rotationSweep";
+import { followScrollListener } from "./documentWindow/selection/followScrollListener";
+import { pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer, type PointerTarget } from "./interaction/pointerResolver";
 import { planDisplayPage } from "./plannedDisplayPage";
 import { snapPlacementDegrees } from "./placementSnap";
 import { listenTauriEvent } from "./window-manager/tauriEvents";
@@ -595,11 +597,15 @@ import {
   nativeBondCycleMakesPlain,
   nativeBondEditStatus,
   storedSourceNoticeStatus,
+  storedSourceNotices,
   nativeBondOrderEditStatus,
   nativeBondOrderEditIsDisplayOnly,
   applyNativeMoleculeDeleteTarget,
   nativeAtomHasExplicitLabel,
-  applyNativeMoleculePartDeleteTargets,
+  deleteDocumentSelection,
+  type DocumentSelectionDeleteResult,
+  type DocumentSelectionDeleteTargets,
+  type NativeSelectionDeletePartTarget,
   nativeMoleculePartDeletePatch,
   applyEditorSaveResultWithLabelWarnings,
   editorSaveLabelWarningsStatus,
@@ -763,7 +769,6 @@ import {
   alignSelectedDocumentObjects,
   distributeSelectedDocumentObjects,
   duplicateSelectedDocumentObjects,
-  flipSelectedDocumentObjects,
   groupSelectedDocumentObjects,
   moveDocumentObject,
   moveDocumentObjects,
@@ -776,7 +781,6 @@ import {
   type ChemDraftSelectionClipboardPayload,
   type SelectionBounds,
   rotateDocumentObjectsAroundPoint,
-  rotateSelectedDocumentObjects90,
   scaleDocumentObjectsAroundPoint,
   ungroupSelectedDocumentObjects,
   moveNativeMoleculeParts,
@@ -1330,7 +1334,8 @@ import {
   nativeMoleculeFragmentSelections, nativeMoleculeRingSelectionFromPoint, nativeMoleculeRingSelectionFromPointerTarget,
   nativeMoleculeSelectionDragIntent, nativeMoleculeSelectionHasVisibleTargets, nativeSelectionColorTarget,
   nativeSelectionContextContainsHit, nativeSelectionFromHit, nativeSelectionRenderKey, nativeSelectionWithHitToggled,
-  nativeTransformableSelectionPart, nativeWarningSuppressionScopeForSelection, pruneNativeMoleculePart
+  nativeTransformableSelectionPart, nativeWarningSuppressionScopeForSelection, pruneNativeMoleculePart,
+  companionPartDragTargets, copyAsSelectionDocument, partScopedSelection, partDragCompanions, selectionClipboardContents, selectionDeleteTargets, flipSelection, moleculeIdsFlippedWhole, nativeSelectionCoveredAtomIds, nativeTransformTarget, rotateSelection90, unresolvedSelectionPartRefusal
 } from "./documentWindow/selection/nativeSelectionParts";
 import {
   activeNativeTargetShortcutCommand, hoveredNativeTargetShortcutCommand, nativeDeleteTargetFromSelectionPart,
@@ -1493,9 +1498,53 @@ function copyHoldsPicture(objects: readonly DocumentObject[], pageObjects: reado
   });
   return holds(objects);
 }
-interface ClipboardCutOrigin { tabId: string; documentIdentity: number; source: ChemDraftDocument }
-/** What the delete half of a Cut did. `reported`: the commit already put its refusal on the status line (and again in a microtask). */
-type ClipboardCutDeleteOutcome = { deleted: true } | { deleted: false; status: string; reported?: boolean };
+/**
+ * What a delete of one atom says, named from the atom itself: a labelled atom that goes with its label intact (a bond-less
+ * "Zn", or one removed beside other parts) is named by its element, a bare skeleton carbon is "carbon".
+ */
+function deletedAtomStatus(document: ChemDraftDocument, objectId: string, atomId: string): string {
+  const object = findDocumentObject(document, objectId);
+  const atom = object?.type === "molecule" ? object.atoms.find((candidate) => candidate.id === atomId) : undefined;
+  return `Deleted ${atom && nativeAtomHasExplicitLabel(atom) ? atom.element : "carbon"} atom`;
+}
+/** Whether the hovered atom or bond is the one part the selection holds. */
+function hoverIsLoneSelectedPart(hovered: NativeMoleculeDeleteTarget, parts: readonly NativeSelectionDeletePartTarget[]): boolean {
+  const part = parts.length === 1 ? parts[0]! : undefined;
+  if (!part || part.objectId !== hovered.objectId) return false;
+  return (hovered.kind === "atom" && part.kind === "atom" && part.atomId === hovered.atomId)
+    || (hovered.kind === "bond" && part.kind === "bond" && part.bondId === hovered.bondId);
+}
+
+/**
+ * The commit policy of a selection delete (`deleteDocumentSelection`) by Delete or Cut: the delete's own scope
+ * (`deleteCommitChemistry`), and, where it cleared a lone atom's label, that atom's molecule too (the label is its
+ * chemistry; the structure check alone does not see an explicit C become a skeleton one).
+ */
+function selectionDeleteChemistry(
+  operation: "delete" | "cut", before: ChemDraftDocument, result: DocumentSelectionDeleteResult,
+  targets: DocumentSelectionDeleteTargets
+): CommitChemistryPolicy {
+  const policy = deleteCommitChemistry(operation, before, result.document);
+  const cleared = result.kind === "atom-label" ? targets.partTargets[0]?.objectId : undefined;
+  if (cleared === undefined || policy.kind !== "preserve") return policy;
+  return structureEditChemistry(operation, [...(policy.editedMoleculeIds ?? []), cleared]);
+}
+
+/** Where a Cut began: the tab and document it copied from, the flush base it copied, and the parts selected when it began. */
+interface ClipboardCutOrigin { tabId: string; documentIdentity: number; source: ChemDraftDocument; parts: readonly NativeMoleculeSelectionPart[] }
+/**
+ * What the delete half of a Cut did. `notes`: what the committed edit lost or said (a label's cleared structure, a hidden
+ * structure removed with its group's atoms, a stereo record the edit lost). `reported`: the commit already put its refusal on
+ * the status line (and again in a microtask).
+ */
+type ClipboardCutDeleteOutcome = { deleted: true; notes: readonly string[] } | { deleted: false; status: string; reported?: boolean };
+
+/** Whether the selection now is the one a Cut began with: the same selected objects of the same page, and the same parts. */
+function selectionIsTheCutsOwn(origin: ClipboardCutOrigin, live: ChemDraftDocument, liveParts: readonly NativeMoleculeSelectionPart[]): boolean {
+  return live.selection.pageId === origin.source.selection.pageId
+    && JSON.stringify(live.selection.objectIds) === JSON.stringify(origin.source.selection.objectIds)
+    && JSON.stringify(liveParts) === JSON.stringify(origin.parts);
+}
 /**
  * A copy of a pointerdown, to send again in its place (the one-gesture gate, when ending a stranded gesture removed
  * the element pressed). A PointerEvent where the WebView has one; otherwise a MouseEvent carrying the pointer fields.
@@ -1732,6 +1781,20 @@ function clearTableDraftRecoveryWarnings(report: OpenWarningsReport | undefined)
 }
 const VibeCodeGuideForm = lazy(() => import("./dialogs/VibeCodeGuideForm").then(module => ({ default: module.VibeCodeGuideForm })));
 const StructureTemplatePicker = lazy(() => import("./dialogs/StructureTemplatePicker").then(module => ({ default: module.StructureTemplatePicker })));
+/** How far the parts moved between two documents, in page terms: the drawn shift of the atom that moved most (the others stay or move alike). */
+function partDrawnShift(before: ChemDraftDocument, after: ChemDraftDocument, objectId: string): { x: number; y: number } {
+  const was = findDocumentObject(before, objectId), now = findDocumentObject(after, objectId);
+  let shift = { x: 0, y: 0 };
+  if (was?.type !== "molecule" || now?.type !== "molecule") return shift;
+  for (const atom of was.atoms) {
+    const next = now.atoms.find(candidate => candidate.id === atom.id);
+    if (!next) continue;
+    const from = transformPointForObject(was, atom), to = transformPointForObject(now, next);
+    const moved = { x: to.x - from.x, y: to.y - from.y };
+    if (Math.hypot(moved.x, moved.y) > Math.hypot(shift.x, shift.y)) shift = moved;
+  }
+  return shift;
+}
 /** Starts in the background for the document webview under the existing probe gate. */
 export function startMainWindowPerfProbe(): void {
   perfHook(() => startPerfProbe(CURRENT_BUILD_STAMP));
@@ -1913,6 +1976,12 @@ function textEditTimelineWithCurrentFrame(
   };
 }
 
+/** A press the page's handler hands on to a molecule's: the point it converted and what the resolver named there. */
+interface ForwardedPress {
+  point: { x: number; y: number };
+  resolution: PointerTarget;
+}
+
 /** What was lit at the pointer when a key was pressed: what the pointer hit, and the atom a drawing tool lit by its letters. */
 interface LitNativeHover {
   target?: NativeMoleculeDeleteTarget;
@@ -1946,6 +2015,12 @@ export function MainWindow({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const moleculeTemplateInputRef = useRef<HTMLInputElement>(null);
   const canvasRegionRef = useRef<HTMLElement | null>(null);
+  const followCanvasScroll = useMemo(
+    () => followScrollListener(() => rederiveNativeCanvasHoverRef.current(documentRef.current, undefined)), []);
+  const attachCanvasRegion = useCallback((element: HTMLElement | null) => {
+    canvasRegionRef.current = element;
+    followCanvasScroll(element);
+  }, [followCanvasScroll]);
   const canvasFocusCompositionRef = useRef({ active: false, recentKey: false });
   useEffect(() => {
     // Observe composition anywhere, including editors that stop event propagation.
@@ -3274,6 +3349,11 @@ export function MainWindow({
   // would be a use-before-initialization in the deps array (same reason `invokeCommandRef`
   // exists); the render-body assignment keeps the binding current without a stale closure.
   const rederiveNativeCanvasHoverRef = useRef<(sourceDocument: ChemDraftDocument, aimed?: LitNativeHover) => void>(() => undefined);
+  // The atom a hover key just acted on, while it stays the target (`updateNativeCanvasHover` sets it). It belongs to the
+  // drawing it was set on: another drawing (an edit, undo, redo, a replaced document) never takes it over.
+  const hoverAimRef = useRef<{ aimed: LitNativeHover; document: ChemDraftDocument } | undefined>(undefined);
+  // What the hover was last resolved for by `useLayoutEffect`: a tool or camera change asks the pointer's place again.
+  const hoverResolvedForRef = useRef<{ tool: string; scale: number; translateX: number; translateY: number; identity: number } | undefined>(undefined);
   const [selectedNativeMoleculePartRef] = useState(() => shownRef<NativeMoleculeSelectionPart | undefined>(undefined,
     part => shownPart(part, documentRef.current.pages[0].objects)));
   const displayedGroupSelectionBoundsRef = useRef<SelectionBounds | undefined>(undefined);
@@ -3369,6 +3449,9 @@ export function MainWindow({
   hoveredNativeDeleteTargetRef.current = hoveredNativeDeleteTarget;
   selectedNativeMoleculePartRef.current = selectedNativeMoleculePart;
   selectedNativeMoleculePartsRef.current = selectedNativeMoleculeParts;
+  // The held part of one molecule: a selection over several keeps one per molecule, and the primary is only the last.
+  const selectedPartOfObject = useCallback((objectId: string): NativeMoleculeSelectionPart | undefined =>
+    selectedNativeMoleculePartsRef.current.find(part => part.objectId === objectId), []);
   visibleToolsetIdsRef.current = visibleToolsetIds;
   toolsetRegistryRef.current = toolsetRegistry;
 
@@ -3868,9 +3951,11 @@ export function MainWindow({
     ),
     [shortcutOverrides, shortcutPlatform, toolsetRegistry]
   );
-  const hasSearchableStructure = useMemo(() => structureSearchDocument(
-    document, nativeMoleculeFragmentSelections(selectedNativeMoleculeParts)
-  ) !== undefined, [document, selectedNativeMoleculeParts]);
+  // A part selection is searched as the part, never widened to the molecule or the group a click on it also selected.
+  const hasSearchableStructure = useMemo(() => {
+    const scoped = partScopedSelection(document, selectedNativeMoleculeParts);
+    return structureSearchDocument(scoped.document, scoped.fragments) !== undefined;
+  }, [document, selectedNativeMoleculeParts]);
   const customSwatches = useCustomSwatches();
   const customSwatchActions = useMemo(() => createCustomSwatchActions(customSwatches,
     document.selection.objectIds.length > 0 || selectedNativeMoleculeParts.length > 0 || activeTextEditObjectId !== undefined),
@@ -5702,6 +5787,18 @@ export function MainWindow({
     void setToolbarsMenu(entries, rulersVisible, crosshairsVisible, documentTabs.length > 1).catch(() => undefined);
   }, [crosshairsVisible, documentTabs.length, nativePalette, rulersVisible, toolsetRegistry, visibleToolsetIds]);
 
+  // What selection Delete and Cut remove (`selectionDeleteTargets`), read through the ref (see Delete below). Where the
+  // pointer is on the lone selected bond, the end nearest it is the one a terminal bond takes with it, as the hovered
+  // Delete chooses: Delete and Cut of that bond choose alike.
+  const selectionDeleteTargetsNow = useCallback((document: ChemDraftDocument): DocumentSelectionDeleteTargets => {
+    const targets = selectionDeleteTargets(document, selectedNativeMoleculePartsRef.current);
+    const lone = targets.partTargets.length === 1 ? targets.partTargets[0]! : undefined;
+    const hovered = lone?.kind === "bond" ? hoveredNativeKeyTarget("bond") : undefined;
+    if (lone?.kind !== "bond" || hovered?.kind !== "bond" || !hovered.terminalAtomId
+      || !hoverIsLoneSelectedPart(hovered, targets.partTargets)) return targets;
+    return { ...targets, partTargets: [{ ...lone, terminalAtomId: hovered.terminalAtomId }] };
+  }, [hoveredNativeKeyTarget]);
+
   const deleteHoveredNativeTarget = useCallback(() => {
     const currentDocument = documentRef.current;
     // Arrow mode: Delete removes the arrow under the pointer. Arrow mode is the arrow-editing mode,
@@ -5729,35 +5826,34 @@ export function MainWindow({
       }
     }
 
-    // A lasso fragment selection ("parts") takes precedence over a hovered atom/bond:
-    // delete every selected atom and bond in one step. A non-fragment selected part
-    // (single atom/bond) still routes through the same part-delete path.
-    // Delete EVERY selected native part, across molecules (Phase 7 cross-molecule selection), not
-    // just the primary slot — otherwise selecting a bond on A then Shift-selecting a bond on B and
-    // pressing Delete would remove only B. Ring parts aren't deletable (excluded here). A lasso
-    // "parts" fragment or a genuine multi-molecule selection takes precedence over a hovered
-    // atom/bond; a lone atom/bond part still defers to the hovered target (single-select feel).
-    // Read through the ref, not the captured array. The deps below track only the LAST part's
-    // identity, so the array could shrink — part pruning, a double-click dropping back to one
-    // part — while that element stayed the same, leaving this callback holding the pre-shrink
-    // array. Delete then destroyed a bond the user had just deselected.
-    const selectedDeleteTargets = selectedNativeMoleculePartsRef.current
-      .map((part) => nativeTransformableSelectionPart(part))
-      .filter((part): part is NativeMoleculeTransformableSelectionPart => part !== undefined);
+    // A selection of more than one kind of thing is what Delete removes, never the atom under the pointer: the selected
+    // parts and the objects selected whole go together (`deleteDocumentSelection`, which Cut runs too). That is a lasso
+    // fragment or several parts, and a part together with an object selected whole (a note and an atom). The hover key acts
+    // on the atom or bond lit only when no such selection is held: with nothing selected, with a lone selected atom or bond
+    // (the single-select feel: the key acts on what is lit, and on the selection when the pointer is on it), or with objects
+    // alone selected (a hovered atom is then the one thing the key names).
+    // Delete EVERY selected native part, across molecules (Phase 7 cross-molecule selection), not just the primary slot.
+    // A ring deletes its own atoms and bonds (never the molecule it is on). Read through the ref, not the captured array:
+    // the deps below track only the LAST part's identity, so the array could shrink — part pruning, a double-click dropping
+    // back to one part — while that element stayed the same, leaving this callback holding the pre-shrink array. Delete
+    // then destroyed a bond the user had just deselected.
+    const deleteTargets = selectionDeleteTargetsNow(currentDocument);
+    const selectedDeleteTargets = deleteTargets.partTargets;
+    const wholeObjectIds = deleteTargets.wholeObjectIds;
     const selectionTakesPrecedence = selectedDeleteTargets.length > 1
-      || selectedDeleteTargets.some((part) => part.kind === "parts");
-    const target = selectionTakesPrecedence ? undefined : hoveredNativeKeyTarget();
+      || selectedDeleteTargets.some((part) => part.kind === "parts")
+      || (selectedDeleteTargets.length > 0 && wholeObjectIds.length > 0);
+    const hovered = selectionTakesPrecedence ? undefined : hoveredNativeKeyTarget();
+    // The pointer on the lone selected atom or bond is the selection: it goes by the selection delete, which Cut runs too
+    // (the pointer only picks the end of a terminal bond, `selectionDeleteTargetsNow`), so Delete and Cut agree.
+    const target = hovered && !hoverIsLoneSelectedPart(hovered, selectedDeleteTargets) ? hovered : undefined;
 
-    // Deleting a LABELED atom strips the label first (O, N, CH3, an explicit C…) and reverts it
+    // Deleting a hovered LABELED atom strips the label first (O, N, CH3, an explicit C…) and reverts it
     // to a plain skeleton carbon — the atom itself only goes on the next Delete. Hover and
-    // selection stay put so that second Delete lands without re-aiming.
-    const labelClearTarget = target?.kind === "atom"
-      ? target
-      : !target && selectedDeleteTargets.length === 1 && selectedDeleteTargets[0]!.kind === "atom"
-        ? { objectId: selectedDeleteTargets[0]!.objectId, kind: "atom" as const, atomId: selectedDeleteTargets[0]!.atomId, distanceToPointer: 0 }
-        : undefined;
-    if (labelClearTarget) {
-      const cleared = applyNativeAtomLabelClearTarget(currentDocument, labelClearTarget);
+    // selection stay put so that second Delete lands without re-aiming. A lone selected atom does the
+    // same through the selection delete below.
+    if (target?.kind === "atom") {
+      const cleared = applyNativeAtomLabelClearTarget(currentDocument, target);
       if (cleared !== currentDocument) {
         commitDocumentChange(cleared, undefined, false, undefined, CHEMISTRY_EDIT);
         setActiveAtomLabelEdit(undefined);
@@ -5766,21 +5862,31 @@ export function MainWindow({
       }
     }
 
-    if (!target && selectedDeleteTargets.length > 0) {
-      // One gesture: which marks go with the deleted atoms is decided once, on the starting page.
-      const nextDocument = applyNativeMoleculePartDeleteTargets(currentDocument, selectedDeleteTargets);
-      if (nextDocument === currentDocument) {
-        setStatus("No selected atom, bond, or fragment");
+    if (!target) {
+      // The one selection delete (`deleteDocumentSelection`), which Cut runs as well: the selected parts and the objects
+      // selected whole go together; a lone selected labelled atom loses its label first. Which marks go with the deleted
+      // atoms is decided once, on the starting page.
+      const result = deleteDocumentSelection(currentDocument, deleteTargets);
+      if (result.kind === "none") {
+        setStatus(selectedDeleteTargets.length > 0 ? "No selected atom, bond, or fragment" : "No selected object, atom, or bond");
         return;
       }
-
-      const deletedObjectIds = new Set(selectedDeleteTargets.map((part) => part.objectId));
-      const policy = deleteCommitChemistry("delete", currentDocument, nextDocument);
+      const nextDocument = result.document;
+      const policy = selectionDeleteChemistry("delete", currentDocument, result, deleteTargets);
       const refusal = scopedCommitRefusal(currentDocument, nextDocument, policy);
       if (refusal) { reportChemistryRefusal(refusal); return; }
       if (!commitDocumentChange(nextDocument, undefined, false, undefined, policy)) return;
+      if (result.kind === "atom-label") {
+        setActiveAtomLabelEdit(undefined);
+        setStatus(atomLabelDeletedStatus(currentDocument, nextDocument));
+        return;
+      }
+      const deletedObjectIds = new Set(selectedDeleteTargets.map((part) => part.objectId));
+      // The status says what the delete removed (`result`), not what was selected: a part the part delete refused, or one an
+      // earlier part already took with it, is not a fragment deleted, nor is a selected object that was not removed.
+      const wholeCount = result.removedWholeObjectIds.length;
       toolbarStyleTargetRef.current = undefined;
-      setActiveEditorObjectId((current) => current && deletedObjectIds.has(current) ? undefined : current);
+      setActiveEditorObjectId((current) => current && (deleteTargets.wholeObjectIds.length > 0 || deletedObjectIds.has(current)) ? undefined : current);
       setActiveTextEditObjectId(undefined);
       setActiveAtomLabelEdit(undefined);
       setHoveredNativeAtom(undefined);
@@ -5789,50 +5895,24 @@ export function MainWindow({
       setFreeformNativeBond(undefined);
       setNativeDoubleBondSidePreview(undefined);
       setObjectContextMenu(undefined);
-      const only = selectedDeleteTargets[0]!;
-      setStatus(storedSourceNoticeStatus(currentDocument, nextDocument, selectedDeleteTargets.length > 1
-        ? `Deleted ${selectedDeleteTargets.length} selected fragments`
+      const objectsStatus = wholeCount === 1 ? "1 selected object" : `${wholeCount} selected objects`;
+      if (result.kind === "objects") {
+        setStatus(wholeCount === 1 ? "Deleted selected object" : `Deleted ${objectsStatus}`);
+        return;
+      }
+      const applied = result.appliedPartTargets;
+      const only = applied[0]!;
+      const partsStatus = applied.length > 1
+        ? `Deleted ${applied.length} selected fragments`
         : only.kind === "parts"
           ? "Deleted selected molecule fragment"
-          : only.kind === "atom" ? "Deleted carbon atom"
-          : nativeDeletedBondStatus(currentDocument, only.objectId, only.bondId)));
+          : only.kind === "atom" ? deletedAtomStatus(currentDocument, only.objectId, only.atomId)
+          : nativeDeletedBondStatus(currentDocument, only.objectId, only.bondId, only.terminalAtomId);
+      setStatus(storedSourceNoticeStatus(currentDocument, nextDocument,
+        wholeCount > 0 ? `${partsStatus} and ${objectsStatus}` : partsStatus));
       return;
     }
 
-    if (!target) {
-      const nextDocument = deleteSelectedDocumentObjects(currentDocument);
-      if (nextDocument === currentDocument) {
-        setStatus("No selected object, atom, or bond");
-        return;
-      }
-
-      const deletedCount = currentDocument.selection.objectIds.length;
-      const policy = deleteCommitChemistry("delete", currentDocument, nextDocument);
-      const refusal = scopedCommitRefusal(currentDocument, nextDocument, policy);
-      if (refusal) { reportChemistryRefusal(refusal); return; }
-      if (!commitDocumentChange(nextDocument, undefined, false, undefined, policy)) return;
-      toolbarStyleTargetRef.current = undefined;
-      setActiveEditorObjectId(undefined);
-      setActiveTextEditObjectId(undefined);
-      setActiveAtomLabelEdit(undefined);
-      setHoveredNativeAtom(undefined);
-      setSelectedNativeMoleculePart(undefined);
-      assignHoveredNativeDeleteTarget(undefined);
-      setFreeformNativeBond(undefined);
-      setNativeDoubleBondSidePreview(undefined);
-      setObjectContextMenu(undefined);
-      setStatus(deletedCount === 1 ? "Deleted selected object" : `Deleted ${deletedCount} selected objects`);
-      return;
-    }
-
-    // Name what actually went: a bond-less "Zn" reaches this path with its label intact (the
-    // label-clear step leaves such an atom alone), and "Deleted carbon atom" would be a lie.
-    const deletedAtom = target.kind === "atom"
-      ? currentDocument.pages[0]?.objects
-          .find((object): object is MoleculeObject => object.id === target.objectId && object.type === "molecule")
-          ?.atoms.find((atom) => atom.id === target.atomId)
-      : undefined;
-    const deletedAtomName = deletedAtom && nativeAtomHasExplicitLabel(deletedAtom) ? deletedAtom.element : "carbon";
     const nextDocument = applyNativeMoleculeDeleteTarget(currentDocument, target);
     if (nextDocument === currentDocument) {
       setStatus("No hovered atom or bond");
@@ -5854,9 +5934,10 @@ export function MainWindow({
     setNativeDoubleBondSidePreview(undefined);
     setObjectContextMenu(undefined);
     setStatus(storedSourceNoticeStatus(currentDocument, nextDocument, target.kind === "atom"
-      ? `Deleted ${deletedAtomName} atom`
+      ? deletedAtomStatus(currentDocument, target.objectId, target.atomId)
       : nativeDeletedBondStatus(currentDocument, target.objectId, target.bondId, target.terminalAtomId)));
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, hoveredNativeKeyTarget, reportChemistryRefusal, scopedCommitRefusal, selectedNativeMoleculePart]);
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, hoveredNativeKeyTarget, reportChemistryRefusal, scopedCommitRefusal,
+    selectedNativeMoleculePart, selectionDeleteTargetsNow]);
 
   const eraseDocumentObjectTarget = useCallback((
     object: DocumentObject | undefined,
@@ -8011,6 +8092,18 @@ export function MainWindow({
   }, [replacePresentDocument]);
 
   /**
+   * The selected parts a command acts on. An open atom label editor's own atom is not one: it was selected only so the
+   * editor could open on it, and the command takes the molecule, as it did before commands read selected parts.
+   */
+  const commandSelectionParts = useCallback((): NativeMoleculeSelectionPart[] => {
+    const parts = selectedNativeMoleculePartsRef.current;
+    const edit = activeAtomLabelEditRef.current;
+    const editorsOwn = edit !== undefined && parts.length === 1 && parts[0]?.kind === "atom" &&
+      parts[0].objectId === edit.objectId && parts[0].atomId === edit.atomId;
+    return editorsOwn ? [] : parts;
+  }, []);
+
+  /**
    * The page point under the pointer, or undefined when the pointer has never been over the
    * canvas this session (a paste straight from the menu bar after launch). Paste aims here, the
    * way ChemDraw pastes at the cursor.
@@ -8850,19 +8943,22 @@ export function MainWindow({
   // Where a Cut started: the tab, the document installed there (a tab switch or an Open replaces it), and
   // the flush base it copied from. Read once, before the clipboard write.
   const captureClipboardCutOrigin = useCallback((source: ChemDraftDocument): ClipboardCutOrigin => ({
-    tabId: activeDocumentTabIdRef.current, documentIdentity: documentIdentityRef.current, source
+    tabId: activeDocumentTabIdRef.current, documentIdentity: documentIdentityRef.current, source,
+    parts: selectedNativeMoleculePartsRef.current
   }), []);
 
   // The delete half of a Cut, once its clipboard write succeeded. It deletes only on the tab and document the
   // Cut copied from, and only while the cut objects are as they were copied: a slow clipboard write may outlast
   // a tab switch, and an object with the same id on another tab is never touched. A typed or hover preview is
   // rolled back first, never committed, so the delete starts from the flush base the copy read: one Undo
-  // entry, which restores the drawing as it was before the preview. What it deletes is exactly what the same
-  // delete would have deleted from the drawing the copy read (`cutDeleteFromCopiedDrawing`): a dependent
-  // attached or detached during the write refuses it. A refused or empty commit deletes nothing and says so.
+  // entry, which restores the drawing as it was before the preview. What it deletes is what Delete deletes for
+  // the selection the Cut captured (`deleteTargets`, the one selection delete, `deleteDocumentSelection`), judged
+  // against the drawing the copy read (`cutDeleteFromCopiedDrawing`): a dependent attached or detached during the
+  // write refuses it. It commits under the delete's own scope, as Delete does (`selectionDeleteChemistry`,
+  // `scopedCommitRefusal`). A refused or empty commit deletes nothing and says so.
   const deleteSelectionAfterClipboardCut = useCallback((
     payload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>,
-    wholeObjectIds: readonly string[],
+    deleteTargets: DocumentSelectionDeleteTargets,
     origin: ClipboardCutOrigin
   ): ClipboardCutDeleteOutcome => {
     const refused = (status: string): ClipboardCutDeleteOutcome => ({ deleted: false, status });
@@ -8870,7 +8966,8 @@ export function MainWindow({
     if (activeDocumentTabIdRef.current !== origin.tabId || documentIdentityRef.current !== origin.documentIdentity) {
       return refused(CUT_DOCUMENT_CHANGED_STATUS);
     }
-    const cutObjectIds = new Set([...wholeObjectIds, ...payload.objects.map(object => object.id)]);
+    const cutObjectIds = new Set([...deleteTargets.wholeObjectIds, ...deleteTargets.partTargets.map(part => part.objectId),
+      ...payload.objects.map(object => object.id)]);
     const unchangedIn = (document: ChemDraftDocument) => [...cutObjectIds].every(id => {
       const copied = findDocumentObject(origin.source, id);
       if (!copied) return true;
@@ -8882,15 +8979,20 @@ export function MainWindow({
     // A preview that could not be rolled back is never committed under the delete.
     if (interactionSessions.flushBaseDocument() !== undefined || !unchangedIn(documentRef.current)) return refused(CUT_OBJECTS_CHANGED_STATUS);
     const currentDocument = documentRef.current;
+    const selectionIsOwn = selectionIsTheCutsOwn(origin, currentDocument, selectedNativeMoleculePartsRef.current);
     // Use the selection that produced the successful clipboard write. It may include both
-    // whole objects and fragments, and the user may have changed selection while it was writing.
-    const nextDocument = cutDeleteFromCopiedDrawing(origin.source, currentDocument, payload, wholeObjectIds);
-    if (nextDocument === undefined) return refused(CUT_OBJECTS_CHANGED_STATUS);
+    // whole objects and parts, and the user may have changed selection while it was writing.
+    const result = cutDeleteFromCopiedDrawing(origin.source, currentDocument, deleteTargets);
+    if (result === undefined) return refused(CUT_OBJECTS_CHANGED_STATUS);
+    const nextDocument = result.document;
     if (nextDocument === currentDocument) return refused(CUT_DELETED_NOTHING_STATUS);
+    const policy = selectionDeleteChemistry("cut", currentDocument, result, deleteTargets);
+    const scopedRefusal = scopedCommitRefusal(currentDocument, nextDocument, policy);
+    if (scopedRefusal !== undefined) return refused(`${CUT_DELETED_NOTHING_STATUS}: ${scopedRefusal}`);
     lastReportedCommitRefusalRef.current = undefined;
     let committed: boolean;
     try {
-      committed = commitDocumentChange(nextDocument, undefined, false, undefined, CHEMISTRY_EDIT);
+      committed = commitDocumentChange(nextDocument, undefined, false, undefined, policy);
     } catch (error) {
       // A held press refuses the write whole and puts its own refusal on the status line.
       if (!isHeldPressWriteRefusal(error)) throw error;
@@ -8901,28 +9003,44 @@ export function MainWindow({
       return commitRefusal === undefined ? refused(CUT_DELETED_NOTHING_STATUS)
         : { deleted: false, status: `${CUT_DELETED_NOTHING_STATUS}: ${commitRefusal}`, reported: true };
     }
-    setActiveEditorObjectId(undefined);
+    if (result.kind === "atom-label") {
+      // A lone labelled atom keeps its place and loses its label, as under Delete: the atom stays selected, and so does
+      // the hover, so that the next Delete lands on the atom without re-aiming. The label clear says what it removed.
+      setActiveAtomLabelEdit(undefined);
+      return { deleted: true, notes: [atomLabelDeletedStatus(currentDocument, nextDocument)] };
+    }
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
-    setSelectedNativeMoleculePart(undefined);
     assignHoveredNativeDeleteTarget(undefined);
     setFreeformNativeBond(undefined);
-    return { deleted: true };
-  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, interactionSessions]);
+    // What the committed edit says: a hidden structure removed with its group's atoms (as Delete says it). The stereo
+    // limit of a copied fragment is said once, by the clipboard payload (`selectionClipboardContents`).
+    const notes = storedSourceNotices(currentDocument, nextDocument);
+    // The selection is the Cut's own to clear only while the user has not made another since it began (a slow clipboard
+    // write may outlast a click): a newer selection is never overwritten.
+    if (selectionIsOwn) {
+      setActiveEditorObjectId(undefined);
+      setSelectedNativeMoleculePart(undefined);
+    } else {
+      setActiveEditorObjectId((current) => current !== undefined && !findDocumentObject(nextDocument, current) ? undefined : current);
+    }
+    return { deleted: true, notes };
+  }, [assignHoveredNativeDeleteTarget, commitDocumentChange, interactionSessions, scopedCommitRefusal]);
 
   // A Cut's clipboard write succeeded: delete, then record the paste run and the status. A Cut that deleted
   // nothing records its paste run as a copy's, so the next paste is offset from the surviving original.
   const finishClipboardCut = useCallback((
     payload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>,
-    wholeObjectIds: readonly string[],
+    deleteTargets: DocumentSelectionDeleteTargets,
     origin: ClipboardCutOrigin,
     notices: readonly string[],
     report: (status: string) => void = setStatus
   ) => {
-    const outcome = deleteSelectionAfterClipboardCut(payload, wholeObjectIds, origin);
+    const outcome = deleteSelectionAfterClipboardCut(payload, deleteTargets, origin);
     selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, outcome.deleted ? "cut" : "copy");
-    const status = [outcome.deleted ? "Cut ChemDraft selection" : outcome.status, ...notices].join("; ");
+    const status = [outcome.deleted ? "Cut ChemDraft selection" : outcome.status,
+      ...(outcome.deleted ? outcome.notes : []), ...notices].join("; ");
     report(status);
     // After the refusal's own microtask, which would otherwise put back the refusal alone.
     if (!outcome.deleted && outcome.reported) queueMicrotask(() => report(status));
@@ -8990,15 +9108,13 @@ export function MainWindow({
     // gesture's copy is refused before it gets here).
     const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
     const cutOrigin = captureClipboardCutOrigin(source);
-    const wholeObjectIds = [...source.selection.objectIds];
-    const payload = createSelectionClipboardPayload(
-      source,
-      nativeMoleculeFragmentSelections(selectedNativeMoleculePartsRef.current)
-    );
+    const payload = selectionClipboardContents(source, selectedNativeMoleculePartsRef.current, mode);
     if (!payload) {
       setStatus(mode === "copy" ? "Select objects before copying" : "Select objects before cutting");
       return;
     }
+    // What a Cut removes is what Delete removes for the selection as it is now, captured before the clipboard write.
+    const cutTargets = mode === "cut" ? selectionDeleteTargetsNow(source) : undefined;
     const copyNumber = ++clipboardCopyCountRef.current;
 
     let copy: { items: Parameters<typeof writeClipboardItems>[0]; warnings: string[] } | undefined
@@ -9040,15 +9156,16 @@ export function MainWindow({
     selectionClipboardPayloadRef.current = payload;
     const notices = [...(payload.warnings ?? []), ...(copy?.warnings ?? []), ...clipboardWriteNotices(result)];
 
-    if (mode === "cut") {
-      finishClipboardCut(payload, wholeObjectIds, cutOrigin, notices, report);
+    if (cutTargets) {
+      finishClipboardCut(payload, cutTargets, cutOrigin, notices, report);
       return;
     }
 
     selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, mode);
     // A table copy also holds plain cells other programs can paste, so it keeps the ordinary message.
     setStatus([WEB_DEMO && !copy ? WEB_DEMO_COPY_STATUS : "Copied ChemDraft selection", ...notices].join("; "));
-  }, [captureClipboardCutOrigin, copyPictureSelection, finishClipboardCut, interactionSessions, setTabStatus, shortcutPlatform]);
+  }, [captureClipboardCutOrigin, copyPictureSelection, finishClipboardCut, interactionSessions, selectionDeleteTargetsNow, setTabStatus,
+    shortcutPlatform]);
 
   // The working document as it would be if an open label edit closed now, ignoring any held gesture's
   // preview substitution: what the tab shows, which Save compares against to set the unsaved flag.
@@ -9094,8 +9211,18 @@ export function MainWindow({
 
   const performCopyAs = useCallback(async (commandId: string) => {
     // The flush base, as Save writes it: a held, typed or hover preview is never copied. Open table and
-    // repeat-label drafts are copied as Save writes them; one that fails validation is left out.
-    const current = documentWithPrivateDrafts(interactionSessions.flushBaseDocument() ?? documentRef.current);
+    // repeat-label drafts are copied as Save writes them; one that fails validation is left out. A part selection copies
+    // what it covers, as Copy does: a fragment that cannot be built is refused, never replaced by its whole molecule, and
+    // a fragment that cannot carry what is stored with its molecule says so (`copyAsSelectionDocument`).
+    const scope = copyAsSelectionDocument(
+      documentWithPrivateDrafts(interactionSessions.flushBaseDocument() ?? documentRef.current),
+      commandSelectionParts()
+    );
+    if (scope.refusal !== undefined || scope.document === undefined) {
+      setStatus(scope.refusal ?? "Nothing to copy");
+      return;
+    }
+    const current = scope.document;
     const writeText = async (text: string | undefined, label: string, rawWarnings: readonly string[] = []) => {
       // A warning that carries an engine failure's raw text says so in a plain sentence instead.
       if (!text) {
@@ -9114,7 +9241,7 @@ export function MainWindow({
 
     switch (commandId) {
       case "clipboard.copyAs.smiles": {
-        const warnings: string[] = [];
+        const warnings: string[] = [...scope.warnings];
         try {
           await writeText(await copyAsSmiles(current, warnings), "SMILES", warnings);
         } catch (error) {
@@ -9124,7 +9251,7 @@ export function MainWindow({
         return;
       }
       case "clipboard.copyAs.mol": {
-        const warnings: string[] = [];
+        const warnings: string[] = [...scope.warnings];
         try {
           await writeText(await copyAsMolfile(current, "v3000", warnings), "MOL text", warnings);
         } catch (error) {
@@ -9135,7 +9262,7 @@ export function MainWindow({
         return;
       }
       case "clipboard.copyAs.molV2000": {
-        const warnings: string[] = [];
+        const warnings: string[] = [...scope.warnings];
         try {
           await writeText(await copyAsMolfile(current, "v2000", warnings), "MOL V2000 text", warnings);
         } catch (error) {
@@ -9149,7 +9276,7 @@ export function MainWindow({
         const scoped = copyAsScopedDocument(current);
         const result = exportPhase4Cdxml(scoped);
         const warnings = [...result.warnings, ...await tiltedCdxmlWarnings(documentMolecules(scoped))];
-        await writeText(result.contents, "CDXML text", warnings.map(warning => warning.message));
+        await writeText(result.contents, "CDXML text", [...scope.warnings, ...warnings.map(warning => warning.message)]);
         return;
       }
       case "clipboard.copyAs.svg": {
@@ -9168,7 +9295,7 @@ export function MainWindow({
       case "clipboard.copyAs.inchi":
       case "clipboard.copyAs.inchiKey": {
         const label = commandId === "clipboard.copyAs.inchi" ? "InChI" : "InChI Key";
-        const warnings: string[] = [];
+        const warnings: string[] = [...scope.warnings];
         try {
           const molfile = serializeCopyAsMolfile(current, "v2000", warnings, { coordinateUnits: "raw", flatDrawings: true });
           if (!molfile) {
@@ -13644,8 +13771,8 @@ export function MainWindow({
 
     const currentDocument = documentRef.current;
     const object = findDocumentObject(currentDocument, objectId);
-    const selectedFragmentTarget = object?.type === "molecule" && selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformableSelectionPart(selectedNativeMoleculePart)
+    const selectedFragmentTarget = object?.type === "molecule" && selectedPartOfObject(objectId) !== undefined
+      ? nativeTransformTarget(object, selectedPartOfObject(objectId))
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -13654,7 +13781,7 @@ export function MainWindow({
       object.type !== "molecule"
         ? documentObjectSupportsArtTransform(object, directElectronMarkEditing) && currentDocument.selection.objectIds.includes(objectId)
         : isNativeMoleculeGraph(object) && (
-            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart) ||
+            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId)) ||
             selectedFragmentBounds !== undefined
           )
     );
@@ -13813,15 +13940,18 @@ export function MainWindow({
       if (activeAtomLabelEditRef.current || activeTextEditObjectIdRef.current || tableCellEditRef.current ||
         isArrowNudgeEditorTarget(globalThis.document.activeElement) || isBlockedByModalDialog(globalThis.document.activeElement) ||
         isSnapshotSessionActive()) return;
-      const fragments = nativeMoleculeFragmentSelections(selectedNativeMoleculePartsRef.current);
       const current = documentRef.current;
-      if (!current.selection.objectIds.length && !fragments.length) return;
+      // A part nudges as the part: the molecule and group a click on it also selected stay where they are (`partScopedSelection`).
+      // The UI selection is not rewritten; only the objects selected on their own move whole.
+      const { document: scopedSelection, fragments } = partScopedSelection(current, selectedNativeMoleculePartsRef.current);
+      const wholeObjectIds = scopedSelection.selection.objectIds;
+      if (!wholeObjectIds.length && !fragments.length) return;
       const keys = action.shortcut!.split("+");
       const delta = arrowNudgeOffset(keys.at(-1)!, keys.length > 1)!;
       const burst = arrowNudgeBurstRef.current;
       const now = Date.now();
       const continuesBurst = burst?.history === documentHistoryRef.current && arrowNudgeContinuesBurst(burst.lastPress, now);
-      const { document: transformed, positions } = moveCanvasSelectionWithPositions(current, fragments, delta);
+      const { document: transformed, positions } = moveCanvasSelectionWithPositions(current, fragments, delta, wholeObjectIds);
       const result = resolveElectronMarksInSelectionTransform(current, transformed);
       const moved = result.document;
       if (moved === current) {
@@ -13866,7 +13996,7 @@ export function MainWindow({
         if (Math.abs(y) > Math.abs(dy)) dy = y;
       };
       const fragmentIds = new Set(fragments.map(fragment => fragment.objectId));
-      canvasSelectionMovePairs(current, moved, fragments).forEach(([object, next]) => {
+      canvasSelectionMovePairs(current, moved, fragments, wholeObjectIds).forEach(([object, next]) => {
         if (object.type === "molecule" && next.type === "molecule") {
           if (fragmentIds.has(object.id)) {
             for (const index of positions.get(object.id) ?? []) {
@@ -14383,7 +14513,12 @@ export function MainWindow({
     });
 
     layerActions.forEach((action) => {
-      register(action, () => {
+      // Rotate 90 and Flip act on selected parts too, which a box or lasso selects without selecting their molecule.
+      const actsOnParts = action.id === "layout.rotate90" || action.id === "layout.flipHorizontal" ||
+        action.id === "layout.flipVertical";
+      const spec = actsOnParts && selectedNativeMoleculeParts.length > 0
+        ? { ...action, enabled: true, disabledReason: undefined } : action;
+      register(spec, () => {
         const layoutUndoLabel = (before: ChemDraftDocument, after: ChemDraftDocument) =>
           chargeAssociationUndoLabel(before, after, action.title);
         if (action.id === "arrow.conditions") {
@@ -14452,12 +14587,25 @@ export function MainWindow({
 
         if (action.id === "layout.flipHorizontal" || action.id === "layout.flipVertical") {
           const axis = action.id === "layout.flipHorizontal" ? "horizontal" : "vertical";
-          commitSelectionTransform(current => flipSelectedDocumentObjects(current, axis), "No selected object", "mirror", flipChemistry);
+          // Only a molecule flipped whole is exempt from the stereo read-back: a part mirrored alone can land exactly
+          // where the whole molecule's mirror image would (its pivot on the axis) and still invert a centre.
+          const parts = commandSelectionParts();
+          // A part that names nothing is refused outright: never promoted to its molecule or dropped from the selection.
+          const unresolved = unresolvedSelectionPartRefusal(documentRef.current, parts, "Flip");
+          if (unresolved !== undefined) {
+            setStatus(unresolved);
+            return;
+          }
+          const wholes = moleculeIdsFlippedWhole(documentRef.current, parts);
+          commitSelectionTransform(current => flipSelection(current, parts, axis),
+            "No selected object", "mirror", (operation, marks) => flipChemistry(operation, marks, wholes));
           return;
         }
 
         const alignMode = alignModeForCommandId(action.id);
         if (alignMode) {
+          // Align widens a part selection on purpose: it places whole objects, so a molecule with selected parts
+          // moves as one and its bonds are never stretched.
           commitSelectionTransform(current => alignSelectedDocumentObjects(current, alignMode, null), "Select at least two objects");
           return;
         }
@@ -14473,11 +14621,14 @@ export function MainWindow({
         if (action.id === "layout.rotateMolecule") return rotateSelectedMolecule();
 
         if (action.id === "layout.rotate90") {
-          commitSelectionTransform(rotateSelectedDocumentObjects90, "No selected object", "turn");
+          commitSelectionTransform(current => rotateSelection90(current, commandSelectionParts()),
+            "No selected object", "turn");
           return;
         }
 
         if (action.id === "layout.duplicate") {
+          // Duplicate widens a part selection on purpose: it copies the selected objects whole. Copy and Paste is the
+          // part-scoped copy.
           const warnings: string[] = [];
           // The page-fit commit may call the update twice (checked, then after the typing checkpoint).
           const changed = commitDocumentChangeWithPageFit((current) => { warnings.length = 0; return duplicateSelectedDocumentObjects(current, undefined, warnings); },
@@ -14731,9 +14882,8 @@ export function MainWindow({
         const site = structureSearchSite(action.id);
         if (!site) return;
         try {
-          const opened = await structureSearchController.current!(site, structureSearchDocument(
-            documentRef.current, nativeMoleculeFragmentSelections(selectedNativeMoleculePartsRef.current)
-          ));
+          const scoped = partScopedSelection(documentRef.current, selectedNativeMoleculePartsRef.current);
+          const opened = await structureSearchController.current!(site, structureSearchDocument(scoped.document, scoped.fragments));
           if (opened) setStatus(`Opened ${site === "pubchem" ? "PubChem" : "Reaxys"} search`);
         } catch (error) {
           setStatus(structureSearchErrorStatus(error));
@@ -16876,11 +17026,7 @@ export function MainWindow({
       // The flush base, as copySelectionToClipboard reads it: a typed or hover preview is never copied.
       const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
       const cutOrigin = captureClipboardCutOrigin(source);
-      const wholeObjectIds = [...source.selection.objectIds];
-      const payload = createSelectionClipboardPayload(
-        source,
-        nativeMoleculeFragmentSelections(selectedNativeMoleculePartsRef.current)
-      );
+      const payload = selectionClipboardContents(source, selectedNativeMoleculePartsRef.current, mode);
       if (!payload) {
         // Nothing of ours to copy. Stop the event anyway: letting it reach the WebView's own copy
         // puts the app's page markup on the pasteboard, and the next paste read that back as text
@@ -16906,6 +17052,8 @@ export function MainWindow({
         return false;
       }
 
+      // What a Cut removes is what Delete removes for the selection as it is now.
+      const cutTargets = mode === "cut" ? selectionDeleteTargetsNow(source) : undefined;
       const tableCopy = tableSelectionClipboardItems(payload);
       const didWrite = writeClipboardDataTransfer(event.clipboardData, tableCopy?.items ?? selectionClipboardTextItems(payload));
       if (!didWrite) {
@@ -16916,13 +17064,15 @@ export function MainWindow({
       event.preventDefault();
       newestWrittenCopyRef.current = ++clipboardCopyCountRef.current;
       selectionClipboardPayloadRef.current = payload;
-      if (mode === "cut") {
-        finishClipboardCut(payload, wholeObjectIds, cutOrigin, tableCopy?.warnings ?? []);
+      // What the desktop path says too: a part copied without a record stored with its whole molecule warns of it.
+      const notices = [...(payload.warnings ?? []), ...(tableCopy?.warnings ?? [])];
+      if (cutTargets) {
+        finishClipboardCut(payload, cutTargets, cutOrigin, notices);
         return true;
       }
       selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, mode);
 
-      setStatus([WEB_DEMO && !tableCopy ? WEB_DEMO_COPY_STATUS : "Copied ChemDraft selection", ...(tableCopy?.warnings ?? [])].join("; "));
+      setStatus([WEB_DEMO && !tableCopy ? WEB_DEMO_COPY_STATUS : "Copied ChemDraft selection", ...notices].join("; "));
       return true;
     };
 
@@ -17007,7 +17157,8 @@ export function MainWindow({
       window.removeEventListener("paste", handlePaste);
     };
   }, [applyDetectedClipboardPayload, applySelectionClipboardPayload, applyTableClipboardResult, captureClipboardCutOrigin, captureClipboardPasteAnchor, copySelectionToClipboard,
-    finishClipboardCut, heldGestureRefusesEdits, interactionSessions, pasteClipboard, refusePasteAfterTabChange, refusePasteDuringHeldGesture, shortcutPlatform]);
+    finishClipboardCut, heldGestureRefusesEdits, interactionSessions, pasteClipboard, refusePasteAfterTabChange, refusePasteDuringHeldGesture,
+    selectionDeleteTargetsNow, shortcutPlatform]);
 
   const clearFreehandArtPreview = useCallback(() => {
     if (freehandArtPreviewFrameRef.current !== undefined) {
@@ -17498,12 +17649,11 @@ export function MainWindow({
     }
     projectedPlaneTiltMachineRef.current = initialInteractionState();
     if (!projectedPlaneTiltDrag.spin3dModel) replacePresentDocument(projectedPlaneTiltDrag.startDocument);
-    setSelectedNativeMoleculePart(projectedPlaneTiltDrag.target);
     clearProjectedPlaneTiltDrag();
     setProjectedPlaneTiltReadout(undefined);
     setStatus("3D rotate canceled");
     return true;
-  }, [clearProjectedPlaneTiltDrag, replacePresentDocument, setSelectedNativeMoleculePart]);
+  }, [clearProjectedPlaneTiltDrag, replacePresentDocument]);
 
   // Ends the held gesture whose ref holds `pointerId` as its own cancel route ends it, restoring its start
   // document with no Undo step. The lost-capture guard below and the one-gesture press gate (the next press
@@ -19216,6 +19366,8 @@ export function MainWindow({
     aimed?: LitNativeHover
   ) => {
     hoverPagePointRef.current = point;
+    // A key's aim lasts until something other than the re-resolve after that key's own edit asks again.
+    hoverAimRef.current = aimed ? { aimed, document: sourceDocument } : undefined;
     if (!point) {
       setHoveredNativeAtom(undefined);
       setNativeDoubleBondSidePreview(undefined);
@@ -19250,7 +19402,13 @@ export function MainWindow({
           eventTarget,
           hitToleranceForScale(viewportRef.current.scale)
         );
-    const target = overNonMolecule || workshop3d.takesPoint(point, eventTarget) ? undefined : targetAtPoint();
+    // The selection tools ask the one resolver, which their press asks too; the other tools look up on their own.
+    const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
+    const target = workshop3d.takesPoint(point, eventTarget) ? undefined
+      : resolverFamily ? pointerPart(resolvePointer({
+          document: sourceDocument, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: eventTarget
+        }))
+      : overNonMolecule ? undefined : targetAtPoint();
     // The empty part of a mark's grab area covers no letter: a press there reaches the label, as it does an atom.
     const labelPress = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
       ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target,
@@ -19364,6 +19522,32 @@ export function MainWindow({
     updateNativeCanvasHover(sourceDocument, clientPoint ? pagePointFromClientPoint(clientPoint) : undefined, eventTarget, aimed);
   }, [isSnapshotSessionActive, pagePointFromClientPoint, updateNativeCanvasHover]);
   rederiveNativeCanvasHoverRef.current = rederiveNativeCanvasHoverFromLastPointer;
+
+  // The highlight is what a press would act on, so it is resolved again at the pointer's resting place whenever what it was
+  // resolved on has changed: every tool change, the zoom or scroll, a replaced document, and, for the selection tools, every
+  // committed edit, undo and redo. A layout effect: the new drawing is on screen, so the element under the pointer is the new
+  // one. A key's aim holds only for the drawing that key made (`hoverAimRef`), and never across a tool change. A gesture in
+  // progress keeps its own hover (`rederiveNativeCanvasHoverFromLastPointer`).
+  const hoveredPageObjects = document.pages[0].objects;
+  useLayoutEffect(() => {
+    const tool = activeToolCommandIdRef.current;
+    const resolved = { tool, scale: viewport.scale, translateX: viewport.translateX, translateY: viewport.translateY,
+      identity: documentIdentityRef.current };
+    const before = hoverResolvedForRef.current;
+    hoverResolvedForRef.current = resolved;
+    const toolChanged = before !== undefined && before.tool !== tool;
+    const cameraChanged = before !== undefined && (before.scale !== resolved.scale ||
+      before.translateX !== resolved.translateX || before.translateY !== resolved.translateY);
+    const replaced = before !== undefined && before.identity !== resolved.identity;
+    const kept = hoverAimRef.current;
+    const aimed = !toolChanged && kept?.document === documentRef.current ? kept.aimed : undefined;
+    if (kept && !aimed) hoverAimRef.current = undefined;
+    if (!pointerToolFamily(tool) && !toolChanged && !cameraChanged && !replaced) return;
+    rederiveNativeCanvasHoverRef.current(documentRef.current, aimed);
+  }, [hoveredPageObjects, documentHistory.past, activeToolState.activeCommandId, viewport.scale, viewport.translateX, viewport.translateY]);
+
+  // Scrolling moves the page under a resting pointer as a zoom does: the canvas region's ref callback (`attachCanvasRegion`)
+  // keeps the listener on the element that is mounted, one that mounts again included.
 
   useEffect(() => {
     const clearCanvasHover = () => {
@@ -20869,7 +21053,19 @@ export function MainWindow({
     const molecule = findDocumentObject(drag.startDocument, drag.objectId);
     if (molecule?.type !== "molecule") return moveNativeMoleculeParts(drag.startDocument, drag.target, rawDelta);
     const delta = snapNativeMoleculePartDragDelta(molecule, drag.target, moleculeFrameDelta(molecule, rawDelta));
-    return moveNativeMoleculeParts(drag.startDocument, drag.target, delta, "molecule");
+    const moved = moveNativeMoleculeParts(drag.startDocument, drag.target, delta, "molecule");
+    // The parts of other molecules the selection holds move by what the pressed one did (its snap included), in page terms.
+    const along = partDragCompanions.get(drag) ?? [];
+    if (along.length === 0) return moved;
+    const wanted = moleculeFrameDelta(molecule, delta, true);
+    // The page edge stops each part on its own, so the parts take the least any of them moved: one delta for all, or their spacing changes.
+    const shifts = [partDrawnShift(drag.startDocument, moved, drag.objectId),
+      ...along.map(target => partDrawnShift(drag.startDocument, moveNativeMoleculeParts(drag.startDocument, target, wanted), target.objectId))];
+    const least = (axis: "x" | "y") => shifts.reduce((found, shift) => Math.abs(shift[axis]) < Math.abs(found) ? shift[axis] : found, wanted[axis]);
+    const common = { x: least("x"), y: least("y") };
+    const stopped = Math.hypot(common.x - wanted.x, common.y - wanted.y) > 1e-6;
+    return along.reduce((current, target) => moveNativeMoleculeParts(current, target, stopped ? common : wanted),
+      stopped ? moveNativeMoleculeParts(drag.startDocument, drag.target, common) : moved);
   }, []);
 
   const previewNativePartDrag = useCallback((drag: NativePartDragState, point: ClientPoint) => {
@@ -21424,7 +21620,7 @@ export function MainWindow({
   }, [clearTransientInteractionChrome]);
 
   // Set below, where the object presses are defined.
-  const handleObjectPointerDownRef = useRef<(objectId: string, event: ObjectPointerEvent) => void>(() => undefined);
+  const handleObjectPointerDownRef = useRef<(objectId: string, event: ObjectPointerEvent, forwarded?: ForwardedPress) => void>(() => undefined);
 
   const handlePagePointerDown = useCallback((event: ObjectPointerEvent) => {
     if (event.button !== 0 || event.defaultPrevented) {
@@ -21457,6 +21653,14 @@ export function MainWindow({
       return;
     }
 
+    // The selection tools ask the one resolver, once for this press: a press the page hands on to a molecule's handler
+    // carries this point and answer with it, and the model check below reads the same answer.
+    const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
+    const resolved = resolverFamily && !selectionChromeConsumesPointerTarget(event.target)
+      ? resolvePointer({ document, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: event.target,
+        includeRings: ringInspectorOpen })
+      : undefined;
+
     // A stored 3D model is an object of the page: the Select tool takes it whole, and a tool that edits drawings has
     // nothing to edit where the drawing is hidden. Its drawn shape decides, not its box.
     {
@@ -21472,7 +21676,10 @@ export function MainWindow({
         // A model on top takes the press from a tool that edits drawings: nothing under it is touched.
         const model = storedModelAtPoint(pageObjects, point, modelSlack);
         const tolerance = hitToleranceForScale(viewportRef.current.scale);
-        if (model && !nativeMoleculeCanvasHoverTarget(document, point, undefined, tolerance)) {
+        // A part in front of the model is found by what the tool's own lookup names (a label's letters beyond its atom's
+        // circle are not in the geometric one), so the model's refusal never answers for it.
+        const partInFront = resolved ? pointerPart(resolved) : nativeMoleculeCanvasHoverTarget(document, point, undefined, tolerance);
+        if (model && !partInFront) {
           const covers = pageObjects.slice(0, model.layerIndex).some(object => object.type === "molecule" &&
             !moleculeDrawingHidden(object) && nativeMoleculeHitFromPointerTarget(object, point, undefined, tolerance));
           if (model.hidesDrawing || covers) {
@@ -21483,6 +21690,14 @@ export function MainWindow({
           }
         }
       }
+    }
+
+    // A press on the page can still be on a part: the label letters take no pointer events, and beside a label a
+    // bond's catcher is as short as the line that shows. What the resolver names there is what the hover lit, and the
+    // press goes to that molecule as a press on its catcher does. Everywhere else the page is blank paper.
+    if (resolved && pageCanReachPart(document, resolved)) {
+      handleObjectPointerDownRef.current(resolved.part.objectId, event, { point, resolution: resolved });
+      return;
     }
 
     if (activeToolState.activeKind === "selection") {
@@ -21712,6 +21927,7 @@ export function MainWindow({
     }
   }, [
     toolEditsDrawingsActive,
+    ringInspectorOpen,
     activeChargeToolValue,
     activeMechanismArrowKind,
     startMechanismArrowDrag,
@@ -21864,7 +22080,6 @@ export function MainWindow({
         setActiveTextEditObjectId(undefined);
         setActiveAtomLabelEdit(undefined);
         setHoveredNativeAtom(undefined);
-        setSelectedNativeMoleculePart(projectedPlaneTiltDrag.target);
         setFreeformNativeBond(undefined);
         setNativeDoubleBondSidePreview(undefined);
         assignHoveredNativeDeleteTarget(undefined);
@@ -22319,7 +22534,6 @@ export function MainWindow({
         setProjectedPlaneTiltReadout(undefined);
         setStatus("3D rotate canceled");
       }
-      setSelectedNativeMoleculePart(projectedPlaneTiltDrag.target);
       clearProjectedPlaneTiltDrag(event);
       return;
     }
@@ -22739,7 +22953,6 @@ export function MainWindow({
       if (projectedPlaneTiltDrag.dragging && !projectedPlaneTiltDrag.spin3dModel) {
         replacePresentDocument(projectedPlaneTiltDrag.startDocument);
       }
-      setSelectedNativeMoleculePart(projectedPlaneTiltDrag.target);
       clearProjectedPlaneTiltDrag(event);
       setProjectedPlaneTiltReadout(undefined);
       setStatus("3D rotate canceled");
@@ -22887,14 +23100,15 @@ export function MainWindow({
     assignHoveredNativeDeleteTarget(undefined);
   }, [cancelPendingCanvasContextMenu]);
 
-  const handleObjectPointerDown = useCallback((objectId: string, event: ObjectPointerEvent) => {
+  const handleObjectPointerDown = useCallback((objectId: string, event: ObjectPointerEvent, forwarded?: ForwardedPress) => {
     if (event.button !== 0) {
       return;
     }
 
     setPageContextMenu(undefined);
 
-    const point = pagePointFromPointerEvent(event);
+    // A press the page handed on has been converted and resolved there, for this same event: not again.
+    const point = forwarded?.point ?? pagePointFromPointerEvent(event);
     // Slice 1b: resolve the press by geometry, not by whichever overlapping wrapper the
     // browser happened to deliver the event to. A molecule's rectangular wrapper otherwise
     // swallows a press meant for a molecule beneath it (the rotaxane-overlap bug: hover
@@ -22911,7 +23125,23 @@ export function MainWindow({
     const pressReachesLabels = pressedObject?.type === "molecule" && isNativeMoleculeGraph(pressedObject) || electronGrabArea;
     // What a drawing tool pressed on a label's letters acts on.
     let labelPress: NativeMoleculeDeleteTarget | undefined;
-    if (point && pressReachesLabels) {
+    // The selection tools act on exactly what the one resolver names, which is what their hover lit.
+    const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
+    const resolution = forwarded?.resolution ?? (resolverFamily && point ? resolvePointer({
+      document, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: event.target, objectId,
+      includeRings: ringInspectorOpen
+    }) : undefined);
+    if (resolution) {
+      // A part of another molecule than the one pressed, or a model covering it, takes the press: capture moves too.
+      const taken = resolution.kind === "part" ? resolution.part.objectId
+        : resolution.kind === "object" && resolution.tier === "model" ? resolution.objectId : undefined;
+      if (taken !== undefined && (taken !== objectId || event.currentTarget === pageRef.current)) {
+        objectId = taken;
+        const takenWrapper = [...(pageRef.current?.querySelectorAll("[data-object-id]") ?? [])]
+          .find(element => element.getAttribute("data-object-id") === objectId);
+        if (takenWrapper) captureElement = takenWrapper;
+      }
+    } else if (point && pressReachesLabels) {
       const resolved = nativeMoleculeCanvasHoverTarget(
         document,
         point,
@@ -22958,7 +23188,7 @@ export function MainWindow({
     const electronMarkActive = object?.type === "electron-mark" && (directElectronMarkEditing || object.markKind === "charge");
     // Shown as its 3D model alone: its drawing is not there to pick or edit.
     const drawingHidden = object !== undefined && moleculeDrawingHidden(object);
-    const nativeMoleculeHit = labelPress ?? (object?.type === "molecule" && point && !drawingHidden
+    const nativeMoleculeHit = resolution ? pointerPart(resolution) : labelPress ?? (object?.type === "molecule" && point && !drawingHidden
       ? nativeMoleculeHitFromPointerTarget(
           object,
           point,
@@ -22966,9 +23196,10 @@ export function MainWindow({
           hitToleranceForScale(viewportRef.current.scale)
         )
       : undefined);
-    const nativeMoleculeRingHit = ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit && !drawingHidden
-      ? nativeMoleculeRingSelectionFromPointerTarget(object, event.target, point)
-      : undefined;
+    const nativeMoleculeRingHit = resolution ? (resolution.kind === "ring" ? resolution.ring : undefined)
+      : ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit && !drawingHidden
+        ? nativeMoleculeRingSelectionFromPointerTarget(object, event.target, point)
+        : undefined;
     // A press on the model the page draws (alone, or beside the drawing in Both) takes the molecule as a whole object.
     const modelPress = object?.type === "molecule" && point !== undefined && (drawingHidden ||
       (!nativeMoleculeHit && !nativeMoleculeRingHit &&
@@ -23545,7 +23776,7 @@ export function MainWindow({
         return;
       }
 
-      const dragIntent = nativeMoleculeSelectionDragIntent(document, objectId, selectedNativeMoleculePart, nativeMoleculeHit);
+      const dragIntent = nativeMoleculeSelectionDragIntent(document, objectId, selectedPartOfObject(objectId), nativeMoleculeHit);
       if (dragIntent.kind === "whole-object") {
         event.stopPropagation();
         const groupObjectIds = groupedPointerObjectIds;
@@ -23580,16 +23811,25 @@ export function MainWindow({
         replacePresentDocument(selectedDocument);
         clearTransientInteractionChrome();
         setActiveGraphicTransformObjectId(undefined);
-        setSelectedNativeMoleculePart(dragIntent.target);
-        nativePartDragRef.current = {
+        // A press on a part the selection already holds leaves the selection alone (it may hold parts of other molecules,
+        // which a drag moves with this one); a press on an atom it does not hold selects that atom.
+        const heldPart = selectedPartOfObject(objectId);
+        const pressedHeldPart = heldPart !== undefined && dragIntent.target === heldPart;
+        if (!pressedHeldPart) setSelectedNativeMoleculePart(dragIntent.target);
+        const partDrag: NativePartDragState = {
           pointerId: event.pointerId,
           objectId,
-          target: dragIntent.target,
+          // What moves is what the selection covers; the selection itself stays as picked.
+          target: nativeTransformTarget(object, dragIntent.target) ?? dragIntent.target,
           startDocument: selectedDocument,
           startPoint: point,
           latestPoint: point,
           dragging: false
         };
+        if (pressedHeldPart) {
+          partDragCompanions.set(partDrag, companionPartDragTargets(selectedDocument, selectedNativeMoleculePartsRef.current, objectId));
+        }
+        nativePartDragRef.current = partDrag;
         objectDragMachineRef.current = interactionReducer(initialInteractionState(), { type: "pointerDown", pointerId: event.pointerId, world: point, target: { kind: "object", objectId }, dragKind: "object-move" });
         captureGesturePointer((pageRef.current ?? event.currentTarget), event.pointerId);
         setStatus(dragIntent.target.kind === "atom"
@@ -23920,25 +24160,24 @@ export function MainWindow({
     }) !== "toggle") {
       return false;
     }
-    const selectedPart = selectedNativeMoleculePartRef.current;
-    const target = selectedPart?.objectId === object.id ? nativeTransformableSelectionPart(selectedPart) : undefined;
+    const selectedPart = selectedPartOfObject(object.id);
+    const target = selectedPart ? nativeTransformTarget(object, selectedPart) : undefined;
     const bounds = target ? nativeMoleculePartBounds(object, target) : undefined;
-    if (!bounds) {
+    if (!selectedPart || !bounds) {
       return false;
     }
-    const frame = moleculeTransformFrameForSelection(object, bounds);
+    // The frame as it is drawn: it holds the labels of the covered atoms only (not every label of the molecule).
+    const frame = moleculeTransformFrameForSelection(object, bounds, new Set(nativeSelectionCoveredAtomIds(object, selectedPart)));
     // Only compact fragments whose frame is expanded in both dimensions need this exception.
     // Normal-sized selection handles retain their existing priority, including Shift stretching.
     if (frame.width <= bounds.width || frame.height <= bounds.height) {
       return false;
     }
     const point = pagePointFromPointerEvent(event);
-    const hit = point ? nativeMoleculeCanvasHoverTarget(
-      documentRef.current,
-      point,
-      undefined,
-      hitToleranceForScale(viewportRef.current.scale)
-    ) : undefined;
+    const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
+    const hit = point && resolverFamily ? pointerPart(resolvePointer({
+      document: documentRef.current, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: event.target
+    })) : undefined;
     if (!hit) {
       return false;
     }
@@ -23946,7 +24185,7 @@ export function MainWindow({
     // belongs to the ordinary selection policy; empty-space handles still start transforms.
     handleObjectPointerDown(hit.objectId, event);
     return true;
-  }, [activeToolState.activeKind, handleObjectPointerDown, pagePointFromPointerEvent]);
+  }, [activeToolState.activeCommandId, activeToolState.activeKind, handleObjectPointerDown, pagePointFromPointerEvent]);
 
   const handleObjectRotatePointerDown = useCallback((objectId: string, event: PointerEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -23968,8 +24207,8 @@ export function MainWindow({
       return;
     }
     const point = pagePointFromPointerEvent(event);
-    const selectedFragmentTarget = object?.type === "molecule" && selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformableSelectionPart(selectedNativeMoleculePart)
+    const selectedFragmentTarget = object?.type === "molecule" && selectedPartOfObject(objectId) !== undefined
+      ? nativeTransformTarget(object, selectedPartOfObject(objectId))
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -23978,7 +24217,7 @@ export function MainWindow({
       object?.type === "text" ||
       (object !== undefined && documentObjectSupportsArtTransform(object, directElectronMarkEditing) && (currentDocument.selection.objectIds.includes(objectId) || shiftArrowTarget)) ||
       (object?.type === "molecule" && (
-        isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart) ||
+        isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId)) ||
         selectedFragmentBounds !== undefined
       ));
     if (!object || !point || !canRotateObject) {
@@ -23997,7 +24236,9 @@ export function MainWindow({
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
-    setSelectedNativeMoleculePart(selectedFragmentTarget);
+    // The selection is the user's: a handle press never rewrites it (the part's expanded transform target is
+    // `selectedFragmentTarget`, kept apart). Only a press on a whole object clears the parts.
+    if (!selectedFragmentTarget) setSelectedNativeMoleculePart(undefined);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     assignHoveredNativeDeleteTarget(undefined);
@@ -24070,8 +24311,8 @@ export function MainWindow({
 
     const currentDocument = documentRef.current;
     const object = findDocumentObject(currentDocument, objectId);
-    const selectedFragmentTarget = selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformableSelectionPart(selectedNativeMoleculePart)
+    const selectedFragmentTarget = selectedPartOfObject(objectId) !== undefined
+      ? nativeTransformTarget(object, selectedPartOfObject(objectId))
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24081,7 +24322,7 @@ export function MainWindow({
       object.type !== "molecule"
         ? documentObjectSupportsArtTransform(object, directElectronMarkEditing) && currentDocument.selection.objectIds.includes(objectId)
         : isNativeMoleculeGraph(object) && (
-            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart) ||
+            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId)) ||
             selectedFragmentBounds !== undefined
           )
     );
@@ -24154,8 +24395,8 @@ export function MainWindow({
       return;
     }
     const point = pagePointFromPointerEvent(event);
-    const selectedFragmentTarget = selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformableSelectionPart(selectedNativeMoleculePart)
+    const selectedFragmentTarget = selectedPartOfObject(objectId) !== undefined
+      ? nativeTransformTarget(object, selectedPartOfObject(objectId))
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24167,7 +24408,7 @@ export function MainWindow({
         : isNativeMoleculeGraph(object) &&
           object.atoms.length > 0 &&
           (
-            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart) ||
+            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId)) ||
             selectedFragmentBounds !== undefined
           )
     );
@@ -24188,7 +24429,9 @@ export function MainWindow({
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
-    setSelectedNativeMoleculePart(selectedFragmentTarget);
+    // The selection is the user's: a handle press never rewrites it (the part's expanded transform target is
+    // `selectedFragmentTarget`, kept apart). Only a press on a whole object clears the parts.
+    if (!selectedFragmentTarget) setSelectedNativeMoleculePart(undefined);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     setProjectedPlaneTiltReadout(undefined);
@@ -24279,8 +24522,8 @@ export function MainWindow({
 
     const currentDocument = documentRef.current;
     const object = findDocumentObject(currentDocument, objectId);
-    const selectedFragmentTarget = selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformableSelectionPart(selectedNativeMoleculePart)
+    const selectedFragmentTarget = selectedPartOfObject(objectId) !== undefined
+      ? nativeTransformTarget(object, selectedPartOfObject(objectId))
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24289,7 +24532,7 @@ export function MainWindow({
       object.type !== "molecule"
         ? documentObjectSupportsArtTransform(object, directElectronMarkEditing) && currentDocument.selection.objectIds.includes(objectId)
         : isNativeMoleculeGraph(object) && (
-            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart) ||
+            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId)) ||
             selectedFragmentBounds !== undefined
           )
     );
@@ -24678,7 +24921,7 @@ export function MainWindow({
     // selection keeps dragging, see openObjectResizeInput).
     const secondPressOpensEntry = object !== undefined && (
       object.type === "molecule"
-        ? isNativeMoleculeGraph(object) && isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart)
+        ? isNativeMoleculeGraph(object) && isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId))
         : documentObjectSupportsArtTransform(object, directElectronMarkEditing)
     );
     if (secondPressOpensEntry && isTransformHandleSecondPress(objectId, `resize-${corner}`, event)) {
@@ -24686,8 +24929,8 @@ export function MainWindow({
       return;
     }
     const point = pagePointFromPointerEvent(event);
-    const selectedFragmentTarget = selectedNativeMoleculePart?.objectId === objectId
-      ? nativeTransformableSelectionPart(selectedNativeMoleculePart)
+    const selectedFragmentTarget = selectedPartOfObject(objectId) !== undefined
+      ? nativeTransformTarget(object, selectedPartOfObject(objectId))
       : undefined;
     const selectedFragmentBounds = object?.type === "molecule" && selectedFragmentTarget
       ? nativeMoleculePartBounds(object, selectedFragmentTarget)
@@ -24697,7 +24940,7 @@ export function MainWindow({
         ? documentObjectSupportsArtTransform(object, directElectronMarkEditing) && (currentDocument.selection.objectIds.includes(objectId) || shiftArrowTarget)
         : object.atoms.length > 0 &&
           (
-            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedNativeMoleculePart) ||
+            isWholeNativeMoleculeSelected(currentDocument, objectId, selectedPartOfObject(objectId)) ||
             selectedFragmentBounds !== undefined
           )
     );
@@ -24717,7 +24960,9 @@ export function MainWindow({
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
-    setSelectedNativeMoleculePart(selectedFragmentTarget);
+    // The selection is the user's: a handle press never rewrites it (the part's expanded transform target is
+    // `selectedFragmentTarget`, kept apart). Only a press on a whole object clears the parts.
+    if (!selectedFragmentTarget) setSelectedNativeMoleculePart(undefined);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     assignHoveredNativeDeleteTarget(undefined);
@@ -26547,7 +26792,7 @@ export function MainWindow({
         </div>
         <div className="document-viewport">
         <section
-          ref={canvasRegionRef}
+          ref={attachCanvasRegion}
           tabIndex={-1}
           className={["canvas-region", rulersVisible ? "rulers-visible" : ""].filter(Boolean).join(" ")}
           aria-label="Document workspace"

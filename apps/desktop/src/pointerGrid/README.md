@@ -1,6 +1,6 @@
 # Pointer grid
 
-A tests-only harness. It records, for nine small drawings, what the canvas does with the pointer: which part
+A tests-only harness. It records, for ten small drawings, what the canvas does with the pointer: which part
 lights up when the pointer is over a point, and which part every canvas tool acts on when it is pressed there. The
 answers are checked in as an exact baseline.
 
@@ -25,13 +25,25 @@ Besides the answers each record holds the **event surface** the pointer reaches 
 `arrow-shaft`, `arrow-shaft-cap`, `arrow-head`, `page`), the text, arrow or mark in front, the joint at a visible part,
 and, when a press made something new or did nothing, the reason the app's status line gave.
 
-Points are *targeted* (atom centres, bond middles and visible pieces, every label run, digit and sign, just inside and
+Points are *targeted* (atom centres, bond middles and visible pieces, the middle stroke of a hashed bond, every label run, digit and sign, just inside and
 just outside each label box and bond catcher, half way between close bonds of two molecules, ring interiors, the grab
 area of a mark, the head and catcher of an arrow, text centres, blank paper) and a regular *grid* of 10 px. Every tool
 presses every targeted point. The first tool of each family hovers the whole grid and presses it, except the first tool of the art
 family, which hovers the whole grid but does not press it (art tools draw new art and act on no molecule part). The
 other tools hover a quarter of the grid, each from its own offset, and press none of it. Points where jsdom cannot tell what a browser hits (the edge of a text's glyph
 cells) are listed beside the points as *unobservable*, never answered.
+
+**What the window asks the page about.** While an event runs, the harness answers `document.elementFromPoint` from the plan
+of the picture on screen. After a press or a commit that added objects (a text, an arrow, a symbol) the answer is the plan of
+the picture *with* them, so a new foreground object takes the pointer as it does in a browser; only where the plan model
+cannot name something that was added is the picture without it answered, and the reason is kept in `window.unnamedAdded`.
+That is a silent approximation, so the harness **fails** the recording at the next event (naming the objects and why), except
+for the objects catalogued in `UNMODELLED_PICTURES` (an electron-pushing arrow, a bracket, a new text that is not one plain line of Arial, a circle, ellipse, curve or rotated art shape, a rotated charge mark: the plan
+model has no name for them). The record of a press that added one carries `pictureUnmodelled`, the reason, in the baseline, and says
+the rest of that press (and its restore) was answered from the picture without the object. Any other object the model cannot
+name, or a catalogued type refused for another reason, fails (`unnamedAdded.dom.test.tsx` pins this). A label's depth-cue scale is part of
+the plan (`translate(x y) scale(k)` about its anchor). Every recorder sets its window up inside its `try`, so a mount that
+fails part way is unmounted (`setupCleanup.dom.test.tsx`).
 
 The records are in `baseline/`, one file per drawing and half of the tools (`grid-<drawing>-<part>of2.jsonl`), the ring
 pass with the ring inspector open (`rings-…`), the after-change run (`after-change.jsonl`) and the selection coverage of
@@ -42,6 +54,23 @@ for every difference, a disagreement that disappears included.
 a moved molecule, a bond order change, and Undo and Redo of each). HOVER and PRESS are compared with FRESH on the new
 picture. The points of interest are found on independent copies of the before and after pictures with ids of their own,
 so nothing they ask layout-engine for is kept under an id the mounted window uses too.
+
+A point of a case may be marked `takesNothing`: blank paper on the edited picture, where Select and the Eraser must light and act on
+nothing (the edit and its redo; the undo shows the old picture). The recorder fails when they do, so that rewriting the baseline
+cannot bless a part taken where nothing of it shows. Two cases carry it: "lengthen label to cover a bond" on `exposed-bond`
+("covered bond, now blank": a relabel makes a label cover most of a bond, and the blank paper beside what shows of it takes
+nothing), and "shrink a large label on a short bond" on `large-label-stub` ("blank off the stub"). The same drawing, `large-label-stub`
+(a C-C-O-C chain at label font size 20, the carbons bare corners), is also in the full grid, where the middle of each painted
+stub of a bond between a bare corner and the large label is the bond's for the four selection tools.
+
+**Zoomed cases.** An after-change case may set `zoom` (2, 3 or 4; the grid itself is recorded at zoom 1 only). The window is mounted, then
+zoomed with the app's own zoom commands, the page's bounding box following the camera about a page point (`MountedWindow.mount(...,
+{ zoom, zoomAbout })`), every event carries the client point of the page point, the bond catchers are `1 / zoom` as wide in page units
+(they are non-scaling 20 px strokes), and FRESH asks the resolver at the camera's scale. Only molecules are modelled at a zoom, so a zoomed
+case leaves out the tools whose press adds an electron mark or an electron-pushing arrow (`tool.plus`, `tool.mechanismArrow`). Two cases
+are zoomed, both at 300 %: "relabel a short bond's end to OH at 300%" (the drawing `short-label-bond`, which only the after-change run
+edits: a bare C-C-C zigzag whose last carbon becomes a normal-size OH) and "shrink a large label on a short bond at 300%" (the
+`large-label-stub` case again).
 
 ## How the answers are judged
 
@@ -117,9 +146,9 @@ keeps the harness itself honest; it does not replace the full grid.
 
 ## Files
 
-- `drawings.ts`: the nine drawings. `tools.ts`: the covered tools and the sampling. `points.ts`: the points.
+- `drawings.ts`: the ten drawings. `tools.ts`: the covered tools and the sampling. `points.ts`: the points.
 - `planParts.ts`: the plan model (catcher, event surface, visible part). `independent.ts`: independent copies.
 - `harness.ts`: drives a mounted `MainWindow` with real DOM events. `gridRun.ts`, `afterChange.ts`,
-  `selectionCoverage.ts`: the recordings. `outcomes.ts`: the rules. `baseline.ts`: records, summary, comparison.
+  `selectionCoverage.ts`: the recordings. `rotateHandle.ts`: where the rotate-handle drag starts and ends. `outcomes.ts`: the rules. `baseline.ts`: records, summary, comparison.
 - `fastCase.ts`, `fast.dom.test.tsx`: the fast case. `grid.*`, `rings.*`, `afterChange.dom`, `selection.dom`: the shards.
 - `budget.ts`, `budgetReporter.ts`: the time and memory limits of the full run.

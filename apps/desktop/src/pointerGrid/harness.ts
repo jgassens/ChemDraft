@@ -8,13 +8,16 @@
  * n-th of its kind within its molecule's wrapper, as the DOM keeps the plan's order) and dispatches there with the
  * point's client coordinates. Pointer capture, which jsdom lacks too, is kept as a browser keeps it: while an element
  * holds the pointer, its moves and its release go to that element. The page is mapped 1:1 to client pixels (its
- * bounding box is pinned to 0,0 792x612 at zoom 1), so page points and client points are the same numbers.
+ * bounding box is pinned to 0,0 792x612 at zoom 1), so page points and client points are the same numbers. A window mounted
+ * zoomed (`mount(..., { zoom })`: 2, 3 or 4, molecules only) pins the box to the camera's zoom about a page point instead, and
+ * every event carries the client point of the page point (`clientOf`); the bond catchers are `1 / zoom` as wide in page units.
  *
  * HOVER is read from the rendered DOM: the `data-delete-hover-*` attributes the canvas draws its hover highlight from
  * (`DocumentObjectView`, fed by `highlightedNativeTarget`). PRESS is read from what the press did: the document change
  * it made (atoms and bonds added, changed or removed, objects added or removed), else the atom whose label editor it
  * opened, else the selection it left. FRESH is the highlight the app's own resolvers and its own rule give for the
- * point with no kept state, on a newly built copy of the document (`independent.ts`).
+ * point with no kept state, on a newly built copy of the document (`independent.ts`): the one pointer resolver for the
+ * tools it serves (`interaction/pointerResolver.ts`), else each tool's own lookups.
  *
  * How a press is named where the document change alone would mislead:
  * - The Eraser drops a carbon left without a bond, so erasing a terminal bond and erasing its end atom leave the same
@@ -27,8 +30,9 @@
  * - An electron-pushing arrow does nothing on a click. Its press is followed by a drag to a fixed atom, and the answer is
  *   the end the arrow starts from. A press the tool refuses to start from is "none".
  *
- * `document.elementFromPoint`, which jsdom lacks and the app asks after Undo and Redo, is answered the same way as the
- * dispatch: from the plan of the picture on screen when the event began (React has not drawn the new one yet).
+ * `document.elementFromPoint`, which jsdom lacks and the app asks after an edit, Undo and Redo, is answered the same way
+ * as the dispatch: from the plan of the picture on screen. While an event is handled that is the picture it began on
+ * until the page has been redrawn (React has not drawn the new one yet), and the new document's from then on.
  */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -41,6 +45,7 @@ import { nativeBondStyleForToolCommand, nativeLabelPressTarget } from "../docume
 import { nativeTemplateForToolCommand } from "../ringTemplates";
 import { canonicalCommandId } from "../renamedCommands";
 import { hitToleranceForScale, nativeMoleculeCanvasHoverTarget, nativeMoleculeTemplateHoverTarget } from "../interaction/hitTest";
+import { pointerPart, pointerToolFamily, resolvePointer } from "../interaction/pointerResolver";
 import { saveKeybindingSettings } from "../keybindingSettings";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT } from "../window-manager";
@@ -56,6 +61,31 @@ const POINTER_ID = 7;
 
 export type AnswerName = string;
 
+/**
+ * The objects a press adds that the plan model cannot name, each with the refusal it gives and the reason written on the
+ * record of that press (`pictureUnmodelled`), so the baseline says the picture after the press was not modelled. Anything
+ * else the model cannot name fails the recording.
+ */
+export const UNMODELLED_PICTURES: ReadonlyArray<{ type: string; refusal: RegExp; reason: string }> = [
+  { type: "mechanism-arrow", refusal: /object type mechanism-arrow is not modelled by the namer/,
+    reason: "the electron-pushing arrow the press adds is not modelled by the plan model: after it was placed, elementFromPoint answered the picture without it" },
+  { type: "bracket", refusal: /object type bracket is not modelled by the namer/,
+    reason: "the bracket the press adds is not modelled by the plan model: after it was placed, elementFromPoint answered the picture without it" },
+  { type: "text", refusal: /text \S+ is not one plain line of Arial letters; not modelled/,
+    reason: "the new text the press adds (empty, or not one plain line of Arial letters) is not modelled by the plan model: after it was placed, elementFromPoint answered the picture without it" },
+  { type: "graphic", refusal: /graphic \S+ has no path; not modelled|path command "[A-Za-z]" is not modelled|object \S+ is rotated; not modelled/,
+    reason: "the art shape the press adds (a circle, ellipse, rounded rectangle, arc, curve or rotated shape) is not modelled by the plan model: after it was placed, elementFromPoint answered the picture without it" },
+  { type: "electron-mark", refusal: /object \S+ is rotated; not modelled/,
+    reason: "the rotated charge mark the press adds is not modelled by the plan model: after it was placed, elementFromPoint answered the picture without it" }
+];
+
+/** The reason a picture holding these added objects, refused with `message`, is excused: every added type is catalogued. */
+export function excusedUnmodelledPicture(types: readonly string[], message: string): string | undefined {
+  const entries = types.map(type => UNMODELLED_PICTURES.find(entry => entry.type === type && entry.refusal.test(message)));
+  return entries.length > 0 && entries.every(entry => entry !== undefined)
+    ? [...new Set(entries.map(entry => entry!.reason))].sort().join("; ") : undefined;
+}
+
 export interface PressResult {
   /** What the press acted on, by part name, sorted and comma-joined; "none" when it acted on nothing. */
   press: AnswerName;
@@ -63,6 +93,8 @@ export interface PressResult {
   restore: "clean" | "undo" | "escape" | "remount";
   /** The reason the app's own status line gave for not acting (see `refusalReason`), read before the window was restored. */
   refusal?: string;
+  /** Set when what the press added could not be named by the plan model and is catalogued as so (`UNMODELLED_PICTURES`): the reason. */
+  pictureUnmodelled?: string;
 }
 
 /**
@@ -180,13 +212,19 @@ export class MountedWindow {
   private planCache = new WeakMap<ChemDraftDocument, Map<boolean, PlanModel>>();
   private freshCopies = new WeakMap<ChemDraftDocument, IndependentCopy>();
   private ringInspector = false;
+  /** The camera's zoom (1 unless the window was mounted zoomed) and the page point it is anchored on: the page's bounding box is
+   * `anchor * (1 - zoom)` plus the page's size times `zoom`, so the anchor stays where it was (a zoom about the pointer). */
+  zoom = 1;
+  private zoomAbout: Point = { x: 0, y: 0 };
   /** How often the window had to be mounted again to get the drawing back. */
   remounts = 0;
 
-  async mount(document: ChemDraftDocument, tool: string, options: { ringInspector?: boolean } = {}) {
+  async mount(document: ChemDraftDocument, tool: string, options: { ringInspector?: boolean; zoom?: number; zoomAbout?: Point } = {}) {
     this.original = document;
     this.tool = tool;
     this.ringInspector = options.ringInspector ?? false;
+    this.zoom = options.zoom ?? 1;
+    this.zoomAbout = options.zoomAbout ?? { x: 0, y: 0 };
     resetCaptures();
     this.container = globalThis.document.createElement("div");
     globalThis.document.body.append(this.container);
@@ -205,6 +243,11 @@ export class MountedWindow {
     }
     const scale = (this.snapshot().viewport as { scale?: number }).scale;
     if (scale !== 1) throw new Error(`pointer-grid: expected zoom 1, got ${String(scale)}`);
+    if (this.zoom !== 1) await this.zoomTo(this.zoom);
+    // Tells `shownElementAt` when the page has been drawn again since an event began.
+    this.redraws = new MutationObserver(() => { this.redrawn = true; });
+    this.mountedIds = new Set(this.document().pages[0]!.objects.map((object) => object.id));
+    this.redraws.observe(this.page(), { subtree: true, childList: true, attributes: true, characterData: true });
     if (this.snapshot().activeToolCommandId !== canonicalCommandId(tool)) await this.useTool(tool);
     mountedWindow = this;
     if (this.ringInspector) {
@@ -215,10 +258,35 @@ export class MountedWindow {
 
   async unmount() {
     if (mountedWindow === this) mountedWindow = undefined;
-    await act(async () => this.root.unmount());
-    this.container.remove();
+    // A mount that failed part way may have made neither.
+    await act(async () => this.root?.unmount());
+    this.container?.remove();
     resetCaptures();
     delete window.__CHEMDRAFT_AGENT__;
+  }
+
+  /** The camera at `zoom` (the document zoom steps are 100, 200, 300 and 400 percent), the page's box following it. */
+  private async zoomTo(zoom: number) {
+    const scale = () => (this.snapshot().viewport as { scale: number }).scale;
+    this.page().getBoundingClientRect = () => {
+      const s = scale(), left = this.zoomAbout.x * (1 - s), top = this.zoomAbout.y * (1 - s);
+      return { x: left, y: top, left, top, width: PAGE_RECT.width * s, height: PAGE_RECT.height * s, right: left + PAGE_RECT.width * s,
+        bottom: top + PAGE_RECT.height * s, toJSON: () => ({}) } as DOMRect;
+    };
+    // Presets to 200 or 400 %, the step command in between (a 300 % step follows the 200 % one).
+    await this.command(zoom === 3 ? "view.zoomPercent.200" : `view.zoomPercent.${Math.round(zoom * 100)}`);
+    if (zoom === 3) await this.command("view.zoomIn");
+    if (Math.abs(scale() - zoom) > 1e-9) throw new Error(`pointer-grid: wanted zoom ${zoom}, the window is at ${scale()}`);
+  }
+
+  /** A page point as the client point the browser reports for it at the camera's zoom (the page's box is `zoomAbout`-anchored). */
+  clientOf(point: Point): Point {
+    return { x: this.zoomAbout.x * (1 - this.zoom) + point.x * this.zoom, y: this.zoomAbout.y * (1 - this.zoom) + point.y * this.zoom };
+  }
+
+  /** The page point of a client point (the inverse of `clientOf`). */
+  pageOf(client: Point): Point {
+    return { x: (client.x - this.zoomAbout.x * (1 - this.zoom)) / this.zoom, y: (client.y - this.zoomAbout.y * (1 - this.zoom)) / this.zoom };
   }
 
   async remount() {
@@ -229,7 +297,7 @@ export class MountedWindow {
   /** A new window on the drawing as it was first mounted (a restore that needs one is counted: `remount`). */
   async renew() {
     await this.unmount();
-    await this.mount(this.original, this.tool, { ringInspector: this.ringInspector });
+    await this.mount(this.original, this.tool, { ringInspector: this.ringInspector, zoom: this.zoom, zoomAbout: this.zoomAbout });
   }
 
   snapshot() {
@@ -250,6 +318,39 @@ export class MountedWindow {
     window.addEventListener("error", note);
     try { await act(async () => { send(); tellLostCaptures(); }); } finally { window.removeEventListener("error", note); }
     if (thrown) throw thrown.error ?? new Error(`pointer-grid: an event listener threw: ${thrown.message}`);
+    this.failOnUnnamedAdded();
+  }
+
+  /** What the namer could not name, by object types and its refusal, beside `unnamedAdded`'s text. */
+  private unnamed: Array<{ types: string[]; message: string }> = [];
+  private excused = new Set<string>();
+
+  /** The reason to record, once, for the press just made if what it added could not be named but is catalogued
+   * (`UNMODELLED_PICTURES`); and the end of that press's account. */
+  takeUnnamedAdded(): string | undefined {
+    const reason = this.excused.size > 0 ? [...this.excused].sort().join("; ") : undefined;
+    this.excused.clear();
+    this.unnamedAdded = [];
+    this.unnamed = [];
+    return reason;
+  }
+
+  /** `elementFromPoint` answers the picture without an object the plan model could not name: a silent approximation, so the
+   * recording fails (naming the object and why), unless the object is catalogued as unmodelled (`UNMODELLED_PICTURES`), in
+   * which case the press's record carries the reason. */
+  private failOnUnnamedAdded() {
+    if (this.unnamed.length === 0) return;
+    const reasons = this.unnamed.map(entry => excusedUnmodelledPicture(entry.types, entry.message));
+    if (reasons.every(reason => reason !== undefined)) {
+      for (const reason of reasons) this.excused.add(reason!);
+      this.unnamed = [];
+      this.unnamedAdded = [];
+      return;
+    }
+    const text = this.unnamedAdded.join("; ");
+    this.unnamedAdded = [];
+    this.unnamed = [];
+    throw new Error(`pointer-grid: the plan model could not name what a press added, so elementFromPoint answered the picture without it (${text}). Model it, or add it to UNMODELLED_PICTURES with a reason.`);
   }
 
   /** A command as the native menu delivers it (the agent bridge's own command waits two animation frames). */
@@ -279,7 +380,7 @@ export class MountedWindow {
   }
 
   private buildModel(document: ChemDraftDocument, ringsLive: boolean): PlanModel {
-    const model = independentPlanModel(document, { ringCatchersLive: ringsLive });
+    const model = independentPlanModel(document, { ringCatchersLive: ringsLive, scale: this.zoom });
     const byRings = this.planCache.get(document) ?? new Map<boolean, PlanModel>();
     this.planCache.set(document, byRings.set(ringsLive, model));
     return model;
@@ -334,21 +435,52 @@ export class MountedWindow {
   private shown: { document: ChemDraftDocument; ringsLive: boolean } | undefined;
 
   /** Notes the picture on screen as an event begins, for `document.elementFromPoint`. */
-  private noteShown() { this.shown = { document: this.document(), ringsLive: this.ringCatchersLive() }; }
+  private noteShown() {
+    this.shown = { document: this.document(), ringsLive: this.ringCatchersLive() };
+    this.redraws?.takeRecords();
+    this.redrawn = false;
+  }
 
-  /** What `document.elementFromPoint` answers while an event is handled: the picture it began on. */
-  shownElementAt(point: Point): Element {
+  private mountedIds: ReadonlySet<string> = new Set();
+  private redraws: MutationObserver | undefined;
+  private redrawn = false;
+
+  /** What `document.elementFromPoint` answers: the picture the event began on until the page is drawn again, then the
+   * document's own. */
+  shownElementAt(client: Point): Element {
+    const point = this.pageOf(client);
     if (!this.shown) throw new Error("pointer-grid: elementFromPoint asked outside an event");
-    const { document, ringsLive } = this.shown;
-    const model = this.planCache.get(document)?.get(ringsLive) ?? this.buildModel(document, ringsLive);
-    return this.element(model.plan(point).target);
+    if (this.redraws?.takeRecords().length) this.redrawn = true;
+    const { document, ringsLive } = this.redrawn ? { document: this.document(), ringsLive: this.ringCatchersLive() } : this.shown;
+    // The picture as it is, what presses added included: a foreground object a press just made is under the pointer too.
+    // Only where the namer cannot model what was added is the picture without it answered (and the reason kept).
+    const model = this.planCache.get(document)?.get(ringsLive) ?? this.tryModel(document, ringsLive);
+    if (model) return this.element(model.plan(point).target);
+    const namable = withoutAdded(document, this.mountedIds);
+    const fallback = this.planCache.get(namable)?.get(ringsLive) ?? this.buildModel(namable, ringsLive);
+    return this.element(fallback.plan(point).target);
+  }
+
+  /** Why the picture with the objects a press added could not be named (so `elementFromPoint` answered without them). */
+  unnamedAdded: string[] = [];
+
+  private tryModel(document: ChemDraftDocument, ringsLive: boolean): PlanModel | undefined {
+    const added = document.pages[0]!.objects.filter((object) => !this.mountedIds.has(object.id));
+    if (added.length === 0) return this.buildModel(document, ringsLive);
+    try {
+      return this.buildModel(document, ringsLive);
+    } catch (error) {
+      this.unnamedAdded.push(`${added.map((object) => object.type).join(", ")}: ${(error as Error).message}`);
+      this.unnamed.push({ types: added.map((object) => object.type), message: (error as Error).message });
+      return undefined;
+    }
   }
 
   /** One pointer event, on `target` or, while an element holds the pointer, on that element. */
-  async pointer(type: "pointermove" | "pointerdown" | "pointerup", point: Point, target: Element, init: { shiftKey?: boolean; altKey?: boolean } = {}) {
+  async pointer(type: "pointermove" | "pointerdown" | "pointerup" | "pointercancel", point: Point, target: Element, init: { shiftKey?: boolean; altKey?: boolean } = {}) {
     const buttons = type === "pointerdown" ? 1 : type === "pointermove" && this.held ? 1 : 0;
     const event = new MouseEvent(type, {
-      bubbles: true, cancelable: true, button: 0, buttons, clientX: point.x, clientY: point.y, detail: 1,
+      bubbles: true, cancelable: true, button: 0, buttons, clientX: this.clientOf(point).x, clientY: this.clientOf(point).y, detail: 1,
       shiftKey: init.shiftKey ?? false, altKey: init.altKey ?? false
     });
     this.noteShown();
@@ -358,7 +490,7 @@ export class MountedWindow {
       if (captures.get(POINTER_ID)?.isConnected === false) loseCapture(POINTER_ID);
       const receiver = type === "pointerdown" ? target : captures.get(POINTER_ID) ?? target;
       receiver.dispatchEvent(event);
-      if (type === "pointerup") loseCapture(POINTER_ID);
+      if (type === "pointerup" || type === "pointercancel") loseCapture(POINTER_ID);
     });
   }
 
@@ -434,25 +566,30 @@ export class MountedWindow {
 
   /**
    * What the canvas would light at `point` with no kept state: the app's own resolvers and its own rule
-   * (`updateNativeCanvasHover`), on a newly built copy of the document. `eventTarget` is the element a browser would hit;
+   * (`updateNativeCanvasHover`: the one pointer resolver for the tools it serves), on a newly built copy of the document. `eventTarget` is the element a browser would hit;
    * the resolvers read a hint off it, so they are given a detached stand-in carrying the copy's ids.
    */
   fresh(point: Point, eventTarget: Element): AnswerName {
     const document = this.document();
     let copy = this.freshCopies.get(document);
     if (!copy) this.freshCopies.set(document, copy = independentCopy(document));
+    const selectionFamily = pointerToolFamily(this.tool);
+    if (selectionFamily) {
+      const resolved = resolvePointer({ document: copy.document, point, scale: this.zoom, tool: selectionFamily, surface: standIn(eventTarget, copy) });
+      return copy.original(targetName(pointerPart(resolved)));
+    }
     const owner = this.foreground(eventTarget);
     const grabArea = owner?.type === "electron-mark" &&
       eventTarget.closest("[data-electron-mark-hit-target]")?.getAttribute("data-electron-mark-hit-target") === owner.id;
     const hinted = standIn(eventTarget, copy);
-    const tolerance = hitToleranceForScale(1);
+    const tolerance = hitToleranceForScale(this.zoom);
     const family = toolFamily(this.tool);
     const targetAtPoint = () => family.template
       ? nativeMoleculeTemplateHoverTarget(copy.document, point, tolerance)
       : nativeMoleculeCanvasHoverTarget(copy.document, point, hinted, tolerance);
     const target = owner ? undefined : targetAtPoint();
     const labelPress = family.drawsFromAtom && (!owner || grabArea)
-      ? nativeLabelPressTarget(copy.document.pages[0]!, point, owner ? targetAtPoint() : target, STORED_MODEL_HIT_SCREEN_PX)
+      ? nativeLabelPressTarget(copy.document.pages[0]!, point, owner ? targetAtPoint() : target, STORED_MODEL_HIT_SCREEN_PX / this.zoom)
       : undefined;
     return copy.original(targetName(labelPress ?? target));
   }
@@ -463,7 +600,8 @@ export class MountedWindow {
     const answer = await this.pressNoRestore(point, init);
     const refusal = this.refusal();
     const restore = await this.restore();
-    return { press: answer, restore, ...(refusal ? { refusal } : {}) };
+    const pictureUnmodelled = this.takeUnnamedAdded();
+    return { press: answer, restore, ...(refusal ? { refusal } : {}), ...(pictureUnmodelled ? { pictureUnmodelled } : {}) };
   }
 
   /** The reason the app gave, on its status line, for the press just made not acting on what was lit; read before the
@@ -658,11 +796,25 @@ function selectionName(snapshot: ReturnType<MountedWindow["snapshot"]>): AnswerN
   return names.length ? names.sort().join(",") : "none";
 }
 
-/** A detached copy of the element an event lands on, as far as the resolvers read it: its hit-target attributes and the
- * molecule that rendered it, under the copy's id. */
+/** The picture without what presses have added to the drawing. A press that makes something (a bracket, an arrow, a
+ * symbol) leaves the Select tool on, which asks what is under the pointer while the new object is on screen, and the
+ * namer does not model every kind: answered then from the mounted drawing's own objects. No recorded answer is
+ * measured over an added one. */
+function withoutAdded(document: ChemDraftDocument, mounted: ReadonlySet<string>): ChemDraftDocument {
+  const page = document.pages[0]!;
+  const objects = page.objects.filter((object) => mounted.has(object.id));
+  return objects.length === page.objects.length ? document : { ...document, pages: [{ ...page, objects }, ...document.pages.slice(1)] };
+}
+
+/** A detached copy of the element an event lands on, as far as the resolvers read it: its hit-target attributes, the
+ * object that painted it, and a mark's grab area, all under the copy's ids. */
 function standIn(eventTarget: Element, copy: IndependentCopy): Element {
   const element = (eventTarget.closest("[data-hit-target]") ?? eventTarget).cloneNode(false) as Element;
-  const owner = eventTarget.closest("[data-object-id]")?.getAttribute("data-object-id");
+  const grab = eventTarget.closest("[data-electron-mark-hit-target]")?.getAttribute("data-electron-mark-hit-target");
+  if (grab) element.setAttribute("data-electron-mark-hit-target", copy.id(grab));
+  const visual = eventTarget.closest("[data-page-svg-object-visual], [data-object-id]")?.getAttribute("data-page-svg-object-visual");
+  if (element.hasAttribute("data-page-svg-object-visual")) element.removeAttribute("data-page-svg-object-visual");
+  const owner = visual ?? eventTarget.closest("[data-object-id]")?.getAttribute("data-object-id");
   if (element.hasAttribute("data-object-id")) element.removeAttribute("data-object-id");
   if (owner) {
     const wrapper = globalThis.document.createElement("div");

@@ -256,6 +256,26 @@ describe("the three bond tools, through the pointer", () => {
       expect(nowMolecules()[0]).toEqual(reversed);
     }, 30_000);
 
+    /** The middle of the visible line of the two waters' hydrogen bond, which shows from x 306.25 to 310.34. */
+    const waterDash = { x: 308.3, y: 300 };
+
+    it.each([
+      ["the middle of the hydrogen bond's line", waterDash.x, "bond"],
+      // Within the left O's 8 px circle, but on the line and off every letter.
+      ["the line's end inside the left O's circle", 306.75, "bond"],
+      // The atoms' midpoint is under the right water's O.
+      ["a letter of the right water", 311, "atom"]
+    ] as const)("two waters: on %s the eraser takes the %s", async (_where, x, taken) => {
+      const document = pair(["o1", "O"], ["o2", "O"]);
+      const { after } = await drag("tool.hydrogenBond", document, 0, `waters-at-${x}`);
+      const [joined] = after;
+      await command("tool.eraser");
+      await pointer("pointerdown", { x, y: 300 }, wrapperOf(joined!));
+      await pointer("pointerup", { x, y: 300 }, wrapperOf(joined!));
+      expect(status()).toBe(taken === "bond" ? "Deleted hydrogen bond" : "Erased atom");
+      expect(nowMolecules().flatMap(candidate => candidate.atoms)).toHaveLength(taken === "bond" ? 2 : 1);
+    }, 30_000);
+
     it("two waters joined by a hydrogen bond are one drawing object; the eraser leaves both O atoms with their hydrogens", async () => {
       const document = pair(["o1", "O"], ["o2", "O"]);
       const { after, shown, wasUndoable } = await drag("tool.hydrogenBond", document, 0, "waters");
@@ -270,8 +290,9 @@ describe("the three bond tools, through the pointer", () => {
       expect(status()).toBe("Hydrogen bond drawn: it joins the two atoms but is not a chemical bond");
 
       await command("tool.eraser");
-      await pointer("pointerdown", midpoint(joined!), wrapperOf(joined!));
-      await pointer("pointerup", midpoint(joined!), wrapperOf(joined!));
+      // The atoms' midpoint is on the right water's O, and label letters now erase their atom: press the bond's own line.
+      await pointer("pointerdown", waterDash, wrapperOf(joined!));
+      await pointer("pointerup", waterDash, wrapperOf(joined!));
       const [erased] = nowMolecules();
       expect(status()).toBe("Deleted hydrogen bond");
       expect(erased!.atoms.map(candidate => candidate.element)).toEqual(["O", "O"]);

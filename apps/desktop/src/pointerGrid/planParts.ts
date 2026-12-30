@@ -16,7 +16,8 @@
  *   (later paints over earlier). Nothing hit: `blank` (the page).
  * - `ink` (the visible part): the topmost drawn mark at the point, as the user sees it: label runs (their ink boxes
  *   from `atomLabelInkBoxes`, named `label-run`, `digit` for a run of digits only, `sign` for the charge run), bond ink
- *   lines (their own stroke width), carbon junctions, and the painted parts of non-molecule objects.
+ *   lines (their own stroke width; a hashed bond's
+ *   hash strokes are its visible ink), carbon junctions, and the painted parts of non-molecule objects.
  *
  * Every `plan` answer also names the event surface it is (`PlanAnswer.surface`): the atom catcher's body or its stroke,
  * a mark's grab area or its ink, an arrow's catcher, shaft (round caps included) or head. The baseline stores it with
@@ -177,9 +178,15 @@ export function partOwner(part: PartName | undefined): string | undefined {
 export function buildPlanModel(
   document: ChemDraftDocument,
   plan: PageSvgRenderPlan,
-  options: { ringCatchersLive?: boolean } = {}
+  options: { ringCatchersLive?: boolean; scale?: number } = {}
 ): PlanModel {
+  // The camera's zoom. The catchers' strokes are non-scaling (a constant on-screen width, App.css), so in page units they are
+  // `1 / scale` as wide; everything else a molecule draws is in page units. Only molecules are modelled at a zoom.
+  const scale = options.scale ?? 1;
   const page = document.pages[0]!;
+  if (scale !== 1 && page.objects.some(object => object.type !== "molecule")) {
+    throw new Error(`pointer-grid: the plan model of a zoomed picture (${scale}) models molecules only`);
+  }
   const pointer: Shape[] = [];
   const ink: Shape[] = [];
   const approximations = new Set<string>();
@@ -226,14 +233,14 @@ export function buildPlanModel(
           const a = { x: num(element.attrs.x1), y: num(element.attrs.y1) }, b = { x: num(element.attrs.x2), y: num(element.attrs.y2) };
           pointer.push({
             part: `bond ${object.id}:${bondId}`, surface: "bond-catcher",
-            contains: p => strokeContains(p, a, b, BOND_HIT_CATCHER_HALF_WIDTH_PX, "butt"),
+            contains: p => strokeContains(p, a, b, BOND_HIT_CATCHER_HALF_WIDTH_PX / scale, "butt"),
             target: catcher(`line.native-bond-hit-target[data-bond-id="${bondId}"]`)
           });
         } else if (cls.includes("native-atom-hit-target")) {
           const atomId = String(element.attrs["data-atom-id"]);
           const selector = `${element.tag}.native-atom-hit-target[data-atom-id="${atomId}"]`;
           // `pointer-events: all` with a stroke set (App.css): the outer half of the stroke catches too.
-          const outset = num(element.attrs["stroke-width"] ?? SVG_DEFAULT_STROKE_PX) / 2;
+          const outset = num(element.attrs["stroke-width"] ?? SVG_DEFAULT_STROKE_PX) / 2 / scale;
           if (element.tag === "circle") {
             const c = { x: num(element.attrs.cx), y: num(element.attrs.cy) }, r = num(element.attrs.r) + outset;
             const core = Number(element.attrs.r);
@@ -256,19 +263,9 @@ export function buildPlanModel(
           }
         } else if (cls.includes("native-bond-line")) {
           const bondId = String(element.attrs["data-bond-id"]);
-          if (element.tag === "line") {
-            const a = { x: num(element.attrs.x1), y: num(element.attrs.y1) }, b = { x: num(element.attrs.x2), y: num(element.attrs.y2) };
-            const half = Math.max(num(element.attrs["stroke-width"] ?? 2), 1) / 2;
-            ink.push({ part: `bond ${object.id}:${bondId}`, contains: p => strokeContains(p, a, b, half, "butt") });
-          } else if (element.tag === "polygon") {
-            const points = String(element.attrs.points).trim().split(/\s+/).map(pair => {
-              const [x, y] = pair.split(",").map(Number);
-              return { x: x!, y: y! };
-            });
-            ink.push({ part: `bond ${object.id}:${bondId}`, contains: p => polygonContains(p, points) });
-          } else {
-            approximations.add(`bond ink <${element.tag}> not drawn into the ink answer`);
-          }
+          // A hashed bond is a group: its hash strokes (and terminal join) are its children and carry no bond id.
+          const drawn = element.tag === "g" ? element.children.filter(child => child.kind === "element") : [element];
+          for (const mark of drawn) addBondInk(`bond ${object.id}:${bondId}`, mark);
         } else if (cls.includes("native-carbon-junction") && !cls.includes("effect-source")) {
           const atomId = String(element.attrs["data-atom-id"]);
           if (element.tag === "circle") {
@@ -282,19 +279,36 @@ export function buildPlanModel(
           const atomId = element.key.slice(`label-${object.id}-`.length);
           const labelPlan = labelPlans.get(atomId);
           if (!labelPlan) throw new Error(`pointer-grid: no label plan for ${object.id}:${atomId}`);
-          // Only a plain translate to the label anchor is modelled (no depth-cue scale).
-          const translate = /^translate\(([-\d.e]+) ([-\d.e]+)\)$/.exec(String(element.attrs.transform));
+          // A translate to the label anchor, with the depth cue's scale about it where the label is cued.
+          const translate = /^translate\(([-\d.e]+) ([-\d.e]+)\)(?: scale\(([-\d.e]+)\))?$/.exec(String(element.attrs.transform));
           if (!translate || Math.abs(Number(translate[1]) - labelPlan.anchor.x) > 0.01 || Math.abs(Number(translate[2]) - labelPlan.anchor.y) > 0.01) {
             throw new Error(`pointer-grid: label ${object.id}:${atomId} has an unmodelled transform ${String(element.attrs.transform)}`);
           }
+          const cue = translate[3] === undefined ? 1 : Number(translate[3]);
           const boxes = atomLabelInkBoxes(labelPlan);
           labelPlan.layout.runs.forEach((run, index) => {
             const box = boxes[index] ?? boxes[0]!;
-            const onPage = { x: labelPlan.anchor.x + box.x, y: labelPlan.anchor.y + box.y, width: box.width, height: box.height };
+            const onPage = { x: labelPlan.anchor.x + box.x * cue, y: labelPlan.anchor.y + box.y * cue, width: box.width * cue, height: box.height * cue };
             ink.push({ part: labelRunPart(object.id, atomId, index, run.text, run.script === "superscript" && /[+\-−]/.test(run.text)), contains: p => boxContains(p, onPage) });
           });
         }
       });
+    }
+  }
+
+  function addBondInk(part: PartName, element: PageSvgElementFragment) {
+    if (element.tag === "line") {
+      const a = { x: num(element.attrs.x1), y: num(element.attrs.y1) }, b = { x: num(element.attrs.x2), y: num(element.attrs.y2) };
+      const half = Math.max(num(element.attrs["stroke-width"] ?? 2), 1) / 2;
+      ink.push({ part, contains: p => strokeContains(p, a, b, half, "butt") });
+    } else if (element.tag === "polygon") {
+      const points = String(element.attrs.points).trim().split(/\s+/).map(pair => {
+        const [x, y] = pair.split(",").map(Number);
+        return { x: x!, y: y! };
+      });
+      ink.push({ part, contains: p => polygonContains(p, points) });
+    } else {
+      approximations.add(`bond ink <${element.tag}> not drawn into the ink answer`);
     }
   }
 

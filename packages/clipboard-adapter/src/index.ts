@@ -1020,6 +1020,8 @@ interface MolfilePasteAtomRow {
   element: string;
   z?: number;
   mapped: boolean;
+  /** Set only when the record names an isotope (mass difference column, `M  ISO`, or V3000 `MASS=`). */
+  isotope?: true;
 }
 
 interface MolfilePasteBondRow {
@@ -1041,6 +1043,8 @@ interface MolfilePasteTable {
   atomLists: boolean;
   countMismatch: boolean;
   unreadRecords: boolean;
+  /** Additive: an atom or bond record failed to read, or the counts disagree. Property lines and skipped blocks do not count. */
+  unreadStructure?: boolean;
   stereoWitness(wedgeRow?: number): string;
 }
 
@@ -1068,11 +1072,18 @@ function readV2000PasteTable(lines: string[]): MolfilePasteTable {
   const bondLines = records.slice(atomCount, atomCount + bondCount);
   const properties = records.slice(atomCount + bondCount);
   const misplacedBondRows = atomLines.map(line => !isV2000AtomLine(line) && isV2000BondLine(line));
+  const isotopeAtoms = new Set<number>();
+  for (const line of properties) {
+    const match = /^M {2}ISO\s+\d+((?:\s+[+-]?\d+)+)\s*$/.exec(line);
+    const fields = match?.[1]!.trim().split(/\s+/).map(Number) ?? [];
+    for (let at = 0; at + 1 < fields.length; at += 2) isotopeAtoms.add(fields[at]!);
+  }
   const atoms = atomLines.map((line, index) => {
-    const { element, depthField } = parseV2000AtomLine(line);
+    const { element, depthField, massDifference } = parseV2000AtomLine(line);
     return {
       number: index + 1,
       element,
+      ...(massDifference !== 0 || isotopeAtoms.has(index + 1) ? { isotope: true as const } : {}),
       z: misplacedBondRows[index] ? undefined : readMolfileDepth(depthField),
       mapped: nonzeroMolfileField(line.length >= 34 ? line.slice(60, 63) : line.trim().split(/\s+/)[13])
     };
@@ -1088,7 +1099,7 @@ function readV2000PasteTable(lines: string[]): MolfilePasteTable {
   const source = countsLine ? pasteMolfileHeader("3D") + [countsLine, ...records, "M  END", ""].join("\n") : undefined;
   const countMismatch = counts?.error !== undefined || atomLines.length !== atomCount || bondLines.length !== bondCount ||
     misplacedBondRows.some(Boolean) || bondLines.some(isV2000AtomLine);
-  const unreadRecords = end === -1 || countMismatch ||
+  const unreadStructure = end === -1 || countMismatch ||
     atomLines.some(line => !isV2000AtomLine(line) ||
       (line.length >= 34 ? [42, 45, 51, 54, 57, 63, 66].some(start => nonzeroMolfileField(line.slice(start, start + 3)))
         : [7, 8, 10, 11, 12, 14, 15].some(index => nonzeroMolfileField(line.trim().split(/\s+/)[index])))) ||
@@ -1097,14 +1108,16 @@ function readV2000PasteTable(lines: string[]): MolfilePasteTable {
       return ![fromIndex, toIndex, orderCode, stereoCode].every(Number.isInteger) ||
         ![0, 1, 3, 4, 6].includes(stereoCode) || /[^\s0]/.test(usesV2000BondColumns(line) ? line.slice(12)
           : line.trim().split(/\s+/).slice(4).join(" "));
-    }) ||
+    });
+  const unreadRecords = unreadStructure ||
     properties.some(line => {
       if (line.trim() === "") return false;
       const match = /^M {2}(?:CHG|ISO|RAD)\s+([1-8])((?:\s+[+-]?\d+)+)\s*$/.exec(line);
       return !match || match[2]!.trim().split(/\s+/).length !== Number(match[1]) * 2;
     });
   return {
-    source, atoms, bonds, groupTypes, countMismatch, unreadRecords, format: "molfile-v2000", enhancedStereo: false,
+    source, atoms, bonds, groupTypes, countMismatch, unreadRecords, format: "molfile-v2000", unreadStructure,
+    enhancedStereo: false,
     // A bad counts line can put a depth-bearing atom outside the declared atom rows.
     unexpectedAtoms: unreadRecords ? records.slice(atomCount).filter(isV2000AtomLine)
       .map(line => ({ z: readMolfileDepth(parseV2000AtomLine(line).depthField) })) : undefined,
@@ -1161,6 +1174,7 @@ function readV3000PasteTable(lines: string[]): MolfilePasteTable {
   const sections = new Set<string>();
   let section: string | undefined;
   let counts: RegExpExecArray | null | undefined;
+  let unreadStructure = false;
   let unreadRecords = end === -1 || rawBody.some(line => !/^M {2}V30\s+\S/.test(line));
   for (const [index, line] of body.entries()) {
     if ((index === 0 && line === "BEGIN CTAB") || (index === body.length - 1 && line === "END CTAB")) continue;
@@ -1183,11 +1197,13 @@ function readV3000PasteTable(lines: string[]): MolfilePasteTable {
       const [x, y, z, map, ...properties] = fields;
       atoms.push({ number: Number(id), element: (quoted?.type ?? type ?? "").trim(),
         z: readMolfileDepth(v3000DepthField(z, map)),
+        ...(properties.some(field => /^MASS=/.test(field)) ? { isotope: true as const } : {}),
         mapped: nonzeroMolfileField(map) || nonzeroMolfileField(/\bAAMAP\s*=\s*([+-]?\d+)/i.exec(quoted?.rest ?? line)?.[1]) });
       if (!match || (!quoted && type?.startsWith('"')) || !/^\d+$/.test(id ?? "") ||
         ![x, y].every(field => field !== undefined && field !== "" && Number.isFinite(Number(field))) ||
         !/^[+-]?\d+$/.test(map ?? "") || properties.some(field => !/^(?:CHG|MASS|RAD|VAL|CFG|AAMAP)=[+-]?\d+$/.test(field))) {
         unreadRecords = true;
+        unreadStructure = true;
       }
       if (match) atomRows.set(index, { prefix: match[0], fields });
     } else if (section === "BOND") {
@@ -1196,7 +1212,10 @@ function readV3000PasteTable(lines: string[]): MolfilePasteTable {
       bonds.push({ number: Number(id), orderCode: Number(order), fromIndex: Number(from), toIndex: Number(to),
         stereoCode: Number(/\bCFG=(\d+)/.exec(line)?.[1] ?? 0) });
       if (![id, order, from, to].every(field => /^[+-]?\d+$/.test(field ?? "")) ||
-        properties.length > 1 || properties.some(field => !/^CFG=[0-3]$/.test(field))) unreadRecords = true;
+        properties.length > 1 || properties.some(field => !/^CFG=[0-3]$/.test(field))) {
+        unreadRecords = true;
+        unreadStructure = true;
+      }
     } else if (section === "COLLECTION") {
       if (!/^MDLV30\/STEABS\s+ATOMS=\(\d+(?:\s+\d+)+\)$/.test(line)) unreadRecords = true;
     } else {
@@ -1209,7 +1228,8 @@ function readV3000PasteTable(lines: string[]): MolfilePasteTable {
   unreadRecords ||= countMismatch || !sections.has("ATOM") || section !== undefined || body.at(-1) !== "END CTAB";
   if (!groupTypes.length && (sections.has("SGROUP") || Number(counts?.[3]) > 0)) groupTypes.push("");
   return {
-    source, atoms, bonds, groupTypes, countMismatch, unreadRecords, atomLists: false, format: "molfile-v3000",
+    source, atoms, bonds, groupTypes, countMismatch, unreadRecords, atomLists: false,
+    unreadStructure: unreadStructure || countMismatch || end === -1, format: "molfile-v3000",
     enhancedStereo: body.some(line => /^MDLV30\/STER(?:EL|AC)/.test(line)),
     stereoWitness(wedgeRow) {
       const planar = wedgeRow !== undefined;
