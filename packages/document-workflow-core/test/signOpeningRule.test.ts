@@ -94,8 +94,8 @@ describe("rule 1: who is owned, free on purpose, undecided, and the candidates",
     expect(atomOf(result, "m", "n")).toMatchObject({ open: { charge: 1, radicals: 0 }, uncovered: { charge: 0, radicals: 0 }, actions: [] });
   });
 
-  it("explicit bond and object signs are RECORDED and independent of page order", () => {
-    const host = molecule("m", [N("n", 100, 100, 1), atom("c", 122, 100)], [bond("b", "n", "c")]);
+  it("explicit bond and object signs are decided once and independent of page order", () => {
+    const host = molecule("m", [N("n", 100, 100, 2), atom("c", 122, 100)], [bond("b", "n", "c")]);
     const bondSign = sign("bond", 106, 100, {
       charge: 1, anchor: { kind: "bond", objectId: "m", bondId: "b" }, explicit: true
     });
@@ -105,14 +105,15 @@ describe("rule 1: who is owned, free on purpose, undecided, and the candidates",
     const first = signOpeningDecisions(pageOf([host, bondSign, objectSign]));
     for (const id of ["bond", "object"]) {
       expect(signOf(first, id)).toMatchObject({
-        status: "unresolved", pile: "C", reason: "RECORDED", candidates: [], takers: []
+        status: "adopted", pile: "A", reason: "ADOPTED",
+        candidates: [{ objectId: "m", atomId: "c" }, { objectId: "m", atomId: "n" }],
+        takers: [{ objectId: "m", atomId: "n" }], owner: { objectId: "m", atomId: "n" }
       });
-      expect(signOf(first, id).owner).toBeUndefined();
     }
     expect(signOpeningDecisions(pageOf([host, objectSign, bondSign]))).toEqual(first);
   });
 
-  it("an OWNED sign counts at any distance, and an explicit sign on a dead atom stays floating", () => {
+  it("an OWNED sign counts at any distance, and an explicit sign on a dead atom is undecided", () => {
     const page = pageOf([
       molecule("m", [N("n", 100, 100, 1)]),
       sign("own", 400, 400, { charge: 1, anchor: onAtom("m", "n"), explicit: true }),
@@ -120,7 +121,7 @@ describe("rule 1: who is owned, free on purpose, undecided, and the candidates",
     ]);
     const result = signOpeningDecisions(page);
     expect(signOf(result, "own").reason).toBe("OWNED");
-    expect(signOf(result, "dead")).toMatchObject({ status: "unresolved", loose: false, deadAnchor: true, anchorState: "dead", reason: "RECORDED" });
+    expect(signOf(result, "dead")).toMatchObject({ status: "unresolved", loose: true, deadAnchor: true, anchorState: "dead", reason: "NO-CANDIDATE" });
     expect(actionsOf(result, "m", "n")).toEqual([]);
   });
 
@@ -354,15 +355,13 @@ describe("rule 2: takers, ONLY, MAYBE, settled, adopted", () => {
 });
 
 describe("rule 3: unresolved reasons", () => {
-  it("RECORDED: a saved unresolved sign and an explicit dead anchor are not decided again", () => {
+  it("RECORDED: a saved unresolved sign is not decided again", () => {
     const page = pageOf([
       molecule("m", [N("n", 100, 100, 1)]),
-      sign("saved", 100, 85, { charge: 1, unresolved: true }),
-      sign("dead", 112, 100, { charge: 1, anchor: onAtom("m", "missing"), explicit: true })
+      sign("saved", 100, 85, { charge: 1, unresolved: true })
     ]);
     const result = signOpeningDecisions(page);
     expect(signOf(result, "saved")).toMatchObject({ status: "unresolved", pile: "C", reason: "RECORDED" });
-    expect(signOf(result, "dead")).toMatchObject({ status: "unresolved", pile: "C", reason: "RECORDED", deadAnchor: true });
   });
 
   it("never cancels a + against a -: two + and one - beside an N storing +1 stay unresolved", () => {
@@ -653,6 +652,17 @@ describe("rule 5: uncovered shares", () => {
       expect(atomOf(result, "m", "n")).toMatchObject({ adopted: { charge: 0, radicals: 0 } });
       expect(actionsOf(result, "m", "n")).toEqual([{ action: "SIGNS-EXCEED-SHARE", charge: excess, radicals: undefined }]);
     });
+
+  it("reports a misfit before checking whether opposite owned signs net to the saved share", () => {
+    const page = pageOf([
+      molecule("m", [N("n", 100, 100, 1)]),
+      sign("plus", 100, 85, { charge: 2, anchor: onAtom("m", "n"), explicit: true }),
+      sign("minus", 100, 115, { charge: -1, anchor: onAtom("m", "n"), explicit: true })
+    ]);
+    const result = signOpeningDecisions(page);
+    expect(atomOf(result, "m", "n")?.uncovered).toEqual({ charge: 0, radicals: 0 });
+    expect(actionsOf(result, "m", "n")).toEqual([{ action: "SIGNS-EXCEED-SHARE", charge: 0, radicals: undefined }]);
+  });
 
   it("does not cancel owned +1 against owned −1 when deciding a fresh sign", () => {
     const page = pageOf([

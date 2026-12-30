@@ -204,7 +204,11 @@ describe("commit owner of a mark beside a turned molecule", () => {
     {
       name: "explicit link to a missing atom",
       mark: markAt("m", 240, 190, { anchor: { kind: "atom", objectId: "A", atomId: "zz" }, atomAssociation: "explicit" }),
-      // An explicit link to a missing atom floats; it never falls back to distance (fault 2, 1.2.7).
+      owner: o
+    },
+    {
+      name: "opening-unresolved point",
+      mark: markAt("m", 240, 190, { atomAssociation: "unresolved" }),
       owner: undefined
     }
   ])("g: $name at 90° is never touched by the proof", ({ mark, owner }) => {

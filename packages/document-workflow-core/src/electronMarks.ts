@@ -44,7 +44,7 @@ export function electronMarkAtomContribution(mark: ElectronMarkObject): { charge
   return { charge: 0, radicals: mark.markKind === "radical-dot" ? 1 : 0 };
 }
 
-/** The atom a recorded mark owns, before checking that the atom is live and eligible. */
+/** The atom an explicit mark names; the opening rule still has to find that atom live and eligible. */
 export function recordedElectronMarkAnchor(mark: ElectronMarkObject): { objectId: string; atomId: string } | undefined {
   const { anchor } = mark;
   return mark.atomAssociation === "explicit" && anchor.kind === "atom" && anchor.objectId && anchor.atomId
@@ -52,8 +52,7 @@ export function recordedElectronMarkAnchor(mark: ElectronMarkObject): { objectId
     : undefined;
 }
 
-/** A recorded mark stays on its live, eligible explicit atom at any distance, and otherwise floats.
- * An explicit atom anchor whose atom is missing or ineligible floats instead of falling through to proximity.
+/** Explicit point and opening-unresolved anchors stay floating; explicit atom anchors stay bound at any distance.
  * Legacy anchors are sticky within radius.
  * Other marks use the nearest atom in radius without valence-based reassignment.
  * Evaluate on the original page before any geometry changes. Point marks outside the radius float. */
@@ -83,10 +82,14 @@ export function nativeElectronMarkAssignments(
   const assignedChargeByAtomKey = new Map<string, number>();
   const assignedRadicalsByAtomKey = new Map<string, number>();
   const anchorByMarkId = new Map<string, { objectId: string; atomId: string } | undefined>();
-  // A recorded association is final. Only an explicit atom anchor can name an owner; every other
-  // recorded mark floats, even when an atom is nearby.
+  // A direct drop already made this decision with its own capture radius. Never reinterpret
+  // the user's floating placement during an unrelated edit, layout operation or file open.
+  // An opening-unresolved sign likewise belongs to no atom, whatever is nearby.
   for (const mark of electronMarks) {
-    if (mark.atomAssociation !== undefined && !recordedElectronMarkAnchor(mark)) anchorByMarkId.set(mark.id, undefined);
+    if (mark.atomAssociation === "unresolved" ||
+        (mark.atomAssociation === "explicit" && mark.anchor.kind === "point")) {
+      anchorByMarkId.set(mark.id, undefined);
+    }
   }
   // Recording an unassigned result also blocks pass 2 from applying the wider legacy radius.
   for (const id of options.floatingElectronMarkIds ?? []) anchorByMarkId.set(id, undefined);
@@ -117,13 +120,11 @@ export function nativeElectronMarkAssignments(
   // atom-linked marks keep their stored link at any distance, explicit or not, and are never
   // re-matched by geometry (AGENTS.md section 7). Rotation 0 or absent: unchanged.
   electronMarks.forEach((mark) => {
-    if (options.floatingElectronMarkIds?.has(mark.id) ||
-        (anchorByMarkId.has(mark.id) && !recordedElectronMarkAnchor(mark)) ||
-        mark.anchor.kind !== "atom" || !mark.anchor.objectId || !mark.anchor.atomId) {
+    if (anchorByMarkId.has(mark.id) || mark.anchor.kind !== "atom" || !mark.anchor.objectId || !mark.anchor.atomId) {
       return;
     }
 
-    const contribution = countedElectronMarkContribution(mark)!;
+    const contribution = electronMarkAtomContribution(mark);
     const center = nativeChargeMarkCenter(mark);
     const pinnedByFrame = Boolean(moleculeById.get(mark.anchor.objectId)?.rotation);
     if (markCanAssociate(mark.anchor.objectId, mark.anchor.atomId, center, mark.atomAssociation === "explicit" || pinnedByFrame)) {
@@ -137,12 +138,8 @@ export function nativeElectronMarkAssignments(
     if (anchorByMarkId.has(mark.id)) {
       return;
     }
-    if (mark.atomAssociation !== undefined) {
-      anchorByMarkId.set(mark.id, undefined);
-      return;
-    }
 
-    const contribution = countedElectronMarkContribution(mark)!;
+    const contribution = electronMarkAtomContribution(mark);
     const center = nativeChargeMarkCenter(mark);
     let nearest: { objectId: string; atomId: string; distance: number } | undefined;
     molecules.forEach((molecule) => {
@@ -170,7 +167,7 @@ export function nativeElectronMarkAssignments(
   return { anchorByMarkId, assignedChargeByAtomKey, assignedRadicalsByAtomKey };
 }
 
-/** The commit rule: the raw pass, then a proof for each unrecorded legacy (bond- or object-anchored) mark whose
+/** The commit rule: the raw pass, then a proof for each legacy (bond- or object-anchored) mark whose
  * raw owner sits on a turned molecule. Such a mark keeps its owner when the atom's stored
  * contribution covers it, or when it reaches the atom's drawn position; otherwise it floats.
  * Returns a fresh result; the page is not changed. */
@@ -185,8 +182,7 @@ export function committedElectronMarkAssignments(
     const contribution = countedElectronMarkContribution(mark);
     if (contribution && !contributionByMarkId.has(mark.id)) contributionByMarkId.set(mark.id, contribution);
   }
-  const legacyMarks = countedMarks.filter(mark => mark.atomAssociation === undefined &&
-    (mark.anchor.kind === "bond" || mark.anchor.kind === "object"));
+  const legacyMarks = countedMarks.filter(mark => mark.anchor.kind === "bond" || mark.anchor.kind === "object");
   if (!legacyMarks.length) return assignments;
 
   // First object of each id, as the app's object index and the patch engine resolve an id. Built

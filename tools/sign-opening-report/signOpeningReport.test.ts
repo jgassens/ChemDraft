@@ -346,18 +346,18 @@ describe("report counts", () => {
     expect(Object.keys(fileRecord("x", pages).pages[0]!.signs).sort()).toEqual(["s", "s#2"]);
   });
 
-  it("tallies recorded decisions separately from signs with no candidate", () => {
+  it("tallies a saved unresolved sign separately from an undecided dead anchor", () => {
     const document = createEmptyDocument({ pageId: "p", now: new Date("2026-01-01T00:00:00.000Z") });
     const saved = { ...plus("saved", 110), atomAssociation: "unresolved" as const };
     const dead = {
-      ...plus("dead", 90), atomAssociation: "explicit" as const,
+      ...plus("dead", 500), atomAssociation: "explicit" as const,
       anchor: { kind: "atom" as const, objectId: "m", atomId: "missing" }
     };
     document.pages[0]!.objects = [molecule("m", [N("n", 100, 0)]), saved, dead];
     const tally = emptyTally();
     addFile(tally, document.pages.map(page => signOpeningDecisions(page)));
-    expect(tally.signs.C.RECORDED).toBe(2);
-    expect(tally.signs.C["NO-CANDIDATE"]).toBe(0);
+    expect(tally.signs.C.RECORDED).toBe(1);
+    expect(tally.signs.C["NO-CANDIDATE"]).toBe(1);
   });
 
   it("tallies signs that hold more than the atom stores", () => {

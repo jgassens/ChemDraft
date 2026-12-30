@@ -156,9 +156,9 @@ describe("raw anchor and contribution contract", () => {
       { id: "far", mark: mark("far", { x: 600, y: 500 }, {
         anchor: { kind: "atom", objectId: "A", atomId: "o" } }), owner: turned ? o : undefined },
       { id: "dangling", mark: mark("dangling", { x: 160, y: 200 }, {
-        anchor: { kind: "atom", objectId: "A", atomId: "missing" }, atomAssociation: "explicit" }),
-        // An explicit link to a missing atom floats; it never falls back to distance (fault 2, 1.2.7).
-        owner: undefined }
+        anchor: { kind: "atom", objectId: "A", atomId: "missing" }, atomAssociation: "explicit" }), owner: c },
+      { id: "unresolved", mark: mark("unresolved", { x: 160, y: 200 }, {
+        atomAssociation: "unresolved" }), owner: undefined }
     ];
     const result = nativeElectronMarkAssignments(pageOf([A, B, ...cases.map(item => item.mark)]));
     expect(result.anchorByMarkId).toStrictEqual(new Map(cases.map(item => [item.id, item.owner] as const)));
@@ -166,10 +166,10 @@ describe("raw anchor and contribution contract", () => {
       expect(result.anchorByMarkId.has(item.id), item.id).toBe(true);
       expect(result.anchorByMarkId.get(item.id), item.id).toEqual(item.owner);
     }
-    // Unturned: O holds explicit-live-o and plain-o-near-o; C holds plain-o-at-c and plain-point-at-c.
-    // Turned: plain-o-at-c and far stay on their stored link O, so O holds four and C one.
-    // An explicit link to a missing atom floats; it never falls back to distance (fault 2, 1.2.7).
-    expect(result.assignedChargeByAtomKey).toStrictEqual(new Map(turned ? [[oKey, -4], [cKey, -1]] : [[oKey, -2], [cKey, -2]]));
+    // Unturned: O holds explicit-live-o and plain-o-near-o; C holds plain-o-at-c, plain-point-at-c and dangling.
+    // Turned: plain-o-at-c and far stay on their stored link O, so O holds four and C two.
+    // The opening-unresolved mark adds no contribution in either case.
+    expect(result.assignedChargeByAtomKey).toStrictEqual(new Map(turned ? [[oKey, -4], [cKey, -2]] : [[oKey, -2], [cKey, -3]]));
     expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[oKey, 0], [cKey, 0]]));
   });
 

@@ -44,6 +44,16 @@ export type SignOpeningReportLine =
 const unresolvedReasons = new Set<SignOpeningSignReason>(["RIVAL", "AMOUNT", "MAYBE-FREE", "NO-TAKER", "NO-CANDIDATE"]);
 const maxDrawnRadicals = 3;
 
+function reserveDocumentStrings(document: ChemDraftDocument, reserved: Set<string>): void {
+  const pending: unknown[] = [document];
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === "string") reserved.add(value);
+    else if (Array.isArray(value)) pending.push(...value);
+    else if (value !== null && typeof value === "object") pending.push(...Object.values(value));
+  }
+}
+
 function applyToPage(
   document: ChemDraftDocument,
   page: DocumentPage,
@@ -58,7 +68,7 @@ function applyToPage(
     if (object.type !== "electron-mark") continue;
     const mark = object;
     const decision = decisionByMark.get(mark);
-    if (!decision || mark.atomAssociation !== undefined) continue;
+    if (!decision) continue;
     const index = objects.indexOf(mark);
     if (decision.reason === "ADOPTED" && decision.owner) {
       objects[index] = {
@@ -68,9 +78,12 @@ function applyToPage(
       };
       changed = true;
     } else if (unresolvedReasons.has(decision.reason)) {
+      const center = nativeChargeMarkCenter(mark);
       objects[index] = {
         ...mark,
-        anchor: { kind: "point", point: nativeChargeMarkCenter(mark) },
+        ...(Number.isFinite(center.x) && Number.isFinite(center.y)
+          ? { anchor: { kind: "point" as const, point: center } }
+          : {}),
         atomAssociation: "unresolved"
       };
       changed = true;
@@ -198,6 +211,7 @@ export function applySignOpeningDecisions(document: ChemDraftDocument): {
 } {
   const lines: SignOpeningReportLine[] = [];
   const reservedIds = new Set<string>();
+  reserveDocumentStrings(document, reservedIds);
   const pages = document.pages.map(page => applyToPage(document, page, reservedIds, lines));
   if (!pages.some((page, index) => page !== document.pages[index])) return { document, lines };
   return { document: adoptDerivedDocument(document, { ...document, pages }), lines };

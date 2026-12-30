@@ -5,12 +5,12 @@
 //
 // The rule, per page (one pass; no cancelling of + against −, no choice by page order, no second try on
 // later candidates, no cascading after an adoption):
-// 1. A sign with a recorded association is final. An explicit atom anchor is OWNED when it names a live,
-//    eligible atom. An explicit point is FREE-ON-PURPOSE. Every other recorded sign is RECORDED and belongs
-//    to no atom: an unresolved sign, a missing or ineligible atom, or an explicit bond or object anchor.
-//    Bond and object anchors never borrow an owner from distance or from the atom's saved share. Every
-//    remaining charge or radical-dot sign credited by `countedElectronMarkContribution` with a nonzero
-//    contribution is UNDECIDED; a mark it rejects or a zero contribution is NO-CHEMISTRY. Its CANDIDATES are
+// 1. Only three sign records are final: an explicit atom anchor naming a live, eligible atom (OWNED),
+//    an explicit point (FREE-ON-PURPOSE), and an unresolved sign (RECORDED, belonging to no atom). Every
+//    other charge or radical-dot sign credited by `countedElectronMarkContribution` with a nonzero
+//    contribution is UNDECIDED, including an explicit anchor on a missing or ineligible atom, a bond or
+//    an object. Apply settles each undecided sign once as an explicit atom or an unresolved point; a mark
+//    the counting code rejects or a zero contribution is NO-CHEMISTRY. Its CANDIDATES are
 //    the atom its anchor names, a named bond's two ends, or a named molecule's atoms. Only atoms of graphs
 //    accepted by the counting code are live. A sign whose anchor names something live gets candidates only
 //    from it, so an empty or ineligible molecule, a bond whose end atoms are gone or a live text or bracket
@@ -35,8 +35,9 @@
 //    (letters showing exactly the atom's whole `formalCharge` own all of it; otherwise only their charge of
 //    the same sign as the share reduces it, up to that amount), a share that any OWNED or undecided sign
 //    which could be this atom's under rule 1 could explain part of (UNCOVERED-BESIDE-SIGN), and a charge beyond ±9
-//    (CONVERT-TO-OWN). Apply records a true flag for an accepted uncovered share, so it is never drawn,
-//    converted or adopted again. Where the OWNED signs do not fit the raw saved share nothing is drawn and
+//    (CONVERT-TO-OWN). Conversion's remaining share is judged against the label as it reads after that
+//    conversion and settled in the same pass. Apply records a true flag for an accepted uncovered share,
+//    so it is never drawn, converted or adopted again. Where the OWNED signs do not fit the raw saved share nothing is drawn and
 //    the excess is only recorded: SIGNS-EXCEED-SHARE, or RADICALS-EXCEED-SHARE for dots.
 import type {
   DocumentObject,
@@ -204,6 +205,15 @@ function labelShowsWholeFormalCharge(atom: MoleculeAtom): boolean {
   return letters !== 0 && letters === atom.formalCharge;
 }
 
+function labelCoveredCharge(atom: MoleculeAtom, share: number): number {
+  if (share === 0) return 0;
+  if (labelShowsWholeFormalCharge(atom)) return share;
+  const letters = labelLetterCharge(atom);
+  return Math.sign(letters) === Math.sign(share)
+    ? Math.sign(letters) * Math.min(Math.abs(letters), Math.abs(share))
+    : 0;
+}
+
 /** Distance from a point to an object's frame, turned with the object. */
 function distanceToFrame(object: DocumentObject, point: PagePoint): number {
   const local = inverseTransformPointForObject(object, point);
@@ -354,16 +364,21 @@ export function planSignOpening(page: DocumentPage): {
 
     // A zero contribution from the counting function is never opening chemistry, even beyond ±9.
     if (contribution.charge === 0 && contribution.radicals === 0) continue;
-    if (mark.atomAssociation !== undefined) {
-      if (mark.atomAssociation === "explicit" && anchor.kind === "point") {
-        Object.assign(decision, { status: "free-on-purpose", pile: "A", reason: "FREE-ON-PURPOSE" });
-      } else {
-        const recorded = recordedElectronMarkAnchor(mark);
-        const owner = recorded && atomAt(recorded.objectId, recorded.atomId);
-        if (owner) recordOwned(owner);
-        else Object.assign(decision, { status: "unresolved", pile: "C", reason: "RECORDED" });
-      }
+    if (mark.atomAssociation === "unresolved") {
+      Object.assign(decision, { status: "unresolved", pile: "C", reason: "RECORDED" });
       continue;
+    }
+    if (mark.atomAssociation === "explicit" && anchor.kind === "point") {
+      Object.assign(decision, { status: "free-on-purpose", pile: "A", reason: "FREE-ON-PURPOSE" });
+      continue;
+    }
+    if (mark.atomAssociation === "explicit" && anchor.kind === "atom") {
+      const recorded = recordedElectronMarkAnchor(mark);
+      const owner = recorded && atomAt(recorded.objectId, recorded.atomId);
+      if (owner) {
+        recordOwned(owner);
+        continue;
+      }
     }
 
     decision.status = "unresolved";
@@ -406,7 +421,7 @@ export function planSignOpening(page: DocumentPage): {
 
   // Rule 2: takers, ONLY and MAYBE, settledness, adoption. Every set is built from all signs before any
   // decision is taken, so no decision depends on another's order.
-  const undecided = working.filter(entry => entry.decision.status === "unresolved" && entry.mark.atomAssociation === undefined);
+  const undecided = working.filter(entry => entry.decision.status === "unresolved" && entry.decision.reason !== "RECORDED");
   const only = new Map<LiveAtom, Working[]>();
   const maybe = new Map<LiveAtom, Working[]>();
   for (const entry of undecided) {
@@ -518,33 +533,35 @@ export function planSignOpening(page: DocumentPage): {
     const uncovered = { charge: share.charge - adopted.charge, radicals: share.radicals - adopted.radicals };
     const actions: SignOpeningAtomActionRecord[] = [];
 
-    if (uncovered.charge !== 0) {
-      // The OWNED signs do not fit the saved share: the excess is recorded and no sign is ever drawn for it.
-      if (chargeMisfit(live)) {
-        actions.push({ action: "SIGNS-EXCEED-SHARE", pile: "D", charge: uncovered.charge });
-      } else {
-        // Exception (a): the part the label's letters already show.
-        const letters = labelLetterCharge(live.atom);
-        // Letters that show exactly the atom's whole charge own it, whatever its sign: nothing is drawn.
-        // Otherwise only their charge of the share's sign reduces it; the opposite sign would be cancelling.
-        const shown = labelShowsWholeFormalCharge(live.atom)
-          ? uncovered.charge
-          : Math.sign(letters) === Math.sign(uncovered.charge)
-            ? Math.sign(letters) * Math.min(Math.abs(letters), Math.abs(uncovered.charge))
-            : 0;
+    // Opposite owned signs can net to zero without fitting the saved share; report that misfit first.
+    if (chargeMisfit(live)) {
+      actions.push({ action: "SIGNS-EXCEED-SHARE", pile: "D", charge: uncovered.charge });
+    } else if (uncovered.charge !== 0) {
+      // Exception (a): the part the label's letters already show.
+      const shown = labelCoveredCharge(live.atom, uncovered.charge);
+      const rest = uncovered.charge - shown;
+      // Exception (b) is checked before (c): a sign that could be this atom's may yet explain part of
+      // the share, so it is neither drawn nor converted. RULE-QUESTION 6.
+      if (rest !== 0 && couldExplain(live, "charge", Math.sign(rest))) {
         if (shown !== 0) actions.push({ action: "LABEL-SHOWS-CHARGE", pile: "D", charge: shown });
-        const rest = uncovered.charge - shown;
-        if (rest !== 0) {
-          // Exception (b) is checked before (c): a sign that could be this atom's may yet explain part of
-          // the share, so it is neither drawn nor converted. RULE-QUESTION 6.
-          if (couldExplain(live, "charge", Math.sign(rest))) {
-            actions.push({ action: "UNCOVERED-BESIDE-SIGN", pile: "D", charge: rest });
-          } else if (Math.abs(rest) > nativeChargeMarkMaxMagnitude) {
-            actions.push({ action: "CONVERT-TO-OWN", pile: "D", charge: rest });
-          } else {
-            actions.push({ action: "DRAW-CHARGE", pile: "D", charge: rest });
-          }
+        actions.push({ action: "UNCOVERED-BESIDE-SIGN", pile: "D", charge: rest });
+      } else if (Math.abs(rest) > nativeChargeMarkMaxMagnitude) {
+        actions.push({ action: "CONVERT-TO-OWN", pile: "D", charge: rest });
+        // Conversion changes the atom's own charge suffix, which can change what the typed letters mean.
+        // Settle the remaining share against the label as it will read after that conversion.
+        const remaining = uncovered.charge - rest;
+        const afterAtom: MoleculeAtom = { ...live.atom, markCharge: (live.atom.markCharge ?? 0) - rest };
+        const afterShown = labelCoveredCharge(afterAtom, remaining);
+        if (afterShown !== 0) actions.push({ action: "LABEL-SHOWS-CHARGE", pile: "D", charge: afterShown });
+        const afterRest = remaining - afterShown;
+        if (afterRest !== 0) {
+          actions.push(Math.abs(afterRest) > nativeChargeMarkMaxMagnitude
+            ? { action: "CONVERT-TO-OWN", pile: "D", charge: afterRest }
+            : { action: "DRAW-CHARGE", pile: "D", charge: afterRest });
         }
+      } else {
+        if (shown !== 0) actions.push({ action: "LABEL-SHOWS-CHARGE", pile: "D", charge: shown });
+        if (rest !== 0) actions.push({ action: "DRAW-CHARGE", pile: "D", charge: rest });
       }
     }
     if (uncovered.radicals > 0) {
