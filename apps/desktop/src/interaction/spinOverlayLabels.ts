@@ -1,7 +1,7 @@
 import type { MoleculeAtom, MoleculeObject, NativeDrawingStyle } from "@chemdraft/chem-core";
 import {
-  type AtomLabelAnchor, type AtomLabelBondDirection, type AtomLabelBondIndex, type AtomLabelLayout,
-  atomLabelBondDirections, atomLabelBondIndex, atomLabelReadsBondDirections, atomOfDrawnLabel, nativeBondOrderResolution, planMoleculeAtomLabels
+  type AtomLabelAnchor, type AtomLabelBondDirection, type AtomLabelLayout,
+  atomLabelReadsBondDirections, prepareMoleculeAtomLabelPlanner, type PreparedMoleculeAtomLabelPlanner
 } from "@chemdraft/layout-engine";
 import { spinFrameMolecule, type SpinAtom, type SpinProjection } from "./spinOverlay";
 
@@ -45,36 +45,47 @@ export interface SpinOverlayLabel {
  * reads only the bonds near it. Every other label lays out the same without bonds, so reads none, and the
  * neighbour pass runs only when a label has a sign to place.
  */
+interface PreparedSpinOverlayLabels {
+  atomLabels: SpinOverlayLabelSource["atomLabels"];
+  atomLabelStyles: SpinOverlayLabelSource["atomLabelStyles"];
+  atoms: SpinOverlayLabelSource["atoms"];
+  drawingStyle: NativeDrawingStyle;
+  planner: PreparedMoleculeAtomLabelPlanner;
+}
+
+const preparedSpinOverlayLabels = new WeakMap<SpinOverlayLabelSource, PreparedSpinOverlayLabels>();
+
 export function spinOverlayLabelLayouts(
   state: SpinOverlayLabelSource,
   projection: Pick<SpinProjection, "atoms">,
   drawingStyle: NativeDrawingStyle
 ): SpinOverlayLabel[] {
+  let prepared = preparedSpinOverlayLabels.get(state);
+  if (!prepared || prepared.drawingStyle !== drawingStyle || prepared.atomLabels !== state.atomLabels
+    || prepared.atomLabelStyles !== state.atomLabelStyles || prepared.atoms !== state.atoms) {
+    const atomLabelStyles = new Map(state.atoms.flatMap((source, index) => {
+      const style = state.atomLabelStyles[index];
+      return style ? [[source.id, style] as const] : [];
+    }));
+    const labelledAtomIds = new Set(state.atoms.flatMap((source, index) => state.atomLabels[index] ? [source.id] : []));
+    prepared = {
+      atomLabels: state.atomLabels, atomLabelStyles: state.atomLabelStyles, atoms: state.atoms, drawingStyle,
+      planner: prepareMoleculeAtomLabelPlanner(state.sourceMolecule, drawingStyle, atomLabelStyles, labelledAtomIds)
+    };
+    preparedSpinOverlayLabels.set(state, prepared);
+  }
   // The page planner owns the whole frame's label and bond-floor choices, including both atoms' resolved styles.
   const frame = spinFrameMolecule(state.sourceMolecule, projection);
-  const { atoms, bonds } = frame;
-  const resolution = nativeBondOrderResolution(atoms, bonds);
-  const projectedAtomById = resolution.atomById;
-  const atomLabelStyles = new Map(state.atoms.flatMap((source, index) => {
-    const style = state.atomLabelStyles[index];
-    return style ? [[source.id, style] as const] : [];
-  }));
-  const plans = planMoleculeAtomLabels(frame, resolution, undefined, drawingStyle, atomLabelStyles);
+  const { plans, signBonds } = prepared.planner.plan(frame);
   const planByAtomId = new Map(plans.map((plan) => [plan.atom.id, plan]));
-  // Where the bonds lie: built on the first charged label for the metadata returned beside its finished layout.
-  let bondIndex: AtomLabelBondIndex | undefined;
   return projection.atoms.flatMap((atom): SpinOverlayLabel[] => {
     const drawnLabel = state.atomLabels[atom.index];
     const source = state.atoms[atom.index];
-    const drawnAtom = source && projectedAtomById.get(source.id);
     const plan = source && planByAtomId.get(source.id);
-    if (!drawnLabel || !drawnAtom || !plan) return [];
-    let bondDirections: AtomLabelBondDirection[] | undefined;
-    if (atomLabelReadsBondDirections(plan.label)) {
-      bondIndex ??= atomLabelBondIndex(bonds, projectedAtomById, drawingStyle);
-      bondDirections = atomLabelBondDirections(atomOfDrawnLabel(drawnAtom, plan.labelAnchor), bonds, projectedAtomById, plan.drawingStyle,
-        { molecule: frame, bondIndex, room: plan.labelAnchor?.inChain?.room });
-    }
+    if (!drawnLabel || !plan) return [];
+    const bondDirections: readonly AtomLabelBondDirection[] | undefined = atomLabelReadsBondDirections(plan.label)
+      ? signBonds[atom.index]
+      : undefined;
     return [{
       atom, label: plan.label, labelStyle: plan.drawingStyle,
       ...(plan.charge ? { charge: plan.charge } : {}),
