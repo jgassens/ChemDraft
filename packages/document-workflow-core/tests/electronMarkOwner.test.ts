@@ -204,7 +204,8 @@ describe("commit owner of a mark beside a turned molecule", () => {
     {
       name: "explicit link to a missing atom",
       mark: markAt("m", 240, 190, { anchor: { kind: "atom", objectId: "A", atomId: "zz" }, atomAssociation: "explicit" }),
-      owner: o
+      // An explicit link to a missing atom floats; it never falls back to distance (fault 2, 1.2.7).
+      owner: undefined
     }
   ])("g: $name at 90° is never touched by the proof", ({ mark, owner }) => {
     const { raw, commit } = expectOwners(pageOf([...turned(90, nothing), mark]), [{ id: "m", raw: owner, commit: owner }]);
