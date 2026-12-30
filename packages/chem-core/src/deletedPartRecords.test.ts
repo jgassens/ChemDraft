@@ -382,3 +382,18 @@ describe("an edit acts only on the atoms and bonds it removed, never on what was
     expect(after.style).toEqual(stale.style);
   });
 });
+
+describe("a deletion that retires more records than a call can take as arguments", () => {
+  it("reports every one, each with the molecule's id", () => {
+    // More entries than the argument limit of a spread call (about 120,000 in Node), so push(...list) would throw RangeError.
+    const count = 200_000, ids = Array.from({ length: count }, (_, index) => `n${index}`);
+    const big = molecule({ atoms: ids.map(atom), bonds: [], compatibility: { warnings: [], unknown: { atomQueryIds: ids } } });
+    const retired: RetiredPartRecord[] = [];
+    let after!: ChemDraftDocument;
+    expect(() => { after = applyPatch(drawn(big), { op: "updateObject", objectId: "m", changes: { atoms: [], bonds: [] } }, { retired }); }).not.toThrow();
+    expect(retired).toHaveLength(count);
+    expect(retired[0]).toEqual({ record: "atomQueryIds", kind: "atom", part: "n0", moleculeId: "m" });
+    expect(retired[count - 1]).toMatchObject({ part: `n${count - 1}`, moleculeId: "m" });
+    expect(stored(after)).not.toHaveProperty("atomQueryIds");
+  });
+});

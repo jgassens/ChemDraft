@@ -231,6 +231,27 @@ describe("ChemDraft's own output is removed without a word; a structure that dif
     nothingStored(edited);
   });
 
+  it("a ChemDraft-written OMe whose record gained a leading text run, a field, or a hidden depth is warned about, not removed silently", () => {
+    const written = writtenGroupMolecules("OMe").typed;
+    const changeRecord = (change: (record: Record<string, any>) => void): MoleculeObject => {
+      const object = JSON.parse(JSON.stringify(written)) as MoleculeObject;
+      change((object.compatibility!.unknown.cdxmlAbbreviations as Record<string, any>[])[0]!);
+      return object;
+    };
+    // The unchanged record is the control: it goes silently.
+    expect(edit(changeRecord(() => {})).message).toBeUndefined();
+    for (const [name, object] of [
+      ["a leading run of text", changeRecord(record => { record.source.kids.unshift({ name: "t", attrs: {}, kids: [{ name: "s", attrs: {}, kids: [], text: "D" }], text: "" }); })],
+      ["a futureStructure field", changeRecord(record => { record.futureStructure = "[2H]OC"; })],
+      ["a hidden z depth", changeRecord(record => { record.source.attrs.Z = "9"; })],
+      ["a coordinate attribute", changeRecord(record => { record.source.attrs.xyz = "1 2 3"; })]
+    ] as const) {
+      const { message, retired } = edit(object);
+      expect(retired.filter(({ record, chemistry }) => record === "cdxmlAbbreviations" && chemistry), name).not.toEqual([]);
+      expect(message, name).toMatch(/group "OMe"/);
+    }
+  });
+
   it("a molfile that differs from the writer's output only in how a coordinate is written goes with a warning", () => {
     const { opened } = writtenGroupMolecules("OMe");
     const coordinate = /(M {2}V30 1 O )(\S+)/.exec(stored(opened!))![2]!;

@@ -667,7 +667,7 @@ describe("a closed group typed over: the legacy form of its source node, and an 
     return { ...result, document: commit(result.document) };
   };
   /** The file with each record of CONH also in the parser's ordered form (`sourceNode`), as an older version kept it, and `more` set in the molecule's records. */
-  const legacy = (more: (unknown: Record<string, unknown>) => void = () => undefined) => {
+  const legacy = (more: (unknown: Record<string, unknown>, groupAtomId: string) => void = () => undefined) => {
     const file = JSON.parse(serializeDocument(opened(source.replace('<b id="10" B="5" E="8" EndAttach="2"/>', ""))));
     const molecule = file.pages[0].objects.find((object: { type: string }) => object.type === "molecule") as MoleculeObject;
     const group = molecule.atoms.find(({ element }) => element === "CONH")!;
@@ -677,7 +677,7 @@ describe("a closed group typed over: the legacy form of its source node, and an 
         record.sourceNode = { name, attributes: attrs, children: kids.map(orderedEntry) };
       }
     }
-    more(molecule.compatibility!.unknown);
+    more(molecule.compatibility!.unknown, group.id);
     const document = opened(JSON.stringify(file));
     return { document, group: atom(document, "CONH") };
   };
@@ -700,6 +700,47 @@ describe("a closed group typed over: the legacy form of its source node, and an 
     expect(hidden(over.document, group.id)).not.toMatch(/"fragment"/);
     expect(cdxml(over.document).contents.match(/Isotope="13"/g)).toHaveLength(carbons - 1);
     expect(cdxml(over.document).contents).not.toMatch(/<n [^>]*NodeType="ExternalConnectionPoint"[^>]*\/>[^]*CONH/);
+  });
+
+  it("a record that kept the hidden fragment only in the parser's form (empty codec kids) is stripped too, so the exporter cannot bring it back", () => {
+    const { document, group } = legacy(unknown => {
+      for (const record of unknown.cdxmlAbbreviations as unknown as { source: unknown; sourceNode?: unknown }[]) {
+        if (record.sourceNode) record.source = { name: "n", attrs: {}, kids: [], text: "" };
+      }
+    });
+    const [before] = (unknownOf(document).cdxmlAbbreviations ?? []).filter(({ atomIds }) => atomIds.includes(group.id)) as unknown as
+      { source: { kids: unknown[] }; sourceNode: { children: Record<string, unknown>[] } }[];
+    // Not vacuous: the fragment is in the parser's form alone.
+    expect(before!.source.kids).toEqual([]);
+    expect(before!.sourceNode.children.some(child => Object.hasOwn(child, "fragment"))).toBe(true);
+    const carbons = cdxml(document).contents.match(/Isotope="13"/g)!.length;
+    const over = type(document, group.id, "Ph");
+    expect(over.message).toContain('group "CONH"');
+    const [record] = (unknownOf(over.document).cdxmlAbbreviations ?? []).filter(({ atomIds }) => atomIds.includes(group.id)) as unknown as
+      { sourceNode: { children: Record<string, unknown>[] } }[];
+    expect(record!.sourceNode.children.some(child => Object.hasOwn(child, "fragment"))).toBe(false);
+    expect(hidden(over.document, group.id)).not.toMatch(/"fragment"/);
+    expect(cdxml(over.document).contents.match(/Isotope="13"/g)).toHaveLength(carbons - 1);
+  });
+
+  it("an attachment entry that names the retyped atom but has neither attachment field is left untouched", () => {
+    const { document, group } = legacy((unknown, groupAtomId) => {
+      unknown.cdxmlAbbreviationAttachmentsByBondId = { ...(unknown.cdxmlAbbreviationAttachmentsByBondId as object),
+        named: { fromAtomId: groupAtomId, toAtomId: "atom_900", note: "kept" }, namedEnd: { fromAtomId: "atom_901", toAtomId: groupAtomId } };
+    });
+    const over = type(document, group.id, "Ph");
+    const after = unknownOf(over.document).cdxmlAbbreviationAttachmentsByBondId as Record<string, unknown>;
+    expect(after.named).toEqual({ fromAtomId: group.id, toAtomId: "atom_900", note: "kept" });
+    expect(after.namedEnd).toEqual({ fromAtomId: "atom_901", toAtomId: group.id });
+    // An entry that does carry the group's attachment still loses it.
+    const before = unknownOf(document).cdxmlAbbreviationAttachmentsByBondId as Record<string, Record<string, unknown>>;
+    const carrying = Object.keys(before).filter(key => !["named", "namedEnd"].includes(key) && (before[key]!.fromAtomId === group.id || before[key]!.toAtomId === group.id));
+    expect(carrying.length).toBeGreaterThan(0);
+    for (const key of carrying) {
+      const entry = after[key] as { fromAtomId?: string; toAtomId?: string; BeginAttach?: string; EndAttach?: string } | undefined;
+      if (entry?.fromAtomId === group.id) expect(entry.BeginAttach).toBeUndefined();
+      if (entry?.toAtomId === group.id) expect(entry.EndAttach).toBeUndefined();
+    }
   });
 
   it("an attachment map with a null entry, an entry of another shape and one without attachment fields is never thrown on, and those entries stay", () => {

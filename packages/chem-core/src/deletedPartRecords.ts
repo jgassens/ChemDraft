@@ -68,7 +68,7 @@ import type { MoleculeObject } from "./schemas";
  * the elements that stay follows them.
  */
 
-/** The format a source node is offered under to `isOwnEmptyStructure` (cdx-compat's `CDXML_SOURCE_FORMAT` is the same text). */
+/** The format a group's whole source record is offered under to `isOwnEmptyStructure` (cdx-compat's `CDXML_SOURCE_FORMAT` is the same text). */
 export const CDXML_SOURCE_FORMAT = "cdxml-source";
 /** What is said of a removed structure that is not the writer's own and nothing could be named in. */
 const UNREAD = "it could not be read, so it may have held chemistry";
@@ -283,17 +283,17 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
    * is exactly what the writer produces for the group's label. `names` says what a structure that is not is known to state.
    */
   const retireStructure = (record: string, kind: RetiredPartRecord["kind"], part: string, label: string | undefined, structure: unknown,
-    format: string | undefined, names: () => string | undefined) => {
+    format: string | undefined, names: () => string | undefined, within?: string) => {
     retired += 1;
     const entry: RetiredPartRecord = { record, kind, part };
-    if (structure !== undefined && structure !== "" && !isOwnEmpty(label, structure, format)) {
+    if (structure !== undefined && structure !== "" && !isOwnEmpty(label, structure, format, within)) {
       entry.chemistry = names() ?? (cleaning.isOwnEmptyStructure ? UNREAD : UNCHECKED);
     }
     cleaning.retired?.push(entry);
   };
-  const isOwnEmpty = (label: string | undefined, structure: unknown, format: string | undefined): boolean => {
+  const isOwnEmpty = (label: string | undefined, structure: unknown, format: string | undefined, within?: string): boolean => {
     try {
-      return cleaning.isOwnEmptyStructure?.({ label }, structure, format) === true;
+      return cleaning.isOwnEmptyStructure?.({ label, ...(within === undefined ? {} : { within }) }, structure, format) === true;
     } catch {
       return false;
     }
@@ -446,10 +446,12 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
       if (!record.atomIds.every(id => holdsAtom(id, old))) {
         const label = sourceLabel(record);
         changed = true;
-        // A record that still has the parser's view beside the codec's tree holds more than the tree says: never certainly empty.
+        // The whole record is offered: a field, a run of text or a node beyond what the writer produces makes it not the writer's.
+        const first = record.atomIds[0];
+        const within = first === undefined || record.expanded ? undefined
+          : (molecule.superatoms ?? []).find(group => group.atomIds?.includes(first))?.label;
         retireStructure(GROUP_SOURCES_KEY, label ? "group" : "atom", label ?? String(record.atomIds[0]), label,
-          record.sourceNode === undefined ? record.source : record, record.sourceNode === undefined ? CDXML_SOURCE_FORMAT : undefined,
-          () => storedSourceNames(record));
+          record, CDXML_SOURCE_FORMAT, () => storedSourceNames(record), within);
         return [];
       }
       if (typeof record.superatomIndex !== "number" || !removedGroups) return [record];

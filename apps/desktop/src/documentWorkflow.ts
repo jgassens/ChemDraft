@@ -6179,6 +6179,11 @@ function nativeTextObjectHasReactionAttachment(document: ChemDraftDocument, obje
     candidate.type === "reaction" && candidate.conditionsTextObjectIds.includes(object.id));
 }
 
+/** How a label reads on an atom that has a bond: the one reading every use below shares. */
+function bondedLabelReading(label: string) {
+  return nativeAtomLabelReading(label, { bonded: true });
+}
+
 /**
  * Exact elements (optionally charged), typed ions, and case-sensitive groups may auto-convert;
  * neutral groups need an atom target. Reaction conditions and arrow-attached text always stay text.
@@ -6194,7 +6199,7 @@ export function canAutoConvertNativeTextObjectToAtom(
     nativeTextObjectHasReactionAttachment(document, object)) return false;
   return nativeTextObjectElementWithCharge(object, document, baselineStyle) !== undefined ||
     nativeTextObjectIon(object, document, baselineStyle) !== undefined ||
-    nativeAtomLabelReading(object.text, { bonded: true }).kind === "group" ||
+    bondedLabelReading(object.text).kind === "group" ||
     nativeTextObjectSpelledLabelOnAtom(document, object, baselineStyle);
 }
 
@@ -6734,7 +6739,7 @@ export function storedSourceNoticeStatus(before: ChemDraftDocument, after: ChemD
 
 /** What a label names, so that another spelling of one group is the same name (the CDXML writer's rule). */
 function groupNamedByLabel(label: string): string {
-  const text = label.trim().replace(/[+\-\u2212\u207A\u207B]$/, ""), reading = nativeAtomLabelReading(text, { bonded: true });
+  const text = label.trim().replace(/[+\-\u2212\u207A\u207B]$/, ""), reading = bondedLabelReading(text);
   return JSON.stringify(reading.kind === "group" ? { ...reading.group, label: "" } : reading.kind === "spelled" ? reading : text);
 }
 
@@ -6767,6 +6772,8 @@ function withoutAtomAttachments(attachments: unknown, atomId: string): Record<st
   if (!isPlainRecord(attachments)) return undefined;
   const next = Object.entries(attachments).flatMap(([bondId, entry]): [string, unknown][] => {
     if (!isPlainRecord(entry) || (entry.fromAtomId !== atomId && entry.toAtomId !== atomId)) return [[bondId, entry]];
+    // An entry that has neither attachment field says nothing about this atom's contribution: it is another shape's, and stays.
+    if (entry.BeginAttach === undefined && entry.EndAttach === undefined) return [[bondId, entry]];
     const { BeginAttach, EndAttach, ...ends } = entry;
     const begin = ends.fromAtomId === atomId ? undefined : BeginAttach, end = ends.toAtomId === atomId ? undefined : EndAttach;
     return begin === undefined && end === undefined ? []
@@ -6794,7 +6801,10 @@ function withRetypedClosedGroupRemoved(
     if (!isGroupSourceRecord(record) || record.expanded || record.atomIds.length !== 1 || record.atomIds[0] !== atom.id) return false;
     const opened = (record.nativeState as { element?: unknown } | undefined)?.element;
     if (typeof opened === "string" && groupNamedByLabel(opened) !== was) return false;
-    return (record.source as { kids: { name?: unknown }[] }).kids.some((kid) => kid?.name === "fragment");
+    // The hidden fragment is in the codec's tree (`source.kids`), in the parser's (`sourceNode.children`, which the exporter prefers),
+    // or in both; an older record has it only in the second.
+    const parsed = (record.sourceNode as { children?: unknown } | undefined)?.children;
+    return (record.source as { kids: unknown[] }).kids.some(isHiddenFragment) || (Array.isArray(parsed) && parsed.some(isHiddenFragment));
   }));
   if (gone.size === 0) return { document };
   // The removal is the one an edit that deleted the atom would make, and what it says too: chem-core's rule decides both.
@@ -6808,7 +6818,7 @@ function withRetypedClosedGroupRemoved(
   const unknown: Record<string, unknown> = { ...molecule.compatibility!.unknown };
   // Under an element ("N", "OH") the node is a new atom's, so the group's record goes. Under another label it stays, for
   // its kind and its label's formatting, without what it hid.
-  const asAtom = ["element", "spelled", "heavy-hydrogen"].includes(nativeAtomLabelReading(atom.element, { bonded: true }).kind);
+  const asAtom = ["element", "spelled", "heavy-hydrogen"].includes(bondedLabelReading(atom.element).kind);
   const left = (records as unknown[]).flatMap((record) => !gone.has(record) ? [record] : asAtom ? [] : [withoutHiddenBody(record)]);
   if (left.length) unknown.cdxmlAbbreviations = left; else delete unknown.cdxmlAbbreviations;
   // Which connection point of the group each bond met goes with it.

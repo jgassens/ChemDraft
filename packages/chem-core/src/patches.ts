@@ -728,7 +728,8 @@ function retireDeletedPartRecords(base: ChemDraftDocument, draft: ChemDraftDocum
       const cleaned = withoutDeletedPartRecords(object, { edits, ...(batch ? { batch } : {}),
         ...(options.isOwnEmptyStructure ? { isOwnEmptyStructure: options.isOwnEmptyStructure } : {}),
         ...(options.retired && batch ? { retired } : {}) });
-      options.retired?.push(...retired.map(entry => ({ ...entry, moleculeId: object.id })));
+      // A loop, not push(...list): a large deletion retires more records than a call can take as arguments.
+      if (options.retired) for (const entry of retired) options.retired.push({ ...entry, moleculeId: object.id });
       if (cleaned === object) continue;
       const was = { ...object };
       Object.assign(object, cleaned);
