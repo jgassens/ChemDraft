@@ -1200,7 +1200,9 @@ import {
   type AtomLabelEditOptions, type AtomLabelEditState, type AtomLabelFinishReason, atomLabelEditKeepsStartingText, atomLabelEditOpeningText,
   atomLabelEditUntouched, atomLabelEditWriteStart, atomLabelUndoLabel, documentHasAtomLabelDraft, finishedAtomLabelDraft
 } from "./documentWindow/atomLabelEditSession";
-import { openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer } from "./documentWindow/browserGates";
+import {
+  openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer, shouldEnableEdit3dTryout
+} from "./documentWindow/browserGates";
 import {
   MODEL_COVERS_STATUS, MODEL_ONLY_EDIT_STATUS, statusWriteCounter, useWorkshop3d, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID,
   WORKSHOP3D_SHOW_2D_COMMAND_ID, WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
@@ -3745,6 +3747,8 @@ export function MainWindow({
     nativeArtToolSupportsArrowHoverEdit(activeNativeArtTool.commandId);
   const activePage = document.pages[0];
   const model3dPaper = useWorkshop3dPaper(pageRef);
+  // The 3D editing try-out's switch, read once when the window opens.
+  const [edit3dTryout] = useState(shouldEnableEdit3dTryout);
   // Drafts stay on the original atom in history. Render the plan Enter commits (`finishedAtomLabelDraft`),
   // so an eligible label previews its attachment without adding atoms on each keystroke. It is the
   // same function on the same inputs: the draft baseline restored first, then the attachment judged at
@@ -6644,8 +6648,16 @@ export function MainWindow({
     tabId: activeDocumentTabId, document, page: activePage, paper: model3dPaper,
     nativePartObjectId: selectedNativeMoleculePart?.objectId,
     selectToolActive: activeToolState.activeCommandId === "tool.select",
+    editToolActive: edit3dTryout && activeToolState.activeCommandId === "tool.bond",
     pageElement: pageRef, pxPerUnit: viewport.scale,
     commit: (update, label) => commitDocumentChange(update, label),
+    // An edit in 3D is checked as a flat click on an atom is, with its own check of the final document.
+    ...(edit3dTryout ? {
+      currentDocument: () => documentRef.current,
+      commitEdit: (update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, structure: boolean,
+        check: (final: ChemDraftDocument) => void) => commitDocumentChange(update, label, false, final => { check(final); },
+        structure ? structureEditChemistry("draw this bond") : PRESERVE_CHEMISTRY)
+    } : {}),
     setStatus, cancelSpin3d: cancelSpin3dForWorkshop,
     // Its own tab's, so that its words follow that tab and its snapshot at once (setTabStatus is defined further down).
     setTabStatus: (tabId, message) => { setTabStatus(tabId, message); },

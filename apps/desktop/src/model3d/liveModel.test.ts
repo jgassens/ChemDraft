@@ -16,7 +16,7 @@ import type { FirstModel3dShapeOptions } from "./firstShape";
 import { cornerPoint, nearestFreePlace, oppositeCorner, rectInside, rectsMeet, type LiveCorner, type LiveRect } from "./liveBox";
 import { drawingScale, layoutLiveRecord, liveFrameRecord, liveTopology, placeOf, recordCoords } from "./liveFrame";
 import {
-  LIVE_CLOSE_MS, LIVE_OPEN_MS, LiveModel3d, type LiveModel3dHold, type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dPointer
+  LIVE_CLOSE_MS, LIVE_OPEN_MS, LiveModel3d, type LiveModel3dEditHost, type LiveModel3dHold, type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dPointer
 } from "./liveModel";
 import {
   FakeSession, fakeFirstShape, fakeOpenPull, fakeShape, manualTime, rdkitHydrogens, recordingOwner, recordingSurface, settle
@@ -41,7 +41,7 @@ interface Setup {
   refuseCode?: AtomPullUnavailableCode;
   hold?: LiveModel3dHold;
   firstWait?: Promise<void>;
-  openWait?: Promise<void>;
+  openWait?: Promise<void> | (() => Promise<void> | undefined);
   reachable?: { x: number; y: number; width: number; height: number };
   surroundings?: () => { page: LiveRect; taken: readonly LiveRect[] };
   firstShape?: LiveModel3dOptions["firstShape"];
@@ -1215,7 +1215,7 @@ describe("the box stays on the page", () => {
     const box = t.live.box()!;
     // The nw handle shrinks it toward its se corner, which is off the page.
     drag(t, handleSpot(t, "nw"), { x: 300, y: 300 });
-    keptOnPage(t.live["lastLayout"] ? t.live.box()! : box);
+    keptOnPage(t.live["onScreen"] ? t.live.box()! : box);
     t.live.release(1);
     t.time.frame();
     keptOnPage(t.live.box()!);
@@ -2287,5 +2287,66 @@ describe("a new model ended before it is finished", () => {
     const other = setup();
     await opened(other);
     expect(other.live.unfinished()).toBe(false);
+  });
+});
+
+describe("an engine idle for the editor's spare", () => {
+  const idle = (live: LiveModel3d) => (live as unknown as { editHost(): LiveModel3dEditHost }).editHost().engineIdle();
+
+  it("is idle at rest with a model and its session open", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    expect(idle(t.live)).toBe(true);
+  });
+
+  it("is not idle while a pull's session still opens", LIMIT, async () => {
+    let gate: Promise<void> | undefined;
+    let finish: () => void = () => undefined;
+    const t = setup({ openWait: () => gate });
+    const record = await opened(t);
+    expect(idle(t.live)).toBe(true);
+    // A shape from elsewhere ends the session; a press on an atom opens the next, let go before it is open.
+    gate = new Promise(resolve => { finish = resolve; });
+    const moved = structuredClone(record);
+    moved.coords3d[0] = moved.coords3d[0]! + 0.3;
+    moved.updatedAt = "2026-12-27T09:00:00.000Z";
+    store(t, moved);
+    expect(t.sessions[0]!.closed).toBe(true);
+    const at = atomSpot(t, 1);
+    expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+    t.live.release(1);
+    await settle();
+    t.time.frame();
+    expect(t.pulls).toHaveLength(2);
+    expect(t.sessions).toHaveLength(1);
+    expect(t.live.state().phase).toBe("rest");
+    expect(idle(t.live)).toBe(false);
+    finish();
+    await settle();
+    t.time.frame();
+    expect(t.sessions).toHaveLength(2);
+    expect(idle(t.live)).toBe(true);
+  });
+
+  it("is not idle after an opening that failed", LIMIT, async () => {
+    const t = setup({ firstShape: async () => ({ status: "unavailable", reason: "no shape here" }) });
+    t.live.setShow("3d");
+    await settle();
+    t.time.frame();
+    expect(t.live.state().phase).toBe("2d");
+    expect(idle(t.live)).toBe(false);
+  });
+
+  it("is not idle for a record that can be shown but not changed", LIMIT, async () => {
+    const t = setup();
+    const record = await opened(t);
+    const odd = {
+      ...structuredClone(record), atoms: [...record.atoms, { element: "C", parent: 0 }],
+      bonds: [...record.bonds, [0, record.atoms.length, "single"]], coords3d: [...record.coords3d, 1, 1, 1]
+    } as Model3dRecordV1;
+    const shown = setup({ molecule: withModel3d(alanine, odd) });
+    shown.time.frame();
+    expect(shown.live.state()).toMatchObject({ phase: "rest", show: "3d" });
+    expect(idle(shown.live)).toBe(false);
   });
 });

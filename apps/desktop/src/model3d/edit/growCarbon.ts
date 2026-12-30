@@ -1,0 +1,561 @@
+/**
+ * The Bond tool on an atom of the model: one carbon and one single bond more, made by the flat drawing's own
+ * function, in the place of the added hydrogen clicked. Only chemistry refuses, and only before the engine starts;
+ * after that the bond is taken and the engine makes room as it can. Every atom whose bonding is unchanged keeps its
+ * start coordinates exactly, hydrogens included; the new carbon's hydrogens are RDKit's, as every other added hydrogen.
+ */
+import { nativeDrawingStyleFromObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
+import { assertDrawnHydrogenCounts, atomPullStandIns } from "../../atomPull/engineInput";
+import { bounded, DeadlinePassed } from "../../atomPull/engineLink";
+import {
+  createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, previewNativeMoleculeBondGrowth, type NativeMoleculeDeleteTarget, type PagePoint
+} from "../../documentWorkflow";
+import { serializeEngine3dMolfile } from "../../engine3dSidecar";
+import { drawingChange, NEW_SIDE_UNSEEN } from "./drawingStereo";
+import { newAxis, openingEngine } from "./editInput";
+import { declaredChange, type DeclaredChange } from "./declaredChange";
+import { equalGroupsExchanged } from "./exchange";
+import {
+  budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, refused, split, stereoChange, whole, workerHydrogens,
+  type EditShape, type EditTools, type EngineMolecule, type Refusal
+} from "./editEngine";
+import {
+  add, at, bondLength, bondsAway, bondsAwayWithin, bondThroughRing, cross, dihedral, dist, ringThrough, soundShape, sub, turnableBonds, turnSearch,
+  unit, VDW, type EditGraph, type TurnableBond, type Vec3
+} from "./geometry";
+
+/** Milliseconds: the flat place, the 3D place with hydrogens, the start's checks, the engine's acceptance, the settle and its checks. */
+export interface EditTimes { flat?: number; shape?: number; checks?: number; engineOpen?: number; settle?: number; settledChecks?: number }
+
+export interface GrowCarbonInput {
+  molecule: MoleculeObject;
+  shape: EditShape;
+  atomId: string;
+  /** The open place: one of the atom's added hydrogens, by its index in `shape`; `defaultGrowPlace` by default. */
+  place?: number;
+  tools: EditTools;
+  signal?: AbortSignal;
+  timeLimitMs?: number;
+  /** Also settle off screen; the page shows the start meanwhile (`onStart`) and eases into the settled shape. */
+  settle?: boolean;
+  /** The engine accepted the start shape: called before it settles. */
+  onStart?: (start: { molecule: MoleculeObject; shape: EditShape; newAtomId: string }) => void;
+  /** The page: flat places whose drawing stays on it come first, then those that fit it once moved back whole. */
+  page?: { width: number; height: number };
+  /** Something else in the document refers to one of these atoms or bonds: two equal groups are not exchanged there. */
+  referred?: (atoms: ReadonlySet<string>, bonds: ReadonlySet<string>) => boolean;
+}
+
+/**
+ * What a kept shape still lacks: a bond through a ring or an engine that did not end well (both: the page does not
+ * settle on), or atoms crowded or strained.
+ */
+export type GrowNote = "threaded" | "engine" | "tight";
+
+export type GrowCarbonResult =
+  | {
+    status: "grown"; molecule: MoleculeObject; newAtomId: string; resting: boolean; times: EditTimes; note?: GrowNote;
+    /**
+     * The page may settle on from what is kept: only after the clock alone ended a settle with right shapes. After
+     * any other end it could walk into a wrong shape without this edit's checks.
+     */
+    settleOn: boolean;
+    /**
+     * The start shown first: the new carbon in the clicked hydrogen's place, or, where the engine could not take that,
+     * the same with single bonds near the atom turned clear (never a stereo side).
+     */
+    shape: EditShape;
+    /** What is kept, when asked to settle: settled, or the start with the right chemistry the engine could not settle. */
+    settled?: EditShape;
+    /** The drawing grown from, when not the input's: two equal groups exchanged in their flat places (`exchange.ts`). */
+    from?: MoleculeObject;
+  }
+  | Refusal;
+
+/** Why an atom can't be edited in this try-out, or undefined. Full stereo, charges and labels come later. */
+export function editedAtomRefusal(molecule: MoleculeObject, engine: EngineMolecule, index: number): string | undefined {
+  const atom = molecule.atoms[index]!;
+  const name = `${atom.element}${index + 1}`;
+  if (molecule.rotation) return "a tilted drawing can't be edited in 3D yet";
+  if (engine.standIns.includes(index) || atom.labelLiteral || atom.labelAsGroup) return `${name} is a typed label`;
+  if (atom.formalCharge) return `${name} has a charge`;
+  if (atom.hydrogenCount !== undefined) return `${name} has a stated hydrogen count`;
+  const own = molecule.bonds.filter(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
+  if (own.some(bond => ["wedge", "hashed", "wavy"].includes(bond.display?.bondStyle ?? ""))) return `${name} carries a wedge or hashed bond`;
+  if (own.some(bond => bond.stereo)) return `${name} carries a stated stereo mark`;
+  return undefined;
+}
+
+/**
+ * The open place a click on the middle of the atom takes: opposite the chain (the zigzag place) where the atom has
+ * one heavy neighbor with a chain beyond it, else the most open one. Undefined without an added hydrogen.
+ */
+export function defaultGrowPlace(molecule: MoleculeObject, shape: EditShape, atomId: string): number | undefined {
+  const index = molecule.atoms.findIndex(atom => atom.id === atomId);
+  const places = shape.hydrogenParents.flatMap((parent, h) => parent === index ? [h] : []);
+  if (index < 0 || !places.length) return undefined;
+  const n = molecule.atoms.length;
+  const full = whole(shape);
+  const ids = molecule.atoms.map(atom => atom.id);
+  const near = (i: number) => molecule.bonds.flatMap(bond =>
+    bond.fromAtomId === ids[i] ? [ids.indexOf(bond.toAtomId)] : bond.toAtomId === ids[i] ? [ids.indexOf(bond.fromAtomId)] : []);
+  const heavy = near(index);
+  const chain = heavy.length === 1 ? near(heavy[0]!).filter(c => c !== index) : [];
+  const score = (h: number) => chain.length
+    ? Math.min(...chain.map(c => Math.abs(dihedral(full, n + h, index, heavy[0]!, c))))
+    : Math.min(Infinity, ...Array.from({ length: full.length / 3 }, (_, j) => j).filter(j => j !== index && j !== n + h).map(j => dist(full, n + h, j)));
+  return places.reduce((best, h) => score(h) > score(best) + 1e-9 ? h : best);
+}
+
+const FLAT_MARGIN = 10_000;
+/** Every 15 degrees: the other places, when the drawing's own directions are taken. */
+const AROUND = Array.from({ length: 24 }, (_, k) => ({ x: Math.cos((k * Math.PI) / 12), y: Math.sin((k * Math.PI) / 12) }));
+/** In bonds: the longer places, for a direction where an atom stands or that lies on a bond. */
+const LONGER = [1.5, 2, 3];
+/** Milliseconds the search may look for a place on the page while one that fits it once moved back is waiting. */
+const SEARCH_MS = 50;
+
+type FlatGrowth = { molecule: MoleculeObject; newAtomId: string };
+type Page = { width: number; height: number };
+export const NO_ROOM_ON_PAGE = "the page has no room left for the drawing";
+
+/**
+ * The flat drawing with one new carbon at `atomId`, made by the app's own function (`1` with a growth plan, as a
+ * click draws it), in order: the directions the drawing offers whose new atom and bond touch no other atom or bond
+ * (planned with free margins all round), then every other direction from the least to the most crowded, then, longer,
+ * the directions where the app's function found an atom (it refuses to hide one) or whose atom or bond would lie on
+ * another bond or atom. With `page`, a place whose drawing stays on it comes first, then one that fits it once moved
+ * back whole; a drawing bigger than the page never comes. A place that lies on another bond or atom comes after all
+ * of those: a drawing that looks bonded wrongly is worse than one that moves. A direction that made a drawing is not
+ * tried again, longer or later: its side stays the same. A drawing too big at one bond is bigger at two, but its
+ * shorter place that lies on a bond is still tried.
+ * The wait for a moved-back place counts only the search's own time, not the caller's between two places.
+ */
+export function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page): Generator<FlatGrowth, { reason: string }> {
+  // A new atom never makes a drawing smaller, nor brings it back onto the page: nothing to look for, or nothing to wait for.
+  if (page && (molecule.width > page.width || molecule.height > page.height)) return { reason: NO_ROOM_ON_PAGE };
+  const past = page !== undefined && pastPage(molecule, page);
+  const atom = molecule.atoms.find(candidate => candidate.id === atomId)!;
+  const shifted = {
+    ...molecule, x: molecule.x + FLAT_MARGIN, y: molecule.y + FLAT_MARGIN,
+    atoms: molecule.atoms.map(a => ({ ...a, x: a.x + FLAT_MARGIN, y: a.y + FLAT_MARGIN }))
+  };
+  const size = 4 * FLAT_MARGIN;
+  const preview = previewNativeMoleculeBondGrowth(shifted, { x: atom.x + FLAT_MARGIN, y: atom.y + FLAT_MARGIN }, size, size, atomId);
+  const length = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
+  const own = preview?.candidateDirections ?? [];
+  const place = (d: PagePoint, k: number) => ({ x: atom.x + d.x * length * k, y: atom.y + d.y * length * k });
+  const free = own.filter(d => flatFree(molecule, atom, place(d, 1), length));
+  const crowdFirst = (directions: PagePoint[], k: number) => directions
+    .map(d => ({ d, crowd: crowding(molecule, atom, place(d, k), length) })).sort((a, b) => a.crowd - b.crowd).map(({ d }) => d);
+  const document = createPhase4Document();
+  const page0 = { ...document.pages[0]!, objects: [molecule] };
+  const target = { kind: "atom", atomId, distanceToPointer: 0, objectId: molecule.id } as NativeMoleculeDeleteTarget;
+  const grow = (direction: PagePoint, k: number): FlatGrowth | undefined => {
+    const done = nativeSingleBondHotkeyAtAtomTarget({ ...document, pages: [page0] }, target, { newAtomPoint: place(direction, k), direction });
+    const grown = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
+    const added = grown?.atoms.filter(a => !molecule.atoms.some(old => old.id === a.id)) ?? [];
+    return done.refusal || !grown || added.length !== 1 ? undefined : { molecule: grown, newAtomId: added[0]!.id };
+  };
+  // The same direction from the drawing's own list and from the round one is one direction.
+  const key = (d: PagePoint) => Math.round(Math.atan2(d.y, d.x) * 1e4);
+  const made = new Set<number>();
+  const moved: FlatGrowth[] = [];
+  const lyingMoved: FlatGrowth[] = [];
+  const lying: { direction: PagePoint; k: number }[] = [];
+  let tooBig = false;
+  let offered = false;
+  // A place made, in `direction`: true when its drawing stays on the page; kept in `later` when it fits once moved back.
+  // Only a drawing that fits marks its direction done: a shorter place of one too big, lying on a bond, is still tried.
+  const onPage = (direction: PagePoint, growth: FlatGrowth, later: FlatGrowth[]): boolean => {
+    if (page && (growth.molecule.width > page.width || growth.molecule.height > page.height)) {
+      tooBig = true;
+      return false;
+    }
+    made.add(key(direction));
+    if (!page || !pastPage(growth.molecule, page) || past) return offered = true;
+    later.push(growth);
+    return false;
+  };
+  // Too big for the page with its new atom alone: no drawing need be made to say so, and longer is bigger.
+  const tooBigAt = ({ x, y }: PagePoint) => page !== undefined &&
+    (Math.max(molecule.x + molecule.width, x) - Math.min(molecule.x, x) > page.width ||
+      Math.max(molecule.y + molecule.height, y) - Math.min(molecule.y, y) > page.height);
+  // Past this much search time, a place that fits the page once moved back is offered at once; the search goes on after it.
+  let spent = 0;
+  let since = performance.now();
+  const give = function* (growths: FlatGrowth[]) {
+    for (const growth of growths) {
+      spent += performance.now() - since;
+      yield growth;
+      since = performance.now();
+    }
+  };
+  let longer: PagePoint[] = [];
+  for (const k of [1, ...LONGER]) {
+    const now = k === 1 ? [...free, ...crowdFirst([...own, ...AROUND].filter(d => !free.includes(d)), 1)] : crowdFirst(longer, k);
+    const tried = new Set<number>();
+    longer = [];
+    for (const direction of now) {
+      if (moved.length && spent + performance.now() - since > SEARCH_MS) {
+        offered = true;
+        yield* give(moved.splice(0));
+      }
+      if (made.has(key(direction)) || tried.has(key(direction))) continue;
+      tried.add(key(direction));
+      // Its shorter place, lying on a bond, is still tried last.
+      if (tooBigAt(place(direction, k))) {
+        tooBig = true;
+        continue;
+      }
+      if (lies(molecule, atom, place(direction, k), length)) {
+        lying.push({ direction, k });
+        longer.push(direction);
+        continue;
+      }
+      const growth = grow(direction, k);
+      if (!growth) longer.push(direction);
+      else if (onPage(direction, growth, moved)) yield* give([growth]);
+    }
+  }
+  if (moved.length) offered = true;
+  yield* moved;
+  const last = lying.map(({ direction, k }) => ({ direction, k, crowd: crowding(molecule, atom, place(direction, k), length) }))
+    .sort((a, b) => a.crowd - b.crowd);
+  for (const { direction, k } of last) {
+    if (made.has(key(direction))) continue;
+    const growth = grow(direction, k);
+    if (growth && onPage(direction, growth, lyingMoved)) yield growth;
+  }
+  if (lyingMoved.length) offered = true;
+  yield* lyingMoved;
+  return { reason: !offered && tooBig ? NO_ROOM_ON_PAGE : "the drawing refused a new atom in every direction" };
+}
+
+export function pastPage(molecule: MoleculeObject, page: Page): boolean {
+  const { x, y, width, height } = molecule;
+  return x < 0 || y < 0 || x + width > page.width || y + height > page.height;
+}
+
+/** Nothing within half a bond of the new atom, nor within a third of one of the new bond, and no bond crossed. */
+function flatFree(molecule: MoleculeObject, source: PagePoint & { id: string }, point: PagePoint, length: number): boolean {
+  const others = molecule.atoms.filter(a => a.id !== source.id);
+  if (others.some(a => Math.hypot(a.x - point.x, a.y - point.y) < length / 2 || segmentDistance(a, source, point) < length / 3)) return false;
+  const byId = new Map(molecule.atoms.map(a => [a.id, a]));
+  return !molecule.bonds.some(bond => segmentDistance(point, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!) < length / 3 ||
+    (bond.fromAtomId !== source.id && bond.toAtomId !== source.id && crosses(source, point, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!)));
+}
+
+/** The new atom on another bond, or another atom on the new bond: it would look bonded to what it is not. */
+function lies(molecule: MoleculeObject, source: PagePoint & { id: string }, point: PagePoint, length: number): boolean {
+  const byId = new Map(molecule.atoms.map(a => [a.id, a]));
+  return molecule.atoms.some(a => a.id !== source.id && segmentDistance(a, source, point) < length / 4) ||
+    molecule.bonds.some(bond => bond.fromAtomId !== source.id && bond.toAtomId !== source.id &&
+      segmentDistance(point, byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!) < length / 4);
+}
+
+/**
+ * How much the new atom and bond would crowd the drawing: atoms nearer than a bond, atoms near the new bond and the
+ * new atom near other bonds (as much as an atom beside it when on one), and bonds crossed (half that).
+ */
+function crowding(molecule: MoleculeObject, source: PagePoint & { id: string }, point: PagePoint, length: number): number {
+  const byId = new Map(molecule.atoms.map(a => [a.id, a]));
+  let crowd = 0;
+  for (const a of molecule.atoms) {
+    if (a.id !== source.id) crowd += Math.max(0, length - Math.hypot(a.x - point.x, a.y - point.y)) + Math.max(0, length - 2 * segmentDistance(a, source, point));
+  }
+  for (const bond of molecule.bonds) {
+    if (bond.fromAtomId === source.id || bond.toAtomId === source.id) continue;
+    const [from, to] = [byId.get(bond.fromAtomId)!, byId.get(bond.toAtomId)!];
+    crowd += Math.max(0, length - 2 * segmentDistance(point, from, to)) + (crosses(source, point, from, to) ? length / 2 : 0);
+  }
+  return crowd;
+}
+
+function segmentDistance(p: PagePoint, a: PagePoint, b: PagePoint): number {
+  const [dx, dy] = [b.x - a.x, b.y - a.y];
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(a.x + t * dx - p.x, a.y + t * dy - p.y);
+}
+
+function crosses(a: PagePoint, b: PagePoint, c: PagePoint, d: PagePoint): boolean {
+  const side = (p: PagePoint, q: PagePoint, r: PagePoint) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+  return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+}
+
+/** Runs `declaredChange` on an edit's own result; a structure that changed more than meant is refused. */
+export function checkedEdit(before: MoleculeObject, after: MoleculeObject, declared: DeclaredChange): string | undefined {
+  const reason = declaredChange(before, after, declared);
+  return reason && `the edit would change more than it should: ${reason}`;
+}
+
+/** Coordinates past this many Å are nonsense (and the record could not hold them); bonded atoms nearer than this, too. */
+const SANE_SIZE = 1e4;
+const BOND_FLOOR = 0.5;
+/** A settle that ended wrong keeps one of its last frames, looked for briefly. */
+const LAST_FRAMES = 16;
+const LOOK_BACK_MS = 30;
+const SEARCH_TOO_LONG = "finding a place for the new atom took too long";
+
+/**
+ * Grows once; if every place failed for the model's side at a double bond the new carbon makes E/Z, and two equal groups
+ * at its end make that a matter of where each is drawn, once more from the drawing with the two exchanged in their flat
+ * places (`exchange.ts`), every check again. The model, the atom and the hydrogen clicked are the same.
+ */
+export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResult> {
+  const first = await growOnce(input, true);
+  if (first.status === "grown" || !first.exchanged) return first.status === "grown" ? first : refused(first.reason);
+  const second = await growOnce({ ...input, molecule: first.exchanged }, false);
+  if (second.status === "grown") return { ...second, from: first.exchanged };
+  // The model did not match the exchanged drawing: the first reason is the true one.
+  return refused(second.reason.startsWith("the model doesn't match the drawing") ? first.reason : second.reason);
+}
+
+async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<Extract<GrowCarbonResult, { status: "grown" }> | Refusal & { exchanged?: MoleculeObject }> {
+  const { molecule, shape, atomId, tools } = input;
+  // RDKit's first load (begun when the editor was made) is not the click's time.
+  await tools.loaded?.(input.signal);
+  let time = budget(input.timeLimitMs, input.signal);
+  const times: EditTimes = {};
+  let mark = performance.now();
+  const lap = (key: keyof EditTimes) => { const now = performance.now(); times[key] = (times[key] ?? 0) + now - mark; mark = now; };
+  // Past the gate the bond is taken: what throws there is a defect, not a reason.
+  let taken = false;
+  try {
+    checkTime(time);
+    const before = openingEngine(molecule, shape, true);
+    const index = molecule.atoms.findIndex(atom => atom.id === atomId);
+    if (index < 0) return refused("the atom is not in this molecule");
+    const original = await drawingCheck(tools, molecule, time, shape);
+    const limit = editedAtomRefusal(molecule, before, index);
+    if (limit) return refused(limit);
+    const name = `${molecule.atoms[index]!.element}${index + 1}`;
+    const place = input.place ?? defaultGrowPlace(molecule, shape, atomId);
+    if (place === undefined) return refused(`${name} already has all its bonds`);
+    if (shape.hydrogenParents[place] !== index) return refused(`the hydrogen clicked is not on ${name}`);
+    const n = molecule.atoms.length;
+    const from = at(shape.drawn, index);
+    const length = bondLength(before.graph.elements[index]!, "C", "single");
+    if (length === undefined) return refused(`${name} has no normal bond length to carbon`);
+    // The carbon goes where the hydrogen clicked points: on a CH2 the two hydrogens are two stereoisomers.
+    const drawn = new Float64Array(3 * n + 3);
+    drawn.set(shape.drawn);
+    drawn.set(add(from, unit(sub(at(shape.hydrogens, place), from)), length), 3 * n);
+    let reason: string | undefined;
+    // A place the model did not match: a truer reason than a new double bond's side the drawing would not show.
+    let mismatch: string | undefined;
+    let choice;
+    // Out of time while looking, the search gets its own time once: the clock is never a reason of meaning.
+    let extended = false;
+    const outOfTime = (error: unknown) => !time.canceled && (error instanceof DeadlinePassed || time.left() <= 0);
+    // Which double bonds could be E or Z before and can after (RDKit's perception, the same for every place): read once,
+    // and not at all when none may have a side: each ends in a lone O or S (a carbonyl) or lies in a ring of fewer than
+    // eight. Unread, no side may come or go.
+    const ids = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
+    const lone = (i: number) => ["O", "S"].includes(before.graph.elements[i]!) && before.graph.neighbors[i]!.length === 1;
+    const doubles = molecule.bonds.some(bond => {
+      if (bond.order !== "double") return false;
+      const [a, b] = [ids.get(bond.fromAtomId)!, ids.get(bond.toAtomId)!];
+      const ring = ringThrough(before.graph, a, b).length;
+      return !lone(a) && !lone(b) && (ring === 0 || ring >= 8);
+    });
+    let grownDoubles: { could: ReadonlySet<string>; can: ReadonlySet<string> } | undefined;
+    const choices = flatChoices(molecule, atomId, input.page);
+    let next = choices.next();
+    // Every place the drawing offers, until one keeps the drawing's meaning and matches the model.
+    while (!choice) {
+      if (next.done) {
+        const why = (reason === NEW_SIDE_UNSEEN ? mismatch : undefined) ?? reason ?? next.value.reason;
+        // A place refused for the model's side at a double bond the new carbon makes E/Z: perhaps only where each is drawn.
+        const exchanged = mayExchange && mismatch && grownDoubles ? exchangedFor(molecule, atomId, mismatch, grownDoubles, input.referred) : undefined;
+        return { ...refused(why), ...(exchanged ? { exchanged } : {}) };
+      }
+      const { molecule: grown, newAtomId } = next.value;
+      const wrong = checkedEdit(molecule, grown, { addedCarbons: [newAtomId], addedBonds: [[atomId, newAtomId]] }) ??
+        (grown.atoms[n]?.id !== newAtomId ? "the drawing reordered its atoms" : undefined);
+      if (wrong) {
+        reason = wrong;
+        next = choices.next();
+        continue;
+      }
+      let reading;
+      try {
+        reading = await drawingCheck(tools, grown, time);
+      } catch (error) {
+        if (!outOfTime(error)) throw error;
+        if (extended) return refused(SEARCH_TOO_LONG);
+        // The same place again, on the search's own time.
+        extended = true;
+        time.end();
+        time = budget(input.timeLimitMs, input.signal);
+        continue;
+      }
+      const problem = reading.check(drawn);
+      if (doubles) {
+        grownDoubles ??= { could: original.possibleDoubles?.() ?? original.doubles, can: reading.possibleDoubles?.() ?? reading.doubles };
+      }
+      if (problem) mismatch = `the model doesn't match the new drawing: ${problem}`;
+      const fault = drawingChange(original, reading, [atomId], grownDoubles) ?? (problem ? mismatch : undefined);
+      if (fault) {
+        reason = fault;
+        next = choices.next();
+      } else choice = { ...next.value, strict: reading.check };
+    }
+    // A place is found: the 3D shape has its full time, whatever the search took, and the clock only shortens the
+    // settle (a methyl of its own, the start kept).
+    time.end();
+    time = budget(input.timeLimitMs, input.signal);
+    const { molecule: grown, newAtomId, strict } = choice;
+    lap("flat");
+    const standIn = atomPullStandIns(grown, serializeEngine3dMolfile(grown, []));
+    const outcome = await bounded((tools.placeHydrogens ?? workerHydrogens)(standIn.molfile, drawn.slice(), time.signal), time.signal, time.left())
+      .catch((error: unknown) => {
+        if (time.canceled) throw error;
+      });
+    const kept = shape.hydrogenParents.flatMap((_, h) => h === place ? [] : [h]);
+    const fresh = outcome?.status === "placed" ? outcome.placement.parents.flatMap((parent, h) => parent === n ? [at(outcome.placement.coords, h)] : []) : [];
+    // Without RDKit's (an error, or the clock), a staggered methyl: the carbon has one bond and three hydrogens.
+    const methyl = fresh.length === 3 ? fresh : methylHydrogens(drawn, index, n, before.graph.neighbors[index]!);
+    const hydrogens = Float64Array.from([...kept.flatMap(h => at(shape.hydrogens, h)), ...methyl.flat()]);
+    const parents = [...kept.map(h => shape.hydrogenParents[h]!), n, n, n];
+    assertDrawnHydrogenCounts(grown, { coords: hydrogens, parents }, standIn.atoms);
+    const start: EditShape = { drawn, hydrogens, hydrogenParents: parents };
+    lap("shape");
+
+    const after = engineMolecule(grown, parents);
+    const axis = newAxis(before.graph, after.graph);
+    if (axis) return refused(axis);
+    // The new shape in the old structure's atoms: the new carbon stands in the place of the hydrogen it took.
+    const asBefore = (full: Float64Array) => Float64Array.from([
+      ...full.slice(0, 3 * n),
+      ...shape.hydrogenParents.flatMap((_, h) => h === place ? at(full, n) : at(full, n + 1 + kept.indexOf(h)))
+    ]);
+    const opening = whole(shape);
+    const plain = whole(start);
+    const sides = (full: Float64Array) => stereoChange(before, opening, asBefore(full));
+    const startProblem = sides(plain);
+    if (startProblem) return refused(startProblem);
+    lap("checks");
+
+    // The gate is passed: the bond is taken. Chemistry is checked on every shape kept; room and strain are not. A
+    // shape is kept only if it can be used: coordinates of a sane size, and no bonded atoms on top of each other.
+    taken = true;
+    const usable = (full: Float64Array) => full.every(value => Math.abs(value) < SANE_SIZE) &&
+      after.graph.bonds.every(({ a, b }) => dist(full, a, b) > BOND_FLOOR);
+    const right = (full: Float64Array) => usable(full) && !(strict(full.slice(0, drawn.length)) ?? sides(full) ?? bondThroughRing(after.graph, full));
+    const methylAtoms = new Set([n, ...parents.flatMap((parent, h) => parent === n ? [n + 1 + h] : [])]);
+    const threaded = (full: Float64Array) => bondThroughRing(after.graph, full, new Set([index, ...methylAtoms])) !== undefined;
+    let shown: Float64Array | undefined;
+    let defect: { error: unknown } | undefined;
+    /**
+     * Settles from `begin`. `clean`: the engine came to rest, or only the clock ended a settle it answered, on a right
+     * shape. Anything else (an engine error, a wrong or unusable shape, no step answered) keeps the last right frame.
+     */
+    const settleFrom = async (begin: Float64Array): Promise<{ shape: Float64Array; resting: boolean; clean: boolean } | undefined> => {
+      const frames: Float64Array[] = [];
+      let engine;
+      try {
+        engine = await engineShape(tools, after, begin, time, input.settle === true, () => {
+          if (shown) return;
+          shown = begin;
+          try {
+            input.onStart?.({ molecule: grown, shape: split(begin, n + 1, parents), newAtomId });
+          } catch (error) {
+            defect = { error };
+            throw error;
+          }
+        }, frame => {
+          if (frames.push(frame) > LAST_FRAMES) frames.shift();
+        });
+      } catch (error) {
+        // Only the engine's own failures and the clock are kept from: a cancel or a defect goes on.
+        if (defect) throw defect.error;
+        if (time.canceled) throw error;
+      }
+      if (engine) {
+        times.engineOpen = (times.engineOpen ?? 0) + engine.openMs;
+        times.settle = (times.settle ?? 0) + engine.settleMs;
+        mark = performance.now();
+        if (!input.settle) return { shape: engine.shape, resting: engine.resting, clean: true };
+        if ((engine.resting || engine.steps > 0) && right(engine.shape)) return { shape: engine.shape, resting: engine.resting, clean: true };
+      }
+      const until = performance.now() + LOOK_BACK_MS;
+      for (let k = frames.length - 1; k >= 0 && performance.now() < until; k--) {
+        if (right(frames[k]!)) return { shape: frames[k]!, resting: false, clean: false };
+      }
+      return undefined;
+    };
+    let relieved: Float64Array | undefined;
+    const relief = () => relieved ??= relievedStart(after.graph, plain, index, n, methylAtoms, performance.now() + Math.min(100, time.left() / 4));
+    let kept3 = threaded(plain) ? undefined : await settleFrom(plain);
+    if (!kept3 && relief() !== plain) kept3 = await settleFrom(relief());
+    // Nothing turns it clear: the engine may still pull the bond out of the ring.
+    if (!kept3 && relief() === plain && threaded(plain)) kept3 = await settleFrom(plain);
+    lap("settledChecks");
+    if (time.canceled) return refused("the edit was canceled");
+    // Nothing the engine gave was right: the relieved start, or the plain one, whose sides are the hydrogen's.
+    const keep = kept3?.shape ?? (relief() !== plain && right(relief()) ? relief() : plain);
+    const clean = kept3?.clean === true;
+    const note: GrowNote | undefined = bondThroughRing(after.graph, keep) ? "threaded" : !clean ? "engine"
+      : soundShape(after.graph, keep) ? "tight" : undefined;
+    const resting = kept3?.resting ?? false;
+    return {
+      status: "grown", molecule: grown, shape: split(shown ?? plain, n + 1, parents), newAtomId, resting, settleOn: clean && !resting, times,
+      ...(note ? { note } : {}), ...(input.settle ? { settled: split(keep, n + 1, parents) } : {})
+    };
+  } catch (error) {
+    if (taken && !time.canceled) throw error;
+    return refused(failure(time, error));
+  } finally {
+    time.end();
+  }
+}
+
+/**
+ * The drawing that serves a growth refused for `why`, the model's side at a double bond that can be E/Z only through
+ * the new carbon: the bond it names, with two equal groups at the end that holds the clicked atom exchanged.
+ */
+function exchangedFor(molecule: MoleculeObject, atomId: string, why: string, doubles: { could: ReadonlySet<string>; can: ReadonlySet<string> },
+  referred?: GrowCarbonInput["referred"]): MoleculeObject | undefined {
+  const named = /the (\S+)=(\S+) double bond would change/.exec(why);
+  const name = (id: string) => { const i = molecule.atoms.findIndex(atom => atom.id === id); return `${molecule.atoms[i]!.element}${i + 1}`; };
+  const bond = named && molecule.bonds.find(each => each.order === "double" && doubles.can.has(each.id) && !doubles.could.has(each.id) &&
+    [name(each.fromAtomId), name(each.toAtomId)].sort().join() === [named[1], named[2]].sort().join());
+  return bond ? equalGroupsExchanged(molecule, bond.id, atomId, referred) : undefined;
+}
+
+/** Three hydrogens on the new carbon `c`, staggered against a neighbor of the atom `x` it is bonded to. */
+function methylHydrogens(drawn: Float64Array, x: number, c: number, near: readonly number[]): number[][] {
+  const axis = unit(sub(at(drawn, c), at(drawn, x)));
+  const other = near.find(i => i < c && i !== x);
+  const hint: Vec3 = other !== undefined ? sub(at(drawn, other), at(drawn, x)) : Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const v = unit(cross(axis, hint));
+  const w = cross(axis, v);
+  return [0, 1, 2].map(k => {
+    const turn = Math.PI / 3 + (2 * Math.PI * k) / 3;
+    const side: Vec3 = [0, 1, 2].map(i => Math.cos(turn) * v[i]! + Math.sin(turn) * w[i]!) as Vec3;
+    // 109.5 degrees from the bond to `x`.
+    return add(at(drawn, c), unit(add(axis, side, 2 * Math.SQRT2)), 1.09);
+  });
+}
+
+/** Single bonds near the clicked atom, the new methyl's included, each turned where it most clears the new atoms. */
+function relievedStart(graph: EditGraph, full: Float64Array, atom: number, carbon: number, fresh: ReadonlySet<number>, deadline: number): Float64Array {
+  const away = bondsAway(graph, atom);
+  const near = new Map<number, Set<number>>();
+  const crowd = (shape: Float64Array) => {
+    let sum = bondThroughRing(graph, shape, new Set([atom, ...fresh])) ? 100 : 0;
+    for (const i of fresh) {
+      if (!near.has(i)) near.set(i, bondsAwayWithin(graph, i, 2));
+      for (let j = 0; j < graph.elements.length; j++) {
+        if (fresh.has(j) || near.get(i)!.has(j)) continue;
+        const gap = 0.8 * (VDW[graph.elements[i]!]! + VDW[graph.elements[j]!]!) - dist(shape, i, j);
+        if (gap > 0) sum += gap * gap;
+      }
+    }
+    return sum;
+  };
+  const methyl: TurnableBond = { axis: [atom, carbon], moving: [...fresh], angles: [1, 2, 3, 4, 5, 6, 7].map(k => (k * Math.PI) / 12) };
+  const bonds = turnableBonds(graph).filter(bond => Math.min(away[bond.axis[0]]!, away[bond.axis[1]]!) <= 3);
+  return turnSearch(graph, full, [methyl, ...bonds], crowd, fresh, deadline);
+}

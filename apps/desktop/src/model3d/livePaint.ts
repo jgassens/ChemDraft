@@ -16,6 +16,16 @@ export interface LiveModel3dPicture {
   lit?: { x: number; y: number; radius: number; held: boolean };
   /** From a held atom that can't follow to the pointer. */
   gap?: { from: LivePoint; to: LivePoint };
+  /** The 3D editing try-out's marks. */
+  edit?: LiveModel3dEditMarks;
+}
+
+/** Where a click adds a carbon (the growth arrow), the bond a release would make, and the atoms lit with it. */
+export interface LiveModel3dEditMarks {
+  arrow?: { from: LivePoint; to: LivePoint };
+  bond?: { from: LivePoint; to: LivePoint };
+  /** In place of the model's own lit ring. */
+  rings?: readonly { x: number; y: number; radius: number; held: boolean }[];
 }
 
 /** Where a live model draws; `createSvgLiveModel3dSurface` in the app, a recorder in tests. */
@@ -65,7 +75,7 @@ export function createSvgLiveModel3dSurface(group: SVGGElement): LiveModel3dSurf
     draw(picture) {
       mount();
       paint(model, picture.model);
-      const marksKey = JSON.stringify([picture.lit, picture.gap]);
+      const marksKey = JSON.stringify([picture.lit, picture.gap, picture.edit]);
       if (marksKey !== lastMarks) {
         lastMarks = marksKey;
         marks.replaceChildren(...markElements(picture, make));
@@ -95,8 +105,8 @@ type Make = (tag: string, attrs?: Record<string, string>) => Element;
 const fixed = (value: number) => String(Math.round(value * 1000) / 1000);
 const thin = { "vector-effect": "non-scaling-stroke" };
 
-function markElements({ lit, gap }: LiveModel3dPicture, make: Make): Element[] {
-  const out: Element[] = [];
+function markElements({ lit, gap, edit }: LiveModel3dPicture, make: Make): Element[] {
+  const out: Element[] = edit ? editElements(edit, make) : [];
   if (gap) {
     const line = { x1: fixed(gap.from.x), y1: fixed(gap.from.y), x2: fixed(gap.to.x), y2: fixed(gap.to.y) };
     out.push(make("line", { ...line, ...thin, stroke: "#ffffff", "stroke-opacity": "0.7", "stroke-width": "3" }));
@@ -108,6 +118,39 @@ function markElements({ lit, gap }: LiveModel3dPicture, make: Make): Element[] {
     out.push(make("circle", { ...ring, ...thin, stroke: "#ffffff", "stroke-opacity": "0.7", "stroke-width": "3" }));
     out.push(make("circle", { ...ring, ...thin, stroke: lit.held ? "#f08a24" : "var(--cd-accent, #1d7f68)",
       "stroke-width": lit.held ? "2" : "1.5", "data-live-model3d-lit": lit.held ? "held" : "hover" }));
+  }
+  return out;
+}
+
+const HELD = "#f08a24";
+const ACCENT = "var(--cd-accent, #1d7f68)";
+
+/** In the lit ring's style: a white halo under each line, so that it shows on every look of the model. */
+function editElements({ arrow, bond, rings }: LiveModel3dEditMarks, make: Make): Element[] {
+  const out: Element[] = [];
+  const line = (from: LivePoint, to: LivePoint) => ({ x1: fixed(from.x), y1: fixed(from.y), x2: fixed(to.x), y2: fixed(to.y) });
+  if (bond) {
+    out.push(make("line", { ...line(bond.from, bond.to), ...thin, stroke: "#ffffff", "stroke-opacity": "0.7", "stroke-width": "5" }));
+    out.push(make("line", { ...line(bond.from, bond.to), ...thin, stroke: HELD, "stroke-width": "2.5", "data-live-model3d-bond": "true" }));
+  }
+  if (arrow) {
+    const length = Math.hypot(arrow.to.x - arrow.from.x, arrow.to.y - arrow.from.y);
+    if (length > 0) {
+      // A head of a fifth of the arrow, drawn as two strokes so that it keeps its width in screen pixels.
+      const [ux, uy] = [(arrow.to.x - arrow.from.x) / length, (arrow.to.y - arrow.from.y) / length];
+      const head = length / 5;
+      const wing = (side: number) => ({ x: arrow.to.x - head * (ux - side * 0.6 * uy), y: arrow.to.y - head * (uy + side * 0.6 * ux) });
+      const d = `M${fixed(arrow.from.x)} ${fixed(arrow.from.y)}L${fixed(arrow.to.x)} ${fixed(arrow.to.y)}` +
+        `M${fixed(wing(1).x)} ${fixed(wing(1).y)}L${fixed(arrow.to.x)} ${fixed(arrow.to.y)}L${fixed(wing(-1).x)} ${fixed(wing(-1).y)}`;
+      out.push(make("path", { d, ...thin, stroke: "#ffffff", "stroke-opacity": "0.7", "stroke-width": "4", "stroke-linejoin": "round" }));
+      out.push(make("path", { d, ...thin, stroke: ACCENT, "stroke-width": "1.5", "stroke-linejoin": "round", "data-live-model3d-arrow": "true" }));
+    }
+  }
+  for (const ring of rings ?? []) {
+    const circle = { cx: fixed(ring.x), cy: fixed(ring.y), r: fixed(ring.radius) };
+    out.push(make("circle", { ...circle, ...thin, stroke: "#ffffff", "stroke-opacity": "0.7", "stroke-width": "3" }));
+    out.push(make("circle", { ...circle, ...thin, stroke: ring.held ? HELD : ACCENT, "stroke-width": ring.held ? "2" : "1.5",
+      "data-live-model3d-lit": ring.held ? "held" : "hover" }));
   }
   return out;
 }

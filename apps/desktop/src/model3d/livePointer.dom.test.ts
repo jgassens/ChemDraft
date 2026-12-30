@@ -111,4 +111,38 @@ describe("the page's pointer and its live models", () => {
     stop();
     page.remove();
   });
+
+  it("a release that was never a let-go is lost to the model; a let-go hands on where it was let go (3D editing)", () => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    document.body.append(svg);
+    const calls: string[] = [];
+    const releases: unknown[][] = [];
+    // The model's release sees whether the pointer was let go and where: only a press its editor holds reads them.
+    const model = { ...fakeModel("model", { x: 0, width: 100 }, calls) } as Record<string, unknown>;
+    const release = model.release as (id: number) => boolean;
+    model.release = (...args: unknown[]) => { releases.push(args); return release(args[0] as number); };
+    const stop = connectLiveModel3dPointer({ target: svg, models: () => [model as unknown as LiveModel3d], toPage: x => ({ x: x * 2, y: 0 }) });
+
+    // Let go far from the last move, with none between: the model hears where.
+    svg.dispatchEvent(pointerEvent("pointerdown", 10));
+    svg.dispatchEvent(pointerEvent("pointerup", 40));
+    // Cancelled, and the capture lost: never let go.
+    svg.dispatchEvent(pointerEvent("pointerdown", 10));
+    svg.dispatchEvent(pointerEvent("pointercancel", 12));
+    svg.dispatchEvent(pointerEvent("pointerdown", 10));
+    svg.dispatchEvent(pointerEvent("lostpointercapture", 12));
+    // The same pointer pressing again: its release was lost somewhere, never let go.
+    svg.dispatchEvent(pointerEvent("pointerdown", 10));
+    svg.dispatchEvent(pointerEvent("pointerdown", 20));
+    // Disconnected while held: never let go either.
+    stop();
+    expect(releases).toEqual([
+      [1, false, expect.objectContaining({ pointerId: 1, x: 80 })],
+      [1, true, undefined],
+      [1, true, undefined],
+      [1, true],
+      [1, true]
+    ]);
+    svg.remove();
+  });
 });
