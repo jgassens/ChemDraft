@@ -8,12 +8,12 @@ import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import type { GrowNote } from "./growCarbon";
 import type { NextBondOrder } from "./setBondOrder";
 
-/** `back`: a let-go atom that went back to where it was. `order`: a click on a bond. */
-export type EditWordsKind = "grow" | "move" | "back" | "close" | "order";
+/** `back`: a let-go atom that went back to where it was. `order`: a click or key on a bond. `element`: an element key. */
+export type EditWordsKind = "grow" | "move" | "back" | "close" | "order" | "element";
 
 const LEAD: Record<EditWordsKind, string> = {
   grow: "Can't add a carbon", move: "Can't move the atom", back: "The atom went back", close: "Can't close the ring",
-  order: "Can't raise this bond"
+  order: "Can't raise this bond", element: "Can't change this atom"
 };
 /** What to try when the shape the engine came to is not sound; nothing for a new carbon or order, which is taken always. */
 const UNSOUND_HINT: Partial<Record<EditWordsKind, string>> = {
@@ -21,19 +21,52 @@ const UNSOUND_HINT: Partial<Record<EditWordsKind, string>> = {
   close: "Bring the two ends closer first"
 };
 
-/** Said after a carbon was added whose shape still lacks something: the bond is taken all the same. */
-export const GROWN_NOTE: Record<GrowNote, string> = {
-  threaded: "Added. The 3D engine could not pull a bond out of a ring there: the shape is not right yet.",
-  engine: "Added. The 3D engine could not settle it there: the shape may be strained.",
-  tight: "Added. It is very tight there: the shape may be strained."
+/** What a kept shape still lacks, said after what was done: the edit is taken all the same. */
+export const SHAPE_NOTE: Record<GrowNote, string> = {
+  threaded: "The 3D engine could not pull a bond out of a ring there: the shape is not right yet.",
+  engine: "The 3D engine could not settle it there: the shape may be strained.",
+  tight: "It is very tight there: the shape may be strained."
 };
+const noted = (done: string): Record<GrowNote, string> => ({
+  threaded: `${done}. ${SHAPE_NOTE.threaded}`, engine: `${done}. ${SHAPE_NOTE.engine}`, tight: `${done}. ${SHAPE_NOTE.tight}`
+});
+
+/** Said after a carbon was added whose shape still lacks something: the bond is taken all the same. */
+export const GROWN_NOTE = noted("Added");
 
 /** Said after a bond's order changed whose shape still lacks something: nothing was added. */
-export const CHANGED_NOTE: Record<GrowNote, string> = {
-  threaded: "Changed. The 3D engine could not pull a bond out of a ring there: the shape is not right yet.",
-  engine: "Changed. The 3D engine could not settle it there: the shape may be strained.",
-  tight: "Changed. It is very tight there: the shape may be strained."
+export const CHANGED_NOTE = noted("Changed");
+
+/** Said for a key that has no edit on a model yet: a group, a ring, a charge, Delete, a bond's look. */
+export const NOT_ON_MODEL = "This doesn't work on a 3D model yet.";
+
+/** Said after an element key took a wedge, hashed or wavy mark out of the drawing. */
+export const MARK_GONE = "A wedge, hashed or wavy bond mark was removed.";
+
+/** The elements the app's keys name. */
+const ELEMENT_NAMES: Record<string, string> = {
+  H: "hydrogen", B: "boron", C: "carbon", N: "nitrogen", O: "oxygen", F: "fluorine", P: "phosphorus", S: "sulfur", I: "iodine",
+  Cl: "chlorine", Br: "bromine", Li: "lithium", Si: "silicon"
 };
+const elementName = (symbol: string) => ELEMENT_NAMES[symbol] ?? symbol;
+
+/** What an element key says of the atom it was pressed on, named as it was before (`C4`). */
+export const elementWords = (atom: string, symbol: string) => {
+  const element = elementName(symbol);
+  return {
+    changed: `${atom} is ${element} now`,
+    added: `${element[0]!.toUpperCase()}${element.slice(1)} added to ${atom}`,
+    already: `${atom} is ${element} already`,
+    cantChange: `Can't change ${atom} to ${element}`,
+    cantAdd: `Can't add ${element} to ${atom}`
+  };
+};
+
+/** What an order key says of the bond it was pressed on (`C2-C3`). */
+export const orderWords = (bond: string, order: string) => ({
+  already: `${bond} is a ${order} bond already`,
+  cant: `Can't make ${bond} a ${order} bond`
+});
 
 const MARK_DROPPED = "A wedge or hashed bond elsewhere was removed: it showed the opposite of the 3D model.";
 
@@ -58,10 +91,11 @@ const ATOM_NAME = /\b[A-Z][a-z]?\d+\b/g;
 /**
  * `reason` as a status line for `kind`: the reason as one clause, then what to try as a sentence of its own. `names`
  * are the atom names the reason may begin with: the edited atom ("this atom") and, for a ring, the other ("that atom").
+ * `lead`: what a key meant to do, said in place of the kind's own words.
  */
-export function editStatus(kind: EditWordsKind, reason: string, names: { atom?: string; other?: string } = {}): string {
+export function editStatus(kind: EditWordsKind, reason: string, names: { atom?: string; other?: string } = {}, lead = LEAD[kind]): string {
   const { text, hint } = plainReason(kind, reason, names);
-  return `${LEAD[kind]}: ${text}.${hint ? ` ${hint}.` : ""}`;
+  return `${lead}: ${text}.${hint ? ` ${hint}.` : ""}`;
 }
 
 function plainReason(kind: EditWordsKind, reason: string, names: { atom?: string; other?: string }): { text: string; hint?: string } {

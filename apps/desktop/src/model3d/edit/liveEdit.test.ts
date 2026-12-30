@@ -12,6 +12,7 @@ import type { NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dEditHost, type LiveModel3dPointer } from "../liveModel";
 import { fakeOpenPull, manualTime, recordingSurface, settle, type FakeSession } from "../liveModelTestKit";
 import { model3dDrawingView } from "../view";
+import type { ChangeElementInput, ChangeElementResult, elementPlan as ElementPlanOf, ElementPlan } from "./changeElement";
 import type { closeRing as CloseRing } from "./closeRing";
 import type { DeclaredChange } from "./declaredChange";
 import type { EditShape } from "./editEngine";
@@ -21,7 +22,9 @@ import { changedNote } from "./editWords";
 import { fakeEngineTransport, relabel, sameSide } from "../../atomPull/atomPullTestKit";
 import { coneShape, fakeTools } from "./editTestKit";
 import { defaultGrowPlace } from "./growCarbon";
-import { GROWN_NOTE } from "./editWords";
+import { GROWN_NOTE, MARK_GONE, NOT_ON_MODEL, SHAPE_NOTE } from "./editWords";
+import { atomElementCommandId } from "../../commands";
+import { defaultHoverShortcuts } from "../../keybindingScheme";
 import { LiveEdit3d } from "./liveEdit";
 import type { moveAtom as MoveAtom } from "./moveAtom";
 
@@ -41,6 +44,51 @@ const stub = vi.hoisted(() => ({
   nextCalls: [] as string[],
   mirrorCalls: [] as [MoleculeObject, { molecule: MoleculeObject; over: readonly string[] }][],
   declaredSeen: [] as DeclaredChange[],
+  /** In place of the other half's elementPlan and changeElement: `plan` and `change` by default, as the contract says. */
+  elementPlan: undefined as undefined | ((...args: Parameters<typeof ElementPlanOf>) => ElementPlan),
+  changeElement: undefined as undefined | ((input: ChangeElementInput) => Promise<ChangeElementResult>),
+  planCalls: [] as { atomId: string; element: string; onHydrogen: boolean; was: string }[],
+  changeCalls: [] as ChangeElementInput[],
+  /** A plan by the drawing alone: the same element, a halogen added to a chain carbon, or the atom changed. */
+  plan(...[molecule, , atomId, element, onHydrogen]: Parameters<typeof ElementPlanOf>): ElementPlan {
+    const atom = molecule.atoms.find(each => each.id === atomId)!;
+    const bonds = molecule.bonds.filter(bond => bond.fromAtomId === atomId || bond.toAtomId === atomId).length;
+    if (onHydrogen) return { status: "adds" };
+    if (atom.element === element) return { status: "same" };
+    if (["F", "Cl", "Br", "I"].includes(element) && bonds > 1) {
+      return atom.element === "C" ? { status: "adds" } : { status: "refused", reason: "it has too many bonds" };
+    }
+    return { status: "changes" };
+  },
+  /**
+   * The atom becomes the element, with the hydrogens that element has there: the last of its own go, or new ones come
+   * after the others. `moved`: drawn atoms the start shape moves by `by` Å.
+   */
+  change(input: ChangeElementInput, options: { moved?: readonly number[]; by?: readonly number[]; marksGone?: string[]; note?: "tight" } = {}): ChangeElementResult {
+    const index = input.molecule.atoms.findIndex(atom => atom.id === input.atomId);
+    const molecule = { ...input.molecule, atoms: input.molecule.atoms.map((atom, i) => i === index ? { ...atom, element: input.element } : atom) };
+    const { drawn, hydrogens, hydrogenParents } = input.shape;
+    const want = valence(molecule, index);
+    const own = hydrogenParents.flatMap((parent, h) => parent === index ? [h] : []);
+    const gone = own.slice(want);
+    const kept = hydrogenParents.flatMap((_, h) => gone.includes(h) ? [] : [h]);
+    const added = Math.max(0, want - own.length);
+    const by = (parent: number, axis: number) => options.moved?.includes(parent) ? options.by![axis]! : 0;
+    const shifted = drawn.map((value, i) => value + by(Math.floor(i / 3), i % 3));
+    const parents = [...kept.map(h => hydrogenParents[h]!), ...Array<number>(added).fill(index)];
+    const places = [
+      ...kept.map(h => [0, 1, 2].map(axis => hydrogens[3 * h + axis]! + by(hydrogenParents[h]!, axis))),
+      ...Array.from({ length: added }, () => [0, 0, 0])
+    ];
+    const mine = parents.flatMap((parent, h) => parent === index ? [h] : []);
+    hydrogenPlaces(molecule, shifted, index, mine.length).forEach((place, k) => { places[mine[k]!] = place; });
+    const shape: EditShape = { drawn: shifted, hydrogens: Float64Array.from(places.flat()), hydrogenParents: parents };
+    input.onStart?.({ molecule, shape });
+    const declared = {
+      addedCarbons: [], addedBonds: [], changedElement: { id: input.atomId, element: input.element, marksGone: options.marksGone ?? [] }
+    } as DeclaredChange;
+    return { status: "changed", molecule, shape, resting: true, settleOn: false, times: {}, gone, declared, ...(options.note ? { note: options.note } : {}) };
+  },
   /**
    * The next order of the bond (single, double, triple, single), its two ends' hydrogens with it: one less at each for
    * a line more (the last of each), two more at each, after the others, for a triple bond made single. `moved`: drawn
@@ -74,6 +122,29 @@ const stub = vi.hoisted(() => ({
     return { status: "set", molecule, order, shape, resting: true, settleOn: options.settleOn ?? false, times: {}, gone, declared };
   }
 }));
+/** The hydrogens the drawn atom `index` has room for, by its element and bonds. */
+function valence(molecule: MoleculeObject, index: number): number {
+  const { id, element } = molecule.atoms[index]!;
+  const used = molecule.bonds.filter(bond => bond.fromAtomId === id || bond.toAtomId === id)
+    .reduce((sum, bond) => sum + ({ single: 1, double: 2, triple: 3 } as Record<string, number>)[bond.order]!, 0);
+  return Math.max(0, ({ C: 4, N: 3, O: 2, S: 2, F: 1, Cl: 1, Br: 1 } as Record<string, number>)[element]! - used);
+}
+
+/** growCarbon's carbon made the key's element, as the other half's growCarbon makes it: its own hydrogens, the last ones. */
+function asElement(molecule: MoleculeObject, shape: EditShape, newAtomId: string, element: string) {
+  const index = molecule.atoms.findIndex(atom => atom.id === newAtomId);
+  const made = { ...molecule, atoms: molecule.atoms.map((atom, i) => i === index ? { ...atom, element } : atom) };
+  let left = valence(made, index);
+  const kept = shape.hydrogenParents.flatMap((parent, h) => parent !== index || left-- > 0 ? [h] : []);
+  return {
+    molecule: made,
+    shape: {
+      drawn: shape.drawn, hydrogens: Float64Array.from(kept.flatMap(h => [...shape.hydrogens.slice(3 * h, 3 * h + 3)])),
+      hydrogenParents: kept.map(h => shape.hydrogenParents[h]!)
+    }
+  };
+}
+
 /**
  * Where `count` hydrogens of the drawn atom `end` stand, for a drawing that lies in the xy plane: on the engine's
  * fake, a shape whose sides can be read as a sound one's can.
@@ -111,9 +182,30 @@ vi.mock("./growCarbon", async original => {
   const actual = await original<typeof import("./growCarbon")>();
   return { ...actual, growCarbon: (input: Parameters<typeof actual.growCarbon>[0]) => {
     stub.growCalls.push(input);
-    return stub.growCarbon ? stub.growCarbon(input, actual.growCarbon) : actual.growCarbon(input);
+    const { element, ...carbon } = input as typeof input & { element?: string };
+    const grow = () => stub.growCarbon ? stub.growCarbon(carbon, actual.growCarbon) : actual.growCarbon(carbon);
+    if (element === undefined || element === "C") return grow();
+    // The other half's option: here a carbon is grown and then made the element.
+    const { onStart } = carbon;
+    carbon.onStart = onStart && (start => onStart({ ...start, ...asElement(start.molecule, start.shape, start.newAtomId, element) }));
+    return grow().then(result => {
+      if (result.status !== "grown") return result;
+      const start = asElement(result.molecule, result.shape, result.newAtomId, element);
+      return { ...result, ...start, ...(result.settled ? { settled: asElement(result.molecule, result.settled, result.newAtomId, element).shape } : {}) };
+    });
   } };
 });
+vi.mock("./changeElement", () => ({
+  elementPlan: (...args: Parameters<typeof ElementPlanOf>): ElementPlan => {
+    const [molecule, , atomId, element, onHydrogen] = args;
+    stub.planCalls.push({ atomId, element, onHydrogen, was: molecule.atoms.find(atom => atom.id === atomId)!.element });
+    return (stub.elementPlan ?? stub.plan)(...args);
+  },
+  changeElement: async (input: ChangeElementInput) => {
+    stub.changeCalls.push(input);
+    return stub.changeElement ? stub.changeElement(input) : stub.change(input);
+  }
+}));
 vi.mock("./setBondOrder", () => ({
   setBondOrder: async (input: SetBondOrderInput) => {
     stub.orderCalls.push(input);
@@ -135,6 +227,15 @@ vi.mock("./setBondOrder", () => ({
 vi.mock("./declaredChange", async original => {
   const actual = await original<typeof import("./declaredChange")>();
   return { ...actual, declaredChange: (before: MoleculeObject, after: MoleculeObject, declared: DeclaredChange) => {
+    const { addedElement, changedElement, ...rest } = declared as DeclaredChange &
+      { addedElement?: string; changedElement?: { id: string; element: string } };
+    if (addedElement !== undefined || changedElement) {
+      stub.declaredSeen.push(declared);
+      // The other half's fields, applied to the drawings before the real check of the rest.
+      const meant = { ...before, atoms: before.atoms.map(atom => atom.id === changedElement?.id ? { ...atom, element: changedElement.element } : atom) };
+      const carbons = { ...after, atoms: after.atoms.map(atom => rest.addedCarbons.includes(atom.id) && atom.element === addedElement ? { ...atom, element: "C" } : atom) };
+      return actual.declaredChange(meant, carbons, rest);
+    }
     const orders = (declared as { testOrders?: [string, BondOrderValue][] }).testOrders;
     if (!orders) return actual.declaredChange(before, after, declared);
     stub.declaredSeen.push(declared);
@@ -315,6 +416,8 @@ async function setup(options: Setup = {}) {
   stub.closeRing = stub.moveAtom = stub.growCarbon = undefined;
   stub.orderCalls.length = stub.nextCalls.length = stub.mirrorCalls.length = stub.declaredSeen.length = 0;
   stub.setBondOrder = stub.nextBondOrder = stub.mirrorProblem = undefined;
+  stub.planCalls.length = stub.changeCalls.length = 0;
+  stub.elementPlan = stub.changeElement = undefined;
   zoom = 1;
   return { w, live, time, drawing, sessions, statuses, tools, fakes, host, editor };
 }
@@ -3404,5 +3507,397 @@ describe("a click means only what was on the screen", () => {
     const ys = stored.atoms.map(each => each.y);
     expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(250 - 85, 6);
     expect(Math.max(...ys)).toBeGreaterThan(130);
+  }, 60_000);
+});
+
+describe("element and number keys on the model", () => {
+  const CHANGE = "Change element";
+  const NEW = "Add an atom";
+  const element = (symbol: string) => atomElementCommandId(symbol as "N");
+  const ONE = "atom.addSingleBondToHoveredAtom";
+  const orderKey = (order: BondOrderValue) => `bond.setHoveredBondOrder.${order}`;
+  const elements = (t: T) => t.w.molecule().atoms.map(each => each.element).join("");
+
+  /** The pointer onto drawn record atom `index`, and a key's command there. */
+  function key(t: T, index: number, commandId: string) {
+    const at = atom(t, index);
+    t.live.hoverAt(pointer(at.x, at.y));
+    t.live.editCommand(commandId);
+  }
+  /** The pointer onto the middle of the bond between drawn atoms `a` and `b`. */
+  function onBondOf(t: T, a = 0, b = 1) {
+    const [p, q] = [atom(t, a), atom(t, b)];
+    for (const k of [0.5, 0.45, 0.55, 0.4, 0.6]) {
+      const at = { x: p.x + k * (q.x - p.x), y: p.y + k * (q.y - p.y) };
+      t.live.hoverAt(pointer(at.x, at.y));
+      if (t.live.editTarget()?.kind === "bond") return at;
+    }
+    throw new Error("the bond can't be hit");
+  }
+  /** The edit is stored, and the page has drawn it. */
+  async function stored(t: T, count: number) {
+    await until(t, () => t.w.labels.length >= count);
+    t.w.sync();
+    await idle(t, 5);
+  }
+  /** A growth that waits to be stored until `open`, its new carbon already in the picture. */
+  function gateLanding() {
+    const gate = { open: () => {}, shown: false };
+    const opened = new Promise<void>(resolve => { gate.open = resolve; });
+    stub.growCarbon = async (input, actual) => {
+      const result = await actual(input);
+      gate.shown = true;
+      await opened;
+      return result;
+    };
+    return gate;
+  }
+  const lit = (t: T) => t.drawing.last()!.edit?.rings;
+
+  it("makes the atom the element in one Undo step, settled, with the key's words", async () => {
+    const t = await setup();
+    const before = t.w.doc;
+    key(t, 2, element("N"));
+    await stored(t, 1);
+    expect(t.w.labels).toEqual([CHANGE]);
+    expect(elements(t)).toBe("CCN");
+    expect(t.statuses.at(-1)).toBe("C3 is nitrogen now");
+    expect(stub.changeCalls).toHaveLength(1);
+    expect(stub.changeCalls[0]).toMatchObject({ atomId: "c", element: "N", settle: true });
+    expect(stub.changeCalls[0]!.referred).toBeTypeOf("function");
+    // The final check ran with what the function declared.
+    expect(stub.declaredSeen.at(-1)).toMatchObject({ changedElement: { id: "c", element: "N" } });
+    expect(stub.growCalls).toHaveLength(0);
+    expect(readModel3d(t.w.molecule()).status).toBe("current");
+    t.w.undo();
+    t.w.sync();
+    expect(t.w.doc).toBe(before);
+  }, 60_000);
+
+  it("says what a mark that went and a shape that lacks something mean, after what it did", async () => {
+    const t = await setup();
+    stub.changeElement = async input => stub.change(input, { marksGone: ["ab"], note: "tight" });
+    key(t, 0, element("O"));
+    await stored(t, 1);
+    expect(t.statuses.at(-1)).toBe(`C1 is oxygen now. ${SHAPE_NOTE.tight} ${MARK_GONE}`);
+  }, 60_000);
+
+  it("stores nothing for the element the atom is, or for one that is refused, and says which", async () => {
+    const t = await setup();
+    key(t, 0, element("C"));
+    expect(t.statuses.at(-1)).toBe("C1 is carbon already");
+    stub.elementPlan = () => ({ status: "refused", reason: "C2 has too many bonds (2 of them)" });
+    key(t, 1, element("F"));
+    expect(t.statuses.at(-1)).toBe("Can't change C2 to fluorine: this atom has too many bonds.");
+    // What the function itself refuses reads the same.
+    stub.elementPlan = undefined;
+    stub.changeElement = async () => ({ status: "refused", reason: "refused for this test" });
+    key(t, 1, element("N"));
+    await idle(t);
+    expect(t.statuses.at(-1)).toBe("Can't change C2 to nitrogen: refused for this test.");
+    expect(t.w.labels).toEqual([]);
+    expect(stub.changeCalls).toHaveLength(1);
+    // And the editor is ready again.
+    stub.changeElement = undefined;
+    key(t, 1, element("N"));
+    await stored(t, 1);
+    expect(elements(t)).toBe("CNC");
+  }, 60_000);
+
+  it("adds the element on the atom where the plan says so, as one step, in the place a click takes", async () => {
+    const clicked = await setup();
+    click(clicked, 1);
+    await until(clicked, () => clicked.w.labels.length === 1);
+    const place = stub.growCalls[0]!.place;
+    const t = await setup();
+    key(t, 1, element("F"));
+    await stored(t, 1);
+    expect(t.w.labels).toEqual([NEW]);
+    expect(elements(t)).toBe("CCCF");
+    expect(bondTo(t)).toEqual([t.w.molecule().atoms[3]!.id, "b"]);
+    expect(stub.growCalls[0]).toMatchObject({ atomId: "b", element: "F", place });
+    expect(stub.changeCalls).toHaveLength(0);
+    expect(stub.declaredSeen.at(-1)).toMatchObject({ addedElement: "F", addedCarbons: [t.w.molecule().atoms[3]!.id] });
+    expect(t.statuses.at(-1)).toBe("Fluorine added to C2");
+    // A refusal of the growth speaks of what the key meant to add.
+    stub.growCarbon = async () => ({ status: "refused", reason: "C2 already has all its bonds" });
+    key(t, 1, element("Cl"));
+    await idle(t);
+    expect(t.statuses.at(-1)).toBe("Can't add chlorine to C2: this atom already has all its bonds.");
+  }, 60_000);
+
+  it("adds the element in the place of the pointed hydrogen, and the atom it was on stays the target, not the new one", async () => {
+    const t = await setup();
+    t.live.setSetting("hydrogens", "all");
+    t.w.sync();
+    await idle(t, 5);
+    const rest = t.host.atRest()!;
+    const shown = t.drawing.last()!.atoms.flatMap(drawnAtom => {
+      const hit = t.host.hit(pointer(drawnAtom.x, drawnAtom.y));
+      return hit?.atomId === "c" && hit.hydrogen !== undefined ? [{ x: drawnAtom.x, y: drawnAtom.y, nth: hit.hydrogen }] : [];
+    })[0]!;
+    const place = rest.shape.hydrogenParents.flatMap((parent, h) => parent === 2 ? [h] : [])[shown.nth]!;
+    t.live.hoverAt(pointer(shown.x, shown.y));
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "c" });
+    t.live.editCommand(element("O"));
+    await stored(t, 1);
+    expect(stub.planCalls[0]).toMatchObject({ atomId: "c", element: "O", onHydrogen: true });
+    expect(stub.growCalls[0]).toMatchObject({ atomId: "c", element: "O", place });
+    expect(t.statuses.at(-1)).toBe("Oxygen added to C3");
+    const added = t.w.molecule().atoms[3]!;
+    expect(added.element).toBe("O");
+    // The new oxygen stands where the pointer is; the next key still means the carbon.
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "c" });
+    t.live.editCommand(element("N"));
+    await stored(t, 2);
+    expect(stub.changeCalls.map(call => call.atomId)).toEqual(["c"]);
+    expect(elements(t)).toBe("CCNO");
+    // Moved away and back: the pointer is read anew.
+    t.live.hoverAt(pointer(shown.x + 40, shown.y + 40));
+    t.live.hoverAt(pointer(shown.x, shown.y));
+    expect(t.live.editTarget()).not.toEqual({ kind: "atom", atomId: "c" });
+  }, 60_000);
+
+  it("does on 1 exactly what a click there does, and twice does it twice", async () => {
+    const clicked = await setup();
+    click(clicked, 0);
+    await until(clicked, () => clicked.w.labels.length === 1);
+    const t = await setup();
+    const at = atom(t, 0);
+    t.live.hoverAt(pointer(at.x + 1, at.y));
+    t.live.editCommand(ONE);
+    t.live.editCommand(ONE);
+    await until(t, () => adds(t) === 1);
+    t.w.sync();
+    const [mine, theirs] = [stub.growCalls[0]!, clicked.w.molecule()];
+    expect(mine.atomId).toBe("a");
+    expect("element" in mine).toBe(false);
+    expect(t.w.molecule().atoms).toEqual(theirs.atoms);
+    expect(t.w.molecule().bonds).toEqual(theirs.bonds);
+    await until(t, () => adds(t) === 2);
+    t.w.sync();
+    expect(t.w.labels).toEqual([ADD, ADD]);
+    expect(t.w.molecule().atoms).toHaveLength(5);
+    expect(t.w.molecule().bonds.filter(bond => bond.fromAtomId === "a" || bond.toAtomId === "a")).toHaveLength(3);
+  }, 60_000);
+
+  it("sets that very order with 1, 2 and 3 on a bond, says when it is that already, and why when it does not fit", async () => {
+    const t = await setup();
+    onBondOf(t);
+    t.live.editCommand(orderKey("double"));
+    await stored(t, 1);
+    expect(stub.orderCalls[0]).toMatchObject({ bondId: "ab", order: "double" });
+    expect(t.w.molecule().bonds[0]!.order).toBe("double");
+    // The bond stays the target without a move: the same key only says so.
+    t.live.editCommand(orderKey("double"));
+    await idle(t, 5);
+    expect(t.statuses.at(-1)).toBe("C1-C2 is a double bond already");
+    expect(stub.orderCalls).toHaveLength(1);
+    stub.setBondOrder = async () => ({ status: "refused", reason: "C2 has only one free place for a bond" });
+    t.live.editCommand(orderKey("triple"));
+    await idle(t, 5);
+    expect(t.statuses.at(-1)).toBe("Can't make C1-C2 a triple bond: an atom has only one free place for a bond.");
+    expect(stub.orderCalls[1]!.order).toBe("triple");
+    stub.setBondOrder = undefined;
+    t.live.editCommand(orderKey("single"));
+    await stored(t, 2);
+    expect(stub.orderCalls[2]!.order).toBe("single");
+    expect(t.w.molecule().bonds[0]!.order).toBe("single");
+    expect(stub.growCalls).toHaveLength(0);
+  }, 60_000);
+
+  it("only says so for every other command of the key tables, on an atom and on a bond", async () => {
+    const t = await setup();
+    const before = t.w.doc;
+    const done = new RegExp("^(atom\\.setHoveredElement\\.|atom\\.addSingleBondToHoveredAtom$|bond\\.setHoveredBondOrder\\.)");
+    const others = (kind: "atom" | "bond") => [...new Set(Object.values(defaultHoverShortcuts(kind))), "edit.deleteHoveredNativeTarget"]
+      .filter(id => !done.test(id));
+    expect(others("atom").length).toBeGreaterThan(20);
+    const at = atom(t, 1);
+    for (const id of others("atom")) {
+      t.live.hoverAt(pointer(at.x, at.y));
+      t.host.status("");
+      t.live.editCommand(id);
+      expect([id, t.statuses.at(-1)]).toEqual([id, NOT_ON_MODEL]);
+    }
+    onBondOf(t);
+    for (const id of others("bond")) {
+      t.host.status("");
+      t.live.editCommand(id);
+      expect([id, t.statuses.at(-1)]).toEqual([id, NOT_ON_MODEL]);
+    }
+    await idle(t, 5);
+    expect(t.w.doc).toBe(before);
+    expect([stub.growCalls, stub.changeCalls, stub.orderCalls].map(calls => calls.length)).toEqual([0, 0, 0]);
+  }, 60_000);
+
+  it("is the model's only while something of it is lit, and does nothing while an atom is held or dragged", async () => {
+    const t = await setup();
+    expect(t.live.editTarget()).toBeUndefined();
+    t.live.hoverAt(pointer(5, 5));
+    expect(t.live.editTarget()).toBeUndefined();
+    const at = atom(t, 0);
+    t.live.hoverAt(pointer(at.x, at.y));
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "a" });
+    expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+    expect(t.live.editTarget()).toEqual({ kind: "held" });
+    t.live.editCommand(element("N"));
+    t.live.move(pointer(at.x - 30, at.y));
+    expect(t.live.editTarget()).toEqual({ kind: "held" });
+    t.live.editCommand(element("N"));
+    expect(t.live.escape()).toBe(true);
+    t.live.release(1);
+    await idle(t, 5);
+    expect(stub.planCalls).toHaveLength(0);
+    expect(t.w.labels).toEqual([]);
+    // Another tool: nothing of the model takes keys.
+    t.live.hoverAt(pointer(at.x, at.y));
+    t.live.setEditor(undefined);
+    expect(t.live.editTarget()).toBeUndefined();
+    // And the tool taken up again under a resting pointer: its atom is the key's at once.
+    t.live.setEditor(t.editor);
+    t.time.frame();
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "a" });
+  }, 60_000);
+
+  it("puts the oxygen on the new carbon that is shown though not stored yet, and keeps it there once it is", async () => {
+    const t = await setup();
+    const gate = gateLanding();
+    click(t, 2);
+    await until(t, () => gate.shown);
+    t.time.frame();
+    key(t, 3, element("O"));
+    await idle(t, 5);
+    expect(t.w.labels).toEqual([]);
+    expect(stub.planCalls).toHaveLength(0);
+    gate.open();
+    await until(t, () => adds(t) === 1);
+    const carbon = t.w.molecule().atoms[3]!.id;
+    t.w.sync();
+    await until(t, () => t.w.labels.length === 2);
+    t.w.sync();
+    expect(stub.changeCalls[0]!.atomId).toBe(carbon);
+    expect(t.w.labels).toEqual([ADD, CHANGE]);
+    expect(elements(t)).toBe("CCCO");
+    expect(t.statuses.at(-1)).toBe("C4 is oxygen now");
+  }, 60_000);
+
+  it("takes keys in the order pressed, each asked about the atom as it is at its turn", async () => {
+    const t = await setup();
+    let open!: () => void;
+    const opened = new Promise<void>(resolve => { open = resolve; });
+    stub.changeElement = async input => { await opened; return stub.change(input); };
+    key(t, 0, element("N"));
+    // Asked now, "carbon" would be what the atom is already.
+    t.live.editCommand(element("C"));
+    t.live.editCommand(element("C"));
+    await idle(t, 5);
+    expect(stub.planCalls).toHaveLength(1);
+    open();
+    await stored(t, 1);
+    await stored(t, 2);
+    await idle(t);
+    expect(stub.planCalls.map(call => [call.element, call.was])).toEqual([["N", "C"], ["C", "N"], ["C", "C"]]);
+    expect(t.w.labels).toEqual([CHANGE, CHANGE]);
+    expect(elements(t)).toBe("CCC");
+    expect(t.statuses.at(-1)).toBe("C1 is carbon already");
+  }, 60_000);
+
+  it.each(["Esc", "Undo", "another tool"] as const)("drops a key that waits at %s", async ending => {
+    const t = await setup({ others: [chain(2, 300, "n")] });
+    const gate = gateHydrogens(t);
+    click(t, 0);
+    await settle();
+    key(t, 2, element("N"));
+    if (ending === "Esc") {
+      expect(t.live.escape()).toBe(true);
+    } else if (ending === "another tool") {
+      t.live.setEditor(undefined);
+    } else {
+      t.w.write(replaced(t.w.doc, chain(2, 320, "n")), "Elsewhere");
+      t.w.undo();
+      t.w.doc = { ...t.w.doc };
+      t.w.sync();
+    }
+    gate.open();
+    await idle(t);
+    expect(stub.planCalls).toHaveLength(0);
+    expect(t.w.molecule().atoms.map(each => each.element).join("")).toBe("CCC");
+  }, 60_000);
+
+  it("goes on with what waits behind a refused key, and drops keys on a carbon that never came to be", async () => {
+    const t = await setup();
+    const gate = gateLanding();
+    const refused = stub.growCarbon!;
+    stub.growCarbon = async (input, actual) => {
+      await refused(input, actual);
+      return { status: "refused", reason: "refused for this test" };
+    };
+    click(t, 2);
+    await until(t, () => gate.shown);
+    t.time.frame();
+    key(t, 3, element("O"));
+    key(t, 0, element("N"));
+    gate.open();
+    await stored(t, 1);
+    await idle(t);
+    expect(stub.changeCalls.map(call => call.atomId)).toEqual(["a"]);
+    expect(t.w.labels).toEqual([CHANGE]);
+    expect(elements(t)).toBe("NCC");
+  }, 60_000);
+
+  it("keeps the atom a key took as the target, lit, though the model moved it away; a move of the pointer ends that", async () => {
+    const t = await setup();
+    stub.changeElement = async input => stub.change({ ...input, onStart: undefined }, { moved: [2], by: [0, 2, 0] });
+    const at = atom(t, 2);
+    key(t, 2, element("N"));
+    await stored(t, 1);
+    const now = atom(t, 2);
+    expect(Math.hypot(now.x - at.x, now.y - at.y)).toBeGreaterThan(20);
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "c" });
+    expect(lit(t)).toHaveLength(1);
+    expect(lit(t)![0]!.x).toBeCloseTo(now.x, 3);
+    expect(t.live.hitTest(pointer(at.x, at.y))).toBe("atom");
+    stub.changeElement = undefined;
+    // A pointer that only trembles keeps it.
+    t.live.hoverAt(pointer(at.x + 3, at.y));
+    t.live.editCommand(element("O"));
+    await stored(t, 2);
+    expect(stub.changeCalls.map(call => call.atomId)).toEqual(["c", "c"]);
+    // A click there means it too.
+    clickAt(t, { x: at.x + 3, y: at.y });
+    await until(t, () => adds(t) === 1);
+    expect(stub.growCalls[0]!.atomId).toBe("c");
+    t.w.sync();
+    await idle(t, 5);
+    t.live.hoverAt(pointer(at.x + 30, at.y));
+    t.live.hoverAt(pointer(at.x, at.y));
+    expect(t.live.editTarget()).toBeUndefined();
+  }, 60_000);
+
+  it("follows a key's hydrogen through the element change ahead of it: gone, it goes; on the atom, it stays", async () => {
+    const t = await setup();
+    t.live.setSetting("hydrogens", "all");
+    t.w.sync();
+    await idle(t, 5);
+    let open!: () => void;
+    const opened = new Promise<void>(resolve => { open = resolve; });
+    stub.changeElement = async input => { await opened; return stub.change(input); };
+    const hydrogens = t.drawing.last()!.atoms.flatMap(drawnAtom => {
+      const hit = t.host.hit(pointer(drawnAtom.x, drawnAtom.y));
+      return hit?.atomId === "a" && hit.hydrogen !== undefined ? [{ x: drawnAtom.x, y: drawnAtom.y, nth: hit.hydrogen }] : [];
+    });
+    const last = hydrogens.find(each => each.nth === 2)!;
+    key(t, 0, element("O"));
+    // The last of the three hydrogens goes with the change to oxygen.
+    t.live.hoverAt(pointer(atom(t, 2).x, atom(t, 2).y));
+    t.live.hoverAt(pointer(last.x, last.y));
+    t.live.editCommand(element("N"));
+    open();
+    await stored(t, 1);
+    await idle(t);
+    expect(stub.planCalls).toHaveLength(1);
+    expect(t.w.labels).toEqual([CHANGE]);
+    expect(elements(t)).toBe("OCC");
   }, 60_000);
 });
