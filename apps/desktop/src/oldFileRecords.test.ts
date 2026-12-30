@@ -8,7 +8,7 @@ import { exportDocumentToCdx, exportDocumentToCdxml, importCdx, writtenGroupMole
 import {
   applyColorToNativeMoleculePart, applyEditorSaveResultWithLabelWarnings, applyFreeformSingleBondToolAtPoint, applyNativeAtomLabelDraft,
   applyNativeAtomLabelClearTarget, applyNativeMoleculePartsDelete, cleanUpNativeMolecules2d, commitNativeAtomLabelTarget, editorSaveLabelWarningsStatus,
-  storedSourceNoticeStatus,
+  storedSourceNoticeStatus, atomLabelDeletedStatus,
   createNativeSavePayload, createSelectionClipboardPayload, deleteClipboardSelection, duplicateSelectedDocumentObjects, moveDocumentObject,
   nativeSingleBondHotkeyAtAtomTarget, normalizeCommittedDocument, openNativeDocument, parseSelectionClipboardPayload, pasteSelectionClipboardPayload,
   selectDocumentObject, serializeSelectionClipboardPayload, tiltNativeMoleculeProjectedPlane
@@ -645,6 +645,8 @@ describe("a closed group typed over is gone with its hidden structure", () => {
     expect(moleculeOf(reverted).atoms.find(({ id }) => id === group.id)!.element).toBe("C");
     expect(hides(reverted, group.id)).toBe(false);
     expect(storedSourceNoticeStatus(document, raw, "Deleted")).toContain('group "CONH" (it held an isotope)');
+    // The line the Delete command shows (MainWindow): the label's own status, and the group's isotope named.
+    expect(atomLabelDeletedStatus(document, raw)).toMatch(/^Deleted atom label\. .*group "CONH" \(it held an isotope\)/);
     expect(storedRemovals(reverted)).toEqual([]);
   });
 

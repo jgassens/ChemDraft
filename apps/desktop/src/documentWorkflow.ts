@@ -6737,6 +6737,14 @@ export function storedSourceNoticeStatus(before: ChemDraftDocument, after: ChemD
   return [status, ...addedMoleculeNotes(before, after, [STORED_SOURCE_REWRITTEN_CODE]), ...addedRemovalNotes(before, after)].join(". ");
 }
 
+/**
+ * The status line of Delete on an atom's label (`applyNativeAtomLabelClearTarget`, `before` the document it began from, `after` what it
+ * returned): the label is gone, and so is the hidden structure of a closed group it named, which the line says when that held chemistry.
+ */
+export function atomLabelDeletedStatus(before: ChemDraftDocument, after: ChemDraftDocument): string {
+  return storedSourceNoticeStatus(before, after, "Deleted atom label");
+}
+
 /** What a label names, so that another spelling of one group is the same name (the CDXML writer's rule). */
 function groupNamedByLabel(label: string): string {
   const text = label.trim().replace(/[+\-\u2212\u207A\u207B]$/, ""), reading = bondedLabelReading(text);
