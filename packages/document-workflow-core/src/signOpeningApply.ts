@@ -17,7 +17,7 @@ import {
 import { nativeChargeMarkCenter } from "./electronMarks";
 import { nextObjectId } from "./shared";
 import {
-  signOpeningDecisions,
+  planSignOpening,
   type SignOpeningAtomAction,
   type SignOpeningSignReason
 } from "./signOpeningRule";
@@ -50,19 +50,15 @@ function applyToPage(
   reservedIds: Set<string>,
   lines: SignOpeningReportLine[]
 ): DocumentPage {
-  const decisions = signOpeningDecisions(page);
+  const { decisions, decisionByMark } = planSignOpening(page);
   const objects = [...page.objects];
-  const used = new Set<ElectronMarkObject>();
   let changed = false;
 
-  for (const decision of decisions.signs) {
-    const mark = objects.find((object): object is ElectronMarkObject =>
-      object.type === "electron-mark" && !used.has(object) && object.id === decision.signId &&
-      object.markKind === decision.markKind && object.anchor.kind === decision.anchorKind);
-    if (!mark) continue;
-    used.add(mark);
-    // A recorded opening decision is never decided by distance again.
-    if (mark.atomAssociation !== undefined) continue;
+  for (const object of page.objects) {
+    if (object.type !== "electron-mark") continue;
+    const mark = object;
+    const decision = decisionByMark.get(mark);
+    if (!decision || mark.atomAssociation !== undefined) continue;
     const index = objects.indexOf(mark);
     if (decision.reason === "ADOPTED" && decision.owner) {
       objects[index] = {
@@ -111,15 +107,15 @@ function applyToPage(
     const molecule = moleculeFor(objectId);
     const atom = molecule?.atoms.find(candidate => candidate.id === atomId);
     if (!atom) return;
-    const chargeRecorded = action.charge === undefined || atom.markShareUncovered?.charge === action.charge;
-    const radicalsRecorded = action.radicals === undefined || atom.markShareUncovered?.radicals === action.radicals;
+    const chargeRecorded = action.charge === undefined || atom.markShareUncovered?.charge === true;
+    const radicalsRecorded = action.radicals === undefined || atom.markShareUncovered?.radicals === true;
     if (chargeRecorded && radicalsRecorded) return;
     replaceAtom(objectId, atomId, current => ({
       ...current,
       markShareUncovered: {
         ...current.markShareUncovered,
-        ...(action.charge !== undefined ? { charge: action.charge } : {}),
-        ...(action.radicals !== undefined ? { radicals: action.radicals } : {})
+        ...(action.charge !== undefined ? { charge: true as const } : {}),
+        ...(action.radicals !== undefined ? { radicals: true as const } : {})
       }
     }));
     atomLine(reason === "NO-PLACEMENT" ? "no-placement" : "uncovered-beside-sign", objectId, atomId, reason, action);
@@ -138,10 +134,15 @@ function applyToPage(
         atomLine("signs-exceed-share", decision.objectId, decision.atomId, action.action, action);
       } else if (action.action === "RADICALS-EXCEED-SHARE") {
         atomLine("radicals-exceed-share", decision.objectId, decision.atomId, action.action, action);
-      } else if (action.action === "CONVERT-TO-OWN") {
+      } else if (action.action === "CONVERT-TO-OWN" && action.charge !== undefined) {
+        const charge = action.charge;
         replaceAtom(decision.objectId, decision.atomId, atom => {
-          const { markCharge: _markCharge, ...withoutMarkCharge } = atom;
-          return withoutMarkCharge;
+          const remaining = (atom.markCharge ?? 0) - charge;
+          if (remaining === 0) {
+            const { markCharge: _markCharge, ...withoutMarkCharge } = atom;
+            return withoutMarkCharge;
+          }
+          return { ...atom, markCharge: remaining };
         });
         atomLine("converted", decision.objectId, decision.atomId, action.action, action);
       } else if (action.action === "UNCOVERED-BESIDE-SIGN") {

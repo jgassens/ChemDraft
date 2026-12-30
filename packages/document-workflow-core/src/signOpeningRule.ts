@@ -5,42 +5,39 @@
 //
 // The rule, per page (one pass; no cancelling of + against −, no choice by page order, no second try on
 // later candidates, no cascading after an adoption):
-// 1. A recorded sign is final. A sign is OWNED when `atomAssociation: "explicit"` and its atom anchor
-//    names a live, eligible atom, or its bond/object anchor is assigned to one by the commit counting code;
-//    an explicit bond/object sign the counting code does not assign belongs to no atom. A sign is
-//    FREE-ON-PURPOSE (`atomAssociation: "explicit"` and a point anchor): both are left alone. A recorded
-//    "unresolved" sign belongs to no atom and contributes nothing anywhere. Any other explicit sign whose
-//    anchor cannot own it also stays out of the decision (RECORDED). Every remaining charge or radical-dot
-//    sign credited by `countedElectronMarkContribution` with a nonzero contribution is UNDECIDED; a mark it
-//    rejects or a zero contribution is NO-CHEMISTRY. Its CANDIDATES are the atom its anchor names, a named
-//    bond's two ends, or a named molecule's atoms. Only atoms of graphs accepted by the counting code are
-//    live. A sign whose anchor names something live gets candidates only from it, so an empty or ineligible
-//    molecule, a bond whose end atoms are gone or a live text or bracket gives none. A sign whose anchor
-//    names nothing live, or a point, is LOOSE and its candidates are the atoms within
-//    `electronMarkAssociationRadiusPx(molecule)` of its centre, measured to each atom's displayed position
-//    (`transformPointForObject`).
-// 2. TAKERS are the candidates whose OPEN SHARE (`markCharge`/`markRadicals` less the recorded uncovered
-//    share, limited to the saved share's sign and magnitude, and the OWNED signs on the atom) covers the
-//    sign's contribution, charge and radicals each judged
-//    on its own. An atom whose label letters already show its whole formal charge offers no charge share.
-//    Positive and negative OWNED charges are tracked separately: an atom with an OWNED sign opposite to its
-//    saved share after the recorded uncovered amount, or with OWNED signs exceeding that remaining share,
-//    takes no further charge sign; one whose OWNED dots
-//    exceed `markRadicals` takes no further dot. ONLY(a) is the signs whose takers are exactly {a}; MAYBE(a)
-//    the signs with a among two or more takers. a is settled for charge when no MAYBE(a) sign carries charge
-//    and ONLY(a)'s charges add up exactly to a's open charge; the same, separately, for radicals. A sign in
-//    ONLY(a) is ADOPTED when a is settled for every part the sign carries.
+// 1. A sign with a recorded association is final. An explicit atom anchor is OWNED when it names a live,
+//    eligible atom. An explicit point is FREE-ON-PURPOSE. Every other recorded sign is RECORDED and belongs
+//    to no atom: an unresolved sign, a missing or ineligible atom, or an explicit bond or object anchor.
+//    Bond and object anchors never borrow an owner from distance or from the atom's saved share. Every
+//    remaining charge or radical-dot sign credited by `countedElectronMarkContribution` with a nonzero
+//    contribution is UNDECIDED; a mark it rejects or a zero contribution is NO-CHEMISTRY. Its CANDIDATES are
+//    the atom its anchor names, a named bond's two ends, or a named molecule's atoms. Only atoms of graphs
+//    accepted by the counting code are live. A sign whose anchor names something live gets candidates only
+//    from it, so an empty or ineligible molecule, a bond whose end atoms are gone or a live text or bracket
+//    gives none. A sign whose anchor names nothing live, or a point, is LOOSE and its candidates are the
+//    atoms within `electronMarkAssociationRadiusPx(molecule)` of its centre, measured to each atom's
+//    displayed position (`transformPointForObject`).
+// 2. TAKERS are the candidates whose OPEN SHARE (`markCharge`/`markRadicals` less their OWNED signs) covers
+//    the sign's contribution, charge and radicals each judged on its own. When an atom's
+//    `markShareUncovered.charge` or `.radicals` flag is true and its OWNED signs fit the raw saved share,
+//    that kind has no open share: nothing is drawn for it and no sign is adopted for it. An atom whose label
+//    letters already show its whole formal charge offers no charge share. Positive and negative OWNED charges
+//    are tracked separately: an OWNED sign opposite to the raw saved share, or OWNED signs exceeding it,
+//    takes no further charge sign; OWNED dots beyond `markRadicals` take no further dot. ONLY(a) is the signs
+//    whose takers are exactly {a}; MAYBE(a) the signs with a among two or more takers. a is settled for charge
+//    when no MAYBE(a) sign carries charge and ONLY(a)'s charges add up exactly to a's open charge; the same,
+//    separately, for radicals. A sign in ONLY(a) is ADOPTED when a is settled for every part it carries.
 // 3. Every other undecided sign is UNRESOLVED (RIVAL, AMOUNT, MAYBE-FREE, NO-TAKER or NO-CANDIDATE). A
 //    MAYBE-FREE sign gives back its tentative adoption before atom shares are computed.
 // 4. UNCOVERED SHARE: what an atom's open share still holds after its OWNED and ADOPTED signs gets one
 //    new sign for the whole charge and one DRAW-RADICAL action for all the radicals (apply draws at most
-//    three dots and records the rest), except what the label's letters already show
+//    three dots and flags the rest as uncovered), except what the label's letters already show
 //    (letters showing exactly the atom's whole `formalCharge` own all of it; otherwise only their charge of
 //    the same sign as the share reduces it, up to that amount), a share that any OWNED or undecided sign
 //    which could be this atom's under rule 1 could explain part of (UNCOVERED-BESIDE-SIGN), and a charge beyond ±9
-//    (CONVERT-TO-OWN). A recorded uncovered amount is already deducted, so it is never drawn, converted or
-//    adopted again. Where the OWNED signs do not fit the saved share nothing is drawn and the excess is only
-//    recorded: SIGNS-EXCEED-SHARE, or RADICALS-EXCEED-SHARE for dots.
+//    (CONVERT-TO-OWN). Apply records a true flag for an accepted uncovered share, so it is never drawn,
+//    converted or adopted again. Where the OWNED signs do not fit the raw saved share nothing is drawn and
+//    the excess is only recorded: SIGNS-EXCEED-SHARE, or RADICALS-EXCEED-SHARE for dots.
 import type {
   DocumentObject,
   DocumentPage,
@@ -56,11 +53,11 @@ import {
   transformPointForObject
 } from "@chemdraft/layout-engine";
 import {
-  committedElectronMarkAssignments,
   countedElectronMarkContribution,
   isEditableNativeMoleculeGraph,
   nativeChargeMarkCenter,
-  nativeChargeMarkMaxMagnitude
+  nativeChargeMarkMaxMagnitude,
+  recordedElectronMarkAnchor
 } from "./electronMarks";
 import { distance, type PagePoint } from "./shared";
 
@@ -132,7 +129,7 @@ export interface SignOpeningAtomDecision {
   formalCharge: number;
   /** `markCharge` and `markRadicals` as stored. */
   stored: SignOpeningContribution;
-  /** The stored share less the recorded uncovered amount and OWNED signs on the atom. */
+  /** The raw stored share less OWNED signs, closed by a fitting uncovered flag. */
   open: SignOpeningContribution;
   /** What the ADOPTED signs bring. */
   adopted: SignOpeningContribution;
@@ -181,18 +178,6 @@ function covers(open: SignOpeningContribution, contribution: SignOpeningContribu
     (Math.sign(open.charge) === Math.sign(contribution.charge) && Math.abs(open.charge) >= Math.abs(contribution.charge));
   const radicals = contribution.radicals === 0 || open.radicals >= contribution.radicals;
   return charge && radicals;
-}
-
-function recordedUncoveredShare(atom: MoleculeAtom): SignOpeningContribution {
-  const limited = (saved: number | undefined, recorded: number | undefined) => {
-    const share = saved ?? 0, amount = recorded ?? 0;
-    if (share === 0 || Math.sign(share) !== Math.sign(amount)) return 0;
-    return Math.sign(share) * Math.min(Math.abs(share), Math.abs(amount));
-  };
-  return {
-    charge: limited(atom.markCharge, atom.markShareUncovered?.charge),
-    radicals: limited(atom.markRadicals, atom.markShareUncovered?.radicals)
-  };
 }
 
 /**
@@ -255,10 +240,13 @@ const nearerTestFor = (object: DocumentObject): SignOpeningMaybeFreeTest | undef
 };
 
 /**
- * What the agreed opening rule would decide for each sign and each atom of `page`. Pure: reads the page,
- * never changes it, keeps nothing between calls, and gives the same result for any order of `page.objects`.
+ * What the agreed opening rule would decide for each sign and each atom of `page`, plus each decision
+ * keyed by its own mark for apply. Pure: reads the page and keeps nothing between calls.
  */
-export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisions {
+export function planSignOpening(page: DocumentPage): {
+  decisions: SignOpeningPageDecisions;
+  decisionByMark: Map<ElectronMarkObject, SignOpeningSignDecision>;
+} {
   // Index. A molecule id, or an atom id within a molecule, that occurs twice would make the answer depend
   // on which copy comes first, so neither copy is live (order independence, rule 4).
   const objectCount = new Map<string, number>();
@@ -290,17 +278,12 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
   const atomAt = (objectId: string, atomId: string) => atomsByMolecule.get(objectId)?.get(atomId);
 
   const marks = page.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark");
-  const committedOwners = committedElectronMarkAssignments(page).anchorByMarkId;
   const zero = (): SignOpeningContribution => ({ charge: 0, radicals: 0 });
 
   // Rule 1: classify each sign and find an undecided sign's candidates.
   const open = new Map<LiveAtom, SignOpeningContribution>();
   for (const live of atoms) {
-    const recorded = recordedUncoveredShare(live.atom);
-    open.set(live, {
-      charge: (live.atom.markCharge ?? 0) - recorded.charge,
-      radicals: (live.atom.markRadicals ?? 0) - recorded.radicals
-    });
+    open.set(live, { charge: live.atom.markCharge ?? 0, radicals: live.atom.markRadicals ?? 0 });
   }
   const ownedOn = new Map<LiveAtom, SignOpeningContribution>();
   const ownedChargeOn = new Map<LiveAtom, { positive: number; negative: number }>();
@@ -371,27 +354,15 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
 
     // A zero contribution from the counting function is never opening chemistry, even beyond ±9.
     if (contribution.charge === 0 && contribution.radicals === 0) continue;
-    if (mark.atomAssociation === "unresolved") {
-      Object.assign(decision, { status: "unresolved", pile: "C", reason: "RECORDED" });
-      continue;
-    }
-    if (mark.atomAssociation === "explicit" && anchor.kind === "point") {
-      Object.assign(decision, { status: "free-on-purpose", pile: "A", reason: "FREE-ON-PURPOSE" });
-      continue;
-    }
-    if (mark.atomAssociation === "explicit" && anchor.kind === "atom" && named) {
-      recordOwned(named[0]!);
-      continue;
-    }
-    if (mark.atomAssociation === "explicit" && (anchor.kind === "bond" || anchor.kind === "object")) {
-      const assigned = committedOwners.get(mark.id);
-      const owner = assigned && atomAt(assigned.objectId, assigned.atomId);
-      if (owner) recordOwned(owner);
-      else Object.assign(decision, { status: "unresolved", pile: "C", reason: "RECORDED" });
-      continue;
-    }
-    if (mark.atomAssociation === "explicit") {
-      Object.assign(decision, { status: "unresolved", pile: "C", reason: "RECORDED" });
+    if (mark.atomAssociation !== undefined) {
+      if (mark.atomAssociation === "explicit" && anchor.kind === "point") {
+        Object.assign(decision, { status: "free-on-purpose", pile: "A", reason: "FREE-ON-PURPOSE" });
+      } else {
+        const recorded = recordedElectronMarkAnchor(mark);
+        const owner = recorded && atomAt(recorded.objectId, recorded.atomId);
+        if (owner) recordOwned(owner);
+        else Object.assign(decision, { status: "unresolved", pile: "C", reason: "RECORDED" });
+      }
       continue;
     }
 
@@ -408,22 +379,30 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
     for (const live of entry.candidates) couldBe(live, contribution);
   }
 
-  // The open share: stored less its recorded uncovered amount and OWNED signs.
+  // The open share: the raw stored share less OWNED signs.
   for (const [live, owned] of ownedOn) {
     const share = open.get(live)!;
     share.charge -= owned.charge;
     share.radicals -= owned.radicals;
   }
 
-  // Opposite owned charges never cancel for this decision. Any owned opposite sign, or owned magnitude
-  // beyond the saved share left after its recorded uncovered amount, closes the atom to further charge signs.
+  // Misfit is always judged against the raw saved share, including when an uncovered flag is present.
   const chargeMisfit = (live: LiveAtom) => {
-    const saved = (live.atom.markCharge ?? 0) - recordedUncoveredShare(live.atom).charge;
+    const saved = live.atom.markCharge ?? 0;
     const owned = ownedChargeOn.get(live) ?? { positive: 0, negative: 0 };
     if (saved > 0) return owned.negative > 0 || owned.positive > saved;
     if (saved < 0) return owned.positive > 0 || owned.negative > -saved;
     return owned.positive > 0 || owned.negative > 0;
   };
+  const radicalsMisfit = (live: LiveAtom) =>
+    (ownedOn.get(live)?.radicals ?? 0) > (live.atom.markRadicals ?? 0);
+
+  // A fitting uncovered flag closes that part of the share. A misfit stays visible as an excess action.
+  for (const live of atoms) {
+    const share = open.get(live)!;
+    if (live.atom.markShareUncovered?.charge === true && !chargeMisfit(live)) share.charge = 0;
+    if (live.atom.markShareUncovered?.radicals === true && !radicalsMisfit(live)) share.radicals = 0;
+  }
 
   // Rule 2: takers, ONLY and MAYBE, settledness, adoption. Every set is built from all signs before any
   // decision is taken, so no decision depends on another's order.
@@ -585,12 +564,18 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
     });
   }
 
-  return {
+  const decisions: SignOpeningPageDecisions = {
     pageId: page.id,
-    // Two marks sharing an id are told apart by their whole decision, so the order is canonical too.
+    // Two marks sharing an id are told apart by their whole decision, so the report order is canonical too.
     signs: working.map(entry => entry.decision)
       .sort((left, right) => byId(left.signId, right.signId) || byId(JSON.stringify(left), JSON.stringify(right))),
     atoms: atomDecisions,
     ambiguousIds
   };
+  return { decisions, decisionByMark: new Map(working.map(entry => [entry.mark, entry.decision])) };
+}
+
+/** The opening decisions for a page, in the report's canonical order. */
+export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisions {
+  return planSignOpening(page).decisions;
 }

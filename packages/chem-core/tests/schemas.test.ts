@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createEmptyDocument, parseDocument, readSerializedDocument, serializeDocument } from "../src/document";
 import { ElectronMarkObjectSchema, MoleculeAtomSchema, type DocumentObject } from "../src/schemas";
 
+// Opening records now store true-only flags instead of numeric uncovered amounts.
 const frame = { x: 96, y: 86, width: 8, height: 8, rotation: 0, style: {} };
 
 function openingDocument() {
@@ -9,7 +10,7 @@ function openingDocument() {
     id: "m", type: "molecule", x: 100, y: 100, width: 0, height: 0, rotation: 0, style: {},
     structureFormat: "unknown", structure: "", atoms: [{
       id: "n", element: "N", x: 100, y: 100, formalCharge: 1, markCharge: 1,
-      markShareUncovered: { charge: -2, radicals: 0 }
+      markShareUncovered: { charge: true, radicals: true }
     }], bonds: [], superatoms: [], rGroups: []
   };
   const mark = {
@@ -39,13 +40,14 @@ describe("opening electron-mark records", () => {
     expect(parsed.anchor).toEqual({ kind: "atom", objectId: "m", atomId: "n" });
   });
 
-  it("accepts signed integer charge and nonnegative integer radical shares only, in a strict object", () => {
+  it("accepts true charge and radical flags only, in a strict object", () => {
     const atom = { id: "n", element: "N", x: 100, y: 100, formalCharge: 1 };
     expect(MoleculeAtomSchema.parse({ ...atom, markShareUncovered: {} }).markShareUncovered).toEqual({});
-    expect(MoleculeAtomSchema.parse({ ...atom, markShareUncovered: { charge: -2, radicals: 0 } }).markShareUncovered)
-      .toEqual({ charge: -2, radicals: 0 });
+    expect(MoleculeAtomSchema.parse({ ...atom, markShareUncovered: { charge: true, radicals: true } }).markShareUncovered)
+      .toEqual({ charge: true, radicals: true });
     for (const markShareUncovered of [
-      null, [], { charge: 1.5 }, { charge: "1" }, { radicals: -1 }, { radicals: 0.5 }, { extra: 1 }
+      null, [], { charge: 1 }, { charge: 0 }, { charge: false }, { charge: "true" },
+      { radicals: 1 }, { radicals: 0 }, { radicals: false }, { extra: true }
     ]) {
       expect(MoleculeAtomSchema.safeParse({ ...atom, markShareUncovered }).success).toBe(false);
     }

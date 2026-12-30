@@ -48,7 +48,7 @@ export function nativeDocumentExportWarnings(document: ChemDraftDocument): Expor
   const hasUnassignedSign = document.pages.some(page => page.objects.some(object =>
     object.type === "electron-mark" && object.atomAssociation === "unresolved" ||
     object.type === "molecule" && object.atoms.some(atom =>
-      Object.values(atom.markShareUncovered ?? {}).some(amount => amount !== 0))));
+      atom.markShareUncovered?.charge === true || atom.markShareUncovered?.radicals === true)));
   if (hasUnassignedSign) warnings.push({
     code: "export.unresolved_electron_mark",
     message: "Some charge or radical signs do not match an atom's saved charge; the exported chemistry uses the saved charges.",

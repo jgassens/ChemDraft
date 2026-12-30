@@ -383,10 +383,10 @@ export const MoleculeAtomSchema = z
      * implicit hydrogen count drops by one per radical.
      */
     markRadicals: z.number().int().nonnegative().optional(),
-    /** The saved mark share a nearby unresolved sign might explain; never an atom contribution itself. */
+    /** A remaining mark share accepted without a sign; never draw or adopt a sign for that part. */
     markShareUncovered: z.object({
-      charge: z.number().int().optional(),
-      radicals: z.number().int().nonnegative().optional()
+      charge: z.literal(true).optional(),
+      radicals: z.literal(true).optional()
     }).strict().optional(),
     /** Explicit scheme abbreviation; typed labels never acquire this chemical meaning. */
     schemeAbbreviation: z.enum(["NaOH"]).optional(),

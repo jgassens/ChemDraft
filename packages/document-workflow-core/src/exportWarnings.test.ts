@@ -7,6 +7,7 @@ import { invalidCarbonDocument, invalidCarbonMolecule, invalidCarbonWarning } fr
 import { chargeSeparationCases } from "../test/chargeSeparationFixtures";
 import { createEmptyDocument, type ChemDraftDocument, type DocumentObject } from "@chemdraft/chem-core";
 
+// Uncovered shares are now true-only flags rather than saved amounts.
 describe("unassigned opening signs in export warnings", () => {
   const warning = {
     code: "export.unresolved_electron_mark",
@@ -18,7 +19,7 @@ describe("unassigned opening signs in export warnings", () => {
     document.pages[0]!.objects = objects;
     return document;
   };
-  const molecule = (markShareUncovered?: { charge?: number; radicals?: number }): DocumentObject => ({
+  const molecule = (markShareUncovered?: { charge?: true; radicals?: true }): DocumentObject => ({
     id: "m", type: "molecule", x: 100, y: 100, width: 0, height: 0, rotation: 0, style: {},
     structureFormat: "unknown", structure: "", atoms: [{
       id: "c", element: "C", x: 100, y: 100, formalCharge: 0,
@@ -39,27 +40,26 @@ describe("unassigned opening signs in export warnings", () => {
 
   it.each([
     ["an unresolved mark", [molecule(), sign("unresolved")]],
-    ["an uncovered charge", [molecule({ charge: 1 })]],
-    ["an uncovered radical share", [molecule({ radicals: 1 })]]
+    ["an uncovered charge", [molecule({ charge: true })]],
+    ["an uncovered radical share", [molecule({ radicals: true })]]
   ])("appears for %s", (_name, objects) => {
     expect(nativeDocumentExportWarnings(documentWith(objects))).toEqual([warning]);
   });
 
-  it("appears for a nonzero uncovered share even when every sign is owned", () => {
+  it("appears for an uncovered flag even when every sign is owned", () => {
     const owned = {
       ...sign("explicit"), anchor: { kind: "atom", objectId: "m", atomId: "c" }
     } as DocumentObject;
-    expect(nativeDocumentExportWarnings(documentWith([molecule({ charge: 1 }), owned]))).toEqual([warning]);
+    expect(nativeDocumentExportWarnings(documentWith([molecule({ charge: true }), owned]))).toEqual([warning]);
   });
 
-  it.each([{}, { charge: 0 }, { radicals: 0 }, { charge: 0, radicals: 0 }])(
-    "is absent for an empty or zero-valued uncovered-share record %j", markShareUncovered => {
-      expect(nativeDocumentExportWarnings(documentWith([molecule(markShareUncovered), sign("explicit")]))).toEqual([]);
-    });
+  it("is absent for an empty uncovered-share record", () => {
+    expect(nativeDocumentExportWarnings(documentWith([molecule({}), sign("explicit")]))).toEqual([]);
+  });
 
   it("appears once per document when several pages and records need it", () => {
-    const document = documentWith([molecule({ charge: 1 }), sign("unresolved")]);
-    document.pages.push({ ...document.pages[0]!, id: "p2", objects: [molecule({ radicals: 2 }), sign("unresolved")] });
+    const document = documentWith([molecule({ charge: true }), sign("unresolved")]);
+    document.pages.push({ ...document.pages[0]!, id: "p2", objects: [molecule({ radicals: true }), sign("unresolved")] });
     expect(nativeDocumentExportWarnings(document)).toEqual([warning]);
   });
 });

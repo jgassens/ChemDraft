@@ -112,3 +112,64 @@ describe("nativeElectronMarkAssignments", () => {
     expect(result.assignedRadicalsByAtomKey.get(nativeElectronMarkAtomKey(molecule.id, "oxygen"))).toBe(0);
   });
 });
+
+
+describe("final recorded ownership and counted-mark safety", () => {
+  it.each(["bond", "object"] as const)("an explicit %s anchor floats in raw and committed counting", kind => {
+    const { page, mark } = fixture();
+    mark.anchor = kind === "bond"
+      ? { kind, objectId: "molecule", bondId: "bond" }
+      : { kind, objectId: "molecule" };
+    mark.atomAssociation = "explicit";
+    for (const assignments of [nativeElectronMarkAssignments(page), committedElectronMarkAssignments(page)]) {
+      expect(assignments.anchorByMarkId.get(mark.id)).toBeUndefined();
+      expect(assignments.assignedChargeByAtomKey.size).toBe(0);
+      expect(assignments.assignedRadicalsByAtomKey.size).toBe(0);
+    }
+  });
+
+  it("keeps molecule and atom ids containing newlines in distinct assignment entries", () => {
+    const { page, molecule, mark } = fixture();
+    const first: MoleculeObject = {
+      ...molecule, id: "m\nx", atoms: [{ id: "y", element: "N", x: 100, y: 100, formalCharge: -1, markCharge: -1 }], bonds: []
+    };
+    const second: MoleculeObject = {
+      ...molecule, id: "m", atoms: [{ id: "x\ny", element: "N", x: 300, y: 100, formalCharge: 0 }], bonds: []
+    };
+    page.objects = [first, second, mark];
+    const firstKey = nativeElectronMarkAtomKey("m\nx", "y");
+    const secondKey = nativeElectronMarkAtomKey("m", "x\ny");
+    expect(firstKey).not.toBe(secondKey);
+    for (const assignments of [nativeElectronMarkAssignments(page), committedElectronMarkAssignments(page)]) {
+      expect(assignments.anchorByMarkId.get(mark.id)).toEqual({ objectId: "m\nx", atomId: "y" });
+      expect(assignments.assignedChargeByAtomKey.get(firstKey)).toBe(-1);
+      expect(assignments.assignedChargeByAtomKey.has(secondKey)).toBe(false);
+    }
+  });
+
+  describe.each(["point", "bond"] as const)("duplicate ids with one ignored mark and a %s anchor", kind => {
+    it.each(["counted-first", "ignored-first"] as const)("%s on a rotated molecule keeps the counted contribution", order => {
+      const { page, molecule, mark } = fixture();
+      molecule.rotation = 90;
+      molecule.atoms[0]!.formalCharge = -1;
+      molecule.atoms[0]!.markCharge = -1;
+      if (kind === "bond") mark.anchor = { kind, objectId: molecule.id, bondId: "bond" };
+      const ignored: ElectronMarkObject = { ...mark, markKind: "unknown" };
+      page.objects = [molecule, ...(order === "counted-first" ? [mark, ignored] : [ignored, mark])];
+      const raw = nativeElectronMarkAssignments(page);
+      const committed = committedElectronMarkAssignments(page);
+      for (const assignments of [raw, committed]) {
+        expect(assignments.anchorByMarkId.get(mark.id)).toEqual({ objectId: molecule.id, atomId: "oxygen" });
+        expect(assignments.assignedChargeByAtomKey.get(nativeElectronMarkAtomKey(molecule.id, "oxygen"))).toBe(-1);
+        expect(assignments.assignedRadicalsByAtomKey.get(nativeElectronMarkAtomKey(molecule.id, "oxygen"))).toBe(0);
+      }
+    });
+  });
+
+  it("restores the public contribution of a radical-flagged zero charge", () => {
+    const { mark } = fixture();
+    mark.charge = 0;
+    mark.radical = true;
+    expect(electronMarkAtomContribution(mark)).toEqual({ charge: 0, radicals: 1 });
+  });
+});

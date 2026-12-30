@@ -8,8 +8,10 @@ import {
 } from "../src/documentFeatures";
 import { ChemDraftDocumentSchema } from "../src/schemas";
 
+// The old numeric share fixtures became true-only flags, whose literal values need feature entries too.
 const association = 'value:pages.*.objects.*[type=electron-mark].atomAssociation="unresolved"';
 const share = "field:pages.*.objects.*[type=molecule].atoms.*.markShareUncovered";
+const shareValue = share.replace(/^field:/, "value:");
 
 function documentWith(objects: unknown[]) {
   const empty = createEmptyDocument({ pageId: "p", now: "2026-12-30T00:00:00.000Z" });
@@ -30,15 +32,17 @@ const mark = {
 
 describe("1.2.7 opening electron-mark features", () => {
   it("registers unresolved ownership and every uncovered-share field as non-ignorable chemistry records", () => {
-    for (const token of [association, share, `${share}.charge`, `${share}.radicals`]) {
+    for (const token of [
+      association, share, `${share}.charge`, `${shareValue}.charge=true`, `${share}.radicals`, `${shareValue}.radicals=true`
+    ]) {
       expect(NativeDocumentFeatureVersions[token], token).toEqual({ introducedIn: "1.2.7", kind: "feature", ignorable: false });
     }
   });
 
   it.each([
     ["unresolved", [mark]],
-    ["uncovered charge", [molecule({ charge: 1 })]],
-    ["uncovered radicals", [molecule({ radicals: 1 })]],
+    ["uncovered charge", [molecule({ charge: true })]],
+    ["uncovered radicals", [molecule({ radicals: true })]],
     ["an empty share record", [molecule({})]]
   ])("raises the minimum reader to 1.2.7 for %s", (_name, objects) => {
     const document = documentWith(objects);
@@ -52,7 +56,7 @@ describe("1.2.7 opening electron-mark features", () => {
 
   it.each([
     ["unresolved", [mark], [{ ...mark, atomAssociation: undefined }]],
-    ["markShareUncovered", [molecule({ charge: 1 })], [molecule(undefined)]]
+    ["markShareUncovered", [molecule({ charge: true })], [molecule(undefined)]]
   ])("proves the previous reader refuses %s, with a readable control", (_name, objects, controlObjects) => {
     const control = JSON.parse(serializeDocument(documentWith(controlObjects)));
     expect(Released111DocumentSchema.safeParse(control).success).toBe(true);

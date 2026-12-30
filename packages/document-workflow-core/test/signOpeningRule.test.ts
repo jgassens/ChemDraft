@@ -94,6 +94,24 @@ describe("rule 1: who is owned, free on purpose, undecided, and the candidates",
     expect(atomOf(result, "m", "n")).toMatchObject({ open: { charge: 1, radicals: 0 }, uncovered: { charge: 0, radicals: 0 }, actions: [] });
   });
 
+  it("explicit bond and object signs are RECORDED and independent of page order", () => {
+    const host = molecule("m", [N("n", 100, 100, 1), atom("c", 122, 100)], [bond("b", "n", "c")]);
+    const bondSign = sign("bond", 106, 100, {
+      charge: 1, anchor: { kind: "bond", objectId: "m", bondId: "b" }, explicit: true
+    });
+    const objectSign = sign("object", 106, 100, {
+      charge: 1, anchor: { kind: "object", objectId: "m" }, explicit: true
+    });
+    const first = signOpeningDecisions(pageOf([host, bondSign, objectSign]));
+    for (const id of ["bond", "object"]) {
+      expect(signOf(first, id)).toMatchObject({
+        status: "unresolved", pile: "C", reason: "RECORDED", candidates: [], takers: []
+      });
+      expect(signOf(first, id).owner).toBeUndefined();
+    }
+    expect(signOpeningDecisions(pageOf([host, objectSign, bondSign]))).toEqual(first);
+  });
+
   it("an OWNED sign counts at any distance, and an explicit sign on a dead atom stays floating", () => {
     const page = pageOf([
       molecule("m", [N("n", 100, 100, 1)]),
@@ -578,6 +596,25 @@ describe("rule 5: uncovered shares", () => {
     expect(actionsOf(result, "a", "n")).toEqual([{ action: "CONVERT-TO-OWN", charge: 10, radicals: undefined }]);
     expect(actionsOf(result, "b", "o")).toEqual([{ action: "CONVERT-TO-OWN", charge: -12, radicals: undefined }]);
     expect(actionsOf(result, "c", "k")).toEqual([{ action: "DRAW-CHARGE", charge: 9, radicals: undefined }]);
+  });
+
+  it("a fitting owned sign and an uncovered flag leave no action", () => {
+    const page = pageOf([
+      molecule("m", [N("n", 100, 100, 1, { markShareUncovered: { charge: true } })]),
+      sign("owned", 100, 85, { charge: 1, anchor: onAtom("m", "n"), explicit: true })
+    ]);
+    expect(actionsOf(signOpeningDecisions(page), "m", "n")).toEqual([]);
+  });
+
+  it("an uncovered flag does not hide owned signs exceeding the raw saved share", () => {
+    const page = pageOf([
+      molecule("m", [N("n", 100, 100, 1, { markShareUncovered: { charge: true } })]),
+      sign("one", 100, 85, { charge: 1, anchor: onAtom("m", "n"), explicit: true }),
+      sign("two", 100, 115, { charge: 1, anchor: onAtom("m", "n"), explicit: true })
+    ]);
+    expect(actionsOf(signOpeningDecisions(page), "m", "n")).toEqual([
+      { action: "SIGNS-EXCEED-SHARE", charge: -1, radicals: undefined }
+    ]);
   });
 
   it("owned signs that hold more than the atom stores: nothing is drawn for it, the excess is recorded", () => {
