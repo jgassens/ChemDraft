@@ -571,7 +571,7 @@ import {
   committedElectronMarkAtoms,
   committedNormalForm,
   applyDocumentObjectProjectedPlaneTilt,
-  applyNativeAtomLabelClearTarget,
+  applyNativeAtomLabelClearTarget, atomLabelDeletedStatus,
   applyNativeWarningSuppressionToScope,
   nativeAtomSproutHotkeyTarget,
   applyNativeBondToolStyleTarget,
@@ -5757,7 +5757,7 @@ export function MainWindow({
       if (cleared !== currentDocument) {
         commitDocumentChange(cleared, undefined, false, undefined, CHEMISTRY_EDIT);
         setActiveAtomLabelEdit(undefined);
-        setStatus("Deleted atom label");
+        setStatus(atomLabelDeletedStatus(currentDocument, cleared));
         return;
       }
     }
