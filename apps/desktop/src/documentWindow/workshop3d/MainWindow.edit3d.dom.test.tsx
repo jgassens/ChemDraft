@@ -5,7 +5,8 @@
 // closes a ring and nowhere else makes a bond; a second quick click waits its turn; Undo or another tool drops an edit
 // under way, and a commit undone in the same render leaves it ready; a press on the model never edits the drawing behind
 // it, and a press where a molecule drawn after the model lies over it is the page's (see that test for what changes).
-// With the switch off, the Bond tool ends the model.
+// With the switch off, the Bond tool ends the model. An element or number key over the model does to the model what it
+// does in the flat drawing, by the user's own key settings, and never reaches the drawing behind it.
 // The live model's session and the edits' engine are fakes (one whole click runs on the real engine at the end).
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -17,12 +18,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MainWindow } from "../../MainWindow";
 import { quatFromAxisAngle } from "../../interaction/rotation3d";
+import { saveKeybindingSettings } from "../../keybindingSettings";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dOptions, type LiveModel3dPicture } from "../../model3d";
 import { FakeSession, fakeOpenPull, manualTime, settle } from "../../model3d/liveModelTestKit";
 import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
 import { model3dDrawingView } from "../../model3d/view";
 import type { NativeMoleculeDeleteTarget } from "../../documentWorkflow";
+import type { ChangeElementInput, ChangeElementResult } from "../../model3d/edit/changeElement";
 import type { closeRing as CloseRing } from "../../model3d/edit/closeRing";
+import type { DeclaredChange } from "../../model3d/edit/declaredChange";
 import type { EditTools } from "../../model3d/edit/editEngine";
 import { coneShape, fakeTools } from "../../model3d/edit/editTestKit";
 import type { moveAtom as MoveAtom } from "../../model3d/edit/moveAtom";
@@ -44,7 +48,10 @@ const host = vi.hoisted(() => ({
   closeRing: undefined as undefined | ((input: Parameters<typeof CloseRing>[0]) => ReturnType<typeof CloseRing>),
   moveAtom: undefined as undefined | ((input: Parameters<typeof MoveAtom>[0]) => ReturnType<typeof MoveAtom>),
   closeCalls: [] as Parameters<typeof CloseRing>[0][],
-  moveCalls: [] as Parameters<typeof MoveAtom>[0][]
+  moveCalls: [] as Parameters<typeof MoveAtom>[0][],
+  changeCalls: [] as ChangeElementInput[],
+  /** While set, a growth that has shown its picture waits for this before it is stored. */
+  growGate: undefined as undefined | Promise<void>
 }));
 
 vi.mock("../../dialogs/dialogTransport", async original => ({
@@ -67,6 +74,45 @@ vi.mock("../../model3d/edit/closeRing", async original => {
   return { ...actual, closeRing: (input: Parameters<typeof actual.closeRing>[0]) => {
     host.closeCalls.push(input);
     return (host.closeRing ?? actual.closeRing)(input);
+  } };
+});
+// The other half is not built: an atom that keeps a lower number of bonds becomes the element, the hydrogens it has no
+// room for gone.
+vi.mock("../../model3d/edit/changeElement", () => ({
+  elementPlan: (molecule: MoleculeObject, _shape: unknown, atomId: string, element: string) =>
+    ({ status: molecule.atoms.find(atom => atom.id === atomId)!.element === element ? "same" : "changes" }),
+  changeElement: async (input: ChangeElementInput): Promise<ChangeElementResult> => {
+    host.changeCalls.push(input);
+    const index = input.molecule.atoms.findIndex(atom => atom.id === input.atomId);
+    const molecule = { ...input.molecule, atoms: input.molecule.atoms.map((atom, i) => i === index ? { ...atom, element: input.element } : atom) };
+    const used = molecule.bonds.filter(bond => bond.fromAtomId === input.atomId || bond.toAtomId === input.atomId).length;
+    let room = ({ C: 4, N: 3, O: 2, S: 2 } as Record<string, number>)[input.element]! - used;
+    const { drawn, hydrogens, hydrogenParents } = input.shape;
+    const gone = hydrogenParents.flatMap((parent, h) => parent !== index || room-- > 0 ? [] : [h]);
+    const kept = hydrogenParents.flatMap((_, h) => gone.includes(h) ? [] : [h]);
+    const shape = {
+      drawn, hydrogens: Float64Array.from(kept.flatMap(h => [...hydrogens.slice(3 * h, 3 * h + 3)])),
+      hydrogenParents: kept.map(h => hydrogenParents[h]!)
+    };
+    input.onStart?.({ molecule, shape });
+    const declared = { addedCarbons: [], addedBonds: [], changedElement: { id: input.atomId, element: input.element, marksGone: [] } } as DeclaredChange;
+    return { status: "changed", molecule, shape, resting: true, settleOn: false, times: {}, gone, declared };
+  }
+}));
+vi.mock("../../model3d/edit/declaredChange", async original => {
+  const actual = await original<typeof import("../../model3d/edit/declaredChange")>();
+  return { ...actual, declaredChange: (before: MoleculeObject, after: MoleculeObject, declared: DeclaredChange) => {
+    const { changedElement, ...rest } = declared as DeclaredChange & { changedElement?: { id: string; element: string } };
+    return actual.declaredChange({ ...before, atoms: before.atoms.map(atom =>
+      atom.id === changedElement?.id ? { ...atom, element: changedElement.element } : atom) }, after, rest);
+  } };
+});
+vi.mock("../../model3d/edit/growCarbon", async original => {
+  const actual = await original<typeof import("../../model3d/edit/growCarbon")>();
+  return { ...actual, growCarbon: async (input: Parameters<typeof actual.growCarbon>[0]) => {
+    const result = await actual.growCarbon(input);
+    await host.growGate;
+    return result;
   } };
 });
 vi.mock("../../model3d/edit/moveAtom", async original => {
@@ -178,8 +224,13 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     host.sessions.length = host.times.length = host.models.length = host.pictures.length = host.drawnWith.length = 0;
     host.atomCount = undefined;
     host.toolCalls = 0;
-    host.closeCalls.length = host.moveCalls.length = 0;
-    host.closeRing = host.moveAtom = undefined;
+    host.closeCalls.length = host.moveCalls.length = host.changeCalls.length = 0;
+    host.closeRing = host.moveAtom = host.growGate = undefined;
+    const stored = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); },
+      removeItem: (key: string) => { stored.delete(key); }, clear: () => stored.clear(), key: () => null, length: 0
+    });
     const made = fakeTools();
     host.tools = made.tools;
     host.fakes = made.fakes;
@@ -897,5 +948,222 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     const after = quiets.length;
     await act(async () => { pointer("pointermove", atom(0)); frames(); });
     expect(quiets.length).toBe(after);
+  });
+
+  describe("element and number keys", () => {
+    type Keys = KeyboardEventInit & { capsLock?: boolean };
+    /** A key pressed with the pointer where it is. */
+    async function press(key: string, { capsLock = false, ...init }: Keys = {}) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+      if (capsLock) vi.spyOn(event, "getModifierState").mockImplementation(modifier => modifier === "CapsLock");
+      await act(async () => { document.body.dispatchEvent(event); });
+    }
+    const point = async (at: { x: number; y: number }) => act(async () => { pointer("pointermove", at); frames(); });
+    const elements = () => object().atoms.map(each => each.element).join("");
+    const atomCount = () => object().atoms.length;
+    const activeTool = () => window.__CHEMDRAFT_AGENT__!.snapshot().activeToolCommandId;
+    /** A point of the bond between drawn atoms 0 and 1, away from both. */
+    const middle = () => {
+      const [a, b] = [atom(0), atom(1)];
+      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    };
+    async function idle() {
+      for (let round = 0; round < 20; round += 1) {
+        await act(async () => { frames(); await new Promise(resolve => setTimeout(resolve, 2)); });
+      }
+    }
+
+    it("changes the pointed atom in one Undo step that Undo and Redo give back digit for digit", async () => {
+      await mount(drawing(chain(3)));
+      await openWorkshop();
+      const before = digits();
+      await point(atom(2));
+      await press("n");
+      await until(() => elements() === "CCN");
+      expect(status()).toBe("C3 is nitrogen now");
+      const after = digits();
+      expect(readModel3d(object()).status).toBe("current");
+      expect(await undoLabel()).toContain("Change element");
+      expect(digits()).toBe(before);
+      await command("edit.redo");
+      expect(digits()).toBe(after);
+      // A key with Control stays the window's, the model lit or not.
+      await point(atom(2));
+      await press("z", { ctrlKey: true });
+      expect(digits()).toBe(before);
+    });
+
+    it("reads the user's own keys: an element on another key, a key switched off", async () => {
+      saveKeybindingSettings({ scheme: "chemdraw", overrides: { chemdraw: {
+        atom: { "atom.setHoveredElement.N": ["j"], "atom.setHoveredElement.O": [] }
+      } } });
+      await mount(drawing(chain(3)));
+      await openWorkshop();
+      const before = digits();
+      await point(atom(0));
+      await press("n");
+      await press("o");
+      await idle();
+      expect(digits()).toBe(before);
+      expect(host.changeCalls).toHaveLength(0);
+      await press("j");
+      await until(() => elements() === "NCC");
+    });
+
+    it("reads Caps Lock as the hover keys do in the drawing", async () => {
+      await mount(drawing(chain(3)));
+      await openWorkshop();
+      await point(atom(0));
+      // Without that, "N" is the nitro label.
+      await press("N", { code: "KeyN", capsLock: true });
+      await until(() => elements() === "NCC");
+    });
+
+    it("changes only the model's atom where it lies over another molecule's atom", async () => {
+      const initial = drawing(chain(3));
+      await mount(initial);
+      await openWorkshop();
+      const at = atom(0);
+      // A second molecule whose first atom is right under the model's.
+      const other: MoleculeObject = { ...chain(2), id: "other", x: at.x, y: at.y - 15,
+        atoms: chain(2).atoms.map(each => ({ ...each, x: at.x + each.x - 100, y: at.y + each.y - 100 })) };
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      const both = { ...initial, pages: [{ ...initial.pages[0]!, objects: [other, object()] }] };
+      await mount(both);
+      await menuCommand("tool.bond");
+      await act(async () => { frames(); await settle(); });
+      const theirs = () => JSON.stringify(snapshot().pages[0]!.objects.find(candidate => candidate.id === "other"));
+      const behind = theirs();
+      await point(atom(0));
+      await press("o");
+      await until(() => elements() === "OCC");
+      expect(theirs()).toBe(behind);
+    });
+
+    it("sets the order of the pointed bond with 2, 3 and 1, and says when it is that already", async () => {
+      await mount(drawing(chain(3)));
+      await openWorkshop();
+      const order = () => object().bonds[0]!.order;
+      await point(middle());
+      await press("2");
+      await until(() => order() === "double");
+      await point(middle());
+      await press("2");
+      await until(() => status() === "C1-C2 is a double bond already");
+      await press("3");
+      await until(() => order() === "triple");
+      await point(middle());
+      await press("1");
+      await until(() => order() === "single");
+      expect(atomCount()).toBe(3);
+      expect(await undoLabel()).toContain("Change bond order in 3D");
+      expect(order()).toBe("triple");
+    });
+
+    it("says that a group, a ring, a charge, Delete and the arrows do nothing on a model, and lets none reach the drawing", async () => {
+      await mount(drawing(chain(3)));
+      await openWorkshop();
+      const before = digits();
+      await point(atom(1));
+      for (const key of ["O", "P", "2", "3", "4", "+", "-", ".", "x", "Delete", "Backspace", "ArrowRight"]) {
+        await press("n", { ctrlKey: true, altKey: true });
+        await press(key);
+        expect([key, status()]).toEqual([key, "This doesn't work on a 3D model yet."]);
+      }
+      await point(middle());
+      for (const key of ["a", "b", "w", "5", "Delete"]) {
+        await press(key);
+        expect([key, status()]).toEqual([key, "This doesn't work on a 3D model yet."]);
+      }
+      await idle();
+      expect(digits()).toBe(before);
+      expect(activeTool()).toBe("tool.bond");
+      // A tool key stays the window's.
+      await point(atom(1));
+      await press(" ", { code: "Space" });
+      expect(activeTool()).toBe("tool.select");
+    });
+
+    it("puts an oxygen on the new carbon that is shown though not stored yet", async () => {
+      await mount(drawing(chain(3)));
+      await openWorkshop();
+      let open!: () => void;
+      host.growGate = new Promise<void>(resolve => { open = resolve; });
+      const picturesBefore = host.pictures.length;
+      await click(atom(2));
+      await until(() => host.pictures.slice(picturesBefore).some(picture => picture.atoms.some(each => each.id === "3")));
+      expect(atomCount()).toBe(3);
+      await point(atom(3));
+      await press("o");
+      open();
+      await until(() => elements() === "CCCO");
+      expect(status()).toBe("C4 is oxygen now");
+      expect(await undoLabel()).toContain("Change element");
+      expect(elements()).toBe("CCCC");
+      expect(await undoLabel()).toContain("Add atom in 3D");
+      expect(atomCount()).toBe(3);
+    });
+
+    it("does nothing while an atom is dragged, and says so", async () => {
+      await mount(drawing(chain(3)));
+      await openWorkshop();
+      const before = digits();
+      const held = atom(0);
+      await point(held);
+      await act(async () => pointer("pointerdown", held));
+      await act(async () => { pointer("pointermove", { x: held.x - 25, y: held.y }); frames(); });
+      for (const key of ["n", "Delete", " "]) {
+        await act(async () => { await window.__CHEMDRAFT_AGENT__!.command("view.toggleRulers"); });
+        await press(key);
+        expect([key, status()]).toEqual([key, "Finish or cancel the current drag first"]);
+      }
+      expect(activeTool()).toBe("tool.bond");
+      await press("Escape");
+      await act(async () => pointer("pointerup", { x: 50, y: 50 }));
+      await idle();
+      expect(digits()).toBe(before);
+      expect(host.changeCalls).toHaveLength(0);
+    });
+
+    it("drops a key that waits at Esc", async () => {
+      await mount(drawing(chain(3)));
+      await openWorkshop();
+      const before = digits();
+      let open!: () => void;
+      host.growGate = new Promise<void>(resolve => { open = resolve; });
+      await click(atom(2));
+      await point(atom(0));
+      await press("o");
+      await press("Escape");
+      open();
+      await idle();
+      expect(digits()).toBe(before);
+      expect(host.changeCalls).toHaveLength(0);
+      expect(activeTool()).toBe("tool.bond");
+    });
+
+    it.each(["tool.select", "tool.bond"])("keeps the keys of a drawing with no model as before, with %s", async tool => {
+      await mount(drawing(chain(3)));
+      await menuCommand(tool);
+      await act(async () => pointer("pointermove", { x: 100, y: 100 }));
+      await press("n");
+      expect(elements()).toBe("NCC");
+      expect(host.changeCalls).toHaveLength(0);
+    });
+
+    it("leaves the keys as before with the Select tool over a model", async () => {
+      await mount(drawing(chain(3)));
+      await openWorkshop();
+      await menuCommand("tool.select");
+      await act(async () => { frames(); await settle(); });
+      const before = digits();
+      await point(atom(0));
+      await press("n");
+      await idle();
+      expect(digits()).toBe(before);
+      expect(status()).not.toContain("3D model yet");
+      expect(host.changeCalls).toHaveLength(0);
+    });
   });
 });

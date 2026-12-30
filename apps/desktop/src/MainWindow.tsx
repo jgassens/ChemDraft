@@ -17969,7 +17969,31 @@ export function MainWindow({
         return;
       }
 
-      if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+      // The 3D editing try-out: while a part of a live model is lit (or held), a plain key is that part's alone. It never
+      // reaches the drawing behind the model, nor the selection; only tool, view and history keys stay the window's.
+      const modelTarget = event.metaKey || event.ctrlKey || event.altKey || event.key === "Escape"
+        ? undefined : workshop3d.editTarget();
+      if (modelTarget) {
+        const tables = hoverShortcutsRef.current;
+        const routeFor = (candidate: string) => modelTarget.kind === "held" ? undefined
+          : hoveredNativeTargetShortcutCommand(modelTarget as unknown as NativeMoleculeDeleteTarget, candidate, tables);
+        const resolved = resolveHoverKey(event, routeFor);
+        const commandId = resolved.match ?? routeFor(resolved.key) ?? shortcutRegistry.resolve(event);
+        if (modelTarget.kind === "held" || heldGestureRefusesEdits()) {
+          if (commandId || event.key.length === 1) {
+            event.preventDefault();
+            setStatus(HELD_GESTURE_EDIT_STATUS);
+          }
+          return;
+        }
+        if (commandId && !commandId.startsWith("tool.") && !commandId.startsWith("view.") && !editHistoryDirection(commandId)) {
+          event.preventDefault();
+          workshop3d.editCommand(commandId);
+          return;
+        }
+      }
+
+      if (!modelTarget && !event.metaKey && !event.ctrlKey && !event.altKey) {
         const tables = hoverShortcutsRef.current;
         // Each candidate key (the configured literal binding first, then the shifted alternate) runs
         // the hover route, and the first that does something wins, before the global registry
@@ -18082,7 +18106,8 @@ export function MainWindow({
     startAtomLabelEdit,
     switchToSelectTool,
     syncPathArtPreview,
-    updateAtomLabelDraft
+    updateAtomLabelDraft,
+    workshop3d
   ]);
 
   useEffect(() => {

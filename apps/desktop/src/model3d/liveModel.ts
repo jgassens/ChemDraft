@@ -184,10 +184,15 @@ export interface LiveModel3dAtRest {
 /**
  * What the pointer is on in the frame on the screen, by name: the drawn atom `atomId`, or its `hydrogen`-th added
  * hydrogen, or a drawn bond an editor takes; `frame`: that frame, the atoms of the very record it was drawn from, in that record's
- * order, and the bonds of the molecule it shows.
+ * order, and the bonds of the molecule it shows. `aimed`: the atom a key took, which stays the target though the model
+ * moved it from under the pointer.
  */
 export type LiveModel3dHit = { frame: { layout: Model3DLayout; atoms: readonly Model3dAtom[]; bonds: MoleculeObject["bonds"] } } &
-  ({ atomId: string; hydrogen?: number; bondId?: undefined } | { bondId: string; atomId?: undefined; hydrogen?: undefined });
+  ({ atomId: string; hydrogen?: number; bondId?: undefined; aimed?: true } |
+    { bondId: string; atomId?: undefined; hydrogen?: undefined; aimed?: undefined });
+
+/** What a key would act on in a live model with an editor: an atom (or a hydrogen of it), a bond, or a held press. */
+export type LiveModel3dKeyTarget = { kind: "atom"; atomId: string } | { kind: "bond"; bondId: string } | { kind: "held" };
 
 /** What the live model lets an editor (the 3D editing try-out, `edit/liveEdit.ts`) see and do. */
 export interface LiveModel3dEditHost {
@@ -229,6 +234,12 @@ export interface LiveModel3dEditor {
   press(pointer: LiveModel3dPointer, hit: LiveModel3dHit): boolean;
   /** The drawn bond under the pointer in `frame` that this editor takes, before any atom there. */
   bondAt?(pointer: LiveModel3dPointer, frame: LiveModel3dHit["frame"]): string | undefined;
+  /** The atom that stays the target here, before anything else under the pointer. */
+  aimedAt?(pointer: LiveModel3dPointer): string | undefined;
+  /** What a key would act on now; none: the key is not the model's. */
+  keyTarget?(): LiveModel3dKeyTarget | undefined;
+  /** A key's command for what `keyTarget` names. */
+  command?(commandId: string): void;
   move(pointer: LiveModel3dPointer): void;
   /** `lost`: the pointer was lost or the window left, not let go: nothing is done. */
   release(lost: boolean): void;
@@ -564,6 +575,8 @@ export class LiveModel3d {
     if (this.disposed || !create === !this.editor) return;
     if (create) {
       this.editor = create(this.editHost());
+      // A pointer already resting here lights an atom: a key acts on that one.
+      this.editor.hover(this.hover);
     } else {
       this.editor!.dispose();
       this.editor = undefined;
@@ -815,12 +828,26 @@ export class LiveModel3d {
     if (!box) return undefined;
     const atRest = this.phase !== "opening";
     const part = liveBoxPartAt(box, pointer, px, atRest && this.selected, this.options.reachable?.());
-    // Asked before the box: the bond a click took stays the target where the shape has since drawn back from it.
-    if (!pointer.altKey && (!part || part === "inside") && this.bondUnder(pointer)) return "atom";
+    // Asked before the box: the bond a click took, and the atom a key took, stay the target where the shape has since
+    // drawn back from them.
+    if (!pointer.altKey && (!part || part === "inside") && (this.aimedUnder(pointer) !== undefined || this.bondUnder(pointer))) return "atom";
     if (!part) return undefined;
     if (pointer.altKey) return "space";
     if (part !== "inside") return part;
     return this.atomAt(pointer) !== undefined ? "atom" : "space";
+  }
+
+  /** The 3D editing try-out: what a key would act on here; none while the model is held by its own gesture. */
+  editTarget(): LiveModel3dKeyTarget | undefined {
+    return this.disposed || this.gesture ? undefined : this.editor?.keyTarget?.();
+  }
+
+  /** A key's command for what `editTarget` names. */
+  editCommand(commandId: string): void {
+    if (this.disposed) return;
+    this.editor?.command?.(commandId);
+    this.requestDraw();
+    this.report();
   }
 
   /** The pointer over the page, or undefined when it left: the atom a press would take lights up. */
@@ -2232,15 +2259,25 @@ export class LiveModel3d {
   /** The atom under the pointer, named by the record the frame on the screen was drawn from. */
   private hitAt(pointer: LiveModel3dPointer): LiveModel3dHit | undefined {
     const frame = this.onScreen;
-    const bondId = this.bondUnder(pointer);
+    const aimed = this.aimedUnder(pointer);
+    const bondId = aimed === undefined ? this.bondUnder(pointer) : undefined;
     if (frame && bondId) return { bondId, frame };
     const index = this.atomAt(pointer, true);
+    // With the pointer on the aimed atom itself, where it is on it still counts.
+    if (frame && aimed !== undefined && (index === undefined || frame.atoms[index]?.id !== aimed)) {
+      return { atomId: aimed, frame, aimed: true };
+    }
     const atom = index === undefined ? undefined : frame?.atoms[index];
     if (!frame || !atom) return undefined;
     if (atom.id !== undefined) return { atomId: atom.id, frame };
     const atomId = frame.atoms[atom.parent]?.id;
     return atomId === undefined ? undefined
       : { atomId, hydrogen: frame.atoms.slice(0, index).filter(each => each.parent === atom.parent).length, frame };
+  }
+
+  /** The atom that stays an editor's target under the pointer. */
+  private aimedUnder(pointer: LiveModel3dPointer): string | undefined {
+    return this.onScreen && this.editor?.aimedAt?.(pointer);
   }
 
   /** The bond an editor takes under the pointer. */
