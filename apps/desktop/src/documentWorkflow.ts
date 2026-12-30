@@ -12613,6 +12613,28 @@ export function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeM
   return [bond.from, bond.to].every(({ id }) => labels.some(({ atomId }) => atomId === id));
 }
 
+/**
+ * `nativeBondKeepsMiddleAt` for the selection tools, which take nothing that is not drawn. The middle (within
+ * `bondMiddleRadius` of it, and so within the bond's hit radius of its line) is the bond's in two places only: under a label's
+ * box, where a letter would take it and the bond keeps it as a short bond's one spot, and on bare paper where the nearest part
+ * of the bond's own line is bare, between the two labels. Blank paper beside a part of the line that a label's box covers
+ * (a relabel that made a label reach over the bond) is not: it takes nothing, whatever its distance from the middle. `point`
+ * is a page point; the line and the boxes are measured in the molecule's own frame.
+ */
+export function nativeBondKeepsBareMiddleAt(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
+  const bond = nativePageBond(page, target);
+  const molecule = page.objects.find((object) => object.id === target?.objectId);
+  if (!bond || molecule?.type !== "molecule") return false;
+  const local = inverseTransformPointForObject(molecule, point);
+  if (!nativeBondKeepsMiddleAt(page, target, local)) return false;
+  const boxes = nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule));
+  if (atomLabelAtPoint(boxes, local)) return true;
+  // On blank paper: the part of the line nearest the point.
+  const [dx, dy] = [bond.to.x - bond.from.x, bond.to.y - bond.from.y], squared = dx * dx + dy * dy;
+  const along = squared === 0 ? 0 : Math.min(Math.max(((local.x - bond.from.x) * dx + (local.y - bond.from.y) * dy) / squared, 0), 1);
+  return atomLabelAtPoint(boxes, { x: bond.from.x + dx * along, y: bond.from.y + dy * along }) === undefined;
+}
+
 /** The atom whose round target holds `point`, the nearest one in any molecule; at the same distance the one in front. */
 function nativeAtomCircleAt(
   page: NativePageObjects, point: PagePoint, takesPart?: (atom: PagePoint) => boolean,
@@ -12674,7 +12696,8 @@ function nativeAtomAtLabel(
  * found keeps the press where the point is only in a label's space, and where it is only in the blank of a charge sign's
  * box and nearer to the bond's line than to the sign (`nativeBondHasSignBlank`). A drawn letter comes before the bond,
  * except at the middle of its atom's bond to another labeled atom, or no click could change that bond's order any more
- * (`nativeBondKeepsMiddleAt`). Undefined off every label, where the press is whatever `target` says.
+ * (`nativeBondKeepsMiddleAt`; `bondKeepsMiddle` is that rule, which the selection tools narrow to bare paper,
+ * `nativeBondKeepsBareMiddleAt`). Undefined off every label, where the press is whatever `target` says.
  * Only the drawing tools read this, and the keys for an atom (an element, a label, Backspace) while one of them lights up the
  * atom it names: selection, the eraser, marks and text do not (a moved H and a sign have hit boxes of
  * their own in the shared lookup, `findNativeMoleculeDeleteHit`).
@@ -12683,7 +12706,8 @@ export function nativeLabelPressTarget(
   page: NativePageObjects,
   point: PagePoint,
   target: NativeMoleculeDeleteTarget | undefined,
-  modelSlack: number
+  modelSlack: number,
+  bondKeepsMiddle: typeof nativeBondKeepsMiddleAt = nativeBondKeepsMiddleAt
 ): NativeMoleculeDeleteTarget | undefined {
   // Beyond the circle, `target` can still be an atom by its charge sign or its moved hydrogens, which are part of the label.
   if (target?.kind === "atom" && target.distanceToPointer <= atomHitRadius) return undefined;
@@ -12699,7 +12723,7 @@ export function nativeLabelPressTarget(
   if (bonded?.type === "molecule" && labeled?.type === "molecule" && nativeBondHasSignBlank(
     bonded, target.bondId, inverseTransformPointForObject(bonded, point), labeled, atom.atomId, point)) return target;
   const onOwnBond = target.objectId === atom.objectId && (target.fromAtomId === atom.atomId || target.toAtomId === atom.atomId);
-  return onOwnBond && nativeBondKeepsMiddleAt(page, target, point) ? target : atom;
+  return onOwnBond && bondKeepsMiddle(page, target, point) ? target : atom;
 }
 
 /**

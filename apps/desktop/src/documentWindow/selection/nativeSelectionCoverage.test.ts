@@ -1,4 +1,5 @@
-import type { ChemDraftDocument, MoleculeObject } from "@chemdraft/chem-core";
+import { moleculeToMolfileV2000, moleculeToMolfileV3000, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
+import { readMolfilePasteTable } from "@chemdraft/clipboard-adapter";
 import { describe, expect, it } from "vitest";
 
 import { transformPointForObject } from "@chemdraft/layout-engine";
@@ -235,6 +236,58 @@ describe("a ligand selected with its bond to the metal", () => {
       expect(warnings(propene)).toEqual({ copyAs: [], copy: [] });
     });
 
+    it("warns for a partly read molfile, which cannot be shown to hold no stereo", () => {
+      const propene = molfile([["C", 0, 0], ["C", 1.2, 0.6], ["C", 2.4, 0]], [[1, 2, 2], [2, 3, 1]]);
+      expect(warnings(propene)).toEqual({ copyAs: [], copy: [] });
+      // One bond line carries a nonzero field the reader does not take, and the counts line names a third bond that is absent.
+      const unreadBond = propene.replace("  2  3  1  0", "  2  3  1  0  0  1");
+      const wrongCount = propene.replace("  3  2  0", "  3  3  0");
+      for (const structure of [unreadBond, wrongCount]) {
+        expect(warnings(structure).copyAs).toHaveLength(1);
+        expect(warnings(structure).copy).toHaveLength(1);
+      }
+    });
+
+    it("stays silent for a part copy of an app-written molfile with a charge or an abbreviation S-group, in V2000 and V3000", () => {
+      const host = moleculeOf(drawing);
+      const charged: MoleculeObject = { ...host, atoms: host.atoms.map(atom => atom.id === "cl" ? { ...atom, formalCharge: -1 } : atom) };
+      const options = { kekuleBondOrders: new Map<string, number>(), superatomGroups: [{ label: "PMe3", atomIds: ligandAtoms }] };
+      for (const [write, format] of [[moleculeToMolfileV2000, "molfile-v2000"], [moleculeToMolfileV3000, "molfile-v3000"]] as const) {
+        for (const molecule of [charged, host]) {
+          const structure = write(molecule, options).contents;
+          // The writer's S-group lines are skipped records, yet no atom or bond record is unread.
+          const table = readMolfilePasteTable(structure, format);
+          expect(table.unreadRecords, `${format} S-group`).toBe(true);
+          expect(table.unreadStructure, format).toBe(false);
+          const asStored = { ...drawing, pages: [{ ...drawing.pages[0]!, objects: drawing.pages[0]!.objects.map(object =>
+            object.type === "molecule" ? { ...object, structureFormat: format, structure } : object) }] };
+          expect(copyAsSelectionDocument(asStored, [ligandAndBond]).warnings, format).toEqual([]);
+          expect(selectionClipboardContents(asStored, [ligandAndBond])?.warnings ?? [], format).toEqual([]);
+        }
+      }
+    });
+
+    it("warns for a V3000 molfile with an unreadable bond line and for a V3000 count mismatch", () => {
+      const v3000 = moleculeToMolfileV3000(moleculeOf(drawing), { kekuleBondOrders: new Map() }).contents;
+      const asStored = (structure: string) => ({ ...drawing, pages: [{ ...drawing.pages[0]!, objects: drawing.pages[0]!.objects.map(object =>
+        object.type === "molecule" ? { ...object, structureFormat: "molfile-v3000" as const, structure } : object) }] });
+      const badBond = v3000.replace(/^(M {2}V30 1 1 \d+ \d+)/m, "$1 CFG=9");
+      const badCount = v3000.replace(/^(M {2}V30 COUNTS )\d+/m, "$1 99");
+      for (const structure of [badBond, badCount]) {
+        expect(structure).not.toBe(v3000);
+        expect(copyAsSelectionDocument(asStored(structure), [ligandAndBond]).warnings).toHaveLength(1);
+      }
+    });
+
+    it("does not close a ring through a hydrogen bond (bond type 10) when exempting small rings", () => {
+      const atoms: [string, number, number][] = [["C", 0, 0], ["C", 1.2, 0.6], ["C", 2.4, 0], ["C", 3.6, 0.6]];
+      const butene = molfile(atoms, [[1, 2, 1], [2, 3, 2], [3, 4, 1]]);
+      expect(warnings(butene).copyAs).toHaveLength(1);
+      const closedByHydrogenBond = molfile(atoms, [[1, 2, 1], [2, 3, 2], [3, 4, 1], [1, 4, 10]]);
+      expect(warnings(closedByHydrogenBond).copyAs).toHaveLength(1);
+      expect(warnings(closedByHydrogenBond).copy).toHaveLength(1);
+    });
+
     it("warns for CHD=CH-CH3, whether the deuterium is spelled D or is an H with a mass difference", () => {
       // C1(=C2) carries one hydrogen and one deuterium, C2 carries a hydrogen and the methyl: a real E/Z double bond.
       const atoms = (heavy: string): [string, number, number][] =>
@@ -270,6 +323,71 @@ describe("a ligand selected with its bond to the metal", () => {
       expect(drawn(turned, id).x).toBeCloseTo(drawn(tilted, id).x, 6);
       expect(drawn(turned, id).y).toBeCloseTo(drawn(tilted, id).y, 6);
     }
+  });
+
+  describe("partial Flip mirrors along the page's axes, not the molecule's own", () => {
+    const turnedBy = (rotation: number): ChemDraftDocument => {
+      const base = metalLigand.build();
+      return { ...base, pages: [{ ...base.pages[0]!, objects: base.pages[0]!.objects.map(object =>
+        object.type === "molecule" ? { ...object, rotation } : object) }] };
+    };
+    const onScreen = (document: ChemDraftDocument, id: string) => {
+      const molecule = moleculeOf(document);
+      return transformPointForObject(molecule, molecule.atoms.find(atom => atom.id === id)!);
+    };
+
+    it.each([0, 45, 90, 135, -30])("at %s degrees Flip Horizontal mirrors left-right on screen and Flip Vertical top-bottom", rotation => {
+      const tilted = turnedBy(rotation);
+      const pivot = onScreen(tilted, "p");
+      for (const axis of ["horizontal", "vertical"] as const) {
+        const flipped = flipSelection(tilted, [ligandAndBond], axis);
+        expect(flipped).not.toBe(tilted);
+        for (const id of ligandAtoms) {
+          const was = onScreen(tilted, id), now = onScreen(flipped, id);
+          expect(now.x).toBeCloseTo(axis === "horizontal" ? 2 * pivot.x - was.x : was.x, 6);
+          expect(now.y).toBeCloseTo(axis === "vertical" ? 2 * pivot.y - was.y : was.y, 6);
+        }
+        for (const id of ["pd", "cl"]) {
+          expect(onScreen(flipped, id).x).toBeCloseTo(onScreen(tilted, id).x, 6);
+          expect(onScreen(flipped, id).y).toBeCloseTo(onScreen(tilted, id).y, 6);
+        }
+      }
+    });
+
+    it.each([30, 90])("a partial Flip with no single junction atom, twice, returns every atom at %s degrees", rotation => {
+      // Pd and P each have an unselected neighbour (Cl, the third carbon): two junctions, so no junction pivot. The atoms are
+      // not in a line, so their box in the molecule's own frame is not their box on the page once the molecule is turned.
+      const selected = ["pd", "p", "c1", "c2"];
+      const midChain: NativeMoleculeSelectionPart = { objectId: "m1", kind: "parts", atomIds: selected, bondIds: ["b2", "b3", "b4"] };
+      const tilted = turnedBy(rotation);
+      for (const axis of ["horizontal", "vertical"] as const) {
+        const once = flipSelection(tilted, [midChain], axis);
+        expect(once).not.toBe(tilted);
+        const twice = flipSelection(once, [midChain], axis);
+        for (const atom of moleculeOf(tilted).atoms) {
+          const back = moleculeOf(twice).atoms.find(candidate => candidate.id === atom.id)!;
+          expect(back.x, `${atom.id} x, ${axis}`).toBeCloseTo(atom.x, 6);
+          expect(back.y, `${atom.id} y, ${axis}`).toBeCloseTo(atom.y, 6);
+        }
+        // The selected atoms' page box is where the mirror stands: it maps onto itself.
+        const box = (document: ChemDraftDocument) => {
+          const at = selected.map(id => onScreen(document, id));
+          return { x: [Math.min(...at.map(p => p.x)), Math.max(...at.map(p => p.x))], y: [Math.min(...at.map(p => p.y)), Math.max(...at.map(p => p.y))] };
+        };
+        expect(box(once).x[0]).toBeCloseTo(box(tilted).x[0]!, 6);
+        expect(box(once).x[1]).toBeCloseTo(box(tilted).x[1]!, 6);
+        expect(box(once).y[0]).toBeCloseTo(box(tilted).y[0]!, 6);
+        expect(box(once).y[1]).toBeCloseTo(box(tilted).y[1]!, 6);
+      }
+    });
+
+    it("leaves an unrotated molecule's partial Flip exactly as the molecule's own frame had it", () => {
+      const plain = turnedBy(0);
+      const p = places(plain, ["p"])[0]!;
+      const flipped = flipSelection(plain, [ligandAndBond], "horizontal");
+      expect(places(flipped, ligandAtoms)).toEqual(places(plain, ligandAtoms).map(at => ({ ...at, x: 2 * p.x - at.x })));
+      expect(places(flipped, ["pd", "cl"])).toEqual(places(plain, ["pd", "cl"]));
+    });
   });
 
   it("Copy As refuses a part it cannot build, never copying the whole molecule or the whole page instead", () => {

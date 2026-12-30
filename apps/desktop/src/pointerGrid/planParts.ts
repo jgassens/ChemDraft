@@ -178,9 +178,15 @@ export function partOwner(part: PartName | undefined): string | undefined {
 export function buildPlanModel(
   document: ChemDraftDocument,
   plan: PageSvgRenderPlan,
-  options: { ringCatchersLive?: boolean } = {}
+  options: { ringCatchersLive?: boolean; scale?: number } = {}
 ): PlanModel {
+  // The camera's zoom. The catchers' strokes are non-scaling (a constant on-screen width, App.css), so in page units they are
+  // `1 / scale` as wide; everything else a molecule draws is in page units. Only molecules are modelled at a zoom.
+  const scale = options.scale ?? 1;
   const page = document.pages[0]!;
+  if (scale !== 1 && page.objects.some(object => object.type !== "molecule")) {
+    throw new Error(`pointer-grid: the plan model of a zoomed picture (${scale}) models molecules only`);
+  }
   const pointer: Shape[] = [];
   const ink: Shape[] = [];
   const approximations = new Set<string>();
@@ -227,14 +233,14 @@ export function buildPlanModel(
           const a = { x: num(element.attrs.x1), y: num(element.attrs.y1) }, b = { x: num(element.attrs.x2), y: num(element.attrs.y2) };
           pointer.push({
             part: `bond ${object.id}:${bondId}`, surface: "bond-catcher",
-            contains: p => strokeContains(p, a, b, BOND_HIT_CATCHER_HALF_WIDTH_PX, "butt"),
+            contains: p => strokeContains(p, a, b, BOND_HIT_CATCHER_HALF_WIDTH_PX / scale, "butt"),
             target: catcher(`line.native-bond-hit-target[data-bond-id="${bondId}"]`)
           });
         } else if (cls.includes("native-atom-hit-target")) {
           const atomId = String(element.attrs["data-atom-id"]);
           const selector = `${element.tag}.native-atom-hit-target[data-atom-id="${atomId}"]`;
           // `pointer-events: all` with a stroke set (App.css): the outer half of the stroke catches too.
-          const outset = num(element.attrs["stroke-width"] ?? SVG_DEFAULT_STROKE_PX) / 2;
+          const outset = num(element.attrs["stroke-width"] ?? SVG_DEFAULT_STROKE_PX) / 2 / scale;
           if (element.tag === "circle") {
             const c = { x: num(element.attrs.cx), y: num(element.attrs.cy) }, r = num(element.attrs.r) + outset;
             const core = Number(element.attrs.r);
