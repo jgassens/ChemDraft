@@ -24,9 +24,10 @@
  *   document. The app's own status line ("Erased bond" / "Erased atom") tells them apart.
  * - A ring placed on a bond can also land on neighbouring atoms, and then shares several bonds with the drawing. The
  *   document does not say which of them was pressed: the answer names them all (`EITHER`) and is unresolved.
- * - A mark placed AT the pressed point is a new object, not a press on an atom, even where the document then assigns it
- *   to an atom and charges that atom: `new electron-mark [associated atom m1:a1]`. A mark placed beside an atom, at the
- *   app's own spot, was placed on that atom.
+ * - A mark placed AT the pressed point is a new object (`new electron-mark`), not a press on an atom. A charge, radical or
+ *   mark the document then gives an atom is a change to that atom, and is named as one (`atom m1:a1,new electron-mark`),
+ *   so a press that charges an atom nothing lit shows as a press on it. A mark placed beside an atom, at the app's own
+ *   spot, was placed on that atom.
  * - An electron-pushing arrow does nothing on a click. Its press is followed by a drag to a fixed atom, and the answer is
  *   the end the arrow starts from. A press the tool refuses to start from is "none".
  *
@@ -45,7 +46,7 @@ import { nativeBondStyleForToolCommand, nativeLabelPressTarget } from "../docume
 import { nativeTemplateForToolCommand } from "../ringTemplates";
 import { canonicalCommandId } from "../renamedCommands";
 import { hitToleranceForScale, nativeMoleculeCanvasHoverTarget, nativeMoleculeTemplateHoverTarget } from "../interaction/hitTest";
-import { pointerPart, pointerToolFamily, resolvePointer, withBlankPaperBondRule } from "../interaction/pointerResolver";
+import { pointerPart, pointerToolFamily, resolvePointer, withBlankPaperBondRule, withStubBesideBareAtom } from "../interaction/pointerResolver";
 import { saveKeybindingSettings } from "../keybindingSettings";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { DOM_COMMAND_EVENT } from "../window-manager";
@@ -596,7 +597,9 @@ export class MountedWindow {
       : undefined;
     // The tools that edit drawings take no bond on blank paper beside a part of it a label covers (`updateNativeCanvasHover`).
     const rule = (part: typeof found) => family.editsDrawings ? withBlankPaperBondRule(copy.document, point, hinted, part, { drawing: true }) : part;
-    return copy.original(targetName(rule(foundByLabel) ?? rule(found)));
+    // The painted stub of a short bond to a large label is the bond's, not the bare corner's (`withStubBesideBareAtom`).
+    const stub = (part: typeof found) => family.editsDrawings ? withStubBesideBareAtom(copy.document, point, this.zoom, part) : part;
+    return copy.original(targetName(rule(foundByLabel) ?? stub(rule(found))));
   }
 
   /** Press and release at `point` (no movement), dispatched on what the plan puts there; then read what it acted on
@@ -830,14 +833,12 @@ function standIn(eventTarget: Element, copy: IndependentCopy): Element {
 }
 
 const ATOM_GEOMETRY = new Set(["x", "y", "z"]);
-/** The atom fields the document itself keeps from the marks near an atom (charge-mark reconciliation). */
-const MARK_CHEMISTRY = new Set(["formalCharge", "markCharge", "markRadicals"]);
 /** How near the pressed point a new object's centre is when it was placed at that point. */
 const PLACED_AT_POINT_PX = 0.5;
 
 /** The parts a document change touched: atoms and bonds removed, changed, or given a new bond; objects removed or
  * changed; new objects by type, or by the atom a new mark or arrow was placed on. A mark placed at `pressedAt` is new,
- * whatever atom the document assigns it to, and the charge that assignment gives an atom is no press on that atom.
+ * whatever atom the document assigns it to; the charge that assignment gives an atom is a change to that atom.
  * Molecule-level derived fields (structure, chemistry, bounds) are not parts. */
 export function documentChange(before: readonly DocumentObject[], after: readonly DocumentObject[], options: { ringTool?: boolean; pressedAt?: Point } = {}): string[] {
   const touched = new Set<string>();
@@ -851,21 +852,16 @@ export function documentChange(before: readonly DocumentObject[], after: readonl
   const added = after.filter(object => !beforeById.has(object.id));
   const atPoint = added.filter(object => object.type === "electron-mark" && options.pressedAt !== undefined &&
     Math.hypot(object.x + object.width / 2 - options.pressedAt.x, object.y + object.height / 2 - options.pressedAt.y) <= PLACED_AT_POINT_PX);
-  const associated = new Set<string>();
   for (const old of before) {
     const now = afterById.get(old.id);
     if (!now) { touched.add(old.type === "molecule" ? `molecule ${old.id}` : `object ${old.id}`); continue; }
     if (old.type === "molecule" && now.type === "molecule") {
-      moleculeChange(old, now, options.ringTool ?? false, atPoint.length ? associated : undefined).forEach(part => touched.add(part));
+      moleculeChange(old, now, options.ringTool ?? false).forEach(part => touched.add(part));
     } else if (!isDeepStrictEqual(old, now)) touched.add(`object ${old.id}`);
   }
-  for (const object of added) {
-    const part = anchorPart(object);
-    if (atPoint.includes(object)) {
-      const atoms = [...new Set([...(part ? [part] : []), ...associated])].sort();
-      touched.add(atoms.length ? `new ${object.type} [associated ${atoms.join(" and ")}]` : `new ${object.type}`);
-    } else touched.add(part ?? `new ${object.type}`);
-  }
+  // A mark placed at the pressed point is a new object, not a press on the atom it is anchored to; the charge the document
+  // then gives an atom is a change to that atom, named in its own right (above).
+  for (const object of added) touched.add(atPoint.includes(object) ? `new ${object.type}` : anchorPart(object) ?? `new ${object.type}`);
   return [...touched];
 }
 
@@ -885,8 +881,7 @@ function bondsBetween(molecule: MoleculeObject, from: string, to: string): strin
   return undefined;
 }
 
-/** `marked` collects, instead of naming, the atoms that changed only in what a nearby mark gives them. */
-function moleculeChange(old: MoleculeObject, now: MoleculeObject, ringTool: boolean, marked?: Set<string>): string[] {
+function moleculeChange(old: MoleculeObject, now: MoleculeObject, ringTool: boolean): string[] {
   const touched: string[] = [];
   const nowAtoms = new Map(now.atoms.map(atom => [atom.id, atom]));
   const oldAtomIds = new Set(old.atoms.map(atom => atom.id));
@@ -894,12 +889,10 @@ function moleculeChange(old: MoleculeObject, now: MoleculeObject, ringTool: bool
   for (const atom of old.atoms) {
     const next = nowAtoms.get(atom.id);
     if (!next) { removedAtoms.add(atom.id); touched.push(`atom ${old.id}:${atom.id}`); continue; }
-    const strip = (value: object, skipped: ReadonlySet<string> = new Set()) =>
-      Object.fromEntries(Object.entries(value).filter(([key]) => !ATOM_GEOMETRY.has(key) && !skipped.has(key)));
+    const strip = (value: object) => Object.fromEntries(Object.entries(value).filter(([key]) => !ATOM_GEOMETRY.has(key)));
     const moved = Math.hypot(next.x - atom.x, next.y - atom.y) > 0.01;
     if (isDeepStrictEqual(strip(atom), strip(next)) && !moved) continue;
-    if (marked && !moved && isDeepStrictEqual(strip(atom, MARK_CHEMISTRY), strip(next, MARK_CHEMISTRY))) marked.add(`atom ${old.id}:${atom.id}`);
-    else touched.push(`atom ${old.id}:${atom.id}`);
+    touched.push(`atom ${old.id}:${atom.id}`);
   }
   const nowBonds = new Map(now.bonds.map(bond => [bond.id, bond]));
   const oldBondIds = new Set(old.bonds.map(bond => bond.id));

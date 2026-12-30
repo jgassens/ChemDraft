@@ -10713,10 +10713,13 @@ export function nativeElectronMarkSpecFromCharge(charge: NativeChargeValue): Nat
 export function applyChargeToolAtPoint(
   document: ChemDraftDocument,
   spec: NativeElectronMarkSpec | NativeChargeValue,
-  point: PagePoint
+  point: PagePoint,
+  /** `floating`: the mark is kept where it is dropped and joins no atom (an explicit point anchor), however near one is, so that
+   * a press that lit no atom charges none. Without it a loose mark joins the nearest atom within reach when committed. */
+  { floating = false }: { floating?: boolean } = {}
 ): ChemDraftDocument {
   const page = firstPage(document);
-  return addChargeMarkAtPoint(document, page.id, normalizeElectronMarkSpec(spec), point);
+  return addChargeMarkAtPoint(document, page.id, normalizeElectronMarkSpec(spec), point, undefined, 0, floating);
 }
 
 function normalizeElectronMarkSpec(spec: NativeElectronMarkSpec | NativeChargeValue): NativeElectronMarkSpec {
@@ -11910,7 +11913,8 @@ function addChargeMarkAtPoint(
   spec: NativeElectronMarkSpec,
   point: PagePoint,
   anchorAtom?: { objectId: string; atomId: string; explicit?: boolean },
-  rotation = 0
+  rotation = 0,
+  floating = false
 ): ChemDraftDocument {
   const page = firstPage(document);
   // The one page clamp (layout-engine): the corner stored, and the centre commit reads back from it,
@@ -11946,7 +11950,8 @@ function addChargeMarkAtPoint(
       ? { kind: "atom" as const, objectId: anchorAtom.objectId, atomId: anchorAtom.atomId }
       : { kind: "point" as const, point: center },
     // Label clearance and rotated placement must retain the clicked atom explicitly.
-    ...(anchorAtom && (spec.kind === "lone-pair" || anchorAtom.explicit) ? { atomAssociation: "explicit" as const } : {}),
+    ...(anchorAtom && (spec.kind === "lone-pair" || anchorAtom.explicit) || (floating && !anchorAtom)
+      ? { atomAssociation: "explicit" as const } : {}),
     ...(spec.kind === "charge"
       ? {
           charge: spec.charge,

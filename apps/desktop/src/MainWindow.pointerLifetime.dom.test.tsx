@@ -11,7 +11,7 @@ import { storedModel3dMolecule as storedModel, storedModel3dPage } from "@chemdr
 import { act } from "react";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { commitNativeAtomLabelTarget, createPhase4Document, selectDocumentObjects } from "./documentWorkflow";
+import { commitNativeAtomLabelTarget, createPhase4Document, insertNativeTextObject, selectDocumentObjects } from "./documentWorkflow";
 import { benzeneChain, exposedBond, largeLabelStub, objectOverMolecule, shortLabelBond, subscriptLabels } from "./pointerGrid/drawings";
 import { installGlobals, MountedWindow, setClockAdvance, uninstallGlobals } from "./pointerGrid/harness";
 import { commitUserEditForTests } from "./testing/userEditCommit";
@@ -466,6 +466,162 @@ describe("what is added to the drawing is in the picture the window asks about a
       // The window asked what is under the pointer once the text was on screen: the text, not the atom behind it.
       expect(window.readHover()).toBe("none");
       expect(window.unnamedAdded).toEqual([]);
+    });
+  }, 30_000);
+});
+
+describe("the charge tools: a press charges the atom it lit, and no other", () => {
+  // The large-label-stub drawing, C-C-O-C with the O at label font size 20: 304.89, 290.88 is 2.6 px from the stub of b2 and
+  // outside every atom's circle, so nothing lights there, yet it is inside the oxygen's association radius, where a loose mark
+  // joins the oxygen on commit and charges it.
+  const drop = { x: 304.89, y: 290.88 };
+  const charges = (document: ChemDraftDocument) => moleculeOf(document).atoms.map(atom => `${atom.id}:${atom.formalCharge ?? 0}`);
+  const marks = (document: ChemDraftDocument) => document.pages[0]!.objects.filter(object => object.type === "electron-mark");
+
+  it.each(["tool.plus", "tool.minus", "tool.radical", "tool.lonePair"])("%s: lights nothing there and places a mark that charges no atom", async tool => {
+    await withWindow(largeLabelStub.build(), tool, async window => {
+      const before = charges(window.document());
+      await window.hover(drop);
+      expect(window.readHover()).toBe("none");
+      await window.pressNoRestore(drop);
+      expect(marks(window.document())).toHaveLength(1);
+      expect(charges(window.document())).toEqual(before);
+      const [atom] = moleculeOf(window.document()).atoms.filter(candidate => candidate.id === "a3");
+      expect(atom!.formalCharge ?? 0).toBe(0);
+      expect(atom!.markCharge ?? 0).toBe(0);
+      expect(atom!.markRadicals ?? 0).toBe(0);
+    });
+  }, 30_000);
+
+  it("charges only a lit atom, at any distance and angle from an atom of an ordinary drawing", async () => {
+    const document = benzeneChain.build();
+    await withWindow(document, "tool.plus", async window => {
+      for (const atom of moleculeOf(document).atoms.slice(0, 3)) {
+        for (const distance of [0, 6, 10, 14, 18, 22, 26]) {
+          for (let angle = 0; angle < 360; angle += 60) {
+            const at = { x: atom.x + distance * Math.cos(angle * Math.PI / 180), y: atom.y + distance * Math.sin(angle * Math.PI / 180) };
+            const before = charges(window.document());
+            await window.hover(at);
+            const lit = window.readHover();
+            await window.pressNoRestore(at);
+            const changed = charges(window.document()).flatMap((charge, index) => charge !== before[index] ? [`atom m1:${moleculeOf(window.document()).atoms[index]!.id}`] : []);
+            expect(changed, `${at.x.toFixed(2)}, ${at.y.toFixed(2)} lit ${lit}`).toEqual(changed.length ? [lit] : []);
+            await window.restore();
+          }
+        }
+      }
+    });
+  }, 120_000);
+});
+
+describe("the ring tools, where a text now covers the pointer over a bond a label covers", () => {
+  // exposed-bond with a1 relabelled CH3, so (289.5, 293.5) is on blank paper beside b1 (nothing of it lights), and a text "Tx"
+  // painted over it: the text owns the pointer and the ring must not fuse onto b1.
+  const point = { x: 289.5, y: 293.5 };
+  const drawing = (withText: boolean) => {
+    const relabelled = commitNativeAtomLabelTarget(exposedBond.build(), { kind: "atom", objectId: "m1", atomId: "a1", distanceToPointer: 0 }, "CH3").document;
+    return withText ? selectDocumentObjects(insertNativeTextObject(relabelled, { x: 287, y: 287 }, "Tx"), relabelled.pages[0]!.id, []) : relabelled;
+  };
+
+  it.each(["tool.benzene", "tool.cyclohexane"])("%s lights nothing and fuses nothing onto b1 (text in front)", async tool => {
+    await withWindow(drawing(true), tool, async window => {
+      await window.hover(point);
+      expect(window.readHover()).toBe("none");
+      await window.click(point);
+      const molecule = moleculeOf(window.document());
+      expect(molecule.bonds.map(bond => bond.id)).toEqual(["b1", "b2", "b3"]);
+      expect(molecule.atoms.map(atom => atom.id)).toEqual(["a1", "a2", "a3", "a4"]);
+    });
+  }, 30_000);
+
+  it("the same press without the text is the blank-paper press of the hover: nothing fused", async () => {
+    await withWindow(drawing(false), "tool.benzene", async window => {
+      await window.hover(point);
+      expect(window.readHover()).toBe("none");
+      await window.click(point);
+      expect(moleculeOf(window.document()).bonds.map(bond => bond.id)).toEqual(["b1", "b2", "b3"]);
+    });
+  }, 30_000);
+});
+
+describe("the drawing tools along a short stub at 300%", () => {
+  // The Select test above, for the tools that draw: from the bare carbon out along its short bond to the large OH, the carbon
+  // comes first, then the bond; where the stub's ink is, the bare carbon at the far end is never what lights or what a press takes.
+  const drawing = () => {
+    const base = shortLabelBond.build();
+    const styled: ChemDraftDocument = { ...base, pages: [{ ...base.pages[0]!, objects: base.pages[0]!.objects.map(object => object.type !== "molecule" ? object
+      : { ...object, style: { ...object.style, atomLabelFontSizePx: 20, atomLabelBackgroundColor: "#ffff00" } }) }] };
+    return commitNativeAtomLabelTarget(styled, { kind: "atom", objectId: "m1", atomId: "a3", distanceToPointer: 0 }, "OH").document;
+  };
+
+  it.each(["tool.bond", "tool.benzene", "tool.atom"])("%s lights and takes the carbon, then the bond along its stub", async tool => {
+    const document = drawing();
+    const [, corner, oxygen] = moleculeOf(document).atoms as [unknown, Point, Point];
+    const length = Math.hypot(oxygen.x - corner.x, oxygen.y - corner.y);
+    const along = (distance: number) => ({ x: corner.x + (oxygen.x - corner.x) * distance / length, y: corner.y + (oxygen.y - corner.y) * distance / length });
+    const window = new MountedWindow();
+    try {
+      await window.mount(document, tool, { zoom: 3, zoomAbout: along(4) });
+      const sequence: string[] = [];
+      for (let distance = 0; distance <= 8; distance += 0.2) {
+        const at = along(distance);
+        await window.hover(at);
+        const lit = window.readHover();
+        const { press } = await window.press(at);
+        // What lit is what was acted on. A tool that acts on atoms only, or on a bond that is already as it asks (the Bond tool's
+        // single bond, the Atom tool on a bond), leaves the document as it is on a lit bond; it never takes an atom there.
+        if (lit !== "none") {
+          const takes = lit.startsWith("bond") && tool !== "tool.benzene" ? [lit, "none"] : [lit];
+          expect(takes, `what a press at ${distance.toFixed(1)} takes, lit ${lit}`).toContain(press);
+        }
+        if (sequence.at(-1) !== lit) sequence.push(lit);
+      }
+      // In the label's box, inside the corner's circle too, the drawing tools keep the circle first (`nativeLabelPressTarget`).
+      expect(sequence.join(", ")).toMatch(/^atom m1:a2, bond m1:b2(, atom m1:a[23])+$/);
+    } finally {
+      await window.unmount();
+    }
+  }, 120_000);
+});
+
+describe("the drawing tools when the drawing changes under a resting pointer", () => {
+  // (289.5, 293.5) lights b1 of the exposed bond; relabelling a1 to CH3 covers most of b1, and the same lookup now lights nothing.
+  const point = { x: 289.5, y: 293.5 };
+  const tools = ["tool.bond", "tool.chain", "tool.benzene", "tool.plus", "tool.atom", "tool.mechanismArrow"];
+
+  /** What a window mounted on `document` lights at the pointer's place: a fresh lookup, with nothing kept. */
+  async function freshHover(document: ChemDraftDocument, tool: string) {
+    let lit = "";
+    await withWindow(document, tool, async window => { await window.hover(point); lit = window.readHover(); });
+    return lit;
+  }
+
+  it.each(tools)("%s: the edit, its undo and its redo each light what a fresh lookup gives at the resting pointer", async tool => {
+    const plain = exposedBond.build();
+    const relabelled = commitNativeAtomLabelTarget(plain, { kind: "atom", objectId: "m1", atomId: "a1", distanceToPointer: 0 }, "CH3").document;
+    const [beforeEdit, afterEdit] = [await freshHover(plain, tool), await freshHover(relabelled, tool)];
+    // The edit must move what lights here, or the check below says nothing.
+    expect(afterEdit).not.toBe(beforeEdit);
+    await withWindow(plain, tool, async window => {
+      await window.hover(point);
+      expect(window.readHover()).toBe(beforeEdit);
+      await commit(relabelled, "Edit Label");
+      expect(window.readHover(), "after the edit").toBe(afterEdit);
+      await window.command("edit.undo");
+      expect(window.readHover(), "after undo").toBe(beforeEdit);
+      await window.command("edit.redo");
+      expect(window.readHover(), "after redo").toBe(afterEdit);
+    });
+  }, 30_000);
+
+  it.each(tools)("%s: a click after the edit leaves b1 alone where nothing lights", async tool => {
+    const relabelled = commitNativeAtomLabelTarget(exposedBond.build(), { kind: "atom", objectId: "m1", atomId: "a1", distanceToPointer: 0 }, "CH3").document;
+    await withWindow(exposedBond.build(), tool, async window => {
+      await window.hover(point);
+      await commit(relabelled, "Edit Label");
+      expect(window.readHover()).toBe("none");
+      await window.click(point);
+      expect(moleculeOf(window.document()).bonds.find(bond => bond.id === "b1")).toEqual(moleculeOf(relabelled).bonds.find(bond => bond.id === "b1"));
     });
   }, 30_000);
 });

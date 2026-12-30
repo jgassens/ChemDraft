@@ -104,7 +104,7 @@ import { snapRotationDegrees } from "./rotationSnap";
 import { createRotationSweep } from "./interaction/rotationSweep";
 import { followScrollListener } from "./documentWindow/selection/followScrollListener";
 import {
-  pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer, withBlankPaperBondRule, type PointerTarget
+  pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer, withBlankPaperBondRule, withStubBesideBareAtom, type PointerTarget
 } from "./interaction/pointerResolver";
 import { planDisplayPage } from "./plannedDisplayPage";
 import { snapPlacementDegrees } from "./placementSnap";
@@ -19279,7 +19279,8 @@ export function MainWindow({
   }, [applyNativeBondDisplayStyleDocumentTarget, assignHoveredNativeDeleteTarget, commitDocumentChange, cycleNativeBondOrder]);
 
   const applyChargeDocumentAtPoint = useCallback((spec: NativeElectronMarkSpec, point: ClientPoint) => {
-    const nextDocument = applyChargeToolAtPoint(documentRef.current, spec, point);
+    // A press that lit no atom charges none: the mark stays where it was dropped (`floating`), however near an atom it is.
+    const nextDocument = applyChargeToolAtPoint(documentRef.current, spec, point, { floating: true });
     if (nextDocument !== documentRef.current) {
       commitDocumentChange(nextDocument, electronMarkUndoLabel(documentRef.current, nextDocument, spec), false, undefined, CHEMISTRY_EDIT);
     }
@@ -19426,8 +19427,12 @@ export function MainWindow({
     // take none there (`withBlankPaperBondRule`, its drawing form), and their presses ask the same rule.
     const blankPaperBondRule = (part: typeof found) => !resolverFamily && toolEditsDrawingsActive
       ? withBlankPaperBondRule(sourceDocument, point, eventTarget, part, { drawing: true }) : part;
-    const target = blankPaperBondRule(found);
-    const labelPress = blankPaperBondRule(foundByLabel);
+    // The painted stub of a short bond to a large label is the bond's, not the bare corner's whose round target covers it
+    // (`withStubBesideBareAtom`), as for the selection tools; their presses ask the same.
+    const stubRule = (part: typeof found) => !resolverFamily && toolEditsDrawingsActive
+      ? withStubBesideBareAtom(sourceDocument, point, viewportRef.current.scale, part) : part;
+    const target = stubRule(blankPaperBondRule(found));
+    const labelPress = stubRule(blankPaperBondRule(foundByLabel));
     // A key has just acted on the atom `aimed`, and the pointer has not moved: that atom stays the target, and stays lit,
     // until the pointer moves, the tool changes or the atom is gone, also where its new label no longer reaches the
     // pointer. Whatever the pointer hits now, a bond or another atom, does not take its place; gone, nothing is the target.
@@ -19539,8 +19544,8 @@ export function MainWindow({
   rederiveNativeCanvasHoverRef.current = rederiveNativeCanvasHoverFromLastPointer;
 
   // The highlight is what a press would act on, so it is resolved again at the pointer's resting place whenever what it was
-  // resolved on has changed: every tool change, the zoom or scroll, a replaced document, and, for the selection tools, every
-  // committed edit, undo and redo. A layout effect: the new drawing is on screen, so the element under the pointer is the new
+  // resolved on has changed: every tool change, the zoom or scroll, a replaced document, and, for the selection tools and the
+  // tools that edit drawings, every committed edit, undo and redo. A layout effect: the new drawing is on screen, so the element under the pointer is the new
   // one. A key's aim holds only for the drawing that key made (`hoverAimRef`), and never across a tool change. A gesture in
   // progress keeps its own hover (`rederiveNativeCanvasHoverFromLastPointer`).
   const hoveredPageObjects = document.pages[0].objects;
@@ -19557,7 +19562,9 @@ export function MainWindow({
     const kept = hoverAimRef.current;
     const aimed = !toolChanged && kept?.document === documentRef.current ? kept.aimed : undefined;
     if (kept && !aimed) hoverAimRef.current = undefined;
-    if (!pointerToolFamily(tool) && !toolChanged && !cameraChanged && !replaced) return;
+    // The tools that edit drawings ask again after an edit too (`toolEditsDrawingsActive`): what they lit was resolved on the
+    // drawing as it was, and a click acts on what is under the pointer now.
+    if (!pointerToolFamily(tool) && !toolEditsDrawingsActive && !toolChanged && !cameraChanged && !replaced) return;
     rederiveNativeCanvasHoverRef.current(documentRef.current, aimed);
   }, [hoveredPageObjects, documentHistory.past, activeToolState.activeCommandId, viewport.scale, viewport.translateX, viewport.translateY]);
 
@@ -21802,8 +21809,10 @@ export function MainWindow({
         viewportRef.current.scale
       );
       // A bond on blank paper is taken as the hover takes it (`withBlankPaperBondRule`).
-      const pressTarget = withBlankPaperBondRule(document, point, event.target, nativeLabelPressTarget(document.pages[0], point,
-        templateTarget, STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) ?? templateTarget, { drawing: true });
+      // The painted stub of a short bond to a large label is the bond's (`withStubBesideBareAtom`), as the hover takes it.
+      const pressTarget = withStubBesideBareAtom(document, point, viewportRef.current.scale, withBlankPaperBondRule(document, point,
+        event.target, nativeLabelPressTarget(document.pages[0], point, templateTarget,
+          STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) ?? templateTarget, { drawing: true }));
       if (pressTarget) {
         applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId, pressTarget);
       } else if (!startNativePlacementDrag(event, point, { kind: "template", templateId: activeNativeTemplateId })) {
@@ -23196,6 +23205,9 @@ export function MainWindow({
 
     const currentDocument = documentRef.current;
     const object = findDocumentObject(currentDocument, objectId);
+    // The tools that draw take the painted stub of a short bond to a large label as the bond's, as the hover does.
+    const withDrawingToolStub = (hit: NativeMoleculeDeleteHit | undefined, moleculeId: string) => hit && toolEditsDrawingsActive && point
+      ? withStubBesideBareAtom(currentDocument, point, viewportRef.current.scale, { objectId: moleculeId, ...hit }) : hit;
     const selectableObjectId = activeToolState.activeKind === "selection"
       ? selectableDocumentObjectIdForPointer(currentDocument, objectId)
       : objectId;
@@ -23205,14 +23217,14 @@ export function MainWindow({
     const electronMarkActive = object?.type === "electron-mark" && (directElectronMarkEditing || object.markKind === "charge");
     // Shown as its 3D model alone: its drawing is not there to pick or edit.
     const drawingHidden = object !== undefined && moleculeDrawingHidden(object);
-    const nativeMoleculeHit = resolution ? pointerPart(resolution) : labelPress ?? (object?.type === "molecule" && point && !drawingHidden
+    const nativeMoleculeHit = resolution ? pointerPart(resolution) : withDrawingToolStub(labelPress ?? (object?.type === "molecule" && point && !drawingHidden
       ? nativeMoleculeHitFromPointerTarget(
           object,
           point,
           event.target,
           hitToleranceForScale(viewportRef.current.scale)
         )
-      : undefined);
+      : undefined), objectId);
     const nativeMoleculeRingHit = resolution ? (resolution.kind === "ring" ? resolution.ring : undefined)
       : ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit && !drawingHidden
         ? nativeMoleculeRingSelectionFromPointerTarget(object, event.target, point)
@@ -23537,9 +23549,14 @@ export function MainWindow({
         templateHoverTargetRef.current,
         viewportRef.current.scale
       );
-      applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId,
-        (pressReachesLabels ? nativeLabelPressTarget(document.pages[0], point, templateTarget,
-          STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) : undefined) ?? templateTarget);
+      // The inputs the hover takes (`updateNativeCanvasHover`): a text, arrow or mark in front owns the pointer and takes no
+      // part of the drawing behind it (its grab area reaches only the letters of a label), and a bond on blank paper is taken
+      // as the hover takes it (`withBlankPaperBondRule`).
+      const foreground = object !== undefined && (object.type !== "molecule" || !isNativeMoleculeGraph(object));
+      const pressedLabel = pressReachesLabels && (!foreground || electronGrabArea) ? nativeLabelPressTarget(document.pages[0], point,
+        templateTarget, STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) : undefined;
+      applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId, withStubBesideBareAtom(document, point, viewportRef.current.scale,
+        withBlankPaperBondRule(document, point, event.target, pressedLabel ?? (foreground ? undefined : templateTarget), { drawing: true })));
       return;
     }
 

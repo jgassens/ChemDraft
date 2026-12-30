@@ -220,6 +220,19 @@ export function withBlankPaperBondRule<T extends InteractionTarget>(
     ? undefined : target;
 }
 
+/**
+ * The painted stub of a short bond to a large label (`stubBesideBareAtom`), for the tools that draw: the bare corner whose round
+ * target covers the stub is not what they take there. `target` as the tool's own lookup found it, except that where it is a
+ * bare corner and the point is on that stub (or in the clearance before the label's box), the bond the stub belongs to. Every
+ * other target is returned as it is. The label's box keeps the drawing tools' own rule, an atom's circle before the letters
+ * over it (`nativeLabelPressTarget`), which the selection tools do not share.
+ */
+export function withStubBesideBareAtom<T extends InteractionTarget>(
+  document: ChemDraftDocument, point: Point, scale: number, target: T | undefined
+): InteractionTarget | undefined {
+  return stubBesideBareAtom(document, point, scale, target)?.bond ?? target;
+}
+
 /** Whether `point` is in the box of a drawn label of any molecule shown on the page. */
 function inAnyLabelBox(document: ChemDraftDocument, point: Point): boolean {
   return document.pages[0].objects.some((object) => object.type === "molecule" && !moleculeDrawingHidden(object) &&

@@ -83,10 +83,9 @@ const at = (name: string, point: Point, before: InkKind, after: InkKind, takesNo
 
 /** The tools whose hover and press must take nothing at a point that `takesNothing`: they act on exactly what lights. */
 const TAKES_NOTHING_TOOLS: readonly string[] = ["tool.select", "tool.eraser"];
-/** The drawing tools, which take no bond on blank paper beside a part of it a label covers: at a point that `takesNothing` a press
- * acts on no part (it may still make something new there, as on any blank paper). Their hover is not checked here: after an
- * edit with the pointer resting, the window asks again only for the selection tools, so these tools still show what was lit
- * before the edit (MainWindow.pointerLifetime.dom.test.tsx checks their hover after a real pointer move). */
+/** The drawing tools, which take no bond on blank paper beside a part of it a label covers: at a point that `takesNothing`
+ * they light nothing, and a press acts on no part (it may still make something new there, as on any blank paper). Their hover
+ * is asked again after an edit with the pointer resting, as the selection tools' is, so it is checked here too. */
 const TAKES_NO_PART_TOOLS: readonly string[] = ["tool.bond", "tool.benzene", "tool.plus", "tool.atom", "tool.mechanismArrow"];
 
 const modelOf = (document: ChemDraftDocument) => independentPlanModel(document);
@@ -440,8 +439,8 @@ export async function recordAfterChange(testCase: AfterChangeCase, tools: readon
             throw new Error(`pointer-grid after-change: ${testCase.name} ${stage} ${tool}: blank paper at ${point.name} (${point.x}, ${point.y}) lights ${record.hover} and the press gives ${record.outcome} (${record.press}); it must take nothing`);
           }
           if (point.takesNothing && stage !== "undo" && TAKES_NO_PART_TOOLS.includes(tool) &&
-            (record.outcome === "target" || record.outcome === "unresolved")) {
-            throw new Error(`pointer-grid after-change: ${testCase.name} ${stage} ${tool}: blank paper at ${point.name} (${point.x}, ${point.y}): the press gives ${record.outcome} (${record.press}); it must act on no part`);
+            (record.hover !== "none" || record.outcome === "target" || record.outcome === "unresolved")) {
+            throw new Error(`pointer-grid after-change: ${testCase.name} ${stage} ${tool}: blank paper at ${point.name} (${point.x}, ${point.y}) lights ${record.hover} and the press gives ${record.outcome} (${record.press}); it must light nothing and act on no part`);
           }
           if (refusal && (record.outcome === "new" || record.outcome === "none")) record.refusal = refusal;
           records.push(record);

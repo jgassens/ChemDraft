@@ -8,8 +8,9 @@ import { describe, expect, it } from "vitest";
 import { commitNativeAtomLabelTarget, moveNativeMoleculeParts } from "../documentWorkflow";
 import { benzeneChain, exposedBond, largeLabelStub, metalLigand, objectOverMolecule, shortLabelBond, subscriptLabels } from "../pointerGrid/drawings";
 import { clientToPage, type CameraTransform } from "./camera";
+import { hitToleranceForScale, nativeMoleculeCanvasHoverTarget } from "./hitTest";
 import {
-  POINTER_PRIORITIES, pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer,
+  POINTER_PRIORITIES, pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer, withStubBesideBareAtom,
   type PointerResolverInput, type PointerTarget, type PointerToolFamily
 } from "./pointerResolver";
 
@@ -437,6 +438,39 @@ describe("a short bond from a bare carbon to a large OH with a background, at 10
         }
       });
     });
+  });
+});
+
+describe("the stub rule for the tools that draw (withStubBesideBareAtom)", () => {
+  // The same drawing as above: the bare carbon a2, its 4.2 px stub of b2, the large OH a3 on a background.
+  const drawing = (): ChemDraftDocument => {
+    const base = shortLabelBond.build();
+    const styled: ChemDraftDocument = { ...base, pages: [{ ...base.pages[0]!, objects: base.pages[0]!.objects.map(object => object.type !== "molecule" ? object
+      : { ...object, style: { ...object.style, atomLabelFontSizePx: 20, atomLabelBackgroundColor: "#ffff00" } }) }] };
+    return commitNativeAtomLabelTarget(styled, { kind: "atom", objectId: "m1", atomId: "a3", distanceToPointer: 0 }, "OH").document;
+  };
+  const along = (document: ChemDraftDocument, distance: number) => {
+    const [, corner, oxygen] = moleculeOf(document).atoms as [unknown, { x: number; y: number }, { x: number; y: number }];
+    const length = Math.hypot(oxygen.x - corner.x, oxygen.y - corner.y);
+    return { x: corner.x + (oxygen.x - corner.x) * distance / length, y: corner.y + (oxygen.y - corner.y) * distance / length };
+  };
+
+  it.each([1, 2, 3])("at %s00 %: takes the bond for the corner on the stub, and leaves the corner, a bond and nothing as they are", scale => {
+    const document = drawing();
+    const lookup = (point: { x: number; y: number }) => nativeMoleculeCanvasHoverTarget(document, point, undefined, hitToleranceForScale(scale));
+    const ruled = (distance: number) => {
+      const point = along(document, distance);
+      return withStubBesideBareAtom(document, point, scale, lookup(point));
+    };
+    // On the stub's ink the corner's round target held the point; the bond now has it.
+    const stub = ruled(3.2);
+    expect(lookup(along(document, 3.2))).toMatchObject({ kind: "atom", atomId: "a2" });
+    expect(stub).toMatchObject({ kind: "bond", bondId: "b2" });
+    // On the corner itself it keeps it, and a lookup that found no atom is returned as it was.
+    expect(ruled(0)).toMatchObject({ kind: "atom", atomId: "a2" });
+    expect(withStubBesideBareAtom(document, { x: 700, y: 500 }, scale, undefined)).toBeUndefined();
+    const bond = lookup({ x: 290, y: 296 });
+    expect(withStubBesideBareAtom(document, { x: 290, y: 296 }, scale, bond)).toBe(bond);
   });
 });
 
