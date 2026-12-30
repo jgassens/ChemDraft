@@ -738,4 +738,138 @@ describe("rdkit conformer adapter — best-of-K embedding", () => {
     expect(embedSeeds).toEqual([42]);
     expect(scoredMolblocks).toEqual([]);
   });
+
+  it.each([
+    ["39 drawn atoms", 39, { embedCandidates: 4, quickLargeEmbed: true }],
+    ["one candidate", 40, { embedCandidates: 1, quickLargeEmbed: true }],
+    ["no quickLargeEmbed", 40, { embedCandidates: 4 }]
+  ])("does not enter the quick embed with %s", async (_, originalAtomCount, options) => {
+    const run = async (quickLargeEmbed?: boolean) => {
+      const { embedSeeds, scoredMolblocks } = installSeedScoredMock(new Map([[42, -5], [43, -10]]));
+      // The quick embed's first step reads the drawing's JSON.
+      const rdkit = await ensureRdkit();
+      const jsonReads: string[] = [];
+      setRdkitModuleLoader(() => Promise.resolve({
+        ...rdkit,
+        get_mol: (molblock) => ({ ...rdkit.get_mol(molblock)!, get_json: () => { jsonReads.push(molblock); return "{}"; } })
+      }));
+      const { embedded } = await generate3DConformerProgressive(
+        { molfile: INPUT.molfile, originalAtomCount }, { seed: 42, ...options, quickLargeEmbed }
+      );
+      return { embedded, embedSeeds, scoredMolblocks, jsonReads };
+    };
+    const result = await run((options as { quickLargeEmbed?: boolean }).quickLargeEmbed);
+    expect(result).toEqual(await run(false));
+    expect(result.jsonReads).toEqual([]);
+    expect(result.embedSeeds).toEqual(options.embedCandidates === 1 ? [42] : [42, 43, 44, 45]);
+  });
+});
+
+describe("rdkit conformer adapter — what the quick embed does not take", () => {
+  type Bonds = NonNullable<Parameters<typeof v2000>[1]>;
+  interface Drawing {
+    atoms?: { z?: number; stereo?: string }[];
+    bonds?: Bonds;
+    bondStereo?: string;
+    drawnAtoms?: number;
+    molfile?: (molfile: string) => string;
+  }
+  const CHAIN: Bonds = [{ from: 1, to: 2 }, { from: 2, to: 3 }];
+
+  /** Three atoms in a molfile and in the engine's JSON. Seed 42's ordinary start fails; `energy` is every score. */
+  async function run(drawing: Drawing, quickLargeEmbed: boolean, energy = -1, seconds = 0) {
+    const { atoms = [{}, {}, {}], bonds = CHAIN, drawnAtoms = 50 } = drawing;
+    const molfile = (drawing.molfile ?? String)(v2000(atoms.map(() => ({ element: "C" })), bonds));
+    const graph = JSON.stringify({ molecules: [{
+      atoms,
+      bonds: bonds.map(({ from, to }) => ({ atoms: [from - 1, to - 1], stereo: drawing.bondStereo }))
+    }] });
+    const calls: string[] = [];
+    // A clock the embeds advance: each takes `seconds`, cut off at its timeout.
+    let clock = 0;
+    setRdkitModuleLoader(() => Promise.resolve({
+      get_mol: (text: string): RdkitJsMol => ({
+        get_json: () => graph,
+        add_hs_in_place: () => undefined,
+        get_molblock: () => "relaxed",
+        generate_3d_embed(details) {
+          calls.push(`embed ${details}`);
+          const { seed, useRandomCoords, timeoutSeconds } =
+            JSON.parse(details) as { seed: number; useRandomCoords: boolean; timeoutSeconds: number };
+          clock += Math.min(seconds, timeoutSeconds) * 1000;
+          return JSON.stringify({
+            embedOk: seed !== 42 || useRandomCoords,
+            coords3dByEngineAtom: Array(9).fill(seed),
+            engineToOriginalAtom: [0, 1, 2],
+            generatedHydrogenEngineAtoms: [],
+            molblock: `EMBED_${seed}`
+          });
+        },
+        optimize_3d_conformer(details) {
+          calls.push(`optimize ${text === molfile ? "drawing" : text.startsWith("EMBED_") ? text : "placed"} ${details}`);
+          return JSON.stringify({ embedOk: true, coords3dByEngineAtom: Array(9).fill(0), forceField: { energy } });
+        },
+        delete() {}
+      })
+    }));
+    const { embedded } = await generate3DConformerProgressive(
+      { molfile, originalAtomCount: drawnAtoms }, { seed: 42, embedCandidates: 4, quickLargeEmbed, now: () => clock }
+    );
+    return { embedded, calls };
+  }
+
+  it.each<[string, Drawing]>([
+    ["more than 200 drawn atoms", { drawnAtoms: 201 }],
+    ["a V3000 molfile", { molfile: (molfile) => molfile.replace("V2000", "V3000") }],
+    ["an aromatic bond", { bonds: [{ from: 1, to: 2, order: 4 }] }],
+    ["a carbon with two double bonds", { bonds: [{ from: 1, to: 2, order: 2 }, { from: 2, to: 3, order: 2 }] }],
+    ["a wedge at no stereocenter", { bonds: [{ from: 1, to: 2, stereo: 1 }] }],
+    ["a hash at no stereocenter", { atoms: [{}, { stereo: "cw" }, {}], bonds: [{ from: 1, to: 2, stereo: 6 }] }],
+    ["an atom label the check does not cover", { atoms: [{ stereo: "other" }, {}, {}] }],
+    ["a bond label the check does not cover", { bondStereo: "atropcw" }],
+    ["a bonded iron atom", { atoms: [{ z: 26 }, {}, {}] }],
+    ["a bonded dummy atom", { atoms: [{}, {}, { z: 0 }] }]
+  ])("embeds %s as without the option", async (_, drawing) => {
+    const ordinary = await run(drawing, false);
+    expect(ordinary.embedded.embed.status).toBe("ok");
+    // The failed first embed, its random-coordinate retry, and after them any other candidates.
+    expect(ordinary.calls[1]).toContain('"useRandomCoords":true');
+    expect(await run(drawing, true)).toEqual(ordinary);
+  });
+
+  const embedsOf = (calls: string[]) => calls.filter((call) => call.startsWith("embed ")).map((call) =>
+    JSON.parse(call.slice(6)) as { seed: number; timeoutSeconds: number; useRandomCoords: boolean });
+  const startOf = ({ seed, useRandomCoords }: { seed: number; useRandomCoords: boolean }) => [seed, useRandomCoords];
+
+  it("runs what runs without the option after four shapes over the energy limit", async () => {
+    const ordinary = await run({}, false);
+    const { embedded, calls } = await run({}, true, 1000);
+    const embeds = embedsOf(calls);
+    // Seed 42's ordinary start fails, so the quick way goes over to random coordinates.
+    expect(embeds.slice(0, 5).map(startOf)).toEqual([[42, false], [42, true], [43, true], [44, true], [45, true]]);
+    // Then the ordinary steps: baseline, retry, and the other seeds ranked.
+    expect(embeds.slice(5).map(startOf)).toEqual(embedsOf(ordinary.calls).map(startOf));
+    expect(embeds.slice(5).map(({ timeoutSeconds }) => timeoutSeconds)).toEqual([10, 10, 10, 10, 10]);
+    expect(embedded.embed.status).toBe("ok");
+  });
+
+  it("shrinks the timeouts to the time left and starts no embed with less than a second", async () => {
+    // Every embed takes 3 s of the 20: the quick way ends at 10 s, the baseline at 13, the retry at 16.
+    const { embedded, calls } = await run({}, true, 1000, 3);
+    const fallback = embedsOf(calls).slice(4);
+    expect(fallback.map((embed) => [...startOf(embed), embed.timeoutSeconds]))
+      // The seed 43 embed ends at 19 s and the seed 44 one at 20 s, so seed 45 is not started.
+      .toEqual([[42, false, 10], [42, true, 7], [43, false, 4], [44, false, 1]]);
+    expect(embedsOf(calls).every(({ timeoutSeconds }) => timeoutSeconds >= 1)).toBe(true);
+    // The shape found by the retry is kept although time ran out while ranking the others.
+    expect(embedded.embed.status).toBe("ok");
+    expect([...embedded.mapping.coords3dByOriginalAtom].slice(0, 9)).toEqual(Array(9).fill(42));
+  });
+
+  it("counts an embed that is not started as a failed one", async () => {
+    // The quick way's one embed takes its 10 s, the baseline takes the other 10: nothing is left to start.
+    const { embedded, calls } = await run({}, true, 1000, 10);
+    expect(embedsOf(calls).map((embed) => [...startOf(embed), embed.timeoutSeconds])).toEqual([[42, false, 10], [42, false, 10]]);
+    expect(embedded.embed.status).toBe("failed");
+  });
 });
