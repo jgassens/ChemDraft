@@ -11612,6 +11612,27 @@ export function nativeRingHotkeyFuseAtBondTarget(
   return fused.fusionWarning ? { ...patched, fusionWarning: fused.fusionWarning } : patched;
 }
 
+/**
+ * Asked only of a mark the present action makes, or moves by itself: its new anchor when commit would give it to an atom
+ * of a drawing shown as its 3D model alone that it did not belong to before (`belonged`). The user cannot see that atom,
+ * so the mark goes to a shown atom in reach, as if the hidden drawing were not there, or else floats for good.
+ */
+export function electronMarkAnchorOffHiddenDrawing(
+  page: DocumentPage, markId: string, belonged?: { objectId: string; atomId: string }
+): Pick<ElectronMarkObject, "anchor" | "atomAssociation"> | undefined {
+  const hidden = hiddenDrawingMoleculeIds(page.objects);
+  if (!hidden.size) return undefined;
+  const owner = committedElectronMarkAssignments(page).anchorByMarkId.get(markId);
+  if (!owner || !hidden.has(owner.objectId) || (owner.objectId === belonged?.objectId && owner.atomId === belonged.atomId)) {
+    return undefined;
+  }
+  const shown = committedElectronMarkAssignments({ ...page, objects: page.objects.filter((object) => !hidden.has(object.id)) })
+    .anchorByMarkId.get(markId);
+  if (shown) return { anchor: { kind: "atom", ...shown }, atomAssociation: undefined };
+  const mark = page.objects.find((object) => object.id === markId) as ElectronMarkObject;
+  return { anchor: { kind: "point", point: nativeChargeMarkCenter(mark) }, atomAssociation: "explicit" };
+}
+
 function addChargeMarkAtPoint(
   document: ChemDraftDocument,
   pageId: string,
@@ -11664,10 +11685,11 @@ function addChargeMarkAtPoint(
       : {})
   } satisfies ElectronMarkObject;
 
+  const offHidden = electronMarkAnchorOffHiddenDrawing({ ...page, objects: [...page.objects, chargeMark] }, chargeMark.id);
   return applyPatches(
     document,
     [
-      { op: "addObject", pageId, object: chargeMark },
+      { op: "addObject", pageId, object: { ...chargeMark, ...offHidden } },
       { op: "setSelection", pageId, objectIds: [chargeMark.id] }
     ],
     { now: phase4Timestamp }
@@ -11789,58 +11811,7 @@ export function committedElectronMarkAtoms(page: DocumentPage, mark: ElectronMar
   return owners;
 }
 
-/**
- * The page with no mark newly taken, by nearness, by an atom of a drawing shown as its 3D model alone: the user cannot
- * see that atom. Such a mark goes to a shown atom in reach, as if the hidden drawing were not there, or else floats for
- * good, so that showing the drawing later does not charge it. An atom keeps the charge or radical it already stores.
- */
-function withMarksOffHiddenDrawings(page: DocumentPage, options: CommittedDocumentNormalizationOptions): DocumentPage {
-  const hidden = hiddenDrawingMoleculeIds(page.objects);
-  const marks = page.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark");
-  if (!hidden.size || !marks.length) return page;
-  const { anchorByMarkId } = nativeElectronMarkAssignments(page, options);
-  // What each hidden atom stores beyond its linked marks: a mark still at a point, or on a bond, may be that charge.
-  const spare = new Map<string, { charge: number; radicals: number }>();
-  for (const molecule of page.objects) {
-    if (molecule.type !== "molecule" || !hidden.has(molecule.id)) continue;
-    for (const atom of molecule.atoms) {
-      spare.set(nativeElectronMarkAtomKey(molecule.id, atom.id), { charge: atom.markCharge ?? 0, radicals: atom.markRadicals ?? 0 });
-    }
-  }
-  const taken: ElectronMarkObject[] = [];
-  const takeSpare = (mark: ElectronMarkObject, owner: { objectId: string; atomId: string }) => {
-    const left = spare.get(nativeElectronMarkAtomKey(owner.objectId, owner.atomId));
-    const { charge, radicals } = electronMarkAtomContribution(mark);
-    if (!left || (!charge && !radicals) || left.radicals < radicals ||
-      (charge && (Math.sign(left.charge) !== Math.sign(charge) || Math.abs(left.charge) < Math.abs(charge)))) return false;
-    left.charge -= charge;
-    left.radicals -= radicals;
-    return true;
-  };
-  // Linked marks take their share first.
-  const unlinked = marks.filter((mark) => {
-    const owner = anchorByMarkId.get(mark.id);
-    if (!owner || !hidden.has(owner.objectId)) return false;
-    const linked = mark.anchor.kind === "atom" && mark.anchor.objectId === owner.objectId && mark.anchor.atomId === owner.atomId;
-    if (linked) takeSpare(mark, owner);
-    return !linked;
-  });
-  for (const mark of unlinked) {
-    if (!takeSpare(mark, anchorByMarkId.get(mark.id)!) && (mark.anchor.kind === "atom" || mark.anchor.kind === "point")) taken.push(mark);
-  }
-  if (!taken.length) return page;
-  const shown = nativeElectronMarkAssignments({ ...page, objects: page.objects.filter((object) => !hidden.has(object.id)) }, options);
-  const moved = new Map<string, ElectronMarkObject>(taken.map((mark) => {
-    const owner = shown.anchorByMarkId.get(mark.id);
-    return [mark.id, owner
-      ? { ...mark, atomAssociation: undefined, anchor: { kind: "atom", ...owner } }
-      : { ...mark, atomAssociation: "explicit", anchor: { kind: "point", point: nativeChargeMarkCenter(mark) } }];
-  }));
-  return { ...page, objects: page.objects.map((object) => moved.get(object.id) ?? object) };
-}
-
-function reconcileNativeChargeMarksOnPage(stored: DocumentPage, options: CommittedDocumentNormalizationOptions): DocumentPage {
-  const page = withMarksOffHiddenDrawings(stored, options);
+function reconcileNativeChargeMarksOnPage(page: DocumentPage, options: CommittedDocumentNormalizationOptions): DocumentPage {
   const electronMarks = page.objects.filter((object): object is ElectronMarkObject =>
     object.type === "electron-mark" &&
     (object.markKind === "lone-pair" ||

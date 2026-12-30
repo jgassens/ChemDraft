@@ -3,7 +3,7 @@ import { applyPatch, applyPatches, nativeDrawingStyleFromObjectStyle,
 import { atomDisplayLabel, transformPointForObject } from "@chemdraft/layout-engine";
 import { documentDrawingDefaults, moleculeDrawingHidden, nativeAtomChargeSupportsValence, nativeAtomExternalValence,
   nativeChargeAssociationRadiusPx, nativeElectronMarkAssignments, nativeElectronMarkAtomKey, nativeElementFromAtomLabel, phase4Timestamp, type PagePoint } from "@chemdraft/document-workflow-core";
-import { committedElectronMarkAssignments, committedElectronMarkAtoms, electronMarkAtomContribution, electronMarkChemistryChanges, findDocumentObject,
+import { committedElectronMarkAssignments, committedElectronMarkAtoms, electronMarkAnchorOffHiddenDrawing, electronMarkAtomContribution, electronMarkChemistryChanges, findDocumentObject,
   followElectronMarksWithMovedAtoms, isEditableNativeMoleculeGraph, type ElectronMarkFollowOptions, moveDocumentObject, moveDocumentObjects, nativeChargeMarkCenter,
   nativeChargePlacementPointForAtom, normalizeCommittedDocument, resolveGroupedDocumentObjectIds, type NativeMoleculeDeleteTarget } from "./documentWorkflow";
 
@@ -16,7 +16,10 @@ export function electronMarkDropTarget(
   reposition?: { mark: ElectronMarkObject; center: PagePoint }
 ): NativeMoleculeDeleteTarget | undefined {
   const radius = documentDrawingDefaults(document).bondLengthPx * ELECTRON_MARK_DROP_CAPTURE_BOND_LENGTHS;
-  const source = reposition && existingMarkAtom(document, reposition.mark);
+  const found = reposition && existingMarkAtom(document, reposition.mark);
+  // An atom of a hidden drawing is kept only by a mark that belonged to it before this move.
+  const source = found && (!moleculeDrawingHidden(found.molecule) || markBelongedTo(document, reposition.mark, found))
+    ? found : undefined;
   const keepSource = source && reposition && withinAssociationRadius(source, reposition.center);
   const target = nearestElectronMarkAtom(document, pageId, point, () => radius,
     (molecule, atom) => keepSource === true || molecule.id !== source?.molecule.id || atom.id !== source.atom.id);
@@ -72,6 +75,14 @@ function existingMarkAtom(document: ChemDraftDocument, mark: ElectronMarkObject)
   if (anchor.kind === "atom" || anchor.kind === "point") return associatedAtom(document, anchor);
   const page = document.pages.find(page => page.objects.some(object => object.id === mark.id));
   return page && findAtomEndpoint(document, committedElectronMarkAssignments(page).anchorByMarkId.get(mark.id));
+}
+
+/** Whether commit gave `mark`, as it was before the move, to `endpoint` (`document` may already hold it moved). */
+function markBelongedTo(document: ChemDraftDocument, mark: ElectronMarkObject, endpoint: AtomEndpoint): boolean {
+  const page = document.pages.find(page => page.objects.some(object => object.id === mark.id));
+  const before = page && { ...page, objects: page.objects.map(object => object.id === mark.id ? mark : object) };
+  const owner = before && committedElectronMarkAssignments(before).anchorByMarkId.get(mark.id);
+  return owner?.objectId === endpoint.molecule.id && owner.atomId === endpoint.atom.id;
 }
 
 function findAtomEndpoint(document: ChemDraftDocument, owner?: { objectId?: string; atomId?: string }): AtomEndpoint | undefined {
@@ -204,7 +215,7 @@ function legacyAnchorAssociationChanges(
   document: ChemDraftDocument, page: DocumentPage, nextPage: DocumentPage
 ): ElectronMarkDrop[] {
   const legacyMarks = page.objects.filter((mark): mark is ElectronMarkObject => mark.type === "electron-mark" &&
-    (mark.markKind === "charge" || mark.markKind === "radical-dot") &&
+    mark.markKind !== "unknown" &&
     (mark.anchor.kind === "bond" || mark.anchor.kind === "object"));
   if (!legacyMarks.length) return [];
   const before = committedElectronMarkAssignments(page).anchorByMarkId;
@@ -212,9 +223,15 @@ function legacyAnchorAssociationChanges(
   const nextObjects = new Map(nextPage.objects.map(object => [object.id, object]));
   return legacyMarks.flatMap(mark => {
     const next = nextObjects.get(mark.id);
-    if (next?.type !== "electron-mark" || next.anchor.kind !== mark.anchor.kind ||
-        next.anchor.objectId !== mark.anchor.objectId || next.anchor.bondId !== mark.anchor.bondId) return [];
+    if (next?.type !== "electron-mark") return [];
     const source = findAtomEndpoint(document, before.get(mark.id));
+    // Moved by itself onto an atom of a hidden drawing, whatever became of its anchor.
+    const off = (next.x !== mark.x || next.y !== mark.y) &&
+      electronMarkAnchorOffHiddenDrawing(nextPage, mark.id, before.get(mark.id));
+    if (off) return [{ mark, anchor: off.anchor, source, destination: associatedAtom(document, off.anchor) }];
+    // A lone pair carries no chemistry to transfer.
+    if (mark.markKind === "lone-pair" || next.anchor.kind !== mark.anchor.kind ||
+        next.anchor.objectId !== mark.anchor.objectId || next.anchor.bondId !== mark.anchor.bondId) return [];
     const destination = findAtomEndpoint(document, after.get(mark.id));
     return sameAtom(source, destination) ? [] : [{ mark, anchor: mark.anchor, source, destination, preserveAnchor: true }];
   });
