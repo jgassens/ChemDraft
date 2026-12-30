@@ -346,9 +346,9 @@ describe("the native reader's duplicate-id renumbering never gives out a reserve
     const read = readDocument(file);
     const renumbered = moleculeOf(read.document);
     expect(renumbered.atoms.map(({ id }) => id)).toEqual(["a", "a_3"]);
-    // The query named no atom of the molecule, so it is retired and named in the warnings.
-    expect(renumbered.compatibility?.unknown.atomQueriesById).toBeUndefined();
-    expect(read.warnings.map(({ code }) => code)).toEqual(["NATIVE_DUPLICATE_OBJECT_IDS_RENUMBERED", "NATIVE_DELETED_PART_RECORDS_RETIRED"]);
+    // The query names no atom of the molecule, but opening removes nothing: it is kept, and "a_3" stays clear of its number.
+    expect(renumbered.compatibility?.unknown.atomQueriesById).toEqual({ a_2: "[C,N]" });
+    expect(read.warnings.map(({ code }) => code)).toEqual(["NATIVE_DUPLICATE_OBJECT_IDS_RENUMBERED"]);
   });
 
   it("two atoms 'a' and a plugin's futureAtomNotes kept under 'a_2': the second atom becomes a_3, and the note is not its", () => {

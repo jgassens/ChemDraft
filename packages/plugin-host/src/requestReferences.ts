@@ -60,9 +60,8 @@ function missingReferences(object: DocumentObject, objects: ReadonlyMap<string, 
       for (const bond of object.bonds) {
         if (!atoms.has(bond.fromAtomId) || !atoms.has(bond.toAtomId)) missing.push(bond.id);
       }
-      for (const group of object.superatoms) {
-        for (const id of group.atomIds ?? []) if (!atoms.has(id)) missing.push(id);
-      }
+      // A group's member that is no living atom (a stale id, or the marker of an atom lost before) names nothing: ids are
+      // never given out again, so it is harmless, and a plugin's write to the molecule must not fail for it.
       break;
     }
   }

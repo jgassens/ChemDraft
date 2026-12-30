@@ -1,5 +1,5 @@
 import { canonicalJson, isNativeRecord, ownNativeValue, type NativeArrayEdit } from "./nativeCompatibilityState";
-import { storedSourceVerdict, storedStructureVerdict, type StoredStructureVerdict } from "./storedStructureChemistry";
+import { storedSourceNames, storedStructureNames } from "./storedStructureChemistry";
 import type { MoleculeObject } from "./schemas";
 
 /**
@@ -49,9 +49,13 @@ import type { MoleculeObject } from "./schemas";
  *   `repeatUnitMembership.ts`).
  *
  * A group that loses atoms loses its hidden structure with them (and the source node an opened file kept for one):
- * that structure describes the lost atoms too. It goes without a word only where it is positively recognized as a form
- * ChemDraft writes that holds no chemistry (`storedStructureChemistry.ts`). Otherwise the edit leaves a warning on the
- * molecule (`HIDDEN_STRUCTURE_REMOVED_CODE`), naming the group and what the structure held, or that it could not be read.
+ * that structure describes the lost atoms too. It goes without a word only where it is certainly ChemDraft's own empty
+ * output: no text at all, or a structure the caller's `isOwnEmptyStructure` says is exactly what ChemDraft's writer
+ * produces for the group's label (cdx-compat `isOwnEmptyGroupStructure`; chem-core cannot import the writer, so the app
+ * injects it). Where none is injected (chem-core alone, a plugin, the CLI) nothing is certainly empty. Otherwise the
+ * structure still goes, and the edit reports it through `PartRecordCleaning.retired` (an entry with `chemistry`), naming
+ * the group and what the structure held, or that it could not be read or checked (`retiredChemistryMessage`). The
+ * warning is never stored in the molecule or saved with the file: the caller of the edit says it, where it has a place to.
  *
  * Outside a batch the same function trims a molecule built from the parts of another (a copied part, a condensed label,
  * an imported fragment whose skipped bond left a record): there every record of a part the molecule does not have goes,
@@ -64,10 +68,19 @@ import type { MoleculeObject } from "./schemas";
  * the elements that stay follows them.
  */
 
-/** The code of the warning an edit leaves on a molecule whose group lost a hidden structure that may have held chemistry. */
-const HIDDEN_STRUCTURE_REMOVED_CODE = "chemistry.hidden_structure_removed";
-/** What is said of a removed structure nothing could be recognized in. */
+/** The format a source node is offered under to `isOwnEmptyStructure` (cdx-compat's `CDXML_SOURCE_FORMAT` is the same text). */
+export const CDXML_SOURCE_FORMAT = "cdxml-source";
+/** What is said of a removed structure that is not the writer's own and nothing could be named in. */
 const UNREAD = "it could not be read, so it may have held chemistry";
+/** What is said of a removed structure when nothing was there to check it against. */
+const UNCHECKED = "it could not be checked, so it may have held chemistry";
+
+/**
+ * Whether `structure`, stored for the group `group`, is certainly ChemDraft's own empty output: exactly what its writer
+ * produces now for the group's label, line ends aside. `format` is the group's `expandedStructureFormat`, or
+ * "cdxml-source" for the `source` node of an opened file's record. It must not throw; one that does says no.
+ */
+export type OwnEmptyStructure = (group: { label: string | undefined }, structure: unknown, format: string | undefined) => boolean;
 
 /** What the whole value of a record of one kind must be, exactly as ChemDraft writes it, for the cleaning to read it. */
 type Shape = (value: unknown) => boolean;
@@ -177,6 +190,8 @@ export interface RetiredPartRecord {
   /** What it was kept under or named: an atom, a bond, or a group (by its label). */
   kind: "atom" | "bond" | "group";
   part: string;
+  /** The molecule it was removed from; set by the patch engine (`ApplyPatchOptions.retired`). */
+  moleculeId?: string;
   /**
    * Only for a hidden structure that was not recognized as empty: the chemistry found in it, or that it could not be
    * read. Absent for every record that goes without a word.
@@ -185,6 +200,11 @@ export interface RetiredPartRecord {
 }
 
 export interface PartRecordCleaning {
+  /**
+   * Says whether a group's hidden structure is certainly ChemDraft's own empty output (`OwnEmptyStructure`), so that it
+   * goes without a warning. Absent: nothing is certainly empty, and every structure with text goes with one.
+   */
+  isOwnEmptyStructure?: OwnEmptyStructure;
   /** Collects every record retired. */
   retired?: RetiredPartRecord[];
   /**
@@ -254,17 +274,29 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
   const batch = cleaning.batch;
   // Counted always; described only for a caller that collects them, and for the warning of an edit.
   let retired = 0;
-  const hidden: RetiredPartRecord[] = [];
   const retire = (record: string, kind: RetiredPartRecord["kind"], part: string) => {
     retired += 1;
     cleaning.retired?.push({ record, kind, part });
   };
-  /** A group's hidden structure that goes: silently only when `verdict` recognized it as empty. */
-  const retireStructure = (record: string, kind: RetiredPartRecord["kind"], part: string, verdict: StoredStructureVerdict) => {
+  /**
+   * A group's hidden structure that goes: silently only when there is no text, or the caller's `isOwnEmptyStructure` says it
+   * is exactly what the writer produces for the group's label. `names` says what a structure that is not is known to state.
+   */
+  const retireStructure = (record: string, kind: RetiredPartRecord["kind"], part: string, label: string | undefined, structure: unknown,
+    format: string | undefined, names: () => string | undefined) => {
     retired += 1;
-    const entry: RetiredPartRecord = { record, kind, part, ...(verdict.deletable ? {} : { chemistry: verdict.found ?? UNREAD }) };
+    const entry: RetiredPartRecord = { record, kind, part };
+    if (structure !== undefined && structure !== "" && !isOwnEmpty(label, structure, format)) {
+      entry.chemistry = names() ?? (cleaning.isOwnEmptyStructure ? UNREAD : UNCHECKED);
+    }
     cleaning.retired?.push(entry);
-    hidden.push(entry);
+  };
+  const isOwnEmpty = (label: string | undefined, structure: unknown, format: string | undefined): boolean => {
+    try {
+      return cleaning.isOwnEmptyStructure?.({ label }, structure, format) === true;
+    } catch {
+      return false;
+    }
   };
   const before = inherited(batch, atoms, bonds);
   /**
@@ -366,7 +398,8 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
       return { ...group, attachmentPoints };
     }
     groupsChanged = true;
-    retireStructure("superatoms", "group", group.label, storedStructureVerdict(group.expandedStructure, group.expandedStructureFormat));
+    retireStructure("superatoms", "group", group.label, group.label, group.expandedStructure, group.expandedStructureFormat,
+      () => storedStructureNames(group.expandedStructure));
     const { expandedStructure: _structure, expandedStructureFormat: _format, ...rest } = group;
     const left = atomIds.filter(id => atoms.has(id) && holdsAtom(id, old));
     return left.length ? { ...rest, atomIds: [...left, marker], attachmentPoints } : undefined;
@@ -413,7 +446,10 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
       if (!record.atomIds.every(id => holdsAtom(id, old))) {
         const label = sourceLabel(record);
         changed = true;
-        retireStructure(GROUP_SOURCES_KEY, label ? "group" : "atom", label ?? String(record.atomIds[0]), storedSourceVerdict(record));
+        // A record that still has the parser's view beside the codec's tree holds more than the tree says: never certainly empty.
+        retireStructure(GROUP_SOURCES_KEY, label ? "group" : "atom", label ?? String(record.atomIds[0]), label,
+          record.sourceNode === undefined ? record.source : record, record.sourceNode === undefined ? CDXML_SOURCE_FORMAT : undefined,
+          () => storedSourceNames(record));
         return [];
       }
       if (typeof record.superatomIndex !== "number" || !removedGroups) return [record];
@@ -482,11 +518,6 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
 
   if (!retired) return molecule;
   // Only an edit warns: a molecule built from the parts of another (a copy) lost nothing the user had.
-  const message = batch ? retiredChemistryMessage(molecule.id, hidden) : undefined;
-  const warned = molecule.compatibility?.warnings ?? [];
-  const warnings = message ? [...warned, { code: HIDDEN_STRUCTURE_REMOVED_CODE, message }] : undefined;
-  // Every warning stays in its place, with whatever a newer version keeps for it.
-  if (warnings) cleaning.edits?.set(warned, { after: warnings, to: warned.map((_, index) => index) });
   return {
     ...molecule,
     ...(atomsChanged ? { atoms: nextAtoms } : {}),
@@ -494,9 +525,7 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
     ...(rGroupsChanged ? { rGroups } : {}),
     ...(stereoChanged ? { chemistry: { ...molecule.chemistry!, stereochemistry: nextStereo as string[] } } : {}),
     ...(changedHolders.has(style) ? { style: style as MoleculeObject["style"] } : {}),
-    ...(changedHolders.has(unknown) || warnings ? { compatibility: { ...molecule.compatibility,
-      unknown: changedHolders.has(unknown) ? unknown : molecule.compatibility?.unknown ?? {},
-      warnings: warnings ?? warned } } : {})
+    ...(changedHolders.has(unknown) ? { compatibility: { ...molecule.compatibility, unknown, warnings: molecule.compatibility?.warnings ?? [] } } : {})
   };
 }
 
@@ -628,15 +657,16 @@ const listed = (named: readonly string[]) =>
  * with what is known of either. No atom id is written: a text that names one would reserve its number.
  */
 export function retiredChemistryMessage(moleculeId: string, retired: readonly RetiredPartRecord[]): string | undefined {
-  const stored = new Map<string, Set<string>>();
+  const stored = new Map<string, { found: Set<string>; unread: string }>();
   for (const { kind, part, chemistry } of retired) {
     if (!chemistry) continue;
     const name = kind === "group" ? `group "${part}"` : "a group with no label";
-    const found = stored.get(name) ?? new Set<string>();
-    if (chemistry !== UNREAD) for (const one of chemistry.split(", ")) found.add(one);
-    stored.set(name, found);
+    const entry = stored.get(name) ?? { found: new Set<string>(), unread: UNCHECKED };
+    if (chemistry === UNREAD) entry.unread = UNREAD;
+    else if (chemistry !== UNCHECKED) for (const one of chemistry.split(", ")) entry.found.add(one);
+    stored.set(name, entry);
   }
-  const named = [...stored].map(([name, found]) => `${name} (${found.size ? `it held ${[...found].join(", ")}` : UNREAD})`);
+  const named = [...stored].map(([name, { found, unread }]) => `${name} (${found.size ? `it held ${[...found].join(", ")}` : unread})`);
   return named.length ? `Molecule ${moleculeId}: the structure stored for a group was removed, because an edit deleted or ` +
     `replaced atoms of it: ${listed(named)}.` : undefined;
 }

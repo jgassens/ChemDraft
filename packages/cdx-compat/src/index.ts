@@ -94,6 +94,7 @@ import {
 import { recordLabelEnds } from "./labelEnds";
 import { abbreviationExpansionIssue, cdxmlAtomChemistry, cdxmlAtomHydrogens, cdxmlAtomNativeState, cdxmlBondKey, cdxmlConnectionPointDeclaresAtom, cdxmlNodeIsIsotopicElement, cdxmlRetypedAtomIds, cdxmlTypedLabelDefaults, restoreCdxmlAbbreviations, type CdxmlLabelDefaults } from "./abbreviations";
 export { cdxmlBondKey, remapJoinedAbbreviationSources } from "./abbreviations";
+export { CDXML_SOURCE_FORMAT, isOwnEmptyGroupStructure, normalizedSourceNode, ownGroupStructures, writtenGroupMolecules, type OwnGroupStructures } from "./ownGroupStructure";
 import { cdxmlElementReading, cdxmlElementTextReading, cdxmlNodeLabelRead, cdxmlNodeOwnLabelText, cdxmlNodeTypeIsLabel, cdxmlReadsHydrogenBond, cdxmlTextShowsElement, cdxmlTypedAtomLabel, cdxmlTypedAtomNumbers, elementFromCdxmlAtom, isCdxmlConnectionPoint, type CdxmlImportedElementAtom } from "./cdxmlNodeReading";
 import { cdxmlToCssPx, cssPxToCdxml, formatNumber, formatPoint } from "./coordinates";
 import { curvePointCount, formatCurvePoints3D, leaveOutRawProperties, parseCurvePoints3D, rawPropertiesLeftOutMessage, settleVisibleAttributes, type RawPropertiesLeftOut } from "./curvePoints3D";

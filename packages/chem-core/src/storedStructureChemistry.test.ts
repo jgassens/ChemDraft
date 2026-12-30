@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
+import { CDXML_SOURCE_FORMAT as WRITER_SOURCE_FORMAT, isOwnEmptyGroupStructure, openChemDraftPayload, writtenGroupMolecules } from "@chemdraft/cdx-compat";
 import { applyPatch, createDocumentHistory, createEmptyDocument, moleculeToMolfileV2000, moleculeToMolfileV3000, readDocument,
   retiredChemistryMessage, serializeDocument, undo, withoutDeletedPartRecords, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject,
   type RetiredPartRecord } from "./index";
-import { storedSourceVerdict, storedStructureVerdict } from "./storedStructureChemistry";
+import { CDXML_SOURCE_FORMAT } from "./deletedPartRecords";
+import { storedSourceNames, storedStructureNames } from "./storedStructureChemistry";
 
 type Group = MoleculeObject["superatoms"][number];
 type Format = Group["expandedStructureFormat"];
@@ -25,17 +26,25 @@ const file = (object: MoleculeObject) => {
 const moleculeOf = (document: ChemDraftDocument) => document.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
 const REMOVED = "the structure stored for a group was removed, because an edit deleted or replaced atoms of it";
 const UNREAD = "it could not be read, so it may have held chemistry";
-/** The warnings edits have left on the molecule about hidden structures they removed. */
-const removalWarnings = (document: ChemDraftDocument) => (moleculeOf(document).compatibility?.warnings ?? [])
-  .filter(({ code }) => code === "chemistry.hidden_structure_removed").map(({ message }) => message);
-/** The molecule drawn, then atom "b" of it deleted, as the user's edit. */
-const withoutB = (object: MoleculeObject) => {
+const UNCHECKED = "it could not be checked, so it may have held chemistry";
+/** What an edit says of the hidden structures it removed. It is never stored in the molecule, so it is read from what the edit reported. */
+const said = (retired: RetiredPartRecord[], id = "m") => retiredChemistryMessage(id, retired);
+/** The molecule drawn, then atom "b" of it deleted, as the user's edit; with ChemDraft's writer handed in unless `writer` is false. */
+const withoutB = (object: MoleculeObject, writer = true) => {
   const empty = createEmptyDocument();
+  const retired: RetiredPartRecord[] = [];
   const drawn = applyPatch(empty, { op: "addObject", pageId: empty.pages[0]!.id, object });
-  const edited = applyPatch(drawn, { op: "updateObject", objectId: "m", changes: { atoms: object.atoms.filter(({ id }) => id !== "b") } });
-  return { drawn, edited };
+  const edited = applyPatch(drawn, { op: "updateObject", objectId: "m", changes: { atoms: object.atoms.filter(({ id }) => id !== "b") } },
+    { retired, ...(writer ? { isOwnEmptyStructure: isOwnEmptyGroupStructure } : {}) });
+  return { drawn, edited, retired, message: said(retired) };
 };
-const named = (found: string | undefined) => `Molecule m: ${REMOVED}: group "OMe" (${found ? `it held ${found}` : UNREAD}).`;
+/** Nothing of an edit's warning is in the molecule or in the file saved from it. */
+const nothingStored = (document: ChemDraftDocument) => {
+  const before = moleculeOf(document).compatibility?.warnings ?? [];
+  expect(before.filter(({ code }) => code.startsWith("chemistry."))).toEqual([]);
+  expect(serializeDocument(document)).not.toContain("hidden_structure_removed");
+};
+const named = (found: string | undefined, unread = UNREAD) => `Molecule m: ${REMOVED}: group "OMe" (${found ? `it held ${found}` : unread}).`;
 
 /** What the CDXML import writes for a group's hidden structure. */
 const written = (atoms: MoleculeAtom[], bonds: MoleculeBond[] = []) =>
@@ -118,32 +127,33 @@ const KEEP: [string, string, Format, string?][] = [
   ["V3000 text with no format", plain, undefined]
 ];
 
-describe("a stored structure is deletable only when it is what ChemDraft writes and holds no chemistry", () => {
-  it.each(PLAIN)("the writer's own output for %s is deletable", (_name, text) => {
-    expect(storedStructureVerdict(text, "molfile-v3000")).toEqual({ deletable: true });
-  });
-
-  it("no stored text is nothing to lose", () => {
-    expect(storedStructureVerdict(undefined, "smiles")).toEqual({ deletable: true });
-    expect(storedStructureVerdict("", undefined)).toEqual({ deletable: true });
-  });
-
-  it.each(KEEP)("%s is kept", (_name, text, format, found) => {
-    expect(storedStructureVerdict(text, format)).toEqual({ deletable: false, found });
-  });
-
-  it("nothing is thrown, whatever is stored", () => {
-    const hostile = new Proxy({}, { ownKeys() { throw new Error("no"); } });
-    for (const structure of [hostile, 5, null, {}, "M  V30 ".repeat(100_000), "M  V30 COUNTS 999999999999999999999 0 0 0 0"]) {
-      expect(storedStructureVerdict(structure, "molfile-v3000").deletable).toBe(false);
-    }
-    expect(storedSourceVerdict({ source: hostile })).toEqual({ deletable: false, found: undefined });
-  });
-});
-
-describe("opening a file keeps a group's stored structure; an edit that deletes its atoms removes it, and says so", () => {
+describe("a stored structure goes with its group's atoms, and silently only when it is exactly ChemDraft's own output", () => {
   const group = (text: string, format: Format, atomIds: string[]): Group => ({ label: "OMe", atomIds, expandedStructure: text,
     ...(format === undefined ? {} : { expandedStructureFormat: format }), attachmentPoints: [], warnings: [] });
+
+  it("the format name chem-core offers a source node under is the one the writer's check expects", () => {
+    expect(CDXML_SOURCE_FORMAT).toBe(WRITER_SOURCE_FORMAT);
+  });
+
+  it("no stored text is nothing to lose, with or without a writer", () => {
+    for (const writer of [true, false]) {
+      for (const empty of [undefined, ""]) {
+        const whole = molecule({ atoms: [atom("a"), atom("b")], superatoms: [{ label: "OMe", atomIds: ["a", "b"], attachmentPoints: [], warnings: [],
+          ...(empty === undefined ? {} : { expandedStructure: empty }) }] });
+        expect(withoutB(whole, writer).message).toBeUndefined();
+      }
+    }
+  });
+
+  it.each([...PLAIN.map(([name, text]) => [name, text, "molfile-v3000"] as [string, string, Format]),
+    ...KEEP.map(([name, text, format]) => [name, text, format] as [string, string, Format])])(
+    "%s: where no writer is handed in nothing is certainly empty: it goes, and the edit says it could not be checked", (name, text, format) => {
+      const found = KEEP.find(([keptName]) => keptName === name)?.[3];
+      const { edited, message } = withoutB(molecule({ atoms: [atom("a"), atom("b")], superatoms: [group(text, format, ["a", "b"])] }), false);
+      expect(moleculeOf(edited).superatoms[0]).not.toHaveProperty("expandedStructure");
+      expect(message).toBe(named(found, UNCHECKED));
+      nothingStored(edited);
+    });
 
   it.each(KEEP)("%s: opened with atoms gone, nothing changes; deleted by an edit, it goes with a warning", (_name, text, format, found) => {
     for (const atomIds of [["a", "dead"], ["dead"]]) {
@@ -154,25 +164,104 @@ describe("opening a file keeps a group's stored structure; an edit that deletes 
     }
     for (const atomIds of [["a", "b"], ["b"]]) {
       const whole = molecule({ atoms: [atom("a"), atom("b")], superatoms: [group(text, format, atomIds)] });
-      const { edited } = withoutB(whole);
+      const { edited, message } = withoutB(whole);
       expect(moleculeOf(edited).superatoms).toEqual(atomIds.length > 1 ? [{ label: "OMe", atomIds: ["a", "gone"], attachmentPoints: [], warnings: [] }] : []);
-      expect(removalWarnings(edited)).toEqual([named(found)]);
+      expect(message).toBe(named(found));
+      nothingStored(edited);
     }
   });
 
-  it.each(PLAIN)("the writer's output for %s goes with the deleted atoms without a warning", (_name, text) => {
-    const { edited } = withoutB(molecule({ atoms: [atom("a"), atom("b")], superatoms: [group(text, "molfile-v3000", ["a", "b"])] }));
+  it.each(PLAIN)("the import's output for %s is not the writer's for the label \"OMe\": it goes with a warning", (_name, text) => {
+    const { edited, message } = withoutB(molecule({ atoms: [atom("a"), atom("b")], superatoms: [group(text, "molfile-v3000", ["a", "b"])] }));
     expect(moleculeOf(edited).superatoms).toEqual([{ label: "OMe", atomIds: ["a", "gone"], attachmentPoints: [], warnings: [] }]);
-    expect(removalWarnings(edited)).toEqual([]);
-    expect(moleculeOf(withoutB(molecule({ atoms: [atom("a"), atom("b")], superatoms: [group(text, "molfile-v3000", ["b"])] })).edited).superatoms).toEqual([]);
+    expect(message).toBe(named(undefined));
+    nothingStored(edited);
   });
 
-  it("Undo brings the group back whole, structure and warning state included", () => {
+  it("Undo brings the group back whole", () => {
     const whole = molecule({ atoms: [atom("a"), atom("b")], superatoms: [group("[13CH3]O", "smiles", ["a", "b"])] });
     const { drawn, edited } = withoutB(whole);
     const back = undo({ ...createDocumentHistory(edited), past: [drawn] }).present;
     expect(moleculeOf(back)).toEqual(moleculeOf(drawn));
-    expect(removalWarnings(back)).toEqual([]);
+    nothingStored(back);
+  });
+
+  it("what is named is read from the structure and never throws", () => {
+    expect(storedStructureNames(written([atom("a", "C", { isotope: 13 })]))).toBe("an isotope");
+    expect(storedStructureNames("CC")).toBeUndefined();
+    const hostile = new Proxy({}, { ownKeys() { throw new Error("no"); } });
+    for (const structure of [hostile, 5, null, {}, "M  V30 ".repeat(100_000)]) expect(() => storedStructureNames(structure)).not.toThrow();
+    expect(storedSourceNames({ source: hostile })).toBeUndefined();
+  });
+});
+
+describe("ChemDraft's own output is removed without a word; a structure that differs from it in any way is removed with one", () => {
+  /** A molecule the writer reads back, drawn in a document, and the edit that deletes its last atom. */
+  const edit = (object: MoleculeObject) => {
+    const empty = createEmptyDocument();
+    const drawn = applyPatch(empty, { op: "addObject", pageId: empty.pages[0]!.id, object });
+    const last = object.atoms.at(-1)!;
+    const retired: RetiredPartRecord[] = [];
+    const edited = applyPatch(drawn, { op: "updateObject", objectId: object.id, changes: {
+      atoms: object.atoms.filter(({ id }) => id !== last.id), bonds: object.bonds.filter(({ fromAtomId, toAtomId }) => fromAtomId !== last.id && toAtomId !== last.id)
+    } }, { retired, isOwnEmptyStructure: isOwnEmptyGroupStructure });
+    return { edited, retired, message: said(retired, object.id) };
+  };
+  const stored = (object: MoleculeObject) => object.superatoms[0]!.expandedStructure!;
+  const withStored = (object: MoleculeObject, expandedStructure: string): MoleculeObject =>
+    ({ ...object, superatoms: [{ ...object.superatoms[0]!, expandedStructure }] });
+
+  it.each(["OMe", "CONH"])("a ChemDraft-written %s with no chemistry, as a typed label, goes silently", label => {
+    const { edited, retired, message } = edit(writtenGroupMolecules(label).typed);
+    // Not vacuous: the node was removed, and nothing was said of it.
+    expect(retired.map(({ record }) => record)).toEqual(["cdxmlAbbreviations"]);
+    expect(message).toBeUndefined();
+    expect(Object.keys(moleculeOf(edited).compatibility!.unknown)).not.toContain("cdxmlAbbreviations");
+    nothingStored(edited);
+  });
+
+  it("a ChemDraft-written OMe group, opened into its atoms with its stored molfile and every node kept for it, goes silently", () => {
+    const { opened } = writtenGroupMolecules("OMe");
+    expect(stored(opened!)).toContain("M  V30 BEGIN CTAB");
+    expect((opened!.compatibility!.unknown.cdxmlAbbreviations as unknown[]).length).toBeGreaterThan(1);
+    const { edited, retired, message } = edit(opened!);
+    expect(moleculeOf(edited).superatoms[0]).not.toHaveProperty("expandedStructure");
+    expect(retired.map(({ record }) => record)).toEqual(expect.arrayContaining(["superatoms", "cdxmlAbbreviations"]));
+    expect(message).toBeUndefined();
+    nothingStored(edited);
+  });
+
+  it("a molfile that differs from the writer's output only in how a coordinate is written goes with a warning", () => {
+    const { opened } = writtenGroupMolecules("OMe");
+    const coordinate = /(M {2}V30 1 O )(\S+)/.exec(stored(opened!))![2]!;
+    const respelled = stored(opened!).replace(`1 O ${coordinate}`, `1 O ${coordinate}${coordinate.includes(".") ? "0" : ".0"}`);
+    expect(respelled).not.toBe(stored(opened!));
+    const { edited, message } = edit(withStored(opened!, respelled));
+    expect(moleculeOf(edited).superatoms[0]).not.toHaveProperty("expandedStructure");
+    expect(message).toBe(`Molecule ${opened!.id}: ${REMOVED}: group "OMe" (${UNREAD}).`);
+    nothingStored(edited);
+  });
+
+  it("a molfile with CRLF or CR line ends is the writer's, and goes silently", () => {
+    const { opened } = writtenGroupMolecules("OMe");
+    for (const ends of ["\r\n", "\r"]) expect(edit(withStored(opened!, stored(opened!).replaceAll("\n", ends))).message).toBeUndefined();
+  });
+
+  it("a real imported CONH whose source holds a nested Nickname containing D goes with a warning", () => {
+    const file = `<CDXML><page id="1"><fragment id="2"><n id="3" p="40 70" Element="9"/>
+      <n id="5" p="60 60" NodeType="Fragment"><t id="6" p="56 63"><s>CONH</s></t>
+       <fragment id="7"><n id="20" p="60 60"/><n id="21" p="60 40" Element="8"/><n id="30" p="80 70" NodeType="Nickname"><t><s>D</s></t></n>
+        <b id="22" B="20" E="21" Order="2"/><b id="25" B="20" E="30"/><n id="26" p="40 70" NodeType="ExternalConnectionPoint"/><b id="27" B="26" E="20"/></fragment></n>
+      <b id="4" B="3" E="5"/></fragment></page></CDXML>`;
+    const object = openChemDraftPayload(file).document!.pages[0]!.objects.find((item): item is MoleculeObject => item.type === "molecule")!;
+    const records = object.compatibility!.unknown.cdxmlAbbreviations as { expanded: boolean; source: unknown }[];
+    expect(JSON.stringify(records)).toContain('"text":"D"');
+    const { edited, retired, message } = edit({ ...object, atoms: [...object.atoms], bonds: [...object.bonds] });
+    // The group's source node is one of the records removed, and it is warned about.
+    expect(retired.filter(({ record, chemistry }) => record === "cdxmlAbbreviations" && chemistry)).not.toEqual([]);
+    expect(message).toMatch(/group "CONH"/);
+    expect(moleculeOf(edited).superatoms[0]).not.toHaveProperty("expandedStructure");
+    nothingStored(edited);
   });
 });
 
@@ -213,14 +302,7 @@ const KEEP_SOURCES: [string, Record<string, unknown>, string?][] = [
   ["the parser's view beside the codec's", sourceRecord(source(), { sourceNode: { name: "n", attributes: { Isotope: "13" }, children: [] } }), "an isotope"]
 ];
 
-describe("the source node kept for an opened node is judged the same way", () => {
-  it("the plain form is deletable, and so is a deep one without overflowing the stack", () => {
-    expect(storedSourceVerdict(sourceRecord(source()))).toEqual({ deletable: true });
-    let deep = element("fragment", {});
-    for (let level = 0; level < 100_000; level += 1) deep = element("fragment", {}, [element("n", {}, [deep])]);
-    expect(storedSourceVerdict(sourceRecord(element("n", {}, [deep])))).toEqual({ deletable: true });
-  });
-
+describe("the source node kept for an opened node goes with its atom, with a warning when it is not the writer's", () => {
   it.each(KEEP_SOURCES)("%s: kept when the file is opened; deleted with its atom by an edit, with a warning", (_name, record, found) => {
     const stale = molecule({ compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [record] } } });
     const read = readDocument(file(stale));
@@ -228,57 +310,38 @@ describe("the source node kept for an opened node is judged the same way", () =>
     expect(read.warnings).toEqual([]);
     const whole = molecule({ atoms: [atom("a"), atom("b")],
       compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [{ ...record, atomIds: ["b"] }] } } });
-    const { edited } = withoutB(whole);
+    const { edited, message } = withoutB(whole);
     expect(moleculeOf(edited).compatibility!.unknown).toEqual({});
-    expect(removalWarnings(edited)).toEqual([named(found)]);
+    expect(message).toBe(named(found));
+    nothingStored(edited);
+  });
+
+  it("with no writer handed in it is removed too, saying it could not be checked", () => {
+    const whole = molecule({ atoms: [atom("a"), atom("b")],
+      compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [sourceRecord(source(), { atomIds: ["b"] })] } } });
+    const { edited, message } = withoutB(whole, false);
+    expect(moleculeOf(edited).compatibility!.unknown).toEqual({});
+    expect(message).toBe(named(undefined, UNCHECKED));
   });
 
   it("a record still names its group when an edit removes the group before it", () => {
     const group = (label: string, atomId: string): Group => ({ label, atomIds: [atomId], attachmentPoints: [], warnings: [] });
     const later = sourceRecord(source({ Isotope: "13" }), { superatomIndex: 1, atomIds: ["a"] });
-    const { edited } = withoutB(molecule({ atoms: [atom("a"), atom("b")], superatoms: [group("Me", "b"), group("OMe", "a")],
+    const { edited, message } = withoutB(molecule({ atoms: [atom("a"), atom("b")], superatoms: [group("Me", "b"), group("OMe", "a")],
       compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [later] } } }));
     expect(moleculeOf(edited).superatoms).toEqual([group("OMe", "a")]);
     expect(moleculeOf(edited).compatibility!.unknown.cdxmlAbbreviations).toEqual([{ ...later, superatomIndex: 0 }]);
-    expect(removalWarnings(edited)).toEqual([]);
-  });
-});
-
-// ── What ChemDraft's own writers emit, through the writers ──────────────────
-
-const group = (label: string, body: string) => `<CDXML><page id="1"><fragment id="2"><n id="3" p="40 70" Element="9"/>
-  <n id="5" p="60 60" NodeType="Nickname"><t id="6" p="56 63"><s font="3" size="10" face="96">${label}</s></t><fragment id="7">${body}
-  <n id="90" p="40 70" NodeType="ExternalConnectionPoint"/><b id="91" B="90" E="20"/></fragment></n><b id="4" B="3" E="5"/></fragment></page></CDXML>`;
-const node = (id: number, more = "") => `<n id="${id}" p="${id * 3} ${id % 2 * 10}" ${more}/>`;
-const link = (id: number, from: number, to: number, more = "") => `<b id="${id}" B="${from}" E="${to}" ${more}/>`;
-const IMPORTED: [string, string][] = [
-  ["a plain chain", group("Et", node(20) + node(21) + link(30, 20, 21))],
-  ["a double bond", group("CHO", node(20) + node(21, 'Element="8"') + link(30, 20, 21, 'Order="2"'))],
-  ["an aromatic ring", group("Ph", [20, 21, 22, 23, 24, 25].map(id => node(id)).join("") +
-    [20, 21, 22, 23, 24, 25].map((id, index) => link(30 + index, id, 20 + (index + 1) % 6, 'Order="1.5"')).join(""))]
-];
-
-describe("what the CDXML writer and import make of a plain group goes with its atoms, without a warning", () => {
-  const emptied = (document: ChemDraftDocument) => {
-    const whole = moleculeOf(document), unknown = whole.compatibility!.unknown;
-    // Not vacuous: there is a stored structure and a source node to judge.
-    expect(whole.superatoms.map(item => item.expandedStructureFormat)).toEqual(["molfile-v3000"]);
-    expect((unknown.cdxmlAbbreviations as unknown[]).length).toBeGreaterThan(0);
-    const retired: RetiredPartRecord[] = [];
-    const cleaned = withoutDeletedPartRecords({ ...whole, atoms: [], bonds: [] }, { retired });
-    expect(retired.filter(record => record.chemistry)).toEqual([]);
-    expect(cleaned.superatoms).toEqual([]);
-    expect(cleaned.compatibility!.unknown).not.toHaveProperty("cdxmlAbbreviations");
-  };
-
-  it.each(IMPORTED)("%s, opened from a file, and from the file ChemDraft writes back", (_name, text) => {
-    const opened = openChemDraftPayload(text).document!;
-    emptied(opened);
-    emptied(openChemDraftPayload(exportDocumentToCdxml(opened, { embedNativePayload: false }).contents).document!);
+    expect(message).toBeUndefined();
   });
 });
 
 describe("the warning", () => {
+  it("says a structure nothing could check it against could not be checked", () => {
+    const message = retiredChemistryMessage("m", [{ record: "superatoms", kind: "group", part: "OMe", chemistry: UNCHECKED },
+      { record: "cdxmlAbbreviations", kind: "group", part: "OMe", chemistry: UNCHECKED }]);
+    expect(message).toBe(`Molecule m: ${REMOVED}: group "OMe" (${UNCHECKED}).`);
+  });
+
   it("names a group once, with what was found in it or that it could not be read, and says nothing of other records", () => {
     const message = retiredChemistryMessage("m", [
       { record: "atomQueryIds", kind: "atom", part: "c" },

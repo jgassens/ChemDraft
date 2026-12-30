@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { PART_RECORD_KINDS, applyPatch, isGroupSourceRecord, withoutDeletedPartRecords, type MoleculeObject } from "@chemdraft/chem-core";
-import { openChemDraftPayload } from "./index";
+import { PART_RECORD_KINDS, applyPatch, isGroupSourceRecord, retiredChemistryMessage, withoutDeletedPartRecords, type MoleculeObject, type RetiredPartRecord } from "@chemdraft/chem-core";
+import { isOwnEmptyGroupStructure, openChemDraftPayload } from "./index";
 
 /**
  * A CDXML or CDX bond that joins nothing is skipped, and nothing the file says about it is kept: no warning says its order
@@ -127,12 +127,14 @@ describe("the cleaning of deleted parts' records reads exactly what the importer
     expect(cleaned.chemistry!.stereochemistry).toEqual([]);
   });
 
-  it("an edit that deletes every atom and bond leaves none either, and says which carbon-13 group's structure went", () => {
+  it("an edit that deletes every atom and bond leaves none either, and reports which carbon-13 group's structure went, storing no warning", () => {
     const opened = openChemDraftPayload(file), document = opened.document!;
-    const edited = applyPatch(document, { op: "updateObject", objectId: read().id, changes: { atoms: [], bonds: [] } });
+    const retired: RetiredPartRecord[] = [];
+    const edited = applyPatch(document, { op: "updateObject", objectId: read().id, changes: { atoms: [], bonds: [] } },
+      { retired, isOwnEmptyStructure: isOwnEmptyGroupStructure });
     const molecule = edited.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
     expect(Object.keys(molecule.compatibility!.unknown).filter(key => PART_RECORD_KINDS.has(key) || key === "cdxmlAbbreviations")).toEqual([]);
-    expect(molecule.compatibility!.warnings.filter(({ code }) => code === "chemistry.hidden_structure_removed").map(({ message }) => message))
-      .toEqual([expect.stringMatching(/group "CONH" \(it held an isotope\)\.$/)]);
+    expect(molecule.compatibility!.warnings.filter(({ code }) => code === "chemistry.hidden_structure_removed")).toEqual([]);
+    expect(retiredChemistryMessage(molecule.id, retired)).toMatch(/group "CONH" \(it held an isotope\)/);
   });
 });

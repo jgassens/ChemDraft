@@ -159,8 +159,9 @@ export function readSerializedDocument(serialized: string): NativeDocumentReadRe
 
 /** Read an already-decoded native file. parseDocument remains the strict in-memory validator. */
 export function readDocument(candidate: unknown): NativeDocumentReadResult {
-  // Records an older version left of deleted atoms are retired by the reader, before it takes the paths of preserved
-  // newer-version fields (documentRead.ts `retireDeletedPartRecordsInFile`): they go before the first edit.
+  // Opening never removes a record of a deleted atom or bond, and never warns of one: ids are never given out again
+  // while a record names them (`reservedPartIds`), so such a record is harmless. Only the user's own edit retires it
+  // (deletedPartRecords.ts).
   return readNativeDocument(candidate, migrateDocument);
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PART_RECORD_KINDS, applyPatch, applyPatches, createEmptyDocument, deserializeDocument, isGroupSourceRecord, moleculeToMolfileV3000,
-  readDocument, serializeDocument, withoutDeletedPartRecords, type ChemDraftDocument, type DocumentPatch, type MoleculeObject } from "./index";
+  readDocument, serializeDocument, withoutDeletedPartRecords, type ChemDraftDocument, type DocumentPatch, type MoleculeObject, type RetiredPartRecord } from "./index";
 
 const atom = (id: string) => ({ id, element: "C", x: 0, y: 0, formalCharge: 0 });
 const bond = (id: string, fromAtomId: string, toAtomId: string) => ({ id, fromAtomId, toAtomId, order: "single" as const });
@@ -369,11 +369,15 @@ describe("an edit acts only on the atoms and bonds it removed, never on what was
     expect(after).toEqual(molecule(stale));
   });
 
-  it("deleting a living atom of the half group removes its structure with a warning, and only the deleted atom's records", () => {
+  it("deleting a living atom of the half group removes its structure and reports it, and only the deleted atom's records; no warning is stored", () => {
+    const retired: RetiredPartRecord[] = [];
     const after = moleculeOf(applyPatch(opened().document, { op: "updateObject", objectId: "m",
-      changes: { atoms: molecule(stale).atoms.slice(1), bonds: [bond("bc", "b", "c")] } }));
+      changes: { atoms: molecule(stale).atoms.slice(1), bonds: [bond("bc", "b", "c")] } }, { retired }));
     expect(after.superatoms).toEqual([]);
-    expect(after.compatibility!.warnings.map(({ code }) => code)).toEqual(["chemistry.hidden_structure_removed"]);
+    // Nothing is said inside the molecule or the file; the edit's caller is told, and with nothing to check against, says it could not.
+    expect(after.compatibility!.warnings).toEqual([]);
+    expect(retired.filter(({ chemistry }) => chemistry)).toEqual([expect.objectContaining({ record: "superatoms", moleculeId: "m",
+      chemistry: "it could not be checked, so it may have held chemistry" })]);
     expect(after.compatibility!.unknown).toEqual(stale.compatibility!.unknown);
     expect(after.style).toEqual(stale.style);
   });

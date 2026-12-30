@@ -22,7 +22,7 @@ import { cloneDocument, toIsoTimestamp } from "./document";
 import { engineDocuments } from "./engineDocuments";
 import { pageMarginFromLayout } from "./page-layout";
 import { clearChangedAtomHydrogenHints, dropOrphanedHydrogenHints } from "./hydrogenHints";
-import { withoutDeletedPartRecords } from "./deletedPartRecords";
+import { withoutDeletedPartRecords, type OwnEmptyStructure, type RetiredPartRecord } from "./deletedPartRecords";
 import { nativeDrawingStyleFromObjectStyle, nativeTextStyleFromObjectStyle,
   type NativeDrawingStyle, type NativeTextStyle } from "./styles";
 import { bracketPairUsage } from "./bracketSemantics";
@@ -81,6 +81,18 @@ export interface ApplyPatchOptions {
    * refuse the batch. The draft and targets are borrowed for inspection only.
    */
   beforeObjectTargets?: (document: ChemDraftDocument, patch: DocumentPatch, targets: readonly PatchObjectTarget[]) => void;
+  /**
+   * Says whether a group's hidden structure that an edit removes with its atoms is certainly ChemDraft's own empty output,
+   * so that it goes without a warning (`PartRecordCleaning.isOwnEmptyStructure`). The app hands in the CDXML writer's
+   * (chem-core cannot import it). Absent: nothing is certainly empty.
+   */
+  isOwnEmptyStructure?: OwnEmptyStructure;
+  /**
+   * Collects what the batch removed from the molecules it touched (`PartRecordCleaning.retired`); an entry with `chemistry`
+   * is a group's hidden structure that may have held chemistry, for the caller to say (`retiredChemistryMessage`). Nothing
+   * is stored in the document: the warning is the caller's.
+   */
+  retired?: RetiredPartRecord[];
 }
 
 /** An object a patch operation is about to act on, and the page it is on (`beforeObjectTargets`). */
@@ -183,7 +195,7 @@ export function applyPatches(
     }
     index += 1;
   }
-  retireDeletedPartRecords(base, draft);
+  retireDeletedPartRecords(base, draft, options);
   const removesObjects = patches.some(patch => patch.op === "removeObject" || patch.op === "removeAnnotation");
   let orphaned: OrphanedRepeatUnit[] = [];
   if (!options.preserveRepeatUnitBrackets && (removesObjects ||
@@ -701,7 +713,7 @@ function noteRemovedParts(document: ChemDraftDocument, pageId: string, before: M
  * end of a label, on the group after a group that went) follows them (`remapNativeExtension`), instead of being lost at
  * save as the edit of an array by any other means is.
  */
-function retireDeletedPartRecords(base: ChemDraftDocument, draft: ChemDraftDocument): void {
+function retireDeletedPartRecords(base: ChemDraftDocument, draft: ChemDraftDocument, options: ApplyPatchOptions): void {
   const removals = batchRemovals.get(draft);
   batchRemovals.delete(draft);
   const untouched = new Set(base.pages.flatMap(page => page.objects));
@@ -712,7 +724,11 @@ function retireDeletedPartRecords(base: ChemDraftDocument, draft: ChemDraftDocum
       const batch = removed && (removed.atoms.size || removed.bonds.size)
         ? { before: removed.from, removedAtoms: removed.atoms, removedBonds: removed.bonds } : undefined;
       const edits = new Map<readonly unknown[], NativeArrayEdit>();
-      const cleaned = withoutDeletedPartRecords(object, { edits, ...(batch ? { batch } : {}) });
+      const retired: RetiredPartRecord[] = [];
+      const cleaned = withoutDeletedPartRecords(object, { edits, ...(batch ? { batch } : {}),
+        ...(options.isOwnEmptyStructure ? { isOwnEmptyStructure: options.isOwnEmptyStructure } : {}),
+        ...(options.retired && batch ? { retired } : {}) });
+      options.retired?.push(...retired.map(entry => ({ ...entry, moleculeId: object.id })));
       if (cleaned === object) continue;
       const was = { ...object };
       Object.assign(object, cleaned);
