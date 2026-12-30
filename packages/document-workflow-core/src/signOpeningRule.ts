@@ -9,8 +9,9 @@
 //    an explicit point (FREE-ON-PURPOSE), and an unresolved sign (RECORDED, belonging to no atom). Every
 //    other charge or radical-dot sign credited by `countedElectronMarkContribution` with a nonzero
 //    contribution is UNDECIDED, including an explicit anchor on a missing or ineligible atom, a bond or
-//    an object. Apply settles each undecided sign once as an explicit atom or an unresolved point; a mark
-//    the counting code rejects or a zero contribution is NO-CHEMISTRY. Its CANDIDATES are
+//    an object. Apply settles each undecided sign once as an explicit atom or an unresolved point; a sign
+//    with a non-finite centre is recorded unresolved with its original anchor. A mark the counting code
+//    rejects or a zero contribution is NO-CHEMISTRY. Its CANDIDATES are
 //    the atom its anchor names, a named bond's two ends, or a named molecule's atoms. Only atoms of graphs
 //    accepted by the counting code are live. A sign whose anchor names something live gets candidates only
 //    from it, so an empty or ineligible molecule, a bond whose end atoms are gone or a live text or bracket
@@ -104,7 +105,7 @@ export interface SignOpeningSignDecision {
   anchorState: SignOpeningAnchorState;
   /** Candidates came from the radius, not from the anchor (rule 1). */
   loose: boolean;
-  /** Its anchor named something that is not on the page (rule 1: recorded). */
+  /** Its anchor named something that is not on the page (rule 1: undecided). */
   deadAnchor: boolean;
   candidates: SignOpeningAtomRef[];
   takers: SignOpeningAtomRef[];
@@ -554,11 +555,7 @@ export function planSignOpening(page: DocumentPage): {
         const afterShown = labelCoveredCharge(afterAtom, remaining);
         if (afterShown !== 0) actions.push({ action: "LABEL-SHOWS-CHARGE", pile: "D", charge: afterShown });
         const afterRest = remaining - afterShown;
-        if (afterRest !== 0) {
-          actions.push(Math.abs(afterRest) > nativeChargeMarkMaxMagnitude
-            ? { action: "CONVERT-TO-OWN", pile: "D", charge: afterRest }
-            : { action: "DRAW-CHARGE", pile: "D", charge: afterRest });
-        }
+        if (afterRest !== 0) actions.push({ action: "DRAW-CHARGE", pile: "D", charge: afterRest });
       } else {
         if (shown !== 0) actions.push({ action: "LABEL-SHOWS-CHARGE", pile: "D", charge: shown });
         if (rest !== 0) actions.push({ action: "DRAW-CHARGE", pile: "D", charge: rest });

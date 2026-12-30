@@ -130,7 +130,7 @@ function renumberPageObjects(root: unknown, pages: readonly unknown[], renumbere
   // reaction component, group child, anchor, bracket member, selection entry... naming an object that
   // does not exist) would silently make the renamed copy that reference's target. Object ids are
   // strings in the file, so this also covers what nextObjectId skips. Counting is unchanged.
-  const allocate = objectIdAllocator(objectIds.size, fileStrings(root));
+  const allocate = objectIdAllocator(objectIds.size, documentFileStrings(root));
   pages.forEach((page, pageIndex) => {
     const seen = new Set<string>();
     objectsOf(page).forEach((object, objectIndex) => {
@@ -167,7 +167,7 @@ function renumberMoleculeItems(root: unknown, pages: readonly unknown[], renumbe
   // the molecule only after reading), so `reservedPartIds` sees it and no document-aware reservation is needed.
   // After object renumbering, so these ids also avoid the object ids just issued. A record names a part by its id as a
   // key too, which no string value shows: the ids each molecule reserves are avoided as well.
-  const taken = fileStrings(root);
+  const taken = documentFileStrings(root);
   for (const molecule of new Set(lists.map(({ molecule }) => molecule))) {
     const reserved = reservedPartIds(molecule as unknown as MoleculeObject);
     for (const id of reserved.atoms) taken.add(id);
@@ -204,7 +204,7 @@ function repeatsAnId(items: readonly unknown[]): boolean {
 }
 
 /** Every string value in the decoded file (ids, references, text alike), without recursion. */
-function fileStrings(root: unknown): Set<string> {
+export function documentFileStrings(root: unknown): Set<string> {
   const strings = new Set<string>();
   const pending: unknown[] = [root];
   while (pending.length) {

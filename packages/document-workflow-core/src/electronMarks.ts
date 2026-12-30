@@ -60,7 +60,10 @@ export function nativeElectronMarkAssignments(
   page: DocumentPage, options: NativeElectronMarkAssignmentOptions = {}
 ): NativeElectronMarkAssignments {
   const electronMarks = page.objects.filter((object): object is ElectronMarkObject =>
-    object.type === "electron-mark" && countedElectronMarkContribution(object) !== undefined
+    object.type === "electron-mark" &&
+    (object.markKind === "lone-pair" ||
+      object.markKind === "radical-dot" ||
+      (object.markKind === "charge" && nativeChargeValue(object.charge) !== undefined))
   );
   const molecules = page.objects.filter((object): object is MoleculeObject =>
     object.type === "molecule" && isEditableNativeMoleculeGraph(object)
@@ -175,14 +178,8 @@ export function committedElectronMarkAssignments(
   page: DocumentPage, options: NativeElectronMarkAssignmentOptions = {}
 ): NativeElectronMarkAssignments {
   const assignments = nativeElectronMarkAssignments(page, options);
-  const countedMarks = page.objects.filter((object): object is ElectronMarkObject =>
-    object.type === "electron-mark" && countedElectronMarkContribution(object) !== undefined);
-  const contributionByMarkId = new Map<string, { charge: number; radicals: number }>();
-  for (const mark of countedMarks) {
-    const contribution = countedElectronMarkContribution(mark);
-    if (contribution && !contributionByMarkId.has(mark.id)) contributionByMarkId.set(mark.id, contribution);
-  }
-  const legacyMarks = countedMarks.filter(mark => mark.anchor.kind === "bond" || mark.anchor.kind === "object");
+  const legacyMarks = page.objects.filter((object): object is ElectronMarkObject =>
+    object.type === "electron-mark" && (object.anchor.kind === "bond" || object.anchor.kind === "object"));
   if (!legacyMarks.length) return assignments;
 
   // First object of each id, as the app's object index and the patch engine resolve an id. Built
@@ -204,8 +201,9 @@ export function committedElectronMarkAssignments(
       remainder = { charge: atom.markCharge ?? 0, radicals: atom.markRadicals ?? 0 };
       for (const [markId, other] of assignments.anchorByMarkId) {
         if (legacyMarkIds.has(markId) || other?.objectId !== objectId || other.atomId !== atom.id) continue;
-        const contribution = contributionByMarkId.get(markId);
-        if (!contribution) continue;
+        const otherMark = objects.get(markId);
+        if (otherMark?.type !== "electron-mark") continue;
+        const contribution = electronMarkAtomContribution(otherMark);
         remainder.charge -= contribution.charge;
         remainder.radicals -= contribution.radicals;
       }
@@ -219,9 +217,7 @@ export function committedElectronMarkAssignments(
     if (!owner || molecule?.type !== "molecule" || !molecule.rotation) continue;
     const atom = molecule.atoms.find(candidate => candidate.id === owner.atomId);
     if (!atom) continue;
-    const contribution = countedElectronMarkContribution(mark);
-    if (!contribution) continue;
-    const { charge, radicals } = contribution;
+    const { charge, radicals } = electronMarkAtomContribution(mark);
     // Honor stored contributions attributed by the legacy raw-coordinate matcher, each legacy mark
     // consuming its own share of what the atom stores for them. Every nonzero component is proven on
     // its own: a radical-ion mark (+1 and a radical) is kept only when the atom stores both its

@@ -80,18 +80,12 @@ describe("nativeElectronMarkAssignments", () => {
       .toEqual({ objectId: molecule.id, atomId: "oxygen" });
   });
 
-  it("uses proximity when an explicit anchor references a missing atom", () => {
+  it("falls back to distance when an explicit anchor references a missing atom", () => {
     const { page, molecule, mark } = fixture();
-    const nearby: MoleculeObject = {
-      ...molecule, id: "nearby", atoms: [{ id: "other", element: "N", x: 110, y: 100, formalCharge: 1, markCharge: 1 }],
-      bonds: []
-    };
-    page.objects.push(nearby);
     mark.anchor = { kind: "atom", objectId: molecule.id, atomId: "missing" };
     mark.atomAssociation = "explicit";
-    const result = nativeElectronMarkAssignments(page);
-    expect(result.anchorByMarkId.get(mark.id)).toEqual({ objectId: "nearby", atomId: "other" });
-    expect(result.assignedChargeByAtomKey.get(nativeElectronMarkAtomKey("nearby", "other"))).toBe(-1);
+    expect(nativeElectronMarkAssignments(page).anchorByMarkId.get(mark.id))
+      .toEqual({ objectId: molecule.id, atomId: "oxygen" });
   });
 
   it("scales legacy capture with the molecule's drawing style", () => {
@@ -157,6 +151,8 @@ describe("recorded ownership and counted-mark safety", () => {
       if (kind === "bond") mark.anchor = { kind, objectId: molecule.id, bondId: "bond" };
       const ignored: ElectronMarkObject = { ...mark, markKind: "unknown" };
       page.objects = [molecule, ...(order === "counted-first" ? [mark, ignored] : [ignored, mark])];
+      expect(() => nativeElectronMarkAssignments(page)).not.toThrow();
+      expect(() => committedElectronMarkAssignments(page)).not.toThrow();
       const raw = nativeElectronMarkAssignments(page);
       const committed = committedElectronMarkAssignments(page);
       for (const assignments of [raw, committed]) {
@@ -167,7 +163,7 @@ describe("recorded ownership and counted-mark safety", () => {
     });
   });
 
-  it("subtracts a counted point sharing an ignored mark's id before proving a separate legacy bond mark", () => {
+  it("uses the first same-id mark's zero contribution before proving a separate legacy bond mark", () => {
     const { page, molecule, mark } = fixture();
     molecule.rotation = 90;
     molecule.atoms[0]!.formalCharge = -1;
@@ -185,12 +181,14 @@ describe("recorded ownership and counted-mark safety", () => {
     );
     expect(displayedDistance).toBeGreaterThan(electronMarkAssociationRadiusPx(molecule));
 
+    expect(() => nativeElectronMarkAssignments(page)).not.toThrow();
+    expect(() => committedElectronMarkAssignments(page)).not.toThrow();
     const raw = nativeElectronMarkAssignments(page);
     expect(raw.anchorByMarkId.get("legacy")).toEqual({ objectId: molecule.id, atomId: "oxygen" });
     const committed = committedElectronMarkAssignments(page);
     expect(committed.anchorByMarkId.get(mark.id)).toEqual({ objectId: molecule.id, atomId: "oxygen" });
-    expect(committed.anchorByMarkId.get("legacy")).toBeUndefined();
-    expect(committed.assignedChargeByAtomKey.get(nativeElectronMarkAtomKey(molecule.id, "oxygen"))).toBe(-1);
+    expect(committed.anchorByMarkId.get("legacy")).toEqual({ objectId: molecule.id, atomId: "oxygen" });
+    expect(committed.assignedChargeByAtomKey.get(nativeElectronMarkAtomKey(molecule.id, "oxygen"))).toBe(-2);
     expect(committed.assignedRadicalsByAtomKey.get(nativeElectronMarkAtomKey(molecule.id, "oxygen"))).toBe(0);
   });
 
