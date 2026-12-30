@@ -1,3 +1,15 @@
+/**
+ * Chemistry agreement table: every drawing is sent through each reader of chemistry in the app and each answer is
+ * compared with a hand-written expectation. Known limits of what the table can see:
+ *  - The Copy As SMILES route (RDKit, native, stored or arrow) is found by counting how often the command reads the
+ *    stored structure, not by asking the command which writer it chose.
+ *  - CDXML and CDX stereo is read by reopening the exported file with the app's own importer.
+ *  - A pasted SMILES skips the app's wrapper around the paste (its template lookup and verify steps).
+ *  - MainWindow's "user sees no values" path is not exercised; `valuesHidden` is only inferred from the analysis reader.
+ *  - The pointer resolver (Q) is invisible here: rows build their pointer targets by hand, so Q needs its own tests.
+ *  - An aromatic ring imported with an unstated N-H is not covered.
+ *  - Bond orders inside an expanded group's expectation are checked only through the formula until step R's readers land.
+ */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
 import type { MoleculeObject } from "@chemdraft/chem-core";
@@ -5,14 +17,14 @@ import { nativeAtomOpenValenceCount, nativeBondOrderResolution, nativeOpenValenc
 import { answerText, assertAgreement } from "./compare";
 import { assertExpectationConsistency } from "./expectationGuard";
 import {
-  ELEMENT_MEASUREMENT_GAPS, ELEMENT_METAL_MEASUREMENT_GAPS, FILE_BOND_GAPS, KNOWN_GAPS, METAL_MEASUREMENT_GAPS, PRESENTATION_GAPS
+  ELEMENT_MEASUREMENT_GAPS, ELEMENT_METAL_MEASUREMENT_GAPS, FILE_BOND_GAPS, knownGaps, METAL_MEASUREMENT_GAPS, PRESENTATION_GAPS
 } from "./knownGaps";
 import { expectedLabelText, readLabelRow, structureText } from "./labelReaders";
 import { buildLabelReadingRows, LABEL_READER_IDS, type LabelReaderId, type LabelReadingRow } from "./labelRows";
 import { readRow, valenceBadges, writtenMolfile } from "./readers";
 import { rawCdxBondOrder } from "./rawCdx";
 import { buildRows } from "./rows";
-import type { ChemicalAnswer, ReaderAnswer, ReaderId, RowAnswers } from "./types";
+import type { ChemicalAnswer, KnownGap, ReaderAnswer, ReaderId, RowAnswers } from "./types";
 import { computeStructureIdentifiers } from "../../packages/rdkit-adapter/src/identifiers";
 import { ensureRdkit, resetRdkitForTesting, type RdkitMinimalModule } from "../../packages/rdkit-adapter/src/conformer";
 import { installRealRdkitModuleLoader } from "../../packages/rdkit-adapter/src/testing";
@@ -36,7 +48,7 @@ typed O- on one bond | typed O- in a chain | typed NH3+ on one bond | typed NH3+
 typed Ph on one bond | typed Ph in a chain | typed Ar on one bond | typed Ar in a chain | typed R on one bond | typed R in a chain
 typed CONH2 on one bond | typed CONH2 in a chain | typed COCH3 on one bond | typed COCH3 in a chain | typed N(CH3)2 on one bond
 typed N(CH3)2 in a chain | typed B(OH)2 on one bond | typed B(OH)2 in a chain | typed Foo on one bond | typed Foo in a chain
-imported aromatic pyrrole N-H | imported aromatic imidazole N-0-H | pyrrole with unstated N-H | imported OMe group still closed | ordinary O with stated zero H
+imported aromatic pyrrole N-H | imported aromatic imidazole N-0-H | drawn Kekule pyrrole | imported OMe group still closed | ordinary O with stated zero H
 wedged stereocenter | hashed stereocenter | E-2-butene | Z-2-butene | two stereocenters | zinc ion Zn2+ | magnesium ion Mg2+
 sulfate 2- | iron ion Fe3+ | carbon with five bonds | neutral nitrogen with four bonds | tetramethylsilane | tetramethylgermane
 tetramethylstannane | dimethyltelluride | trimethylaluminum | hexafluorophosphate | chlorine trifluoride | bromine pentafluoride | iodine pentafluoride | iodine heptafluoride
@@ -55,6 +67,7 @@ const LABEL_ROW_NAMES = ["typed Ac on a wedged stereocenter", "typed Pr on a wed
 
 let engine: RdkitMinimalModule;
 let answers: RowAnswers[];
+let KNOWN_GAPS: readonly KnownGap[];
 let labelAnswers: { row: LabelReadingRow; answers: Record<LabelReaderId, string> }[];
 const row = (id: string) => {
   const found = answers.find((candidate) => candidate.row.id === id);
@@ -67,6 +80,7 @@ beforeAll(async () => {
   const rows = await buildRows();
   answers = [];
   for (const item of rows) answers.push(await readRow(item, engine));
+  KNOWN_GAPS = knownGaps(rows);
   labelAnswers = [];
   for (const row of buildLabelReadingRows()) labelAnswers.push({ row, answers: await readLabelRow(engine, row) });
 }, 90_000);
@@ -148,41 +162,32 @@ describe("chemistry agreement", () => {
       charges: [...METAL_MEASUREMENT_GAPS.charges, ...ELEMENT_METAL_MEASUREMENT_GAPS.charges], answered: 232 });
   });
 
-  it("states the expanded carbonyl chains and their concrete valence diagnostic", () => {
-    for (const [label, expected] of [["CONH2", "C3H8NO: CH3 C CH3 O NH2"],
-      ["COCH3", "C4H9O: CH3 C CH3 O CH3"]] as const) {
-      const source = row(`typed ${label} in a chain`).row;
-      expect(source.expected).toBe(expected);
-      expect(source.fileBonds).toEqual(["1-2:1", "2-3:1", "2-4:2", "2-5:1"]);
-      expect(source.badges).toEqual(["atom_002: C has unsupported valence 5."]);
-      expect(source.warnings).toMatchObject({ V2000: "C2 has unsupported valence 5.", V3000: "C2 has unsupported valence 5." });
+  it("states the one-bond groups as their expanded atoms and the in-chain groups like OMe and Ph", () => {
+    for (const label of ["CONH2", "COCH3", "N(CH3)2", "B(OH)2"]) {
+      expect(row(`typed ${label} in a chain`).row, label).toMatchObject({ expected: "C2H6: CH3 * CH3",
+        fileBonds: ["1-2:1", "2-3:1"], badges: [`atom_002: ${label} attaches by 1 bond; this atom has 2.`] });
+      expect(row(`typed ${label} on one bond`).row.expected, label).not.toContain("*");
     }
-  });
-
-  it("states the expanded four-bond nitrogen and boron chain faults", () => {
-    for (const [label, expected, diagnostic] of [
-      ["N(CH3)2", "C4H12N: CH3 N• CH3 CH3 CH3", "N has charge 0, expected 1 for valence 4."],
-      ["B(OH)2", "C2H8BO2: CH3 B CH3 OH OH", "B has charge 0, expected -1 for valence 4."]
-    ] as const) {
-      const source = row(`typed ${label} in a chain`).row;
-      expect(source.expected).toBe(expected);
-      expect(source.fileBonds).toEqual(["1-2:1", "2-3:1", "2-4:1", "2-5:1"]);
-      expect(source.badges).toEqual([`atom_002: ${diagnostic}`]);
-      expect(source.valenceFaultAtoms).toEqual([2]);
-    }
+    expect(row("typed OMe in a chain").row.expected).toBe("C2H6: CH3 * CH3");
     expect(row("typed Foo in a chain").row.badges).toEqual(["atom_002: Foo isn't an element or a known group."]);
+    expect(row("neutral nitrogen with four bonds").row.expected).toBe("C4H12N: N CH3 CH3 CH3 CH3");
   });
 
-  it("self-check: the expectation guard rejects the old carbonyl bond list", () => {
-    const source = row("typed CONH2 in a chain").row;
-    expect(() => assertExpectationConsistency([{ ...source, fileBonds: ["1-2:1", "1-3:1", "2-4:2", "2-5:1"] }]))
-      .toThrow(/atom 1 \(CH3\) has valence 5/);
-  });
+  // RDKit parses each hand-written SMILES; the formula is counted by ChemDraft's compositionFromRdkitJson over that parse,
+  // and must be the one the row expects.
+  it.each([["CONH2", "CC(N)=O"], ["COCH3", "CC(C)=O"], ["N(CH3)2", "CN(C)C"], ["B(OH)2", "CB(O)O"]])(
+    "the expected formula of typed %s on one bond is that of its hand-written SMILES %s", (label, smiles) => {
+      const source = row(`typed ${label} on one bond`).row;
+      expect(structureText(engine, smiles).split(": ")[0]).toBe(source.expected.split(": ")[0]);
+    });
 
-  it("self-check: the neutral four-bond nitrogen in the expanded chain needs its dot", () => {
-    const source = row("typed N(CH3)2 in a chain").row;
-    expect(() => assertExpectationConsistency([{ ...source, expected: "C4H12N: CH3 N CH3 CH3 CH3" }]))
-      .toThrow(/stale valence fault.*atom 2/);
+  it.each([
+    ["a repeated bond", "typed OMe on one bond", ["1-2:1", "2-3:1", "3-2:1"], /repeats expected bond 2-3/],
+    ["a bond to itself", "typed OMe on one bond", ["1-2:1", "2-3:1", "3-3:1"], /to itself/],
+    ["a bond past the last atom", "typed OMe on one bond", ["1-2:1", "2-3:1", "3-4:1"], /outside its 3 expected atoms/],
+    ["an unreadable bond", "typed OMe on one bond", ["1-2:1", "2-3"], /unreadable expected bond/]
+  ])("self-check: the guard rejects %s", (_name, id, fileBonds, message) => {
+    expect(() => assertExpectationConsistency([{ ...row(id).row, fileBonds }])).toThrow(message);
   });
 
   it("self-check: rewiring Ph to a four-membered ring moves the methyl off its original attachment", () => {
@@ -191,39 +196,27 @@ describe("chemistry agreement", () => {
     expect(() => assertExpectationConsistency([{ ...source, fileBonds }])).toThrow(/drawn bond 1-2/);
   });
 
-  it("self-check: keeping the methyl attachment and every valence still requires a six-membered Ph ring", () => {
+  it("self-check: a dative bond written from the other end is not the drawn one", () => {
+    const source = row("dative H3N to BH3").row;
+    expect(() => assertExpectationConsistency([{ ...source, fileBonds: ["2-1:dative"] }])).toThrow(/drawn bond 1-2/);
+    expect(() => assertExpectationConsistency([{ ...source, fileBonds: ["1-2:1"] }])).toThrow(/drawn bond 1-2/);
+  });
+
+  it("self-check: an expanded group's extra bond must stay among its own atoms", () => {
     const source = row("typed Ph on one bond").row;
-    const fileBonds = ["1-2:1", "2-3:1", "2-4:1", "2-5:1", "3-6:1", "3-7:1", "4-5:2", "6-7:2"];
-    expect(() => assertExpectationConsistency([{ ...source, fileBonds }])).toThrow(/expanded Ph/);
+    const fileBonds = ["1-2:1", "1-3:2", "3-4:1", "4-5:2", "5-6:1", "6-7:2", "7-2:1"];
+    expect(() => assertExpectationConsistency([{ ...source, fileBonds }])).toThrow(/outside its expanded group/);
   });
 
-  it("self-check: correcting the nitrogen charge makes its valence fault stale", () => {
-    const source = row("neutral nitrogen with four bonds").row;
-    expect(() => assertExpectationConsistency([{ ...source, expected: "C4H12N: N+ CH3 CH3 CH3 CH3" }]))
-      .toThrow(/stale valence fault.*atom 1/);
-  });
-
-  it("self-check: even with the same N• token the fault only covers valence four", () => {
-    const source = row("neutral nitrogen with four bonds").row;
-    const fileBonds = ["1-2:2", "1-3:1", "1-4:1", "1-5:1"];
-    expect(() => assertExpectationConsistency([{ ...source, fileBonds, expected: "C4H11N: N• CH2 CH3 CH3 CH3" }]))
-      .toThrow(/stale valence fault.*atom 1/);
-  });
-
-  it.each(["BH4N: NH2 BH2", "BH5N: NH3 BH2", "BH5N: NH2 BH3"])(
-    "self-check: the dative bond cannot cost either end a hydrogen in %s", (expected) => {
-      const source = row("dative H3N to BH3").row;
-      expect(() => assertExpectationConsistency([{ ...source, expected }])).toThrow(/has valence/);
-    });
-
-  it("self-check: pyrrole without its N-H or a radical has no consistent aromatic bond orders", () => {
-    const source = row("imported aromatic pyrrole N-H").row;
-    expect(() => assertExpectationConsistency([{ ...source, expected: "C4H4N: N CH CH CH CH" }]))
-      .toThrow(/aromatic bond orders/);
+  it("self-check: a drawn H beyond the hydrogens its token states is refused", () => {
+    const source = row("dimethylphosphine oxide with its H").row;
+    expect(() => assertExpectationConsistency([{ ...source, expected: "C2H7OP: CH3 P CH3 O H" }]))
+      .toThrow(/atom 2 has more drawn H than its token states/);
   });
 
   it.each([
-    ["typed B(OH)2 in a chain", "C2H6"],
+    ["typed B(OH)2 on one bond", "CH4"],
+    ["typed CONH2 in a chain", "C2H5NO"],
     ["dimethylphosphine oxide with its H", "C2H8OP"],
     ["heavy water", "H2O"],
     ["carbon-13 ethane", "C2H6"],
