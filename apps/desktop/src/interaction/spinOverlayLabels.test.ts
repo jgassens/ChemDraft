@@ -8,8 +8,8 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  createEmptyDocument, DocumentStylePreset, type MoleculeAtom, type MoleculeObject, type NativeDrawingStyle, nativeDrawingStyleFromObjectStyle,
-  NativeStylePresets, stylePresetToObjectStyle
+  ChemDraftSyntheticStylePreset, createEmptyDocument, DocumentStylePreset, type MoleculeAtom, type MoleculeObject, type NativeDrawingStyle,
+  nativeDrawingStyleFromObjectStyle, NativeStylePresets, stylePresetToObjectStyle
 } from "@chemdraft/chem-core";
 import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { createSmilesMolecule, pastedStructureDepictionFromMolfile } from "@chemdraft/document-workflow-core";
@@ -268,6 +268,28 @@ const turnedLabels: { name: string; molecule: () => MoleculeObject; reads: strin
 ];
 
 describe("Spin 3D overlay labels", () => {
+  it("moves NH2 right of its 160-degree bond to a 24 px F, as the page does", () => {
+    const angle = 160 * Math.PI / 180;
+    const molecule: MoleculeObject = {
+      id: "nh2-f", type: "molecule", x: 260, y: 260, width: 80, height: 80, rotation: 0,
+      style: { ...stylePresetToObjectStyle(ChemDraftSyntheticStylePreset), atomLabelFontSizes: { f: 24 } },
+      atoms: [
+        { id: "n", element: "N", formalCharge: 0, x: 300, y: 300 },
+        { id: "f", element: "F", formalCharge: 0, x: 300 + 22 * Math.cos(angle), y: 300 + 22 * Math.sin(angle) }
+      ],
+      bonds: [{ id: "nf", fromAtomId: "n", toAtomId: "f", order: "single" }],
+      structure: "", structureFormat: "smiles", superatoms: [], rGroups: []
+    };
+    const state = session(molecule, 0);
+    const projection = projectSpin(state.coords3d, state.bondPairs, { w: 1, x: 0, y: 0, z: 0 }, state.placement);
+    const spin = spinOverlayLabelLayouts(state, projection, state.drawingStyle).find((entry) => entry.atom.index === 0)!;
+    const page = planMoleculeAtomLabels(projectedMolecule(state, projection)).find((plan) => plan.atom.id === "n")!;
+    expect(page.label).toBe("NH2");
+    expect(page.labelAnchor).toEqual({ side: "start", length: 1 });
+    expect(spin.label).toBe(page.label);
+    expect(spin.labelAnchor).toEqual(page.labelAnchor);
+  });
+
   describe.each(turnedLabels)("$name", ({ name, molecule, reads }) => {
     it.each([
       { turn: "in the page", axis: [0, 0, 1] as Vec3 },

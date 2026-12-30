@@ -1,8 +1,7 @@
-import type { MoleculeAtom, MoleculeBond, MoleculeObject, NativeDrawingStyle } from "@chemdraft/chem-core";
+import type { MoleculeAtom, MoleculeObject, NativeDrawingStyle } from "@chemdraft/chem-core";
 import {
   type AtomLabelAnchor, type AtomLabelBondDirection, type AtomLabelBondIndex, type AtomLabelLayout,
-  atomDisplayLabelPlacement, atomLabelAnchorOffset, atomLabelBondDirections, atomLabelBondIndex, atomLabelLayout, atomLabelLayoutsClearOfNeighbourLabels,
-  atomLabelReadsBondDirections, atomOfDrawnLabel, nativeBondOrderResolution
+  atomLabelBondDirections, atomLabelBondIndex, atomLabelReadsBondDirections, atomOfDrawnLabel, nativeBondOrderResolution, planMoleculeAtomLabels
 } from "@chemdraft/layout-engine";
 import { spinFrameMolecule, type SpinAtom, type SpinProjection } from "./spinOverlay";
 
@@ -51,59 +50,36 @@ export function spinOverlayLabelLayouts(
   projection: Pick<SpinProjection, "atoms">,
   drawingStyle: NativeDrawingStyle
 ): SpinOverlayLabel[] {
-  // The frame's atoms and bonds, a double bond's second line on the side it is drawn on: what the overlay's bonds are
-  // drawn from and cut for. Bond orders and the lookups are resolved once for the frame.
-  const { atoms, bonds } = spinFrameMolecule(state.sourceMolecule, projection);
+  // The page planner owns the whole frame's label and bond-floor choices, including both atoms' resolved styles.
+  const frame = spinFrameMolecule(state.sourceMolecule, projection);
+  const { atoms, bonds } = frame;
   const resolution = nativeBondOrderResolution(atoms, bonds);
   const projectedAtomById = resolution.atomById;
-  // Each atom's own bonds.
-  const bondsByAtom = new Map<string, MoleculeBond[]>();
-  for (const bond of bonds) {
-    for (const id of [bond.fromAtomId, bond.toAtomId]) {
-      const own = bondsByAtom.get(id);
-      if (own) own.push(bond);
-      else bondsByAtom.set(id, [bond]);
-    }
-  }
-  // Where the bonds lie: built on the first charged label.
+  const atomLabelStyles = new Map(state.atoms.flatMap((source, index) => {
+    const style = state.atomLabelStyles[index];
+    return style ? [[source.id, style] as const] : [];
+  }));
+  const plans = planMoleculeAtomLabels(frame, resolution, undefined, drawingStyle, atomLabelStyles);
+  const planByAtomId = new Map(plans.map((plan) => [plan.atom.id, plan]));
+  // Where the bonds lie: built on the first charged label for the metadata returned beside its finished layout.
   let bondIndex: AtomLabelBondIndex | undefined;
-  let signs = false;
-  const labels = projection.atoms.flatMap((atom): SpinOverlayLabel[] => {
+  return projection.atoms.flatMap((atom): SpinOverlayLabel[] => {
     const drawnLabel = state.atomLabels[atom.index];
-    if (!drawnLabel) return [];
-    const labelStyle = state.atomLabelStyles[atom.index] ?? drawingStyle;
     const source = state.atoms[atom.index];
     const drawnAtom = source && projectedAtomById.get(source.id);
-    const placement = drawnAtom
-      ? atomDisplayLabelPlacement(drawnAtom, bondsByAtom.get(drawnAtom.id) ?? [], labelStyle, atoms, resolution)
-      : undefined;
-    const label = placement?.label ?? drawnLabel;
-    // Read as the page reads them: from the atom, which a label drawn off it (`labelOffset`) is not on, each
-    // bond at its own style, and every bond passing near the label as well as the atom's own.
+    const plan = source && planByAtomId.get(source.id);
+    if (!drawnLabel || !drawnAtom || !plan) return [];
     let bondDirections: AtomLabelBondDirection[] | undefined;
-    if (drawnAtom && atomLabelReadsBondDirections(label)) {
+    if (atomLabelReadsBondDirections(plan.label)) {
       bondIndex ??= atomLabelBondIndex(bonds, projectedAtomById, drawingStyle);
-      bondDirections = atomLabelBondDirections(atomOfDrawnLabel(drawnAtom, placement?.anchor), bonds, projectedAtomById, labelStyle,
-        { molecule: state.sourceMolecule, bondIndex, room: placement?.anchor?.inChain?.room });
-      signs = true;
+      bondDirections = atomLabelBondDirections(atomOfDrawnLabel(drawnAtom, plan.labelAnchor), bonds, projectedAtomById, plan.drawingStyle,
+        { molecule: frame, bondIndex, room: plan.labelAnchor?.inChain?.room });
     }
-    const layout = atomLabelLayout(label, labelStyle, placement?.anchor, bondDirections, undefined, placement?.charge);
-    const anchorOffset = drawnAtom ? atomLabelAnchorOffset(drawnAtom, label, labelStyle, layout) : { x: 0, y: 0 };
     return [{
-      atom, label, labelStyle, ...(placement?.charge ? { charge: placement.charge } : {}),
-      ...(placement?.anchor ? { labelAnchor: placement.anchor } : {}),
-      ...(bondDirections ? { bondDirections } : {}), anchorOffset, layout
+      atom, label: plan.label, labelStyle: plan.drawingStyle,
+      ...(plan.charge ? { charge: plan.charge } : {}),
+      ...(plan.labelAnchor ? { labelAnchor: plan.labelAnchor } : {}),
+      ...(bondDirections ? { bondDirections } : {}), anchorOffset: plan.anchorOffset, layout: plan.layout
     }];
   });
-  if (!signs) return labels;
-  const clearLayouts = atomLabelLayoutsClearOfNeighbourLabels(labels.map((entry) => ({
-    anchor: { x: entry.atom.sx + entry.anchorOffset.x, y: entry.atom.sy + entry.anchorOffset.y },
-    label: entry.label,
-    charge: entry.charge,
-    drawingStyle: entry.labelStyle,
-    labelAnchor: entry.labelAnchor,
-    bondDirections: entry.bondDirections,
-    layout: entry.layout
-  })));
-  return labels.map((entry, index) => clearLayouts[index] === entry.layout ? entry : { ...entry, layout: clearLayouts[index]! });
 }

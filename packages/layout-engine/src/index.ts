@@ -10772,10 +10772,12 @@ export function planMoleculeAtomLabels(
   /** Plan only these atoms' labels; omitted, every atom's. */
   atomIds?: ReadonlySet<string>,
   /** The molecule's drawing style, where the caller has it already. */
-  drawingStyle: NativeDrawingStyle = nativeDrawingStyleFromObjectStyle(object.style)
+  drawingStyle: NativeDrawingStyle = nativeDrawingStyleFromObjectStyle(object.style),
+  /** Resolved per-atom styles the caller already holds (Spin 3D); other atoms read the molecule's style maps. */
+  atomLabelStyles?: ReadonlyMap<string, NativeDrawingStyle>
 ): AtomLabelPlan[] {
   // The bond floor's choice (`HydrogenSideFloor`) is made of these same labels, each planned once.
-  const floor = new HydrogenSideFloor(resolution, drawingStyle, object);
+  const floor = new HydrogenSideFloor(resolution, drawingStyle, object, atomLabelStyles);
   const { atoms } = object;
   // Each atom's label, planned at most once (null: the atom draws none), by the atom's index.
   const planned: (AtomLabelPlan | null | undefined)[] = new Array(atoms.length);
@@ -10868,9 +10870,10 @@ function planOneMoleculeAtomLabel(
   resolution: NativeBondOrderResolution,
   depthWeightOf: (atomId: string) => number | undefined,
   strokeGraphOf: () => TerminalAmmoniumGraph,
-  floor: HydrogenSideFloorHooks
+  floor: HydrogenSideFloorHooks,
+  atomLabelStyles?: ReadonlyMap<string, NativeDrawingStyle>
 ): { plan: AtomLabelPlan; bondDirections?: readonly AtomLabelBondDirection[] } | undefined {
-  const atomLabelStyle = nativeMoleculeAtomLabelStyle(object, atom.id, drawingStyle);
+  const atomLabelStyle = atomLabelStyles?.get(atom.id) ?? nativeMoleculeAtomLabelStyle(object, atom.id, drawingStyle);
   const withSignBonds = planAtomLabelWithSignBonds(
     atom,
     object.bonds,
@@ -15348,9 +15351,6 @@ const HYDROGEN_SIDE_FLOOR_CROWD = 96;
  * - A label of which nothing can be moved so stays exactly as the rules before put it, and its bond stays below; so does
  *   one in a heap of bonds (`crowded`), which has no readable place.
  *
- * Without `molecule` (a caller that reads one atom: `atomDisplayLabelPlacement`), every label and bond is read at the one
- * drawing style given, which is the molecule's own reading where it styles no atom or bond apart.
- *
  * Display only: the text changes at most from "H2N" to "NH2" (the same atoms, hydrogens and charge); no count moves.
  */
 class HydrogenSideFloor {
@@ -15371,7 +15371,8 @@ class HydrogenSideFloor {
   constructor(
     private readonly resolution: NativeBondOrderResolution,
     private readonly drawingStyle: NativeDrawingStyle,
-    private readonly molecule?: MoleculeObject
+    private readonly molecule?: MoleculeObject,
+    private readonly atomLabelStyles?: ReadonlyMap<string, NativeDrawingStyle>
   ) {}
 
   /** The atom's label as the molecule's plan draws it (before the neighbor pass), at the place the floor gives it. */
@@ -15441,7 +15442,8 @@ class HydrogenSideFloor {
   }
 
   private labelStyle(atomId: string): NativeDrawingStyle {
-    return this.molecule ? nativeMoleculeAtomLabelStyle(this.molecule, atomId, this.drawingStyle) : this.drawingStyle;
+    return this.atomLabelStyles?.get(atomId)
+      ?? (this.molecule ? nativeMoleculeAtomLabelStyle(this.molecule, atomId, this.drawingStyle) : this.drawingStyle);
   }
 
   /** The label planned as the page plans it, at `place` where given. */
@@ -15452,7 +15454,7 @@ class HydrogenSideFloor {
     const planned = molecule
       ? planOneMoleculeAtomLabel(molecule, atom, this.drawingStyle, resolution,
         (atomId) => (this.depthWeights ??= moleculeLabelDepthWeights(molecule, molecule.atoms.map((each) => each.id))).get(atomId),
-        () => this.strokeGraph ??= terminalAmmoniumGraph(molecule), hooks)
+        () => this.strokeGraph ??= terminalAmmoniumGraph(molecule), hooks, this.atomLabelStyles)
       : planAtomLabelWithSignBonds(atom, this.context().molecule.bonds, this.drawingStyle, this.drawingStyle.atomLabelColor,
         this.context().molecule.atoms, resolution, undefined, hooks);
     return planned && (floorLabel ? { ...planned, floorLabel } : planned);
@@ -15510,12 +15512,15 @@ class HydrogenSideFloor {
     const fromPlan = plans(from.id), toPlan = plans(to.id);
     const style = this.molecule ? nativeMoleculeBondDrawingStyle(this.molecule, bond.id, this.drawingStyle) : this.drawingStyle;
     const side = (this.ringSides ??= ringInteriorBondSides(molecule)).get(bond.id);
+    // Release bakes a depth weight onto the bond; live Spin plans before that. Both judge the plain line, so release
+    // cannot undo the place the overlay chose merely by adding its paint cue.
+    const uncued = bond.display?.depthWeight === undefined ? bond : { ...bond, display: { ...bond.display, depthWeight: undefined } };
     return {
-      bond,
+      bond: uncued,
       drawingStyle: style,
-      segments: bondLineSegments(from, to, molecule, bond, style, fromPlan?.label, toPlan?.label, fromPlan?.drawingStyle,
+      segments: bondLineSegments(from, to, molecule, uncued, style, fromPlan?.label, toPlan?.label, fromPlan?.drawingStyle,
         toPlan?.drawingStyle, side, fromPlan?.layout, toPlan?.layout)
-        .map((segment, index) => ({ ...segment, bond, key: `${bond.id}-${index}` }))
+        .map((segment, index) => ({ ...segment, bond: uncued, key: `${bond.id}-${index}` }))
     };
   }
 
@@ -15858,15 +15863,13 @@ function lineVisibleOutside(line: { x1: number; y1: number; x2: number; y2: numb
   return Math.max(0, total - covered);
 }
 
-/** The floor of a resolution read without its molecule, for each drawing style it is read at. */
-const hydrogenSideFloors = new WeakMap<NativeBondOrderResolution, Map<string, HydrogenSideFloor>>();
-/** The same, for a molecule read atom by atom (`HydrogenSideFloorHooks.molecule`). */
+/** The floor for a molecule read atom by atom (`HydrogenSideFloorHooks.molecule`). */
 const hydrogenSideMoleculeFloors = new WeakMap<NativeBondOrderResolution, WeakMap<MoleculeObject, HydrogenSideFloor>>();
 
 /**
  * The floor's step of `atomDisplayLabelPlacement`: the place it gives `label`. The molecule's plan (`planMoleculeAtomLabels`)
- * reads its labels through one `HydrogenSideFloor` itself; a caller that reads one atom gets the same choice from one kept by
- * its resolution.
+ * reads its labels through one `HydrogenSideFloor` itself. A per-atom call with the molecule gets the same choice from one
+ * kept by its resolution; without the molecule's resolved atom and bond styles, the label stays where the earlier rules drew it.
  */
 function hydrogenSideFloorPlacement(
   label: HydrogenSideFloorLabel,
@@ -15879,19 +15882,11 @@ function hydrogenSideFloorPlacement(
     return hooks.place ?? label.drawn;
   }
   const { molecule } = hooks;
-  let floor: HydrogenSideFloor | undefined;
-  if (molecule) {
-    let byMolecule = hydrogenSideMoleculeFloors.get(resolution);
-    if (!byMolecule) hydrogenSideMoleculeFloors.set(resolution, byMolecule = new WeakMap());
-    floor = byMolecule.get(molecule);
-    if (!floor) byMolecule.set(molecule, floor = new HydrogenSideFloor(resolution, nativeDrawingStyleFromObjectStyle(molecule.style), molecule));
-  } else {
-    let byStyle = hydrogenSideFloors.get(resolution);
-    if (!byStyle) hydrogenSideFloors.set(resolution, byStyle = new Map());
-    const key = `${hydrogenSidePlacementStyleKey(drawingStyle)}\u0001${atomLabelSignRelocationEnabled()}`;
-    floor = byStyle.get(key);
-    if (!floor) byStyle.set(key, floor = new HydrogenSideFloor(resolution, drawingStyle));
-  }
+  if (!molecule) return label.drawn;
+  let byMolecule = hydrogenSideMoleculeFloors.get(resolution);
+  if (!byMolecule) hydrogenSideMoleculeFloors.set(resolution, byMolecule = new WeakMap());
+  let floor = byMolecule.get(molecule);
+  if (!floor) byMolecule.set(molecule, floor = new HydrogenSideFloor(resolution, nativeDrawingStyleFromObjectStyle(molecule.style), molecule));
   return floor.placement(label.atom.id, label.drawn);
 }
 

@@ -14,6 +14,7 @@ import {
   ChemDraftSyntheticStylePreset,
   createEmptyDocument,
   DocumentStylePreset,
+  nativeDrawingStyleFromObjectStyle,
   stylePresetToObjectStyle,
   type ChemDraftStylePreset,
   type MoleculeAtom,
@@ -21,6 +22,7 @@ import {
 } from "@chemdraft/chem-core";
 import { describe, expect, it } from "vitest";
 import {
+  atomDisplayLabelPlacement,
   atomLabelBondDirections,
   atomLabelLayout,
   atomLabelRunClipShapes,
@@ -361,6 +363,10 @@ describe("the bond floor judges a place by what the finished plan draws", () => 
     expect(listedAtoms(molecule)).toEqual([]);
     expect(placeOf(planOf(molecule))).toBe("right");
     expectReadingsDrawn(molecule);
+    // Without the molecule's styles, a per-atom read keeps the label where the earlier rules drew it.
+    const atom = molecule.atoms[0]!;
+    const placement = atomDisplayLabelPlacement(atom, molecule.bonds, nativeDrawingStyleFromObjectStyle(molecule.style), molecule.atoms);
+    expect([placement?.label, placement?.anchor]).toEqual(["NH2", undefined]);
   });
 
   it("moves nothing and lists the label where every place fails at those styles: 15NH2-F at 45 degrees with the F at 24 px", () => {

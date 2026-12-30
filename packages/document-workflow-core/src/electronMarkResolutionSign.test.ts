@@ -61,9 +61,10 @@ describe("a missing charge mark is drawn for the charge it shows", () => {
     expect(mark.charge).toBe(charge);
   });
 
-  it("a 2+ between an O and an N is placed for a 2+'s ink, below, between the bonds", () => {
+  it("a 2+ between an O and an N is placed for a 2+'s ink, above the carbon", () => {
     // A carbon at (300, 300) bonded to a carbon below it and to an O and an N above it: a +1 fits in the gap
-    // between the O and the N, at (300, 286); a 2+ is wider there and goes below, between the bonds.
+    // between the O and the N, at (300, 286); the OH moves right to keep its bond floor, and the 2+ goes above
+    // the carbon, its ink still clear of the labels.
     const { page, molecule } = pageWith([
       { id: "a", element: "C", formalCharge: 2, markCharge: 2, x: 300, y: 300 },
       { id: "b", element: "C", formalCharge: 0, x: 300, y: 322 },
@@ -74,7 +75,7 @@ describe("a missing charge mark is drawn for the charge it shows", () => {
       { id: "ac", fromAtomId: "a", toAtomId: "c", order: "single" },
       { id: "ad", fromAtomId: "a", toAtomId: "d", order: "single" }
     ]);
-    expectRestoredAt(page, molecule, "a", { x: 314.7224318643355, y: 308.5 });
+    expectRestoredAt(page, molecule, "a", { x: 300, y: 284.5 });
   });
 
   it("an N- bonded to one carbon: the minus is placed for the HN the atom draws, clear of it, as at 08dede40", () => {
