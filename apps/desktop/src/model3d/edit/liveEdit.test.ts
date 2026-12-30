@@ -2570,6 +2570,81 @@ describe("a click on a bond of the model raises its order", () => {
     expect(t.live.state().held).toBe(false);
   }, 60_000);
 
+  /** A point on drawn atom `index` in direction `k` of eight, off its middle; `k` of -1: the middle. */
+  function beside(t: T, index: number, k: number) {
+    const { x, y, radius } = t.drawing.last()!.atoms.find(each => each.id === String(index))!;
+    for (const part of k < 0 ? [0] : [0.8, 0.65, 0.5, 0.45]) {
+      const spot = { x: x + part * radius * Math.cos(k * Math.PI / 4), y: y + part * radius * Math.sin(k * Math.PI / 4) };
+      const hit = t.host.hit(pointer(spot.x, spot.y));
+      if (hit?.atomId !== undefined && hit.bondId === undefined && hit.hydrogen === undefined) return spot;
+    }
+    throw new Error(`atom ${index} can't be hit in direction ${k}`);
+  }
+  /** The way hydrogen `h` lies from its atom in `shape`. */
+  function way({ drawn, hydrogens, hydrogenParents }: EditShape, h: number) {
+    const v = [0, 1, 2].map(axis => hydrogens[3 * h + axis]! - drawn[3 * hydrogenParents[h]! + axis]!);
+    return v.map(value => value / Math.hypot(...v));
+  }
+
+  it.each(["dragged", "let go", "queued"] as const)("never loses a press on the atom itself across an order edit: %s", async how => {
+    let lost = 0;
+    for (const k of [-1, 0, 1, 2, 3, 4, 5, 6, 7]) {
+      const t = await setup();
+      const open = gateOrders(t);
+      const old = t.host.atRest()!.shape;
+      const spot = beside(t, 0, k);
+      clickAt(t, bondSpot(t));
+      await settle();
+      // The hydrogen a click there takes, as the growth arrow points at it: a's and b's last ones go.
+      const click = (t.live as unknown as { editor: { clickOf(hit: unknown, at: unknown): { hydrogen?: number } } }).editor
+        .clickOf(t.host.hit(pointer(spot.x, spot.y)), pointer(spot.x, spot.y));
+      const chosen = click.hydrogen ?? defaultGrowPlace(t.host.atRest()!.molecule, old, "a")!;
+      const gone = [0, 1].map(end => old.hydrogenParents.lastIndexOf(end));
+      if (gone.includes(chosen)) lost += 1;
+      if (how === "queued") clickAt(t, spot);
+      else expect(t.live.press(pointer(spot.x, spot.y))).toBe("held");
+      open();
+      await until(t, () => orders(t) === 1);
+      t.w.sync();
+      t.time.frame();
+      if (how === "dragged") {
+        stub.moveAtom = goesBack;
+        t.live.move(pointer(spot.x + 40, spot.y + 30));
+        t.live.release(1, false, pointer(spot.x + 40, spot.y + 30));
+        await idle(t, 5);
+        expect(stub.moveCalls.map(call => call.atomId), `direction ${k}`).toEqual(["a"]);
+        continue;
+      }
+      if (how === "let go") t.live.release(1, false, pointer(spot.x, spot.y));
+      await until(t, () => adds(t) === 1);
+      const grow = stub.growCalls[0]!;
+      expect(grow.atomId).toBe("a");
+      const own = grow.shape.hydrogenParents.flatMap((parent, h) => parent === 0 ? [h] : []);
+      const near = (h: number) => way(grow.shape, h).reduce((sum, value, axis) => sum + value * way(old, chosen)[axis]!, 0);
+      // Where its hydrogen went: the one of a's that now lies nearest that way. Else the very same one; in the middle,
+      // the default one of the new shape.
+      expect(grow.place, `direction ${k}`).toBe(click.hydrogen === undefined ? defaultGrowPlace(grow.molecule, grow.shape, "a")
+        : gone.includes(chosen) ? [...own].sort((p, q) => near(q) - near(p))[0] : chosen - gone.filter(h => h < chosen).length);
+    }
+    expect(lost).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("says that an atom is full for a click on it that waited for the order which took its last hydrogen", async () => {
+    const molecule = chain(3);
+    molecule.bonds[0] = { ...molecule.bonds[0]!, order: "double" };
+    const t = await setup({ molecule });
+    const open = gateOrders(t);
+    const spot = beside(t, 1, 2);
+    clickAt(t, bondSpot(t));
+    await settle();
+    clickAt(t, spot);
+    open();
+    await until(t, () => orders(t) === 1);
+    t.w.sync();
+    await until(t, () => t.statuses.at(-1) === "Can't add a carbon: this atom already has all its bonds.");
+    expect(adds(t)).toBe(0);
+  }, 60_000);
+
   it("says under the model that a wedge elsewhere was taken out, with the shape's own note where there is one", async () => {
     for (const note of [undefined, "tight"] as const) {
       const t = await setup();
@@ -2577,7 +2652,7 @@ describe("a click on a bond of the model raises its order", () => {
       clickAt(t, bondSpot(t));
       await until(t, () => orders(t) === 1);
       expect(t.statuses.at(-1)).toBe(changedNote(note, true));
-      expect(t.statuses.at(-1)).toMatch(note ? /^Changed\. It is very tight there.* A wedge or hashed bond elsewhere was removed/ : /^Changed\. A wedge or hashed bond elsewhere was removed/);
+      expect(t.statuses.at(-1)).toMatch(note ? /^Changed\. It is very tight there.* Wedges or hashed bonds elsewhere/ : /^Changed\. Wedges or hashed bonds elsewhere/);
     }
   }, 60_000);
 
@@ -2962,6 +3037,38 @@ describe("a click means only what was on the screen", () => {
     t.w.sync();
     await idle(t);
     expect(stub.growCalls.map(call => [call.atomId, call.place])).toEqual([["a", 0]]);
+  }, 60_000);
+
+  it.each(["queued", "held"] as const)("keeps a click %s on an atom that a refused order's picture gave a new hydrogen", async how => {
+    const molecule = chain(3);
+    molecule.bonds[0] = { ...molecule.bonds[0]!, order: "triple" };
+    // a has one hydrogen before and three in the picture of the single bond, b none and two.
+    for (const [index, atomId] of [[0, "a"], [1, "b"]] as const) {
+      const t = await setup({ molecule });
+      const open = pictureOrders(refused);
+      clickAt(t, bondSpot(t));
+      await settle();
+      t.time.frame();
+      // A press on the atom itself, off its middle, the way a hydrogen that only the picture has lies.
+      const { x, y, radius } = t.drawing.last()!.atoms.find(each => each.id === String(index))!;
+      const at = Array.from({ length: 16 }, (_, k) => ({ x: x + 0.6 * radius * Math.cos(k * Math.PI / 8), y: y + 0.6 * radius * Math.sin(k * Math.PI / 8) }))
+        .find(spot => {
+          const hit = t.host.hit(pointer(spot.x, spot.y));
+          if (hit?.atomId !== atomId || hit.hydrogen !== undefined || hit.bondId !== undefined) return false;
+          const click = (t.live as unknown as { editor: { clickOf(hit: unknown, at: unknown): { hydrogen?: number } } }).editor.clickOf(hit, spot);
+          return (click.hydrogen ?? 0) >= 4;
+        })!;
+      expect(at).toBeDefined();
+      if (how === "queued") clickAt(t, at);
+      else expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      open();
+      await until(t, () => t.statuses.some(status => status.includes("refused for this test")));
+      if (how === "held") t.live.release(1, false, pointer(at.x, at.y));
+      if (atomId === "a") {
+        await until(t, () => adds(t) === 1);
+        expect(stub.growCalls.map(call => [call.atomId, call.place])).toEqual([["a", 0]]);
+      } else await until(t, () => t.statuses.at(-1) === "Can't add a carbon: this atom already has all its bonds.");
+    }
   }, 60_000);
 
   /** After a growth took `last[0]` of c's three: which of the two left in its picture is not the plain click's own. */
