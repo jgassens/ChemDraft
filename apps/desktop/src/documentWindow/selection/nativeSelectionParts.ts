@@ -490,6 +490,47 @@ export function rotateSelection90(
 }
 
 /**
+ * The first requested part that names nothing in `document`: its molecule is missing, or an atom or bond it names is gone.
+ * Checked on the parts as requested, before the lone-atom exception and before any fragment is dropped for being empty, so
+ * a stale part is never promoted to its molecule, never filtered away, and never widens what Flip or Copy As act on.
+ */
+export function unresolvedSelectionPart(
+  document: ChemDraftDocument,
+  parts: readonly NativeMoleculeSelectionPart[]
+): NativeMoleculeSelectionPart | undefined {
+  return parts.find((part) => {
+    const molecule = nativeMoleculeById(document, part.objectId);
+    if (!molecule) return true;
+    const atomIds = new Set(molecule.atoms.map((atom) => atom.id));
+    const bondIds = new Set(molecule.bonds.map((bond) => bond.id));
+    switch (part.kind) {
+      case "atom":
+        return !atomIds.has(part.atomId);
+      case "bond":
+        return !bondIds.has(part.bondId);
+      case "ring":
+        return part.atomIds.length === 0 || !part.atomIds.every((id) => atomIds.has(id));
+      case "rings":
+        return part.rings.length === 0 || !part.rings.every((ring) => ring.atomIds.length > 0 && ring.atomIds.every((id) => atomIds.has(id)));
+      case "parts":
+        return (part.atomIds.length === 0 && part.bondIds.length === 0) ||
+          !part.atomIds.every((id) => atomIds.has(id)) || !part.bondIds.every((id) => bondIds.has(id));
+    }
+  });
+}
+
+/** Why Flip or Copy As refuses a selection whose part names nothing (`unresolvedSelectionPart`), or undefined when every part resolves. */
+export function unresolvedSelectionPartRefusal(
+  document: ChemDraftDocument,
+  parts: readonly NativeMoleculeSelectionPart[],
+  action: "Flip" | "Copy As"
+): string | undefined {
+  return unresolvedSelectionPart(document, parts) === undefined
+    ? undefined
+    : `${action} refused: a selected part of a molecule is no longer in the drawing`;
+}
+
+/**
  * The fragments that are only part of their molecule, and the objects that go whole: the selected ones, and a molecule
  * whose every atom the parts cover.
  *
@@ -525,6 +566,8 @@ export function flipSelection(
   axis: DocumentFlipAxis
 ): ChemDraftDocument {
   if (parts.length === 0) return flipSelectedDocumentObjects(document, axis);
+  // A part that names nothing flips nothing, and never the molecule or the page in its place.
+  if (unresolvedSelectionPart(document, parts) !== undefined) return document;
   const { partial, wholeObjectIds } = partsAndWholes(document, parts);
   // The whole objects are named outright, resolved down to their members and never up to a group: the selection is neither
   // read nor rewritten.
@@ -602,6 +645,8 @@ export function copyAsSelectionDocument(
   parts: readonly NativeMoleculeSelectionPart[]
 ): CopyAsSelectionScope {
   if (parts.length === 0) return { document, warnings: [] };
+  const unresolved = unresolvedSelectionPartRefusal(document, parts, "Copy As");
+  if (unresolved !== undefined) return { warnings: [], refusal: unresolved };
   const { partial, wholeObjectIds } = partsAndWholes(document, parts);
   const pageId = document.pages[0]!.id;
   const page = document.pages[0]!;

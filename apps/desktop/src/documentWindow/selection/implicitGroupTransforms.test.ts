@@ -136,6 +136,20 @@ describe.each(["group", "group and molecule"] as const)("one selected atom of a 
   });
 });
 
+describe("one selected atom of a molecule that is in no group, beside a note that is not selected", () => {
+  it.each(["horizontal", "vertical"] as const)("Flip %s mirrors the whole molecule, and not the note beside it", axis => {
+    const base = insertNativeTextObject(metalLigand.build(), { x: 420, y: 400 }, "note");
+    const note = objectsOf(base).find(object => object.type === "text")!;
+    const document = selectDocumentObjects(base, base.pages[0]!.id, ["m1"]);
+    const flipped = flipSelection(document, [lone], axis);
+    expect(flipped).not.toBe(document);
+    // Every atom off the axis of the whole molecule's bounds moves, the metal and the chloride included.
+    expect(atomsAt(flipped, staying)).not.toEqual(atomsAt(document, staying));
+    expect(atomsAt(flipped, allAtoms)).not.toEqual(atomsAt(document, allAtoms));
+    expect(objectById(flipped, note.id)).toEqual(objectById(document, note.id));
+  });
+});
+
 describe("one selected atom beside another object selected on its own", () => {
   /** The ligand molecule, and a second molecule m2 selected whole beside a click on an atom of m1. */
   function withSecondMolecule() {

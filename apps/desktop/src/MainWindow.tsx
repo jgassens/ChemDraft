@@ -1333,7 +1333,7 @@ import {
   nativeMoleculeSelectionDragIntent, nativeMoleculeSelectionHasVisibleTargets, nativeSelectionColorTarget,
   nativeSelectionContextContainsHit, nativeSelectionFromHit, nativeSelectionRenderKey, nativeSelectionWithHitToggled,
   nativeTransformableSelectionPart, nativeWarningSuppressionScopeForSelection, pruneNativeMoleculePart,
-  companionPartDragTargets, copyAsSelectionDocument, partScopedSelection, partDragCompanions, selectionClipboardContents, selectionDeleteTargets, flipSelection, moleculeIdsFlippedWhole, nativeSelectionCoveredAtomIds, nativeTransformTarget, rotateSelection90
+  companionPartDragTargets, copyAsSelectionDocument, partScopedSelection, partDragCompanions, selectionClipboardContents, selectionDeleteTargets, flipSelection, moleculeIdsFlippedWhole, nativeSelectionCoveredAtomIds, nativeTransformTarget, rotateSelection90, unresolvedSelectionPartRefusal
 } from "./documentWindow/selection/nativeSelectionParts";
 import {
   activeNativeTargetShortcutCommand, hoveredNativeTargetShortcutCommand, nativeDeleteTargetFromSelectionPart,
@@ -14564,6 +14564,12 @@ export function MainWindow({
           // Only a molecule flipped whole is exempt from the stereo read-back: a part mirrored alone can land exactly
           // where the whole molecule's mirror image would (its pivot on the axis) and still invert a centre.
           const parts = commandSelectionParts();
+          // A part that names nothing is refused outright: never promoted to its molecule or dropped from the selection.
+          const unresolved = unresolvedSelectionPartRefusal(documentRef.current, parts, "Flip");
+          if (unresolved !== undefined) {
+            setStatus(unresolved);
+            return;
+          }
           const wholes = moleculeIdsFlippedWhole(documentRef.current, parts);
           commitSelectionTransform(current => flipSelection(current, parts, axis),
             "No selected object", "mirror", (operation, marks) => flipChemistry(operation, marks, wholes));
@@ -17621,7 +17627,7 @@ export function MainWindow({
     setProjectedPlaneTiltReadout(undefined);
     setStatus("3D rotate canceled");
     return true;
-  }, [clearProjectedPlaneTiltDrag, replacePresentDocument, setSelectedNativeMoleculePart]);
+  }, [clearProjectedPlaneTiltDrag, replacePresentDocument]);
 
   // Ends the held gesture whose ref holds `pointerId` as its own cancel route ends it, restoring its start
   // document with no Undo step. The lost-capture guard below and the one-gesture press gate (the next press

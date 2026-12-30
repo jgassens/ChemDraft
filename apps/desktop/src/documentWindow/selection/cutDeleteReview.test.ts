@@ -5,8 +5,14 @@ import { applyPatches, type ChemDraftDocument, type MoleculeObject } from "@chem
 import {
   deleteDocumentSelection, groupSelectedDocumentObjects, insertNativeSingleBondMolecule, insertNativeTextObject, selectDocumentObjects
 } from "../../documentWorkflow";
-import { metalLigand } from "../../pointerGrid/drawings";
-import { clipboardScopedSelection, selectionClipboardContents, selectionDeleteTargets } from "./nativeSelectionParts";
+import {
+  copyAsMolfile, copyAsScopeMolecules
+} from "../../documentWorkflow";
+import { metalLigand, stereoBonds } from "../../pointerGrid/drawings";
+import {
+  clipboardScopedSelection, copyAsSelectionDocument, flipSelection, selectionClipboardContents, selectionDeleteTargets,
+  unresolvedSelectionPartRefusal
+} from "./nativeSelectionParts";
 
 const objectsOf = (document: ChemDraftDocument) => document.pages[0]!.objects;
 const moleculeOf = (document: ChemDraftDocument, id = "m1") =>
@@ -131,5 +137,94 @@ describe("the one stereo warning of a part taken from a molecule", () => {
     const after = deleteDocumentSelection(before, targets).document;
     expect(after).not.toBe(before);
     expect(selectionClipboardContents(before, parts, "cut")!.warnings).toHaveLength(1);
+  });
+});
+
+describe("molfile bond stereo stored with a molecule triggers the fragment warning (round 8)", () => {
+  // The part holds a3, a4 and a5 (two bonds of the chain), a real part of the seven-atom molecule; the wedge and hash are elsewhere.
+  const parts = [{ objectId: "m1", kind: "bond" as const, bondId: "b3" }, { objectId: "m1", kind: "bond" as const, bondId: "b4" }];
+
+  /** The stereo-bonds molecule with ChemDraft's own `flavor` molfile as its stored source and no stereo records at all. */
+  function storedMolfile(flavor: "v2000" | "v3000", bondStyles: "kept" | "plain"): { document: ChemDraftDocument; text: string } {
+    const base = stereoBonds.build();
+    const drawn = moleculeOf(base);
+    const plain: MoleculeObject = { ...drawn, bonds: drawn.bonds.map(bond => ({ ...bond, display: undefined })) };
+    const written = copyAsMolfile(bondStyles === "kept" ? base : applyPatches(base, [{ op: "updateObject", objectId: "m1", changes: plain }]), flavor)!;
+    const changes: MoleculeObject = {
+      ...drawn,
+      chemistry: { formula: "C7H12", isotopeLabels: [], stereochemistry: [], warnings: [] },
+      structureFormat: flavor === "v2000" ? "molfile-v2000" : "molfile-v3000",
+      structure: written
+    };
+    const document = selectDocumentObjects(applyPatches(base, [{ op: "updateObject", objectId: "m1", changes }]), base.pages[0]!.id, []);
+    return { document, text: written };
+  }
+
+  it.each(["v2000", "v3000"] as const)("a %s molfile with a wedge and a hash: Copy and Cut each warn once", flavor => {
+    const { document, text } = storedMolfile(flavor, "kept");
+    // The writer's own output carries the bond stereo this test is about.
+    expect(flavor === "v2000" ? /^ *\d+ +\d+ +1 +[16] +0 +0 +0$/m.test(text) : /CFG=[13]/.test(text)).toBe(true);
+    for (const mode of ["copy", "cut"] as const) {
+      expect(selectionClipboardContents(document, parts, mode)!.warnings).toHaveLength(1);
+    }
+    expect(copyAsSelectionDocument(document, parts).warnings).toHaveLength(1);
+  });
+
+  it.each(["v2000", "v3000"] as const)("a %s molfile with plain bonds only says nothing", flavor => {
+    const { document, text } = storedMolfile(flavor, "plain");
+    expect(/CFG=[1-9]/.test(text)).toBe(false);
+    expect(selectionClipboardContents(document, parts, "copy")!.warnings ?? []).toEqual([]);
+    expect(copyAsSelectionDocument(document, parts).warnings).toEqual([]);
+  });
+
+  it.each(["v2000", "v3000"] as const)("a %s molfile, the whole molecule selected: nothing is left behind, so nothing is said", flavor => {
+    const { document } = storedMolfile(flavor, "kept");
+    const every = moleculeOf(document).bonds.map(bond => ({ objectId: "m1", kind: "bond" as const, bondId: bond.id }));
+    expect(selectionClipboardContents(document, every, "copy")!.warnings ?? []).toEqual([]);
+  });
+});
+
+describe("a part that names nothing refuses Copy As and Flip, and widens to nothing (round 8)", () => {
+  /** The metal-ligand molecule m1, and a text note selected on its own beside the stale part. */
+  function withSelectedNote() {
+    const base = insertNativeTextObject(metalLigand.build(), { x: 420, y: 400 }, "note");
+    const note = objectsOf(base).find(object => object.type === "text")!;
+    return { document: selectDocumentObjects(base, base.pages[0]!.id, [note.id]), noteId: note.id };
+  }
+  const stale = [
+    ["a lone atom that is gone", { objectId: "m1", kind: "atom" as const, atomId: "gone" }],
+    ["a lone atom of a molecule that is missing", { objectId: "missing", kind: "atom" as const, atomId: "c1" }],
+    ["a bond that is gone", { objectId: "m1", kind: "bond" as const, bondId: "gone" }],
+    ["a fragment that names no atom or bond", { objectId: "m1", kind: "parts" as const, atomIds: [], bondIds: [] }]
+  ] as const;
+
+  it.each(stale)("Copy As refuses %s, with a note selected beside it, and never reads the page", (_name, part) => {
+    const { document } = withSelectedNote();
+    const scope = copyAsSelectionDocument(document, [part]);
+    expect(scope.document).toBeUndefined();
+    expect(scope.refusal).toMatch(/^Copy As refused: .*no longer in the drawing/);
+    // The refusal is what keeps a caller from `copyAsScopeMolecules`, which falls back to every molecule on the page.
+    expect(copyAsScopeMolecules(document).length).toBeGreaterThan(0);
+  });
+
+  it.each(stale)("Flip refuses %s: nothing flips, the note and the molecule stay", (_name, part) => {
+    const { document } = withSelectedNote();
+    for (const axis of ["horizontal", "vertical"] as const) expect(flipSelection(document, [part], axis)).toBe(document);
+    expect(unresolvedSelectionPartRefusal(document, [part], "Flip")).toMatch(/^Flip refused: /);
+  });
+
+  it("one stale part among resolving ones refuses the whole request", () => {
+    const { document } = withSelectedNote();
+    const good = { objectId: "m1", kind: "atom" as const, atomId: "c1" };
+    const bad = { objectId: "m1", kind: "atom" as const, atomId: "gone" };
+    expect(copyAsSelectionDocument(document, [good, bad]).refusal).toBeDefined();
+    expect(flipSelection(document, [good, bad], "horizontal")).toBe(document);
+  });
+
+  it("parts that resolve are not refused", () => {
+    const { document } = withSelectedNote();
+    const good = { objectId: "m1", kind: "atom" as const, atomId: "c1" };
+    expect(unresolvedSelectionPartRefusal(document, [good], "Copy As")).toBeUndefined();
+    expect(copyAsSelectionDocument(document, [good]).refusal).toBeUndefined();
   });
 });

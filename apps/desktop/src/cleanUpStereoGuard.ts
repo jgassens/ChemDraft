@@ -3,6 +3,7 @@ import {
   expandNativeMoleculeLabelGroups, moleculeBeforeTilt, moleculeSmiles, nativeElementFromAtomLabel, nativeMoleculeUnspellableLabels,
   nativeSingleBondGraphMetadata, nativeSingleHeavyElementLabelValence, smilesStereoElementCounts, type ComputeStructureIdentifiers
 } from "@chemdraft/document-workflow-core";
+import { readMolfilePasteTable } from "@chemdraft/clipboard-adapter";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { errorStatusText, isTransientEngineFailure, withoutRawEngineWording } from "./engineFailureStatus";
 
@@ -330,8 +331,22 @@ function molfileSourceMayCarryStereo(molecule: MoleculeObject): boolean {
 }
 
 /**
+ * Whether the molfile stored with a molecule marks a bond as stereo: a V2000 bond stereo code (wedge, hash, either) or a V3000
+ * bond CFG. Read with the clipboard adapter's molfile reader, which exposes these codes; nothing here parses a molfile.
+ */
+function molfileBondStereo(molecule: MoleculeObject): boolean {
+  if (molecule.structureFormat !== "molfile-v2000" && molecule.structureFormat !== "molfile-v3000") return false;
+  try {
+    return readMolfilePasteTable(molecule.structure, molecule.structureFormat).bonds.some(bond => bond.stereoCode !== 0);
+  } catch {
+    // A source that cannot be read cannot be shown to hold no stereo.
+    return true;
+  }
+}
+
+/**
  * Whether the source stored with a molecule (its SMILES or molfile, whatever the format) says anything of stereo: a
- * tetrahedral tag or a directed double bond in a SMILES, atom parity or enhanced stereo in a molfile. Only the stored
+ * tetrahedral tag or a directed double bond in a SMILES, atom parity, enhanced stereo or bond stereo in a molfile. Only the stored
  * source is read: neither the drawing nor the file records kept beside it (`compatibility.unknown`).
  */
 export function storedSourceMayCarryStereo(molecule: MoleculeObject): boolean {
@@ -339,7 +354,7 @@ export function storedSourceMayCarryStereo(molecule: MoleculeObject): boolean {
     const counts = smilesStereoElementCounts(molecule.structure);
     return counts.tetrahedral + counts.doubleBonds > 0;
   }
-  return molfileSourceMayCarryStereo(molecule);
+  return molfileSourceMayCarryStereo(molecule) || molfileBondStereo(molecule);
 }
 
 /** Stereo evidence in the drawn model, including annotations retained from imports. */
