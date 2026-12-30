@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { readFileSync } from "node:fs";
+import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyAnalysisRun } from "@chemdraft/analysis-core";
 import { sourceInterpretation } from "@chemdraft/rdkit-adapter/constants";
@@ -154,7 +154,7 @@ describe("the notice that a group's hidden structure was removed", () => {
   });
 
   it("is told by every hydrogen-bond drawing path through the notice path, never by a plain status write", () => {
-    const text = readFileSync("apps/desktop/src/MainWindow.tsx", "utf8");
+    const text = readMainWindowSources();
     expect(text).not.toMatch(/setStatus\(\s*nativeDrawnBondStatus/);
     for (const use of text.matchAll(/nativeDrawnBondStatus\(/g)) {
       const before = text.slice(Math.max(0, use.index! - 900), use.index!);
