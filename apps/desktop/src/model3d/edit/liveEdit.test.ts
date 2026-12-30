@@ -91,8 +91,8 @@ const stub = vi.hoisted(() => ({
     return { status: "changed", molecule, shape, resting: true, settleOn: false, times: {}, gone, declared, ...(options.note ? { note: options.note } : {}) };
   },
   /**
-   * The next order of the bond (single, double, triple, single), its two ends' hydrogens with it: one less at each for
-   * a line more (the last of each), two more at each, after the others, for a triple bond made single. `moved`: drawn
+   * The next order of the bond (single, double, triple, single), or the one asked, its two ends' hydrogens with it: one
+   * less at each for a line more (the last of each), one more at each, after the others, for a line less. `moved`: drawn
    * atoms (and their hydrogens) the start shape moves by `by` Å. The declared change names the order for the mocked check.
    */
   raise(input: SetBondOrderInput, options: { settleOn?: boolean; moved?: readonly number[]; by?: readonly number[] } = {}): SetBondOrderResult {
@@ -102,11 +102,13 @@ const stub = vi.hoisted(() => ({
     const molecule = { ...input.molecule, bonds: input.molecule.bonds.map(each => each.id === bond.id ? { ...each, order } : each) };
     const ends = [bond.fromAtomId, bond.toAtomId].map(id => input.molecule.atoms.findIndex(atom => atom.id === id));
     const { drawn, hydrogens, hydrogenParents } = input.shape;
-    const gone = order === "single" ? [] : ends.map(end => hydrogenParents.lastIndexOf(end));
+    const LINES: Record<string, number> = { single: 1, double: 2, triple: 3 };
+    const more = LINES[order]! - LINES[bond.order]!;
+    const gone = ends.flatMap(end => hydrogenParents.flatMap((parent, h) => parent === end ? [h] : []).slice(more > 0 ? -more : Infinity));
     const kept = hydrogenParents.flatMap((_, h) => gone.includes(h) ? [] : [h]);
     const by = (parent: number, axis: number) => options.moved?.includes(parent) ? options.by![axis]! : 0;
     const shifted = drawn.map((value, i) => value + by(Math.floor(i / 3), i % 3));
-    const added = order !== "single" ? [] : ends.flatMap(end => [end, end]);
+    const added = ends.flatMap(end => Array<number>(Math.max(0, -more)).fill(end));
     const parents = [...kept.map(h => hydrogenParents[h]!), ...added];
     const places = [
       ...kept.map(h => [0, 1, 2].map(axis => hydrogens[3 * h + axis]! + by(hydrogenParents[h]!, axis))),
@@ -3662,6 +3664,8 @@ describe("element and number keys on the model", () => {
   const ONE = "atom.addSingleBondToHoveredAtom";
   const orderKey = (order: BondOrderValue) => `bond.setHoveredBondOrder.${order}`;
   const elements = (t: T) => t.w.molecule().atoms.map(each => each.element).join("");
+  /** The Undo steps after the one that showed the model. */
+  const steps = (t: T) => t.w.labels.slice(1);
 
   /** The pointer onto drawn record atom `index`, and a key's command there. */
   function key(t: T, index: number, commandId: string) {
@@ -3681,7 +3685,7 @@ describe("element and number keys on the model", () => {
   }
   /** The edit is stored, and the page has drawn it. */
   async function stored(t: T, count: number) {
-    await until(t, () => t.w.labels.length >= count);
+    await until(t, () => steps(t).length >= count);
     t.w.sync();
     await idle(t, 5);
   }
@@ -3704,7 +3708,7 @@ describe("element and number keys on the model", () => {
     const before = t.w.doc;
     key(t, 2, element("N"));
     await stored(t, 1);
-    expect(t.w.labels).toEqual([CHANGE]);
+    expect(steps(t)).toEqual([CHANGE]);
     expect(elements(t)).toBe("CCN");
     expect(t.statuses.at(-1)).toBe("C3 is nitrogen now");
     expect(stub.changeCalls).toHaveLength(1);
@@ -3740,7 +3744,7 @@ describe("element and number keys on the model", () => {
     key(t, 1, element("N"));
     await idle(t);
     expect(t.statuses.at(-1)).toBe("Can't change C2 to nitrogen: refused for this test.");
-    expect(t.w.labels).toEqual([]);
+    expect(steps(t)).toEqual([]);
     expect(stub.changeCalls).toHaveLength(1);
     // And the editor is ready again.
     stub.changeElement = undefined;
@@ -3752,12 +3756,12 @@ describe("element and number keys on the model", () => {
   it("adds the element on the atom where the plan says so, as one step, in the place a click takes", async () => {
     const clicked = await setup();
     click(clicked, 1);
-    await until(clicked, () => clicked.w.labels.length === 1);
+    await until(clicked, () => steps(clicked).length === 1);
     const place = stub.growCalls[0]!.place;
     const t = await setup();
     key(t, 1, element("F"));
     await stored(t, 1);
-    expect(t.w.labels).toEqual([NEW]);
+    expect(steps(t)).toEqual([NEW]);
     expect(elements(t)).toBe("CCCF");
     expect(bondTo(t)).toEqual([t.w.molecule().atoms[3]!.id, "b"]);
     expect(stub.growCalls[0]).toMatchObject({ atomId: "b", element: "F", place });
@@ -3785,7 +3789,8 @@ describe("element and number keys on the model", () => {
     t.live.hoverAt(pointer(shown.x, shown.y));
     expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "c" });
     t.live.editCommand(element("O"));
-    await stored(t, 1);
+    // Showing the hydrogens was the first step.
+    await stored(t, 2);
     expect(stub.planCalls[0]).toMatchObject({ atomId: "c", element: "O", onHydrogen: true });
     expect(stub.growCalls[0]).toMatchObject({ atomId: "c", element: "O", place });
     expect(t.statuses.at(-1)).toBe("Oxygen added to C3");
@@ -3794,7 +3799,7 @@ describe("element and number keys on the model", () => {
     // The new oxygen stands where the pointer is; the next key still means the carbon.
     expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "c" });
     t.live.editCommand(element("N"));
-    await stored(t, 2);
+    await stored(t, 3);
     expect(stub.changeCalls.map(call => call.atomId)).toEqual(["c"]);
     expect(elements(t)).toBe("CCNO");
     // Moved away and back: the pointer is read anew.
@@ -3806,7 +3811,7 @@ describe("element and number keys on the model", () => {
   it("does on 1 exactly what a click there does, and twice does it twice", async () => {
     const clicked = await setup();
     click(clicked, 0);
-    await until(clicked, () => clicked.w.labels.length === 1);
+    await until(clicked, () => steps(clicked).length === 1);
     const t = await setup();
     const at = atom(t, 0);
     t.live.hoverAt(pointer(at.x + 1, at.y));
@@ -3821,7 +3826,7 @@ describe("element and number keys on the model", () => {
     expect(t.w.molecule().bonds).toEqual(theirs.bonds);
     await until(t, () => adds(t) === 2);
     t.w.sync();
-    expect(t.w.labels).toEqual([ADD, ADD]);
+    expect(steps(t)).toEqual([ADD, ADD]);
     expect(t.w.molecule().atoms).toHaveLength(5);
     expect(t.w.molecule().bonds.filter(bond => bond.fromAtomId === "a" || bond.toAtomId === "a")).toHaveLength(3);
   }, 60_000);
@@ -3894,7 +3899,7 @@ describe("element and number keys on the model", () => {
     t.live.release(1);
     await idle(t, 5);
     expect(stub.planCalls).toHaveLength(0);
-    expect(t.w.labels).toEqual([]);
+    expect(steps(t)).toEqual([]);
     // Another tool: nothing of the model takes keys.
     t.live.hoverAt(pointer(at.x, at.y));
     t.live.setEditor(undefined);
@@ -3913,16 +3918,16 @@ describe("element and number keys on the model", () => {
     t.time.frame();
     key(t, 3, element("O"));
     await idle(t, 5);
-    expect(t.w.labels).toEqual([]);
+    expect(steps(t)).toEqual([]);
     expect(stub.planCalls).toHaveLength(0);
     gate.open();
     await until(t, () => adds(t) === 1);
     const carbon = t.w.molecule().atoms[3]!.id;
     t.w.sync();
-    await until(t, () => t.w.labels.length === 2);
+    await until(t, () => steps(t).length === 2);
     t.w.sync();
     expect(stub.changeCalls[0]!.atomId).toBe(carbon);
-    expect(t.w.labels).toEqual([ADD, CHANGE]);
+    expect(steps(t)).toEqual([ADD, CHANGE]);
     expect(elements(t)).toBe("CCCO");
     expect(t.statuses.at(-1)).toBe("C4 is oxygen now");
   }, 60_000);
@@ -3943,7 +3948,7 @@ describe("element and number keys on the model", () => {
     await stored(t, 2);
     await idle(t);
     expect(stub.planCalls.map(call => [call.element, call.was])).toEqual([["N", "C"], ["C", "N"], ["C", "C"]]);
-    expect(t.w.labels).toEqual([CHANGE, CHANGE]);
+    expect(steps(t)).toEqual([CHANGE, CHANGE]);
     expect(elements(t)).toBe("CCC");
     expect(t.statuses.at(-1)).toBe("C1 is carbon already");
   }, 60_000);
@@ -3987,7 +3992,7 @@ describe("element and number keys on the model", () => {
     await stored(t, 1);
     await idle(t);
     expect(stub.changeCalls.map(call => call.atomId)).toEqual(["a"]);
-    expect(t.w.labels).toEqual([CHANGE]);
+    expect(steps(t)).toEqual([CHANGE]);
     expect(elements(t)).toBe("NCC");
   }, 60_000);
 
@@ -4038,11 +4043,22 @@ describe("element and number keys on the model", () => {
     t.live.hoverAt(pointer(atom(t, 2).x, atom(t, 2).y));
     t.live.hoverAt(pointer(last.x, last.y));
     t.live.editCommand(element("N"));
+    // And one on the atom itself, toward that hydrogen: the atom is what it named.
+    const a = t.drawing.last()!.atoms.find(each => each.id === "0")!;
+    const far = Math.hypot(last.x - a.x, last.y - a.y);
+    const toward = pointer(a.x + 0.8 * a.radius * (last.x - a.x) / far, a.y + 0.8 * a.radius * (last.y - a.y) / far);
+    t.live.hoverAt(pointer(atom(t, 2).x, atom(t, 2).y));
+    t.live.hoverAt(toward);
+    expect(t.host.hit(toward)).toMatchObject({ atomId: "a" });
+    expect(t.host.hit(toward)!.hydrogen).toBeUndefined();
+    t.live.editCommand(element("S"));
     open();
-    await stored(t, 1);
+    await stored(t, 2);
+    await stored(t, 3);
     await idle(t);
-    expect(stub.planCalls).toHaveLength(1);
-    expect(t.w.labels).toEqual([CHANGE]);
-    expect(elements(t)).toBe("OCC");
+    expect(stub.planCalls.map(call => call.element)).toEqual(["O", "S"]);
+    // Showing the hydrogens was a step of its own.
+    expect(steps(t)).toEqual(["Change 3D hydrogens", CHANGE, CHANGE]);
+    expect(elements(t)).toBe("SCC");
   }, 60_000);
 });

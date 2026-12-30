@@ -1027,14 +1027,16 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
       // A second molecule whose first atom is right under the model's.
       const other: MoleculeObject = { ...chain(2), id: "other", x: at.x, y: at.y - 15,
         atoms: chain(2).atoms.map(each => ({ ...each, x: at.x + each.x - 100, y: at.y + each.y - 100 })) };
+      const model = object();
       await act(async () => root.unmount());
       root = createRoot(container);
-      const both = { ...initial, pages: [{ ...initial.pages[0]!, objects: [other, object()] }] };
+      const both = { ...initial, pages: [{ ...initial.pages[0]!, objects: [other, model] }] };
       await mount(both);
       await menuCommand("tool.bond");
       await act(async () => { frames(); await settle(); });
       const theirs = () => JSON.stringify(snapshot().pages[0]!.objects.find(candidate => candidate.id === "other"));
       const behind = theirs();
+      expect(Math.hypot(other.atoms[0]!.x - atom(0).x, other.atoms[0]!.y - atom(0).y)).toBeLessThan(20);
       await point(atom(0));
       await press("o");
       await until(() => elements() === "OCC");
@@ -1057,6 +1059,8 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
       await press("1");
       await until(() => order() === "single");
       expect(atomCount()).toBe(3);
+      // Off the bond: its hover words would replace what Undo says.
+      await point({ x: 5, y: 5 });
       expect(await undoLabel()).toContain("Change bond order in 3D");
       expect(order()).toBe("triple");
     });
