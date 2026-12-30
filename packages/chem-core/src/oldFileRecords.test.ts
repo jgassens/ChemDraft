@@ -3,8 +3,8 @@ import { exportDocumentToCdxml, importCdx, openChemDraftPayload } from "@chemdra
 import { cdxElementFromOrderedTree, writeCdx } from "../../cdx-compat/src/cdxBinary";
 import { parseCdxml } from "../../cdx-compat/src/cdxmlXml";
 import {
-  NativeDocumentReadError, applyPatch, applyPatches, createEmptyDocument, readDocument, serializeDocument, serializeDocumentWithWarnings,
-  withoutDeletedPartRecords, type ChemDraftDocument, type DocumentPatch, type MoleculeAtom, type MoleculeObject
+  NativeDocumentReadError, applyPatch, applyPatches, createEmptyDocument, moleculeToMolfileV3000, readDocument, serializeDocument,
+  serializeDocumentWithWarnings, withoutDeletedPartRecords, type ChemDraftDocument, type DocumentPatch, type MoleculeAtom, type MoleculeObject
 } from "./index";
 
 /**
@@ -245,12 +245,15 @@ describe("5. a newer version's preserved field survives an opening and a save", 
     expect(read.warnings.map(({ code }) => code)).toEqual(["NATIVE_UNKNOWN_FIELD_PRESERVED"]);
   });
 
-  it("and a dropped group whose stored structure held chemistry is named", () => {
+  it("and a dead group whose stored structure may hold chemistry stays, and is named", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const read = readDocument(file({ expandedStructureFormat: "smiles", expandedStructure: "[13CH3]O" }));
     expect(read.warnings).toContainEqual(expect.objectContaining({ code: "NATIVE_DELETED_PART_RECORDS_RETIRED",
-      message: expect.stringContaining('the structure stored for group "G1" (an isotope)') }));
-    expect(JSON.parse(serializeDocument(read.document)).pages[0].objects[0].superatoms[0].futureNote).toBe("kept");
+      message: expect.stringContaining('the structure stored for group "G1"') }));
+    const saved = JSON.parse(serializeDocument(read.document)).pages[0].objects[0].superatoms;
+    expect(saved[0]).toEqual({ label: "G1", atomIds: ["dead"], expandedStructureFormat: "smiles", expandedStructure: "[13CH3]O",
+      attachmentPoints: [], warnings: [] });
+    expect(saved[1].futureNote).toBe("kept");
   });
 });
 
@@ -291,10 +294,18 @@ describe("a group that lost its atoms is reported as holding what it still holds
   });
 
   it("a group cleaned after losing an atom keeps only its label", () => {
-    const lost = withoutDeletedPartRecords(molecule({ ...withoutC, superatoms: [{ label: "OMe", atomIds: ["b", "c"], expandedStructure: "OC",
-      expandedStructureFormat: "smiles", attachmentPoints: [], warnings: [] }] })).superatoms[0]!;
+    const hidden = moleculeToMolfileV3000(molecule(), { kekuleBondOrders: new Map() }).contents;
+    const lost = withoutDeletedPartRecords(molecule({ ...withoutC, superatoms: [{ label: "OMe", atomIds: ["b", "c"], expandedStructure: hidden,
+      expandedStructureFormat: "molfile-v3000", attachmentPoints: [], warnings: [] }] })).superatoms[0]!;
     expect(lost.atomIds).toEqual(["b", "gone"]);
     expect(warningsOf(lost)).toEqual([expect.stringMatching(/The label remains in the native document\.$/)]);
+  });
+
+  it("a group kept because of what its structure may hold still holds its source data", () => {
+    const group = { label: "OMe", atomIds: ["b", "c"], expandedStructure: "OC", expandedStructureFormat: "smiles" as const, attachmentPoints: [], warnings: [] };
+    const kept = withoutDeletedPartRecords(molecule({ ...withoutC, superatoms: [group] })).superatoms[0]!;
+    expect(kept).toEqual(group);
+    expect(warningsOf(kept)).toEqual([expect.stringMatching(/The label and source data remain in the native document\.$/)]);
   });
 
   it("a group naming an atom that is gone, never cleaned, still holds its source data", () => {

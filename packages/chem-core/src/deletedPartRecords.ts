@@ -1,5 +1,5 @@
 import { canonicalJson, isNativeRecord, ownNativeValue, type NativeArrayEdit } from "./nativeCompatibilityState";
-import { storedStructureChemistry, storedStructuresChemistry } from "./storedStructureChemistry";
+import { storedSourceVerdict, storedStructureVerdict, type StoredStructureVerdict } from "./storedStructureChemistry";
 import type { MoleculeObject } from "./schemas";
 
 /**
@@ -40,6 +40,9 @@ import type { MoleculeObject } from "./schemas";
  *   whole, by position or as text;
  * - what a label means: typing over a group's label keeps the group's records. Reading a label is the label grammar's
  *   job, never this module's (AGENTS.md section 8);
+ * - the hidden structure of a group, and the source node an opened file kept for one, unless it is positively recognized
+ *   as a form ChemDraft writes that holds no chemistry (`storedStructureChemistry.ts`). Otherwise the record stays
+ *   exactly as it was, dead atom ids included (they are reserved), and a collecting caller is told it was kept;
  * - references from other objects: they live on those objects. Electron marks, a page's bond crossings and bracket
  *   membership follow their own rules (`electronMarkReferences.ts`, `moleculeBondIdentityIsStable` in `patches.ts`,
  *   `repeatUnitMembership.ts`).
@@ -51,8 +54,8 @@ import type { MoleculeObject } from "./schemas";
  * group, the groups), it reports how (`PartRecordCleaning.edits`), so what a newer version's file keeps for the elements
  * that stay follows them.
  *
- * What a retired record held is read (`storedStructureChemistry`) only for a caller that collects the retired records:
- * the warning an opened file gives. An edit reads no stored structure.
+ * A stored structure is read only for a record whose atoms are gone, by an edit and an opened file alike, since what it
+ * holds decides whether it stays. Only an opened file's caller is told which records stayed or held chemistry.
  */
 
 /** The chemistry a retired record held, for the warning an opened file gives; absent for one that held none. */
@@ -167,7 +170,10 @@ function goneMarker(atoms: ReadonlySet<string>): string {
   return marker;
 }
 
-/** A record that was retired, for the warnings an opened file gives. */
+/** What a kept record is said to hold when nothing in it is known by name. */
+const UNCHECKED = "content ChemDraft cannot check";
+
+/** A record that was retired, or one kept with a warning, for the warnings an opened file gives. */
 export interface RetiredPartRecord {
   /** Where it was kept: a key of `compatibility.unknown` or `style`, or "superatoms", "rGroups", "labelBondSide",
    * "labelEnds", "chemistry.stereochemistry". */
@@ -177,12 +183,14 @@ export interface RetiredPartRecord {
   part: string;
   /** The chemistry it held (an isotope, a charge, a radical, stereo, an R-group, a query, a reaction role, a bond order). */
   chemistry?: string;
+  /** It was not retired: it names atoms that are gone, and was kept as it was because it may hold chemistry. */
+  kept?: true;
 }
 
 export interface PartRecordCleaning {
   /**
-   * Collects every record retired, with the chemistry each held. A caller that passes none is not told, and no stored
-   * structure is read for what it states (`storedStructureChemistry`): an edit pays nothing for a warning it never gives.
+   * Collects every record retired, with the chemistry each held, and every record of a dead part that was kept because of
+   * what it may hold (`kept`).
    */
   retired?: RetiredPartRecord[];
   /**
@@ -201,7 +209,9 @@ export interface PartRecordCleaning {
 
 /**
  * The molecule without the records of kinds ChemDraft writes that name an atom or bond it does not have. Returns the
- * same molecule when there is nothing to retire. Linear in the size of the molecule and its records.
+ * same molecule when there is nothing to retire; for a caller that collects, a copy of it when there is only a kept record
+ * to report, so that such a caller never mistakes the report for nothing. Linear in the size of the molecule and its
+ * records.
  */
 export function withoutDeletedPartRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning = {}): MoleculeObject {
   return keepingRecords(molecule, cleaning);
@@ -243,14 +253,18 @@ const positions = (kept: readonly boolean[]): (number | undefined)[] => {
 
 function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning): MoleculeObject {
   const atoms = new Set((molecule.atoms ?? []).map(({ id }) => id)), bonds = new Set((molecule.bonds ?? []).map(({ id }) => id));
-  // Counted always; described only for a caller that collects them (an opened file's warnings), and the chemistry a
-  // retired record held is read only for such a caller.
+  // Counted always; described only for a caller that collects them (an opened file's warnings).
   let retired = 0;
-  const retire = (record: string, kind: RetiredPartRecord["kind"], part: string, chemistry?: string | (() => string | undefined)) => {
+  const retire = (record: string, kind: RetiredPartRecord["kind"], part: string, chemistry?: string) => {
     retired += 1;
+    cleaning.retired?.push({ record, kind, part, ...(chemistry ? { chemistry } : {}) });
+  };
+  /** A record of a dead part that stays as it is: nothing changes, and a collecting caller is told. */
+  let reported = false;
+  const keep = (record: string, kind: RetiredPartRecord["kind"], part: string, found: string | undefined) => {
     if (!cleaning.retired) return;
-    const held = typeof chemistry === "function" ? chemistry() : chemistry;
-    cleaning.retired.push({ record, kind, part, ...(held ? { chemistry: held } : {}) });
+    reported = true;
+    cleaning.retired.push({ record, kind, part, chemistry: found ?? UNCHECKED, kept: true });
   };
   const before = inherited(cleaning.batch, atoms, bonds);
   /** Whether a record of atom `id` holds: the atom is there, and it is not a new atom given a removed one's number while
@@ -324,21 +338,41 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
     return next;
   });
 
-  // A group that lost some of its atoms keeps its label and the atoms it has left, for the warning on export; its stored
-  // structure describes the lost atoms too, so it goes. One that lost all of them goes. Its anchors follow the anchor rule.
+  // The source records of an opened file's nodes are judged first: the group of one that must be kept is kept with it,
+  // so that the record still names its own group. Only a record of the shape cdx-compat writes is read.
+  const records = molecule.compatibility?.unknown[GROUP_SOURCES_KEY];
+  const lostSources = new Map<unknown, StoredStructureVerdict>(), unsureGroups = new Set<number>();
+  for (const record of Array.isArray(records) ? records as unknown[] : []) {
+    if (!isGroupSourceRecord(record)) continue;
+    const old = once(() => before.record(record));
+    if (record.atomIds.every(id => holdsAtom(id, old))) continue;
+    const verdict = storedSourceVerdict(record);
+    lostSources.set(record, verdict);
+    if (!verdict.deletable && typeof record.superatomIndex === "number") unsureGroups.add(record.superatomIndex);
+  }
+
+  // A group that lost some of its atoms: where its stored structure is one that may be deleted, it keeps its label and the
+  // atoms it has left, for the warning on export, and the structure, which describes the lost atoms too, goes; one that
+  // lost all of them goes. Otherwise it stays as it is. Its anchors follow the anchor rule either way.
   let groupsChanged = false;
   const marker = goneMarker(atoms);
-  const groups = (molecule.superatoms ?? []).map(group => {
+  const groups = (molecule.superatoms ?? []).map((group, index) => {
     const atomIds = group.atomIds, points = group.attachmentPoints ?? [];
     const old = once(() => before.group(group));
     const attachmentPoints = keptAnchors(points, old, "superatoms", group.label);
     const left = Array.isArray(atomIds) ? atomIds.filter(id => holdsAtom(id, old)) : undefined;
     // An entry that is no living atom is an atom lost now, unless it marks one lost before.
     const lost = left !== undefined && atomIds!.some(id => !holdsAtom(id, old) && (atoms.has(id) || (id !== GONE && id !== marker)));
-    if (!lost && attachmentPoints === points) return group;
+    const verdict = lost ? storedStructureVerdict(group.expandedStructure, group.expandedStructureFormat) : undefined;
+    const unsure = !!verdict && (!verdict.deletable || unsureGroups.has(index));
+    if (unsure) keep("superatoms", "group", group.label, verdict.deletable ? undefined : verdict.found);
+    if (!lost || unsure) {
+      if (attachmentPoints === points) return group;
+      groupsChanged = true;
+      return { ...group, attachmentPoints };
+    }
     groupsChanged = true;
-    if (!lost) return { ...group, attachmentPoints };
-    retire("superatoms", "group", group.label, () => storedStructureChemistry(group.expandedStructure, group.expandedStructureFormat));
+    retire("superatoms", "group", group.label);
     const { expandedStructure: _structure, expandedStructureFormat: _format, ...rest } = group;
     return left.length ? { ...rest, atomIds: [...left, marker], attachmentPoints } : undefined;
   });
@@ -371,7 +405,6 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
 
   const unknown: Holder = { ...molecule.compatibility?.unknown }, style: Holder = { ...molecule.style };
   const changedHolders = new Set<Holder>();
-  const records = unknown[GROUP_SOURCES_KEY];
   if (Array.isArray(records) && records.length) {
     // A source node names its group by the group's place in the list: how many groups are kept before each place.
     let kept = 0;
@@ -381,13 +414,15 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
     const next = records.flatMap((record: unknown) => {
       // A record of another shape than cdx-compat writes is read by nothing here, and is kept as it is.
       if (!isGroupSourceRecord(record)) return [record];
-      const old = once(() => before.record(record));
-      if (!record.atomIds.every(id => holdsAtom(id, old))) {
-        changed = true;
-        retire(GROUP_SOURCES_KEY, "group", sourceLabel(record) ?? String(record.atomIds[0]),
-          // The writer prefers the parser's view of the node (`sourceNode`) to the codec's (`source`): either may state it.
-          () => storedStructuresChemistry([[record.source], [record.sourceNode]]));
-        return [];
+      const verdict = lostSources.get(record);
+      if (verdict) {
+        const label = sourceLabel(record), named = [label ? "group" : "atom", label ?? String(record.atomIds[0])] as const;
+        if (verdict.deletable) {
+          changed = true;
+          retire(GROUP_SOURCES_KEY, ...named);
+          return [];
+        }
+        keep(GROUP_SOURCES_KEY, ...named, verdict.found);
       }
       if (typeof record.superatomIndex !== "number" || !removedGroups) return [record];
       return [{ ...record, superatomIndex: keptBefore[record.superatomIndex] ?? kept }];
@@ -450,7 +485,7 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
     retired += 1;
   }
 
-  if (!retired) return molecule;
+  if (!retired) return reported ? { ...molecule } : molecule;
   return {
     ...molecule,
     ...(atomsChanged ? { atoms: nextAtoms } : {}),
@@ -576,14 +611,34 @@ function inherited(batch: PartRecordCleaning["batch"], atoms: ReadonlySet<string
 /** How many named things a warning lists before it says how many more there are. */
 const NAMED = 12;
 
-/** One sentence naming what a molecule's retired records held, or undefined when none held chemistry. */
+/** The first `NAMED` of a list, and how many more there are. */
+const listed = (named: readonly string[]) =>
+  `${named.slice(0, NAMED).join("; ")}${named.length > NAMED ? `, and ${named.length - NAMED} more` : ""}`;
+
+/**
+ * What a molecule's warning says of its records of deleted parts: the chemistry of those not kept, and those kept because
+ * of what they may hold; undefined when there is neither.
+ */
 export function retiredChemistryMessage(moleculeId: string, retired: readonly RetiredPartRecord[]): string | undefined {
-  const chemistry = retired.filter(record => record.chemistry);
-  if (!chemistry.length) return undefined;
-  const named = chemistry.slice(0, NAMED).map(({ kind, part, chemistry: what, record }) => kind === "group"
-    ? `the structure stored for group "${part}" (${what})`
-    : `${what} of ${kind} ${part} (${record})`);
-  const more = chemistry.length > named.length ? `, and ${chemistry.length - named.length} more` : "";
-  return `Molecule ${moleculeId}: records of atoms, bonds or groups it no longer has were not kept: ${named.join("; ")}${more}. ` +
-    "They belonged to parts deleted in an earlier edit, and no part of the drawing was changed.";
+  const sentences: string[] = [];
+  const dropped = retired.filter(record => record.chemistry && !record.kept);
+  if (dropped.length) {
+    sentences.push("records of atoms, bonds or groups it no longer has were not kept: " +
+      `${listed(dropped.map(({ kind, part, chemistry, record }) => `${chemistry} of ${kind} ${part} (${record})`))}. ` +
+      "They belonged to parts deleted in an earlier edit, and no part of the drawing was changed.");
+  }
+  // A group and the source node kept for it are named once, with what is known of either.
+  const stored = new Map<string, Set<string>>();
+  for (const { kind, part, chemistry } of retired.filter(record => record.kept)) {
+    const name = `the structure stored for ${kind} "${part}"`;
+    const found = stored.get(name) ?? new Set<string>();
+    if (chemistry && chemistry !== UNCHECKED) for (const one of chemistry.split(", ")) found.add(one);
+    stored.set(name, found);
+  }
+  const kept = [...stored].map(([name, found]) => found.size ? `${name} (${[...found].join(", ")})` : name);
+  if (kept.length) {
+    sentences.push("a record referring to deleted atoms was kept, unchanged, because it may hold chemistry ChemDraft cannot check: " +
+      `${listed(kept)}. No part of the drawing was changed.`);
+  }
+  return sentences.length ? `Molecule ${moleculeId}: ${sentences.join(" Also, ")}` : undefined;
 }

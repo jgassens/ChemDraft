@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { PART_RECORD_KINDS, applyPatch, applyPatches, createEmptyDocument, deserializeDocument, isGroupSourceRecord, readDocument, serializeDocument,
-  withoutDeletedPartRecords, type ChemDraftDocument, type DocumentPatch, type MoleculeObject } from "./index";
+import { PART_RECORD_KINDS, applyPatch, applyPatches, createEmptyDocument, deserializeDocument, isGroupSourceRecord, moleculeToMolfileV3000,
+  readDocument, serializeDocument, withoutDeletedPartRecords, type ChemDraftDocument, type DocumentPatch, type MoleculeObject } from "./index";
 
 const atom = (id: string) => ({ id, element: "C", x: 0, y: 0, formalCharge: 0 });
 const bond = (id: string, fromAtomId: string, toAtomId: string) => ({ id, fromAtomId, toAtomId, order: "single" as const });
-const record = (...atomIds: string[]) => ({ atomIds, expanded: atomIds.length > 1, source: { name: "n", attrs: {}, kids: [], text: atomIds.join() } });
+/** A source record as cdx-compat writes it for a plain node, told apart by its id. */
+const record = (...atomIds: string[]) => ({ atomIds, expanded: atomIds.length > 1,
+  source: { name: "n", attrs: atomIds.length ? { id: atomIds.join().split("").map(char => char.charCodeAt(0)).join("") } : {}, kids: [], text: "" } });
 const molecule = (changes: Partial<MoleculeObject> = {}): MoleculeObject => ({
   id: "m", type: "molecule", x: 0, y: 0, width: 1, height: 1, rotation: 0, style: {}, structure: "", structureFormat: "unknown",
   atoms: ["a", "b", "c"].map(atom), bonds: [bond("ab", "a", "b"), bond("bc", "b", "c")], superatoms: [], rGroups: [],
@@ -88,8 +90,9 @@ describe("file records of deleted atoms are dropped", () => {
   });
 
   it("and a group that lost an atom stays marked, however often it is cleaned", () => {
-    const lost = withoutDeletedPartRecords(molecule({ ...withoutC, superatoms: [{ label: "G", atomIds: ["b", "c"], expandedStructure: "x",
-      expandedStructureFormat: "smiles", attachmentPoints: [{ kind: "atom", objectId: "m", atomId: "c" }], warnings: [] }] }));
+    const hidden = moleculeToMolfileV3000(molecule(), { kekuleBondOrders: new Map() }).contents;
+    const lost = withoutDeletedPartRecords(molecule({ ...withoutC, superatoms: [{ label: "G", atomIds: ["b", "c"], expandedStructure: hidden,
+      expandedStructureFormat: "molfile-v3000", attachmentPoints: [{ kind: "atom", objectId: "m", atomId: "c" }], warnings: [] }] }));
     expect(lost.superatoms).toEqual([{ label: "G", atomIds: ["b", "gone"], attachmentPoints: [], warnings: [] }]);
     expect(withoutDeletedPartRecords(lost)).toEqual(lost);
   });
