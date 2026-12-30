@@ -35,7 +35,8 @@ export const CHANGED_NOTE: Record<GrowNote, string> = {
   tight: "Changed. It is very tight there: the shape may be strained."
 };
 
-const MARK_DROPPED = "A wedge or hashed bond elsewhere was removed: it showed the opposite of the 3D model.";
+// True of one mark or several, and of one that says the opposite or only no longer fits.
+const MARK_DROPPED = "Wedges or hashed bonds elsewhere that didn't fit the 3D model were removed.";
 
 /** Said after a bond's order changed with something to tell: what the shape lacks, a mark that was taken out, or both. */
 export function changedNote(note: GrowNote | undefined, markDropped?: boolean): string | undefined {

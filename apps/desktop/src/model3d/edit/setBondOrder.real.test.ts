@@ -553,6 +553,45 @@ describe("marks elsewhere in the molecule", () => {
     expect(dropped.sort()).toEqual([false, true]);
   });
 
+  // Atoms from one, as in the SMILES: each mark as [narrow end, wide end], and the bond clicked.
+  it.each([
+    ["CCC(CC)([C@H](F)CC)[C@@H](F)CC", [[3, 4]], [1, 2]],
+    ["CCC(CC)([C@H](C)O)[C@@H](C)O", [[3, 4]], [1, 2]],
+    ["CC1CCC2(CC1)CC(C)C2", [[2, 1], [5, 4]], [8, 9]]
+  ] as const)("is never refused by a wedge or hashed bond of %s that RDKit reads only now", LIMIT, async (text, at, [a, b]) => {
+    const plain = await model(text);
+    const dropped: boolean[] = [];
+    for (const first of ["wedge", "hashed"] as const) {
+      // Two marks: one of each.
+      const styles = [first, first === "wedge" ? "hashed" : "wedge"] as const;
+      const ids = at.map(([from, to]) => bondOf(plain.molecule, from - 1, to - 1).id);
+      const molecule = { ...plain.molecule, bonds: plain.molecule.bonds.map(bond => {
+        const k = ids.indexOf(bond.id);
+        if (k < 0) return bond;
+        const [from, to] = at[k]!.map(n => plain.molecule.atoms[n - 1]!.id) as [string, string];
+        return { ...bond, fromAtomId: from, toAtomId: to, display: { bondStyle: styles[k]! } };
+      }) };
+      const start = { ...plain, molecule };
+      const result = await change(start, a - 1, b - 1);
+      expect(result.order).toBe("double");
+      const gone = result.declared.changedBond!.marksGone;
+      expect(ids).toEqual(expect.arrayContaining([...gone]));
+      expect(result.markDropped).toBe(gone.length ? true : undefined);
+      // Every other mark is as it was, and a mark that went showed the opposite of the model.
+      expect(marks(result.molecule)).toEqual(marks(molecule).filter(mark => !gone.some(id => mark.startsWith(`${id} `))));
+      for (const id of gone) {
+        const back = { ...result.molecule, bonds: result.molecule.bonds.map(bond => bond.id === id ? molecule.bonds.find(old => old.id === id)! : bond) };
+        expect(drawingStereo(rdkit, back).check(result.shape.drawn), id).toBeDefined();
+      }
+      expect(declaredChange(molecule, result.molecule, result.declared)).toBeUndefined();
+      agrees(result);
+      dropped.push(gone.length > 0);
+    }
+    // One way round or the other says what the model does not.
+    expect(dropped).toContain(true);
+    if (at.length === 1) expect(dropped).toContain(false);
+  });
+
   it("keeps the mark of a center that stays one, and its side in the model", LIMIT, async () => {
     const start = await model("C[C@H](F)CCCCC");
     const result = await change(start, 6, 7);

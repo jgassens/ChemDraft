@@ -65,32 +65,14 @@ export function bondSided(molecule: MoleculeObject, read: Classed, a: number, b:
 }
 
 /**
- * How far the drawing alone lets an atom be a center: 2 with all its groups different, 1 where the only equal ones are
- * ways round its own ring (a ring's paired centers), else 0.
+ * Whether `atomId` is a center whatever its stereo: a carbon with four neighbors, hydrogens counted, whose groups all
+ * differ. Any other atom may be one too; only RDKit can tell.
  */
-function centerLevel({ graph, classes }: Classed, i: number): 0 | 1 | 2 {
+export function surelyCenter(molecule: MoleculeObject, atomId: string): boolean {
+  const { graph, classes } = classedGraph(molecule);
+  const i = molecule.atoms.findIndex(atom => atom.id === atomId);
   const near = graph.neighbors[i]!;
-  if (near.length !== 4 && (near.length !== 3 || graph.elements[i] === "C")) return 0;
-  const equal = near.filter(p => near.some(q => q !== p && classes[p] === classes[q]));
-  return !equal.length ? 2 : equal.every(p => ringThrough(graph, i, p).length) ? 1 : 0;
-}
-
-/** The atoms that rings and the rings fused to them hold together with `i`. */
-function ringSystem(graph: EditGraph, i: number): Set<number> {
-  const system = new Set([i]);
-  for (const a of system) for (const b of graph.neighbors[a]!) if (!system.has(b) && ringThrough(graph, a, b).length) system.add(b);
-  return system;
-}
-
-/**
- * Whether the change can have made a center of `atomId`, as far as the two drawings tell without RDKit: its own groups
- * came to differ, or it is one of a ring's paired centers and another atom of its ring system came to have such groups.
- */
-export function becameCenter(before: MoleculeObject, after: MoleculeObject, atomId: string): boolean {
-  const [was, is] = [classedGraph(before), classedGraph(after)];
-  const rose = (i: number) => centerLevel(is, i) > centerLevel(was, i);
-  const i = after.atoms.findIndex(atom => atom.id === atomId);
-  return rose(i) || (centerLevel(is, i) === 1 && [...ringSystem(is.graph, i)].some(rose));
+  return graph.elements[i] === "C" && near.length === 4 && new Set(near.map(j => classes[j])).size === 4;
 }
 
 /**
