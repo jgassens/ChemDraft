@@ -97,7 +97,8 @@ export interface Workshop3dPanel {
 export interface Workshop3dSync {
   document: ChemDraftDocument;
   page: DocumentPage;
-  nativePartObjectId?: string;
+  /** The molecules of the selected parts. */
+  nativePartObjectIds?: readonly string[];
   selectToolActive: boolean;
   paper: Model3dPaper;
   pxPerUnit: number;
@@ -375,8 +376,7 @@ export class Workshop3dController {
   readonly open = (): void => {
     const sync = this.syncState;
     if (!sync) return;
-    const selection = singleMoleculeSelection(sync.document,
-      sync.nativePartObjectId ? [sync.nativePartObjectId] : []);
+    const selection = singleMoleculeSelection(sync.document, sync.nativePartObjectIds);
     if (selection.objectIds.length === 0) {
       this.say(sync, "Select a structure before opening 3D Workshop");
       return;
@@ -466,13 +466,19 @@ export class Workshop3dController {
     if (shown) this.syncState?.clearStatus?.(shown.text);
   };
 
-  /** The choices for the molecule that was right-clicked; none with several objects selected. */
-  readonly contextCommands = (id: string): readonly CommandSpec[] => {
+  /**
+   * The choices for the molecule that was right-clicked; none with several objects selected. The window passes the
+   * selection of the render that builds the menu, which the last sync does not hold yet.
+   */
+  readonly contextCommands = (
+    id: string, selection?: Pick<Workshop3dSync, "document" | "nativePartObjectIds">
+  ): readonly CommandSpec[] => {
     const sync = this.syncState;
     const object = sync?.page.objects.find(candidate => candidate.id === id);
     if (!sync || object?.type !== "molecule") return [];
-    if (sync.document.selection.objectIds.length > 1) {
-      const single = singleMoleculeSelection(sync.document, sync.nativePartObjectId ? [sync.nativePartObjectId] : []);
+    const { document, nativePartObjectIds } = selection ?? sync;
+    if (new Set([...document.selection.objectIds, ...nativePartObjectIds ?? []]).size > 1) {
+      const single = singleMoleculeSelection(document, nativePartObjectIds);
       if (single.objectIds.length !== 1 || single.objectIds[0] !== id || single.uncarriedMarkIds.length > 0) return [];
     }
     const read = this.readOf(object);
@@ -554,7 +560,7 @@ export class Workshop3dController {
     const status = this.panelStatus;
     const sync = this.syncState;
     const drawViewReason = id && sync
-      ? drawModel3dViewDisabledReason(sync.document, sync.nativePartObjectId, this.unsettled, molecule => this.readOf(molecule)) : undefined;
+      ? drawModel3dViewDisabledReason(sync.document, sync.nativePartObjectIds, this.unsettled, molecule => this.readOf(molecule)) : undefined;
     const phase = live?.state().phase;
     const shown = molecule && show !== "2d" && (phase === "opening" || phase === "settling" || phase === "rest");
     const shapeNote = shown ? this.shapeNoteOf(molecule) : undefined;
@@ -1063,7 +1069,7 @@ function refusal(object: ChemDraftDocument["pages"][number]["objects"][number] |
 }
 
 function selectedMolecule(sync: Workshop3dSync): MoleculeObject | undefined {
-  const selection = singleMoleculeSelection(sync.document, sync.nativePartObjectId ? [sync.nativePartObjectId] : []);
+  const selection = singleMoleculeSelection(sync.document, sync.nativePartObjectIds);
   if (selection.objectIds.length !== 1) return undefined;
   const object = sync.page.objects.find(candidate => candidate.id === selection.objectIds[0]);
   return object?.type === "molecule" ? object : undefined;
@@ -1165,12 +1171,12 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
     };
   }, [gestureEnded]);
   useLayoutEffect(() => {
-    const { document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
+    const { document, page, nativePartObjectIds, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
     // A controller is made for each tab: what it says goes to its own tab, also once another is shown, so that words
     // about a shape made here never land on the tab shown next.
     const tab = latest.current.tabId;
     controller.sync({
-      document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds,
+      document, page, nativePartObjectIds, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds,
       // Never into another tab's document.
       commit: (update, label) => latest.current.tabId === tab && latest.current.commit(update, label),
       setStatus: message => {
@@ -1187,7 +1193,7 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
       selectTool: () => latest.current.selectTool(),
       modalDialogOpen: () => latest.current.modalDialogOpen()
     });
-  }, [controller, options.document, options.page, options.nativePartObjectId, options.selectToolActive, options.paper,
+  }, [controller, options.document, options.page, JSON.stringify(options.nativePartObjectIds), options.selectToolActive, options.paper,
     options.pxPerUnit, options.drawingHeld, options.movingIds, gesturesEnded]);
   useEffect(() => subscribeToModalDialogChanges(controller.dialogsChanged), [controller]);
   useEffect(() => controller.release, [controller]);
