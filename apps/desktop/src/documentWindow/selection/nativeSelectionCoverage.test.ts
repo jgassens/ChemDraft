@@ -354,6 +354,33 @@ describe("a ligand selected with its bond to the metal", () => {
       }
     });
 
+    it.each([30, 90])("a partial Flip with no single junction atom, twice, returns every atom at %s degrees", rotation => {
+      // Pd and P each have an unselected neighbour (Cl, the third carbon): two junctions, so no junction pivot. The atoms are
+      // not in a line, so their box in the molecule's own frame is not their box on the page once the molecule is turned.
+      const selected = ["pd", "p", "c1", "c2"];
+      const midChain: NativeMoleculeSelectionPart = { objectId: "m1", kind: "parts", atomIds: selected, bondIds: ["b2", "b3", "b4"] };
+      const tilted = turnedBy(rotation);
+      for (const axis of ["horizontal", "vertical"] as const) {
+        const once = flipSelection(tilted, [midChain], axis);
+        expect(once).not.toBe(tilted);
+        const twice = flipSelection(once, [midChain], axis);
+        for (const atom of moleculeOf(tilted).atoms) {
+          const back = moleculeOf(twice).atoms.find(candidate => candidate.id === atom.id)!;
+          expect(back.x, `${atom.id} x, ${axis}`).toBeCloseTo(atom.x, 6);
+          expect(back.y, `${atom.id} y, ${axis}`).toBeCloseTo(atom.y, 6);
+        }
+        // The selected atoms' page box is where the mirror stands: it maps onto itself.
+        const box = (document: ChemDraftDocument) => {
+          const at = selected.map(id => onScreen(document, id));
+          return { x: [Math.min(...at.map(p => p.x)), Math.max(...at.map(p => p.x))], y: [Math.min(...at.map(p => p.y)), Math.max(...at.map(p => p.y))] };
+        };
+        expect(box(once).x[0]).toBeCloseTo(box(tilted).x[0]!, 6);
+        expect(box(once).x[1]).toBeCloseTo(box(tilted).x[1]!, 6);
+        expect(box(once).y[0]).toBeCloseTo(box(tilted).y[0]!, 6);
+        expect(box(once).y[1]).toBeCloseTo(box(tilted).y[1]!, 6);
+      }
+    });
+
     it("leaves an unrotated molecule's partial Flip exactly as the molecule's own frame had it", () => {
       const plain = turnedBy(0);
       const p = places(plain, ["p"])[0]!;

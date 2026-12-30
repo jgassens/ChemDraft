@@ -608,9 +608,15 @@ function mirrorNativeMoleculeAtoms(
   if (!molecule || !bounds) return document;
   // Flip Horizontal is left-right on the page, so mirror in page coordinates: a stored `rotation` turns the molecule's own
   // frame away from the page's axes. The pivot and every atom go to the page, reflect there, and come back.
-  const center = transformPointForObject(molecule, nativeMoleculePartRotationPivot(molecule, target) ??
-    { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
   const mirrored = new Set(fragment.atomIds);
+  const junction = nativeMoleculePartRotationPivot(molecule, target);
+  // With no single junction atom the pivot is the centre of the selected atoms' box on the page, which a mirror in the
+  // page's axes maps onto itself: the box in the molecule's own frame, turned to the page, would not be that box.
+  const pagePlaces = molecule.atoms.filter((atom) => mirrored.has(atom.id)).map((atom) => transformPointForObject(molecule, atom));
+  const center = junction ? transformPointForObject(molecule, junction) : pagePlaces.length > 0 ? {
+    x: (Math.min(...pagePlaces.map((at) => at.x)) + Math.max(...pagePlaces.map((at) => at.x))) / 2,
+    y: (Math.min(...pagePlaces.map((at) => at.y)) + Math.max(...pagePlaces.map((at) => at.y))) / 2
+  } : transformPointForObject(molecule, { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
   const mirrorAtom = <Atom extends { x: number; y: number }>(atom: Atom): Atom => {
     const page = transformPointForObject(molecule, atom);
     const reflected = axis === "horizontal" ? { x: 2 * center.x - page.x, y: page.y } : { x: page.x, y: 2 * center.y - page.y };

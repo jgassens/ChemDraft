@@ -324,6 +324,36 @@ describe("the eraser", () => {
   }, 30_000);
 });
 
+describe("a Shift press on a transform handle over the point a label now covers", () => {
+  it("asks the resolver what hover asks, so it takes no bond where hover lights nothing", async () => {
+    const edited = commitNativeAtomLabelTarget(exposedBond.build(), { kind: "atom", objectId: "m1", atomId: "a1", distanceToPointer: 0 }, "CH3").document;
+    const covered = { x: 289.5, y: 293.5 };
+    await withWindow(edited, "tool.select", async window => {
+      await window.hover(covered);
+      expect(window.readHover()).toBe("none");
+      // A selection whose frame is wider than its bounds (a small fragment), so its handles take part in the press.
+      await window.click({ x: 280 + 2 * 17.3205 + 17, y: 300 });
+      expect(window.snapshot().selectedNativeMoleculePart).toBeDefined();
+      const selected = window.snapshot().selectedNativeMoleculePart;
+      await window.withShiftHeld(async () => {
+        const handle = window.container.querySelector(".object-resize-handle, .object-rotate-handle");
+        expect(handle).not.toBeNull();
+        counted.inputs.length = 0;
+        await window.pointer("pointerdown", covered, handle!, { shiftKey: true });
+        const asked = counted.inputs.filter(input => input.point.x === covered.x && input.point.y === covered.y);
+        expect(asked.length).toBeGreaterThan(0);
+        for (const input of asked) {
+          expect(input.surface, "the press names the element under the pointer, as hover does").toBe(handle);
+          expect(input.result).toEqual({ kind: "blank" });
+        }
+        await window.pointer("pointerup", covered, handle!, { shiftKey: true });
+      });
+      expect(window.snapshot().selectedNativeMoleculePart).toEqual(selected);
+      expect(moleculeOf(window.document()).bonds.map(each => each.id)).toEqual(moleculeOf(edited).bonds.map(each => each.id));
+    });
+  }, 30_000);
+});
+
 describe("the painted stub of a short bond between a bare corner and a large label", () => {
   // C-C-O-C at label font size 20: of the bond a2-a3 only a 6.6 px stub from the bare carbon a2 (298.2, 300) is painted, and
   // the carbon's round target reaches over all of it.

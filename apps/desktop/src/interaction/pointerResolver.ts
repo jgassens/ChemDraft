@@ -157,6 +157,10 @@ function pointerCandidates(
   const stub = onDash ? undefined : stubBesideBareAtom(document, point, scale, geometric);
   const byLabel = onDash ? undefined : stub?.label ?? nativeLabelPressTarget(page, point, geometric, modelSlack,
     nativeBondKeepsBareMiddleAt);
+  // The bond-middle rule (accepted exception, 2026-12-30): on blank paper a bond claims a point only within its normal hit
+  // distance and only where the nearest part of its line is not under a label box. The exception is a 3 px zone at the
+  // bond's middle, which stays the bond's even under a label box: otherwise a bond between two close labels (NH3-BH3)
+  // could not be clicked at all. The label keeps everything outside that zone.
   // A bond only near the point is no catcher's: on blank paper (the browser delivers the event to no catcher of a
   // molecule) a bond has the point only where its own drawn line does. Beside a label the catcher is as short as the line
   // that shows, so a bond within the hit radius of the line but off it must not light or take the press. The middle of a
@@ -216,20 +220,23 @@ function onDrawnLine(document: ChemDraftDocument, point: Point, target: Interact
  * - `label`: a point of the corner's circle inside the box of the label at the bond's other end, on the bond's side.
  * Undefined everywhere else: off the corner's circle, on another side, for a labelled corner, and for a hydrogen bond.
  * The painted stub is read from the lines the bond draws (`nativeDrawnBondLines`), the boxes from the label press boxes.
- * (A stored `rotation`, which only very old files have, is left to the atom, as labels leave it.)
+ * A molecule with a stored `rotation` is measured in its own frame, to which the pointer is carried back
+ * (`inverseTransformPointForObject`): the turn moves everything rigidly, so every distance is the one on the page.
  */
 function stubBesideBareAtom(
   document: ChemDraftDocument, point: Point, scale: number, target: InteractionTarget | undefined
 ): { bond?: InteractionTarget; label?: InteractionTarget } | undefined {
   if (target?.kind !== "atom" || target.distanceToPointer > nativeAtomHitRadiusPx) return undefined;
   const molecule = findDocumentObject(document, target.objectId);
-  if (molecule?.type !== "molecule" || molecule.rotation !== 0 || moleculeDrawingHidden(molecule)) return undefined;
+  if (molecule?.type !== "molecule" || moleculeDrawingHidden(molecule)) return undefined;
+  // The molecule's own coordinates are what the atoms, boxes and drawn lines are in.
+  const local = inverseTransformPointForObject(molecule, point);
   const corner = molecule.atoms.find((atom) => atom.id === target.atomId);
   const painted = nativeMoleculeAsPainted(molecule);
   const boxes = nativeAtomLabelPressBoxes(painted);
   if (!corner || boxes.labels.some(({ atomId }) => atomId === corner.id)) return undefined;
   const reach = bondHitRadiusForScale(scale);
-  const inBox = atomLabelAtPoint(boxes, point);
+  const inBox = atomLabelAtPoint(boxes, local);
   let best: { bondId: string; distance: number } | undefined;
   for (const bond of molecule.bonds) {
     const otherId = bond.fromAtomId === corner.id ? bond.toAtomId : bond.toAtomId === corner.id ? bond.fromAtomId : undefined;
@@ -237,17 +244,17 @@ function stubBesideBareAtom(
     if (!other || bond.order === "hydrogen" || !boxes.labels.some(({ atomId }) => atomId === other.id)) continue;
     const [dx, dy] = [other.x - corner.x, other.y - corner.y], length = Math.hypot(dx, dy);
     if (length === 0) continue;
-    const along = ((point.x - corner.x) * dx + (point.y - corner.y) * dy) / length;
+    const along = ((local.x - corner.x) * dx + (local.y - corner.y) * dy) / length;
     if (along <= 0) continue;
     if (inBox?.atomId === other.id) {
-      return { label: { kind: "atom", objectId: molecule.id, atomId: other.id, distanceToPointer: Math.hypot(point.x - other.x, point.y - other.y) } };
+      return { label: { kind: "atom", objectId: molecule.id, atomId: other.id, distanceToPointer: Math.hypot(local.x - other.x, local.y - other.y) } };
     }
     if (inBox) continue;
     const lines = nativeDrawnBondLines(painted, bond.id);
     // Where the painted stub ends along the bond, from the corner; the corner keeps the first half of it.
     const end = Math.max(0, ...lines.flatMap(({ from, to }) => [from, to].map((p) => ((p.x - corner.x) * dx + (p.y - corner.y) * dy) / length)));
     if (end === 0 || along < end / 2 || along > end) continue;
-    const distance = Math.min(...lines.map(({ from, to }) => distanceToSegment(point, from, to)));
+    const distance = Math.min(...lines.map(({ from, to }) => distanceToSegment(local, from, to)));
     if (distance <= reach && (!best || distance < best.distance)) best = { bondId: bond.id, distance };
   }
   if (!best) return undefined;

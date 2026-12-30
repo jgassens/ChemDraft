@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
-import { atomLabelAtPoint, distanceToSegment, nativeAtomLabelPressBoxes, nativeDrawnBondLines } from "@chemdraft/layout-engine";
+import {
+  atomLabelAtPoint, distanceToSegment, nativeAtomLabelPressBoxes, nativeDrawnBondLines, transformPointForObject
+} from "@chemdraft/layout-engine";
 import { describe, expect, it } from "vitest";
 
 import { commitNativeAtomLabelTarget, moveNativeMoleculeParts } from "../documentWorkflow";
@@ -294,10 +296,43 @@ describe("the painted stub of a short bond between a bare corner and a large lab
       expect(named(at(drawing, 295.1, 289.4, { tool, surface: page() }))).toBe("blank");
     });
 
-    it("takes the stub only for a corner with no label, and not for a hydrogen bond", () => {
+    it("takes the stub only for a corner with no label", () => {
       const drawing = stub();
       const labelled = commitNativeAtomLabelTarget(drawing, { kind: "atom", objectId: "m1", atomId: "a2", distanceToPointer: 0 }, "CH2").document;
       expect(named(at(labelled, stubMiddle.x, stubMiddle.y, { tool, surface: page() }))).not.toBe("bond b2");
+    });
+
+    it("does not stretch the stub rule to a hydrogen bond: its dashes are the bond's, and the rest of the corner's circle the corner's", () => {
+      const drawing = stub();
+      const hydrogen: ChemDraftDocument = { ...drawing, pages: [{ ...drawing.pages[0]!, objects: drawing.pages[0]!.objects.map(object =>
+        object.type === "molecule" ? { ...object, bonds: object.bonds.map(bond => bond.id === "b2" ? { ...bond, order: "hydrogen" as const } : bond) } : object) }] };
+      // 2.5 px off the stub's line, in its second half: the single bond takes it by the stub rule, the hydrogen bond leaves
+      // it to the corner, whose circle it is in.
+      const [x, y] = [304.15, 299.47];
+      expect(named(at(drawing, x, y, { tool, surface: page() }))).toBe("bond b2");
+      expect(named(at(hydrogen, x, y, { tool, surface: page() }))).toBe("atom a2");
+      // On the dashes themselves the hydrogen bond is the bond's, by its own rule.
+      expect(named(at(hydrogen, stubMiddle.x, stubMiddle.y, { tool, surface: page() }))).toBe("bond b2");
+    });
+
+    it("works the same in a molecule with a stored rotation of 45 degrees, at the points turned with it", () => {
+      const drawing = stub();
+      const turned: ChemDraftDocument = { ...drawing, pages: [{ ...drawing.pages[0]!, objects: drawing.pages[0]!.objects.map(object =>
+        object.type === "molecule" ? { ...object, rotation: 45 } : object) }] };
+      const molecule = moleculeOf(turned);
+      const onPage = (point: { x: number; y: number }) => transformPointForObject(molecule, point);
+      const own = [
+        stubMiddle, { x: 301.6, y: 298.0 }, { x: 303.7, y: 296.9 }, // the stub: the bond's
+        { x: 298.2, y: 300 }, { x: 293, y: 303 }, { x: 304.6, y: 296.1 }, // the corner's, and the dead stretch before the box
+        { x: 313.67, y: 291.08 }, { x: 305.95, y: 298.4 }, // the label's atom's, the second inside the corner's circle too
+        { x: 307.08, y: 308.73 } // blank paper off the stroke
+      ];
+      for (const point of own) {
+        const there = onPage(point);
+        expect(named(at(turned, there.x, there.y, { tool, surface: page() })), `${point.x}, ${point.y} turned`)
+          .toBe(named(at(drawing, point.x, point.y, { tool, surface: page() })));
+      }
+      expect(named(at(turned, onPage(stubMiddle).x, onPage(stubMiddle).y, { tool, surface: page() }))).toBe("bond b2");
     });
   });
 });
