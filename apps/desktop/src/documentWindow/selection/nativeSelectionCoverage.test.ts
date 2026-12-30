@@ -235,6 +235,27 @@ describe("a ligand selected with its bond to the metal", () => {
       expect(warnings(propene)).toEqual({ copyAs: [], copy: [] });
     });
 
+    it("warns for a partly read molfile, which cannot be shown to hold no stereo", () => {
+      const propene = molfile([["C", 0, 0], ["C", 1.2, 0.6], ["C", 2.4, 0]], [[1, 2, 2], [2, 3, 1]]);
+      expect(warnings(propene)).toEqual({ copyAs: [], copy: [] });
+      // One bond line carries a nonzero field the reader does not take, and the counts line names a third bond that is absent.
+      const unreadBond = propene.replace("  2  3  1  0", "  2  3  1  0  0  1");
+      const wrongCount = propene.replace("  3  2  0", "  3  3  0");
+      for (const structure of [unreadBond, wrongCount]) {
+        expect(warnings(structure).copyAs).toHaveLength(1);
+        expect(warnings(structure).copy).toHaveLength(1);
+      }
+    });
+
+    it("does not close a ring through a hydrogen bond (bond type 10) when exempting small rings", () => {
+      const atoms: [string, number, number][] = [["C", 0, 0], ["C", 1.2, 0.6], ["C", 2.4, 0], ["C", 3.6, 0.6]];
+      const butene = molfile(atoms, [[1, 2, 1], [2, 3, 2], [3, 4, 1]]);
+      expect(warnings(butene).copyAs).toHaveLength(1);
+      const closedByHydrogenBond = molfile(atoms, [[1, 2, 1], [2, 3, 2], [3, 4, 1], [1, 4, 10]]);
+      expect(warnings(closedByHydrogenBond).copyAs).toHaveLength(1);
+      expect(warnings(closedByHydrogenBond).copy).toHaveLength(1);
+    });
+
     it("warns for CHD=CH-CH3, whether the deuterium is spelled D or is an H with a mass difference", () => {
       // C1(=C2) carries one hydrogen and one deuterium, C2 carries a hydrogen and the methyl: a real E/Z double bond.
       const atoms = (heavy: string): [string, number, number][] =>

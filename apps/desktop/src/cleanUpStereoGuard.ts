@@ -359,11 +359,15 @@ function inSmallRing(adjacent: ReadonlyMap<number, readonly number[]>, from: num
 function molfileBondStereo(molecule: MoleculeObject): boolean {
   if (molecule.structureFormat !== "molfile-v2000" && molecule.structureFormat !== "molfile-v3000") return false;
   try {
-    const { atoms, bonds } = readMolfilePasteTable(molecule.structure, molecule.structureFormat);
+    const { atoms, bonds, unreadRecords, countMismatch } = readMolfilePasteTable(molecule.structure, molecule.structureFormat);
+    // A partly read molfile cannot be shown to hold no stereo: treat it like an unreadable one.
+    if (unreadRecords || countMismatch) return true;
     if (bonds.some(bond => bond.stereoCode !== 0)) return true;
     const hydrogens = new Set(atoms.filter(atom => atom.element === "H" && !atom.isotope).map(atom => atom.number));
     const adjacent = new Map<number, number[]>();
     for (const bond of bonds) {
+      // Only covalent bonds close a ring: a dative (9) or hydrogen (10) bond does not.
+      if (bond.orderCode === 9 || bond.orderCode === 10) continue;
       adjacent.set(bond.fromIndex, [...adjacent.get(bond.fromIndex) ?? [], bond.toIndex]);
       adjacent.set(bond.toIndex, [...adjacent.get(bond.toIndex) ?? [], bond.fromIndex]);
     }
