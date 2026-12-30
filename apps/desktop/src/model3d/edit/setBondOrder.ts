@@ -169,13 +169,12 @@ function newSide(molecule: MoleculeObject, shape: EditShape, { bond, a, b, left,
   // the ends' own narrow ends go with the change.
   const goes = molecule.bonds.filter(each => [bond.fromAtomId, bond.toAtomId].includes(each.fromAtomId)).map(each => each.id);
   const drawing = statesSide(molecule, bond, goes) ? shownSide(flatShape(molecule), a, b, left, right) : undefined;
-  const ring = ringThrough(engine.graph, a, b);
+  // A ring that only a dative bond to zinc closes is none here: the drawing is turned over that bond, as over a chain's (`mirror.ts`).
+  const ring = ringThrough(withoutDativeToZinc(engine.graph), a, b);
   if (!ring.length) return model && drawing ? { side: model, mirror: model !== drawing } : { mirror: false };
   // What counts for a small ring is how its own atoms stand, whatever bigger branch hangs on an end.
-  // One that only a dative bond to zinc closes is as small as it is by its shape alone.
-  const closed = ringThrough(withoutDativeToZinc(engine.graph), a, b);
-  const own = [left, right].filter(([first]) => !closed.includes(first!)).length % 2 ? -1 : 1;
-  if (model && model * own === -1 && closed.length && closed.length <= TRANS_RING) return refused(RING_TRANS);
+  const own = [left, right].filter(([first]) => !ring.includes(first!)).length % 2 ? -1 : 1;
+  if (model && model * own === -1 && ring.length <= TRANS_RING) return refused(RING_TRANS);
   if (model && model !== drawing) return refused(RING_SIDE);
   return { ...(model ? { side: model } : {}), mirror: false };
 }

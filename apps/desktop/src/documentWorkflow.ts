@@ -23,6 +23,7 @@ import { identifiersWithMolfileStereo, sourceCoordinateWarnings } from "./docume
 import { readGraph as readRdkitGraph } from "./chemistry3d/model";
 import { parity, stereoGraph, stereoNeighbors } from "./chemistry3d/stereo";
 import { loadRdkitWithAppLoader } from "./plugins/rdkitAppLoader";
+import { withoutZincDativeBonds } from "./model3d/zinc";
 import type { RdkitJsMol, RdkitJson, RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { benzeneFusionConditions, benzeneFusionIsBenzene, benzeneFusionStatusText } from "@chemdraft/document-workflow-core";
 import {
@@ -13382,7 +13383,9 @@ function bondStereoSourceHasAtomMapping(molecule: MoleculeObject): boolean {
 /** The molfile states what the molecule is, so a tilted molecule's is written from its flat drawing. */
 function withStoredBondStereoMolfile(molecule: MoleculeObject): MoleculeObject {
   if (bondStereoSourceHasAtomMapping(molecule)) throw new Error(atomMappedBondStereoDisabledReason);
-  const { molecule: expanded, expansions, placeholderAtoms } = expandNativeMoleculeLabelGroups(moleculeBeforeTilt(molecule));
+  const { molecule: grown, expansions, placeholderAtoms } = expandNativeMoleculeLabelGroups(moleculeBeforeTilt(molecule));
+  // V2000 has no dative bond: a zinc complex's are left out of the stored text, not written as single. The bonds stay as drawn.
+  const expanded = withoutZincDativeBonds(grown);
   const molfile = moleculeToMolfileV2000(expanded, {
     fromDocFrame: true, unknownBondOrders: "refuse",
     abbreviations: "rgroup", superatomGroups: expansions, placeholderAtoms,

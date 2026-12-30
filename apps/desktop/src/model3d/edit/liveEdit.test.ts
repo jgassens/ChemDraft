@@ -27,6 +27,7 @@ import { GROWN_NOTE, MARK_GONE, NOT_ON_MODEL, SHAPE_NOTE } from "./editWords";
 import { atomElementCommandId } from "../../commands";
 import { defaultHoverShortcuts } from "../../keybindingScheme";
 import { LiveEdit3d } from "./liveEdit";
+import { ZINC_CHANGED } from "./zincEdit";
 import type { moveAtom as MoveAtom } from "./moveAtom";
 
 const stub = vi.hoisted(() => ({
@@ -4060,5 +4061,53 @@ describe("element and number keys on the model", () => {
     // Showing the hydrogens was a step of its own.
     expect(steps(t)).toEqual(["Change 3D hydrogens", CHANGE, CHANGE]);
     expect(elements(t)).toBe("SCC");
+  }, 60_000);
+});
+
+describe("a settle that goes on after a click", () => {
+  const ORDER = "Change bond order in 3D";
+  /** Zn with four waters, one of them ethanol: the bond between its carbons, C6-C7, is free of the zinc. */
+  const complex = (): MoleculeObject => {
+    const at = [[200, 100], [230, 100], [170, 100], [200, 130], [200, 70], [256, 85], [282, 100]] as const;
+    return {
+      ...chain(1), x: 170, y: 70, width: 112, height: 60,
+      atoms: at.map(([x, y], i) => ({ id: "zabcdef"[i]!, element: ["Zn", "O", "O", "O", "O", "C", "C"][i]!, x, y, formalCharge: i ? 0 : 2 })),
+      bonds: [
+        ...["a", "b", "c", "d"].map(id => ({ id: `${id}z`, fromAtomId: id, toAtomId: "z", order: "single" as const, display: { bondStyle: "dashed" as const } })),
+        { id: "ae", fromAtomId: "a", toAtomId: "e", order: "single" }, { id: "ef", fromAtomId: "e", toAtomId: "f", order: "single" }
+      ]
+    };
+  };
+  /** The click on the bond between drawn atoms `a` and `b`, and what the editor told the live model to land. */
+  async function clicked(molecule: MoleculeObject, a: number, b: number, options: Setup = {}) {
+    const t = await setup({ molecule, ...options });
+    const lands: NonNullable<Parameters<LiveModel3dEditHost["land"]>[0]>[] = [];
+    const land = t.host.land.bind(t.host);
+    t.host.land = landing => { if (landing) lands.push(landing); land(landing); };
+    let given: Float64Array | undefined;
+    stub.setBondOrder = async input => { given = input.shape.drawn; return stub.raise(input, { settleOn: true }); };
+    const [p, q] = [atom(t, a), atom(t, b)];
+    const spot = [0.5, 0.45, 0.55, 0.4, 0.6].map(k => ({ x: p.x + k * (q.x - p.x), y: p.y + k * (q.y - p.y) }))
+      .find(each => t.host.hit(pointer(each.x, each.y))?.bondId !== undefined)!;
+    clickAt(t, spot);
+    await until(t, () => t.w.labels.filter(label => label === ORDER).length === 1);
+    return { t, landing: lands.at(-1)!, given: given! };
+  }
+
+  it("is held to the zinc the edit kept, on a zinc complex", async () => {
+    const { landing, given } = await clicked(complex(), 5, 6, { firstShape: asked => coneFirstShape({ molecule: withoutZincDativeBonds(asked.molecule) }) });
+    expect(landing.settleOn).toBe(true);
+    expect(landing.zinc).toBeDefined();
+    expect(landing.zinc!(given.slice(0, 21))).toBeUndefined();
+    // A water that left the zinc in the settle's frame.
+    const away = given.slice(0, 21);
+    away[3] += 4;
+    expect(landing.zinc!(away)).toBe(ZINC_CHANGED);
+  }, 60_000);
+
+  it("asks nothing of one without zinc", async () => {
+    const { landing } = await clicked(chain(3), 0, 1);
+    expect(landing).toMatchObject({ settleOn: true });
+    expect(landing.zinc).toBeUndefined();
   }, 60_000);
 });

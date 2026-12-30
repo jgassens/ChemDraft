@@ -2508,3 +2508,50 @@ describe("an engine idle for the editor's spare", () => {
     expect(idle(shown.live)).toBe(false);
   });
 });
+
+describe("a settle that goes on after an edit, and the zinc", () => {
+  const BROKEN = "the atoms around the zinc would change";
+  /** A landing of `record` with the zinc check `zinc`, stored as the window would, and the pull it opens to settle on. */
+  async function landed(zinc?: (drawn: Float64Array) => string | undefined) {
+    const t = setup();
+    const record = await opened(t);
+    let host!: LiveModel3dEditHost;
+    t.live.setEditor(given => {
+      host = given;
+      return {
+        press: () => false, move: () => {}, release: () => {}, cancel: () => false, documentChanged: () => {}, hover: () => {},
+        moleculeChanged: () => {}, dispose: () => {}, frame: () => undefined, marks: () => undefined
+      };
+    });
+    t.time.frame();
+    const count = t.pulls.length;
+    // A record from elsewhere: the first atom 0.05 Å along x, as the editor's own edit would have it.
+    const edited = structuredClone(record);
+    edited.coords3d[0] = Math.round((edited.coords3d[0]! + 0.05) * 1e4) / 1e4;
+    edited.updatedAt = "2026-12-27T09:00:00.000Z";
+    host.land({ record: edited, from: new Float64Array(0), settleOn: true, ...(zinc ? { zinc } : {}) });
+    store(t, edited);
+    await settle();
+    expect(t.pulls).toHaveLength(count + 1);
+    const session = t.sessions.at(-1)!;
+    expect(session.calls).toContain("optimize");
+    const sound = Float64Array.from(t.pulls.at(-1)!.coords);
+    return { t, session, check: t.pulls.at(-1)!.checkStereo, sound, broken: sound.map((value, i) => i === 0 ? value + 99 : value) };
+  }
+
+  it("holds every frame of it to the zinc the edit kept, until it ends", LIMIT, async () => {
+    const { t, session, check, sound, broken } = await landed(drawn => drawn[0]! > 50 ? BROKEN : undefined);
+    expect(check(sound)).toBeUndefined();
+    expect(check(broken)).toBe(BROKEN);
+    session.converge();
+    t.time.frame();
+    await settle();
+    // The settle is over: a later pull is the drawing's to hold, and no more.
+    expect(check(broken)).toBeUndefined();
+  });
+
+  it("asks nothing more of a settle where the edit had no zinc to keep", LIMIT, async () => {
+    const { check, broken } = await landed();
+    expect(check(broken)).toBeUndefined();
+  });
+});

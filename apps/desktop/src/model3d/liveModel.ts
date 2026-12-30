@@ -223,8 +223,11 @@ export interface LiveModel3dEditHost {
   statusSerial?(): number | undefined;
   /** A record of `shape` on `molecule` at `place`, with this model's show, settings and extra keys. */
   recordFor(molecule: MoleculeObject, shape: LiveShape, place: LivePlace): Model3dRecordV1;
-  /** When `record` comes back in the molecule, the model eases in from `from` (its record order), then settles on if asked. */
-  land(landing: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean } | undefined): void;
+  /**
+   * When `record` comes back in the molecule, the model eases in from `from` (its record order), then settles on if asked.
+   * `zinc`: why a frame of the drawn atoms is not the zinc the edit kept; no frame of that settle may be.
+   */
+  land(landing: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean; zinc?: (drawn: Float64Array) => string | undefined } | undefined): void;
   /** The press this editor holds turns the model instead, as one beside it does, from where it was pressed to `to`. */
   turn(from: LiveModel3dPointer, to: LiveModel3dPointer): void;
 }
@@ -418,7 +421,9 @@ export class LiveModel3d {
   private editor?: LiveModel3dEditor;
   /** The pointer holding a press the editor took. */
   private editHeld?: number;
-  private landing?: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean };
+  private landing?: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean; zinc?: (drawn: Float64Array) => string | undefined };
+  /** Asked of every frame of the settle a landing went on with, until it ends. */
+  private settleZinc?: (drawn: Float64Array) => string | undefined;
   private landedNow = false;
   /** The session opening a landing asked to settle on: only that opening optimizes when it opens. */
   private settleWhenOpened?: AbortController;
@@ -1831,6 +1836,7 @@ export class LiveModel3d {
     this.displayOnly = model ? undefined : record;
     const landing = this.landing;
     this.landing = undefined;
+    this.settleZinc = undefined;
     if (landing && model && sameRecord(landing.record, record)) {
       // An edit stored this record: the model eases in from what the edit showed, as a settled pull does.
       this.landedNow = true;
@@ -1840,8 +1846,10 @@ export class LiveModel3d {
       }
       if (landing.settleOn) {
         const before = this.sessionOpening;
+        this.settleZinc = landing.zinc;
         this.openSession();
         if (this.sessionOpening !== before) this.settleWhenOpened = this.sessionOpening;
+        else this.settleZinc = undefined;
       }
     }
   }
@@ -1925,7 +1933,9 @@ export class LiveModel3d {
       given.coords.push(shape.hydrogens[3 * h]!, shape.hydrogens[3 * h + 1]!, shape.hydrogens[3 * h + 2]!);
     });
     void (async (): Promise<AtomPullOpening> => {
-      const checkStereo = await untilAborted(this.stereoCheck(molecule), abort.signal);
+      const stereo = await untilAborted(this.stereoCheck(molecule), abort.signal);
+      // A settle that goes on after an edit keeps the zinc the edit kept: a frame that doesn't is none, as for the drawing's stereo.
+      const checkStereo = (drawn: Float64Array) => stereo(drawn) ?? (this.optimizing ? this.settleZinc?.(drawn) : undefined);
       return untilAborted(ownedOpening(this.openPull({
         ...this.options.pullOptions, molecule, coords: shape.drawn, checkStereo, signal: abort.signal, scheduleFrame: this.scheduleFrame,
         givenHydrogens: { coords: Float64Array.from(given.coords), parents: given.parents }
@@ -1942,10 +1952,12 @@ export class LiveModel3d {
     const current = this.sessionOpening === abort && !this.disposed && this.model?.shape === shape;
     if (this.sessionOpening === abort) this.sessionOpening = undefined;
     if (!current) {
+      if (settle) this.settleZinc = undefined;
       if (opening.status === "ready") opening.session.close();
       return;
     }
     if (opening.status === "unavailable") {
+      if (settle) this.settleZinc = undefined;
       if (abort.signal.aborted) return;
       // Only a refusal the shape itself causes is kept for it; a passing one is tried again after Undo or Redo.
       this.refusePull(opening.reason, refusalLastsForShape(opening.code, opening.reason) ? shape : undefined);
@@ -1971,6 +1983,7 @@ export class LiveModel3d {
       opening.session.optimize();
       this.optimizing = opening.session.state.phase === "optimizing";
     }
+    if (!this.optimizing) this.settleZinc = undefined;
     this.grab();
     this.requestDraw();
   }
@@ -2083,6 +2096,7 @@ export class LiveModel3d {
   /** The opening's optimization ended (settled, stopped, or the engine went). */
   private optimizingEnded(): void {
     if (!this.optimizing) return;
+    this.settleZinc = undefined;
     this.optimizing = false;
     if (this.waitingToShow) {
       this.waitingToShow = false;

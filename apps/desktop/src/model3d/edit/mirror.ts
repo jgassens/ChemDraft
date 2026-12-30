@@ -10,12 +10,17 @@ import { doubleBondReflectionEnd } from "../../documentWorkflow";
 import { stable } from "./declaredChange";
 import { groupsName } from "./exchange";
 import { hasStatedSide } from "./setBondOrderGroups";
+import { withoutZincDativeBonds } from "../zinc";
 
 /** Whether something else in the document refers to one of these atoms or bonds, or (`moved`) would no longer hold them. */
 export type Referred = (atoms: ReadonlySet<string>, bonds: ReadonlySet<string>, moved?: boolean) => boolean;
 
-/** The atoms on each side of `bond`, the smaller side first; undefined for a bond in a ring. */
-function sidesOf(molecule: MoleculeObject, bond: MoleculeBond): [Set<string>, Set<string>] | undefined {
+/**
+ * The atoms on each side of `bond`, the smaller side first; undefined for a bond in a ring. A ring that only a dative bond
+ * to zinc closes is none: that bond stays on its atoms, drawn across.
+ */
+function sidesOf(drawn: MoleculeObject, bond: MoleculeBond): [Set<string>, Set<string>] | undefined {
+  const molecule = withoutZincDativeBonds(drawn);
   const smaller = doubleBondReflectionEnd(molecule, bond);
   if (!smaller) return undefined;
   // The other side: all that hangs on the other end, not the molecule's other pieces.
