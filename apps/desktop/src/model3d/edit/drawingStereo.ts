@@ -56,17 +56,15 @@ function openDoubles(rdkit: RdkitMinimalModule, molecule: MoleculeObject): strin
 }
 
 /**
- * Edited atoms have already passed the no-wedge rule. A ring closing keeps every double bond's side as it was. A growth
- * (`grown`: which double bonds could be E or Z before it and can after it) keeps one that could already be E/Z as it
- * read, stated or not, unless the growth made its two groups equal (nothing is left to state); one that can be E/Z
- * only through the new carbon must show its side, and the strict check makes sure it is the model's.
+ * Why a double bond's side would not read after the change as it did, or undefined. A ring closing or a new order keeps
+ * every double bond's side as it was. A growth (`grown`: which double bonds could be E or Z before it and can after it)
+ * keeps one that could already be E/Z as it read, stated or not, unless the growth made its two groups equal (nothing is
+ * left to state); one that can be E/Z only through the new carbon must show its side, and the strict check makes sure it
+ * is the model's. Wedges are not asked about: a mark stays as drawn, and where it states a side the strict check holds it
+ * to the model's.
  */
-export function drawingChange(before: DrawingStereo, after: DrawingStereo, edited: string[],
+export function drawingChange(before: DrawingStereo, after: DrawingStereo,
   grown?: { could: ReadonlySet<string>; can: ReadonlySet<string> }): string | undefined {
-  for (const id of before.centers) if (!after.centers.has(id)) return "a wedge would lose its meaning";
-  for (const id of after.centers) {
-    if (!before.centers.has(id) && !edited.includes(id)) return "a wedge would gain a meaning";
-  }
   const could = grown?.could ?? new Set([...before.doubles, ...after.doubles]);
   for (const id of could) {
     if (grown && !grown.can.has(id)) continue;

@@ -66,6 +66,11 @@ export function transRing(whole: EditGraph, shape: Float64Array): string | undef
   return undefined;
 }
 
+/** Why a change of an order or element makes or ends a bond whose two halves can't turn past each other: its side would come from nowhere, or be lost. */
+export const axisProblem = (before: EditGraph, after: EditGraph) => newAxis(before, after) ??
+  (before.bonds.some(({ a, b, order }) => order === "single" && protectedAxis(before, a, b) && !protectedAxis(after, a, b))
+    ? "the edit would end a protected axis" : undefined);
+
 export function newAxis(before: EditGraph, after: EditGraph): string | undefined {
   for (const { a, b, order } of after.bonds) {
     if (order === "single" && protectedAxis(after, a, b) &&

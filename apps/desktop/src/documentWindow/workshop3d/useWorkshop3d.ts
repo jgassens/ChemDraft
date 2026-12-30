@@ -643,6 +643,20 @@ export class Workshop3dController {
     return [...this.entries.values()].flatMap(entry => entry.live ? [entry.live] : []);
   }
 
+  /** The 3D editing try-out: the part of a live model a key acts on now, if any is lit or held. */
+  editTarget(): ReturnType<LiveModel3d["editTarget"]> {
+    for (const live of this.models()) {
+      const target = live.editTarget();
+      if (target) return target;
+    }
+    return undefined;
+  }
+
+  /** A key's command for what `editTarget` names. */
+  editCommand(commandId: string): void {
+    this.models().find(live => live.editTarget())?.editCommand(commandId);
+  }
+
   /** Whether something drawn over `live` takes a pointer at `at` (`canvasPointCoveredAbove`). */
   covered(live: LiveModel3d, at: { x: number; y: number }, eventTarget: EventTarget | null): boolean {
     const sync = this.syncState;

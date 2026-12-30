@@ -1,22 +1,29 @@
-import { isDativeBond, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { isDativeBond, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { doubleBondRuns } from "./ledger";
-import { bondSided, classedGraph, groupsAt } from "./setBondOrderGroups";
+import { becameCenter, bondSided, classedGraph } from "./setBondOrderGroups";
 
 /** What an edit means to change, and nothing else. */
 export interface DeclaredChange {
-  /** New atoms: plain, neutral carbons. */
+  /** New atoms: plain, neutral carbons, or atoms of `addedElement`. */
   addedCarbons: readonly string[];
+  addedElement?: string;
   /** New plain single bonds, by atom id, either way round. */
   addedBonds: readonly (readonly [string, string])[];
   /**
    * One bond's new order (`setBondOrder`): `either` when its side is stated as unknown, and the other bonds whose wedge,
-   * hashed or wavy mark goes: at its ends, or (wedge and hashed only) on an atom whose groups the change made equal or
-   * different, because that atom stops being a center or would become one. `opened`: other double bonds, without a side
+   * hashed or wavy mark goes: at its ends, or (wedge and hashed only) on an atom that has become a center, where the mark
+   * says other than the model shows. `opened`: other double bonds, without a side
    * until now, that are stated as unknown too, because the model shows none for them: only a bond whose side can be there
    * only since the change, which is read from the two molecules here.
    */
   changedBond?: { id: string; order: "single" | "double" | "triple"; either: boolean; marksGone: readonly string[]; opened?: readonly string[] };
+  /**
+   * One atom's new element (`changeElement`), its charge kept: its hydrogens are the new element's. `marksGone`: the wedge and
+   * hashed bonds whose mark goes, each on an atom that has become a center, where it says other than the model shows. `opened`:
+   * as for a changed bond.
+   */
+  changedElement?: { id: string; element: string; marksGone: readonly string[]; opened?: readonly string[] };
 }
 
 /** Fields the app derives again with every edit: bounds, the stored chemical text and its summary. */
@@ -35,7 +42,8 @@ const MARKS = ["wedge", "hashed", "wavy"];
 /**
  * Why `after` differs from `before` by more than `declared`, or undefined. Every field of every old atom and bond must
  * be as it was (element, charge, isotope, radicals, stated hydrogens, wedges, place on the page...), and the
- * hydrogens each atom has must drop by exactly one per new bond at it, and by one per line a changed bond gains there.
+ * hydrogens each atom has must drop by exactly one per new bond at it, and by one per line a changed bond gains there;
+ * only an atom that becomes another element has its own number of them, as the app counts it.
  */
 export function declaredChange(before: MoleculeObject, after: MoleculeObject, declared: DeclaredChange): string | undefined {
   for (const molecule of [before, after]) {
@@ -51,25 +59,31 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
   for (const atom of before.atoms) {
     const now = afterAtoms.get(atom.id);
     if (!now) return `${atom.element} ${atom.id} is gone`;
-    if (!same(atom, now)) return `${atom.element} ${atom.id} changed`;
+    const element = declared.changedElement;
+    const problem = element?.id === atom.id ? elementChange(atom, now, element.element) : same(atom, now) ? undefined : "";
+    if (problem !== undefined) return `${atom.element} ${atom.id} changed${problem && `: ${problem}`}`;
   }
   const added = after.atoms.filter(atom => !before.atoms.some(old => old.id === atom.id));
   if (added.length !== declared.addedCarbons.length || added.some(atom => !declared.addedCarbons.includes(atom.id))) return "other atoms were added";
-  if (added.some(({ id, x, y, ...rest }) => !same(rest, { element: "C", formalCharge: 0 }) || !Number.isFinite(x + y) || !id)) return "a new atom is not a plain carbon";
+  if (added.some(({ id, x, y, ...rest }) => !same(rest, { element: declared.addedElement ?? "C", formalCharge: 0 }) || !Number.isFinite(x + y) || !id)) {
+    return `a new atom is not a plain ${declared.addedElement ?? "carbon"}`;
+  }
   const afterBonds = new Map(after.bonds.map(bond => [bond.id, bond]));
   const changed = declared.changedBond;
   const old = changed && before.bonds.find(bond => bond.id === changed.id);
   if (changed && !old) return "the changed bond is not in the molecule";
+  if (declared.changedElement && (old || !oldIds.has(declared.changedElement.id))) return "the changed atom is not in the molecule, or a bond changed with it";
   const ends = old ? [old.fromAtomId, old.toAtomId] : [];
+  const { marksGone = [], opened: nowOpen = [] } = changed ?? declared.changedElement ?? {};
   for (const bond of before.bonds) {
     const now = afterBonds.get(bond.id);
     const problem = bond === old ? orderChange(bond, now, changed!)
-      : changed?.marksGone.includes(bond.id) ? markGone(bond, now, ends, before, after)
-      : changed?.opened?.includes(bond.id) ? opened(bond, now, old!, before, after)
+      : marksGone.includes(bond.id) ? markGone(bond, now, ends, before, after)
+      : nowOpen.includes(bond.id) ? opened(bond, now, old, before, after)
       : same(bond, now) ? undefined : "";
     if (problem !== undefined) return `the bond ${bond.id} changed${problem && `: ${problem}`}`;
   }
-  if ([...changed?.marksGone ?? [], ...changed?.opened ?? []].some(id => id === changed!.id || !before.bonds.some(bond => bond.id === id))) {
+  if ([...marksGone, ...nowOpen].some(id => id === old?.id || !before.bonds.some(bond => bond.id === id))) {
     return "a mark or side said to go is not on another bond";
   }
   const newBonds = after.bonds.filter(bond => !before.bonds.some(old => old.id === bond.id));
@@ -79,10 +93,27 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
   const gained = old ? LINES[changed!.order]! - LINES[old.order]! : 0;
   const [was, now] = [drawnHydrogenCounts(before), drawnHydrogenCounts(after)];
   for (const [i, atom] of before.atoms.entries()) {
+    const count = now[after.atoms.findIndex(a => a.id === atom.id)];
     const lost = declared.addedBonds.flat().filter(id => id === atom.id).length + (ends.includes(atom.id) ? gained : 0);
-    if (was[i] === undefined || now[after.atoms.findIndex(a => a.id === atom.id)] !== was[i]! - lost) return `the hydrogens on ${atom.element} ${atom.id} changed`;
+    if (was[i] === undefined || (atom.id === declared.changedElement?.id ? count === undefined : count !== was[i]! - lost)) return `the hydrogens on ${atom.element} ${atom.id} changed`;
   }
   return undefined;
+}
+
+/** Runs `declaredChange` on an edit's own result; a structure that changed more than meant is refused. */
+export function checkedEdit(before: MoleculeObject, after: MoleculeObject, declared: DeclaredChange): string | undefined {
+  const reason = declaredChange(before, after, declared);
+  return reason && `the edit would change more than it should: ${reason}`;
+}
+
+/**
+ * Why `now` is not the atom `old` as `element`, or undefined: every other field stays, but for what the app's element keys
+ * set with it (a carbon's letter shows) or end (a dismissed warning about the old element).
+ */
+function elementChange(old: MoleculeAtom, now: MoleculeAtom, element: string): string | undefined {
+  if (now.element !== element || old.element === element) return `it is ${now.element}, not a new ${element}`;
+  const { labelVisible: _letter, warningSuppressed: _dismissed, ...rest } = old;
+  return same({ ...rest, element, ...(element === "C" ? { labelVisible: true } : {}) }, now) ? undefined : "more than its element changed";
 }
 
 /**
@@ -110,13 +141,13 @@ function orderChange(old: MoleculeBond, now: MoleculeBond | undefined, declared:
 
 /**
  * Why `now` is not `old`, a marked bond, with only its mark gone; or undefined. Its narrow end is one of `ends`, or (a wedge
- * or hashed bond) an atom whose groups are not the same as before: only that gives the mark another meaning.
+ * or hashed bond) an atom that has become a center: only there can a mark that stayed come to say something wrong.
  */
 function markGone(old: MoleculeBond, now: MoleculeBond | undefined, ends: readonly string[], before: MoleculeObject, after: MoleculeObject): string | undefined {
   const style = old.display?.bondStyle ?? "";
   if (!MARKS.includes(style)) return "it had no mark to lose";
-  if (!ends.includes(old.fromAtomId) && (style === "wavy" || groupsAt(before, old.fromAtomId) === groupsAt(after, old.fromAtomId))) {
-    return "its mark is not one of the edited bond's ends, nor on an atom whose groups the change made equal or different";
+  if (!ends.includes(old.fromAtomId) && (style === "wavy" || !becameCenter(before, after, old.fromAtomId))) {
+    return "its mark is not one of the edited bond's ends, nor on an atom that has become a center";
   }
   return same(withoutMark(old), now) ? undefined : "more than its mark changed";
 }
@@ -125,13 +156,14 @@ function markGone(old: MoleculeBond, now: MoleculeBond | undefined, ends: readon
  * Why `now` is not `old` with its side stated as unknown and nothing else, or undefined: a double bond without a side
  * until now, whose side can be there only since the change, which is why it is said to be unknown.
  */
-function opened(old: MoleculeBond, now: MoleculeBond | undefined, changed: MoleculeBond, before: MoleculeObject, after: MoleculeObject): string | undefined {
+function opened(old: MoleculeBond, now: MoleculeBond | undefined, changed: MoleculeBond | undefined, before: MoleculeObject, after: MoleculeObject): string | undefined {
   if (old.order !== "double" || old.stereo || !same({ ...old, stereo: "either" }, now)) return "more than its side stated as unknown";
   const [was, is] = [classedGraph(before, true), classedGraph(after, true)];
   const at = (molecule: MoleculeObject, bond: MoleculeBond) => [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
-  const [[a, b], [c, d]] = [at(before, old), at(before, changed)];
+  const [a, b] = at(before, old);
+  const both = changed ? [a, b, ...at(before, changed)] : undefined;
   // A run of double bonds that the change broke: it held both bonds.
-  const broken = doubleBondRuns(was.graph).some(run => run.length > 2 && [a, b, c, d].every(i => run.includes(i)));
+  const broken = doubleBondRuns(was.graph).some(run => run.length > 2 && both?.every(i => run.includes(i)));
   return broken || (!bondSided(before, was, a, b) && bondSided(after, is, a, b)) ? undefined : "its side was there before the change, or is not there now";
 }
 

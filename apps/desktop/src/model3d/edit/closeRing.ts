@@ -12,7 +12,9 @@ import {
 import { drawingChange } from "./drawingStereo";
 import { newAxis, openingEngine, transRing } from "./editInput";
 import { add, at, bondLength, bondsAway, dihedral, dist, editGraph, orderOf, ringThrough, sideOf, soundShape, sub, turnableBonds, turned, turnSearch, unit } from "./geometry";
-import { checkedEdit, editedAtomRefusal } from "./growCarbon";
+import { checkedEdit } from "./declaredChange";
+import { editedAtomRefusal } from "./growCarbon";
+import { withNewPartIds } from "./newPartIds";
 import { zincChange } from "./zincEdit";
 
 export interface CloseRingInput {
@@ -85,13 +87,17 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     const target = { kind: "atom", atomId: fromAtomId, distanceToPointer: 0, objectId: molecule.id } as NativeMoleculeDeleteTarget;
     const done = nativeSingleBondHotkeyAtAtomTarget({ ...document, pages: [{ ...document.pages[0]!, objects: [molecule] }] }, target,
       { newAtomPoint: { x: to.x, y: to.y }, targetAtomId: toAtomId, direction: { x: (to.x - from.x) / length, y: (to.y - from.y) / length } });
-    const closed = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
-    if (done.refusal || !closed) return refused(`the flat drawing refused the bond${done.refusal ? ` (${done.refusal})` : ""}`);
+    const made = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
+    if (done.refusal || !made) return refused(`the flat drawing refused the bond${done.refusal ? ` (${done.refusal})` : ""}`);
+    const closed = withNewPartIds(molecule, made);
     const declared = checkedEdit(molecule, closed, { addedCarbons: [], addedBonds: [[fromAtomId, toAtomId]] });
     if (declared) return refused(declared);
 
     const reading = await drawingCheck(tools, closed, time);
-    const change = drawingChange(original, reading, [fromAtomId, toAtomId]);
+    // A wedge elsewhere that states a side only now must state the model's: no start could turn that atom over.
+    const stated = reading.check(shape.drawn);
+    const change = drawingChange(original, reading) ??
+      (stated?.startsWith("the stereocenter") ? `the model doesn't match the new drawing: ${stated}` : undefined);
     if (change) return refused(change);
     const before = engineMolecule(molecule, shape.hydrogenParents);
     const keptHydrogens = shape.hydrogenParents.flatMap((_, h) => n + h === ha || n + h === hb ? [] : [h]);

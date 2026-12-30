@@ -50,12 +50,24 @@ export function doubleBondRuns(graph: EditGraph): number[][] {
 }
 
 /**
- * Every reading uses engine indices, including the hydrogens on a single parent. `index`: the number an atom goes by in
- * a row's name, for a graph whose added hydrogens are numbered otherwise than the one it is compared with.
+ * Whether a run of double bonds can have a side at all: not where an end is no flat atom. A phosphorus or sulfur with three
+ * more neighbors is tetrahedral, and a sulfur with one double bond and two more neighbors is a pyramid: a center.
  */
-export function sides(graph: EditGraph, shape: ArrayLike<number>, index = (i: number) => i): Ledger {
+function flatEnds(graph: EditGraph, run: readonly number[]): boolean {
+  return [run[0]!, run.at(-1)!].every(i => {
+    const near = graph.neighbors[i]!;
+    return near.length < 4 && !(near.length === 3 && ["S", "Se"].includes(graph.elements[i]!) && near.filter(j => orderOf(graph, i, j) === "double").length === 1);
+  });
+}
+
+/**
+ * Every reading uses engine indices, including the hydrogens on a single parent. `index`: the number an atom goes by in
+ * a row's name, for a graph whose added hydrogens are numbered otherwise than the one it is compared with; `elements`: the
+ * elements of that one, by those numbers, where an atom became another element.
+ */
+export function sides(graph: EditGraph, shape: ArrayLike<number>, index = (i: number) => i, elements?: readonly string[]): Ledger {
   const result = new Map<string, Side>();
-  const name = (i: number) => graph.elements[i] + String(index(i) + 1);
+  const name = (i: number) => (elements?.[index(i)] ?? graph.elements[i]) + String(index(i) + 1);
   const near = graph.neighbors.map(list => [...list].sort((a, b) => a - b));
   const others = (a: number, b: number) => near[a]!.filter(i => i !== b);
 
@@ -82,6 +94,7 @@ export function sides(graph: EditGraph, shape: ArrayLike<number>, index = (i: nu
     if (order === "single" && protectedAxis(graph, a, b)) read("axis", a, b, others(a, b), others(b, a));
   }
   for (const run of doubleBondRuns(graph)) {
+    if (!flatEnds(graph, run)) continue;
     const [a, end] = [run[0]!, run.at(-1)!];
     read(run.length % 2 ? "axis" : "double bond", a, end, others(a, run[1]!), others(end, run.at(-2)!));
   }
@@ -93,13 +106,14 @@ export function sides(graph: EditGraph, shape: ArrayLike<number>, index = (i: nu
 }
 
 /** The name of the row of a run of double bonds between drawn atoms. */
-export const runRow = ({ elements }: EditGraph, run: readonly number[]) =>
+export const runRow = ({ elements }: Pick<EditGraph, "elements">, run: readonly number[]) =>
   `${run.length % 2 ? "axis" : "double bond"} ${[run[0]!, run.at(-1)!].map(i => elements[i] + String(i + 1)).join("-")}`;
 
 /**
  * The rows that end, by name, when the bond between the drawn atoms `a` and `b` changes its order and the hydrogens
  * `lost` are given up: a center or ring nitrogen at an end, the bond's own side or that of the run of double bonds it is
- * or comes to be in, an amide whose C=O or C-N bond it is, and an amide's row for a hydrogen that goes.
+ * or comes to be in, or of one with an end that is no flat atom any more, an amide whose C=O or C-N bond it is, and an
+ * amide's row for a hydrogen that goes.
  */
 export function rowsEnded(before: EditGraph, after: EditGraph, a: number, b: number, lost: readonly number[]): ReadonlySet<string> {
   const name = (i: number) => before.elements[i] + String(i + 1);
@@ -107,12 +121,35 @@ export function rowsEnded(before: EditGraph, after: EditGraph, a: number, b: num
   const holds = (run: readonly number[]) => run.includes(a) && run.includes(b);
   const joined = doubleBondRuns(after).filter(holds);
   for (const run of doubleBondRuns(before)) {
-    if (!holds(run) && !joined.some(whole => run.every(i => whole.includes(i)))) continue;
+    if (!holds(run) && !joined.some(whole => run.every(i => whole.includes(i))) && flatEnds(after, run)) continue;
     ended.add(runRow(before, run));
   }
   for (const [c, n] of amideBonds(before)) {
     const own = [a, b].includes(c) && ([a, b].includes(n) || ["O", "S"].includes(before.elements[a === c ? b : a]!) && orderOf(before, a, b) === "double");
     for (const q of before.neighbors[n]!) if (q !== c && (own || lost.includes(q))) ended.add(`amide ${name(c)}-${name(n)} at ${name(q)}`);
+  }
+  return ended;
+}
+
+/**
+ * The rows that end, by name, when the drawn atom `x` becomes another element: its own as a center or ring nitrogen, when
+ * its added hydrogens change or it is no such atom any more; the side of its double bond (or run of them), when nothing
+ * but added hydrogens gave it that side there, or when it is no flat atom any more (`flatEnds`); and an amide that is none any more.
+ */
+export function rowsEndedAt(before: EditGraph, after: EditGraph, x: number, drawnCount: number): ReadonlySet<string> {
+  const name = (i: number) => before.elements[i] + String(i + 1);
+  const added = (graph: EditGraph) => graph.neighbors[x]!.filter(i => i >= drawnCount).length;
+  const hydrogens = added(before) !== added(after);
+  const ended = new Set<string>();
+  if (hydrogens || centerKind(before, x) !== centerKind(after, x)) ended.add(`center ${name(x)}`).add(`nitrogen ${name(x)}`);
+  for (const run of doubleBondRuns(before)) {
+    const next = run[0] === x ? run[1] : run.at(-1) === x ? run.at(-2) : undefined;
+    if (next === undefined) continue;
+    if ((hydrogens && !before.neighbors[x]!.some(i => i !== next && i < drawnCount)) || !flatEnds(after, run)) ended.add(runRow(before, run));
+  }
+  const still = new Set(amideBonds(after).map(String));
+  for (const [c, n] of amideBonds(before)) {
+    if (!still.has(String([c, n]))) for (const q of before.neighbors[n]!) if (q !== c) ended.add(`amide ${name(c)}-${name(n)} at ${name(q)}`);
   }
   return ended;
 }
