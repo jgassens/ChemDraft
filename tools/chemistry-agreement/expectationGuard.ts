@@ -6,17 +6,60 @@ interface ExpectedBond {
   readonly from: number;
   readonly to: number;
   readonly dative: boolean;
+  readonly order: number;
+}
+
+const DRAWN_ORDERS: Readonly<Record<string, number>> = { single: 1, double: 2, triple: 3, aromatic: 1.5 };
+
+/** Bonds of a six-membered ring drawn with alternating single and double bonds: either Kekulé form is the same ring. */
+function kekuleRingBonds(bonds: DrawingRow["molecule"]["bonds"]): Set<string> {
+  const result = new Set<string>();
+  const adjacent = new Map<string, string[]>();
+  for (const { fromAtomId: a, toAtomId: b } of bonds) {
+    adjacent.set(a, [...(adjacent.get(a) ?? []), b]);
+    adjacent.set(b, [...(adjacent.get(b) ?? []), a]);
+  }
+  for (const start of adjacent.keys()) {
+    // Walk a chain of six atoms that returns to its start, following ring members one step at a time.
+    const walk = (path: string[]): void => {
+      const last = path[path.length - 1]!;
+      if (path.length === 6) {
+        if (!adjacent.get(last)!.includes(start)) return;
+        const ring = path.map((id, i) => bonds.find((bond) => [bond.fromAtomId, bond.toAtomId].includes(id) &&
+          [bond.fromAtomId, bond.toAtomId].includes(path[(i + 1) % 6]!))!);
+        const orders = ring.map(({ order }) => order);
+        if (orders.every((order, i) => order !== orders[(i + 1) % 6] && (order === "single" || order === "double"))) {
+          ring.forEach(({ id }) => result.add(id));
+        }
+        return;
+      }
+      for (const next of adjacent.get(last)!) if (!path.includes(next)) walk([...path, next]);
+    };
+    walk([start]);
+  }
+  return result;
+}
+
+function orderAgrees(expected: number, drawn: string, inKekuleRing: boolean): boolean {
+  const order = DRAWN_ORDERS[drawn];
+  if (order === undefined) return false;
+  if (drawn === "aromatic") return expected === 1.5;
+  return expected === order || (inKekuleRing && (expected === 1 || expected === 2));
 }
 
 function checkConnectivity(row: DrawingRow, atoms: readonly AtomState[], bonds: readonly ExpectedBond[], failures: string[]): void {
   const { molecule } = row;
   const positions = new Map(molecule.atoms.map((atom, index) => [atom.id, index + 1]));
   const remaining = new Set(bonds);
+  const kekule = kekuleRingBonds(molecule.bonds);
   for (const drawn of molecule.bonds) {
     const from = positions.get(drawn.fromAtomId)!, to = positions.get(drawn.toAtomId)!;
     const bond = bonds.find((b) => (b.from === from && b.to === to) || (b.from === to && b.to === from));
     if (!bond || bond.dative !== !!drawn.display?.dativeArrow || (bond.dative && bond.from !== from)) {
       failures.push(`Row "${row.id}" does not preserve drawn bond ${from}-${to}.`);
+    }
+    if (bond && !bond.dative && !drawn.display?.dativeArrow && !orderAgrees(bond.order, drawn.order, kekule.has(drawn.id))) {
+      failures.push(`Row "${row.id}" expects bond ${from}-${to} to have order ${bond.order}, but it is drawn ${drawn.order}.`);
     }
     if (bond) remaining.delete(bond);
   }
@@ -54,13 +97,13 @@ function readBonds(row: DrawingRow, atomCount: number, failures: string[]): Expe
     const key = [Math.min(from, to), Math.max(from, to)].join("-");
     if (seen.has(key)) failures.push(`Row "${row.id}" repeats expected bond ${key}.`);
     seen.add(key);
-    if (order === "dative") return [{ from, to, dative: true }];
+    if (order === "dative") return [{ from, to, dative: true, order: 0 }];
     const numeric = Number(order);
     if (!Number.isFinite(numeric) || numeric <= 0) {
       failures.push(`Row "${row.id}" has unsupported expected bond order "${order}".`);
       return [];
     }
-    return [{ from, to, dative: false }];
+    return [{ from, to, dative: false, order: numeric }];
   });
 }
 

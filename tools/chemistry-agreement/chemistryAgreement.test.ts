@@ -8,7 +8,7 @@
  *  - MainWindow's "user sees no values" path is not exercised; `valuesHidden` is only inferred from the analysis reader.
  *  - The pointer resolver (Q) is invisible here: rows build their pointer targets by hand, so Q needs its own tests.
  *  - An aromatic ring imported with an unstated N-H is not covered.
- *  - Bond orders inside an expanded group's expectation are checked only through the formula until step R's readers land.
+ *  - Drawn bond orders are checked against the expectation; the orders of an expanded group's own bonds (not drawn) are checked only through the formula until step R's readers land.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
@@ -188,6 +188,12 @@ describe("chemistry agreement", () => {
     ["an unreadable bond", "typed OMe on one bond", ["1-2:1", "2-3"], /unreadable expected bond/]
   ])("self-check: the guard rejects %s", (_name, id, fileBonds, message) => {
     expect(() => assertExpectationConsistency([{ ...row(id).row, fileBonds }])).toThrow(message);
+  });
+
+  it("self-check: a wrong bond order on a drawn bond fails, naming the bond", () => {
+    const source = row("typed OMe on one bond").row;
+    expect(() => assertExpectationConsistency([{ ...source, fileBonds: ["1-2:2", "2-3:1"] }]))
+      .toThrow(/bond 1-2 to have order 2, but it is drawn single/);
   });
 
   it("self-check: rewiring Ph to a four-membered ring moves the methyl off its original attachment", () => {
