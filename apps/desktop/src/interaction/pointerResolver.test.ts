@@ -202,8 +202,8 @@ describe("a pointer the browser delivers to the bare page", () => {
 
 describe("the middle of a bond between two labelled atoms, on the bare page", () => {
   const page = () => document.createElement("div");
-  // N-B at the default bond length: the labels leave next to none of the bond bare, so its ink is no more than a few
-  // pixels beside each label and the middle is on no ink, under no catcher and under no letter.
+  // N-B at the default bond length: the labels leave next to none of the bond bare. With jsdom metrics the middle is
+  // on ink, so only x=316 and 316.5 exercise the rule (a point on the bond but under no catcher and under no letter).
   const nitrogenBoron = (): ChemDraftDocument => {
     const base = metalLigand.build();
     return { ...base, pages: [{ ...base.pages[0]!, objects: base.pages[0]!.objects.map(object => object.type !== "molecule" ? object : {

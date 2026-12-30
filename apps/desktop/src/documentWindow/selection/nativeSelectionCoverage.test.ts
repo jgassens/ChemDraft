@@ -234,6 +234,22 @@ describe("a ligand selected with its bond to the metal", () => {
         [[1, 2, 1], [2, 3, 2], [2, 4, 1], [3, 5, 1]]);
       expect(warnings(propene)).toEqual({ copyAs: [], copy: [] });
     });
+
+    it("warns for CHD=CH-CH3, whether the deuterium is spelled D or is an H with a mass difference", () => {
+      // C1(=C2) carries one hydrogen and one deuterium, C2 carries a hydrogen and the methyl: a real E/Z double bond.
+      const atoms = (heavy: string): [string, number, number][] =>
+        [["C", 0, 0], ["C", 1.2, 0.6], ["C", 2.4, 0], ["H", -0.5, 0.9], [heavy, -0.5, -0.9], ["H", 1.2, 1.6]];
+      const bonds: [number, number, number][] = [[1, 2, 2], [2, 3, 1], [1, 4, 1], [1, 5, 1], [2, 6, 1]];
+      const spelled = molfile(atoms("D"), bonds);
+      // The same molfile with the fifth atom written as H with mass difference +1 (columns 35-36).
+      const massDifference = molfile(atoms("H"), bonds).split("\n").map((line, index) =>
+        index === 4 + 4 ? line.slice(0, 34) + " 1" + line.slice(36) : line).join("\n");
+      const isotopeRecord = molfile(atoms("H"), bonds).replace("M  END", "M  ISO  1   5   2\nM  END");
+      for (const structure of [spelled, massDifference, isotopeRecord]) {
+        expect(warnings(structure).copyAs).toHaveLength(1);
+        expect(warnings(structure).copy).toHaveLength(1);
+      }
+    });
   });
 
   it.each([

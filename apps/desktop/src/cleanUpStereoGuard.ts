@@ -361,7 +361,7 @@ function molfileBondStereo(molecule: MoleculeObject): boolean {
   try {
     const { atoms, bonds } = readMolfilePasteTable(molecule.structure, molecule.structureFormat);
     if (bonds.some(bond => bond.stereoCode !== 0)) return true;
-    const hydrogens = new Set(atoms.filter(atom => /^[HDT]$/.test(atom.element)).map(atom => atom.number));
+    const hydrogens = new Set(atoms.filter(atom => atom.element === "H" && !atom.isotope).map(atom => atom.number));
     const adjacent = new Map<number, number[]>();
     for (const bond of bonds) {
       adjacent.set(bond.fromIndex, [...adjacent.get(bond.fromIndex) ?? [], bond.toIndex]);
