@@ -325,6 +325,44 @@ describe("a ligand selected with its bond to the metal", () => {
     }
   });
 
+  describe("partial Flip mirrors along the page's axes, not the molecule's own", () => {
+    const turnedBy = (rotation: number): ChemDraftDocument => {
+      const base = metalLigand.build();
+      return { ...base, pages: [{ ...base.pages[0]!, objects: base.pages[0]!.objects.map(object =>
+        object.type === "molecule" ? { ...object, rotation } : object) }] };
+    };
+    const onScreen = (document: ChemDraftDocument, id: string) => {
+      const molecule = moleculeOf(document);
+      return transformPointForObject(molecule, molecule.atoms.find(atom => atom.id === id)!);
+    };
+
+    it.each([0, 45, 90, 135, -30])("at %s degrees Flip Horizontal mirrors left-right on screen and Flip Vertical top-bottom", rotation => {
+      const tilted = turnedBy(rotation);
+      const pivot = onScreen(tilted, "p");
+      for (const axis of ["horizontal", "vertical"] as const) {
+        const flipped = flipSelection(tilted, [ligandAndBond], axis);
+        expect(flipped).not.toBe(tilted);
+        for (const id of ligandAtoms) {
+          const was = onScreen(tilted, id), now = onScreen(flipped, id);
+          expect(now.x).toBeCloseTo(axis === "horizontal" ? 2 * pivot.x - was.x : was.x, 6);
+          expect(now.y).toBeCloseTo(axis === "vertical" ? 2 * pivot.y - was.y : was.y, 6);
+        }
+        for (const id of ["pd", "cl"]) {
+          expect(onScreen(flipped, id).x).toBeCloseTo(onScreen(tilted, id).x, 6);
+          expect(onScreen(flipped, id).y).toBeCloseTo(onScreen(tilted, id).y, 6);
+        }
+      }
+    });
+
+    it("leaves an unrotated molecule's partial Flip exactly as the molecule's own frame had it", () => {
+      const plain = turnedBy(0);
+      const p = places(plain, ["p"])[0]!;
+      const flipped = flipSelection(plain, [ligandAndBond], "horizontal");
+      expect(places(flipped, ligandAtoms)).toEqual(places(plain, ligandAtoms).map(at => ({ ...at, x: 2 * p.x - at.x })));
+      expect(places(flipped, ["pd", "cl"])).toEqual(places(plain, ["pd", "cl"]));
+    });
+  });
+
   it("Copy As refuses a part it cannot build, never copying the whole molecule or the whole page instead", () => {
     // A part naming atoms the molecule does not have builds no fragment.
     const nothingBuilt: NativeMoleculeSelectionPart = { objectId: "m1", kind: "parts", atomIds: ["nope"], bondIds: [] };

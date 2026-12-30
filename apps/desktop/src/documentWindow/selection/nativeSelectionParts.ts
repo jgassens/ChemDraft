@@ -1,6 +1,8 @@
 import { applyPatch, type Anchor, type ChemDraftDocument, type DocumentObject, type MoleculeObject } from "@chemdraft/chem-core";
 import { normalizeNativeMoleculeGeometry, selectionCoveredAtomIds } from "@chemdraft/document-workflow-core";
-import { nativeMoleculeRings, reconcileRingDoubleBondSides } from "@chemdraft/layout-engine";
+import {
+  inverseTransformPointForObject, nativeMoleculeRings, reconcileRingDoubleBondSides, transformPointForObject
+} from "@chemdraft/layout-engine";
 import {
   type ChemDraftSelectionClipboardPayload, type DocumentSelectionDeleteTargets, type NativeMoleculeDeleteHit, type NativeMoleculeFragmentSelection, type NativeWarningSuppressionScope, type ToolbarColorSelection,
   createSelectionClipboardPayload, type DocumentFlipAxis, flipSelectedDocumentObjects, nativeMoleculePartBounds,
@@ -604,14 +606,20 @@ function mirrorNativeMoleculeAtoms(
   const target = { ...fragment, kind: "parts" as const };
   const bounds = molecule && nativeMoleculePartBounds(molecule, target);
   if (!molecule || !bounds) return document;
-  const center = nativeMoleculePartRotationPivot(molecule, target) ??
-    { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+  // Flip Horizontal is left-right on the page, so mirror in page coordinates: a stored `rotation` turns the molecule's own
+  // frame away from the page's axes. The pivot and every atom go to the page, reflect there, and come back.
+  const center = transformPointForObject(molecule, nativeMoleculePartRotationPivot(molecule, target) ??
+    { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
   const mirrored = new Set(fragment.atomIds);
+  const mirrorAtom = <Atom extends { x: number; y: number }>(atom: Atom): Atom => {
+    const page = transformPointForObject(molecule, atom);
+    const reflected = axis === "horizontal" ? { x: 2 * center.x - page.x, y: page.y } : { x: page.x, y: 2 * center.y - page.y };
+    return { ...atom, ...inverseTransformPointForObject(molecule, reflected) };
+  };
   // A stored `rotation` turns the drawing about the frame centre: keep it, or every unselected atom moves on screen.
   const moved = normalizeNativeMoleculeGeometry({
     ...molecule,
-    atoms: molecule.atoms.map((atom) => !mirrored.has(atom.id) ? atom
-      : axis === "horizontal" ? { ...atom, x: 2 * center.x - atom.x } : { ...atom, y: 2 * center.y - atom.y })
+    atoms: molecule.atoms.map((atom) => mirrored.has(atom.id) ? mirrorAtom(atom) : atom)
   }, molecule.rotation !== 0);
   if (moved.atoms.every((atom, index) => atom.x === molecule.atoms[index]!.x && atom.y === molecule.atoms[index]!.y)) {
     return document;
