@@ -75,6 +75,9 @@ export type RdkitModuleLoader = () => Promise<RdkitMinimalModule>;
 export interface RdkitGenerate3DConformerOptions extends Generate3DConformerOptions {
   /** RDKit defaults to true; false includes nonbonded interactions between fragments. */
   ignoreInterfragInteractions?: boolean;
+  /** Allow the random-coordinates retry for a molecule of any size, not only a large one. A small
+   *  metal complex (Zn2+ with four ammonias) fails RDKit's ordinary start with every seed. */
+  retryRandomCoords?: boolean;
 }
 
 export {
@@ -793,7 +796,10 @@ export async function generate3DConformerProgressive(
   // vendor/BUILD.md); the currently shipped binding ignores the flag, so the worker's OCL
   // fallback is what actually rescues such structures today.
   const embedFailed = attempt.kind === "error" || !attempt.payload.embedOk;
-  if (embedFailed && (input.originalAtomCount ?? 0) >= RANDOM_COORDS_RETRY_MIN_ATOMS) {
+  if (
+    embedFailed &&
+    (options.retryRandomCoords === true || (input.originalAtomCount ?? 0) >= RANDOM_COORDS_RETRY_MIN_ATOMS)
+  ) {
     const retry = attemptEmbed(true);
     if (retry.kind === "payload" && retry.payload.embedOk) attempt = retry;
   }
