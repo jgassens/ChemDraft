@@ -2,7 +2,7 @@ import { applyPatch, type Anchor, type ChemDraftDocument, type DocumentObject, t
 import { normalizeNativeMoleculeGeometry, selectionCoveredAtomIds } from "@chemdraft/document-workflow-core";
 import { nativeMoleculeRings, reconcileRingDoubleBondSides } from "@chemdraft/layout-engine";
 import {
-  type ChemDraftSelectionClipboardPayload, type NativeMoleculeDeleteHit, type NativeMoleculeFragmentSelection, type NativeWarningSuppressionScope, type ToolbarColorSelection,
+  applyNativeMoleculePartDeleteTargets, type ChemDraftSelectionClipboardPayload, type NativeMoleculeDeleteHit, type NativeMoleculeFragmentSelection, type NativeWarningSuppressionScope, type ToolbarColorSelection,
   createSelectionClipboardPayload, type DocumentFlipAxis, flipSelectedDocumentObjects, nativeMoleculePartBounds,
   nativeMoleculePartRotationPivot, phase4Timestamp, promoteDocumentObjectIdsToSelectableGroups,
   resolveGroupedDocumentObjectIds, rotateNativeMoleculeParts, rotateSelectedDocumentObjects90, selectDocumentObjects
@@ -361,15 +361,20 @@ export function clipboardScopedSelection(
 /**
  * The clipboard payload of a selection as Copy and Cut take it, and the objects Cut then deletes whole. Where a copied
  * fragment cannot carry a record stored with its molecule (a stereo record is of the whole), the payload says so.
+ *
+ * `deletePayload` is what Cut removes, and it is what Delete removes for the same selection, never more: a molecule the
+ * parts cover entirely goes whole (`wholeObjectIds`); of a molecule covered in part, only the atoms and bonds Delete
+ * takes of its selected parts go. The copy keeps a bond selected with neither end together with both end atoms, but Cut
+ * does not take those atoms or their other bonds with it, as Delete does not. The payload itself (what is copied) is unchanged.
  */
 export function selectionClipboardContents(
   document: ChemDraftDocument,
   parts: readonly NativeMoleculeSelectionPart[]
-): { payload: ChemDraftSelectionClipboardPayload | undefined; wholeObjectIds: string[] } {
+): { payload: ChemDraftSelectionClipboardPayload | undefined; wholeObjectIds: string[]; deletePayload: ChemDraftSelectionClipboardPayload | undefined } {
   const scoped = clipboardScopedSelection(document, parts);
   const wholeObjectIds = [...scoped.document.selection.objectIds];
   const payload = createSelectionClipboardPayload(scoped.document, scoped.fragments);
-  if (!payload) return { payload, wholeObjectIds };
+  if (!payload) return { payload, wholeObjectIds, deletePayload: payload };
   const warnings = scoped.fragments.flatMap((fragment) => {
     const host = nativeMoleculeById(document, fragment.objectId);
     const copy = payload.objects.find((object) => object.id === fragment.objectId && object.type === "molecule");
@@ -379,7 +384,41 @@ export function selectionClipboardContents(
       ? [`Copied part of a molecule: its stored stereochemistry (${left.join(", ")}) stays with the whole molecule; the part keeps only what is drawn`]
       : [];
   });
-  return { payload: warnings.length > 0 ? { ...payload, warnings: [...(payload.warnings ?? []), ...warnings] } : payload, wholeObjectIds };
+  return {
+    payload: warnings.length > 0 ? { ...payload, warnings: [...(payload.warnings ?? []), ...warnings] } : payload,
+    wholeObjectIds,
+    deletePayload: payloadOfDeletedParts(document, parts, payload, scoped.fragments)
+  };
+}
+
+/**
+ * `payload` with each partly covered molecule narrowed to the atoms and bonds Delete removes of the selected parts (found by
+ * running Delete's own part delete on the drawing and reading what it removed), for the delete half of a Cut.
+ */
+function payloadOfDeletedParts(
+  document: ChemDraftDocument,
+  parts: readonly NativeMoleculeSelectionPart[],
+  payload: ChemDraftSelectionClipboardPayload,
+  fragments: readonly NativeMoleculeFragmentSelection[]
+): ChemDraftSelectionClipboardPayload {
+  const partial = new Set(fragments.map((fragment) => fragment.objectId));
+  if (partial.size === 0) return payload;
+  const after = applyNativeMoleculePartDeleteTargets(document,
+    nativeDeleteTargetsFromParts(parts).filter((target) => partial.has(target.objectId)));
+  return {
+    ...payload,
+    objects: payload.objects.map((object): DocumentObject => {
+      if (object.type !== "molecule" || !partial.has(object.id)) return object;
+      const host = nativeMoleculeById(document, object.id);
+      if (!host) return object;
+      const left = nativeMoleculeById(after, object.id);
+      return {
+        ...object,
+        atoms: host.atoms.filter((atom) => !left?.atoms.some((kept) => kept.id === atom.id)),
+        bonds: host.bonds.filter((bond) => !left?.bonds.some((kept) => kept.id === bond.id))
+      };
+    })
+  };
 }
 
 /**

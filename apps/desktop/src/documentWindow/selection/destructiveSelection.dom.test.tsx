@@ -6,11 +6,12 @@
  * drags and turns only what it covers in each, and Delete of a ring never takes the molecule it hangs on.
  */
 import { applyPatches, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { act } from "react";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadCommitStereoEngine } from "../../commitChemistryGuard";
 import { CHEMDRAFT_SELECTION_CLIPBOARD_TYPE, createPhase4Document, refreshNativeSingleBondGraph, selectDocumentObjects } from "../../documentWorkflow";
-import { benzeneChain, closeMolecules } from "../../pointerGrid/drawings";
+import { benzeneChain, closeMolecules, metalLigand } from "../../pointerGrid/drawings";
 import { installGlobals, MountedWindow, setClockAdvance, uninstallGlobals } from "../../pointerGrid/harness";
 import { rotateHandlePoint } from "../../pointerGrid/rotateHandle";
 import { selectionItems } from "../../pointerGrid/selectionCoverage";
@@ -172,6 +173,73 @@ describe("Copy and Cut of parts that cover every atom of a molecule", () => {
       const payload = copiedPayload();
       expect(payload.objects[0]!.atoms.map(({ id }) => id).sort()).toEqual(["c", "cl", "me"]);
       expect(payload.warnings?.join(" ")).toMatch(/stereochemistry/i);
+      expect(window.status()).toMatch(/stereochemistry/i);
+    });
+  });
+});
+
+describe("Cut removes exactly what Delete removes", () => {
+  const graphOf = (document: ChemDraftDocument) => moleculesOf(document).map(molecule =>
+    `${molecule.id}: ${molecule.atoms.map(({ id }) => id).sort().join(",")} | ${molecule.bonds.map(({ id }) => id).sort().join(",")}`);
+
+  async function afterKey(drawing: ChemDraftDocument, select: (window: MountedWindow) => Promise<void>, act: (window: MountedWindow) => Promise<void>) {
+    let result: ChemDraftDocument | undefined;
+    await withWindow(drawing, async window => {
+      await select(window);
+      await act(window);
+      result = window.document();
+    });
+    return result!;
+  }
+
+  it("a bond selected with neither end takes neither end atom nor their other bonds", async () => {
+    const drawing = metalLigand.build();
+    const select = async (window: MountedWindow) => { await window.click(bondPoint(window, "b2"), undefined, { shiftKey: false }); };
+    const deleted = await afterKey(drawing, select, window => window.key("Delete"));
+    const cut = await afterKey(drawing, select, window => window.command("clipboard.cut"));
+    expect(graphOf(deleted)[0]).not.toContain("b2");
+    expect(graphOf(cut)).toEqual(graphOf(deleted));
+  });
+
+  it("still copies the bond's two end atoms", async () => {
+    const drawing = metalLigand.build();
+    await withWindow(drawing, async window => {
+      await window.click(bondPoint(window, "b2"), undefined, { shiftKey: false });
+      await window.command("clipboard.cut");
+      expect(copiedPayload().objects[0]!.atoms.map(({ id }) => id).sort()).toEqual(["p", "pd"]);
+    });
+  });
+
+  it("a molecule whose atoms are all selected is cut whole, as Delete takes it", async () => {
+    const drawing = metalLigand.build();
+    const molecule = moleculeOf(drawing);
+    const select = async (window: MountedWindow) => {
+      for (const [index, atomId] of molecule.atoms.entries()) await clickAtom(window, molecule, atomId.id, index > 0);
+    };
+    const deleted = await afterKey(drawing, select, window => window.key("Delete"));
+    const cut = await afterKey(drawing, select, window => window.command("clipboard.cut"));
+    expect(moleculesOf(deleted)).toHaveLength(0);
+    expect(graphOf(cut)).toEqual(graphOf(deleted));
+  });
+});
+
+describe("the web build's clipboard events", () => {
+  // The harness runs the web build (no desktop runtime), so Copy and Cut here arrive as clipboard events with a DataTransfer.
+  const dispatch = async (window: MountedWindow, type: "copy" | "cut") => {
+    const data = new Map<string, string>();
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { setData: (key: string, value: string) => { data.set(key, value); }, getData: (key: string) => data.get(key) ?? "" } });
+    await act(async () => { globalThis.document.body.dispatchEvent(event); });
+    return { event, data };
+  };
+
+  it.each(["copy", "cut"] as const)("%s of part of a molecule says what stored chemistry stays behind", async mode => {
+    await withWindow(stereoMolecule({ wedge: false }), async window => {
+      await window.click(bondPoint(window, "b2"), undefined, { shiftKey: false });
+      await window.click(bondPoint(window, "b3"), undefined, { shiftKey: true });
+      const { event, data } = await dispatch(window, mode);
+      expect(event.defaultPrevented).toBe(true);
+      expect(data.has(CHEMDRAFT_SELECTION_CLIPBOARD_TYPE)).toBe(true);
       expect(window.status()).toMatch(/stereochemistry/i);
     });
   });

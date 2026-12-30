@@ -278,6 +278,14 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     expect(resolve).toHaveBeenCalled();
   });
 
+  it("re-hits at the resting pointer when the canvas scrolls (the listener is on the mounted canvas)", async () => {
+    await mount();
+    await hoverBond();
+    const resolve = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
+    await act(async () => { container.querySelector(".canvas-region")!.dispatchEvent(new Event("scroll")); });
+    expect(resolve).toHaveBeenCalled();
+  });
+
   it("does not re-hit the old canvas position after the pointer leaves the canvas", async () => {
     await mount();
     await hoverBond();

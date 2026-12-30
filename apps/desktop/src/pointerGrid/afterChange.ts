@@ -315,6 +315,8 @@ export async function recordAfterChange(testCase: AfterChangeCase, tools: readon
           if (refusal && (record.outcome === "new" || record.outcome === "none")) record.refusal = refusal;
           records.push(record);
           if (!await restoreTo(window, changedTo.pages, tool)) record.restoreFailed = true;
+          const pictureUnmodelled = window.takeUnnamedAdded();
+          if (pictureUnmodelled) record.pictureUnmodelled = pictureUnmodelled;
           // Back to the original picture for the next stage.
           if (!await restoreTo(window, original.pages, tool)) {
             record.restoreFailed = true;

@@ -102,6 +102,7 @@ import { useInAppModalUtilitySuspension } from "./useInAppModalUtilitySuspension
 import { Icon } from "./icons";
 import { snapRotationDegrees } from "./rotationSnap";
 import { createRotationSweep } from "./interaction/rotationSweep";
+import { followScrollListener } from "./documentWindow/selection/followScrollListener";
 import { pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer, type PointerTarget } from "./interaction/pointerResolver";
 import { planDisplayPage } from "./plannedDisplayPage";
 import { snapPlacementDegrees } from "./placementSnap";
@@ -1950,6 +1951,12 @@ export function MainWindow({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const moleculeTemplateInputRef = useRef<HTMLInputElement>(null);
   const canvasRegionRef = useRef<HTMLElement | null>(null);
+  const followCanvasScroll = useMemo(
+    () => followScrollListener(() => rederiveNativeCanvasHoverRef.current(documentRef.current, undefined)), []);
+  const attachCanvasRegion = useCallback((element: HTMLElement | null) => {
+    canvasRegionRef.current = element;
+    followCanvasScroll(element);
+  }, [followCanvasScroll]);
   const canvasFocusCompositionRef = useRef({ active: false, recentKey: false });
   useEffect(() => {
     // Observe composition anywhere, including editors that stop event propagation.
@@ -8875,7 +8882,8 @@ export function MainWindow({
   const deleteSelectionAfterClipboardCut = useCallback((
     payload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>>,
     wholeObjectIds: readonly string[],
-    origin: ClipboardCutOrigin
+    origin: ClipboardCutOrigin,
+    deletePayload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>> = payload
   ): ClipboardCutDeleteOutcome => {
     const refused = (status: string): ClipboardCutDeleteOutcome => ({ deleted: false, status });
     if (quitInteractionRef.current) return refused("Cut canceled while quitting");
@@ -8896,7 +8904,7 @@ export function MainWindow({
     const currentDocument = documentRef.current;
     // Use the selection that produced the successful clipboard write. It may include both
     // whole objects and fragments, and the user may have changed selection while it was writing.
-    const nextDocument = cutDeleteFromCopiedDrawing(origin.source, currentDocument, payload, wholeObjectIds);
+    const nextDocument = cutDeleteFromCopiedDrawing(origin.source, currentDocument, deletePayload, wholeObjectIds);
     if (nextDocument === undefined) return refused(CUT_OBJECTS_CHANGED_STATUS);
     if (nextDocument === currentDocument) return refused(CUT_DELETED_NOTHING_STATUS);
     lastReportedCommitRefusalRef.current = undefined;
@@ -8930,9 +8938,10 @@ export function MainWindow({
     wholeObjectIds: readonly string[],
     origin: ClipboardCutOrigin,
     notices: readonly string[],
-    report: (status: string) => void = setStatus
+    report: (status: string) => void = setStatus,
+    deletePayload: NonNullable<ReturnType<typeof createSelectionClipboardPayload>> = payload
   ) => {
-    const outcome = deleteSelectionAfterClipboardCut(payload, wholeObjectIds, origin);
+    const outcome = deleteSelectionAfterClipboardCut(payload, wholeObjectIds, origin, deletePayload);
     selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, outcome.deleted ? "cut" : "copy");
     const status = [outcome.deleted ? "Cut ChemDraft selection" : outcome.status, ...notices].join("; ");
     report(status);
@@ -9002,7 +9011,7 @@ export function MainWindow({
     // gesture's copy is refused before it gets here).
     const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
     const cutOrigin = captureClipboardCutOrigin(source);
-    const { payload, wholeObjectIds } = selectionClipboardContents(source, selectedNativeMoleculePartsRef.current);
+    const { payload, wholeObjectIds, deletePayload } = selectionClipboardContents(source, selectedNativeMoleculePartsRef.current);
     if (!payload) {
       setStatus(mode === "copy" ? "Select objects before copying" : "Select objects before cutting");
       return;
@@ -9049,7 +9058,7 @@ export function MainWindow({
     const notices = [...(payload.warnings ?? []), ...(copy?.warnings ?? []), ...clipboardWriteNotices(result)];
 
     if (mode === "cut") {
-      finishClipboardCut(payload, wholeObjectIds, cutOrigin, notices, report);
+      finishClipboardCut(payload, wholeObjectIds, cutOrigin, notices, report, deletePayload);
       return;
     }
 
@@ -16903,7 +16912,7 @@ export function MainWindow({
       // The flush base, as copySelectionToClipboard reads it: a typed or hover preview is never copied.
       const source = interactionSessions.flushBaseDocument() ?? documentRef.current;
       const cutOrigin = captureClipboardCutOrigin(source);
-      const { payload, wholeObjectIds } = selectionClipboardContents(source, selectedNativeMoleculePartsRef.current);
+      const { payload, wholeObjectIds, deletePayload } = selectionClipboardContents(source, selectedNativeMoleculePartsRef.current);
       if (!payload) {
         // Nothing of ours to copy. Stop the event anyway: letting it reach the WebView's own copy
         // puts the app's page markup on the pasteboard, and the next paste read that back as text
@@ -16939,13 +16948,15 @@ export function MainWindow({
       event.preventDefault();
       newestWrittenCopyRef.current = ++clipboardCopyCountRef.current;
       selectionClipboardPayloadRef.current = payload;
+      // What the desktop path says too: a part copied without a record stored with its whole molecule warns of it.
+      const notices = [...(payload.warnings ?? []), ...(tableCopy?.warnings ?? [])];
       if (mode === "cut") {
-        finishClipboardCut(payload, wholeObjectIds, cutOrigin, tableCopy?.warnings ?? []);
+        finishClipboardCut(payload, wholeObjectIds, cutOrigin, notices, undefined, deletePayload);
         return true;
       }
       selectionClipboardPasteStateRef.current = initialSelectionClipboardPasteState(payload, mode);
 
-      setStatus([WEB_DEMO && !tableCopy ? WEB_DEMO_COPY_STATUS : "Copied ChemDraft selection", ...(tableCopy?.warnings ?? [])].join("; "));
+      setStatus([WEB_DEMO && !tableCopy ? WEB_DEMO_COPY_STATUS : "Copied ChemDraft selection", ...notices].join("; "));
       return true;
     };
 
@@ -19419,14 +19430,8 @@ export function MainWindow({
     rederiveNativeCanvasHoverRef.current(documentRef.current, aimed);
   }, [hoveredPageObjects, documentHistory.past, activeToolState.activeCommandId, viewport.scale, viewport.translateX, viewport.translateY]);
 
-  // Scrolling moves the page under a resting pointer as a zoom does.
-  useEffect(() => {
-    const canvas = canvasRegionRef.current;
-    if (!canvas) return undefined;
-    const resolveAgain = () => rederiveNativeCanvasHoverRef.current(documentRef.current, undefined);
-    canvas.addEventListener("scroll", resolveAgain, { passive: true });
-    return () => canvas.removeEventListener("scroll", resolveAgain);
-  }, []);
+  // Scrolling moves the page under a resting pointer as a zoom does: the canvas region's ref callback (`attachCanvasRegion`)
+  // keeps the listener on the element that is mounted, one that mounts again included.
 
   useEffect(() => {
     const clearCanvasHover = () => {
@@ -21528,7 +21533,8 @@ export function MainWindow({
     // carries this point and answer with it, and the model check below reads the same answer.
     const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
     const resolved = resolverFamily && !selectionChromeConsumesPointerTarget(event.target)
-      ? resolvePointer({ document, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: event.target })
+      ? resolvePointer({ document, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: event.target,
+        includeRings: ringInspectorOpen })
       : undefined;
 
     // A stored 3D model is an object of the page: the Select tool takes it whole, and a tool that edits drawings has
@@ -21797,6 +21803,7 @@ export function MainWindow({
     }
   }, [
     toolEditsDrawingsActive,
+    ringInspectorOpen,
     activeChargeToolValue,
     activeMechanismArrowKind,
     startMechanismArrowDrag,
@@ -26666,7 +26673,7 @@ export function MainWindow({
         </div>
         <div className="document-viewport">
         <section
-          ref={canvasRegionRef}
+          ref={attachCanvasRegion}
           tabIndex={-1}
           className={["canvas-region", rulersVisible ? "rulers-visible" : ""].filter(Boolean).join(" ")}
           aria-label="Document workspace"

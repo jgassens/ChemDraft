@@ -36,8 +36,12 @@ cells) are listed beside the points as *unobservable*, never answered.
 **What the window asks the page about.** While an event runs, the harness answers `document.elementFromPoint` from the plan
 of the picture on screen. After a press or a commit that added objects (a text, an arrow, a symbol) the answer is the plan of
 the picture *with* them, so a new foreground object takes the pointer as it does in a browser; only where the plan model
-cannot name something that was added is the picture without it answered, and the reason is kept in `window.unnamedAdded`
-(`MainWindow.pointerLifetime.dom.test.tsx` asserts it stays empty for the cases it covers). A label's depth-cue scale is part of
+cannot name something that was added is the picture without it answered, and the reason is kept in `window.unnamedAdded`.
+That is a silent approximation, so the harness **fails** the recording at the next event (naming the objects and why), except
+for the objects catalogued in `UNMODELLED_PICTURES` (an electron-pushing arrow, a bracket, a new text that is not one plain line of Arial, a circle, ellipse, curve or rotated art shape, a rotated charge mark: the plan
+model has no name for them). The record of a press that added one carries `pictureUnmodelled`, the reason, in the baseline, and says
+the rest of that press (and its restore) was answered from the picture without the object. Any other object the model cannot
+name, or a catalogued type refused for another reason, fails (`unnamedAdded.dom.test.tsx` pins this). A label's depth-cue scale is part of
 the plan (`translate(x y) scale(k)` about its anchor). Every recorder sets its window up inside its `try`, so a mount that
 fails part way is unmounted (`setupCleanup.dom.test.tsx`).
 

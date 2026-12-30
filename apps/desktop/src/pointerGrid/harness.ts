@@ -59,6 +59,31 @@ const POINTER_ID = 7;
 
 export type AnswerName = string;
 
+/**
+ * The objects a press adds that the plan model cannot name, each with the refusal it gives and the reason written on the
+ * record of that press (`pictureUnmodelled`), so the baseline says the picture after the press was not modelled. Anything
+ * else the model cannot name fails the recording.
+ */
+export const UNMODELLED_PICTURES: ReadonlyArray<{ type: string; refusal: RegExp; reason: string }> = [
+  { type: "mechanism-arrow", refusal: /object type mechanism-arrow is not modelled by the namer/,
+    reason: "the electron-pushing arrow the press adds is not modelled by the plan model: after it was placed, elementFromPoint answered the picture without it" },
+  { type: "bracket", refusal: /object type bracket is not modelled by the namer/,
+    reason: "the bracket the press adds is not modelled by the plan model: after it was placed, elementFromPoint answered the picture without it" },
+  { type: "text", refusal: /text \S+ is not one plain line of Arial letters; not modelled/,
+    reason: "the new text the press adds (empty, or not one plain line of Arial letters) is not modelled by the plan model: after it was placed, elementFromPoint answered the picture without it" },
+  { type: "graphic", refusal: /graphic \S+ has no path; not modelled|path command "[A-Za-z]" is not modelled|object \S+ is rotated; not modelled/,
+    reason: "the art shape the press adds (a circle, ellipse, rounded rectangle, arc, curve or rotated shape) is not modelled by the plan model: after it was placed, elementFromPoint answered the picture without it" },
+  { type: "electron-mark", refusal: /object \S+ is rotated; not modelled/,
+    reason: "the rotated charge mark the press adds is not modelled by the plan model: after it was placed, elementFromPoint answered the picture without it" }
+];
+
+/** The reason a picture holding these added objects, refused with `message`, is excused: every added type is catalogued. */
+export function excusedUnmodelledPicture(types: readonly string[], message: string): string | undefined {
+  const entries = types.map(type => UNMODELLED_PICTURES.find(entry => entry.type === type && entry.refusal.test(message)));
+  return entries.length > 0 && entries.every(entry => entry !== undefined)
+    ? [...new Set(entries.map(entry => entry!.reason))].sort().join("; ") : undefined;
+}
+
 export interface PressResult {
   /** What the press acted on, by part name, sorted and comma-joined; "none" when it acted on nothing. */
   press: AnswerName;
@@ -66,6 +91,8 @@ export interface PressResult {
   restore: "clean" | "undo" | "escape" | "remount";
   /** The reason the app's own status line gave for not acting (see `refusalReason`), read before the window was restored. */
   refusal?: string;
+  /** Set when what the press added could not be named by the plan model and is catalogued as so (`UNMODELLED_PICTURES`): the reason. */
+  pictureUnmodelled?: string;
 }
 
 /**
@@ -258,6 +285,39 @@ export class MountedWindow {
     window.addEventListener("error", note);
     try { await act(async () => { send(); tellLostCaptures(); }); } finally { window.removeEventListener("error", note); }
     if (thrown) throw thrown.error ?? new Error(`pointer-grid: an event listener threw: ${thrown.message}`);
+    this.failOnUnnamedAdded();
+  }
+
+  /** What the namer could not name, by object types and its refusal, beside `unnamedAdded`'s text. */
+  private unnamed: Array<{ types: string[]; message: string }> = [];
+  private excused = new Set<string>();
+
+  /** The reason to record, once, for the press just made if what it added could not be named but is catalogued
+   * (`UNMODELLED_PICTURES`); and the end of that press's account. */
+  takeUnnamedAdded(): string | undefined {
+    const reason = this.excused.size > 0 ? [...this.excused].sort().join("; ") : undefined;
+    this.excused.clear();
+    this.unnamedAdded = [];
+    this.unnamed = [];
+    return reason;
+  }
+
+  /** `elementFromPoint` answers the picture without an object the plan model could not name: a silent approximation, so the
+   * recording fails (naming the object and why), unless the object is catalogued as unmodelled (`UNMODELLED_PICTURES`), in
+   * which case the press's record carries the reason. */
+  private failOnUnnamedAdded() {
+    if (this.unnamed.length === 0) return;
+    const reasons = this.unnamed.map(entry => excusedUnmodelledPicture(entry.types, entry.message));
+    if (reasons.every(reason => reason !== undefined)) {
+      for (const reason of reasons) this.excused.add(reason!);
+      this.unnamed = [];
+      this.unnamedAdded = [];
+      return;
+    }
+    const text = this.unnamedAdded.join("; ");
+    this.unnamedAdded = [];
+    this.unnamed = [];
+    throw new Error(`pointer-grid: the plan model could not name what a press added, so elementFromPoint answered the picture without it (${text}). Model it, or add it to UNMODELLED_PICTURES with a reason.`);
   }
 
   /** A command as the native menu delivers it (the agent bridge's own command waits two animation frames). */
@@ -377,6 +437,7 @@ export class MountedWindow {
       return this.buildModel(document, ringsLive);
     } catch (error) {
       this.unnamedAdded.push(`${added.map((object) => object.type).join(", ")}: ${(error as Error).message}`);
+      this.unnamed.push({ types: added.map((object) => object.type), message: (error as Error).message });
       return undefined;
     }
   }
@@ -505,7 +566,8 @@ export class MountedWindow {
     const answer = await this.pressNoRestore(point, init);
     const refusal = this.refusal();
     const restore = await this.restore();
-    return { press: answer, restore, ...(refusal ? { refusal } : {}) };
+    const pictureUnmodelled = this.takeUnnamedAdded();
+    return { press: answer, restore, ...(refusal ? { refusal } : {}), ...(pictureUnmodelled ? { pictureUnmodelled } : {}) };
   }
 
   /** The reason the app gave, on its status line, for the press just made not acting on what was lit; read before the

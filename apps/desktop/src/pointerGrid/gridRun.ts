@@ -79,6 +79,7 @@ export async function recordGrid(drawing: PointerGridDrawing, tools: readonly Gr
         });
         if (pressed?.refusal && (record.outcome === "new" || record.outcome === "none")) record.refusal = pressed.refusal;
         if (pressed?.restore === "remount") record.restoreFailed = true;
+        if (pressed?.pictureUnmodelled) record.pictureUnmodelled = pressed.pictureUnmodelled;
         if (window.remounts > remounted) record.remounts = window.remounts - remounted;
         records.push(record);
       }

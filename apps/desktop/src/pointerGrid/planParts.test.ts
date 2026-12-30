@@ -478,7 +478,8 @@ describe("the baseline comparison", () => {
     const records = [
       record({ ...p1 }), record({ ...p2, hover: "bond m1:b1", restoreFailed: true, remounts: 1 }),
       record({ ...p2, tool: "tool.bond", press: undefined }),
-      record({ ...p1, tool: "tool.benzene", hover: "bond m1:b1", fresh: "bond m1:b1", press: "new molecule", refusal: "that bond cannot accept a ring" })
+      record({ ...p1, tool: "tool.benzene", hover: "bond m1:b1", fresh: "bond m1:b1", press: "new molecule", refusal: "that bond cannot accept a ring" }),
+      record({ ...p2, tool: "tool.mechanismArrow", press: "atom m1:a1", pictureUnmodelled: "the new arrow is not modelled" })
     ];
     const unobservable = [{ point: "p3", x: 3, y: 3, reason: "not known here" }];
     const parsed = parseBaselineText(serializeCompact(records, { points, notes: ["note"], unobservable }));
@@ -491,6 +492,9 @@ describe("the baseline comparison", () => {
     expect(() => serializeCompact([{ ...records[0]!, catcher: "blank" }], { points })).toThrow(/another catcher/);
     expect(() => serializeCompact([{ ...records[0]!, surface: "bond-catcher" }], { points })).toThrow(/another surface/);
     // The refused one keeps its flag and the app's reason through the compact form.
-    expect(parsed.records.at(-1)).toMatchObject({ litButRefused: true, refusal: "that bond cannot accept a ring", outcome: "new" });
+    expect(parsed.records.at(-2)).toMatchObject({ litButRefused: true, refusal: "that bond cannot accept a ring", outcome: "new" });
+    // A press whose added object the plan model could not name says so, and nothing else on the record changes.
+    expect(parsed.records.at(-1)).toMatchObject({ pictureUnmodelled: "the new arrow is not modelled", press: "atom m1:a1" });
+    expect(parsed.records.at(-1)).not.toHaveProperty("refusal");
   });
 });

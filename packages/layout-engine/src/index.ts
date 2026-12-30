@@ -12328,9 +12328,10 @@ export function moleculeDrawnBounds(object: MoleculeObject): LayoutBounds | null
     include(point.x - r, point.y - r); include(point.x + r, point.y + r);
     if (turned && r > 0) { include(point.x - r, point.y + r); include(point.x + r, point.y - r); }
   };
-  const depthWeights = moleculeLabelDepthWeights(object, labels.map(plan => plan.atom.id));
+  // The label's layout box as planned, never scaled by the depth cue: this bound feeds the Copy As crop, the page fit and
+  // the live 3D model, which are not the selection frame (`moleculeSelectionBounds` holds the cue).
   for (const plan of labels) {
-    const box = depthCuedLabelBox(plan, depthCuedLabelScale(depthWeights.get(plan.atom.id))), x = box.x, y = box.y;
+    const box = plan.layout.bounds, x = plan.anchor.x + box.x, y = plan.anchor.y + box.y;
     add({ x, y }); add({ x: x + box.width, y: y + box.height });
     if (turned) { add({ x: x + box.width, y }); add({ x, y: y + box.height }); }
   }
