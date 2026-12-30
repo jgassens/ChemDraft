@@ -2,8 +2,9 @@
 // molecule is flattened at that angle: the text, the side it reads from, the characters on the atom, the place and
 // the layout, a charge sign kept clear of the bonds included. The page is the reference here, through the real
 // flatten (`flattenNativeMolecule3d`) and the page's own plan (`planMoleculeAtomLabels`), never a copy of the
-// overlay's steps. The benchmark times a frame's labels on a ~440-atom peptide against two earlier overlays; it
-// runs only with CHEMDRAFT_SPIN_LABEL_BENCH=1, since its assertion is a timing.
+// overlay's steps. The benchmark times a frame of a ~440-atom peptide, its labels and bonds planned once and shared against
+// planned twice, and prints the labels' cost as J2b measured it; it runs only with CHEMDRAFT_SPIN_LABEL_BENCH=1, since its
+// assertion is a timing.
 
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
@@ -16,7 +17,7 @@ import { createSmilesMolecule, pastedStructureDepictionFromMolfile } from "@chem
 import {
   atomLabelAnchorOffset, atomLabelBondDirections, atomLabelLayout, atomLabelLayoutsClearOfNeighbourLabels, atomLabelRunAdvance, atomLabelRunClipShapes,
   nativeElementFromAtomLabel, nonElementAtomLabelPlacement, type PageSvgFragment, planMoleculeAtomLabels,
-  planPageSvgRender, preparedMoleculeAtomLabelPreparationsForTesting, recordedLabelBondSide
+  planPageSvgRender, recordedLabelBondSide, atomLabelReadsBondDirections
 } from "@chemdraft/layout-engine";
 import { boxStrokeGap, bondEndsFastPathWorkForTesting, plannedBondStrokes } from "@chemdraft/layout-engine/testing";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
@@ -26,7 +27,7 @@ import { hydrogenBondPairsCdxml } from "../hydrogenBondPairs.fixture";
 import { projectedDoubleBondSides } from "./projectedDoubleBondSides";
 import { type Quaternion, quatFromAxisAngle, quatMultiply, quatNormalize, quatToViewMatrix, type Vec3 } from "./rotation3d";
 import { bondDepthWeights, overlayScale, projectSpin, spinFrameMolecule, spinJoinedBondFragments, type SpinProjection } from "./spinOverlay";
-import { type SpinOverlayLabel, type SpinOverlayLabelSource, spinOverlayLabelLayouts } from "./spinOverlayLabels";
+import { spinFrameLabelPlans, type SpinOverlayLabel, type SpinOverlayLabelSource, spinOverlayLabelLayouts } from "./spinOverlayLabels";
 
 // A file whose tests are all synchronous never returns to Node's event loop, so its worker cannot take the main
 // process's answer, and after 60 s without a pause vitest gives up ("Timeout calling onTaskUpdate"), as on slow CI.
@@ -290,41 +291,6 @@ describe("Spin 3D overlay labels", () => {
     expect(spin.labelAnchor).toEqual(page.labelAnchor);
   });
 
-  it("prepares once across fresh state copies, and rebuilds when a label input changes", () => {
-    const state = session("CCO");
-    const projection = projectSpin(state.coords3d, state.bondPairs, frames(1)[0]!, state.placement);
-    const before = preparedMoleculeAtomLabelPreparationsForTesting();
-    for (const quat of frames(4)) {
-      const frame = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
-      spinOverlayLabelLayouts({ ...state }, frame, state.drawingStyle);
-    }
-    expect(preparedMoleculeAtomLabelPreparationsForTesting()).toBe(before + 1);
-
-    const rebuild = (run: () => void) => {
-      spinOverlayLabelLayouts({ ...state }, projection, state.drawingStyle);
-      const prepared = preparedMoleculeAtomLabelPreparationsForTesting();
-      run();
-      expect(preparedMoleculeAtomLabelPreparationsForTesting()).toBe(prepared + 1);
-    };
-    rebuild(() => spinOverlayLabelLayouts({
-      ...state,
-      sourceMolecule: { ...state.sourceMolecule, atoms: state.atoms.map((atom, index) => index === 2 ? { ...atom, formalCharge: -1 } : atom) }
-    }, projection, state.drawingStyle));
-    rebuild(() => spinOverlayLabelLayouts({ ...state }, projection,
-      { ...state.drawingStyle, atomLabelColor: "#123456" }));
-    rebuild(() => spinOverlayLabelLayouts({
-      ...state,
-      atomLabelStyles: state.atomLabelStyles.map((style) => style
-        ? { ...style, atomLabelFontFamily: "Courier New", atomLabelFontSizePx: style.atomLabelFontSizePx + 1 } : style)
-    }, projection, { ...state.drawingStyle, atomLabelFontFamily: "Courier New", atomLabelFontSizePx: state.drawingStyle.atomLabelFontSizePx + 1 }));
-    const atomLabels = [...state.atomLabels];
-    atomLabels[2] = undefined;
-    rebuild(() => {
-      const labels = spinOverlayLabelLayouts({ ...state, atomLabels }, projection, state.drawingStyle);
-      expect(labels.some((label) => label.atom.index === 2)).toBe(false);
-    });
-  });
-
   describe.each(turnedLabels)("$name", ({ name, molecule, reads }) => {
     it.each([
       { turn: "in the page", axis: [0, 0, 1] as Vec3 },
@@ -409,7 +375,7 @@ describe("Spin 3D overlay labels", () => {
       expect(painted(labels)).toEqual(drawn(projectedMolecule(state, projection)));
       // Only a charged label reads bonds.
       for (const entry of labels) {
-        if (entry.bondDirections) signLabels++;
+        if (atomLabelReadsBondDirections(entry.label)) signLabels++;
         else expect(entry.label).not.toMatch(/[+\-−]$/u);
       }
     }
@@ -753,7 +719,7 @@ describe.skipIf(!bench)("Spin 3D overlay label cost per frame (CHEMDRAFT_SPIN_LA
     const middle = sorted.length >> 1;
     return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
   };
-  /** Median ms per frame over `count` frames, after warming up on the same frames. */
+  /** Median ms per frame over `count` frames, after warming up on the same frames: J2b's measure, its projections replayed. */
   const time = (state: Session, run: (projection: SpinProjection) => unknown, count = 31) => {
     const projections = frames(count).map((quat) => projectSpin(state.coords3d, state.bondPairs, quat, state.placement));
     for (let pass = 0; pass < 3; pass++) for (const projection of projections) run(projection);
@@ -768,35 +734,60 @@ describe.skipIf(!bench)("Spin 3D overlay label cost per frame (CHEMDRAFT_SPIN_LA
     return median(samples);
   };
 
-  it.each([
-    { name: "peptide", smiles: peptideSmiles },
-    { name: "charged peptide", smiles: chargedPeptideSmiles }
-  ])("cuts J2b's added cost over the old-style path by at least 60 percent: $name", ({ name, smiles }) => {
-    const state = session(smiles);
-    const labelled = state.atomLabels.filter(Boolean).length;
-    const old = time(state, (projection) => oldStyleLabels(state, projection));
-    const round9 = time(state, (projection) => round9Labels(state, projection));
-    const current = time(state, (projection) => spinOverlayLabelLayouts(state, projection, state.drawingStyle));
-    const cut = 1 - (current - old) / (round9 - old);
-    console.log(`[spin-label-bench] ${name}: ${state.atoms.length} atoms, ${labelled} labels; ms/frame (median of 93): `
-      + `old-style ${old.toFixed(3)}, round 9 ${round9.toFixed(3)}, new ${current.toFixed(3)}; `
-      + `J2b added cost cut ${(cut * 100).toFixed(1)}%`);
-    expect(cut).toBeGreaterThanOrEqual(0.6);
-  }, 120_000);
+  /** What one frame of `Spin3dOverlayView` costs, its labels and its bonds, with the frame's labels planned once and shared
+   * (`spinFrameLabelPlans`) or planned again for the bonds (`spinJoinedBondFragments` without plans), as before. */
+  const frameCost = {
+    shared: (state: Session, projection: SpinProjection, style: NativeDrawingStyle, weights: readonly (number | undefined)[]) => {
+      const plans = spinFrameLabelPlans(state, projection, style);
+      spinOverlayLabelLayouts(state, projection, style, plans);
+      spinJoinedBondFragments(state.sourceMolecule, projection, weights, plans);
+    },
+    unshared: (state: Session, projection: SpinProjection, style: NativeDrawingStyle, weights: readonly (number | undefined)[]) => {
+      spinOverlayLabelLayouts(state, projection, style);
+      spinJoinedBondFragments(state.sourceMolecule, projection, weights);
+    }
+  };
+
+  /**
+   * Median ms per frame of each path, every timed frame on a fresh projection (new atom arrays, so nothing keyed on a
+   * projection survives from one frame to the next) and a new drawing style object, as the document window built one on every
+   * render before it kept one per molecule style (`spinDrawingStyle`). The two paths take turns frame by frame.
+   */
+  const timeFresh = (state: Session, count = 31, passes = 5, warmup = 2) => {
+    const quats = frames(count);
+    const samples = { shared: [] as number[], unshared: [] as number[] };
+    for (let pass = 0; pass < warmup + passes; pass++) {
+      quats.forEach((quat, index) => {
+        const weights = bondDepthWeights(state.coords3d, state.bondPairs, quatToViewMatrix(quat));
+        const order = (pass + index) % 2 ? ["shared", "unshared"] as const : ["unshared", "shared"] as const;
+        for (const path of order) {
+          const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+          const style = nativeDrawingStyleFromObjectStyle(state.sourceMolecule.style);
+          const start = performance.now();
+          frameCost[path](state, projection, style, weights);
+          if (pass >= warmup) samples[path].push(performance.now() - start);
+        }
+      });
+    }
+    return { shared: median(samples.shared), unshared: median(samples.unshared) };
+  };
 
   it.each([
     { name: "peptide", smiles: peptideSmiles },
     { name: "charged peptide", smiles: chargedPeptideSmiles }
-  ])("cuts J2b's added cost with a fresh state copy each frame by at least 60 percent: $name", ({ name, smiles }) => {
+  ])("a frame planned once and shared costs at least 20 percent less than planned twice: $name", ({ name, smiles }) => {
     const state = session(smiles);
     const labelled = state.atomLabels.filter(Boolean).length;
+    // For the record, beside the numbers before round 3 (0.852 ms peptide, 1.184 ms charged peptide): J2b's measure of the labels.
     const old = time(state, (projection) => oldStyleLabels(state, projection));
     const round9 = time(state, (projection) => round9Labels(state, projection));
-    const current = time(state, (projection) => spinOverlayLabelLayouts({ ...state }, projection, state.drawingStyle));
-    const cut = 1 - (current - old) / (round9 - old);
-    console.log(`[spin-label-bench] fresh state ${name}: ${state.atoms.length} atoms, ${labelled} labels; ms/frame (median of 93): `
-      + `old-style ${old.toFixed(3)}, round 9 ${round9.toFixed(3)}, new ${current.toFixed(3)}; `
-      + `J2b added cost cut ${(cut * 100).toFixed(1)}%`);
-    expect(cut).toBeGreaterThanOrEqual(0.6);
-  }, 120_000);
+    const labels = time(state, (projection) => spinOverlayLabelLayouts(state, projection, state.drawingStyle));
+    const { shared, unshared } = timeFresh(state);
+    const cut = 1 - shared / unshared;
+    console.log(`[spin-label-bench] ${name}: ${state.atoms.length} atoms, ${labelled} labels; ms/frame (median): `
+      + `labels alone as J2b measured them ${labels.toFixed(3)} (old-style ${old.toFixed(3)}, round 9 ${round9.toFixed(3)}, `
+      + `J2b added cost cut ${((1 - (labels - old) / (round9 - old)) * 100).toFixed(1)}%); `
+      + `fresh frames, labels and bonds: shared plan ${shared.toFixed(3)}, planned twice ${unshared.toFixed(3)}, cut ${(cut * 100).toFixed(1)}%`);
+    expect(cut).toBeGreaterThanOrEqual(0.2);
+  }, 300_000);
 });

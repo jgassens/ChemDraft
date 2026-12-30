@@ -39,6 +39,7 @@ import {
   type PageSvgElementFragment,
   type PageSvgFragment
 } from "./index";
+import { setAtomLabelSignRelocationForTesting } from "./testing";
 
 const presets = { acs: Acs1996StylePreset, default: ChemDraftSyntheticStylePreset, document: DocumentStylePreset } as const;
 type StyleName = keyof typeof presets;
@@ -448,6 +449,72 @@ describe("the bond floor's choice does not depend on which labels are planned", 
     expect(allBelowFloor(molecule)).toEqual([]);
     for (const plan of [...whole].reverse()) {
       expect(planMoleculeAtomLabels(molecule, undefined, new Set([plan.atom.id])), plan.atom.id).toEqual([plan]);
+    }
+  });
+});
+
+describe("the bond floor reads a failing bond with both of its labels as the plan finally draws them", () => {
+  // NH2 bonded to an S2+ whose sign, among an F, a Cl and an F at 26 px, the neighbor pass moves onto their shared bond:
+  // read with the S2+ sign where it is first placed, the bond keeps its floor; read where the plan finally puts it, the bond
+  // shows 0.15 pt. Read with this label's end alone (an earlier fast path seeded its sign pass with "a" only, which has no
+  // sign), the NH2 stayed, unlisted, over a bond the page drew below its floor.
+  const crowdedSulfonium = (): MoleculeObject => {
+    const atom = (id: string, element: string, x: number, y: number, formalCharge = 0): MoleculeAtom => ({ id, element, x, y, formalCharge });
+    return {
+      ...pair({ element: "N" }, { element: "C" }, 0),
+      style: { ...stylePresetToObjectStyle(ChemDraftSyntheticStylePreset), atomLabelFontSizes: { f: 26, g: 26, h: 26 } },
+      atoms: [atom("a", "N", 260, 260), atom("n", "S", 250, 277.32, 2), atom("f", "F", 267.32, 287.32), atom("g", "Cl", 232.68, 267.32),
+        atom("h", "F", 240, 294.64)],
+      bonds: ["n", "f", "g", "h"].map((to, index) => ({ id: `b${index}`, fromAtomId: index === 0 ? "a" : "n", toAtomId: to, order: "single" as const }))
+    };
+  };
+
+  it("moves the NH2 off the bond its neighbor's moved sign leaves below its floor", () => {
+    const molecule = crowdedSulfonium();
+    expect(planAt(molecule, "n").label).toBe("S2+");
+    expect(placeOf(planOf(molecule))).toBe("right");
+    expect(belowFloor(molecule)).toEqual([]);
+    expect(listedAtoms(molecule)).toEqual([]);
+  });
+
+  it("leaves the NH2 where it was drawn when the sign is not moved, the bond then keeping its floor", () => {
+    const restore = setAtomLabelSignRelocationForTesting(false);
+    try {
+      const molecule = crowdedSulfonium();
+      expect(placeOf(planOf(molecule))).toBe("centered");
+      expect(belowFloor(molecule)).toEqual([]);
+      expect(listedAtoms(molecule)).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("one drawing style object serves molecules whose atoms share ids", () => {
+  // Nothing the floor or the sign keeps is keyed by atom id across molecules: the Spin 3D overlay and the page plan many
+  // molecules with one style object, and a label read for one must never stand in for another's.
+  const variants: [string, MoleculeObject][] = [
+    ["NH2-O- at 150 degrees", pair({ element: "N" }, { element: "O", formalCharge: -1 }, 150, 20)],
+    ["NH2-O at 150 degrees", pair({ element: "N" }, { element: "O" }, 150, 20)],
+    ["NH2-S at 150 degrees", pair({ element: "N" }, { element: "S" }, 150, 20)],
+    ["NH3+-O- at 150 degrees", pair({ element: "N", formalCharge: 1 }, { element: "O", formalCharge: -1 }, 150, 20)],
+    ["NH2-O- at 150 degrees, the O- at a file's text position", pair({ element: "N" }, { element: "O", formalCharge: -1, labelOffset: { x: 6, y: -4 } }, 150, 20)],
+    ["NH-F at 160 degrees, F at 24 px", pair({ element: "N" }, { element: "F" }, 160, 22, { atomLabelFontSizes: { c0: 24 } })],
+    ["15NH2-NH2 at 20 degrees", pair({ element: "N", isotope: 15 }, { element: "N" }, 20)],
+    ["15NH2-NH3+ at 20 degrees", pair({ element: "N", isotope: 15 }, { element: "N", formalCharge: 1 }, 20)]
+  ];
+  const drawn = (plans: readonly AtomLabelPlan[]) => plans.map(({ atom, label, labelAnchor, anchor, layout }) => ({ id: atom.id, label, labelAnchor, anchor, layout }));
+
+  it("plans each molecule as it plans it alone, in either order", () => {
+    const shared = nativeDrawingStyleFromObjectStyle(variants[0]![1].style);
+    const alone = variants.map(([, molecule]) => drawn(planMoleculeAtomLabels(molecule, undefined, undefined, nativeDrawingStyleFromObjectStyle(molecule.style))));
+    for (const order of [variants.map((_, index) => index), variants.map((_, index) => variants.length - 1 - index)]) {
+      for (const index of order) {
+        const [name, molecule] = variants[index]!;
+        // The fonts' sizes are per atom in the molecule's style, so a molecule with sizes of its own reads its own style.
+        const style = molecule.style.atomLabelFontSizes ? nativeDrawingStyleFromObjectStyle(molecule.style) : shared;
+        expect(drawn(planMoleculeAtomLabels(molecule, undefined, undefined, style)), name).toEqual(alone[index]);
+      }
     }
   });
 });
