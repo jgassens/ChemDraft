@@ -236,6 +236,16 @@ describe("conformer worker, a request that allows only RDKit", () => {
     expect(embeddedFor(1)?.embed).toEqual(failedEmbed.embed);
   });
 
+  it("asks RDKit for the random-coordinates retry, and a request without the option does not", async () => {
+    rdkitFails();
+    generate(1, "zinc", "auto", false);
+    await vi.runAllTimersAsync();
+    expect(engines.rdkitGenerate.mock.calls[0]?.[1]).toMatchObject({ retryRandomCoords: true });
+    generate(2, "plain", "auto");
+    await vi.runAllTimersAsync();
+    expect(engines.rdkitGenerate.mock.calls[1]?.[1]).not.toHaveProperty("retryRandomCoords");
+  });
+
   it("without the option still falls back to OpenChemLib, as always", async () => {
     rdkitFails();
     oclSucceeds();
