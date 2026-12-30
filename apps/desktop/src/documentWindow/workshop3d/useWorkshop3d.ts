@@ -20,7 +20,7 @@ import {
   LiveModel3d, createSvgLiveModel3dSurface, model3dSessionSeed,
   type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dState, type LiveRect
 } from "../../model3d";
-import { LiveEdit3d } from "../../model3d/edit/liveEdit";
+import { LiveEdit3d, editToolOf, type EditToolKind } from "../../model3d/edit/liveEdit";
 import { pageEditTools } from "../../model3d/edit/pageTools";
 import { canvasPointCoveredAbove, hitToleranceForScale } from "../../interaction/hitTest";
 import { model3dDrawViewMetalReason } from "../../model3d/drawView";
@@ -107,6 +107,11 @@ export interface Workshop3dSync {
    * its atoms as edits. Always false with the switch off.
    */
   editToolActive?: boolean;
+  /**
+   * Which of the try-out's tools is chosen (`editToolOf`), with the switch on: "keys" is the Select arrow, whose keys edit
+   * the lit part of a live model and nothing else. Left out, `editToolActive` alone means the Bond tool.
+   */
+  editTool?: EditToolKind;
   paper: Model3dPaper;
   pxPerUnit: number;
   commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string): boolean;
@@ -298,8 +303,12 @@ export class Workshop3dController {
         else this.ensure(selected);
       }
     }
-    if (next.editToolActive !== previous?.editToolActive) {
-      for (const entry of this.entries.values()) entry.live?.setEditor(this.editorFor());
+    if (editToolOf(next) !== editToolOf(previous)) {
+      // Another tool is another editor: what the first holds, shows or has open ends with it.
+      for (const entry of this.entries.values()) {
+        entry.live?.setEditor(undefined);
+        entry.live?.setEditor(this.editorFor());
+      }
     }
     if (unfinished !== undefined) this.sayNotFinished(next, unfinished, true);
     // Said after the edit's own words: not while a label is typed or a drag previews the edit.
@@ -663,6 +672,25 @@ export class Workshop3dController {
     this.models().find(live => live.editTarget())?.editCommand(commandId);
   }
 
+  /** The label box open on an atom of a live model (Atom Label and Text tools), if any. */
+  labelBox(): ReturnType<LiveModel3d["labelBox"]> {
+    for (const live of this.models()) {
+      const box = live.labelBox();
+      if (box) return box;
+    }
+    return undefined;
+  }
+
+  /** Something was typed in the box. */
+  labelDraft(text: string): void {
+    this.models().find(live => live.labelBox())?.labelDraft(text);
+  }
+
+  /** The box ends: its name is taken as an edit that waits its turn, or given up. */
+  finishLabelBox(take: boolean): void {
+    this.models().find(live => live.labelBox())?.finishLabelBox(take);
+  }
+
   /** Whether something drawn over `live` takes a pointer at `at` (`canvasPointCoveredAbove`). */
   covered(live: LiveModel3d, at: { x: number; y: number }, eventTarget: EventTarget | null): boolean {
     const sync = this.syncState;
@@ -757,9 +785,10 @@ export class Workshop3dController {
 
   /** The try-out's editor for a model while its tool is chosen; none otherwise. */
   private editorFor(): Parameters<LiveModel3d["setEditor"]>[0] {
-    if (!this.syncState?.editToolActive) return undefined;
+    const tool = editToolOf(this.syncState);
+    if (!tool) return undefined;
     return host => new LiveEdit3d(host, {
-      tools: pageEditTools(),
+      tool, tools: pageEditTools(),
       document: () => this.syncState!.currentDocument?.() ?? this.syncState!.document,
       // A throw (the edit's final check) is the editor's to put in words.
       commit: (update, label, structure, check) => this.syncState?.commitEdit?.(update, label, structure, check) === true,
@@ -1228,13 +1257,14 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
     };
   }, [gestureEnded]);
   useLayoutEffect(() => {
-    const { document, page, nativePartObjectIds, selectToolActive, editToolActive, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
+    const { document, page, nativePartObjectIds, selectToolActive, editToolActive, editTool, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
     // A controller is made for each tab: what it says goes to its own tab, also once another is shown, so that words
     // about a shape made here never land on the tab shown next.
     const tab = latest.current.tabId;
     controller.sync({
       document, page, nativePartObjectIds, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds,
       ...(editToolActive ? { editToolActive } : {}),
+      ...(editTool ? { editTool } : {}),
       // Never into another tab's document.
       commit: (update, label) => latest.current.tabId === tab && latest.current.commit(update, label),
       commitEdit: (update, label, structure, check) =>
@@ -1254,11 +1284,11 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
       selectTool: () => latest.current.selectTool(),
       modalDialogOpen: () => latest.current.modalDialogOpen()
     });
-  }, [controller, options.document, options.page, JSON.stringify(options.nativePartObjectIds), options.selectToolActive, options.editToolActive, options.paper,
+  }, [controller, options.document, options.page, JSON.stringify(options.nativePartObjectIds), options.selectToolActive, options.editToolActive, options.editTool, options.paper,
     options.pxPerUnit, options.drawingHeld, options.movingIds, gesturesEnded]);
   // Every render, after the sync: see `documentSeen`. Nothing runs with the try-out's tool not chosen.
   useLayoutEffect(() => {
-    if (latest.current.editToolActive) controller.documentSeen();
+    if (editToolOf(latest.current)) controller.documentSeen();
   });
   useEffect(() => subscribeToModalDialogChanges(controller.dialogsChanged), [controller]);
   useEffect(() => controller.release, [controller]);

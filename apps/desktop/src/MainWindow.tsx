@@ -1207,6 +1207,7 @@ import {
   DRAW_MODEL3D_VIEW_LABEL, Model3dViewDrawer, drawModel3dViewDisabledReason, type Model3dViewDrawerHost
 } from "./documentWindow/workshop3d/drawModel3dView";
 import { useWorkshop3dPanel } from "./documentWindow/workshop3d/useWorkshop3dPanel";
+import { editToolFor } from "./model3d/edit/liveEdit";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
 import { WebPaletteTitle } from "./WebPaletteTitle";
@@ -3679,6 +3680,7 @@ export function MainWindow({
   const model3dPaper = useWorkshop3dPaper(pageRef);
   // The 3D editing try-out's switch, read once when the window opens.
   const [edit3dTryout] = useState(shouldEnableEdit3dTryout);
+  const edit3dEditTool = edit3dTryout ? editToolFor(activeToolState.activeCommandId) : undefined;
   // Drafts stay on the original atom in history. Render the plan Enter commits (`finishedAtomLabelDraft`),
   // so an eligible label previews its attachment without adding atoms on each keystroke. It is the
   // same function on the same inputs: the draft baseline restored first, then the attachment judged at
@@ -6581,7 +6583,9 @@ export function MainWindow({
     tabId: activeDocumentTabId, document, page: activePage, paper: model3dPaper,
     nativePartObjectIds: workshop3dPartObjectIds,
     selectToolActive: activeToolState.activeCommandId === "tool.select",
-    editToolActive: edit3dTryout && activeToolState.activeCommandId === "tool.bond",
+    // The try-out's tools: Bond, Dative Bond and the label tools edit the model; the Select arrow only lets its keys.
+    editToolActive: edit3dEditTool !== undefined && edit3dEditTool !== "keys",
+    ...(edit3dEditTool ? { editTool: edit3dEditTool } : {}),
     pageElement: pageRef, pxPerUnit: viewport.scale,
     commit: (update, label) => commitDocumentChange(update, label),
     // An edit in 3D is checked as a flat click on an atom is, with its own check of the final document.

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useSyncExternalStore, type RefObject } 
 import { connectLiveModel3dPointer } from "../../model3d";
 import { DOCUMENT_OBJECT_LAYER_OFFSET, cssEscapeIdentifier } from "../canvasPrimitives";
 import { pagePointFromRenderedPageRect } from "../gestures/viewportHelpers";
+import { Workshop3dLabelBox } from "./Workshop3dLabelBox";
 import type { Workshop3dController, Workshop3dLayerModel } from "./useWorkshop3d";
 
 export function Workshop3dLayer({ controller, pageElement, pxPerUnit }: {
@@ -16,6 +17,7 @@ export function Workshop3dLayer({ controller, pageElement, pxPerUnit }: {
       {models.length ? <style data-workshop3d-hidden="true">{hiddenPaintRules(models)}</style> : null}
       {models.map(model => <Workshop3dModel key={model.id} controller={controller} model={model} />)}
       {models.length ? <Workshop3dPointer controller={controller} pageElement={pageElement} pxPerUnit={pxPerUnit} /> : null}
+      <Workshop3dLabelBox controller={controller} pageElement={pageElement} />
     </>
   );
 }

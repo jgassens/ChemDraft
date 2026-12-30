@@ -25,7 +25,8 @@ export interface LiveModel3dPicture {
  * a click takes (`lit`), in the lit ring's color.
  */
 export interface LiveModel3dEditMarks {
-  arrow?: { from: LivePoint; to: LivePoint };
+  /** `dashed`: the Dative Bond tool's, a dashed line. */
+  arrow?: { from: LivePoint; to: LivePoint; dashed?: true };
   bond?: { from: LivePoint; to: LivePoint; lit?: true };
   /** In place of the model's own lit ring. */
   rings?: readonly { x: number; y: number; radius: number; held: boolean }[];
@@ -147,7 +148,8 @@ function editElements({ arrow, bond, rings }: LiveModel3dEditMarks, make: Make):
       const d = `M${fixed(arrow.from.x)} ${fixed(arrow.from.y)}L${fixed(arrow.to.x)} ${fixed(arrow.to.y)}` +
         `M${fixed(wing(1).x)} ${fixed(wing(1).y)}L${fixed(arrow.to.x)} ${fixed(arrow.to.y)}L${fixed(wing(-1).x)} ${fixed(wing(-1).y)}`;
       out.push(make("path", { d, ...thin, stroke: "#ffffff", "stroke-opacity": "0.7", "stroke-width": "4", "stroke-linejoin": "round" }));
-      out.push(make("path", { d, ...thin, stroke: ACCENT, "stroke-width": "1.5", "stroke-linejoin": "round", "data-live-model3d-arrow": "true" }));
+      out.push(make("path", { d, ...thin, stroke: ACCENT, "stroke-width": "1.5", "stroke-linejoin": "round", "data-live-model3d-arrow": "true",
+        ...(arrow.dashed ? { "stroke-dasharray": "4 3", "data-live-model3d-dashed": "true" } : {}) }));
     }
   }
   for (const ring of rings ?? []) {

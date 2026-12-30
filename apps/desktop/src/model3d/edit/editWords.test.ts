@@ -1,6 +1,9 @@
 // The status line's words for the 3D editing try-out: short, no atom numbers, and what to do where something can be done.
 import { describe, expect, it } from "vitest";
-import { asStatusSentence, bondClickWords, CHANGED_NOTE, changedNote, editStatus, GROWN_NOTE } from "./editWords";
+import {
+  asStatusSentence, bondClickWords, bondRefusal, CHANGED_NOTE, changedNote, DATIVE_CLICK, dativeClickWords, dativeWords, editStatus, elementWords,
+  GROWN_NOTE, noZincReason
+} from "./editWords";
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import { NO_ROOM_ON_PAGE } from "./growCarbon";
 
@@ -78,5 +81,28 @@ describe("edit status words", () => {
   it("makes a clause a sentence", () => {
     expect(asStatusSentence("two atoms lie on top of each other here: turn the model to tell them apart"))
       .toBe("Two atoms lie on top of each other here: turn the model to tell them apart.");
+  });
+  it("says a typed name's charge, and the zinc's words for a dative bond, with the full stops the sentences have", () => {
+    expect(elementWords("C3", "Zn", 2).changed).toBe("C3 is zinc (2+) now");
+    expect(elementWords("O3", "O", -1).changed).toBe("O3 is oxygen (-) now");
+    expect(elementWords("C3", "N").changed).toBe("C3 is nitrogen now");
+    expect(DATIVE_CLICK).toBe("Click to make this a dative bond.");
+    expect(dativeWords("N4", "N4-Zn5").zincAdded).toBe("Zinc added to N4 with a dative bond.");
+    expect(dativeWords("N4", "N4-Zn5").holds).toBe("N4 holds the zinc with a dative bond now.");
+    expect(dativeWords("N4", "N4-Zn5").already).toBe("N4-Zn5 is a dative bond already.");
+  });
+
+  it("says why no zinc goes on an atom without naming it by number, and tells a donor without a hydrogen the other tool", () => {
+    expect(`${dativeWords("C3", "").cantPut}: ${noZincReason("C3", "C", "C3 has no lone pair to give")}.`)
+      .toBe("Can't put a zinc on C3: carbon has no lone pair to give.");
+    expect(bondRefusal("N4 has no hydrogen to give", "N4", "Zn5", true))
+      .toBe("Can't bond N4 to the zinc: it has no hydrogen to give up. Use the Dative Bond tool.");
+    expect(bondRefusal("N4 has no hydrogen to give up", "N4", "C2", false))
+      .toBe("Can't bond N4 to C2: it has no hydrogen to give up. Use the Dative Bond tool.");
+    // Another reason reads as any ring's.
+    expect(bondRefusal("C1 has no free place for a bond", "C1", "C4", false)).toBeUndefined();
+    expect(dativeClickWords({ status: "dative" }, "N4-Zn5")).toBe(DATIVE_CLICK);
+    expect(dativeClickWords({ status: "same" }, "N4-Zn5")).toBe("N4-Zn5 is a dative bond already.");
+    expect(dativeClickWords({ status: "refused", reason: "neither atom is a metal" }, "C1-C2")).toMatch(/^Can't make C1-C2 a dative bond/);
   });
 });
