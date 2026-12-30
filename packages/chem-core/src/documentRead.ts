@@ -5,11 +5,10 @@ import { nativeSchemaInventory, NativeDocumentBaselineAppVersion, NativeDocument
 import { NativeFieldPatternSchema, nativeFieldPatternMatches, nativeFieldPatternsOverlap, nativeFieldPatternValues } from "./nativeFieldPatterns";
 import { DefaultNativeDrawingStyle, NativeStylePresets, isCdxmlImportedStylePresetId } from "./styles";
 import {
-  compareNativeVersions, isNativeRecord, nativeExtensionObjectScope, NativeVersionSchema, ownNativeValue, remapNativeExtension,
-  setNativeValue, stableExtensionPath, type NativeArrayEdit, type NativeExtension
+  compareNativeVersions, isNativeRecord, NativeVersionSchema, ownNativeValue,
+  setNativeValue, stableExtensionPath, type NativeExtension
 } from "./nativeCompatibilityState";
 import { describeRenumberedId, duplicateObjectIdsMessage, renumberDuplicatePageObjectIds } from "./objectIds";
-import { retiredChemistryMessage, withoutDeletedPartRecords, type RetiredPartRecord } from "./deletedPartRecords";
 
 export type NativeDocumentWarningCode =
   | "NATIVE_UNKNOWN_FIELD_PRESERVED"
@@ -18,10 +17,7 @@ export type NativeDocumentWarningCode =
   | "NATIVE_CHEMISTRY_ENUM_FALLBACK"
   | "NATIVE_BRACKET_USAGE_PRESERVED"
   | "NATIVE_VISUAL_ENUM_FALLBACK"
-  | "NATIVE_DUPLICATE_OBJECT_IDS_RENUMBERED"
-  | "NATIVE_DELETED_PART_RECORDS_RETIRED"
-  /** A field of a newer version that was read, then lost because the record holding it named a part the molecule no longer has. */
-  | "NATIVE_FIELD_LOST_WITH_RETIRED_RECORD";
+  | "NATIVE_DUPLICATE_OBJECT_IDS_RENUMBERED";
 
 export interface NativeDocumentReadWarning {
   code: NativeDocumentWarningCode;
@@ -91,8 +87,6 @@ export function readNativeDocument(
   }
   const warnings: NativeDocumentReadWarning[] = [];
   const extensions: NativeExtension[] = [];
-  /** The warning given for each preserved field, in the order of `extensions`. */
-  const extensionWarnings: NativeDocumentReadWarning[] = [];
 
   // The schema has no id-uniqueness rule, so a hand-made or third-party file can hold two objects
   // with one id on a page, or two atoms (or bonds) with one id in a molecule, which no write can then
@@ -105,9 +99,9 @@ export function readNativeDocument(
       renumbered.map(describeRenumberedId).join("; "));
     warnings.push({ code: "NATIVE_DUPLICATE_OBJECT_IDS_RENUMBERED", path: ["pages"], originalValue: renumbered, message });
   }
-  // Ids are final now (a renumbered duplicate never took an id a record names). Records of deleted parts are retired
-  // later, in `finish`: the checks below see the file as it was written, so a field of a newer version that would change
-  // the chemistry of a group about to be retired is refused exactly as it is in any other group.
+  // Records that name atoms or bonds a molecule does not have are read and kept like any other: opening removes nothing.
+  // The numbers they name stay reserved (reservedPartIds.ts), and only the user's own edit tidies them
+  // (deletedPartRecords.ts).
 
   const preserve = (
     path: (string | number)[],
@@ -122,13 +116,11 @@ export function readNativeDocument(
       ...(fallbackValue !== undefined ? { fallbackValue } : {}) });
     const warningPath = warning?.path ?? path;
     const warningOriginal = warning ? warning.originalValue : originalValue;
-    const warningGiven: NativeDocumentReadWarning = { code, path: warningPath, originalValue: warningOriginal,
+    warnings.push({ code, path: warningPath, originalValue: warningOriginal,
       message: code === "NATIVE_BRACKET_USAGE_PRESERVED"
         ? `Unknown bracket usage ${JSON.stringify(warningOriginal)} in object ${String(ownNativeValue(valueAtPath(working, path.slice(0, 4)), "id"))} was kept as-is; ChemDraft does not interpret it.`
         : kind === "field" ? `Preserved unrecognized field ${path.join(".")}.`
-        : `Unsupported value ${JSON.stringify(warningOriginal)} at ${warningPath.join(".")}; using ${JSON.stringify(fallbackValue) ?? "the default"}.` };
-    warnings.push(warningGiven);
-    extensionWarnings.push(warningGiven);
+        : `Unsupported value ${JSON.stringify(warningOriginal)} at ${warningPath.join(".")}; using ${JSON.stringify(fallbackValue) ?? "the default"}.` });
   };
 
   // A future writer might happen to use our internal key. Preserve it as file data, never execute it.
@@ -149,29 +141,11 @@ export function readNativeDocument(
         delete extension.fallbackValue;
       }
     }
-    // The paths of what is preserved are taken against the document as read, then the records of deleted parts are retired
-    // and each path moves to where its element stands after (a field kept for the second group is still its own when the
-    // first is retired). What is kept for an element that is retired goes with it; the warning given for it stays as it
-    // was, with a sentence saying so.
-    const stable: (NativeExtension | undefined)[] = extensions.map((extension) => ({
-      ...extension, path: stableExtensionPath(document, extension.path as (string | number)[])
-    }));
-    retireDeletedPartRecordsInDocument(document, warnings, stable);
-    stable.forEach((extension, index) => {
-      if (extension) return;
-      const given = extensionWarnings[index]!;
-      if (extensions[index]!.kind !== "field") {
-        // An unsupported value already says it was replaced by a default; it only adds that the original went with its record.
-        given.message += " It belonged to a record of an atom, bond or group that is no longer there; that record was retired, so the original value was not kept.";
-        return;
-      }
-      // Its own warning, not the one for a preserved field with a sentence added: nothing was preserved.
-      const objectId = ownNativeValue(valueAtPath(working, given.path.slice(0, 4)), "id");
-      given.code = "NATIVE_FIELD_LOST_WITH_RETIRED_RECORD";
-      given.message = `The field ${given.path.join(".")} of a newer version${typeof objectId === "string" ? ` in object ${objectId}` : ""} was not kept: it belonged to a record naming an atom, bond or group that the molecule no longer has, and that record was retired.`;
-    });
-    const kept = stable.filter((extension): extension is NativeExtension => extension !== undefined);
-    if (kept.length) document.compatibility.nativeExtensions = kept;
+    if (extensions.length) {
+      document.compatibility.nativeExtensions = extensions.map((extension) => ({
+        ...extension, path: stableExtensionPath(document, extension.path as (string | number)[])
+      }));
+    }
     return { document, warnings, formatVersion, minAppVersion };
   };
   while (true) {
@@ -249,38 +223,6 @@ function fileVersion(candidate: unknown, key: string): string | undefined {
   if (!parsed.success) throw new NativeDocumentReadError("NATIVE_INVALID_DOCUMENT", [key], value,
     "Version must be a stable major.minor.patch string.");
   return parsed.data;
-}
-
-/**
- * Retires, in the molecules of a document just read, the records of kinds ChemDraft writes that name an atom or bond the
- * molecule no longer has (deletedPartRecords.ts): an older version left them behind, and an older version gave such a
- * number out again. Any other record is kept, and the numbers it names stay reserved (`reservedPartIds`). A record that
- * held chemistry is named in a warning; one that held none (a colour, a source id) goes without one.
- *
- * Done after the file has been read in full, strict checks and preserved fields included, so what a file holds is judged
- * as it was written. `extensions` (the paths of what is preserved, against `document` as read) is updated in place: an
- * extension of an element the cleaning rewrote follows the element (`remapNativeExtension`), and one of an element it
- * removed becomes undefined.
- */
-function retireDeletedPartRecordsInDocument(document: ChemDraftDocument, warnings: NativeDocumentReadWarning[],
-  extensions: (NativeExtension | undefined)[]): void {
-  document.pages.forEach((page, pageIndex) => {
-    page.objects.forEach((object, objectIndex) => {
-      if (object.type !== "molecule") return;
-      const retired: RetiredPartRecord[] = [], edits = new Map<readonly unknown[], NativeArrayEdit>();
-      const cleaned = withoutDeletedPartRecords(object, { retired, edits });
-      if (cleaned === object) return;
-      page.objects[objectIndex] = cleaned;
-      extensions.forEach((extension, index) => {
-        const scope = extension && nativeExtensionObjectScope(extension);
-        if (!extension || !scope || scope.pageId !== page.id || scope.objectId !== object.id) return;
-        extensions[index] = remapNativeExtension(extension, 4, object, cleaned, edits);
-      });
-      const message = retiredChemistryMessage(object.id, retired);
-      if (message) warnings.push({ code: "NATIVE_DELETED_PART_RECORDS_RETIRED", path: ["pages", pageIndex, "objects", objectIndex],
-        originalValue: retired.filter(record => record.chemistry), message });
-    });
-  });
 }
 
 let knownFields: string[] | undefined;

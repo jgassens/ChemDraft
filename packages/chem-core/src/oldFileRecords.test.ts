@@ -137,12 +137,7 @@ describe("3. typing over a closed group's label keeps the group's records: what 
     const document = openChemDraftPayload(text).document!;
     return { document, group: moleculeOf(document).atoms.find(({ element }) => element === label)! };
   };
-  const waits = "waits for fault 3's single label reading";
-
-  it.todo(`CONH typed over with N, then CONH again, does not revive the hidden carbon-13 (${waits})`);
-  it.todo(`CONH typed over with CO2H, then CONH again, does not revive the hidden carbon-13 (${waits})`);
-  it.todo(`typing an element over CONH retires its source record and the connection points its bonds met (${waits})`);
-  it.todo(`a file saved by an older version with CONH typed over by N opens without the group, naming the carbon-13 (${waits})`);
+  // Typing something else over a closed group is the app's edit to finish: apps/desktop/src/oldFileRecords.test.ts.
 
   it("typing Ac over a bonded COMe (the same group, another spelling) keeps its carbon-13 and its source", () => {
     const { document, group } = opened(acetyl, "COMe"), before = moleculeOf(document);
@@ -203,20 +198,13 @@ describe("4. every record kept under an atom or bond id goes with it", () => {
     expect(unknownOf(redrawn)).toEqual(leftUnknown);
   });
 
-  it("an opened file that still holds them retires them, and warns for the query, reaction and stereo ones only", () => {
+  it("an opened file that still holds them keeps every one, and warns of nothing", () => {
     const file = JSON.parse(serializeDocument(drawn(molecule(records()))));
     Object.assign(file.pages[0].objects[0], withoutC);
     const read = readDocument(file);
-    expect(moleculeOf(read.document).style).toEqual(left);
-    expect(unknownOf(read.document)).toEqual(leftUnknown);
-    const retired = read.warnings.filter(({ code }) => code === "NATIVE_DELETED_PART_RECORDS_RETIRED");
-    expect(retired).toHaveLength(1);
-    expect(retired[0]!.path).toEqual(["pages", 0, "objects", 0]);
-    for (const named of ["a query of atom c (atomQueriesById)", "a query of atom c (atomQueryIds)", "a reaction role of bond bc (bondReactionRolesById)",
-      "a reaction role of bond bc (reactionBondIds)", "enhanced stereochemistry of atom c (atomEnhancedStereoByAtomId)"]) {
-      expect(retired[0]!.message).toContain(named);
-    }
-    expect(retired[0]!.message).not.toMatch(/atomLabel|bondStroke|bondLineCaps|Indicator|StatedHand/);
+    expect(moleculeOf(read.document).style).toEqual(records().style);
+    expect(unknownOf(read.document)).toEqual(records().compatibility!.unknown);
+    expect(read.warnings).toEqual([]);
   });
 
   it("a molecule with nothing to retire comes back as the same object", () => {
@@ -235,24 +223,20 @@ describe("5. a newer version's preserved field survives an opening and a save", 
     return source;
   };
 
-  it("on a group after a group the reader drops: nothing is reported as edited", () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("on a group after a group of atoms that are gone: both stay, and nothing is reported as edited", () => {
     const read = readDocument(file());
     const saved = serializeDocumentWithWarnings(read.document);
     expect(saved.warnings).toEqual([]);
-    expect(JSON.parse(saved.contents).pages[0].objects[0].superatoms).toEqual([{ label: "G2", atomIds: ["a"], attachmentPoints: [], warnings: [], futureNote: "kept" }]);
-    // G1 held no chemistry (only a label), so it goes without a warning.
+    expect(JSON.parse(saved.contents).pages[0].objects[0].superatoms).toEqual(file().pages[0].objects[0].superatoms);
     expect(read.warnings.map(({ code }) => code)).toEqual(["NATIVE_UNKNOWN_FIELD_PRESERVED"]);
   });
 
-  it("and a dead group whose stored structure may hold chemistry stays, and is named", () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const read = readDocument(file({ expandedStructureFormat: "smiles", expandedStructure: "[13CH3]O" }));
-    expect(read.warnings).toContainEqual(expect.objectContaining({ code: "NATIVE_DELETED_PART_RECORDS_RETIRED",
-      message: expect.stringContaining('the structure stored for group "G1"') }));
+  it("and a group of atoms that are gone keeps its stored structure, without a warning", () => {
+    const stored = { expandedStructureFormat: "smiles" as const, expandedStructure: "[13CH3]O" };
+    const read = readDocument(file(stored));
+    expect(read.warnings.map(({ code }) => code)).toEqual(["NATIVE_UNKNOWN_FIELD_PRESERVED"]);
     const saved = JSON.parse(serializeDocument(read.document)).pages[0].objects[0].superatoms;
-    expect(saved[0]).toEqual({ label: "G1", atomIds: ["dead"], expandedStructureFormat: "smiles", expandedStructure: "[13CH3]O",
-      attachmentPoints: [], warnings: [] });
+    expect(saved[0]).toEqual({ label: "G1", atomIds: ["dead"], ...stored, attachmentPoints: [], warnings: [] });
     expect(saved[1].futureNote).toBe("kept");
   });
 });
@@ -301,11 +285,11 @@ describe("a group that lost its atoms is reported as holding what it still holds
     expect(warningsOf(lost)).toEqual([expect.stringMatching(/The label remains in the native document\.$/)]);
   });
 
-  it("a group kept because of what its structure may hold still holds its source data", () => {
+  it("a group that lost an atom keeps only its label, whatever its structure held", () => {
     const group = { label: "OMe", atomIds: ["b", "c"], expandedStructure: "OC", expandedStructureFormat: "smiles" as const, attachmentPoints: [], warnings: [] };
-    const kept = withoutDeletedPartRecords(molecule({ ...withoutC, superatoms: [group] })).superatoms[0]!;
-    expect(kept).toEqual(group);
-    expect(warningsOf(kept)).toEqual([expect.stringMatching(/The label and source data remain in the native document\.$/)]);
+    const lost = withoutDeletedPartRecords(molecule({ ...withoutC, superatoms: [group] })).superatoms[0]!;
+    expect(lost).toEqual({ label: "OMe", atomIds: ["b", "gone"], attachmentPoints: [], warnings: [] });
+    expect(warningsOf(lost)).toEqual([expect.stringMatching(/The label remains in the native document\.$/)]);
   });
 
   it("a group naming an atom that is gone, never cleaned, still holds its source data", () => {
@@ -314,7 +298,7 @@ describe("a group that lost its atoms is reported as holding what it still holds
   });
 });
 
-describe("7. a newer file is checked as it was written, before any record of a deleted part is retired", () => {
+describe("7. a newer file is checked as it was written, records of atoms that are gone included", () => {
   const file = (group: Record<string, unknown>, ignorable: string[] = []) => {
     const source = JSON.parse(JSON.stringify({ ...createEmptyDocument(), formatVersion: "1.3.0", minAppVersion: "1.3.0",
       ...(ignorable.length ? { ignorableFields: ignorable } : {}) }));
@@ -328,7 +312,7 @@ describe("7. a newer file is checked as it was written, before any record of a d
     return undefined;
   };
 
-  it("a group about to be retired holding chemistry this version does not know is refused, as the same group of a living atom is", () => {
+  it("a group of atoms that are gone holding chemistry this version does not know is refused, as the same group of a living atom is", () => {
     const living = refusal(file(alive)), retiring = refusal(file(dead));
     expect(living).toBeInstanceOf(NativeDocumentReadError);
     expect(living!.code).toBe("NATIVE_UNSUPPORTED_CHEMISTRY");
@@ -338,23 +322,20 @@ describe("7. a newer file is checked as it was written, before any record of a d
     expect(retiring!.originalValue).toBe(13);
   });
 
-  it("declared ignorable, the field is read as for any group; the group goes, and the warning says its field was lost with it, naming the object", () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("declared ignorable, the field is read as for any group: the group and its field are kept and saved", () => {
     const read = readDocument(file(dead, ["pages.*.objects.*[type=molecule].superatoms.*.futureIsotope"]));
-    expect(moleculeOf(read.document).superatoms).toEqual([]);
-    const lost = read.warnings.find(({ code }) => code === "NATIVE_FIELD_LOST_WITH_RETIRED_RECORD");
-    expect(lost).toMatchObject({ path: ["pages", 0, "objects", 0, "superatoms", 0, "futureIsotope"] });
-    // Nothing was preserved, so it does not say "Preserved"; it names the field, the object and the reason.
-    expect(lost!.message).toBe("The field pages.0.objects.0.superatoms.0.futureIsotope of a newer version in object m was not kept: it belonged to a record naming an atom, bond or group that the molecule no longer has, and that record was retired.");
-    expect(read.warnings.map(({ code }) => code)).not.toContain("NATIVE_UNKNOWN_FIELD_PRESERVED");
-    expect(serializeDocumentWithWarnings(read.document).warnings).toEqual([]);
+    expect(moleculeOf(read.document).superatoms).toEqual([{ label: "G", atomIds: ["deleted"], attachmentPoints: [], warnings: [] }]);
+    expect(read.warnings.map(({ code }) => code)).toEqual(["NATIVE_UNKNOWN_FIELD_PRESERVED"]);
+    const saved = serializeDocumentWithWarnings(read.document);
+    expect(saved.warnings).toEqual([]);
+    expect(JSON.parse(saved.contents).pages[0].objects[0].superatoms[0].futureIsotope).toBe(13);
   });
 
-  it("an unsupported value in a group about to be retired is warned about as it is without the retirement", () => {
+  it("an unsupported value in a group of atoms that are gone is warned about as in any other group", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const group = { ...dead, futureIsotope: undefined, expandedStructureFormat: "future-format", expandedStructure: "x" };
     const living = readDocument(file({ ...group, atomIds: ["a"] })).warnings.map(({ code, path }) => [code, path]);
-    const retiring = readDocument(file(group)).warnings.filter(({ code }) => code !== "NATIVE_DELETED_PART_RECORDS_RETIRED").map(({ code, path }) => [code, path]);
+    const retiring = readDocument(file(group)).warnings.map(({ code, path }) => [code, path]);
     expect(living).toEqual([["NATIVE_CHEMISTRY_ENUM_FALLBACK", ["pages", 0, "objects", 0, "superatoms", 0, "expandedStructureFormat"]]]);
     expect(retiring).toEqual(living);
   });
@@ -397,13 +378,14 @@ describe("8. an edit that retires a record keeps what a newer version's file hol
     expect(JSON.parse(serializeDocument(again.document)).pages[0].objects[0].atoms[0].labelEnds[1].tip).toBe("live");
   });
 
-  it("a file that already holds the dead id on an end, opened and saved at once: the other end keeps its field too", () => {
+  it("a file that already holds a dead id on an end, opened and saved at once: both ends stay as they were", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    const read = readDocument(labelled([{ text: "CO", atomId: "deleted" }, { text: "NH", atomId: "c", tip: "live" }]));
-    expect(moleculeOf(read.document).atoms[0]!.labelEnds).toEqual([{ text: "CO" }, { text: "NH", atomId: "c" }]);
+    const stale = [{ text: "CO", atomId: "deleted" }, { text: "NH", atomId: "c", tip: "live" }];
+    const read = readDocument(labelled(stale));
+    expect(moleculeOf(read.document).atoms[0]!.labelEnds).toEqual([{ text: "CO", atomId: "deleted" }, { text: "NH", atomId: "c" }]);
     const { warnings, molecule: written } = saved(read.document);
     expect(warnings).toEqual([]);
-    expect(written.atoms[0].labelEnds).toEqual([{ text: "CO" }, { text: "NH", atomId: "c", tip: "live" }]);
+    expect(written.atoms[0].labelEnds).toEqual(stale);
   });
 
   it("any other edit of the array still drops what is kept for it, with a warning: a label typed over by hand", () => {

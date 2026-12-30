@@ -2,13 +2,14 @@ import { elementSymbols } from "./elements";
 import { isNativeRecord } from "./nativeCompatibilityState";
 
 /**
- * Whether the hidden structure of a group may be deleted with the atoms it described (deletedPartRecords.ts).
+ * Whether the hidden structure of a group may go without a word when an edit deletes atoms it described
+ * (deletedPartRecords.ts). The structure goes either way; a verdict that is not `deletable` makes the edit warn.
  *
  * It is an allow-list: a structure is deletable only when it is positively recognized as a form ChemDraft itself writes,
  * read to its last line, attribute and value, and that form holds no chemistry the label alone does not state. Everything
- * else is kept: an unknown format, anything more or less than the writer emits, chemistry, a structure whose reading
- * fails. A record kept too many costs a warning; one deleted too many loses chemistry without a word. So a form is added
- * here only when a writer of ChemDraft emits it.
+ * else is warned about: an unknown format, anything more or less than the writer emits, chemistry, a structure whose
+ * reading fails. A warning too many costs little; one too few loses chemistry without a word. So a form is added here
+ * only when a writer of ChemDraft emits it.
  *
  * The forms:
  * - a group's `expandedStructure` with format "molfile-v3000", as the CDXML and CDX import writes it
@@ -16,8 +17,8 @@ import { isNativeRecord } from "./nativeCompatibilityState";
  * - the CDXML source node an import keeps for an opened node (`cdxmlAbbreviations`, `source`), with the elements,
  *   attributes and values in `CDXML_FORM`.
  *
- * It never throws. `found` names what is known to be in a structure that is kept, for the warning only: the decision
- * never depends on it.
+ * It never throws. `found` names what is known to be in a structure that is not recognized as empty, for the warning
+ * only: the decision never depends on it.
  */
 export type StoredStructureVerdict = { deletable: true } | { deletable: false; found: string | undefined };
 
@@ -34,13 +35,13 @@ export function storedStructureVerdict(structure: unknown, format: unknown): Sto
 const SOURCE_RECORD_FIELDS: ReadonlySet<string> = new Set(["atomIds", "expanded", "depth", "nativeState", "superatomIndex",
   "labelDefaults", "source", "outside", "mirrored"]);
 
-/** A source record of an opened node (`cdxmlAbbreviations`). One with a field that is not written now is kept. */
+/** A source record of an opened node (`cdxmlAbbreviations`). One with a field that is not written now is not recognized. */
 export function storedSourceVerdict(record: Record<string, unknown>): StoredStructureVerdict {
   return verdict(() => Object.keys(record).every(key => SOURCE_RECORD_FIELDS.has(key)) && isWrittenSourceNode(record.source),
     () => cdxmlNames([record.source, record.sourceNode]));
 }
 
-/** Stored content is whatever a file holds, and this is asked while the file is opened: a failure is not the file's. */
+/** Stored content is whatever a file holds, and this is asked in the middle of an edit: it must not fail the edit. */
 function verdict(recognized: () => boolean, names: () => readonly string[]): StoredStructureVerdict {
   try {
     if (recognized()) return DELETABLE;
@@ -90,7 +91,7 @@ function isWrittenV3000(text: string): boolean {
     });
 }
 
-/** What a kept molfile is known to state, by the V3000 keywords, atom symbols and blocks that say it. */
+/** What an unrecognized molfile is known to state, by the V3000 keywords, atom symbols and blocks that say it. */
 const V3000_STATEMENTS: readonly [RegExp, string][] = [
   [/ MASS=(?!0\b)|^M {2}V30 \d+ [DT] /m, "an isotope"],
   [/ CHG=(?!0\b)/, "a charge"],
@@ -178,7 +179,7 @@ function isWrittenSourceNode(source: unknown): boolean {
   return true;
 }
 
-/** What an attribute of a kept source node is known to state, unless its value is one that says nothing. */
+/** What an attribute of an unrecognized source node is known to state, unless its value is one that says nothing. */
 const CDXML_STATEMENTS: ReadonlyMap<string, readonly [name: string, ...saysNothing: string[]]> = new Map([
   ["Isotope", ["an isotope", "0"]], ["Charge", ["a charge", "0"]], ["Radical", ["a radical", "None", "0"]],
   ["AS", ["stereochemistry", "N", "U"]], ["BS", ["stereochemistry", "N", "U"]],

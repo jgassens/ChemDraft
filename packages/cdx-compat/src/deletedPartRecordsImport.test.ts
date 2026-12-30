@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PART_RECORD_KINDS, isGroupSourceRecord, withoutDeletedPartRecords, type MoleculeObject } from "@chemdraft/chem-core";
+import { PART_RECORD_KINDS, applyPatch, isGroupSourceRecord, withoutDeletedPartRecords, type MoleculeObject } from "@chemdraft/chem-core";
 import { openChemDraftPayload } from "./index";
 
 /**
@@ -125,5 +125,14 @@ describe("the cleaning of deleted parts' records reads exactly what the importer
     expect(Object.keys(cleaned.style).filter(key => PART_RECORD_KINDS.has(key))).toEqual([]);
     expect(new Set(Object.values(cleaned.compatibility!.unknown.cdxmlAbbreviationBonds as object))).toEqual(new Set(["gone"]));
     expect(cleaned.chemistry!.stereochemistry).toEqual([]);
+  });
+
+  it("an edit that deletes every atom and bond leaves none either, and says which carbon-13 group's structure went", () => {
+    const opened = openChemDraftPayload(file), document = opened.document!;
+    const edited = applyPatch(document, { op: "updateObject", objectId: read().id, changes: { atoms: [], bonds: [] } });
+    const molecule = edited.pages[0]!.objects.find((object): object is MoleculeObject => object.type === "molecule")!;
+    expect(Object.keys(molecule.compatibility!.unknown).filter(key => PART_RECORD_KINDS.has(key) || key === "cdxmlAbbreviations")).toEqual([]);
+    expect(molecule.compatibility!.warnings.filter(({ code }) => code === "chemistry.hidden_structure_removed").map(({ message }) => message))
+      .toEqual([expect.stringMatching(/group "CONH" \(it held an isotope\)\.$/)]);
   });
 });

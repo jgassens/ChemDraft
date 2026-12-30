@@ -2,11 +2,13 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  applyPatch, createDocumentHistory, redo, serializeDocument, undo, type ChemDraftDocument, type MoleculeAtom, type MoleculeObject
+  applyPatch, createDocumentHistory, readDocument, redo, serializeDocument, undo, type ChemDraftDocument, type MoleculeAtom, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { exportDocumentToCdx, exportDocumentToCdxml, importCdx } from "@chemdraft/cdx-compat";
 import {
-  applyColorToNativeMoleculePart, applyFreeformSingleBondToolAtPoint, applyNativeMoleculePartsDelete, cleanUpNativeMolecules2d, commitNativeAtomLabelTarget,
+  applyColorToNativeMoleculePart, applyEditorSaveResultWithLabelWarnings, applyFreeformSingleBondToolAtPoint, applyNativeAtomLabelDraft,
+  applyNativeAtomLabelClearTarget, applyNativeMoleculePartsDelete, cleanUpNativeMolecules2d, commitNativeAtomLabelTarget, editorSaveLabelWarningsStatus,
+  storedSourceNoticeStatus,
   createNativeSavePayload, createSelectionClipboardPayload, deleteClipboardSelection, duplicateSelectedDocumentObjects, moveDocumentObject,
   nativeSingleBondHotkeyAtAtomTarget, normalizeCommittedDocument, openNativeDocument, parseSelectionClipboardPayload, pasteSelectionClipboardPayload,
   selectDocumentObject, serializeSelectionClipboardPayload, tiltNativeMoleculeProjectedPlane
@@ -64,6 +66,9 @@ const marks = ({ compatibility, style }: MoleculeObject) => ({
 });
 const without = (map: Record<string, unknown>, ...ids: string[]) => Object.fromEntries(Object.entries(map).filter(([id]) => !ids.includes(id)));
 const cdxml = (document: ChemDraftDocument) => exportDocumentToCdxml(document, { embedNativePayload: false });
+/** The warnings edits have left on the molecules about hidden structures they removed. */
+const removals = (document: ChemDraftDocument) => moleculesOf(document).flatMap(molecule => molecule.compatibility?.warnings ?? [])
+  .filter(({ code }) => code === "chemistry.hidden_structure_removed").map(({ message }) => message);
 const files: Record<string, (document: ChemDraftDocument) => string | Uint8Array> = {
   "native JSON": serializeDocument,
   ".chemdraft": document => createNativeSavePayload(document).contents,
@@ -85,7 +90,7 @@ const orphans = (molecule: MoleculeObject) => {
   return [...namedIds(molecule)].filter(id => !ids.has(id));
 };
 
-describe("file records of deleted atoms are dropped", () => {
+describe("file records of deleted atoms are dropped by the edit that deletes them", () => {
   it("the reader makes each kind of record this suite is about", () => {
     const molecule = moleculeOf(opened()), unknown = molecule.compatibility!.unknown;
     expect(Object.keys(unknown).sort()).toEqual(["cdxmlAbbreviationAttachmentsByBondId", "cdxmlAbbreviationBonds", "cdxmlAbbreviations",
@@ -97,9 +102,12 @@ describe("file records of deleted atoms are dropped", () => {
   it.each(Object.keys(files))("a saved file holds nothing of a deleted closed group, %s", kind => {
     const document = opened(), group = atom(document, "CONH");
     expect(JSON.stringify(moleculesOf(opened(files[kind]!(document))))).toContain("CONH");
-    const back = opened(files[kind]!(erase(document, [group, atom(document, "R1")])));
+    const erased = erase(document, [group, atom(document, "R1")]);
+    expect(removals(erased)).toEqual([expect.stringContaining('group "CONH" (it held an isotope)')]);
+    const back = opened(files[kind]!(erased));
     for (const molecule of moleculesOf(back)) expect(orphans(molecule)).toEqual([]);
-    expect(JSON.stringify(moleculesOf(back))).not.toMatch(/CONH|R1|"NodeType":"Fragment"/);
+    // The warning names the group; nothing else of it is left.
+    expect(JSON.stringify(moleculesOf(back), (key, value) => key === "warnings" ? undefined : value)).not.toMatch(/CONH|R1|"NodeType":"Fragment"/);
   });
 
   it.each(["at once", "after a save and an opening"])("a new atom never takes the record of a deleted one, %s", when => {
@@ -313,7 +321,7 @@ describe("file records of deleted atoms are dropped: R/S records, label colors a
     expect(marks(moleculesOf(grown)[0]!)).toEqual(before);
   });
 
-  it("an older version's colors and R/S records of deleted atoms go when its file is opened", () => {
+  it("an older version's colors and R/S records of deleted atoms stay when its file is opened", () => {
     const file = JSON.parse(serializeDocument(painted()));
     const molecule = file.pages[0].objects.find((object: { type: string }) => object.type === "molecule") as MoleculeObject;
     const chlorine = molecule.atoms.find(({ element }) => element === "Cl")!.id;
@@ -322,8 +330,7 @@ describe("file records of deleted atoms are dropped: R/S records, label colors a
     molecule.bonds = molecule.bonds.filter(({ id }) => id !== bond);
     const kept = marks(molecule);
     expect([chlorine in kept.stereo, chlorine in kept.atomColors, bond in kept.bondColors]).toEqual([true, true, true]);
-    expect(marks(moleculeOf(opened(JSON.stringify(file))))).toEqual({ stereo: without(kept.stereo, chlorine),
-      atomColors: without(kept.atomColors, chlorine), bondColors: without(kept.bondColors, bond) });
+    expect(marks(moleculeOf(opened(JSON.stringify(file))))).toEqual(kept);
   });
 });
 
@@ -378,12 +385,19 @@ describe("a living atom keeps its records when molecules are joined", () => {
     const [group, chlorine] = molecule.atoms.slice(1);
     expect([group!.id, chlorine!.id]).toEqual(["atom_004", "atom_005"]);
     expect(other!.atoms.map(({ id }) => id)).toEqual([atom(document, "CONH").id, atom(document, "Cl").id]);
-    // The record is the absorbed molecule's, now naming the group on its new id.
-    expect(recordsOf(molecule)).toEqual(recordsOf(other!).map((record) => ({ ...record, atomIds: [group!.id] })));
-    expectTwoGroups(joined, molecule, 1);
-    expect(marks(molecule).stereo).toEqual({ [chlorine!.id]: before.stereo[other!.atoms[1]!.id] });
-    expect(marks(molecule).atomColors).toEqual(Object.fromEntries(molecule.atoms.map(({ id }) => [id, RED])));
-    expect(marks(molecule).bondColors).toEqual({ [molecule.bonds[0]!.id]: RED });
+    // The absorbed molecule's record now names the group on its new id. The older version's part keeps the record it was
+    // saved with, which names no atom: opening removed nothing, and no joined atom took its number.
+    const own = recordsOf(other!).map((record) => ({ ...record, atomIds: [group!.id] }));
+    const stale = old ? recordsOf(part!) : [];
+    expect(stale.flatMap(({ atomIds }) => atomIds).filter((id) => molecule.atoms.some((one) => one.id === id))).toEqual([]);
+    // (The join numbers the source nodes' own ids afresh.)
+    expect(recordsOf(molecule).map(({ atomIds }) => atomIds)).toEqual([...stale, ...own].map(({ atomIds }) => atomIds));
+    expectTwoGroups(joined, molecule, stale.length + 1);
+    // Likewise the R/S records and colours the older version's part was saved with stay under their own numbers.
+    const kept = marks(part!);
+    expect(marks(molecule).stereo).toEqual({ ...kept.stereo, [chlorine!.id]: before.stereo[other!.atoms[1]!.id] });
+    expect(marks(molecule).atomColors).toEqual({ ...kept.atomColors, ...Object.fromEntries(molecule.atoms.map(({ id }) => [id, RED])) });
+    expect(marks(molecule).bondColors).toEqual({ ...kept.bondColors, [molecule.bonds[0]!.id]: RED });
   });
 
   it("two copies of one molecule are joined", () => {
@@ -410,23 +424,202 @@ describe("a file that an older version saved with file records of deleted atoms"
     return { ids, contents: JSON.stringify(file, null, 2) };
   };
 
-  it("loses them and nothing else when it is opened, before the first edit", () => {
+  it("keeps every one of them when it is opened and saved, and warns of nothing", () => {
     const { ids, contents } = older("CONH", "Cl", "R1", "O", "C"), document = opened(contents);
     const stored = JSON.parse(contents) as ChemDraftDocument;
-    const has = (item: ChemDraftDocument) => ids.filter(id => namedIds(moleculeOf(item)).has(id));
-    expect([has(stored), has(document)]).toEqual([ids, []]);
-    const plain = ({ superatoms: _groups, rGroups: _labels, compatibility, ...rest }: MoleculeObject) => ({ ...rest, warnings: compatibility?.warnings, from: compatibility?.originalId });
-    expect(plain(moleculeOf(document))).toEqual(plain(moleculeOf(stored)));
-    expect(document.pages[0]!.objects.slice(1)).toEqual(stored.pages[0]!.objects.slice(1));
+    expect(openNativeDocument(contents).warnings).toEqual([]);
+    expect(ids.filter(id => namedIds(moleculeOf(document)).has(id))).toEqual(ids);
+    expect(document.pages[0]!.objects).toEqual(stored.pages[0]!.objects);
     expect(serializeDocument(opened(serializeDocument(document)))).toBe(serializeDocument(document));
   });
 
-  it("does not give them to an atom drawn after that", () => {
+  it("does not give their numbers to an atom drawn after that", () => {
     const { ids, contents } = older("CONH", "Cl", "R1", "O", "C"), document = opened(contents);
     const { added, document: typed } = grow(document, atom(document, "F"), "CONH");
-    expect(ids).toContain(added.id);
+    expect(ids).not.toContain(added.id);
     expect(namedIds(moleculeOf(typed)).has(added.id)).toBe(false);
     expect(cdxml(typed).contents).not.toContain("Isotope");
+    expect(removals(typed)).toEqual([]);
+  });
+
+  /** A half group (OMe without its O, its hidden structure still there), and a label side and an end naming gone atoms. */
+  const halfGroup = () => {
+    const { contents } = older("O");
+    const file = JSON.parse(contents);
+    const molecule = file.pages[0].objects.find((object: { type: string }) => object.type === "molecule") as MoleculeObject;
+    const [fluorine, group] = ["F", "CONH"].map(element => molecule.atoms.find(item => item.element === element)!);
+    fluorine!.labelBondSide = { side: "left", atomId: "atom_gone_1" };
+    group!.labelEnds = [{ text: "CO", atomId: "atom_gone_2" }, { text: "NH" }];
+    return { contents: JSON.stringify(file), molecule };
+  };
+
+  it("is read with a stale half group, label side and label end exactly as written, and its records stay in the app", () => {
+    const { contents, molecule } = halfGroup(), read = readDocument(JSON.parse(contents));
+    expect([read.warnings, openNativeDocument(contents).warnings]).toEqual([[], []]);
+    expect(moleculeOf(read.document)).toEqual(molecule);
+    expect(molecule.superatoms[0]!.expandedStructure).toContain("MASS=13");
+    // The app then records the side every label is read from (document-workflow-core `withNativeLabelBondSides`), which
+    // is not this cleanup and keeps no side or end naming an atom its label is not bonded to.
+    const { atoms: _after, ...shown } = moleculeOf(opened(contents)), { atoms: _written, ...written } = molecule;
+    expect(shown).toEqual(written);
+  });
+
+  it("leaves the stale half group alone through an edit of an unrelated part", () => {
+    const { contents, molecule } = halfGroup(), document = opened(contents);
+    const edited = erase(grow(document, atom(document, "Cl")).document, [atom(document, "Cl")]);
+    expect(moleculeOf(edited).superatoms).toEqual(molecule.superatoms);
+    expect(unknownOf(edited).cdxmlAbbreviations).toEqual((molecule.compatibility!.unknown as Unknown).cdxmlAbbreviations);
+    expect(removals(edited)).toEqual([]);
+  });
+});
+
+describe("an edit that deletes atoms of a group removes its hidden structure, and says so unless it was certainly empty", () => {
+  /** The OMe group alone beside CONH-Cl, with no isotope in it. */
+  const plain = source.replace('<n id="72" p="10 50" Isotope="13"/>', '<n id="72" p="10 50"/>');
+  /** The atoms of the OMe group. */
+  const membersOf = (document: ChemDraftDocument) => moleculeOf(document).atoms.filter(({ id }) => moleculeOf(document).superatoms[0]!.atomIds!.includes(id));
+  const carbonOfOMe = (document: ChemDraftDocument) => membersOf(document).find(({ element }) => element === "C")!;
+  /** The same document with the OMe group's stored structure replaced, and its source record gone, as an old file may be. */
+  const storing = (expandedStructure: string, expandedStructureFormat: "smiles" | "molfile-v2000" | "unknown") => {
+    const file = JSON.parse(serializeDocument(opened(plain)));
+    const molecule = file.pages[0].objects.find((object: { type: string }) => object.type === "molecule") as MoleculeObject;
+    Object.assign(molecule.superatoms[0]!, { expandedStructure, expandedStructureFormat });
+    delete (molecule.compatibility!.unknown as Unknown).cdxmlAbbreviations;
+    return opened(JSON.stringify(file));
+  };
+
+  it("removes the writer's own empty form silently", () => {
+    const document = opened(plain);
+    expect(moleculeOf(document).superatoms[0]).toMatchObject({ label: "OMe", expandedStructureFormat: "molfile-v3000" });
+    const edited = erase(document, [carbonOfOMe(document)]);
+    expect(moleculeOf(edited).superatoms[0]).not.toHaveProperty("expandedStructure");
+    expect(moleculeOf(edited).superatoms[0]!.atomIds!.at(-1)).toBe("gone");
+    // The source records left are those of CONH, of the oxygen's own node and of R1.
+    expect(unknownOf(edited).cdxmlAbbreviations!.map(({ atomIds }) => atomIds)).toEqual(
+      [atom(document, "CONH"), membersOf(document).find(({ element }) => element === "O")!, atom(document, "R1")].map(({ id }) => [id]));
+    expect(removals(edited)).toEqual([]);
+    expect(storedSourceNoticeStatus(document, edited, "Deleted")).toBe("Deleted");
+  });
+
+  it.each([["V2000", "OC\n  other\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END", "molfile-v2000"],
+    ["SMILES", "OC", "smiles"], ["unknown text", "methoxy", "unknown"]] as const)(
+    "removes hidden %s text that holds nothing recognizable, saying it could not be read", (_name, text, format) => {
+      const document = storing(text, format);
+      expect(moleculeOf(document).superatoms[0]!.expandedStructure).toBe(text);
+      const edited = erase(document, [carbonOfOMe(document)]);
+      expect(moleculeOf(edited).superatoms[0]).not.toHaveProperty("expandedStructure");
+      const said = `group "OMe" (it could not be read, so it may have held chemistry)`;
+      expect(removals(edited)).toEqual([expect.stringContaining(said)]);
+      expect(storedSourceNoticeStatus(document, edited, "Deleted")).toContain(said);
+    });
+
+  it("names the chemistry it held, and Undo brings the group back whole", () => {
+    const document = opened(), edited = erase(document, [carbonOfOMe(document)]);
+    expect(removals(edited)).toEqual([expect.stringContaining('group "OMe" (it held an isotope)')]);
+    const back = undo({ ...createDocumentHistory(edited), past: [document] }).present;
+    expect(serializeDocument(back)).toBe(serializeDocument(document));
+    expect(moleculeOf(back).superatoms[0]!.expandedStructure).toContain("MASS=13");
+  });
+
+  it("a structure-editor save that drops atoms of a group says what went", () => {
+    const file = JSON.parse(serializeDocument(opened()));
+    const molecule = file.pages[0].objects.find((object: { type: string }) => object.type === "molecule") as MoleculeObject;
+    Object.assign(molecule, { structureFormat: "molfile-v3000", superatoms: [{ label: "Et", atomIds: ["atom_002", "atom_003"],
+      expandedStructure: "CC", expandedStructureFormat: "smiles", attachmentPoints: [], warnings: [] }], rGroups: [],
+      atoms: [1, 2, 3].map(index => ({ id: `atom_00${index}`, element: "C", x: 40 + index * 20, y: 60, formalCharge: 0 })),
+      bonds: [1, 2].map(index => ({ id: `bond_00${index}`, fromAtomId: `atom_00${index}`, toAtomId: `atom_00${index + 1}`, order: "single" })),
+      style: {}, compatibility: { warnings: [], unknown: {} } });
+    const document = selectDocumentObject(opened(JSON.stringify(file)), molecule.id);
+    const structure = ["", "  ChemDraft", "", "  0  0  0     0  0            999 V3000", "M  V30 BEGIN CTAB", "M  V30 COUNTS 2 1 0 0 0",
+      "M  V30 BEGIN ATOM", "M  V30 1 C 0 0 0 0", "M  V30 2 C 1.5 0 0 0", "M  V30 END ATOM", "M  V30 BEGIN BOND", "M  V30 1 1 1 2",
+      "M  V30 END BOND", "M  V30 END CTAB", "M  END"].join("\n");
+    const applied = applyEditorSaveResultWithLabelWarnings(document,
+      { object: { ...moleculeOf(document), structureFormat: "molfile-v3000", structure }, warnings: [] });
+    expect(applied.refusal).toBeUndefined();
+    expect(editorSaveLabelWarningsStatus(applied.labelWarnings)).toContain('group "Et" (it could not be read');
+  });
+});
+
+describe("copying is not deletion", () => {
+  const copyOf = (document: ChemDraftDocument, atoms: MoleculeAtom[]) => createSelectionClipboardPayload(document,
+    [{ objectId: moleculeOf(document).id, atomIds: atoms.map(({ id }) => id), bondIds: [] } as never])!;
+  const ome = (document: ChemDraftDocument) => moleculeOf(document).atoms.filter(({ id }) => moleculeOf(document).superatoms[0]!.atomIds!.includes(id));
+
+  it("a copy of part of a group leaves the group behind, without a warning", () => {
+    const document = opened(), [first] = ome(document);
+    const [part] = copyOf(document, [first!, atom(document, "F")]).objects as MoleculeObject[];
+    expect(part!.superatoms).toEqual([]);
+    expect(JSON.stringify(part)).not.toMatch(/MASS=13|"OMe"/);
+    expect(part!.compatibility!.warnings).toEqual(moleculeOf(document).compatibility!.warnings);
+    expect(moleculeOf(document).superatoms).toHaveLength(1);
+  });
+
+  it("a copy of a whole group takes it unchanged", () => {
+    const document = opened();
+    const copied = [...ome(document), atom(document, "F")], ids = new Set(copied.map(({ id }) => id));
+    const [part] = copyOf(document, copied).objects as MoleculeObject[];
+    expect(part!.superatoms).toEqual(moleculeOf(document).superatoms);
+    expect((part!.compatibility!.unknown as Unknown).cdxmlAbbreviations)
+      .toEqual(unknownOf(document).cdxmlAbbreviations!.filter(({ atomIds }) => atomIds.every(id => ids.has(id))));
+    expect(part!.compatibility!.warnings).toEqual(moleculeOf(document).compatibility!.warnings);
+  });
+});
+
+describe("a closed group typed over is gone with its hidden structure", () => {
+  const type = (document: ChemDraftDocument, atomId: string, label: string) => {
+    const target = { kind: "atom" as const, objectId: moleculeOf(document).id, atomId, distanceToPointer: 0 };
+    const result = commitNativeAtomLabelTarget(document, target, label, { replaceElement: true });
+    return { ...result, document: commit(result.document) };
+  };
+  const groupRecords = (document: ChemDraftDocument, atomId: string) =>
+    (unknownOf(document).cdxmlAbbreviations ?? []).filter(({ atomIds }) => atomIds.includes(atomId));
+  /** Whether a record of that atom still holds a hidden structure. */
+  const hides = (document: ChemDraftDocument, atomId: string) => JSON.stringify(groupRecords(document, atomId)).includes('"name":"fragment"');
+
+  it.each(["N", "S"])("CONH typed over with %s and back does not bring the old hidden structure back", label => {
+    const document = opened(), group = atom(document, "CONH");
+    const carbons = cdxml(document).contents.match(/Isotope="13"/g)!.length;
+    const over = type(document, group.id, label);
+    expect(over.message).toContain('group "CONH" (it held an isotope)');
+    expect(removals(over.document)).toHaveLength(1);
+    const back = type(over.document, group.id, "CONH");
+    expect([hides(document, group.id), hides(over.document, group.id), hides(back.document, group.id)]).toEqual([true, false, false]);
+    expect(cdxml(back.document).contents.match(/Isotope="13"/g)).toHaveLength(carbons - 1);
+    expect(back.message).toBeUndefined();
+    // Undo, not retyping, brings it back.
+    const undone = undo({ ...createDocumentHistory(over.document), past: [document] }).present;
+    expect(serializeDocument(undone)).toBe(serializeDocument(document));
+  });
+
+  it("a group label typed over a one-bond CONH removes what it hid, and CONH typed again does not bring it back", () => {
+    const document = opened(source.replace('<b id="10" B="5" E="8" EndAttach="2"/>', "")), group = atom(document, "CONH");
+    const over = type(document, group.id, "Ph");
+    expect(over.message).toContain('group "CONH" (it held an isotope)');
+    const back = type(over.document, group.id, "CONH");
+    expect([hides(document, group.id), hides(over.document, group.id), hides(back.document, group.id)]).toEqual([true, false, false]);
+    expect(cdxml(back.document).contents.match(/Isotope="13"/g)).toHaveLength(cdxml(document).contents.match(/Isotope="13"/g)!.length - 1);
+  });
+
+  it("a keystroke of an unfinished label keeps it", () => {
+    const document = opened(), group = atom(document, "CONH");
+    const drafted = applyNativeAtomLabelDraft(document, target(document, group), "C", { element: "CONH", literal: false });
+    expect(groupRecords(drafted, group.id)).toEqual(groupRecords(document, group.id));
+    expect(removals(drafted)).toEqual([]);
+  });
+
+  it("Delete on its label, which leaves a carbon, removes it too", () => {
+    const document = opened(), group = atom(document, "CONH");
+    const reverted = commit(applyNativeAtomLabelClearTarget(document, target(document, group)));
+    expect(moleculeOf(reverted).atoms.find(({ id }) => id === group.id)!.element).toBe("C");
+    expect(hides(reverted, group.id)).toBe(false);
+    expect(storedSourceNoticeStatus(document, reverted, "Deleted")).toContain('group "CONH" (it held an isotope)');
+  });
+
+  it("the same group spelled another way keeps it", () => {
+    const document = opened(source.replace("<s>CONH</s>", "<s>COMe</s>")), group = atom(document, "COMe");
+    const typed = type(document, group.id, "Ac");
+    expect(groupRecords(typed.document, group.id)).toEqual(groupRecords(document, group.id));
+    expect(removals(typed.document)).toEqual([]);
   });
 });
 

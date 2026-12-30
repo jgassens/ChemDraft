@@ -1,8 +1,8 @@
 import { isNmrSpectrumSelection, scaleNmrSpectrumSelection } from "./plugins/nmrSpectrumSelection";
 import { bondDrawingToolCommandId } from "./bondToolCommands";
 import {
-  mergeMoleculeLabelBackgroundStyle, nextFreePartId, nextFreePartIds, reservedPartIds, reservedPartIdsInDocument, withoutDeletedPartRecords,
-  type ReservedPartIds
+  isGroupSourceRecord, mergeMoleculeLabelBackgroundStyle, nextFreePartId, nextFreePartIds, reservedPartIds, reservedPartIdsInDocument,
+  withoutDeletedPartRecords, type ReservedPartIds
 } from "@chemdraft/chem-core";
 import { canvasFontFallback } from "./canvasHandwritingFont";
 import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electronMarkFrameOnPage, electronMarksClearingNewStructure, lonePairPlacementPlanForAtom, nativeChargePlacementPointForAtom, nativeRadicalPlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx, nativeAtomLabelChargeHitBoxes, nativeAtomLabelHydrogensHitBoxes, nativeAtomLabelPressBoxes, atomLabelAtPoint, chargeSignBlankDistance, isBetterAtomLabelHit, nativeBondLineDistance, type AtomLabelHit, isPatrickHandFont } from "@chemdraft/layout-engine";
@@ -6670,14 +6670,102 @@ function withRepairedStoredSource(molecule: MoleculeObject, code: string): Molec
     warnings: [...compatibility?.warnings ?? [], ...lost.map((message) => ({ code, message }))] } };
 }
 
-/** `status`, and what the edit from `before` to `after` lost with a stored text it had to replace. */
-export function storedSourceNoticeStatus(before: ChemDraftDocument, after: ChemDraftDocument, status: string): string {
+/** chem-core's code for the note an edit leaves when it removes a group's hidden structure (deletedPartRecords.ts). */
+const HIDDEN_STRUCTURE_REMOVED_CODE = "chemistry.hidden_structure_removed";
+
+/** The messages of the notes with one of `codes` that molecules of `after` have and those of `before` did not. */
+function addedMoleculeNotes(before: ChemDraftDocument, after: ChemDraftDocument, codes: readonly string[]): string[] {
   const notes = (document: ChemDraftDocument) => document.pages.flatMap((page) => page.objects.flatMap((object) =>
     object.type !== "molecule" ? [] : (object.compatibility?.warnings ?? [])
-      .filter((warning) => warning.code === STORED_SOURCE_REWRITTEN_CODE).map((warning) => `${object.id}\n${warning.message}`)));
-  const known = new Set(notes(before));
-  const added = new Set(notes(after).filter((note) => !known.has(note)).map((note) => note.slice(note.indexOf("\n") + 1)));
-  return [status, ...added].join(". ");
+      .filter((warning) => codes.includes(warning.code)).map((warning) => `${object.id}\n${warning.message}`)));
+  // Counted, so that a second loss said in the same words as an earlier one is still told.
+  const known = new Map<string, number>();
+  for (const note of notes(before)) known.set(note, (known.get(note) ?? 0) + 1);
+  const added = notes(after).filter((note) => {
+    const left = known.get(note) ?? 0;
+    known.set(note, left - 1);
+    return left <= 0;
+  });
+  return [...new Set(added.map((note) => note.slice(note.indexOf("\n") + 1)))];
+}
+
+/** `status`, and what the edit from `before` to `after` lost: a stored text it had to replace, or a group's hidden structure. */
+export function storedSourceNoticeStatus(before: ChemDraftDocument, after: ChemDraftDocument, status: string): string {
+  return [status, ...addedMoleculeNotes(before, after, [STORED_SOURCE_REWRITTEN_CODE, HIDDEN_STRUCTURE_REMOVED_CODE])].join(". ");
+}
+
+/** What a label names, so that another spelling of one group is the same name (the CDXML writer's rule). */
+function groupNamedByLabel(label: string): string {
+  const text = label.trim().replace(/[+\-\u2212\u207A\u207B]$/, ""), reading = nativeAtomLabelReading(text, { bonded: true });
+  return JSON.stringify(reading.kind === "group" ? { ...reading.group, label: "" } : reading.kind === "spelled" ? reading : text);
+}
+
+/** A source record of a closed node without the structure it hid, and without what only placed or bonded that structure. */
+function withoutHiddenBody(record: unknown): Record<string, unknown> {
+  const { outside: _places, mirrored: _mirrored, source, sourceNode, ...rest } = record as Record<string, unknown>;
+  const bare = (node: unknown, attributes: "attrs" | "attributes", children: "kids" | "children") => {
+    const element = node as Record<string, unknown>;
+    const { BondOrdering: _order, ...kept } = element[attributes] as Record<string, unknown>;
+    return { ...element, [attributes]: kept,
+      [children]: (element[children] as { name?: unknown }[]).filter((child) => child?.name !== "fragment") };
+  };
+  return { ...rest, source: bare(source, "attrs", "kids"),
+    ...(sourceNode === undefined ? {} : { sourceNode: bare(sourceNode, "attributes", "children") }) };
+}
+
+/**
+ * A closed group typed over with something else is gone, and its hidden structure with it, as when its atoms are
+ * deleted: the old label typed again later does not bring the structure back (Undo does). `before` is the atom as the
+ * edit began. Another spelling of the same group keeps it, and so does a record that was already not that atom's label
+ * when the edit began. Done for a finished edit only, never for a draft keystroke.
+ */
+function withRetypedClosedGroupRemoved(
+  document: ChemDraftDocument, objectId: string, before: MoleculeAtom
+): { document: ChemDraftDocument; message?: string } {
+  const molecule = firstPage(document).objects.find((object): object is MoleculeObject => object.id === objectId && object.type === "molecule");
+  const atom = molecule?.atoms.find((candidate) => candidate.id === before.id);
+  const records = molecule?.compatibility?.unknown.cdxmlAbbreviations;
+  if (!molecule || !atom || !Array.isArray(records) || atom.element === before.element) return { document };
+  const was = groupNamedByLabel(before.element);
+  if (groupNamedByLabel(atom.element) === was) return { document };
+  const gone = new Set((records as unknown[]).filter((record) => {
+    if (!isGroupSourceRecord(record) || record.expanded || record.atomIds.length !== 1 || record.atomIds[0] !== atom.id) return false;
+    const opened = (record.nativeState as { element?: unknown } | undefined)?.element;
+    if (typeof opened === "string" && groupNamedByLabel(opened) !== was) return false;
+    return (record.source as { kids: { name?: unknown }[] }).kids.some((kid) => kid?.name === "fragment");
+  }));
+  if (gone.size === 0) return { document };
+  // The removal is the one an edit that deleted the atom would make, warning included: chem-core's rule decides both.
+  const notes = withoutDeletedPartRecords(
+    { ...molecule, atoms: molecule.atoms.filter(({ id }) => id !== atom.id), superatoms: [], rGroups: [],
+      compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [...gone] } } },
+    { batch: { before: molecule, removedAtoms: new Set([atom.id]), removedBonds: new Set() } }
+  ).compatibility?.warnings ?? [];
+  const unknown: Record<string, unknown> = { ...molecule.compatibility!.unknown };
+  // Under an element ("N", "OH") the node is a new atom's, so the group's record goes. Under another label it stays, for
+  // its kind and its label's formatting, without what it hid.
+  const asAtom = ["element", "spelled", "heavy-hydrogen"].includes(nativeAtomLabelReading(atom.element, { bonded: true }).kind);
+  const left = (records as unknown[]).flatMap((record) => !gone.has(record) ? [record] : asAtom ? [] : [withoutHiddenBody(record)]);
+  if (left.length) unknown.cdxmlAbbreviations = left; else delete unknown.cdxmlAbbreviations;
+  // Which connection point of the group each bond met goes with it.
+  const attachments = unknown.cdxmlAbbreviationAttachmentsByBondId;
+  if (attachments && typeof attachments === "object") {
+    const next = Object.entries(attachments as Record<string, Record<string, string>>).flatMap(([bondId, entry]) => {
+      const { BeginAttach, EndAttach, ...ends } = entry;
+      const begin = ends.fromAtomId === atom.id ? undefined : BeginAttach, end = ends.toAtomId === atom.id ? undefined : EndAttach;
+      return begin === undefined && end === undefined ? []
+        : [[bondId, { ...ends, ...(begin !== undefined ? { BeginAttach: begin } : {}), ...(end !== undefined ? { EndAttach: end } : {}) }]];
+    });
+    if (next.length) unknown.cdxmlAbbreviationAttachmentsByBondId = Object.fromEntries(next);
+    else delete unknown.cdxmlAbbreviationAttachmentsByBondId;
+  }
+  const message = notes.map((note) => note.message).join(" ");
+  return {
+    document: applyPatch(document, { op: "updateObject", objectId, changes: { compatibility: {
+      ...molecule.compatibility!, unknown, warnings: [...molecule.compatibility!.warnings, ...notes]
+    } } }, { now: phase4Timestamp }),
+    ...(message ? { message } : {})
+  };
 }
 
 /** Single and grid paste must verify the same open-E/Z graph they commit. */
@@ -11781,29 +11869,12 @@ export function normalizeCommittedDocument(
   // and plugin inserts re-derive the molecules they bring in themselves; other commits never do.
   if (options.preserveElectronMarks) document = withImpliedRadicalChemistryRederived(document);
   const reconciled = options.preserveElectronMarks ? document : reconcileNativeChargeMarks(document, options);
-  const recorded = withCommittedFlatDrawings(withGoneCdxmlBonds(withNativeDocumentLabelBondSides(reconciled)));
+  const recorded = withCommittedFlatDrawings(withNativeDocumentLabelBondSides(reconciled));
   // Re-admitted to the patch engine's sharing, as `reconcileNativeChargeMarks` does.
   const normalized = recorded === reconciled ? reconciled : adoptDerivedDocument(reconciled, recorded);
   // Idempotent: a document the default normalization produced is its own committed normal form.
   if (Object.keys(options).length === 0) committedNormalForms.set(normalized, normalized);
   return normalized;
-}
-
-/** Marks each deleted bond as gone in the import's record of source bonds, because its id is given out again. */
-function withGoneCdxmlBonds(document: ChemDraftDocument): ChemDraftDocument {
-  const marked = (object: DocumentObject): DocumentObject => {
-    const record = object.type === "molecule" ? object.compatibility?.unknown.cdxmlAbbreviationBonds : undefined;
-    if (object.type !== "molecule" || !record) return object;
-    const live = new Set<unknown>(["", "gone", ...object.bonds.map(cdxmlBondKey)]);
-    if (Object.values(record).every(key => live.has(key))) return object;
-    const cdxmlAbbreviationBonds = Object.fromEntries(Object.entries(record).map(([id, key]) => [id, live.has(key) ? key : "gone"]));
-    return { ...object, compatibility: { ...object.compatibility!, unknown: { ...object.compatibility!.unknown, cdxmlAbbreviationBonds } } };
-  };
-  const pages = document.pages.map(page => {
-    const objects = page.objects.map(marked);
-    return objects.some((object, index) => object !== page.objects[index]) ? { ...page, objects } : page;
-  });
-  return pages.some((page, index) => page !== document.pages[index]) ? { ...document, pages } : document;
 }
 
 /**
@@ -13692,11 +13763,12 @@ export function applyNativeAtomLabelClearTarget(
   );
   const nextMolecule = refreshNativeSingleBondGraph(molecule, atoms, molecule.bonds);
 
-  return applyPatch(
+  const reverted = applyPatch(
     document,
     { op: "updateObject", objectId: molecule.id, changes: nextMolecule },
     { now: phase4Timestamp }
   );
+  return withRetypedClosedGroupRemoved(reverted, molecule.id, atom).document;
 }
 
 export function applyNativeAtomElementTarget(
@@ -14016,10 +14088,11 @@ export function commitNativeAtomLabelTarget(
     const removed = !charged && ownCharge !== 0 && relabeled !== document && nativeTypedLabelSetsCharge(label)
       ? `charge ${ownCharge > 0 ? "+" : ""}${ownCharge} removed` : undefined;
     const said = [reason, removed].filter((part): part is string => part !== undefined).join("; ");
-    return {
-      document: withElectronMarksKeptOffRelabelledAtom(document, relabeled, molecule.id, atom.id), target,
-      ...(said ? { message: `Relabeled ${stored}: ${said}` } : {})
-    };
+    const cleared = withRetypedClosedGroupRemoved(
+      withElectronMarksKeptOffRelabelledAtom(document, relabeled, molecule.id, atom.id), molecule.id, beforeAtom);
+    const message = [said ? `Relabeled ${stored}: ${said}` : undefined, cleared.message]
+      .filter((part): part is string => part !== undefined).join(". ");
+    return { document: cleared.document, target, ...(message ? { message } : {}) };
   };
   if (!decision) return relabel();
   if (decision.kind !== "substituent") return relabel(decision.reason === "source-valence"
@@ -19976,6 +20049,35 @@ export function createSelectionClipboardPayload(
 }
 
 /**
+ * A copy is not a deletion: it takes no group, and no source record of an opened one, that it does not hold whole, so no
+ * hidden structure travels into a copy that lacks some of its atoms, and nothing is warned about. Those it holds whole
+ * travel unchanged. A group that names no atoms is whole only in a copy of every atom.
+ */
+function moleculeWithoutPartialGroups(molecule: MoleculeObject, copied: ReadonlySet<string>): MoleculeObject {
+  const whole = (atomIds: unknown): boolean => Array.isArray(atomIds) && atomIds.every((id) => copied.has(id as string));
+  const everyAtom = molecule.atoms.every(({ id }) => copied.has(id));
+  const keptAt = new Map<number, number>();
+  const superatoms = molecule.superatoms.filter((group, index) => {
+    const keep = group.atomIds ? whole(group.atomIds) : everyAtom;
+    if (keep) keptAt.set(index, keptAt.size);
+    return keep;
+  });
+  const records = molecule.compatibility?.unknown.cdxmlAbbreviations;
+  if (!Array.isArray(records)) return { ...molecule, superatoms };
+  // A source record names its group by the group's place in the list, which may now be another.
+  const kept = (records as { atomIds?: unknown; superatomIndex?: unknown }[]).flatMap((record) => {
+    if (Array.isArray(record?.atomIds) && !whole(record.atomIds)) return [];
+    if (typeof record?.superatomIndex !== "number") return [record];
+    const { superatomIndex, ...rest } = record;
+    const index = keptAt.get(superatomIndex);
+    return [index === undefined ? rest : { ...rest, superatomIndex: index }];
+  });
+  const unknown: Record<string, unknown> = { ...molecule.compatibility!.unknown };
+  if (kept.length) unknown.cdxmlAbbreviations = kept; else delete unknown.cdxmlAbbreviations;
+  return { ...molecule, superatoms, compatibility: { ...molecule.compatibility!, unknown } };
+}
+
+/**
  * Build the clipboard payload for a lasso/marquee fragment: the selected atoms plus every bond
  * with both ends among them, rebuilt as a standalone molecule (same shape a paste expects).
  * Bonds ride along whether or not the region happened to cover them — a lasso around a ring
@@ -20016,8 +20118,8 @@ function createNativeMoleculeFragmentClipboardPayload(
       keptAtomIds.has(bond.fromAtomId) && keptAtomIds.has(bond.toAtomId)
     );
     // The fragment keeps the molecule's id, so the shared rule keeps exactly the marks on its atoms.
-    const fragmentMolecule = withSettledFlatDrawing(
-      withoutDeletedPartRecords(moleculeWithPrunedRingStyles(refreshNativeSingleBondGraph(molecule, atoms, bonds))));
+    const fragmentMolecule = withSettledFlatDrawing(withoutDeletedPartRecords(moleculeWithPrunedRingStyles(
+      refreshNativeSingleBondGraph(moleculeWithoutPartialGroups(molecule, new Set(atoms.map(({ id }) => id))), atoms, bonds))));
     objects.push(fragmentMolecule,
       ...electronMarksCarriedWithMolecules(page, [fragmentMolecule]).map(({ copySource }) => copySource));
   }
@@ -26191,14 +26293,19 @@ export function applyEditorSaveResultWithLabelWarnings(
     editorSaveMayShiftElectronMarks(page, selectedMolecule, synced.molecule, LONE_PAIR_MARK_KINDS)) {
     return { document, labelWarnings: [], refusal: EDITOR_SAVE_ROTATED_LONE_PAIR_REFUSAL };
   }
+  /** The save's label warnings, and what it removed with the atoms of a group. */
+  const warningsOf = (saved: ChemDraftDocument): EditorSaveLabelWarning[] => [...synced.labelWarnings,
+    ...addedMoleculeNotes(document, saved, [HIDDEN_STRUCTURE_REMOVED_CODE])
+      .map((message) => ({ label: "", reading: "", reason: message, detail: message, repair: true }))];
   if (synced.molecule === result.object) {
-    return { document: applyEditorSaveResultToSelectedObject(document, result), labelWarnings: synced.labelWarnings };
+    const saved = applyEditorSaveResultToSelectedObject(document, result);
+    return { document: saved, labelWarnings: warningsOf(saved) };
   }
   // A molecule rebuilt from the editor's V3000 carries each atom's charge as the editor returned it.
   const applied = applyEditorV3000SaveKeepingElectronMarks(document, result, selectedMolecule, synced.molecule);
   return "refusal" in applied
     ? { document, labelWarnings: [], refusal: applied.refusal }
-    : { document: applied.document, labelWarnings: synced.labelWarnings };
+    : { document: applied.document, labelWarnings: warningsOf(applied.document) };
 }
 
 export const EDITOR_SAVE_LOST_BOND_REFUSAL =

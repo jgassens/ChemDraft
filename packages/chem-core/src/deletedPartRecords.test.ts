@@ -29,11 +29,14 @@ describe("file records of deleted atoms are dropped", () => {
     expect(stored(before)).toEqual(molecule().compatibility!.unknown);
   });
 
-  it("by the patch that adds a molecule with them, and when a file with them is read", () => {
-    expect(stored(drawn(molecule(withoutC)))).toEqual(left);
+  it("but not by the patch that adds a molecule with them, nor when a file with them is read: nothing removed them", () => {
+    const stale = molecule(withoutC);
+    expect(stored(drawn(stale))).toEqual(stale.compatibility!.unknown);
     const file = JSON.parse(serializeDocument(drawn(molecule())));
     Object.assign(file.pages[0].objects[0], withoutC);
-    expect(stored(deserializeDocument(JSON.stringify(file)))).toEqual(left);
+    const read = readDocument(file);
+    expect(stored(read.document)).toEqual(stale.compatibility!.unknown);
+    expect(read.warnings).toEqual([]);
   });
 
   it("and the records that come with a molecule replaced as a whole in one patch stay", () => {
@@ -55,10 +58,10 @@ describe("file records of deleted atoms are dropped", () => {
     expect(serializeDocument(before)).toBe(was);
   });
 
-  it("so a colour whose atom never comes goes at the end of the batch, also from a molecule the batch added", () => {
+  it("and a colour written for an atom no patch removed stays, its number reserved", () => {
     const document = createEmptyDocument();
     const after = applyPatches(document, [{ op: "addObject", pageId: document.pages[0]!.id, object: molecule() }, update({ style: colors })]);
-    expect((after.pages[0]!.objects[0] as MoleculeObject).style).toEqual({});
+    expect((after.pages[0]!.objects[0] as MoleculeObject).style).toEqual(colors);
   });
 
   it("and an atom given a deleted one's number later in the same batch takes none of its records", () => {
@@ -139,17 +142,16 @@ describe("the cleaning is timid: it deletes only a record ChemDraft writes, of a
     expect(cleaned.atoms[1]!.labelEnds).toEqual([{ text: "CO" }, { text: "NH", atomId: "a" }]);
   });
 
-  it("an id-qualified stereo entry of an atom that is gone goes, with a warning naming it; every other entry stays", () => {
+  it("an id-qualified stereo entry of a deleted atom goes without a warning; every other entry stays", () => {
     const stereochemistry = ["a:R", "c:S", "atom 3 (R)", "c:E", "1 unspecified stereocenter"];
     const chemistry = { isotopeLabels: [], stereochemistry, warnings: [] };
-    expect(withoutDeletedPartRecords(plain({ ...withoutC, chemistry })).chemistry!.stereochemistry)
-      .toEqual(["a:R", "atom 3 (R)", "c:E", "1 unspecified stereocenter"]);
+    const after = applyPatch(drawn(plain({ chemistry })), update(withoutC)).pages[0]!.objects[0] as MoleculeObject;
+    expect(after.chemistry!.stereochemistry).toEqual(["a:R", "atom 3 (R)", "c:E", "1 unspecified stereocenter"]);
+    expect(after.compatibility!.warnings).toEqual([]);
+    // Opened with c already gone, the file keeps its entry.
     const file = JSON.parse(serializeDocument(drawn(plain({ chemistry }))));
     Object.assign(file.pages[0].objects[0], withoutC);
-    const read = readDocument(file);
-    expect((read.document.pages[0]!.objects[0] as MoleculeObject).chemistry!.stereochemistry).not.toContain("c:S");
-    expect(read.warnings).toContainEqual(expect.objectContaining({ code: "NATIVE_DELETED_PART_RECORDS_RETIRED",
-      message: expect.stringContaining("stereochemistry of atom c (chemistry.stereochemistry)") }));
+    expect((readDocument(file).document.pages[0]!.objects[0] as MoleculeObject).chemistry!.stereochemistry).toEqual(stereochemistry);
   });
 
   it("a source bond record whose bond is there stays as it is, even with other ends", () => {
@@ -178,9 +180,8 @@ describe("the cleaning is timid: it deletes only a record ChemDraft writes, of a
 
   it("a living atom whose id is the marker's is a member like any other, and the marker is another", () => {
     const atoms = [atom("gone"), atom("gone_")], group = { label: "G", atomIds: ["gone", "dead"], attachmentPoints: [], warnings: [] };
-    const file = JSON.parse(serializeDocument(drawn(plain({ atoms: [...atoms, atom("dead")], bonds: [], superatoms: [group] }))));
-    file.pages[0].objects[0].atoms = atoms.slice(0, 1);
-    const opened = readDocument(file).document.pages[0]!.objects[0] as MoleculeObject;
+    const before = drawn(plain({ atoms: [...atoms, atom("dead")], bonds: [], superatoms: [group] }));
+    const opened = applyPatch(before, update({ atoms: atoms.slice(0, 1) })).pages[0]!.objects[0] as MoleculeObject;
     expect(opened.superatoms).toEqual([{ ...group, atomIds: ["gone", "gone_"] }]);
     expect(withoutDeletedPartRecords(opened)).toBe(opened);
     // Both "gone" and "gone_" alive: both stay.
@@ -326,5 +327,54 @@ describe("the cleaning reads only what ChemDraft writes, in the shape it writes 
         { op: "updateObject", objectId: "m", changes: { atoms: [atom("a"), atom("b")], bonds: [bond("link 1", "a", "b")] } }]);
       expect(stored(again).cdxmlAbbreviationBonds).toEqual({ "1": "gone" });
     });
+  });
+});
+
+describe("an edit acts only on the atoms and bonds it removed, never on what was already stale when the file was opened", () => {
+  const stale: Partial<MoleculeObject> = {
+    atoms: [{ ...atom("a"), labelBondSide: { side: "left", atomId: "dead" }, labelEnds: [{ text: "CO", atomId: "dead" }, { text: "NH", atomId: "b" }] }, atom("b"), atom("c")],
+    bonds: [bond("ab", "a", "b"), bond("bc", "b", "c")],
+    superatoms: [{ label: "Half", atomIds: ["a", "dead"], expandedStructure: "[13CH3]O", expandedStructureFormat: "smiles",
+      attachmentPoints: [{ kind: "atom", objectId: "m", atomId: "dead" }], warnings: [] }],
+    style: { atomLabelColors: { dead: "red" }, bondColors: { deadBond: "red" } },
+    compatibility: { warnings: [], unknown: { cdxmlAbbreviations: [record("dead")], atomQueryIds: ["dead"],
+      cdxmlAbbreviationBonds: { "1": "deadBond a dead" } } }
+  };
+  const opened = () => {
+    const file = JSON.parse(serializeDocument(drawn(molecule())));
+    file.pages[0].objects[0] = JSON.parse(JSON.stringify(molecule(stale)));
+    return readDocument(file);
+  };
+  const moleculeOf = (document: ChemDraftDocument) => document.pages[0]!.objects[0] as MoleculeObject;
+
+  it("opening changes nothing and warns of nothing", () => {
+    const read = opened();
+    expect(moleculeOf(read.document)).toEqual(molecule(stale));
+    expect(read.warnings).toEqual([]);
+  });
+
+  it("deleting an atom no stale record names leaves them all, the half group and its structure included", () => {
+    const after = moleculeOf(applyPatch(opened().document, { op: "updateObject", objectId: "m",
+      changes: { atoms: molecule(stale).atoms.slice(0, 2), bonds: [bond("ab", "a", "b")] } }));
+    expect(after.superatoms).toEqual(stale.superatoms);
+    expect(after.style).toEqual(stale.style);
+    expect(after.atoms).toEqual(stale.atoms!.slice(0, 2));
+    expect(after.compatibility).toEqual(stale.compatibility);
+  });
+
+  it("also when the edit adds and removes an atom under the number a stale record names", () => {
+    const read = opened().document, atoms = moleculeOf(read).atoms;
+    const after = moleculeOf(applyPatches(read, [{ op: "updateObject", objectId: "m", changes: { atoms: [...atoms, atom("dead")] } },
+      { op: "updateObject", objectId: "m", changes: { atoms } }]));
+    expect(after).toEqual(molecule(stale));
+  });
+
+  it("deleting a living atom of the half group removes its structure with a warning, and only the deleted atom's records", () => {
+    const after = moleculeOf(applyPatch(opened().document, { op: "updateObject", objectId: "m",
+      changes: { atoms: molecule(stale).atoms.slice(1), bonds: [bond("bc", "b", "c")] } }));
+    expect(after.superatoms).toEqual([]);
+    expect(after.compatibility!.warnings.map(({ code }) => code)).toEqual(["chemistry.hidden_structure_removed"]);
+    expect(after.compatibility!.unknown).toEqual(stale.compatibility!.unknown);
+    expect(after.style).toEqual(stale.style);
   });
 });
