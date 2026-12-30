@@ -147,6 +147,53 @@ describe("applySignOpeningDecisions: sign outcomes", () => {
     expect(atomOf(document, "m", "n").formalCharge).toBe(10);
   });
 
+  it("never adopts radical-flagged charge marks the counting code ignores", () => {
+    const input = documentOf([
+      molecule("m", [atom("c", 100, 100, { markRadicals: 1 })]),
+      sign("ten", 112, 100, { charge: 10, radical: true }),
+      sign("zero", 88, 100, { charge: 0, radical: true })
+    ]);
+    const result = signOpeningDecisions(input.pages[0]!);
+    const assignments = committedElectronMarkAssignments(input.pages[0]!);
+    for (const id of ["ten", "zero"]) {
+      expect(result.signs.find(sign => sign.signId === id)).toMatchObject({
+        status: "no-chemistry", reason: "NO-CHEMISTRY", contribution: { charge: 0, radicals: 0 }
+      });
+      expect(result.signs.find(sign => sign.signId === id)?.owner).toBeUndefined();
+      expect(assignments.anchorByMarkId.has(id)).toBe(false);
+    }
+    const key = nativeElectronMarkAtomKey("m", "c");
+    expect(assignments.assignedChargeByAtomKey.get(key) ?? 0).toBe(0);
+    expect(assignments.assignedRadicalsByAtomKey.get(key) ?? 0).toBe(0);
+    const first = applyChecked(input);
+    expect(markOf(first.document, "ten").atomAssociation).toBeUndefined();
+    expect(markOf(first.document, "zero").atomAssociation).toBeUndefined();
+    expect(applyChecked(first.document).document).toEqual(first.document);
+  });
+
+  it("an explicit bond-anchored sign is owned by its committed atom and draws no duplicate", () => {
+    const host = {
+      ...molecule("m", [chargedN("n", 100, 1), atom("c", 122, 100)]),
+      bonds: [{ id: "b", fromAtomId: "n", toAtomId: "c", order: "single" as const }]
+    };
+    const input = documentOf([
+      host,
+      sign("bonded", 106, 100, {
+        charge: 1, anchor: { kind: "bond", objectId: "m", bondId: "b" }, association: "explicit"
+      })
+    ]);
+    expect(signOpeningDecisions(input.pages[0]!).signs[0]).toMatchObject({
+      status: "owned", reason: "OWNED", owner: { objectId: "m", atomId: "n" }
+    });
+    const first = applyChecked(input);
+    expect(first.document).toBe(input);
+    expect(first.lines).toEqual([]);
+    const assignments = committedElectronMarkAssignments(first.document.pages[0]!);
+    expect(assignments.assignedChargeByAtomKey.get(nativeElectronMarkAtomKey("m", "n"))).toBe(1);
+    expect(assignments.assignedChargeByAtomKey.get(nativeElectronMarkAtomKey("m", "c")) ?? 0).toBe(0);
+    expect(applyChecked(first.document).document).toEqual(first.document);
+  });
+
   it("a recorded unresolved sign is nearest but belongs to no atom in either assignment pass", () => {
     const input = documentOf([
       molecule("m", [chargedN("n", 100, 1)]),
@@ -192,7 +239,12 @@ describe("applySignOpeningDecisions: sign outcomes", () => {
     });
     expect(lines).toEqual([]);
 
-    const onlySaved = documentOf([sign("saved", 100, 85, { charge: 1, association: "unresolved" })]);
+    const onlySaved = documentOf([
+      molecule("m", [atom("n", 100, 100, { element: "N", formalCharge: 1 })]),
+      sign("saved", 100, 85, { charge: 1, association: "unresolved" })
+    ]);
+    expect(signOpeningDecisions(onlySaved.pages[0]!).signs[0]).toMatchObject({ reason: "RECORDED" });
+    expect(signOpeningDecisions(onlySaved.pages[0]!).signs[0]?.owner).toBeUndefined();
     expect(applyChecked(onlySaved).document).toBe(onlySaved);
   });
 
@@ -238,8 +290,21 @@ describe("applySignOpeningDecisions: atom actions", () => {
       atomAssociation: "explicit", anchor: { kind: "atom", objectId: "m", atomId: "c" }
     });
     expect(lines).toEqual(marks.map(mark => ({
-      kind: "drawn", pageId: "p", markId: mark.id, objectId: "m", atomId: "c", reason: "DRAW-RADICAL", radicals: 2
+      kind: "drawn", pageId: "p", markId: mark.id, objectId: "m", atomId: "c", reason: "DRAW-RADICAL", radicals: 1
     })));
+  });
+
+  it("limits a recorded uncovered share before subtracting an owned sign", () => {
+    const input = documentOf([
+      molecule("m", [chargedN("n", 100, 1, { markShareUncovered: { charge: 3 } })]),
+      sign("owned", 100, 85, { charge: 1, anchor: onAtom("m", "n"), association: "explicit" })
+    ]);
+    const actions = signOpeningDecisions(input.pages[0]!).atoms[0]?.actions ?? [];
+    expect(actions).toEqual([{ action: "SIGNS-EXCEED-SHARE", pile: "D", charge: -1 }]);
+    expect(actions.some(action => action.action === "DRAW-CHARGE" || action.action === "CONVERT-TO-OWN")).toBe(false);
+    const first = applyChecked(input);
+    expect(first.document).toBe(input);
+    expect(applyChecked(first.document).document).toEqual(first.document);
   });
 
   it("SIGNS-EXCEED-SHARE draws nothing, changes no chemistry and emits one line", () => {
@@ -313,8 +378,8 @@ describe("applySignOpeningDecisions: atom actions", () => {
     expect(marksOf(document)).toEqual([]);
     expect(atomOf(document, "m", "n")).toMatchObject({ formalCharge: 1, markCharge: 1, markShareUncovered: { charge: 1 } });
     expect(lines).toEqual([{
-      kind: "uncovered-beside-sign", pageId: "p", objectId: "m", atomId: "n",
-      reason: "UNCOVERED-BESIDE-SIGN", charge: 1
+      kind: "no-placement", pageId: "p", objectId: "m", atomId: "n",
+      reason: "NO-PLACEMENT", charge: 1
     }]);
     expect(applyChecked(document).document).toEqual(document);
   });

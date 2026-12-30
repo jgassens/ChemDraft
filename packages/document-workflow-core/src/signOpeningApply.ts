@@ -14,7 +14,7 @@ import {
   nativeRadicalDotFrameAtPoint,
   nativeRadicalPlacementPointForAtom
 } from "@chemdraft/layout-engine";
-import { nativeChargeMarkCenter, nativeChargeMarkMaxMagnitude } from "./electronMarks";
+import { nativeChargeMarkCenter } from "./electronMarks";
 import { nextObjectId } from "./shared";
 import {
   signOpeningDecisions,
@@ -22,7 +22,7 @@ import {
   type SignOpeningSignReason
 } from "./signOpeningRule";
 
-type SignOpeningAtomLine<K extends string, R extends SignOpeningAtomAction> = {
+type SignOpeningAtomLine<K extends string, R extends SignOpeningAtomAction | "NO-PLACEMENT"> = {
   kind: K;
   pageId: string;
   objectId: string;
@@ -38,7 +38,8 @@ export type SignOpeningReportLine =
   | SignOpeningAtomLine<"converted", "CONVERT-TO-OWN">
   | SignOpeningAtomLine<"signs-exceed-share", "SIGNS-EXCEED-SHARE">
   | SignOpeningAtomLine<"radicals-exceed-share", "RADICALS-EXCEED-SHARE">
-  | SignOpeningAtomLine<"uncovered-beside-sign", "UNCOVERED-BESIDE-SIGN">;
+  | SignOpeningAtomLine<"uncovered-beside-sign", "UNCOVERED-BESIDE-SIGN">
+  | SignOpeningAtomLine<"no-placement", "NO-PLACEMENT">;
 
 const unresolvedReasons = new Set<SignOpeningSignReason>(["RIVAL", "AMOUNT", "MAYBE-FREE", "NO-TAKER", "NO-CANDIDATE"]);
 const maxDrawnRadicals = 3;
@@ -86,10 +87,10 @@ function applyToPage(
     ...(action.radicals !== undefined ? { radicals: action.radicals } : {})
   });
   const atomLine = (
-    kind: "converted" | "signs-exceed-share" | "radicals-exceed-share" | "uncovered-beside-sign",
+    kind: "converted" | "signs-exceed-share" | "radicals-exceed-share" | "uncovered-beside-sign" | "no-placement",
     objectId: string,
     atomId: string,
-    reason: SignOpeningAtomAction,
+    reason: SignOpeningAtomAction | "NO-PLACEMENT",
     action: { charge?: number; radicals?: number }
   ) => {
     lines.push({ kind, pageId: page.id, objectId, atomId, reason, ...amounts(action) } as SignOpeningReportLine);
@@ -105,7 +106,8 @@ function applyToPage(
     };
     changed = true;
   };
-  const recordUncovered = (objectId: string, atomId: string, action: { charge?: number; radicals?: number }) => {
+  const recordUncovered = (objectId: string, atomId: string, action: { charge?: number; radicals?: number },
+    reason: "UNCOVERED-BESIDE-SIGN" | "NO-PLACEMENT" = "UNCOVERED-BESIDE-SIGN") => {
     const molecule = moleculeFor(objectId);
     const atom = molecule?.atoms.find(candidate => candidate.id === atomId);
     if (!atom) return;
@@ -120,7 +122,7 @@ function applyToPage(
         ...(action.radicals !== undefined ? { radicals: action.radicals } : {})
       }
     }));
-    atomLine("uncovered-beside-sign", objectId, atomId, "UNCOVERED-BESIDE-SIGN", action);
+    atomLine(reason === "NO-PLACEMENT" ? "no-placement" : "uncovered-beside-sign", objectId, atomId, reason, action);
   };
   const addMark = (mark: ElectronMarkObject, objectId: string, atomId: string,
     reason: "DRAW-CHARGE" | "DRAW-RADICAL", action: { charge?: number; radicals?: number }) => {
@@ -145,17 +147,14 @@ function applyToPage(
       } else if (action.action === "UNCOVERED-BESIDE-SIGN") {
         recordUncovered(decision.objectId, decision.atomId, action);
       } else if (action.action === "DRAW-CHARGE" && action.charge !== undefined) {
-        const charge = Math.sign(action.charge) * Math.min(Math.abs(action.charge), nativeChargeMarkMaxMagnitude);
-        const remainder = action.charge - charge;
-        if (remainder !== 0) recordUncovered(decision.objectId, decision.atomId, { charge: remainder });
-        if (charge === 0) continue;
+        const charge = action.charge;
         const molecule = moleculeFor(decision.objectId);
         const point = molecule && nativeChargePlacementPointForAtom(
           molecule, decision.atomId, objects, page.width, page.height, undefined,
           { charge, alreadyCounted: true }
         );
         if (!molecule || !point) {
-          recordUncovered(decision.objectId, decision.atomId, { charge });
+          recordUncovered(decision.objectId, decision.atomId, { charge }, "NO-PLACEMENT");
           continue;
         }
         const { x, y } = electronMarkFrameOnPage(point, page.width, page.height);
@@ -182,7 +181,7 @@ function applyToPage(
             x, y, width: nativeChargeMarkSizePx, height: nativeChargeMarkSizePx,
             rotation: 0, style: { source: "chemdraft-native-charge" },
             anchor: { kind: "atom", objectId: decision.objectId, atomId: decision.atomId }, atomAssociation: "explicit"
-          }, decision.objectId, decision.atomId, action.action, action);
+          }, decision.objectId, decision.atomId, action.action, { radicals: 1 });
         }
       }
     }

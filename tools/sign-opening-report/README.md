@@ -82,7 +82,7 @@ for the subset of files that hold at least one charge sign and no atom with a no
 |---|---|---|
 | A settled | ADOPTED, OWNED, FREE-ON-PURPOSE | |
 | B debatable | RIVAL, AMOUNT, MAYBE-FREE | |
-| C nothing to decide | NO-TAKER, NO-CANDIDATE, LONE-PAIR, UNKNOWN-KIND, NO-CHEMISTRY | |
+| C nothing to decide | NO-TAKER, NO-CANDIDATE, RECORDED, LONE-PAIR, UNKNOWN-KIND, NO-CHEMISTRY | |
 | D owner-decided actions | | DRAW-CHARGE, DRAW-RADICAL, UNCOVERED-BESIDE-SIGN, CONVERT-TO-OWN, LABEL-SHOWS-CHARGE, SIGNS-EXCEED-SHARE, RADICALS-EXCEED-SHARE |
 
 ### How the rule reads the doubtful cases
@@ -90,7 +90,9 @@ for the subset of files that hold at least one charge sign and no atom with a no
 - A sign whose anchor names something live gets candidates only from it. An empty molecule, a bond whose end
   atoms are gone, or a text or bracket gives none (NO-CANDIDATE). Only a point anchor, or an anchor naming
   nothing on the page, is loose (candidates within the radius).
-- An existing sign of any size is decided like any other. The ±9 limit applies only to drawing a new one.
+- A saved unresolved sign, or an explicit sign whose anchor cannot own it, is RECORDED and is not decided again.
+- A charge mark the counting code ignores, including one with a zero charge or a charge beyond ±9, is
+  NO-CHEMISTRY even when it also carries a radical flag.
 - UNCOVERED-BESIDE-SIGN: nothing is drawn where a sign that could be this atom's (owned by it, or with it as
   a candidate, adopted or unresolved) has a part of the same sign as the share. So an atom with one OWNED +
   and a saved +2 gets no second sign.

@@ -102,7 +102,7 @@ describe("rule 1: who is owned, free on purpose, undecided, and the candidates",
     ]);
     const result = signOpeningDecisions(page);
     expect(signOf(result, "own").reason).toBe("OWNED");
-    expect(signOf(result, "dead")).toMatchObject({ status: "unresolved", loose: false, deadAnchor: true, anchorState: "dead", reason: "NO-CANDIDATE" });
+    expect(signOf(result, "dead")).toMatchObject({ status: "unresolved", loose: false, deadAnchor: true, anchorState: "dead", reason: "RECORDED" });
     expect(actionsOf(result, "m", "n")).toEqual([]);
   });
 
@@ -336,6 +336,17 @@ describe("rule 2: takers, ONLY, MAYBE, settled, adopted", () => {
 });
 
 describe("rule 3: unresolved reasons", () => {
+  it("RECORDED: a saved unresolved sign and an explicit dead anchor are not decided again", () => {
+    const page = pageOf([
+      molecule("m", [N("n", 100, 100, 1)]),
+      sign("saved", 100, 85, { charge: 1, unresolved: true }),
+      sign("dead", 112, 100, { charge: 1, anchor: onAtom("m", "missing"), explicit: true })
+    ]);
+    const result = signOpeningDecisions(page);
+    expect(signOf(result, "saved")).toMatchObject({ status: "unresolved", pile: "C", reason: "RECORDED" });
+    expect(signOf(result, "dead")).toMatchObject({ status: "unresolved", pile: "C", reason: "RECORDED", deadAnchor: true });
+  });
+
   it("never cancels a + against a -: two + and one - beside an N storing +1 stay unresolved", () => {
     const page = pageOf([
       molecule("m", [N("n", 100, 100, 1)]),

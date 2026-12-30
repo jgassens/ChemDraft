@@ -11,7 +11,7 @@ import type {
 export const reasonsByPile: Readonly<Record<SignOpeningPile, readonly (SignOpeningSignReason | SignOpeningAtomAction)[]>> = {
   A: ["ADOPTED", "OWNED", "FREE-ON-PURPOSE"],
   B: ["RIVAL", "AMOUNT", "MAYBE-FREE"],
-  C: ["NO-TAKER", "NO-CANDIDATE", "LONE-PAIR", "UNKNOWN-KIND", "NO-CHEMISTRY"],
+  C: ["NO-TAKER", "NO-CANDIDATE", "RECORDED", "LONE-PAIR", "UNKNOWN-KIND", "NO-CHEMISTRY"],
   D: [
     "DRAW-CHARGE", "DRAW-RADICAL", "UNCOVERED-BESIDE-SIGN", "CONVERT-TO-OWN", "LABEL-SHOWS-CHARGE", "SIGNS-EXCEED-SHARE",
     "RADICALS-EXCEED-SHARE"

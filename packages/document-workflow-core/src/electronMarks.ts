@@ -25,12 +25,20 @@ export interface NativeElectronMarkAssignmentOptions {
   floatingElectronMarkIds?: ReadonlySet<string>;
 }
 
-/** The atom fields contributed by each mark kind; display-only marks contribute nothing. */
-export function electronMarkAtomContribution(mark: ElectronMarkObject): { charge: number; radicals: number } {
+/** The contribution the counting code credits, or undefined for a mark it ignores. */
+export function countedElectronMarkContribution(mark: ElectronMarkObject): { charge: number; radicals: number } | undefined {
   if (mark.markKind === "charge") {
-    return { charge: nativeChargeValue(mark.charge) ?? 0, radicals: mark.radical === true ? 1 : 0 };
+    const charge = nativeChargeValue(mark.charge);
+    return charge === undefined ? undefined : { charge, radicals: mark.radical === true ? 1 : 0 };
   }
-  return { charge: 0, radicals: mark.markKind === "radical-dot" ? 1 : 0 };
+  if (mark.markKind === "radical-dot") return { charge: 0, radicals: 1 };
+  if (mark.markKind === "lone-pair") return { charge: 0, radicals: 0 };
+  return undefined;
+}
+
+/** The atom fields contributed by each mark kind; display-only and ignored marks contribute nothing. */
+export function electronMarkAtomContribution(mark: ElectronMarkObject): { charge: number; radicals: number } {
+  return countedElectronMarkContribution(mark) ?? { charge: 0, radicals: 0 };
 }
 
 /** Explicit point anchors and opening-unresolved marks stay floating; explicit atom anchors stay bound at any distance.
@@ -42,10 +50,7 @@ export function nativeElectronMarkAssignments(
   page: DocumentPage, options: NativeElectronMarkAssignmentOptions = {}
 ): NativeElectronMarkAssignments {
   const electronMarks = page.objects.filter((object): object is ElectronMarkObject =>
-    object.type === "electron-mark" &&
-    (object.markKind === "lone-pair" ||
-      object.markKind === "radical-dot" ||
-      (object.markKind === "charge" && nativeChargeValue(object.charge) !== undefined))
+    object.type === "electron-mark" && countedElectronMarkContribution(object) !== undefined
   );
   const molecules = page.objects.filter((object): object is MoleculeObject =>
     object.type === "molecule" && isEditableNativeMoleculeGraph(object)
@@ -107,7 +112,7 @@ export function nativeElectronMarkAssignments(
       return;
     }
 
-    const contribution = electronMarkAtomContribution(mark);
+    const contribution = countedElectronMarkContribution(mark)!;
     const center = nativeChargeMarkCenter(mark);
     const pinnedByFrame = Boolean(moleculeById.get(mark.anchor.objectId)?.rotation);
     if (markCanAssociate(mark.anchor.objectId, mark.anchor.atomId, center, mark.atomAssociation === "explicit" || pinnedByFrame)) {
@@ -126,7 +131,7 @@ export function nativeElectronMarkAssignments(
       return;
     }
 
-    const contribution = electronMarkAtomContribution(mark);
+    const contribution = countedElectronMarkContribution(mark)!;
     const center = nativeChargeMarkCenter(mark);
     let nearest: { objectId: string; atomId: string; distance: number } | undefined;
     molecules.forEach((molecule) => {
@@ -187,7 +192,7 @@ export function committedElectronMarkAssignments(
         if (legacyMarkIds.has(markId) || other?.objectId !== objectId || other.atomId !== atom.id) continue;
         const otherMark = objects.get(markId);
         if (otherMark?.type !== "electron-mark") continue;
-        const contribution = electronMarkAtomContribution(otherMark);
+        const contribution = countedElectronMarkContribution(otherMark)!;
         remainder.charge -= contribution.charge;
         remainder.radicals -= contribution.radicals;
       }
@@ -201,7 +206,7 @@ export function committedElectronMarkAssignments(
     if (!owner || molecule?.type !== "molecule" || !molecule.rotation) continue;
     const atom = molecule.atoms.find(candidate => candidate.id === owner.atomId);
     if (!atom) continue;
-    const { charge, radicals } = electronMarkAtomContribution(mark);
+    const { charge, radicals } = countedElectronMarkContribution(mark)!;
     // Honor stored contributions attributed by the legacy raw-coordinate matcher, each legacy mark
     // consuming its own share of what the atom stores for them. Every nonzero component is proven on
     // its own: a radical-ion mark (+1 and a radical) is kept only when the atom stores both its
