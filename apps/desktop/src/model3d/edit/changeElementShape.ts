@@ -37,8 +37,8 @@ function places(input: ElementShapeInput, full: Float64Array): Vec3[] | undefine
   const out: Vec3 = [-rays[0]![0], -rays[0]![1], -rays[0]![2]];
   const straight = heavy.length === 1 && (orderOf(graph, atom, heavy[0]!) === "triple" || multiple(graph, atom) > 1);
   if (straight) return [add(from, out, length)];
-  // Boron is flat, and so is an atom at a double bond, or a nitrogen or oxygen beside one.
-  const flat = multiple(graph, atom) > 0 || graph.elements[atom] === "B" ||
+  // Boron is flat, and so is an atom at a double bond, but for a sulfur (a pyramid), or a nitrogen or oxygen beside one.
+  const flat = (multiple(graph, atom) > 0 && (heavy.length === 1 || !["S", "Se"].includes(graph.elements[atom]!))) || graph.elements[atom] === "B" ||
     (["N", "O"].includes(graph.elements[atom]!) && heavy.some(j => multiple(graph, j, atom) > 0));
   if (heavy.length === 1) {
     const own = near(input, false);
