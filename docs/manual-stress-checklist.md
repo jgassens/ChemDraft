@@ -2395,6 +2395,29 @@ tabs show no message. For a modified visible CDXML layer, choose the visible sub
 that unused future embedded content produces no update message. In browser preview repeat file
 upload and drop, acknowledging the shared prompt fallback.
 
+## Records of deleted and retyped atoms (macOS, Windows and Linux)
+
+A new atom never takes what was kept under a deleted atom's number.
+
+- Draw a chain. Give its end atom font size 20, bold and a yellow label background, and the bond to it stroke width 3
+  and a colour. Delete the atom, then draw a bond from its neighbour at once: the new atom and bond are plain. Repeat
+  with a save, a close and a reopen between the delete and the new bond.
+- Open a CDXML file with a bond that joins an atom to nothing, coloured and of `Order="0.5"`: the import warning names
+  that bond by its id. Draw a new bond: it is neither coloured nor written with `Order="0.5"` on export.
+- Open F-COMe whose closed COMe hides a carbon-13, and type Ac over it: the group's source record and its carbon-13 stay
+  (Ac spells the same group). Type Ph over CONH in F-CONH-Cl instead: the export warns that the hidden structure is not
+  written. (CONH typed over with N and back, or as CO2H and back, waits for the single label reading.)
+- Open a document saved by 1.2.6 or older after such edits: any record of a part it no longer has that held chemistry
+  (an isotope, a query, a reaction role, stereo, a hidden wedge, a radical such as a `[CH3]` in a hidden structure) is
+  named in the open warnings, with "and N more" past twelve; colours and sizes go without one, and a value that says
+  nothing (`Charge="0"`, an atom map of 0, an aromatic bond order) is not named.
+- Open a file saved by a newer version (1.3 or later) in which a deleted group names atoms that are gone and carries a
+  field this version does not know: the file is refused by name, exactly as it is when the group's atoms are there. Open
+  one whose label ends carry a newer field, delete an atom one end names, save and reopen: the other end keeps its field.
+- With a plugin that keeps its own per-atom notes, delete a noted atom, save, reopen and draw a new atom: the note stays
+  with the deleted atom's number, and the new atom gets another number (once the app's allocators use
+  `nextFreePartIds`).
+
 ## Custom Color Swatches (macOS, Windows and Linux)
 
 - In Customize Main Toolbar, place two different Custom Color Swatch items from Object Style.
