@@ -1,28 +1,32 @@
 /**
  * The Bond tool on an atom of the model: one carbon and one single bond more, made by the flat drawing's own
- * function, in the place of the added hydrogen clicked. Only chemistry refuses, and only before the engine starts;
- * after that the bond is taken and the engine makes room as it can. Every atom whose bonding is unchanged keeps its
- * start coordinates exactly, hydrogens included; the new carbon's hydrogens are RDKit's, as every other added hydrogen.
+ * function, in the place of the added hydrogen clicked. An element key can put an atom of its element there instead
+ * (`element`), which is that element from the first reading on: a CHF center exists only with the fluorine. Only
+ * chemistry refuses, and only before the engine starts; after that the bond is taken and the engine makes room as it can.
+ * Every atom whose bonding is unchanged keeps its start coordinates exactly, hydrogens included; the new atom's hydrogens
+ * are RDKit's, as every other added hydrogen.
  */
 import { nativeDrawingStyleFromObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
-import { assertDrawnHydrogenCounts, atomPullStandIns } from "../../atomPull/engineInput";
+import { assertDrawnHydrogenCounts, atomPullStandIns, drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { bounded, DeadlinePassed } from "../../atomPull/engineLink";
 import {
   createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, previewNativeMoleculeBondGrowth, type NativeMoleculeDeleteTarget, type PagePoint
 } from "../../documentWorkflow";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
 import { drawingChange, NEW_SIDE_UNSEEN } from "./drawingStereo";
+import { drawnElement } from "./editDrawing";
 import { newAxis, openingEngine } from "./editInput";
-import { declaredChange, type DeclaredChange } from "./declaredChange";
+import { checkedEdit } from "./declaredChange";
 import { equalGroupsExchanged } from "./exchange";
 import {
   budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, refused, split, stereoChange, whole, workerHydrogens,
   type Budget, type EditShape, type EditTools, type EngineMolecule, type Refusal
 } from "./editEngine";
 import {
-  add, at, bondLength, bondsAway, bondsAwayWithin, bondThroughRing, cross, dihedral, dist, ringThrough, soundShape, sub, turnableBonds, turnSearch,
+  add, at, bondLength, bondsAway, bondsAwayWithin, bondThroughRing, cross, dihedral, dist, hydrogenLength, ringThrough, soundShape, sub, turnableBonds, turnSearch,
   unit, VDW, type EditGraph, type TurnableBond, type Vec3
 } from "./geometry";
+import { withNewPartIds } from "./newPartIds";
 
 /** Milliseconds: the flat place, the 3D place with hydrogens, the start's checks, the engine's acceptance, the settle and its checks. */
 export interface EditTimes { flat?: number; shape?: number; checks?: number; engineOpen?: number; settle?: number; settledChecks?: number }
@@ -31,6 +35,8 @@ export interface GrowCarbonInput {
   molecule: MoleculeObject;
   shape: EditShape;
   atomId: string;
+  /** The new atom's element, as an element key names it; a carbon when left out. */
+  element?: string;
   /** The open place: one of the atom's added hydrogens, by its index in `shape`; `defaultGrowPlace` by default. */
   place?: number;
   tools: EditTools;
@@ -72,13 +78,16 @@ export type GrowCarbonResult =
   }
   | Refusal;
 
-/** Why an atom can't be edited in this try-out, or undefined. Full stereo, charges and labels come later. */
-export function editedAtomRefusal(molecule: MoleculeObject, engine: EngineMolecule, index: number): string | undefined {
+/**
+ * Why an atom can't be edited in this try-out, or undefined. Full stereo, charges and labels come later. `keepsCharge`: the
+ * edit is an element key's, which leaves a charge as it is, so that a charge is no reason.
+ */
+export function editedAtomRefusal(molecule: MoleculeObject, engine: EngineMolecule, index: number, keepsCharge = false): string | undefined {
   const atom = molecule.atoms[index]!;
   const name = `${atom.element}${index + 1}`;
   if (molecule.rotation) return "a tilted drawing can't be edited in 3D yet";
   if (engine.standIns.includes(index) || atom.labelLiteral || atom.labelAsGroup) return `${name} is a typed label`;
-  if (atom.formalCharge) return `${name} has a charge`;
+  if (atom.formalCharge && !keepsCharge) return `${name} has a charge`;
   if (atom.hydrogenCount !== undefined) return `${name} has a stated hydrogen count`;
   const own = molecule.bonds.filter(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
   if (own.some(bond => ["wedge", "hashed", "wavy"].includes(bond.display?.bondStyle ?? ""))) return `${name} carries a wedge or hashed bond`;
@@ -120,8 +129,8 @@ type Page = { width: number; height: number };
 export const NO_ROOM_ON_PAGE = "the page has no room left for the drawing";
 
 /**
- * The flat drawing with one new carbon at `atomId`, made by the app's own function (`1` with a growth plan, as a
- * click draws it), in order: the directions the drawing offers whose new atom and bond touch no other atom or bond
+ * The flat drawing with one new carbon (or `element`) at `atomId`, made by the app's own function (`1` with a growth plan,
+ * as a click draws it), in order: the directions the drawing offers whose new atom and bond touch no other atom or bond
  * (planned with free margins all round), then every other direction from the least to the most crowded, then, longer,
  * the directions where the app's function found an atom (it refuses to hide one) or whose atom or bond would lie on
  * another bond or atom. With `page`, a place whose drawing stays on it comes first, then one that fits it once moved
@@ -131,7 +140,7 @@ export const NO_ROOM_ON_PAGE = "the page has no room left for the drawing";
  * shorter place that lies on a bond is still tried.
  * The wait for a moved-back place counts only the search's own time, not the caller's between two places.
  */
-export function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page): Generator<FlatGrowth, { reason: string }> {
+export function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page, element = "C"): Generator<FlatGrowth, { reason: string }> {
   // A new atom never makes a drawing smaller, nor brings it back onto the page: nothing to look for, or nothing to wait for.
   if (page && (molecule.width > page.width || molecule.height > page.height)) return { reason: NO_ROOM_ON_PAGE };
   const past = page !== undefined && pastPage(molecule, page);
@@ -153,9 +162,13 @@ export function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Pa
   const target = { kind: "atom", atomId, distanceToPointer: 0, objectId: molecule.id } as NativeMoleculeDeleteTarget;
   const grow = (direction: PagePoint, k: number): FlatGrowth | undefined => {
     const done = nativeSingleBondHotkeyAtAtomTarget({ ...document, pages: [page0] }, target, { newAtomPoint: place(direction, k), direction });
-    const grown = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
-    const added = grown?.atoms.filter(a => !molecule.atoms.some(old => old.id === a.id)) ?? [];
-    return done.refusal || !grown || added.length !== 1 ? undefined : { molecule: grown, newAtomId: added[0]!.id };
+    const made = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
+    const carbon = made && withNewPartIds(molecule, made);
+    const added = carbon?.atoms.filter(a => !molecule.atoms.some(old => old.id === a.id)) ?? [];
+    if (done.refusal || !carbon || added.length !== 1) return undefined;
+    const newAtomId = added[0]!.id;
+    const grown = element === "C" ? carbon : drawnElement(carbon, newAtomId, element);
+    return grown && { molecule: grown, newAtomId };
   };
   // The same direction from the drawing's own list and from the round one is one direction.
   const key = (d: PagePoint) => Math.round(Math.atan2(d.y, d.x) * 1e4);
@@ -283,12 +296,6 @@ function crosses(a: PagePoint, b: PagePoint, c: PagePoint, d: PagePoint): boolea
   return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
 }
 
-/** Runs `declaredChange` on an edit's own result; a structure that changed more than meant is refused. */
-export function checkedEdit(before: MoleculeObject, after: MoleculeObject, declared: DeclaredChange): string | undefined {
-  const reason = declaredChange(before, after, declared);
-  return reason && `the edit would change more than it should: ${reason}`;
-}
-
 /** Coordinates past this many Å are nonsense (and the record could not hold them); bonded atoms nearer than this, too. */
 const SANE_SIZE = 1e4;
 const BOND_FLOOR = 0.5;
@@ -312,7 +319,7 @@ export async function growCarbon(input: GrowCarbonInput): Promise<GrowCarbonResu
 }
 
 async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<Extract<GrowCarbonResult, { status: "grown" }> | Refusal & { exchanged?: MoleculeObject }> {
-  const { molecule, shape, atomId, tools } = input;
+  const { molecule, shape, atomId, tools, element = "C" } = input;
   // RDKit's first load (begun when the editor was made) is not the click's time.
   await tools.loaded?.(input.signal);
   let time = budget(input.timeLimitMs, input.signal);
@@ -326,7 +333,7 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
     const index = molecule.atoms.findIndex(atom => atom.id === atomId);
     if (index < 0) return refused("the atom is not in this molecule");
     const original = await drawingCheck(tools, molecule, time, shape);
-    const limit = editedAtomRefusal(molecule, before, index);
+    const limit = editedAtomRefusal(molecule, before, index, input.element !== undefined);
     if (limit) return refused(limit);
     const name = `${molecule.atoms[index]!.element}${index + 1}`;
     const place = input.place ?? defaultGrowPlace(molecule, shape, atomId);
@@ -334,9 +341,9 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
     if (shape.hydrogenParents[place] !== index) return refused(`the hydrogen clicked is not on ${name}`);
     const n = molecule.atoms.length;
     const from = at(shape.drawn, index);
-    const length = bondLength(before.graph.elements[index]!, "C", "single");
-    if (length === undefined) return refused(`${name} has no normal bond length to carbon`);
-    // The carbon goes where the hydrogen clicked points: on a CH2 the two hydrogens are two stereoisomers.
+    const length = bondLength(before.graph.elements[index]!, element, "single");
+    if (length === undefined) return refused(`${name} has no normal bond length to ${element === "C" ? "carbon" : element}`);
+    // The new atom goes where the hydrogen clicked points: on a CH2 the two hydrogens are two stereoisomers.
     const drawn = new Float64Array(3 * n + 3);
     drawn.set(shape.drawn);
     drawn.set(add(from, unit(sub(at(shape.hydrogens, place), from)), length), 3 * n);
@@ -359,7 +366,7 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
       return !lone(a) && !lone(b) && (ring === 0 || ring >= 8);
     });
     let grownDoubles: { could: ReadonlySet<string>; can: ReadonlySet<string> } | undefined;
-    const choices = flatChoices(molecule, atomId, input.page);
+    const choices = flatChoices(molecule, atomId, input.page, element);
     let next = choices.next();
     // Every place the drawing offers, until one keeps the drawing's meaning and matches the model.
     while (!choice) {
@@ -370,7 +377,9 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
         return { ...refused(why), ...(exchanged ? { exchanged } : {}) };
       }
       const { molecule: grown, newAtomId } = next.value;
-      const wrong = checkedEdit(molecule, grown, { addedCarbons: [newAtomId], addedBonds: [[atomId, newAtomId]] }) ??
+      const wrong = checkedEdit(molecule, grown, {
+        addedCarbons: [newAtomId], addedBonds: [[atomId, newAtomId]], ...(element === "C" ? {} : { addedElement: element })
+      }) ??
         (grown.atoms[n]?.id !== newAtomId ? "the drawing reordered its atoms" : undefined);
       if (wrong) {
         reason = wrong;
@@ -413,10 +422,11 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
       });
     const kept = shape.hydrogenParents.flatMap((_, h) => h === place ? [] : [h]);
     const fresh = outcome?.status === "placed" ? outcome.placement.parents.flatMap((parent, h) => parent === n ? [at(outcome.placement.coords, h)] : []) : [];
-    // Without RDKit's (an error, or the clock), a staggered methyl: the carbon has one bond and three hydrogens.
-    const methyl = fresh.length === 3 ? fresh : methylHydrogens(drawn, index, n, before.graph.neighbors[index]!);
-    const hydrogens = Float64Array.from([...kept.flatMap(h => at(shape.hydrogens, h)), ...methyl.flat()]);
-    const parents = [...kept.map(h => shape.hydrogenParents[h]!), n, n, n];
+    // Without RDKit's (an error, or the clock), a staggered methyl, or as many of its hydrogens as the new atom has.
+    const count = drawnHydrogenCounts(grown)[n] ?? 0;
+    const own = fresh.length === count ? fresh : methylHydrogens(drawn, index, n, before.graph.neighbors[index]!, hydrogenLength(element)).slice(0, count);
+    const hydrogens = Float64Array.from([...kept.flatMap(h => at(shape.hydrogens, h)), ...own.flat()]);
+    const parents = [...kept.map(h => shape.hydrogenParents[h]!), ...own.map(() => n)];
     assertDrawnHydrogenCounts(grown, { coords: hydrogens, parents }, standIn.atoms);
     const start: EditShape = { drawn, hydrogens, hydrogenParents: parents };
     lap("shape");
@@ -424,7 +434,7 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
     const after = engineMolecule(grown, parents);
     const axis = newAxis(before.graph, after.graph);
     if (axis) return refused(axis);
-    // The new shape in the old structure's atoms: the new carbon stands in the place of the hydrogen it took.
+    // The new shape in the old structure's atoms: the new atom stands in the place of the hydrogen it took.
     const asBefore = (full: Float64Array) => Float64Array.from([
       ...full.slice(0, 3 * n),
       ...shape.hydrogenParents.flatMap((_, h) => h === place ? at(full, n) : at(full, n + 1 + kept.indexOf(h)))
@@ -590,8 +600,8 @@ function exchangedFor(molecule: MoleculeObject, atomId: string, why: string, dou
   return bond ? equalGroupsExchanged(molecule, bond.id, atomId, referred) : undefined;
 }
 
-/** Three hydrogens on the new carbon `c`, staggered against a neighbor of the atom `x` it is bonded to. */
-function methylHydrogens(drawn: Float64Array, x: number, c: number, near: readonly number[]): number[][] {
+/** Three hydrogens on the new atom `c`, staggered against a neighbor of the atom `x` it is bonded to. */
+function methylHydrogens(drawn: Float64Array, x: number, c: number, near: readonly number[], length: number): number[][] {
   const axis = unit(sub(at(drawn, c), at(drawn, x)));
   const other = near.find(i => i < c && i !== x);
   const hint: Vec3 = other !== undefined ? sub(at(drawn, other), at(drawn, x)) : Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
@@ -601,7 +611,7 @@ function methylHydrogens(drawn: Float64Array, x: number, c: number, near: readon
     const turn = Math.PI / 3 + (2 * Math.PI * k) / 3;
     const side: Vec3 = [0, 1, 2].map(i => Math.cos(turn) * v[i]! + Math.sin(turn) * w[i]!) as Vec3;
     // 109.5 degrees from the bond to `x`.
-    return add(at(drawn, c), unit(add(axis, side, 2 * Math.SQRT2)), 1.09);
+    return add(at(drawn, c), unit(add(axis, side, 2 * Math.SQRT2)), length);
   });
 }
 

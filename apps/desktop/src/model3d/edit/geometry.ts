@@ -50,6 +50,9 @@ export function bondLength(a: string, b: string, order: string): number | undefi
   return double === undefined ? undefined : (ra + rb + double) / 2;
 }
 
+/** How far from an atom of `element` a new hydrogen starts: the engine settles it. */
+export const hydrogenLength = (element: string) => element === "C" ? 1.09 : bondLength(element, "H", "single") ?? 1.09;
+
 /** How far a bond may be from its normal length, and how close two atoms may come. */
 export const BOND_TOLERANCE = 0.25;
 // van der Waals radii in Å.

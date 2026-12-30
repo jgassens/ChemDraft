@@ -12,7 +12,9 @@ import {
 import { drawingChange } from "./drawingStereo";
 import { newAxis, openingEngine, transRing } from "./editInput";
 import { add, at, bondLength, bondsAway, dihedral, dist, editGraph, orderOf, ringThrough, sideOf, soundShape, sub, turnableBonds, turned, turnSearch, unit } from "./geometry";
-import { checkedEdit, editedAtomRefusal } from "./growCarbon";
+import { checkedEdit } from "./declaredChange";
+import { editedAtomRefusal } from "./growCarbon";
+import { withNewPartIds } from "./newPartIds";
 
 export interface CloseRingInput {
   molecule: MoleculeObject;
@@ -84,8 +86,9 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     const target = { kind: "atom", atomId: fromAtomId, distanceToPointer: 0, objectId: molecule.id } as NativeMoleculeDeleteTarget;
     const done = nativeSingleBondHotkeyAtAtomTarget({ ...document, pages: [{ ...document.pages[0]!, objects: [molecule] }] }, target,
       { newAtomPoint: { x: to.x, y: to.y }, targetAtomId: toAtomId, direction: { x: (to.x - from.x) / length, y: (to.y - from.y) / length } });
-    const closed = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
-    if (done.refusal || !closed) return refused(`the flat drawing refused the bond${done.refusal ? ` (${done.refusal})` : ""}`);
+    const made = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
+    if (done.refusal || !made) return refused(`the flat drawing refused the bond${done.refusal ? ` (${done.refusal})` : ""}`);
+    const closed = withNewPartIds(molecule, made);
     const declared = checkedEdit(molecule, closed, { addedCarbons: [], addedBonds: [[fromAtomId, toAtomId]] });
     if (declared) return refused(declared);
 

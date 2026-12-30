@@ -64,6 +64,26 @@ export function bondSided(molecule: MoleculeObject, read: Classed, a: number, b:
   });
 }
 
+const HANDED_RUN = "a chain of double bonds whose two ends give it a side can't be edited in 3D";
+
+/** The runs of two or more double bonds whose two ends give them a side. */
+export function handedRuns(molecule: MoleculeObject): number[][] {
+  // Two groups of the same atoms are different when either holds a stated center or double bond: nothing here reads which.
+  const read = classedGraph(molecule, true);
+  return doubleBondRuns(read.graph).filter(run => run.length > 2 && twoGroups(read, run[0]!, run[1]!) && twoGroups(read, run.at(-1)!, run.at(-2)!));
+}
+
+/**
+ * Why a run of two or more double bonds stands in the way, or undefined: nothing here can read which side it has, in the
+ * drawing or across a change. One that has a side, before or after, may not hold the changed `atoms` (a bond's two ends, or
+ * one atom), nor get or lose it.
+ */
+export function handedRun(before: MoleculeObject, after: MoleculeObject, atoms: readonly number[]): string | undefined {
+  const [was, now] = [handedRuns(before), handedRuns(after)];
+  const same = JSON.stringify(was) === JSON.stringify(now);
+  return same && !now.some(run => atoms.every(i => run.includes(i))) ? undefined : HANDED_RUN;
+}
+
 /**
  * How far the drawing alone lets an atom be a center: 2 with all its groups different, 1 where the only equal ones are
  * ways round its own ring (a ring's paired centers), else 0.
@@ -88,7 +108,8 @@ function ringSystem(graph: EditGraph, i: number): Set<number> {
  */
 export function becameCenter(before: MoleculeObject, after: MoleculeObject, atomId: string): boolean {
   const [was, is] = [classedGraph(before), classedGraph(after)];
-  const rose = (i: number) => centerLevel(is, i) > centerLevel(was, i);
+  // An atom of another element is another kind of center: an amine's nitrogen, with three different groups, was none.
+  const rose = (i: number) => centerLevel(is, i) > (was.graph.elements[i] === is.graph.elements[i] ? centerLevel(was, i) : 0);
   const i = after.atoms.findIndex(atom => atom.id === atomId);
   return rose(i) || (centerLevel(is, i) === 1 && [...ringSystem(is.graph, i)].some(rose));
 }

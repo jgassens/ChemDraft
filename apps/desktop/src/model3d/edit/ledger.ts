@@ -48,11 +48,12 @@ export function doubleBondRuns(graph: EditGraph): number[][] {
 
 /**
  * Every reading uses engine indices, including the hydrogens on a single parent. `index`: the number an atom goes by in
- * a row's name, for a graph whose added hydrogens are numbered otherwise than the one it is compared with.
+ * a row's name, for a graph whose added hydrogens are numbered otherwise than the one it is compared with; `elements`: the
+ * elements of that one, by those numbers, where an atom became another element.
  */
-export function sides(graph: EditGraph, shape: ArrayLike<number>, index = (i: number) => i): Ledger {
+export function sides(graph: EditGraph, shape: ArrayLike<number>, index = (i: number) => i, elements?: readonly string[]): Ledger {
   const result = new Map<string, Side>();
-  const name = (i: number) => graph.elements[i] + String(index(i) + 1);
+  const name = (i: number) => (elements?.[index(i)] ?? graph.elements[i]) + String(index(i) + 1);
   const near = graph.neighbors.map(list => [...list].sort((a, b) => a - b));
   const others = (a: number, b: number) => near[a]!.filter(i => i !== b);
 
@@ -90,7 +91,7 @@ export function sides(graph: EditGraph, shape: ArrayLike<number>, index = (i: nu
 }
 
 /** The name of the row of a run of double bonds between drawn atoms. */
-export const runRow = ({ elements }: EditGraph, run: readonly number[]) =>
+export const runRow = ({ elements }: Pick<EditGraph, "elements">, run: readonly number[]) =>
   `${run.length % 2 ? "axis" : "double bond"} ${[run[0]!, run.at(-1)!].map(i => elements[i] + String(i + 1)).join("-")}`;
 
 /**
@@ -110,6 +111,30 @@ export function rowsEnded(before: EditGraph, after: EditGraph, a: number, b: num
   for (const [c, n] of amideBonds(before)) {
     const own = [a, b].includes(c) && ([a, b].includes(n) || ["O", "S"].includes(before.elements[a === c ? b : a]!) && orderOf(before, a, b) === "double");
     for (const q of before.neighbors[n]!) if (q !== c && (own || lost.includes(q))) ended.add(`amide ${name(c)}-${name(n)} at ${name(q)}`);
+  }
+  return ended;
+}
+
+/**
+ * The rows that end, by name, when the drawn atom `x` becomes another element: its own as a center or ring nitrogen, when
+ * its added hydrogens change or it is no such atom any more; the side of its double bond (or run of them), when nothing
+ * but added hydrogens gave it that side there, or when it has three other neighbors now (a phosphorus): no side is there
+ * then; and an amide that is none any more.
+ */
+export function rowsEndedAt(before: EditGraph, after: EditGraph, x: number, drawnCount: number): ReadonlySet<string> {
+  const name = (i: number) => before.elements[i] + String(i + 1);
+  const added = (graph: EditGraph) => graph.neighbors[x]!.filter(i => i >= drawnCount).length;
+  const hydrogens = added(before) !== added(after);
+  const ended = new Set<string>();
+  if (hydrogens || centerKind(before, x) !== centerKind(after, x)) ended.add(`center ${name(x)}`).add(`nitrogen ${name(x)}`);
+  for (const run of doubleBondRuns(before)) {
+    const next = run[0] === x ? run[1] : run.at(-1) === x ? run.at(-2) : undefined;
+    if (next === undefined) continue;
+    if ((hydrogens && !before.neighbors[x]!.some(i => i !== next && i < drawnCount)) || after.neighbors[x]!.length > 3) ended.add(runRow(before, run));
+  }
+  const still = new Set(amideBonds(after).map(String));
+  for (const [c, n] of amideBonds(before)) {
+    if (!still.has(String([c, n]))) for (const q of before.neighbors[n]!) if (q !== c) ended.add(`amide ${name(c)}-${name(n)} at ${name(q)}`);
   }
   return ended;
 }

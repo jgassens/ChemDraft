@@ -6,29 +6,23 @@
  * none; where the drawing has it the other way round, the drawing's smaller side is mirrored first (`mirror.ts`).
  */
 import { isDativeBond, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
-import { assertDrawnHydrogenCounts, atomPullStandIns, drawnHydrogenCounts } from "../../atomPull/engineInput";
-import { bounded } from "../../atomPull/engineLink";
+import { drawnHydrogenCounts } from "../../atomPull/engineInput";
+import type { DeclaredChange } from "./declaredChange";
+import { drawnOrder, editedDrawing, flatShape, neighborsOf } from "./editDrawing";
+import { messageOf, refused, whole, type EditShape, type EditTools, type EngineMolecule, type Refusal } from "./editEngine";
+import { axisProblem, openingEngine } from "./editInput";
+import { editedShape, givenHydrogens, timedEdit, type TimedEdit } from "./editShape";
+import { at, editGraph, orderOf, ringThrough, sub, unit, type EditGraph, type Vec3 } from "./geometry";
+import type { EditTimes, GrowNote } from "./growCarbon";
+import { rowsEnded } from "./ledger";
+import type { Referred } from "./mirror";
+import { bondSided, classedGraph, handedRun, statesSide } from "./setBondOrderGroups";
 import {
-  applyNativeMoleculeBondOrderValueTarget, createPhase4Document, nativeBondOrderTargetRefusal, type NativeBondOrderTarget
-} from "../../documentWorkflow";
-import { serializeEngine3dMolfile } from "../../engine3dSidecar";
-import { stable, withoutMark, type DeclaredChange } from "./declaredChange";
-import { drawingChange, NEW_SIDE_UNSEEN, type DrawingStereo } from "./drawingStereo";
-import {
-  budget, checkTime, drawingCheck, engineMolecule, failure, messageOf, refused, split, whole, workerHydrogens,
-  type EditShape, type EditTools, type EngineMolecule, type Refusal
-} from "./editEngine";
-import { newAxis, openingEngine, transRing } from "./editInput";
-import { at, bondThroughRing, editGraph, onOnePoint, orderOf, protectedAxis, ringThrough, sideOf, sub, unit, type EditGraph, type Vec3 } from "./geometry";
-import { checkedEdit, editTimer, settleAndKeep, usableShape, type EditTimes, type GrowNote } from "./growCarbon";
-import { doubleBondRuns, ledgerChange, rowsEnded, runRow, sides } from "./ledger";
-import { mirroredOver, type Referred } from "./mirror";
-import { bondSided, classedGraph, statesSide, twoGroups } from "./setBondOrderGroups";
-import {
-  hydrogensApart, inLine, loweredHeavy, loweredShape, openPlaces, planeBeyond, raisedShape, ringBent, ringTwisted, shownSide, squaredRuns, staggered, STRAIGHT_RING, TRANS_RING,
+  inLine, loweredHeavy, loweredShape, openPlaces, planeBeyond, raisedShape, ringBent, ringTwisted, shownSide, staggered, STRAIGHT_RING, TRANS_RING,
   type BondOrderValue, type OrderShapeInput, type SideSign
 } from "./setBondOrderShape";
 
+export { READING_LIMIT_MS } from "./editShape";
 export { mirrorProblem } from "./mirror";
 export type { BondOrderValue } from "./setBondOrderShape";
 
@@ -74,16 +68,9 @@ export type SetBondOrderResult =
   }
   | Refusal;
 
-/**
- * Milliseconds a reading of the drawing may take: a limit of its own, so long that only a reading that never comes meets
- * it. The edit's time limit is for the settle; no clock decides whether the order is taken.
- */
-export const READING_LIMIT_MS = 30_000;
-
 const ORDERS: readonly BondOrderValue[] = ["single", "double", "triple"];
 const linesOf = (order: string) => ORDERS.indexOf(order as BondOrderValue) + 1;
 
-const HANDED_RUN = "a chain of double bonds whose two ends give it a side can't be edited in 3D";
 const RING_SIDE = "the model shows the new double bond the other way round from the drawing, and in a ring the drawing can't be turned to match";
 const RING_TRANS = "the ring is bent so that the new double bond would be trans, and it is too small for that";
 
@@ -115,34 +102,6 @@ function openBond(molecule: MoleculeObject, shape: EditShape, bondId: string): B
   return { bond, a, b, left, right, engine, from: bond.order as BondOrderValue };
 }
 
-/** The drawn neighbors of the two ends but each other, the bigger branch first, then carbon: cis and trans are said of those. */
-function neighborsOf(graph: EditGraph, drawnCount: number, a: number, b: number): { left: number[]; right: number[] } {
-  const of = (end: number, other: number) => {
-    const size = (i: number) => sideOf(graph, i, end).filter(j => j < drawnCount).length;
-    return graph.neighbors[end]!.filter(i => i !== other && i < drawnCount).map(i => ({ i, size: size(i), other: graph.elements[i] === "C" ? 0 : 1 }))
-      .sort((p, q) => q.size - p.size || p.other - q.other || p.i - q.i).map(({ i }) => i);
-  };
-  return { left: of(a, b), right: of(b, a) };
-}
-
-/** The drawing with the bond's new order, made by the app's own function, or its reason. `either`: its side is open. */
-function drawnOrder(molecule: MoleculeObject, bondId: string, order: BondOrderValue, either = false): MoleculeObject | Refusal {
-  const document = createPhase4Document();
-  const drawing = { ...document, pages: [{ ...document.pages[0]!, objects: [molecule] }] };
-  const target = { kind: "bond", bondId, distanceToPointer: 0, objectId: molecule.id } as unknown as NativeBondOrderTarget;
-  // A double bond that only opens its side has no new order to ask about.
-  const opens = either && molecule.bonds.some(each => each.id === bondId && each.order === order);
-  const reason = opens ? undefined : nativeBondOrderTargetRefusal(drawing, target, order);
-  if (reason) return refused(reason.replace(/^Bond(?: order)? not changed: /, ""));
-  const done = applyNativeMoleculeBondOrderValueTarget(drawing, target, order, either ? "either" : undefined)
-    .pages[0]!.objects.find((object): object is MoleculeObject => object.id === molecule.id && object.type === "molecule");
-  const bond = done?.bonds.find(each => each.id === bondId);
-  if (!done || bond?.order !== order || (bond.stereo === "either") !== either) {
-    return refused(either ? "the drawing can't leave the side of the new double bond open" : "the drawing refused the new order");
-  }
-  return done;
-}
-
 /** The drawing with `order`, or why that order does not fit: too few hydrogens at an end, or a straight atom in a small ring. */
 function fitting(molecule: MoleculeObject, shape: EditShape, { bond, a, b, engine, from }: Bond, order: BondOrderValue): MoleculeObject | Refusal {
   if (order === from) return refused(`the bond is ${order} already`);
@@ -166,11 +125,6 @@ function fitting(molecule: MoleculeObject, shape: EditShape, { bond, a, b, engin
   return wrong === undefined ? drawn : refused(`${name(wrong)} would not have the right number of hydrogens`);
 }
 
-/** Why the change makes or ends a bond whose two halves can't turn past each other: its side would come from nowhere, or be lost. */
-const axisProblem = (before: EditGraph, after: EditGraph) => newAxis(before, after) ??
-  (before.bonds.some(({ a, b, order }) => order === "single" && protectedAxis(before, a, b) && !protectedAxis(after, a, b))
-    ? "the edit would end a protected axis" : undefined);
-
 /** The model's graph after the change, but for the numbers of the hydrogens. */
 function orderedGraph(graph: EditGraph, drawnCount: number, a: number, b: number, order: BondOrderValue): EditGraph {
   const lines = linesOf(order) - linesOf(orderOf(graph, a, b)!);
@@ -191,7 +145,7 @@ function plannedOrder(molecule: MoleculeObject, shape: EditShape, open: Bond, as
     const drawn = fitting(molecule, shape, open, order);
     if (!("status" in drawn)) {
       const { engine: { graph }, a, b } = open;
-      const problem = handedRun(molecule, drawn, open) ?? axisProblem(graph, orderedGraph(graph, molecule.atoms.length, a, b, order));
+      const problem = handedRun(molecule, drawn, [a, b]) ?? axisProblem(graph, orderedGraph(graph, molecule.atoms.length, a, b, order));
       return problem ? refused(problem) : { order, drawn, skipped };
     }
     // The first order's reason is the one that says why nothing fits.
@@ -199,25 +153,6 @@ function plannedOrder(molecule: MoleculeObject, shape: EditShape, open: Bond, as
   }
   return refused(skipped!.reason);
 }
-
-/** The runs of two or more double bonds whose two ends give them a side. */
-function handedRuns(molecule: MoleculeObject): number[][] {
-  // Two groups of the same atoms are different when either holds a stated center or double bond: nothing here reads which.
-  const read = classedGraph(molecule, true);
-  return doubleBondRuns(read.graph).filter(run => run.length > 2 && twoGroups(read, run[0]!, run[1]!) && twoGroups(read, run.at(-1)!, run.at(-2)!));
-}
-
-/**
- * Why a run of two or more double bonds stands in the way, or undefined: nothing here can read which side it has, in the
- * drawing or across a change. One that has a side, before or after, may not hold the bond, nor get or lose it.
- */
-function handedRun(before: MoleculeObject, after: MoleculeObject, { a, b }: Bond): string | undefined {
-  const [was, now] = [handedRuns(before), handedRuns(after)];
-  const same = stable(was) === stable(now);
-  return same && !now.some(run => run.includes(a) && run.includes(b)) ? undefined : HANDED_RUN;
-}
-
-const flatShape = (molecule: MoleculeObject) => Float64Array.from(molecule.atoms.flatMap(atom => [atom.x, atom.y, 0]));
 
 /**
  * What a new double bond that can be cis or trans is drawn as: the side the model shows (none from a triple bond, whose
@@ -260,265 +195,68 @@ export function nextBondOrder(molecule: MoleculeObject, shape: EditShape, bondId
   }
 }
 
-interface OrderDrawing {
-  molecule: MoleculeObject;
-  reading: DrawingStereo;
-  declared: DeclaredChange;
-  /** The model's side of a new double bond, for the start shape; `said` also says "either". */
-  side?: SideSign;
-  said?: BondSide;
-  markDropped?: boolean;
-  mirrored?: { molecule: MoleculeObject; over: readonly string[] };
-}
-
-/** The drawing with the side of these double bonds stated as unknown, or undefined where it can't be. */
-function openedSides(molecule: MoleculeObject, ids: readonly string[]): MoleculeObject | undefined {
-  let now = molecule;
-  for (const id of ids) {
-    const made = drawnOrder(now, id, "double", true);
-    if ("status" in made) return undefined;
-    // Only that: the look of its second line stays.
-    now = { ...made, bonds: made.bonds.map(each => each.id === id ? { ...molecule.bonds.find(old => old.id === id)!, stereo: "either" as const } : each) };
-  }
-  return now;
-}
-
-/**
- * The drawing after the change, read by RDKit: the marks at the bond's own ends gone where their atom stops or starts
- * being a center, the new double bond and every other that can be E or Z only now drawn as the model shows them, or as
- * open where it shows no side; all else read as before. A mark elsewhere stays, meaning something or not, but for one
- * that comes to state a side and states another than the model's.
- */
-async function orderDrawing(
-  { molecule, shape, referred }: SetBondOrderInput, open: Bond, { order, drawn }: { order: BondOrderValue; drawn: MoleculeObject },
-  read: (drawing: MoleculeObject, opening?: EditShape) => Promise<DrawingStereo>
-): Promise<OrderDrawing | Refusal> {
-  const { bond, engine } = open;
-  const ends = [bond.fromAtomId, bond.toAtomId];
-  const doublesOf = (reading: DrawingStereo) => reading.possibleDoubles?.() ?? reading.doubles;
-  const original = await read(molecule, shape);
-  // The marks that go. At the two ends: a wavy one says "open" of what the end was, a wedge counts while its end is a center.
-  const wedge = ({ display }: MoleculeBond) => ["wedge", "hashed"].includes(display?.bondStyle ?? "");
-  const marked = molecule.bonds.filter(each => each.id !== bond.id && wedge(each));
-  const marksGone = molecule.bonds.filter(each => each.id !== bond.id && ends.includes(each.fromAtomId) &&
-    (each.display?.bondStyle === "wavy" || (wedge(each) && original.centers.has(each.fromAtomId)))).map(({ id }) => id);
-  const unmarked = (drawing: MoleculeObject) => marksGone.length
-    ? { ...drawing, bonds: drawing.bonds.map(each => marksGone.includes(each.id) ? withoutMark(each) : each) } : drawing;
-  let reading = await read(unmarked(drawn));
-  /** The wedges not gone yet whose atoms are centers only now. */
-  const newly = () => marked.filter(({ id, fromAtomId }) => !marksGone.includes(id) && !original.centers.has(fromAtomId) && reading.centers.has(fromAtomId));
-  const atEnds = newly().filter(each => ends.includes(each.fromAtomId)).map(({ id }) => id);
-  if (atEnds.length) {
-    marksGone.push(...atEnds);
-    reading = await read(unmarked(drawn));
-  }
-  let markDropped = false;
-
-  const could = new Set(doublesOf(original));
-  const can = new Set(doublesOf(reading));
-  const over: string[] = [], opened: string[] = [];
-  const sided = order === "double" && can.has(bond.id) ? newSide(molecule, shape, open) : undefined;
-  if (sided && "status" in sided) return sided;
-  if (sided?.mirror) over.push(bond.id);
-  const flat = flatShape(molecule);
-  const index = (id: string) => molecule.atoms.findIndex(atom => atom.id === id);
-  for (const id of can) {
-    if (id === bond.id || could.has(id)) continue;
-    // A double bond that can be E or Z only now: the drawing has to say what the model shows.
-    const double = molecule.bonds.find(each => each.id === id)!;
-    if (double.stereo) continue;
-    const [c, d] = [index(double.fromAtomId), index(double.toAtomId)];
-    const { left, right } = neighborsOf(engine.graph, molecule.atoms.length, c, d);
-    const [model, drawing] = [shownSide(shape.drawn, c, d, left, right), shownSide(flat, c, d, left, right)];
-    // No side: a chain of double bonds that ends here was straight at this one.
-    if (!model || !drawing) opened.push(id);
-    else if (model !== drawing) over.push(id);
-  }
-
-  let base = molecule;
-  for (const id of over) {
-    const turned = mirroredOver(base, id, referred);
-    if ("reason" in turned) return refused(turned.reason);
-    base = turned;
-  }
-  if (over.length) {
-    const other = original.differs?.(base);
-    if (other) return refused(`the drawing turned to match the model would be another compound: ${other}`);
-    await read(base, shape);
-  }
-  const final = async (side: SideSign | undefined): Promise<OrderDrawing | Refusal> => {
-    const either = sided !== undefined && side === undefined;
-    let after: MoleculeObject = drawn;
-    if (over.length || either || opened.length || marksGone.length) {
-      // The marks go first: the stored text the app's function writes must not hold them either.
-      const made = drawnOrder(unmarked(base), bond.id, order, either);
-      if ("status" in made) return made;
-      const all = openedSides(made, opened);
-      if (!all) return refused(NEW_SIDE_UNSEEN);
-      after = all;
-      reading = await read(after);
-    }
-    // RDKit's check names, one at a time, an atom whose center the model shows otherwise.
-    const fresh = newly();
-    const named = fresh.length ? /^the stereocenter at [A-Za-z*]+(\d+) would /.exec(reading.check(shape.drawn) ?? "") : null;
-    const wrong = named ? fresh.filter(each => each.fromAtomId === molecule.atoms[Number(named[1]) - 1]?.id).map(({ id }) => id) : [];
-    if (wrong.length) {
-      marksGone.push(...wrong);
-      markDropped = true;
-      return final(side);
-    }
-    const stated = reading.doubles.has(bond.id);
-    if (sided && side && !stated && !ringThrough(engine.graph, open.a, open.b).length) return final(undefined);
-    if (sided && stated !== (side !== undefined)) return refused(NEW_SIDE_UNSEEN);
-    const declared: DeclaredChange = { addedCarbons: [], addedBonds: [], changedBond: { id: bond.id, order, either, marksGone, ...(opened.length ? { opened } : {}) } };
-    const seen = new Set([...can].filter(id => could.has(id) || !after.bonds.some(each => each.id === id && each.stereo === "either")));
-    const fault = checkedEdit(base, after, declared) ?? othersAsBefore(original, reading, bond.id, could, seen);
-    if (fault) return refused(fault);
-    return {
-      molecule: after, reading, declared, ...(side ? { side } : {}), ...(sided ? { said: sideName(side) } : {}), ...(markDropped ? { markDropped } : {}),
-      ...(over.length ? { mirrored: { molecule: base, over } } : {})
-    };
-  };
-  return final(sided?.side);
-}
-
-/** `drawingChange` for all but the edited bond's own side. */
-function othersAsBefore(before: DrawingStereo, after: DrawingStereo, bondId: string, could: ReadonlySet<string>, can: ReadonlySet<string>) {
-  const but = (ids: ReadonlySet<string>) => new Set([...ids].filter(id => id !== bondId));
-  return drawingChange({ ...before, doubles: but(before.doubles) }, { ...after, doubles: but(after.doubles) }, { could: but(could), can: but(can) });
-}
-
 /** Changes the order of one bond of the model; see the head of this file. */
 export async function setBondOrder(input: SetBondOrderInput): Promise<SetBondOrderResult> {
   const { molecule, shape, bondId, tools } = input;
-  // RDKit's first load (begun when the editor was made) is not the click's time.
-  await tools.loaded?.(input.signal);
-  // The settle's time begins once the readings are done; each reading has its own.
-  let time = budget(input.timeLimitMs, input.signal);
-  let readTime = budget(READING_LIMIT_MS, input.signal);
-  const timer = editTimer();
-  // Past the gate the order is taken: what throws there is a defect, not a reason.
-  let taken = false;
-  try {
-    checkTime(readTime);
+  return timedEdit<Extract<SetBondOrderResult, { status: "set" }>>(input, async run => {
     const open = openBond(molecule, shape, bondId);
     if ("status" in open) return open;
     const plan = plannedOrder(molecule, shape, open, input.order);
     if ("status" in plan) return plan;
     const { order } = plan;
-    const drawing = await orderDrawing(input, open, plan, (each, opening) => {
-      readTime.end();
-      readTime = budget(READING_LIMIT_MS, input.signal);
-      return drawingCheck(tools, each, readTime, opening);
-    });
-    if ("status" in drawing) return drawing;
-    const { molecule: changed, reading, declared, side, said, mirrored, markDropped } = drawing;
-    timer.lap("flat");
-
-    // The shape has its full time, whatever the drawing took, and the clock only shortens the settle.
-    time.end();
-    time = budget(input.timeLimitMs, input.signal);
     const { engine: before, a, b, left, right } = open;
-    const n = molecule.atoms.length;
-    const opening = whole(shape);
+    const inRing = ringThrough(before.graph, a, b).length > 0;
+    const drawing = await editedDrawing({
+      molecule, shape, graph: before.graph, referred: input.referred, drawn: plan.drawn, make: (each, either) => drawnOrder(each, bondId, order, either),
+      declared: marks => ({ addedCarbons: [], addedBonds: [], changedBond: { id: bondId, order, ...marks } }),
+      bond: { id: bondId, ends: [open.bond.fromAtomId, open.bond.toAtomId], inRing, ...(order === "double" ? { side: () => newSide(molecule, shape, open) } : {}) }
+    }, run.read);
+    if ("status" in drawing) return drawing;
+    const { molecule: changed, reading, declared, side, mirrored } = drawing;
+    run.timer.lap("flat");
+
+    run.shapeTime();
     const lines = linesOf(order) - linesOf(open.from);
-    const shaped: OrderShapeInput = { graph: before.graph, drawnCount: n, full: opening, a, b, order, left, right };
-    const start = lines > 0 ? raisedShape(shaped, lines, side) : await lowered(shaped, changed, -lines, (molfile, drawn) =>
-      bounded((tools.placeHydrogens ?? workerHydrogens)(molfile, drawn, time.signal), time.signal, time.left()), () => time.canceled);
-    const { gone, parents } = start;
-    const plain = Float64Array.from([...start.drawn, ...start.hydrogens.flat()]);
-    const after = engineMolecule(changed, parents);
-    assertDrawnHydrogenCounts(changed, { coords: Float64Array.from(start.hydrogens.flat()), parents }, after.standIns);
-    timer.lap("shape");
-
-    // Again: a mark that goes can have been what protected one.
-    const axis = axisProblem(before.graph, after.graph);
-    if (axis) return refused(axis);
-    // The rows of the ledger go by the opening's numbers: the hydrogens that stay have theirs, the new ones come after.
-    const kept = shape.hydrogenParents.flatMap((_, h) => gone.includes(h) ? [] : [h]);
-    const number = (i: number) => i < n ? i : n + (kept[i - n] ?? shape.hydrogenParents.length + i - n - kept.length);
-    const was = sides(before.graph, opening);
-    const ended = new Set(rowsEnded(before.graph, after.graph, a, b, gone.map(h => n + h)));
-    // A double bond left between its sides, by an engine that failed, has none to keep; what the drawing states of it
-    // the strict check holds, and a longer run has one only where its ends give it one.
-    const unread = doubleBondRuns(before.graph).filter(run => was.get(runRow(before.graph, run)) === "unreadable");
-    const handed = unread.some(run => run.length > 2) ? handedRuns(molecule).map(String) : [];
-    for (const run of unread) if (!handed.includes(String(run))) ended.add(runRow(before.graph, run));
-    // And no settled shape may leave one so that the start has on a side.
-    const starting = sides(after.graph, plain, number);
-    const clear = doubleBondRuns(after.graph).filter(run => (starting.get(runRow(after.graph, run)) ?? "unreadable") !== "unreadable");
-    const long = clear.filter(run => run.length > 2);
-    const wrong = (full: Float64Array) => {
-      const problem = reading.check(full.slice(0, 3 * n));
-      const now = sides(after.graph, full, number);
-      return (problem && `the model doesn't match the new drawing: ${problem}`) ?? ledgerChange(was, now, ended) ??
-        (clear.some(run => now.get(runRow(after.graph, run)) === "unreadable") ? "a double bond is turned out of its plane" : undefined) ??
-        // The opening had none: a small ring must not turn its new double bond trans, where no later edit could take it.
-        (order === "double" ? transRing(after.graph, full) : undefined);
-    };
-    const startProblem = wrong(plain);
-    if (startProblem) return refused(startProblem);
-    timer.lap("checks");
-
-    taken = true;
-    const already = bondThroughRing(before.graph, opening) !== undefined;
+    const shaped: OrderShapeInput = { graph: before.graph, drawnCount: molecule.atoms.length, full: whole(shape), a, b, order, left, right };
+    const start = lines > 0 ? raisedShape(shaped, lines, side) : await lowered(shaped, changed, -lines, run, tools);
     let unturned: Float64Array | undefined;
-    const threaded = (full: Float64Array) => !already && bondThroughRing(after.graph, full) !== undefined;
-    const shown = await settleAndKeep({
-      tools, after, plain, time, settle: input.settle === true, timer,
+    const kept = await editedShape(run, {
+      tools, settle: input.settle === true, molecule, shape, before, changed, reading, start, onStart: input.onStart,
+      ended: after => rowsEnded(before.graph, after, a, b, start.gone.map(h => molecule.atoms.length + h)),
+      cisRings: order === "double",
       // A new double bond in a ring is kept cis or not at all: its start, which stands, may be bent, and says so (the note).
-      right: full => usableShape(after.graph, full) && !onOnePoint(full) && !(wrong(full) ?? bondThroughRing(after.graph, full)) &&
-        !(order === "double" && ringBent(after.graph, full, a, b)),
-      ...(long.length ? { mend: full => squaredRuns(after.graph, long, plain, full) } : {}),
-      strained: full => order === "double" && ringTwisted(after.graph, full, a, b),
-      onStart: begin => input.onStart?.({ molecule: changed, shape: split(begin, n, parents) }),
+      fits: (full, after) => !(order === "double" && ringBent(after, full, a, b)),
+      strained: (full, after) => order === "double" && ringTwisted(after, full, a, b),
       // Turned flat, the smaller side can run through a ring: then the engine flattens the bond itself.
-      threaded,
-      relief: () => {
+      relief: threaded => {
         // A bond in a ring has no smaller side to turn: what is left to relieve is the fold, which is the better start.
-        if (lines < 0 || order !== "double" || (ringThrough(before.graph, a, b).length && !threaded(plain))) return plain;
-        const other = raisedShape(shaped, lines, side, gone);
+        if (lines < 0 || order !== "double" || (inRing && !threaded)) return undefined;
+        const other = raisedShape(shaped, lines, side, start.gone);
         return unturned ??= Float64Array.from([...other.drawn, ...other.hydrogens.flat()]);
       }
     });
-    if (!shown) return refused("the edit was canceled");
+    if ("status" in kept) return kept;
     return {
-      status: "set", molecule: changed, order, ...(said ? { side: said } : {}), shape: split(shown.shown ?? plain, n, parents),
-      ...(input.settle ? { settled: split(shown.keep, n, parents) } : {}), resting: shown.resting, settleOn: shown.clean && !shown.resting,
-      ...(shown.note ? { note: shown.note } : {}), times: timer.times, gone, declared, ...(mirrored ? { mirrored } : {}),
-      ...(markDropped ? { markDropped } : {})
+      status: "set", molecule: changed, order, ...(drawing.sided ? { side: sideName(side) } : {}), ...kept, declared,
+      ...(mirrored ? { mirrored } : {}), ...(drawing.markDropped ? { markDropped: true } : {})
     };
-  } catch (error) {
-    if (taken && !time.canceled) throw error;
-    return refused(failure(readTime, error));
-  } finally {
-    time.end();
-    readTime.end();
-  }
+  });
 }
 
 /** The start of a bond that loses lines: each end gets its hydrogens where RDKit has them, or, without its answer, by plain geometry. */
-async function lowered(input: OrderShapeInput, changed: MoleculeObject, lines: number,
-  place: (molfile: string, drawn: Float64Array) => Promise<Awaited<ReturnType<NonNullable<EditTools["placeHydrogens"]>>>>, canceled: () => boolean) {
+async function lowered(input: OrderShapeInput, changed: MoleculeObject, lines: number, run: TimedEdit, tools: EditTools) {
   const { graph, drawnCount: n, a, b, left, right, order } = input;
   const full = loweredHeavy(input);
-  const { molfile } = atomPullStandIns(changed, serializeEngine3dMolfile(changed, []));
-  const outcome = await place(molfile, full.slice(0, 3 * n)).catch((error: unknown) => {
-    if (canceled()) throw error;
-  });
-  const placed = outcome?.status === "placed" ? outcome.placement : undefined;
-  // RDKit's places only where they are sound: for a straight chain it can answer with every hydrogen on one point.
-  const placement = placed && hydrogensApart(graph, n, full, [a, b],
-    placed.parents.flatMap((parent, h) => [a, b].includes(parent) ? [{ parent, place: at(placed.coords, h) }] : [])) ? placed : undefined;
+  const given = await givenHydrogens(run, tools, changed, graph, full, n, [a, b]);
   const places = (end: number, heavy: readonly number[], other: number): Vec3[] => {
     const count = graph.neighbors[end]!.filter(i => i >= n).length + lines;
-    const given = placement?.parents.flatMap((parent, h) => parent === end ? [at(placement.coords, h)] : []) ?? [];
+    const own = given.flatMap(({ parent, place }) => parent === end ? [place] : []);
     const flat = order === "double" || heavy.some(i => orderOf(graph, end, i) === "double");
     // Beside a double bond that stays, in its plane: RDKit's would follow the way the straight atom happens to be bent.
     const beyond = heavy.find(i => orderOf(graph, end, i) === "double");
     const plane = beyond === undefined ? undefined : planeBeyond(graph, full, end, beyond, unit(sub(at(full, beyond), at(full, end))));
     // A flat atom whose neighbors are in line (a triple bond's end) gives RDKit no direction to put a hydrogen in.
-    if (given.length === count && !plane && !(flat && heavy.some(i => inLine(full, i, end, other)))) return given;
+    if (own.length === count && !plane && !(flat && heavy.some(i => inLine(full, i, end, other)))) return own;
     return openPlaces(full, end, [other, ...heavy], count, flat, plane);
   };
   const [atA, atB] = [places(a, left, b), places(b, right, a)];
