@@ -8,7 +8,7 @@ import { drawSmiles } from "../../atomPull/atomPullTestKit";
 import { OCL, axisTurn, storedDocument, storedShape } from "../../model3d/drawViewTestKit";
 import {
   DRAW_MODEL3D_VIEW_CHANGED, DRAW_MODEL3D_VIEW_DRAWING_HELD, DRAW_MODEL3D_VIEW_FAILED, DRAW_MODEL3D_VIEW_LOADING,
-  DRAW_MODEL3D_VIEW_SETTLING,
+  DRAW_MODEL3D_VIEW_SELECT, DRAW_MODEL3D_VIEW_SETTLING,
   Model3dViewDrawer, type Model3dViewDrawerHost, type Model3dViewWorkshop
 } from "./drawModel3dView";
 
@@ -28,7 +28,7 @@ function windowFor(document: ChemDraftDocument, overrides: Partial<Model3dViewDr
   const host: Model3dViewDrawerHost = {
     tabId: () => "tab",
     document: () => state.document,
-    nativePartObjectId: () => undefined,
+    nativePartObjectIds: () => [],
     drawingHeld: () => false,
     loadedEngines: () => undefined,
     loadEngines: async () => ({ rdkit: await ensureRdkit(), ocl: OCL }),
@@ -103,6 +103,21 @@ describe("Draw 3D View's drawer", () => {
       expect(window_.state.statuses.at(-1)).toBe(which === "held" ? DRAW_MODEL3D_VIEW_DRAWING_HELD : DRAW_MODEL3D_VIEW_SETTLING);
       expect(window_.state.writes).toBe(0);
     }
+  });
+
+  it("refuses parts of two molecules as it refuses two selected", LIMIT, async () => {
+    const molecule = drawSmiles(await ensureRdkit(), "CCO");
+    const { document } = storedDocument(molecule, await storedShape(molecule), { show: "3d" },
+      [{ ...molecule, id: "other", x: molecule.x + 200, atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x + 200 })) }]);
+    let parts = ["other", molecule.id];
+    const window_ = windowFor(document, { nativePartObjectIds: () => parts });
+    const drawer = new Model3dViewDrawer(() => window_.host);
+    await drawer.run();
+    expect(window_.state.statuses).toEqual([DRAW_MODEL3D_VIEW_SELECT]);
+    expect(window_.state.writes).toBe(0);
+    parts = [molecule.id];
+    await drawer.run();
+    expect(window_.state.writes).toBe(1);
   });
 
   it("does nothing while the live model moves, before it even reads the record", LIMIT, async () => {
