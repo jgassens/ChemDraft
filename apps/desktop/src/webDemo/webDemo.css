@@ -244,43 +244,6 @@ body:has(.document-tab:nth-child(6)) .web-demo-hint { display: none; }
 .app-shell .web-floating-palette:not([data-toolset-id="core.main"]) .tool-palette.floating:not(.horizontal) { max-height: calc(100vh - var(--palette-y) - 58px); }
 .app-shell .web-floating-palette:not([data-toolset-id="core.main"]):has(> .tool-palette:is(.art-style-palette, .text-style-palette, .ring-inspector-palette)) { max-height: none; translate: 0 max(44px - var(--palette-y), min(0px, 100vh - var(--palette-y) - 100% - 28px)); }
 
-/* The close button at the right end of a panel's title bar (DemoPaletteTitle.tsx). Main has none. The red is the
-   Windows close convention, the same as the app's own close control there. The title leaves room for it. */
-.app-shell .web-floating-palette .palette-title:has(> .web-demo-palette-close) {
-  padding-right: 22px;
-}
-
-.app-shell .web-floating-palette .web-demo-palette-close {
-  position: absolute;
-  inset: 0 0 0 auto;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--cd-text-primary, #20242a);
-  cursor: default;
-}
-
-.app-shell .web-floating-palette .web-demo-palette-close:hover {
-  background: #c42b1c;
-  color: #ffffff;
-}
-
-.app-shell .web-floating-palette .web-demo-palette-close:active {
-  background: rgb(196 43 28 / 85%);
-  color: rgb(255 255 255 / 85%);
-}
-
-.app-shell .web-floating-palette .web-demo-palette-close:focus-visible {
-  outline: 2px solid var(--cd-text-primary, #20242a);
-  outline-offset: -2px;
-  box-shadow: none;
-}
-
 /* An empty #root after the app was drawn (main.tsx sets the attribute): React gave up on the drawing. Before that,
    demo.html's loading screen covers the window. */
 html[data-web-demo-drawn] #root:empty::before {

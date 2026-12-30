@@ -20,7 +20,7 @@ import { askToSendCrashReport } from "../problemReports";
 import { MemoryStorage } from "../testSupport/memoryStorage";
 import { useAutomaticTour } from "../tour/tourState";
 import { DemoBar } from "./DemoBar";
-import { DemoPaletteTitle } from "./DemoPaletteTitle";
+import { WebPaletteTitle } from "../WebPaletteTitle";
 import { keepMainToolbarInWindow, mainToolbarZoom, measuredPanelWidths, openedPanelPositionsInWindow, toolbarPositionsInWindow, type ToolbarPositions } from "./mainToolbarFit";
 import { openWebDemoIssuePage, webDemoSaveStatus, webDemoUndoTitles, WEB_DEMO_EXPORT_PNG_HINT, WEB_DEMO_ISSUE_URL } from "./text";
 import { useWebDemoHost, WEB_DEMO_COMMAND_EVENT, WEB_DEMO_FIRST_OBJECT_EVENT, WEB_DEMO_HISTORY_EVENT, type WebDemoHost } from "./useWebDemoHost";
@@ -30,6 +30,7 @@ vi.mock("./flag", () => ({ get WEB_DEMO() { return demo.on; } }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const demoHtml = readFileSync("apps/desktop/demo.html", "utf8");
+const appCss = readFileSync("apps/desktop/src/App.css", "utf8");
 const demoCss = readFileSync("apps/desktop/src/webDemo/webDemo.css", "utf8");
 const LOADING = "Loading ChemDraft…";
 const LATE = "Still loading? Check your connection, then reload this page.";
@@ -823,12 +824,12 @@ describe("a panel that opens in the demo window, and a window that is resized", 
 
 describe("the panel title bar and its close button", () => {
   it("is only the name without a way to close, and a real button with one", async () => {
-    const alone = await mount(<DemoPaletteTitle label="Main" />);
+    const alone = await mount(<WebPaletteTitle label="Main" />);
     expect([...alone.children].map(child => child.className)).toEqual(["palette-title-label"]);
     expect(alone.textContent).toBe("Main");
 
     const onClose = vi.fn();
-    const host = await mount(<DemoPaletteTitle label="Molecular Inspector" onClose={onClose} />);
+    const host = await mount(<WebPaletteTitle label="Molecular Inspector" onClose={onClose} />);
     const button = host.querySelector("button")!;
     expect(host.querySelectorAll("button")).toHaveLength(1);
     expect([button.type, button.getAttribute("aria-label"), button.textContent, button.tabIndex]).toEqual(["button", "Close Molecular Inspector", "", 0]);
@@ -841,7 +842,7 @@ describe("the panel title bar and its close button", () => {
 
   it("keeps a press on the button from reaching the title bar, which starts the drag", async () => {
     const dragStarted = vi.fn();
-    const host = await mount(<div onPointerDown={dragStarted}><DemoPaletteTitle label="Style" onClose={() => undefined} /></div>);
+    const host = await mount(<div onPointerDown={dragStarted}><WebPaletteTitle label="Style" onClose={() => undefined} /></div>);
     await act(async () => { host.querySelector("button")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true })); });
     expect(dragStarted).not.toHaveBeenCalled();
     await act(async () => { host.querySelector(".palette-title-label")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true })); });
@@ -849,7 +850,7 @@ describe("the panel title bar and its close button", () => {
   });
 
   it("gives a title that a narrow toolbar cuts in full on hover, as the normal build does", async () => {
-    const host = await mount(<DemoPaletteTitle label="Molecular Inspector" />);
+    const host = await mount(<WebPaletteTitle label="Molecular Inspector" />);
     expect(host.querySelector<HTMLElement>(".palette-title-label")!.title).toBe("Molecular Inspector");
   });
 
@@ -887,9 +888,13 @@ describe("the panel title bar and its close button", () => {
     shell.remove();
   });
 
-  it("has a hover style and a keyboard focus style", () => {
+  it("keeps the close button styles in App.css, including hover and keyboard focus", () => {
+    expect(appCss).toContain(".web-palette-close");
+    expect(demoCss).not.toMatch(/palette-close/);
+    // Computed styles are checked in webFloatingPalette.dom.test.tsx; jsdom cannot distinguish
+    // :focus-visible from :focus, and this also checks which file contains the rules.
     for (const state of ["hover", "focus-visible"]) {
-      expect(demoCss, state).toMatch(new RegExp(`\\.web-demo-palette-close:${state} \\{[^}]*(?:background|outline): `));
+      expect(appCss, state).toMatch(new RegExp(`\\.web-palette-close:${state} \\{[^}]*(?:background|outline): `));
     }
   });
 
