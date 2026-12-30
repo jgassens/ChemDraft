@@ -284,6 +284,23 @@ it.each(["native", "inline"] as const)("sizes the Main toolbar from content in t
   }
 });
 
+it("closes and restores an inline toolbar after native toolbars fail", async () => {
+  await mount({ failNativeToolbars: true, toolbarLayout: {
+    version: 1, userToolsets: [],
+    toolsetOverrides: [{ toolsetId: "core.main", preferredWindowSize: { width: 5000, height: 317 } }]
+  } });
+  const main = '.web-floating-palette[data-toolset-id="core.main"]';
+  const layout = '.web-floating-palette[data-toolset-id="core.layout"]';
+  await vi.waitFor(() => expect(container.querySelector(main)).not.toBeNull());
+  expect(container.querySelector(`${main} .web-palette-close`)).toBeNull();
+  await command("view.toolset.toggle.core.layout");
+  expect(container.querySelector(layout)).not.toBeNull();
+  await clickToolbarButton(`${layout} .web-palette-close`);
+  expect(container.querySelector(layout)).toBeNull();
+  await command("view.toolset.toggle.core.layout");
+  expect(container.querySelector(layout)).not.toBeNull();
+});
+
 it("can toggle and cancel Customize Toolbars after loading a newer saved layout", async () => {
   await mount({ toolbarLayout: {
     version: 2,

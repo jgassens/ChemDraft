@@ -78,8 +78,11 @@ const Engine3dDeadlineMs = 12_000;
 let engine3dDiagnosticsEnabled = false;
 let engine3dShellSwitches: Record<string, string> = {};
 
-/** The engine switches the last status reply carried, verbatim: each new worker's `init` gets them. */
-function engine3dSwitchesFromShell(): Record<string, string> {
+/**
+ * The engine switches the last status reply carried, verbatim: each new worker's `init` gets them, the default
+ * transport's and a spare made ahead of its session (the 3D editing try-out's, `model3d/edit/spareEngine.ts`).
+ */
+export function engine3dSwitchesFromShell(): Record<string, string> {
   return { ...engine3dShellSwitches };
 }
 
@@ -153,16 +156,20 @@ export function engine3dSidecarDisabledReason(status: Engine3dSidecarStatus | un
  * The WebAssembly module's transport, the default: each session in a worker of its own running the
  * vendored module, its `init` carrying the engine switches set in the shell's environment (from the
  * last status read), logging through `logEngine3dDiagnostic` and stopping a session that does not
- * answer within 12 s. The worker factory's default is the literal
+ * answer within 12 s; `env` replaces that source only where a spare worker made ahead must agree with it
+ * (`model3d/edit/spareEngine.ts`). The worker factory's default is the literal
  * `new Worker(new URL("./engine3dWorker.ts", import.meta.url), { type: "module" })`
  * (`createEngine3dModuleWorker`), the one form Vite bundles a worker from.
  */
-export function createDefaultEngine3dTransport(workerFactory: () => Worker = createEngine3dModuleWorker): Engine3dTransport {
+export function createDefaultEngine3dTransport(
+  workerFactory: () => Worker = createEngine3dModuleWorker,
+  env: () => Record<string, string> = engine3dSwitchesFromShell
+): Engine3dTransport {
   return createEngine3dModuleTransport({
     workerFactory,
     log: logEngine3dDiagnostic,
     deadlineMs: Engine3dDeadlineMs,
-    env: engine3dSwitchesFromShell
+    env
   });
 }
 

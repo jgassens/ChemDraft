@@ -750,9 +750,10 @@ export function restoreCdxmlAbbreviations(
     const crossingBonds = molecule.bonds.filter(bond => members.has(bond.fromAtomId) !== members.has(bond.toAtomId));
     const anchorId = anchors[0]?.atomId;
     if (!members.size || members.size !== group.atomIds?.length || [...members].some(id => !atomIds.has(id))) {
-      // A group that lost atoms no longer has its source data (chem-core's deletedPartRecords.ts).
-      const lost = [...members].some(id => !atomIds.has(id));
-      warn(group.label, "its expanded atom membership is missing or no longer valid.", lost ? "label remains" : undefined); continue;
+      // What the native document still holds for the group: a group that lost atoms has no source data any more
+      // (chem-core's deletedPartRecords.ts), while one with no atom list, or one never cleaned, keeps it.
+      const keepsSource = source !== undefined || group.expandedStructure !== undefined;
+      warn(group.label, "its expanded atom membership is missing or no longer valid.", keepsSource ? undefined : "label remains"); continue;
     }
     if (group.attachmentPoints.length > 1 || (crossingBonds.length > 0 && (anchors.length !== 1 ||
       crossingBonds.some(bond => (members.has(bond.fromAtomId) ? bond.fromAtomId : bond.toAtomId) !== anchorId)))) {

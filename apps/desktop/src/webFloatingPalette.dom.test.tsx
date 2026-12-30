@@ -1,12 +1,21 @@
 // @vitest-environment jsdom
 
 import { readFileSync } from "node:fs";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ToolsetRegistry } from "@chemdraft/toolset-registry";
 import { ToolPalette } from "./ToolPalette";
+import { WebPaletteTitle } from "./WebPaletteTitle";
+import { MainWindow } from "./MainWindow";
+import { createPhase4Document } from "./documentWorkflow";
+import { DEFAULT_TOOLSET_ID, DOM_COMMAND_EVENT } from "./window-manager";
 import { desktopToolsetRegistry, getToolsetItemGroups, initialToolsetWindowSize, type DesktopToolsetDefinition } from "./toolsets";
 import { webFloatingPaletteStyle } from "./webFloatingPalette";
+
+vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
+vi.mock("@scena/react-ruler", () => ({ default: () => <canvas /> }));
 
 const pluginToolset: DesktopToolsetDefinition = {
   id: "plugin.example.tools",
@@ -29,6 +38,41 @@ beforeAll(() => {
 afterAll(() => styles.remove());
 
 describe("browser floating palette frame", () => {
+  it("shows the keyboard focus and hover styles on the close button", () => {
+    const container = document.createElement("div");
+    container.innerHTML = renderToStaticMarkup(<section className="web-floating-palette"><div className="palette-title"><WebPaletteTitle label="Art" onClose={() => {}} /></div></section>);
+    document.body.append(container);
+    try {
+      const button = container.querySelector<HTMLButtonElement>("button")!;
+      expect(getComputedStyle(button).outline).toBe("");
+      expect(getComputedStyle(button).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      // Invalidate jsdom’s computed-style cache after changing pseudo-class state.
+      button.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      button.setAttribute("data-style-state", "hovered");
+      expect(getComputedStyle(button).backgroundColor).toBe("rgb(196, 43, 28)");
+      expect(getComputedStyle(button).color).toBe("rgb(255, 255, 255)");
+      expect(getComputedStyle(button).outline).toBe("");
+      button.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: container }));
+      container.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: button }));
+      button.setAttribute("data-style-state", "idle");
+      expect(getComputedStyle(button).outline).toBe("");
+      expect(getComputedStyle(button).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(button).color).not.toBe("rgb(255, 255, 255)");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      button.focus();
+      button.setAttribute("data-style-state", "focused");
+      expect(getComputedStyle(button).outline).toBe("2px solid var(--cd-text-primary, #20242a)");
+      expect(getComputedStyle(button).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      button.blur();
+      button.setAttribute("data-style-state", "blurred");
+      expect(getComputedStyle(button).outline).toBe("");
+      expect(getComputedStyle(button).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(button).color).not.toBe("rgb(255, 255, 255)");
+    } finally {
+      container.remove();
+    }
+  });
+
   it.each([...desktopToolsetRegistry.listToolsets(), pluginToolset].map(toolset => [toolset.id, toolset] as const))(
     "sizes %s to its rendered content without a window-width cap",
     (_toolsetId, toolset) => {
@@ -43,7 +87,7 @@ describe("browser floating palette frame", () => {
           data-toolset-id={toolset.id}
           style={webFloatingPaletteStyle(toolset, itemGroups, { x: 34, y: 116 })}
         >
-          <div className="palette-title"><span className="palette-title-label" title={paletteTitle}>{paletteTitle}</span></div>
+          <div className="palette-title"><WebPaletteTitle label={paletteTitle} onClose={toolset.id === DEFAULT_TOOLSET_ID ? undefined : () => {}} /></div>
           <ToolPalette
             itemGroups={itemGroups}
             gridLayout={toolset.gridLayout}
@@ -73,6 +117,17 @@ describe("browser floating palette frame", () => {
           : "");
         expect(titleStyle.contain).toBe("inline-size");
         expect(titleStyle.paddingInline).toBe("4px");
+        const button = title.querySelector<HTMLButtonElement>(".web-palette-close");
+        if (toolset.id === DEFAULT_TOOLSET_ID) {
+          expect(button).toBeNull();
+          expect(titleStyle.paddingRight).not.toBe("22px");
+        } else {
+          expect(titleStyle.paddingRight).toBe("22px");
+          expect(titleStyle.position).toBe("relative");
+          expect(getComputedStyle(button!).position).toBe("absolute");
+          expect(getComputedStyle(button!).width).toBe("22px");
+          expect(getComputedStyle(button!).inset).toBe("0 0 0 auto");
+        }
         expect(label.title).toBe(paletteTitle);
         expect(labelStyle.overflow).toBe("hidden");
         expect(labelStyle.textOverflow).toBe("ellipsis");
@@ -103,7 +158,7 @@ describe("browser floating palette frame", () => {
     const container = document.createElement("div");
     container.innerHTML = renderToStaticMarkup(
       <section className="web-floating-palette" style={webFloatingPaletteStyle(pluginToolset, [], { x: 34, y: 116 })}>
-        <div className="palette-title"><span className="palette-title-label" title="Empty">Empty</span></div>
+        <div className="palette-title"><WebPaletteTitle label="Empty" onClose={() => {}} /></div>
         <aside className="tool-palette floating horizontal" />
         <div className="customize-main-toolbar-bar"><button>Restore Defaults</button><button>Done</button></div>
         <div className="customize-gallery-tray" />
@@ -143,5 +198,73 @@ describe("browser floating palette frame", () => {
     const itemGroups = getToolsetItemGroups(source.id);
     const style = webFloatingPaletteStyle(copy, itemGroups, { x: 34, y: 116 }) as Record<string, string>;
     expect(style["--palette-width"]).toBe(`${initialToolsetWindowSize(source, itemGroups).width}px`);
+  });
+});
+
+describe("ordinary page toolbar close button", () => {
+  const names = ["setPointerCapture", "releasePointerCapture", "hasPointerCapture"] as const;
+  let descriptors: (PropertyDescriptor | undefined)[];
+  let flag: PropertyDescriptor | undefined;
+  let title: string;
+  let storage: [string, string][];
+  beforeEach(() => {
+    descriptors = names.map(name => Object.getOwnPropertyDescriptor(HTMLElement.prototype, name));
+    flag = Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+    title = document.title;
+    storage = Object.entries(localStorage);
+  });
+  afterEach(() => {
+    names.forEach((name, index) => {
+      const descriptor = descriptors[index];
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, name);
+    });
+    if (flag) Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", flag);
+    else Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+    document.title = title;
+    localStorage.clear();
+    storage.forEach(([key, value]) => localStorage.setItem(key, value));
+  });
+
+  it("closes only its own toolbar, does not drag on a button press, and leaves Main without a button", async () => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    // jsdom does not implement pointer capture.
+    Object.assign(HTMLElement.prototype, { setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false });
+    const host = document.createElement("div"); document.body.append(host);
+    const root = createRoot(host);
+    const panel = (id: string) => host.querySelector<HTMLElement>(`[data-floating-palette][data-toolset-id="${id}"]`);
+    const pointer = (target: Element, type: string, x: number, buttons = 1) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons, clientX: x, clientY: 120 });
+      Object.defineProperties(event, { pointerId: { value: 7 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
+      target.dispatchEvent(event);
+    };
+    try {
+      await act(async () => root.render(<MainWindow initialDocument={createPhase4Document()} initialActiveToolCommandId="tool.select" initialPaletteMode="floating" initialCrosshairsVisible={false} initialRulersVisible={false} nativePalette={false} shortcutPlatform="macos" />));
+      for (const id of ["core.art", "core.structure"]) {
+        if (!panel(id)) await act(async () => window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: `view.toolset.toggle.${id}` } })));
+      }
+      expect(panel("core.main")!.querySelector("button.web-palette-close")).toBeNull();
+      expect(panel("core.structure")).not.toBeNull();
+      const art = panel("core.art")!;
+      const place = () => art.style.getPropertyValue("--palette-x");
+      const start = place();
+      const button = art.querySelector<HTMLButtonElement>(".web-palette-close")!;
+      for (const [type, x, buttons] of [["pointerdown", 300, 1], ["pointermove", 400, 1], ["pointerup", 400, 0]] as const) await act(async () => pointer(button, type, x, buttons));
+      expect(place()).toBe(start);
+      expect(panel("core.art")).not.toBeNull();
+      const title = art.querySelector(".palette-title-label")!;
+      for (const [type, x, buttons] of [["pointerdown", 300, 1], ["pointermove", 400, 1], ["pointerup", 400, 0]] as const) await act(async () => pointer(title, type, x, buttons));
+      expect(place()).not.toBe(start);
+      expect(panel("core.art")).not.toBeNull();
+      const close = panel("core.art")!.querySelector<HTMLButtonElement>(".web-palette-close")!;
+      await act(async () => close.click());
+      expect(panel("core.art")).toBeNull();
+      expect(panel("core.structure")).not.toBeNull();
+      expect(panel("core.main")).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals();
+    }
   });
 });

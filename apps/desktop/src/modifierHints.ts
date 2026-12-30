@@ -1,4 +1,5 @@
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
+import type { ObjectShiftRotationHandles } from "./documentWindow/canvas/rotationHandles";
 import { detectDesktopShortcutPlatform } from "./keyboardShortcuts";
 
 export type ModifierHintInteraction =
@@ -12,7 +13,7 @@ export interface ModifierHintContext {
   hoverTarget?: "molecule" | "arrow" | "object" | "empty";
   hasSelection: boolean;
   /** Group rotation is already visible; only its molecule tilt handles need Shift. */
-  selectionHandles?: "rotate" | "tilt" | "none";
+  selectionHandles?: ObjectShiftRotationHandles | "tilt";
   inlineEditing?: boolean;
   dualShaftArrow?: boolean;
   twoArrowheads?: boolean;
@@ -93,8 +94,11 @@ export function modifierHint(
   if (context.hoverTarget === "arrow") {
     hints.push(shiftHint("show arrow rotate/resize handles", "Arrow rotate/resize handles shown", "to hide handles"));
   } else if (selectionTool && context.hasSelection && context.selectionHandles !== "none") {
-    const handles = context.selectionHandles === "tilt" ? "3D tilt" : "rotate";
-    hints.push(shiftHint(`show ${handles} handles`, `${handles === "rotate" ? "Rotate" : "3D tilt"} handles shown`, "to hide handles"));
+    const handles = context.selectionHandles === "tilt" ? "3D tilt"
+      : context.selectionHandles === "rotate-and-tilt" ? "rotate/3D tilt" : "rotate";
+    const active = context.selectionHandles === "rotate-and-tilt" ? "Rotate/3D tilt"
+      : context.selectionHandles === "tilt" ? "3D tilt" : "Rotate";
+    hints.push(shiftHint(`show ${handles} handles`, `${active} handles shown`, "to hide handles"));
   }
   if (selectionTool && context.hoverTarget !== undefined) {
     hints.push(selectionHints(context.hoverTarget === "empty", context.hoverTarget === "molecule" || context.hoverTarget === "empty"));

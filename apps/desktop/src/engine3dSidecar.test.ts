@@ -7,6 +7,7 @@ import { Engine3DProtocolVersion } from "@chemdraft/engine3d-api";
 import {
   createDefaultEngine3dTransport,
   engine3dSidecarDisabledReason,
+  engine3dSwitchesFromShell,
   logEngine3dDiagnostic,
   readEngine3dSidecarStatus,
   serializeEngine3dMolfile,
@@ -200,6 +201,33 @@ describe("3D engine status from engine3d_status", () => {
       expect(init.kind).toBe("init");
       expect(init.env).toStrictEqual(switches);
       await transport.stop(handle);
+    } finally {
+      vi.useRealTimers();
+      await statusFor(shellReply("x86_64-apple-darwin"));
+    }
+  });
+
+  it("exports the switches the default transport sends, and takes a source of its own in their place", async () => {
+    await statusFor(shellReply("x86_64-apple-darwin", { switches: { CHEMDRAFT_ENGINE3D_TIMING: "1" } }));
+    vi.useFakeTimers();
+    const posted: unknown[] = [];
+    const workerFactory = () => Object.assign(new EventTarget(), {
+      postMessage: (message: unknown) => posted.push(message),
+      terminate: vi.fn()
+    }) as unknown as Worker;
+    try {
+      expect(engine3dSwitchesFromShell()).toStrictEqual({ CHEMDRAFT_ENGINE3D_TIMING: "1" });
+      // A copy: changing it changes nothing the next worker gets.
+      engine3dSwitchesFromShell().CHEMDRAFT_ENGINE3D_TIMING = "0";
+      expect(engine3dSwitchesFromShell()).toStrictEqual({ CHEMDRAFT_ENGINE3D_TIMING: "1" });
+      const transport = createDefaultEngine3dTransport(workerFactory, () => ({ SPARE: "1" }));
+      const starting = transport.start(
+        [JSON.stringify({ protocolVersion: Engine3DProtocolVersion, type: "createSession", requestId: "r1" })],
+        {}
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      await transport.stop((await starting).handle);
+      expect(posted[0]).toStrictEqual({ kind: "init", env: { SPARE: "1" } });
     } finally {
       vi.useRealTimers();
       await statusFor(shellReply("x86_64-apple-darwin"));

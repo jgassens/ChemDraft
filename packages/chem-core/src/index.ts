@@ -210,7 +210,7 @@ export {
   type NativeDocumentReadWarning,
   type NativeDocumentWarningCode
 } from "./documentRead";
-export { compareNativeVersions, type NativeDocumentWriteWarning } from "./nativeCompatibilityState";
+export { compareNativeVersions, nativeExtensionObjectScope, type NativeDocumentWriteWarning } from "./nativeCompatibilityState";
 export {
   nextObjectId,
   renumberDuplicatePageObjectIds,
@@ -369,4 +369,6 @@ export { atomIgnoresStatedHydrogenCount, atomImpliedRadicalCount, moleculeRadica
   statedHydrogenCountNotCountedText } from "./hydrogenHints";
 export { isTableAbbreviationLabel } from "./abbreviationLabels";
 export { drawnLabelBondSide } from "./labelBondSide";
-export { withoutDeletedPartRecords } from "./deletedPartRecords";
+export { PART_RECORD_KINDS, isGroupSourceRecord, retiredChemistryMessage, withoutDeletedPartRecords, type PartRecordCleaning, type PartRecordKind,
+  type RetiredPartRecord } from "./deletedPartRecords";
+export { nextFreePartId, nextFreePartIds, reservedPartIds, reservedPartIdsInDocument, type ReservedPartIds } from "./reservedPartIds";

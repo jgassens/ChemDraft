@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
 
 const workspacePackage = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -66,6 +66,16 @@ export default defineConfig({
       "examples/plugins/**/*.test.ts",
       "scripts/**/*.test.ts",
       "tools/**/*.test.ts"
+    ],
+    // The full pointer grid is a long, memory-hungry run kept out of the ordinary one: `pnpm test:pointer-grid`
+    // (vitest.pointer-grid.config.ts, apps/desktop/src/pointerGrid/README.md). The harness's own unit tests and its
+    // fast case (`fast.dom.test.tsx`, `*.test.ts`) stay in. Named by shard file: grid.*, rings.*, afterChange and selection.
+    exclude: [
+      ...configDefaults.exclude,
+      "apps/desktop/src/pointerGrid/grid.*.dom.test.tsx",
+      "apps/desktop/src/pointerGrid/rings.*.dom.test.tsx",
+      "apps/desktop/src/pointerGrid/afterChange.dom.test.tsx",
+      "apps/desktop/src/pointerGrid/selection.dom.test.tsx"
     ]
   }
 });
