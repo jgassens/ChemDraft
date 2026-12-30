@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DocumentPage, MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import {
   atomLabelAtPoint, atomLabelInkBoxes, atomLabelPressBoxes, depthCuedLabelScale, nativeAtomHitRadiusPx,
-  nativeAtomLabelChargeHitBoxes, nativeAtomLabelPressBoxes, nativePointOnDrawnBondInk, nativePointOnDrawnBondLine, planMoleculeAtomLabels, planPageSvgRender, type LayoutBounds
+  nativeAtomLabelChargeHitBoxes, nativeAtomLabelPressBoxes, nativeDrawnBondLines, nativePointOnDrawnBondInk, nativePointOnDrawnBondLine, planMoleculeAtomLabels, planPageSvgRender, type LayoutBounds
 } from "./index";
 
 type Atom = Partial<MoleculeAtom> & Pick<MoleculeAtom, "element" | "x" | "y">;
@@ -526,5 +526,17 @@ describe("the ink of a bond a label cuts short", () => {
     expect(nativePointOnDrawnBondInk(object, "b0", { x: first! + 10, y: 303 })).toBe(false);
     expect(nativePointOnDrawnBondInk(object, "b0", { x: 344.5, y: 300 })).toBe(false);
     expect(nativePointOnDrawnBondInk(object, "nope", { x: first! + 10, y: 300 })).toBe(false);
+  });
+
+  it("gives the lines it measures: the stretch the label leaves, with the half width that counts as on it", () => {
+    const lines = nativeDrawnBondLines(object, "b0");
+    expect(lines).toHaveLength(1);
+    const [line] = lines;
+    // From the N's label to the bare C end; the label cuts the start short, the bare end stays at the atom.
+    expect(line!.from.x).toBeGreaterThan(305);
+    expect(line!.to).toEqual({ x: 344, y: 300 });
+    expect(line!.halfWidth).toBeGreaterThanOrEqual(1);
+    expect(nativePointOnDrawnBondLine(object, "b0", { x: (line!.from.x + line!.to.x) / 2, y: 300 })).toBe(true);
+    expect(nativeDrawnBondLines(object, "nope")).toEqual([]);
   });
 });

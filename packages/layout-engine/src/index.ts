@@ -2389,6 +2389,18 @@ export function nativePointOnDrawnBondInk(object: MoleculeObject, bondId: string
   });
 }
 
+/**
+ * The lines the bond `bondId` draws, as `nativePointOnDrawnBondLine` measures them: each between the ends the atoms'
+ * labels cut it to, with the half of its width (1 px at least) that counts as on it. The molecule's own coordinates.
+ * Empty for a bond that draws no line (a bond that is not there, or one whose labels cover all of it).
+ */
+export function nativeDrawnBondLines(
+  object: MoleculeObject, bondId: string
+): readonly { from: LayoutPoint; to: LayoutPoint; halfWidth: number }[] {
+  return drawnBondSegments(object, bondId).map(({ segment, halfWidth }) =>
+    ({ from: { x: segment.x1, y: segment.y1 }, to: { x: segment.x2, y: segment.y2 }, halfWidth }));
+}
+
 /** The lines the bond draws, each with the half of its width (1 px at least) that counts as on it. */
 function drawnBondSegments(object: MoleculeObject, bondId: string) {
   let groups = drawnBondSegmentCache.get(object);

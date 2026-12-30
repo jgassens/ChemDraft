@@ -446,8 +446,11 @@ describe("Cut of part of a molecule with stored stereo", () => {
     expect(moleculeOf(drawing, objectIdOf(drawing)).chemistry?.stereochemistry).toHaveLength(2);
     await withWindow(drawing, async window => {
       const id = objectIdOf(drawing);
-      // The CHCl end: its centre, the Cl and the methyl go; the CHF centre, which the edit does not touch, stays.
-      await window.click(bondPoint(window, "bond_004"), undefined, { shiftKey: false });
+      // The CHCl end: its centre, the Cl and the methyl go; the CHF centre, which the edit does not touch, stays. The centre is
+      // pressed on the atom itself: the middle of the Cl bond's painted stub is that bond's (a bare corner's round target no
+      // longer takes it), and a cut of two bonds alone leaves every atom.
+      const centre = moleculeOf(drawing, id).atoms.find(atom => atom.id === "atom_004")!;
+      await window.click({ x: centre.x, y: centre.y }, undefined, { shiftKey: false });
       await window.click(bondPoint(window, "bond_005"), undefined, { shiftKey: true });
       await window.command("clipboard.cut");
       const warnings = copiedPayload().warnings ?? [];

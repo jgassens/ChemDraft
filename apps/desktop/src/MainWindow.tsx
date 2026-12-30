@@ -24251,7 +24251,7 @@ export function MainWindow({
     const point = pagePointFromPointerEvent(event);
     const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
     const hit = point && resolverFamily ? pointerPart(resolvePointer({
-      document: documentRef.current, point, scale: viewportRef.current.scale, tool: resolverFamily
+      document: documentRef.current, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: event.target
     })) : undefined;
     if (!hit) {
       return false;
