@@ -173,6 +173,47 @@ describe("the cleaning is timid: it deletes only a record ChemDraft writes, of a
     expect(unknownOf(applyPatch(before, update(withoutC))).flatDrawing).toEqual(flatDrawing);
   });
 
+  it("a living atom whose id is the marker's is a member like any other, and the marker is another", () => {
+    const atoms = [atom("gone"), atom("gone_")], group = { label: "G", atomIds: ["gone", "dead"], attachmentPoints: [], warnings: [] };
+    const file = JSON.parse(serializeDocument(drawn(plain({ atoms: [...atoms, atom("dead")], bonds: [], superatoms: [group] }))));
+    file.pages[0].objects[0].atoms = atoms.slice(0, 1);
+    const opened = readDocument(file).document.pages[0]!.objects[0] as MoleculeObject;
+    expect(opened.superatoms).toEqual([{ ...group, atomIds: ["gone", "gone_"] }]);
+    expect(withoutDeletedPartRecords(opened)).toBe(opened);
+    // Both "gone" and "gone_" alive: both stay.
+    const both = withoutDeletedPartRecords(plain({ atoms, bonds: [], superatoms: [{ ...group, atomIds: ["gone", "gone_", "dead"] }] }));
+    expect(both.superatoms[0]!.atomIds).toEqual(["gone", "gone_", "gone__"]);
+    expect(withoutDeletedPartRecords(both)).toBe(both);
+  });
+
+  it("a group with only living members is unchanged", () => {
+    const whole = plain({ superatoms: [{ label: "G", atomIds: ["a", "b"], expandedStructure: "CC", expandedStructureFormat: "smiles",
+      attachmentPoints: [], warnings: [] }] });
+    expect(withoutDeletedPartRecords(whole)).toBe(whole);
+  });
+
+  it.each([
+    ["no graph or seen, a position that is no pair, a field more", { v: 1, atoms: { b: { plugin: "keep" } }, future: { keep: true } }],
+    ["a field more", { v: 1, atoms: { b: [10, 0] }, graph: "g", seen: "s", future: { keep: true } }],
+    ["no seen", { v: 1, atoms: { b: [10, 0] }, graph: "g" }],
+    ["a position of three numbers", { v: 1, atoms: { b: [10, 0, 0] }, graph: "g", seen: "s" }],
+    ["a joined drawing that is no map of positions", { v: 1, atoms: { b: [10, 0] }, joined: [{ b: "x" }], graph: "g", seen: "s" }],
+    ["another version", { v: 2, atoms: { b: [10, 0] }, graph: "g", seen: "s" }]
+  ])("a flat drawing in another shape than written stays as it is within a batch: %s", (_name, flatDrawing) => {
+    const before = drawn(plain({ compatibility: { warnings: [], unknown: { flatDrawing } } }));
+    const again = applyPatches(before, [update({ atoms: [atom("a"), atom("c")], bonds: [] }),
+      update({ atoms: molecule().atoms, bonds: molecule().bonds })]);
+    expect((again.pages[0]!.objects[0] as MoleculeObject).compatibility!.unknown.flatDrawing).toEqual(flatDrawing);
+  });
+
+  it("a written flat drawing is left alone when the one before the batch is in another shape", () => {
+    const written = { v: 1, atoms: { b: [10, 0] }, graph: "g", seen: "s" };
+    const before = drawn(plain({ compatibility: { warnings: [], unknown: { flatDrawing: { ...written, future: true } } } }));
+    const again = applyPatches(before, [update({ atoms: [atom("a"), atom("c")], bonds: [] }),
+      update({ atoms: molecule().atoms, bonds: molecule().bonds, compatibility: { warnings: [], unknown: { flatDrawing: written } } })]);
+    expect((again.pages[0]!.objects[0] as MoleculeObject).compatibility!.unknown.flatDrawing).toEqual(written);
+  });
+
   it("a batch that removes the first member of one 10,000-atom group retires its source record, and reads each group and record once", () => {
     const count = 10_000, ids = Array.from({ length: count }, (_, index) => `atom_${index}`);
     const atoms = ids.map(atom), bonds = ids.slice(1).map((id, index) => bond(`bond_${index}`, ids[index]!, id));

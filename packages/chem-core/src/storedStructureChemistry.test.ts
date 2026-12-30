@@ -221,3 +221,128 @@ describe("a stored structure is read only for a caller that asks what was retire
     expect(messages).toEqual([expect.stringContaining("(stereochemistry)")]);
   });
 });
+
+const UNREADABLE = "content ChemDraft cannot read";
+
+/** A V3000 molfile with the given atom and bond lines (without their "M  V30 " prefix), and the counts they make. */
+const v3000Molfile = (atoms: string[], bonds: string[] = [], counts = `COUNTS ${atoms.length} ${bonds.length} 0 0 0`) => [
+  "", "  ChemDraft", "", "  0  0  0  0  0  0  0  0  0  0999 V3000", "M  V30 BEGIN CTAB", `M  V30 ${counts}`,
+  "M  V30 BEGIN ATOM", ...atoms.map(line => `M  V30 ${line}`), "M  V30 END ATOM",
+  "M  V30 BEGIN BOND", ...bonds.map(line => `M  V30 ${line}`), "M  V30 END BOND", "M  V30 END CTAB", "M  END"].join("\n");
+
+describe("text that cannot be parsed is never read as no chemistry", () => {
+  it.each([["\n", "LF"], ["\r\n", "CRLF"], ["\r", "bare CR"]])("molfiles with %j line ends (%s) are parsed", end => {
+    expect(storedStructureChemistry(v2000().replaceAll("\n", end), "molfile-v2000")).toBeUndefined();
+    expect(storedStructureChemistry(v2000(" 0", "  3").replaceAll("\n", end), "molfile-v2000")).toBe("a charge");
+    expect(storedStructureChemistry(v3000Molfile(["1 C 0 0 0 0 CHG=1"]).replaceAll("\n", end), "molfile-v3000")).toBe("a charge");
+  });
+
+  it("a structure whose reading throws is unreadable, and nothing is thrown", () => {
+    const hostile = new Proxy({}, { ownKeys() { throw new Error("no"); } });
+    expect(storedStructureChemistry(hostile)).toBe(UNREADABLE);
+    expect(storedStructuresChemistry([[hostile], ["[13CH4]", "smiles"]])).toBe(`an isotope, ${UNREADABLE}`);
+  });
+
+  const lines = v2000().split("\n");
+  const withLine = (index: number, line: string) => lines.map((was, at) => at === index ? line : was).join("\n");
+  it.each([
+    ["the tag alone", "V2000"],
+    ["no counts", "\n\n\nV2000\nM  END"],
+    ["counts that are no numbers", withLine(3, " xx  y  0  0  0  0  0  0  0  0999 V2000")],
+    ["a blank bond count", withLine(3, "  2     0  0  0  0  0  0  0  0999 V2000")],
+    ["fewer atom lines than the count", withLine(3, "  9  1  0  0  0  0  0  0  0  0999 V2000")],
+    ["fewer bond lines than the count", withLine(3, "  2  9  0  0  0  0  0  0  0  0999 V2000")],
+    ["cut off after the counts", lines.slice(0, 4).join("\n")],
+    ["cut off before the end line", lines.slice(0, -1).join("\n")],
+    ["an atom line that is none", withLine(4, "garbage")],
+    ["a bond line that is none", withLine(6, "garbage")],
+    ["more bond lines than the count", withLine(6, "  1  2  1  0  0  0  0\n  1  2  1  1  0  0  0")],
+    ["a cut-off property line", v2000().replace("M  END", "M  CHG  1   1\nM  END")]
+  ])("molfile V2000: %s", (_name, text) => {
+    for (const format of ["molfile-v2000", "unknown", undefined]) expect(storedStructureChemistry(text, format)).toContain(UNREADABLE);
+  });
+
+  it("\"V2000\" stated to be SMILES is unreadable too", () => {
+    expect(storedStructureChemistry("V2000", "smiles")).toContain(UNREADABLE);
+  });
+
+  it("a lone neutral bracket hydrogen is a radical; bonded or charged it is not", () => {
+    expect(storedStructureChemistry("[H]", "smiles")).toBe("a radical");
+    expect(storedStructureChemistry("C.[H]", "smiles")).toBe("a radical");
+    expect(storedStructureChemistry("[H][H]", "smiles")).toBeUndefined();
+    expect(storedStructureChemistry("[H]C", "smiles")).toBeUndefined();
+    expect(storedStructureChemistry("[H+]", "smiles")).toBe("a charge");
+  });
+
+  it.each(["CC(", "CC=", "CC#", "C(=)C", "C=.C", "=CC", "CC=(", "C-"])("SMILES %s: a branch open or a bond awaiting an atom", smiles => {
+    expect(storedStructureChemistry(smiles, "smiles")).toBe(UNREADABLE);
+  });
+
+  it.each(["CC(C)C", "CC(=O)O", "C=1CCCCC=1", "C1CCCCC=1", "C(C(C))C"])("SMILES %s: closed branches and bonds say nothing", smiles => {
+    expect(storedStructureChemistry(smiles, "smiles")).toBeUndefined();
+  });
+
+  it("molfile V3000: the control, with neutral values", () => {
+    expect(storedStructureChemistry(v3000Molfile(["1 C 0 0 0 0 CHG=0 MASS=0 RAD=0 CFG=0 VAL=-1 HCOUNT=0", "2 O 1 0 0 0 VAL=2"],
+      ["1 1 1 2 CFG=0"]), "molfile-v3000")).toBeUndefined();
+  });
+
+  it.each([
+    ["the tag alone", "V3000"],
+    ["an atom line that is none", v3000Molfile(["1 garbage"])],
+    ["a bond line that is none", v3000Molfile(["1 C 0 0 0 0"], ["1 garbage"])],
+    ["a bond type there is not", v3000Molfile(["1 C 0 0 0 0", "2 C 1 0 0 0"], ["1 99 1 2"])],
+    ["an unknown atom property", v3000Molfile(["1 C 0 0 0 0 FutureChemistry=7"])],
+    ["ATTCHORD", v3000Molfile(["1 C 0 0 0 0 ATTCHORD=(4 1 Al 2 Br)"])],
+    ["CLASS", v3000Molfile(["1 C 0 0 0 0 CLASS=AA"])],
+    ["a word that is no property", v3000Molfile(["1 C 0 0 0 0 garbage"])],
+    ["an unknown bond property", v3000Molfile(["1 C 0 0 0 0", "2 C 1 0 0 0"], ["1 1 1 2 ENDPTS=(2 1 2)"])],
+    ["fewer atom lines than the count", v3000Molfile(["1 C 0 0 0 0"], [], "COUNTS 2 0 0 0 0")],
+    ["a counts line that is none", v3000Molfile(["1 C 0 0 0 0"], [], "COUNTS x y")],
+    ["a block never closed", v3000Molfile(["1 C 0 0 0 0"]).replace("M  V30 END CTAB\n", "")],
+    ["no end line", v3000Molfile(["1 C 0 0 0 0"]).replace("\nM  END", "")]
+  ])("molfile V3000: %s", (_name, text) => {
+    expect(storedStructureChemistry(text, "molfile-v3000")).toContain(UNREADABLE);
+  });
+
+  it.each([{ NodeType: "FutureQuery" }, { NodeType: "15" }])("CDXML: an unknown node type %o", node => {
+    expect(storedStructureChemistry(source(node))).toBe(UNREADABLE);
+  });
+
+  it.each<Record<string, string>>([{ Display: "FutureStereo" }, { Display2: "FutureStereo" }, { Display: "15" }])("CDXML: an unknown bond display %o", bond => {
+    expect(storedStructureChemistry(source({}, bond))).toBe(UNREADABLE);
+  });
+
+  it("CDXML: known node types and bond displays that say nothing stay quiet", () => {
+    for (const NodeType of ["Unspecified", "Element", "Nickname", "Fragment", "Formula", "ExternalConnectionPoint", "Monomer", "1", "5"]) {
+      expect(storedStructureChemistry(source({ NodeType })), NodeType).toBeUndefined();
+    }
+    for (const Display of ["Solid", "Dash", "Bold", "Dot", "DashDot", "DottedHydrogen", "0"]) {
+      expect(storedStructureChemistry(source({}, { Display, Display2: Display })), Display).toBeUndefined();
+    }
+  });
+});
+
+describe("opening a file asks about a retired group's stored text", () => {
+  const read = (expandedStructure: string, expandedStructureFormat: "molfile-v2000" | "smiles") => {
+    const file = JSON.parse(serializeDocument(createEmptyDocument()));
+    file.pages[0].objects.push({ id: "m", type: "molecule", x: 0, y: 0, width: 1, height: 1, rotation: 0, style: {}, structure: "",
+      structureFormat: "unknown", atoms: [{ id: "a", element: "C", x: 0, y: 0, formalCharge: 0 }], bonds: [], rGroups: [],
+      superatoms: [{ label: "OMe", atomIds: ["dead"], expandedStructure, expandedStructureFormat, attachmentPoints: [], warnings: [] }],
+      compatibility: { warnings: [], unknown: {} } });
+    return readDocument(file).warnings.filter(({ code }) => code === "NATIVE_DELETED_PART_RECORDS_RETIRED").map(({ message }) => message);
+  };
+
+  it("a bare-CR V2000 molfile does not stop the file opening, and is named", () => {
+    expect(read(v2000(" 0", "  3").replaceAll("\n", "\r"), "molfile-v2000"))
+      .toEqual([expect.stringContaining('the structure stored for group "OMe" (a charge)')]);
+  });
+
+  it.each([["V2000", "molfile-v2000"], ["CC(", "smiles"]] as const)("unsure means warn: %s", (text, format) => {
+    expect(read(text, format)).toEqual([expect.stringContaining(`the structure stored for group "OMe" (${UNREADABLE})`)]);
+  });
+
+  it("an LF V2000 molfile that states nothing goes without a warning", () => {
+    expect(read(v2000(), "molfile-v2000")).toEqual([]);
+  });
+});

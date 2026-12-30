@@ -139,6 +139,14 @@ export const GROUP_SOURCES_KEY = "cdxmlAbbreviations", GROUP_SOURCE_BONDS_KEY = 
 /** The flat drawing of a tilted picture (`flatDrawing.ts` `flatDrawingKey`). */
 export const FLAT_DRAWING_KEY = "flatDrawing";
 
+/** The farthest coordinate a flat drawing holds (`flatDrawing.ts` `COORDINATE_LIMIT`). */
+const FLAT_LIMIT = 100_000;
+const flatPlace: Shape = value => Array.isArray(value) && value.length === 2
+  && value.every(coordinate => finite(coordinate) && Math.abs(coordinate as number) <= FLAT_LIMIT);
+/** The whole flat drawing as `flatDrawing.ts` writes it (`FlatDrawing`). */
+const isFlatDrawing: Shape = fields({ v: value => value === 1, atoms: mapOf(flatPlace), graph: text, seen: text },
+  { joined: listOf(mapOf(flatPlace)) });
+
 /** An id-qualified stereo entry of `chemistry.stereochemistry`, as an opened file writes it: "<atom id>:R" or ":S". */
 export function stereoEntryAtomId(entry: unknown): string | undefined {
   if (typeof entry !== "string") return undefined;
@@ -146,8 +154,18 @@ export function stereoEntryAtomId(entry: unknown): string | undefined {
   return split > 0 && (entry.slice(split + 1) === "R" || entry.slice(split + 1) === "S") ? entry.slice(0, split) : undefined;
 }
 
-/** Stands in a group's list for the atoms it lost. No atom has this id, so the writer goes on warning that the group is lost. */
+/**
+ * Stands in a group's list for the atoms it lost, so the writer goes on warning that the group is lost. In a molecule
+ * that has an atom of this id, underscores are added until no atom has it (`goneMarker`): a living member is never taken
+ * for the marker. Also what a source bond key of a bond that is gone is written as.
+ */
 const GONE = "gone";
+
+function goneMarker(atoms: ReadonlySet<string>): string {
+  let marker = GONE;
+  while (atoms.has(marker)) marker += "_";
+  return marker;
+}
 
 /** A record that was retired, for the warnings an opened file gives. */
 export interface RetiredPartRecord {
@@ -309,18 +327,20 @@ function keepingRecords(molecule: MoleculeObject, cleaning: PartRecordCleaning):
   // A group that lost some of its atoms keeps its label and the atoms it has left, for the warning on export; its stored
   // structure describes the lost atoms too, so it goes. One that lost all of them goes. Its anchors follow the anchor rule.
   let groupsChanged = false;
+  const marker = goneMarker(atoms);
   const groups = (molecule.superatoms ?? []).map(group => {
     const atomIds = group.atomIds, points = group.attachmentPoints ?? [];
     const old = once(() => before.group(group));
     const attachmentPoints = keptAnchors(points, old, "superatoms", group.label);
-    const left = Array.isArray(atomIds) ? atomIds.filter(id => id !== GONE && holdsAtom(id, old)) : undefined;
-    const lost = left !== undefined && left.length !== atomIds!.filter(id => id !== GONE).length;
+    const left = Array.isArray(atomIds) ? atomIds.filter(id => holdsAtom(id, old)) : undefined;
+    // An entry that is no living atom is an atom lost now, unless it marks one lost before.
+    const lost = left !== undefined && atomIds!.some(id => !holdsAtom(id, old) && (atoms.has(id) || (id !== GONE && id !== marker)));
     if (!lost && attachmentPoints === points) return group;
     groupsChanged = true;
     if (!lost) return { ...group, attachmentPoints };
     retire("superatoms", "group", group.label, () => storedStructureChemistry(group.expandedStructure, group.expandedStructureFormat));
     const { expandedStructure: _structure, expandedStructureFormat: _format, ...rest } = group;
-    return left.length ? { ...rest, atomIds: [...left, GONE], attachmentPoints } : undefined;
+    return left.length ? { ...rest, atomIds: [...left, marker], attachmentPoints } : undefined;
   });
   const keptGroups = groupsChanged ? groups.filter((group): group is Group => group !== undefined) : undefined;
   if (keptGroups) cleaning.edits?.set(molecule.superatoms, { after: keptGroups, to: positions(groups.map(group => group !== undefined)) });
@@ -523,17 +543,16 @@ function inherited(batch: PartRecordCleaning["batch"], atoms: ReadonlySet<string
     },
     /**
      * The flat drawing without the positions, kept from before the batch, of the atoms the batch removed and gave out
-     * again; undefined when there are none. Only a record of the shape `flatDrawing.ts` writes is read. The positions
+     * again; undefined when there are none. Only records wholly of the shape `flatDrawing.ts` writes are read. The positions
      * before the batch are indexed once (atom, then place), however many maps of joined drawings there are.
      */
     flatPositionsAgain: (record: unknown): Record<string, unknown> | undefined => {
-      if (!atomsAgain.size || !isNativeRecord(record) || record.v !== 1 || !isNativeRecord(record.atoms)) return undefined;
+      if (!atomsAgain.size || !isNativeRecord(record) || !isFlatDrawing(record)) return undefined;
       const old = before?.compatibility?.unknown[FLAT_DRAWING_KEY];
-      if (!isNativeRecord(old) || old.v !== 1) return undefined;
+      if (!isNativeRecord(old) || !isFlatDrawing(old)) return undefined;
       const oldPlaces = new Map<string, Set<string>>();
-      for (const places of [old.atoms, ...(Array.isArray(old.joined) ? old.joined : [])]) {
-        if (!isNativeRecord(places)) continue;
-        for (const [id, place] of Object.entries(places)) {
+      for (const places of [old.atoms, ...((old.joined ?? []) as unknown[])]) {
+        for (const [id, place] of Object.entries(places as Record<string, unknown>)) {
           if (!atomsAgain.has(id)) continue;
           let seen = oldPlaces.get(id);
           if (!seen) oldPlaces.set(id, seen = new Set());
@@ -542,9 +561,8 @@ function inherited(batch: PartRecordCleaning["batch"], atoms: ReadonlySet<string
       }
       let changed = false;
       const keep = (places: unknown) => {
-        if (!isNativeRecord(places)) return places;
         let dropped = false;
-        const left = Object.entries(places).filter(([id, place]) => !(atomsAgain.has(id) && oldPlaces.get(id)?.has(canonicalJson(place))) || !(dropped = true));
+        const left = Object.entries(places as Record<string, unknown>).filter(([id, place]) => !(atomsAgain.has(id) && oldPlaces.get(id)?.has(canonicalJson(place))) || !(dropped = true));
         if (!dropped) return places;
         changed = true;
         return Object.fromEntries(left);
