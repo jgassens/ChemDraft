@@ -6,17 +6,17 @@
  * label painted on top; blank paper takes no bond.
  */
 import { applyPatches, createEmptyDocument, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
-import { nativeAtomLabelPressBoxes, storedModel3dOnPage } from "@chemdraft/layout-engine";
+import { nativeAtomLabelPressBoxes, nativeDrawnBondLines, storedModel3dOnPage } from "@chemdraft/layout-engine";
 import { storedModel3dMolecule as storedModel, storedModel3dPage } from "@chemdraft/layout-engine/testing";
 import { act } from "react";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { commitNativeAtomLabelTarget, createPhase4Document, selectDocumentObjects } from "./documentWorkflow";
-import { benzeneChain, exposedBond, largeLabelStub, objectOverMolecule, subscriptLabels } from "./pointerGrid/drawings";
+import { benzeneChain, exposedBond, largeLabelStub, objectOverMolecule, shortLabelBond, subscriptLabels } from "./pointerGrid/drawings";
 import { installGlobals, MountedWindow, setClockAdvance, uninstallGlobals } from "./pointerGrid/harness";
 import { commitUserEditForTests } from "./testing/userEditCommit";
 
-const counted = vi.hoisted(() => ({ conversions: 0, resolutions: 0 }));
+const counted = vi.hoisted(() => ({ conversions: 0, resolutions: 0, inputs: [] as Array<{ point: { x: number; y: number }; scale: number; tool: string; surface: unknown; document: unknown; result: unknown }> }));
 vi.mock("./documentWindow/gestures/viewportHelpers", async original => {
   const actual = await original<typeof import("./documentWindow/gestures/viewportHelpers")>();
   return { ...actual, pagePointFromRenderedPageRect: (...args: Parameters<typeof actual.pagePointFromRenderedPageRect>) => {
@@ -28,7 +28,10 @@ vi.mock("./interaction/pointerResolver", async original => {
   const actual = await original<typeof import("./interaction/pointerResolver")>();
   return { ...actual, resolvePointer: (...args: Parameters<typeof actual.resolvePointer>) => {
     counted.resolutions += 1;
-    return actual.resolvePointer(...args);
+    const result = actual.resolvePointer(...args);
+    const [input] = args;
+    counted.inputs.push({ point: input.point, scale: input.scale, tool: input.tool, surface: input.surface, document: input.document, result });
+    return result;
   } };
 });
 vi.mock("./rdkitWasmLoader", () => ({ registerRdkitWasmLoader: vi.fn() }));
@@ -188,6 +191,65 @@ describe("a camera change at a resting pointer", () => {
       expect(window.snapshot().selectedNativeMoleculePart).toBeUndefined();
     });
   }, 30_000);
+});
+
+describe("hover then press on the painted stub of a short bond to an OH, at every zoom", () => {
+  // C-C-OH at the app's bond length and the normal label size: the OH's box leaves the C-O bond (b2) a 7 px stub from the bare
+  // carbon a2, inside a2's round target (8 page units at every zoom, where the bond's reach is 8 screen pixels).
+  const drawing = () => commitNativeAtomLabelTarget(shortLabelBond.build(), { kind: "atom", objectId: "m1", atomId: "a3", distanceToPointer: 0 }, "OH").document;
+  const points = (document: ChemDraftDocument) => {
+    const [, corner, oxygen] = moleculeOf(document).atoms as [unknown, Point, Point];
+    const [line] = nativeDrawnBondLines(moleculeOf(document), "b2");
+    const length = Math.hypot(line!.to.x - corner.x, line!.to.y - corner.y);
+    const unit = { x: (line!.to.x - corner.x) / length, y: (line!.to.y - corner.y) / length };
+    const along = (fraction: number, side = 0) => ({ x: corner.x + unit.x * length * fraction - unit.y * side, y: corner.y + unit.y * length * fraction + unit.x * side });
+    const letter = nativeAtomLabelPressBoxes(moleculeOf(document)).labels.find(label => label.atomId === "a3")!.letters[0]!;
+    return {
+      "the corner's own part of the stub": { at: along(0.15), expected: "atom m1:a2" },
+      "the far half of the stub": { at: along(0.85), expected: "bond m1:b2" },
+      "the label's letters": { at: { x: letter.x + letter.width / 2, y: letter.y + letter.height / 2 }, expected: "atom m1:a3" },
+      "blank paper off the stroke": { at: along(0.85, 9), expected: "none" },
+      oxygen
+    };
+  };
+
+  /** The element the browser named, by what the resolver reads off it (the window draws the catchers again between the move and the
+   * press, so the element itself is a new one). */
+  const describeSurface = (surface: unknown) => {
+    const element = surface instanceof Element ? surface : undefined, catcher = element?.closest("[data-hit-target]");
+    return `${element?.tagName} ${catcher?.getAttribute("data-hit-target")} ${catcher?.getAttribute("data-atom-id") ?? catcher?.getAttribute("data-bond-id")}`;
+  };
+
+  describe.each([1, 2, 3, 4])("at %s00 %", zoom => {
+    describe.each(["tool.select", "tool.lasso", "tool.art.directEdit", "tool.eraser"])("%s", tool => {
+      it("lights what a press there takes, from one resolver call with the same inputs", async () => {
+        const document = drawing(), { oxygen: _oxygen, ...named } = points(document);
+        const window = new MountedWindow();
+        try {
+          await window.mount(document, tool, { zoom, zoomAbout: { x: 305, y: 295 } });
+          for (const [name, { at, expected }] of Object.entries(named)) {
+            counted.inputs.length = 0;
+            await window.hover(at);
+            const lit = window.readHover(), hovered = counted.inputs.at(-1)!;
+            counted.inputs.length = 0;
+            const { press } = await window.press(at);
+            // The press's own resolution: the first one at the point (a later one, at the release, is of the drawing the press
+            // changed: the eraser has taken the part by then, and the release goes to the page).
+            const [first] = counted.inputs.filter(input => input.tool === hovered.tool && input.point.x === hovered.point.x && input.point.y === hovered.point.y);
+            expect(lit, `${name}: what lights`).toBe(expected);
+            expect(press, `${name}: what a press takes`).toBe(lit);
+            // Hover and press asked the one resolver, for the same point, at the same zoom, on the same catcher.
+            expect(first, `${name}: the press asked the resolver`).toBeDefined();
+            expect(first!.scale, name).toBe(zoom);
+            expect(describeSurface(first!.surface), name).toBe(describeSurface(hovered.surface));
+            expect(first!.result, name).toEqual(hovered.result);
+          }
+        } finally {
+          await window.unmount();
+        }
+      }, 60_000);
+    });
+  });
 });
 
 describe("the eraser", () => {

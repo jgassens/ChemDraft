@@ -63,6 +63,15 @@ nothing), and "shrink a large label on a short bond" on `large-label-stub` ("bla
 (a C-C-O-C chain at label font size 20, the carbons bare corners), is also in the full grid, where the middle of each painted
 stub of a bond between a bare corner and the large label is the bond's for the four selection tools.
 
+**Zoomed cases.** An after-change case may set `zoom` (2, 3 or 4; the grid itself is recorded at zoom 1 only). The window is mounted, then
+zoomed with the app's own zoom commands, the page's bounding box following the camera about a page point (`MountedWindow.mount(...,
+{ zoom, zoomAbout })`), every event carries the client point of the page point, the bond catchers are `1 / zoom` as wide in page units
+(they are non-scaling 20 px strokes), and FRESH asks the resolver at the camera's scale. Only molecules are modelled at a zoom, so a zoomed
+case leaves out the tools whose press adds an electron mark or an electron-pushing arrow (`tool.plus`, `tool.mechanismArrow`). Two cases
+are zoomed, both at 300 %: "relabel a short bond's end to OH at 300%" (the drawing `short-label-bond`, which only the after-change run
+edits: a bare C-C-C zigzag whose last carbon becomes a normal-size OH) and "shrink a large label on a short bond at 300%" (the
+`large-label-stub` case again).
+
 ## How the answers are judged
 
 `outcomes.ts` holds the rules; each is a pure function of one record.

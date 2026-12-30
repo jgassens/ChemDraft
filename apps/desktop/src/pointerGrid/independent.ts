@@ -41,7 +41,7 @@ export function independentCopy(document: ChemDraftDocument, suffix = `~copy${++
 }
 
 /** The plan model of a document, planned on an independent copy and named with the drawing's own ids. */
-export function independentPlanModel(document: ChemDraftDocument, options: { ringCatchersLive?: boolean } = {}): PlanModel {
+export function independentPlanModel(document: ChemDraftDocument, options: { ringCatchersLive?: boolean; scale?: number } = {}): PlanModel {
   const copy = independentCopy(document, PLAN_SUFFIX);
   let model: PlanModel;
   try {

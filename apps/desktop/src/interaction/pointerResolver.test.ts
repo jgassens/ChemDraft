@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
+import { atomLabelAtPoint, distanceToSegment, nativeAtomLabelPressBoxes, nativeDrawnBondLines } from "@chemdraft/layout-engine";
 import { describe, expect, it } from "vitest";
 
 import { commitNativeAtomLabelTarget, moveNativeMoleculeParts } from "../documentWorkflow";
-import { benzeneChain, exposedBond, largeLabelStub, metalLigand, objectOverMolecule, subscriptLabels } from "../pointerGrid/drawings";
+import { benzeneChain, exposedBond, largeLabelStub, metalLigand, objectOverMolecule, shortLabelBond, subscriptLabels } from "../pointerGrid/drawings";
 import { clientToPage, type CameraTransform } from "./camera";
 import {
   POINTER_PRIORITIES, pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer,
@@ -297,6 +298,66 @@ describe("the painted stub of a short bond between a bare corner and a large lab
       const drawing = stub();
       const labelled = commitNativeAtomLabelTarget(drawing, { kind: "atom", objectId: "m1", atomId: "a2", distanceToPointer: 0 }, "CH2").document;
       expect(named(at(labelled, stubMiddle.x, stubMiddle.y, { tool, surface: page() }))).not.toBe("bond b2");
+    });
+  });
+});
+
+describe("the painted stub of a short bond to a normal-size OH, at every zoom", () => {
+  const page = () => document.createElement("div");
+  // C-C-C at the app's bond length, the last carbon an OH, the whole drawing turned about its middle carbon by `angle`: the
+  // label's box leaves the C-O bond (b2) only a stub, inside the bare middle carbon's round target (radius 8 page units, at
+  // every zoom), while the bond's reach is 8 screen pixels (`bondHitRadiusForScale`).
+  const drawn = (angle: number): ChemDraftDocument => {
+    const base = commitNativeAtomLabelTarget(shortLabelBond.build(), { kind: "atom", objectId: "m1", atomId: "a3", distanceToPointer: 0 }, "OH").document;
+    const turn = (x: number, y: number) => {
+      const [c, s] = [Math.cos(angle * Math.PI / 180), Math.sin(angle * Math.PI / 180)], pivot = moleculeOf(base).atoms[1]!;
+      return { x: pivot.x + (x - pivot.x) * c - (y - pivot.y) * s, y: pivot.y + (x - pivot.x) * s + (y - pivot.y) * c };
+    };
+    return { ...base, pages: [{ ...base.pages[0]!, objects: base.pages[0]!.objects.map(object => object.type !== "molecule" ? object
+      : { ...object, atoms: object.atoms.map(atom => ({ ...atom, ...turn(atom.x, atom.y) })) }) }] };
+  };
+  const angles = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330];
+
+  describe.each([1, 2, 3, 4])("at %s00 %", scale => {
+    describe.each(families)("%s", tool => {
+      it("hits the bond on every painted point of the stub outside the corner's circle and the label's box, and not blank paper off it", () => {
+        let measured = 0;
+        for (const angle of angles) {
+          const drawing = drawn(angle), molecule = moleculeOf(drawing), [, corner, oxygen] = molecule.atoms as [unknown, { x: number; y: number }, { x: number; y: number }];
+          const boxes = nativeAtomLabelPressBoxes(molecule), lines = nativeDrawnBondLines(molecule, "b2");
+          const along = (p: { x: number; y: number }) => (p.x - corner.x) * (oxygen.x - corner.x) / Math.hypot(oxygen.x - corner.x, oxygen.y - corner.y) + (p.y - corner.y) * (oxygen.y - corner.y) / Math.hypot(oxygen.x - corner.x, oxygen.y - corner.y);
+          const end = Math.max(...lines.flatMap(({ from, to }) => [along(from), along(to)]));
+          for (const { from, to } of lines) {
+            // Not the very end of the line, which is on no ink (its butt cap ends there).
+            for (let step = 0; step <= 19; step++) {
+              const point = { x: from.x + (to.x - from.x) * step / 20, y: from.y + (to.y - from.y) * step / 20 };
+              if (atomLabelAtPoint(boxes, point) || along(point) < end / 2 + 1e-3 || along(point) > end + 1e-6) continue;
+              measured += 1;
+              for (const surface of [page(), undefined]) {
+                expect(named(at(drawing, point.x, point.y, { tool, scale, ...(surface ? { surface } : {}) })), `${angle} deg, (${point.x}, ${point.y})`).toBe("bond b2");
+              }
+            }
+          }
+          // Blank paper off the stroke: 10 px beside the middle of the stub, outside both circles and the box.
+          const middle = { x: (corner.x + oxygen.x) / 2, y: (corner.y + oxygen.y) / 2 };
+          const length = Math.hypot(oxygen.x - corner.x, oxygen.y - corner.y), normal = { x: -(oxygen.y - corner.y) / length, y: (oxygen.x - corner.x) / length };
+          for (const side of [10, -10]) {
+            const blank = { x: middle.x + normal.x * side, y: middle.y + normal.y * side };
+            const clear = Math.hypot(blank.x - corner.x, blank.y - corner.y) > 8.5 && Math.hypot(blank.x - oxygen.x, blank.y - oxygen.y) > 8.5 &&
+              !atomLabelAtPoint(boxes, blank) && lines.every(line => distanceToSegment(blank, line.from, line.to) > 8 / scale + 1);
+            if (clear) expect(named(at(drawing, blank.x, blank.y, { tool, scale, surface: page() })), `${angle} deg blank`).toBe("blank");
+          }
+        }
+        expect(measured).toBeGreaterThan(angles.length * 3);
+      });
+
+      it("gives the label's box to the label's atom", () => {
+        for (const angle of angles) {
+          const drawing = drawn(angle), letter = nativeAtomLabelPressBoxes(moleculeOf(drawing)).labels.find(label => label.atomId === "a3")!.letters[0]!;
+          const point = { x: letter.x + letter.width / 2, y: letter.y + letter.height / 2 };
+          expect(named(at(drawing, point.x, point.y, { tool, scale, surface: page() })), `${angle} deg`).toMatch(/^(atom|label) a3$/);
+        }
+      });
     });
   });
 });

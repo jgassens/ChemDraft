@@ -33,6 +33,10 @@ export interface AfterChangeCase {
   drawing: string;
   label: string;
   edit(document: ChemDraftDocument): ChemDraftDocument;
+  /** The camera's zoom while the case runs: 1 (the default), or 2, 3 or 4 for a drawing of molecules only. The pointer then
+   * stays still on the page point of each point of interest, the window reports the client point of it, and the bond
+   * catchers are `1 / zoom` as wide in page units (harness.ts). */
+  zoom?: number;
   /** Points of interest, from the picture before and after the edit. Both pictures are `View`s: independent copies of the
    * documents with ids of their own, so that nothing the point finders ask layout-engine for is kept under an id the
    * mounted window also uses; the case names parts by the drawing's own ids and the view translates. */
@@ -68,6 +72,10 @@ type InkKind = "label-run" | "digit" | "sign" | "bond" | "atom" | "blank";
 /** One tool per way of finding what was pressed: the kept hover (charge, atom label, electron-pushing arrow), the kept
  * template hover (benzene), the page's own lookup (bond) and the pressed object's (select, eraser). */
 export const AFTER_CHANGE_TOOLS = ["tool.select", "tool.bond", "tool.eraser", "tool.benzene", "tool.plus", "tool.atom", "tool.mechanismArrow"] as const;
+
+/** The tools a zoomed case leaves out: what a press with them adds (an electron mark, an electron-pushing arrow) is not
+ * modelled at a zoom (planParts.ts models molecules only there), and the harness fails rather than answer without it. */
+const ZOOM_LEFT_OUT_TOOLS: readonly string[] = ["tool.plus", "tool.mechanismArrow"];
 
 const r2 = (value: number) => Math.round(value * 100) / 100;
 const at = (name: string, point: Point, before: InkKind, after: InkKind, takesNothing = false): AfterChangePoint =>
@@ -144,6 +152,24 @@ function besideBondPiece(view: View, objectId: string, bondId: string, distance:
   const length = Math.hypot(piece.b.x - piece.a.x, piece.b.y - piece.a.y);
   return { x: (piece.a.x + piece.b.x) / 2 - ((piece.b.y - piece.a.y) / length) * distance,
     y: (piece.a.y + piece.b.y) / 2 + ((piece.b.x - piece.a.x) / length) * distance };
+}
+
+/** The painted piece of a bond that is drawn from `corner` outward (the stub a label leaves), as the two ends on the page and
+ * the unit direction away from `corner`. */
+function stubFrom(view: View, objectId: string, bondId: string, cornerId: string) {
+  const corner = atomCentre(view, objectId, cornerId);
+  const pieces = bondHitSegments(view.document).filter(segment => segment.objectId === view.id(objectId) && segment.bondId === bondId);
+  if (!pieces.length) throw new Error(`pointer-grid after-change: bond ${objectId}:${bondId} is not drawn`);
+  const ends = pieces.flatMap(piece => [piece.a, piece.b]);
+  const far = ends.sort((a, b) => Math.hypot(b.x - corner.x, b.y - corner.y) - Math.hypot(a.x - corner.x, a.y - corner.y))[0]!;
+  const length = Math.hypot(far.x - corner.x, far.y - corner.y);
+  return { corner, length, unit: { x: (far.x - corner.x) / length, y: (far.y - corner.y) / length } };
+}
+
+/** The point `fraction` of the way along the painted stub from `cornerId`, and `side` px off its line (perpendicular). */
+function alongStub(view: View, objectId: string, bondId: string, cornerId: string, fraction: number, side = 0): Point {
+  const { corner, length, unit } = stubFrom(view, objectId, bondId, cornerId);
+  return { x: corner.x + unit.x * length * fraction - unit.y * side, y: corner.y + unit.y * length * fraction + unit.x * side };
 }
 
 /** The molecule's atom label font size, set to `size`. */
@@ -237,6 +263,35 @@ export const AFTER_CHANGE_CASES: readonly AfterChangeCase[] = [
       at("blank off the stub", besideBondPiece(before, "m1", "b2", 12), "blank", "blank", true)
     ]
   },
+  // The zoomed cases: the same stub of a short bond to a label, with the camera at 300 %. A bare corner's round target is
+  // 8 page units at every zoom while a bond's reach is 8 screen pixels, so the stub is the bond's from its middle on and the
+  // corner keeps the nearer half; the label's box is the label's atom's; blank paper off the stroke takes nothing.
+  {
+    name: "relabel a short bond's end to OH at 300%",
+    drawing: "short-label-bond",
+    label: "Edit Label",
+    zoom: 3,
+    edit: document => relabel(document, "m1", "a3", "OH"),
+    points: (_before, after) => [
+      at("stub near the corner", alongStub(after, "m1", "b2", "a2", 0.2), "bond", "bond"),
+      at("stub past the middle", alongStub(after, "m1", "b2", "a2", 0.8), "bond", "bond"),
+      at("label letters", runCentre(after, "m1", "a3", "label-run"), "bond", "label-run"),
+      at("blank off the stub", alongStub(after, "m1", "b2", "a2", 0.8, 9), "blank", "blank", true)
+    ]
+  },
+  {
+    name: "shrink a large label on a short bond at 300%",
+    drawing: "large-label-stub",
+    label: "Label Size",
+    zoom: 3,
+    edit: document => withLabelFontSize(document, "m1", 12),
+    points: (before, after) => [
+      at("stub middle", bondVisible(before, "m1", "b2"), "bond", "bond"),
+      at("stub middle after", bondVisible(after, "m1", "b2"), "bond", "bond"),
+      inkChange("old label letters, now bond", before, after, "label-run", "bond"),
+      at("blank off the stub", besideBondPiece(before, "m1", "b2", 12), "blank", "blank", true)
+    ]
+  },
   {
     name: "move one molecule",
     drawing: "close-molecules",
@@ -313,8 +368,11 @@ export async function recordAfterChange(testCase: AfterChangeCase, tools: readon
   const window = new MountedWindow();
   // Setting up is inside the `try`: a window that fails to mount part way is still unmounted.
   try {
-    await window.mount(original, "tool.select");
-    for (const tool of tools) {
+    const zoom = testCase.zoom ?? 1;
+    // A zoom about the middle of the points of interest keeps them on the canvas.
+    const zoomAbout = { x: points.reduce((sum, point) => sum + point.x, 0) / points.length, y: points.reduce((sum, point) => sum + point.y, 0) / points.length };
+    await window.mount(original, "tool.select", { zoom, zoomAbout });
+    for (const tool of tools.filter(candidate => zoom === 1 || !ZOOM_LEFT_OUT_TOOLS.includes(candidate))) {
       for (const point of points) {
         for (const stage of ["edit", "undo", "redo"] as Stage[]) {
           const remounted = window.remounts;

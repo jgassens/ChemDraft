@@ -8,7 +8,9 @@
  * n-th of its kind within its molecule's wrapper, as the DOM keeps the plan's order) and dispatches there with the
  * point's client coordinates. Pointer capture, which jsdom lacks too, is kept as a browser keeps it: while an element
  * holds the pointer, its moves and its release go to that element. The page is mapped 1:1 to client pixels (its
- * bounding box is pinned to 0,0 792x612 at zoom 1), so page points and client points are the same numbers.
+ * bounding box is pinned to 0,0 792x612 at zoom 1), so page points and client points are the same numbers. A window mounted
+ * zoomed (`mount(..., { zoom })`: 2, 3 or 4, molecules only) pins the box to the camera's zoom about a page point instead, and
+ * every event carries the client point of the page point (`clientOf`); the bond catchers are `1 / zoom` as wide in page units.
  *
  * HOVER is read from the rendered DOM: the `data-delete-hover-*` attributes the canvas draws its hover highlight from
  * (`DocumentObjectView`, fed by `highlightedNativeTarget`). PRESS is read from what the press did: the document change
@@ -210,13 +212,19 @@ export class MountedWindow {
   private planCache = new WeakMap<ChemDraftDocument, Map<boolean, PlanModel>>();
   private freshCopies = new WeakMap<ChemDraftDocument, IndependentCopy>();
   private ringInspector = false;
+  /** The camera's zoom (1 unless the window was mounted zoomed) and the page point it is anchored on: the page's bounding box is
+   * `anchor * (1 - zoom)` plus the page's size times `zoom`, so the anchor stays where it was (a zoom about the pointer). */
+  zoom = 1;
+  private zoomAbout: Point = { x: 0, y: 0 };
   /** How often the window had to be mounted again to get the drawing back. */
   remounts = 0;
 
-  async mount(document: ChemDraftDocument, tool: string, options: { ringInspector?: boolean } = {}) {
+  async mount(document: ChemDraftDocument, tool: string, options: { ringInspector?: boolean; zoom?: number; zoomAbout?: Point } = {}) {
     this.original = document;
     this.tool = tool;
     this.ringInspector = options.ringInspector ?? false;
+    this.zoom = options.zoom ?? 1;
+    this.zoomAbout = options.zoomAbout ?? { x: 0, y: 0 };
     resetCaptures();
     this.container = globalThis.document.createElement("div");
     globalThis.document.body.append(this.container);
@@ -235,6 +243,7 @@ export class MountedWindow {
     }
     const scale = (this.snapshot().viewport as { scale?: number }).scale;
     if (scale !== 1) throw new Error(`pointer-grid: expected zoom 1, got ${String(scale)}`);
+    if (this.zoom !== 1) await this.zoomTo(this.zoom);
     // Tells `shownElementAt` when the page has been drawn again since an event began.
     this.redraws = new MutationObserver(() => { this.redrawn = true; });
     this.mountedIds = new Set(this.document().pages[0]!.objects.map((object) => object.id));
@@ -256,6 +265,30 @@ export class MountedWindow {
     delete window.__CHEMDRAFT_AGENT__;
   }
 
+  /** The camera at `zoom` (the document zoom steps are 100, 200, 300 and 400 percent), the page's box following it. */
+  private async zoomTo(zoom: number) {
+    const scale = () => (this.snapshot().viewport as { scale: number }).scale;
+    this.page().getBoundingClientRect = () => {
+      const s = scale(), left = this.zoomAbout.x * (1 - s), top = this.zoomAbout.y * (1 - s);
+      return { x: left, y: top, left, top, width: PAGE_RECT.width * s, height: PAGE_RECT.height * s, right: left + PAGE_RECT.width * s,
+        bottom: top + PAGE_RECT.height * s, toJSON: () => ({}) } as DOMRect;
+    };
+    // Presets to 200 or 400 %, the step command in between (a 300 % step follows the 200 % one).
+    await this.command(zoom === 3 ? "view.zoomPercent.200" : `view.zoomPercent.${Math.round(zoom * 100)}`);
+    if (zoom === 3) await this.command("view.zoomIn");
+    if (Math.abs(scale() - zoom) > 1e-9) throw new Error(`pointer-grid: wanted zoom ${zoom}, the window is at ${scale()}`);
+  }
+
+  /** A page point as the client point the browser reports for it at the camera's zoom (the page's box is `zoomAbout`-anchored). */
+  clientOf(point: Point): Point {
+    return { x: this.zoomAbout.x * (1 - this.zoom) + point.x * this.zoom, y: this.zoomAbout.y * (1 - this.zoom) + point.y * this.zoom };
+  }
+
+  /** The page point of a client point (the inverse of `clientOf`). */
+  pageOf(client: Point): Point {
+    return { x: (client.x - this.zoomAbout.x * (1 - this.zoom)) / this.zoom, y: (client.y - this.zoomAbout.y * (1 - this.zoom)) / this.zoom };
+  }
+
   async remount() {
     this.remounts += 1;
     await this.renew();
@@ -264,7 +297,7 @@ export class MountedWindow {
   /** A new window on the drawing as it was first mounted (a restore that needs one is counted: `remount`). */
   async renew() {
     await this.unmount();
-    await this.mount(this.original, this.tool, { ringInspector: this.ringInspector });
+    await this.mount(this.original, this.tool, { ringInspector: this.ringInspector, zoom: this.zoom, zoomAbout: this.zoomAbout });
   }
 
   snapshot() {
@@ -347,7 +380,7 @@ export class MountedWindow {
   }
 
   private buildModel(document: ChemDraftDocument, ringsLive: boolean): PlanModel {
-    const model = independentPlanModel(document, { ringCatchersLive: ringsLive });
+    const model = independentPlanModel(document, { ringCatchersLive: ringsLive, scale: this.zoom });
     const byRings = this.planCache.get(document) ?? new Map<boolean, PlanModel>();
     this.planCache.set(document, byRings.set(ringsLive, model));
     return model;
@@ -414,7 +447,8 @@ export class MountedWindow {
 
   /** What `document.elementFromPoint` answers: the picture the event began on until the page is drawn again, then the
    * document's own. */
-  shownElementAt(point: Point): Element {
+  shownElementAt(client: Point): Element {
+    const point = this.pageOf(client);
     if (!this.shown) throw new Error("pointer-grid: elementFromPoint asked outside an event");
     if (this.redraws?.takeRecords().length) this.redrawn = true;
     const { document, ringsLive } = this.redrawn ? { document: this.document(), ringsLive: this.ringCatchersLive() } : this.shown;
@@ -446,7 +480,7 @@ export class MountedWindow {
   async pointer(type: "pointermove" | "pointerdown" | "pointerup" | "pointercancel", point: Point, target: Element, init: { shiftKey?: boolean; altKey?: boolean } = {}) {
     const buttons = type === "pointerdown" ? 1 : type === "pointermove" && this.held ? 1 : 0;
     const event = new MouseEvent(type, {
-      bubbles: true, cancelable: true, button: 0, buttons, clientX: point.x, clientY: point.y, detail: 1,
+      bubbles: true, cancelable: true, button: 0, buttons, clientX: this.clientOf(point).x, clientY: this.clientOf(point).y, detail: 1,
       shiftKey: init.shiftKey ?? false, altKey: init.altKey ?? false
     });
     this.noteShown();
@@ -541,21 +575,21 @@ export class MountedWindow {
     if (!copy) this.freshCopies.set(document, copy = independentCopy(document));
     const selectionFamily = pointerToolFamily(this.tool);
     if (selectionFamily) {
-      const resolved = resolvePointer({ document: copy.document, point, scale: 1, tool: selectionFamily, surface: standIn(eventTarget, copy) });
+      const resolved = resolvePointer({ document: copy.document, point, scale: this.zoom, tool: selectionFamily, surface: standIn(eventTarget, copy) });
       return copy.original(targetName(pointerPart(resolved)));
     }
     const owner = this.foreground(eventTarget);
     const grabArea = owner?.type === "electron-mark" &&
       eventTarget.closest("[data-electron-mark-hit-target]")?.getAttribute("data-electron-mark-hit-target") === owner.id;
     const hinted = standIn(eventTarget, copy);
-    const tolerance = hitToleranceForScale(1);
+    const tolerance = hitToleranceForScale(this.zoom);
     const family = toolFamily(this.tool);
     const targetAtPoint = () => family.template
       ? nativeMoleculeTemplateHoverTarget(copy.document, point, tolerance)
       : nativeMoleculeCanvasHoverTarget(copy.document, point, hinted, tolerance);
     const target = owner ? undefined : targetAtPoint();
     const labelPress = family.drawsFromAtom && (!owner || grabArea)
-      ? nativeLabelPressTarget(copy.document.pages[0]!, point, owner ? targetAtPoint() : target, STORED_MODEL_HIT_SCREEN_PX)
+      ? nativeLabelPressTarget(copy.document.pages[0]!, point, owner ? targetAtPoint() : target, STORED_MODEL_HIT_SCREEN_PX / this.zoom)
       : undefined;
     return copy.original(targetName(labelPress ?? target));
   }
