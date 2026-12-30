@@ -1207,7 +1207,7 @@ import {
 import { useWorkshop3dPanel } from "./documentWindow/workshop3d/useWorkshop3dPanel";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
-import { DemoPaletteTitle } from "./webDemo/DemoPaletteTitle";
+import { WebPaletteTitle } from "./WebPaletteTitle";
 import { openWebDemoIssuePage, webDemoAboutText, webDemoKeptDialogWords, webDemoSaveStatus, webDemoStamp, WEB_DEMO_COPY_STATUS } from "./webDemo/text";
 import { webDemoAsksAfterDownload } from "./webDemo/closeAfterDownload";
 import { webDemoMenuBarInvoke } from "./webDemo/menuBarPaste";
@@ -26423,12 +26423,10 @@ export function MainWindow({
                   onPointerUp={stopWebPaletteDrag}
                   onPointerCancel={stopWebPaletteDrag}
                 >
-                  {WEB_DEMO
-                    ? <DemoPaletteTitle
-                        label={paletteTitle}
-                        onClose={toolset.id === DEFAULT_TOOLSET_ID ? undefined : () => void toggleToolset(toolset.id)}
-                      />
-                    : <span className="palette-title-label" title={paletteTitle}>{paletteTitle}</span>}
+                  <WebPaletteTitle
+                    label={paletteTitle}
+                    onClose={toolset.id === DEFAULT_TOOLSET_ID ? undefined : () => void toggleToolset(toolset.id)}
+                  />
                 </div>
                 {customizingThis ? (
                   <ToolbarCustomizeController

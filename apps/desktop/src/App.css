@@ -9900,3 +9900,40 @@ body.file-warnings-window {
 .workshop3d-panel button:focus-visible, .workshop3d-native-shell button:focus-visible,
 .workshop3d-panel select:focus-visible, .workshop3d-native-shell select:focus-visible,
 .workshop3d-panel input:focus-visible, .workshop3d-native-shell input:focus-visible { outline: 2px solid var(--cd-accent); outline-offset: 1px; }
+
+/* The close button at the right end of a panel's title bar (WebPaletteTitle.tsx). Main has none. The red is the
+   Windows close convention, the same as the app's own close control there. The title leaves room for it. */
+.web-floating-palette > .palette-title:has(> .web-palette-close) {
+  padding-right: 22px;
+}
+
+.web-floating-palette > .palette-title .web-palette-close {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--cd-text-primary, #20242a);
+  cursor: default;
+}
+
+.web-floating-palette > .palette-title .web-palette-close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
+.web-floating-palette > .palette-title .web-palette-close:active {
+  background: rgb(196 43 28 / 85%);
+  color: rgb(255 255 255 / 85%);
+}
+
+.web-floating-palette > .palette-title .web-palette-close:focus-visible {
+  outline: 2px solid var(--cd-text-primary, #20242a);
+  outline-offset: -2px;
+  box-shadow: none;
+}
