@@ -1,6 +1,7 @@
 // Synthetic fixtures only: CDXML built here, native documents built here, and a fake decoder checkout.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -18,15 +19,17 @@ import { fileRecord } from "./report";
 import { signOpeningDecisions } from "../../packages/document-workflow-core/src/signOpeningRule";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const tsxLoader = createRequire(join(repo, "package.json")).resolve("tsx");
 const MARKER = "Zq7SecretMarkerXv4";
 const LONG = 180_000;
 
 type Run = { code: number | null; stdout: string; stderr: string };
 
-function cli(args: string[], env: Record<string, string> = {}): Promise<Run> {
+function cli(args: string[], env: Record<string, string> = {}, cwd = repo): Promise<Run> {
   return new Promise((done, failed) => {
-    const child = spawn(process.execPath, ["--import", "tsx", join("tools", "sign-opening-report", "cli.ts"), ...args], {
-      cwd: repo, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: { ...process.env, ...env }
+    const child = spawn(process.execPath, ["--import", cwd === repo ? "tsx" : tsxLoader,
+      join(repo, "tools", "sign-opening-report", "cli.ts"), ...args], {
+      cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: { ...process.env, ...env }
     });
     let stdout = "", stderr = "";
     child.stdout.on("data", chunk => { stdout += chunk; });
@@ -419,14 +422,26 @@ describe("private output, paths and collections", () => {
   it("reports on native .chemdraft files through collect, as the README says", async () => {
     const readme = await readFile(join(repo, "tools", "sign-opening-report", "README.md"), "utf8");
     expect(readme).toContain("To report on native `.chemdraft` files or on CDXML that ChemDraft wrote");
-    const { list } = await inputs("native", { "a.chemdraft": emptyDrawing() });
+    const native = createEmptyDocument({ pageId: "p", now: new Date("2026-01-01T00:00:00.000Z") });
+    native.pages[0]!.objects = [{
+      id: "m", type: "molecule", x: 100, y: 100, width: 0, height: 0, rotation: 0, style: {},
+      structureFormat: "unknown", structure: "", atoms: [{ id: "n", element: "N", x: 100, y: 100, formalCharge: 1, markCharge: 1 }],
+      bonds: [], superatoms: [], rGroups: []
+    }, {
+      id: "s", type: "electron-mark", markKind: "charge", charge: 1,
+      x: 106, y: 96, width: 8, height: 8, rotation: 0, style: {}, anchor: { kind: "point", point: { x: 110, y: 100 } }
+    }];
+    const { list } = await inputs("native", { "a.chemdraft": serializeDocument(native) });
     const out = join(root, "native-out");
     const collected = await cli(["collect", "--list", list, "--out", out, "--decoder-root", repo]);
     expect(collected.code).toBe(0);
     expect(JSON.parse(collected.stdout).files).toMatchObject({ collected: 1, failed: 0 });
     const reported = await cli(["report", "--out", out]);
     expect(reported.code).toBe(0);
-    expect(JSON.parse(reported.stdout).files).toEqual({ read: 1, failed: 0 });
+    const summary = JSON.parse(reported.stdout);
+    expect(summary.files).toEqual({ read: 1, failed: 0 });
+    expect(summary.all.signs.A.ADOPTED).toBe(1);
+    expect(Object.values(summary.all.signs.A).reduce((sum: number, count) => sum + Number(count), 0)).toBe(1);
     expectNoMarker(collected, reported);
   }, LONG);
 
@@ -456,6 +471,16 @@ describe("private output, paths and collections", () => {
     expect(JSON.parse(run.stdout).files).toEqual({ read: 1, failed: 1 });
     const lines = (await readFile(join(out, "private", "signs.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
     expect(lines.map(line => line.id)).toEqual(["aaaaaaaaaaaa", "cccccccccccc"]);
+  }, LONG);
+
+  it("report refuses to run outside this checkout's repository root before reading a collection", async () => {
+    const out = await collection("outside-root", { aaaaaaaaaaaa: emptyDrawing() });
+    const run = await cli(["report", "--out", out], {}, root);
+    expect(run.code).toBe(2);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toBe("sign-opening-report: report must run from this checkout's repository root.\n");
+    expect(await readdir(join(out, "private"))).not.toContain("signs.jsonl");
+    expectNoMarker(run);
   }, LONG);
 
   it("report fails loudly on a missing collection, a stray .chemdraft name, or nothing to read", async () => {

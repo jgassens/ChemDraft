@@ -524,6 +524,16 @@ describe("rule 5: uncovered shares", () => {
       ]);
     });
 
+  it("a label showing the whole NH3+ charge leaves a loose + unresolved and draws nothing", () => {
+    const page = pageOf([
+      molecule("m", [atom("n", 100, 100, { element: "NH3+", formalCharge: 1, markCharge: 1 })]),
+      sign("loose", 112, 100, { charge: 1 })
+    ]);
+    const result = signOpeningDecisions(page);
+    expect(signOf(result, "loose")).toMatchObject({ status: "unresolved", reason: "NO-TAKER", takers: [] });
+    expect(actionsOf(result, "m", "n")).toEqual([{ action: "LABEL-SHOWS-CHARGE", charge: 1, radicals: undefined }]);
+  });
+
   it("letters of the opposite sign to the uncovered share reduce nothing", () => {
     // The letters show -, the whole charge is +1: not the letters' to own, and a - cancels no +.
     const page = pageOf([molecule("m", [atom("x", 100, 100, { element: "X-", formalCharge: 1, markCharge: 1 })])]);

@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import { ChemDraftDocumentSchema as Released111DocumentSchema } from "../src/__fixtures__/v1.1.1/schemas";
+import { createEmptyDocument, parseDocument, readDocument, serializeDocument } from "../src/document";
+import {
+  minimumAppVersionForDocument,
+  NativeDocumentFeatureVersions,
+  nativeSchemaInventory
+} from "../src/documentFeatures";
+import { ChemDraftDocumentSchema } from "../src/schemas";
+
+const association = 'value:pages.*.objects.*[type=electron-mark].atomAssociation="unresolved"';
+const share = "field:pages.*.objects.*[type=molecule].atoms.*.markShareUncovered";
+
+function documentWith(objects: unknown[]) {
+  const empty = createEmptyDocument({ pageId: "p", now: "2026-12-30T00:00:00.000Z" });
+  return parseDocument({ ...empty, pages: [{ ...empty.pages[0]!, objects }] });
+}
+
+const molecule = (markShareUncovered: unknown) => ({
+  id: "m", type: "molecule", x: 100, y: 100, width: 0, height: 0, rotation: 0, style: {},
+  structureFormat: "unknown", structure: "", atoms: [{
+    id: "n", element: "N", x: 100, y: 100, formalCharge: 1, markShareUncovered
+  }], bonds: [], superatoms: [], rGroups: []
+});
+const mark = {
+  id: "sign", type: "electron-mark", markKind: "charge", charge: 1,
+  x: 96, y: 86, width: 8, height: 8, rotation: 0, style: {},
+  anchor: { kind: "point", point: { x: 100, y: 90 } }, atomAssociation: "unresolved"
+};
+
+describe("1.2.7 opening electron-mark features", () => {
+  it("registers unresolved ownership and every uncovered-share field as non-ignorable chemistry records", () => {
+    for (const token of [association, share, `${share}.charge`, `${share}.radicals`]) {
+      expect(NativeDocumentFeatureVersions[token], token).toEqual({ introducedIn: "1.2.7", kind: "feature", ignorable: false });
+    }
+  });
+
+  it.each([
+    ["unresolved", [mark]],
+    ["uncovered charge", [molecule({ charge: 1 })]],
+    ["uncovered radicals", [molecule({ radicals: 1 })]],
+    ["an empty share record", [molecule({})]]
+  ])("raises the minimum reader to 1.2.7 for %s", (_name, objects) => {
+    const document = documentWith(objects);
+    expect(minimumAppVersionForDocument(document)).toBe("1.2.7");
+    const saved = JSON.parse(serializeDocument(document));
+    expect(saved).toMatchObject({ formatVersion: "1.2.0", minAppVersion: "1.2.7" });
+    expect(saved).not.toHaveProperty("ignorableFields");
+    expect(readDocument(saved).document).toEqual(saved);
+    expect(Released111DocumentSchema.safeParse(saved).success).toBe(false);
+  });
+
+  it("keeps the feature inventory exact against the released schema", () => {
+    const released = nativeSchemaInventory(Released111DocumentSchema);
+    const additions = [...nativeSchemaInventory(ChemDraftDocumentSchema)].filter(token => !released.has(token)).sort();
+    expect(additions).toEqual(Object.entries(NativeDocumentFeatureVersions)
+      .filter(([, feature]) => feature.schemaTracked !== false).map(([token]) => token).sort());
+  });
+
+  it.each([
+    "pages.*.objects.*[type=electron-mark].atomAssociation",
+    "pages.*.objects.*[type=molecule].atoms.*.markShareUncovered",
+    "pages.*.objects.*[type=molecule].atoms.*.markShareUncovered.charge",
+    "pages.*.objects.*[type=molecule].atoms.*.markShareUncovered.radicals"
+  ])("refuses to declare the opening record ignorable: %s", pattern => {
+    expect(() => readDocument({ ...createEmptyDocument(), formatVersion: "1.3.0", ignorableFields: [pattern] }))
+      .toThrow(/known field .* cannot be declared ignorable/);
+  });
+});

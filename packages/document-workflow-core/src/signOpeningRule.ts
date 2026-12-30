@@ -1,7 +1,7 @@
-// REPORT-ONLY. The agreed opening rule for charge and radical signs, as one pure function that says what
-// the rule WOULD decide for a page: which atom owns each sign, which signs stay unresolved and why, and
-// what each atom's uncovered share would get. It changes nothing and nothing in the app calls it: it is
-// not exported from the package index and is used only by tools/sign-opening-report and its own tests.
+// The agreed opening rule for charge and radical signs, as one pure function that decides for a page:
+// which atom owns each sign, which signs stay unresolved and why, and what each atom's uncovered share
+// gets. It changes nothing itself. `applySignOpeningDecisions` records those decisions in a document;
+// tools/sign-opening-report reads the same decisions without changing its inputs.
 //
 // The rule, per page (one pass; no cancelling of + against −, no choice by page order, no second try on
 // later candidates, no cascading after an adoption):
@@ -14,7 +14,8 @@
 //    `electronMarkAssociationRadiusPx(molecule)` of its centre, measured to each atom's displayed position
 //    (`transformPointForObject`).
 // 2. TAKERS are the candidates whose OPEN SHARE (`markCharge`/`markRadicals` less the OWNED signs on the
-//    atom) covers the sign's contribution, charge and radicals each judged on its own. An atom whose OWNED
+//    atom) covers the sign's contribution, charge and radicals each judged on its own. An atom whose label
+//    letters already show its whole formal charge offers no charge share. An atom whose OWNED
 //    signs do not fit its saved charge share (they hold more than it, or have the opposite sign) takes no
 //    further charge sign, and one whose OWNED dots exceed `markRadicals` no further dot. ONLY(a) is the
 //    signs whose takers are exactly {a}; MAYBE(a) the signs with a among two or more takers. a is settled
@@ -190,6 +191,12 @@ function labelLetterCharge(atom: MoleculeAtom): number {
   const magnitude = digits === "" ? 1 : Number(digits);
   if (!Number.isInteger(magnitude) || magnitude <= 0) return 0;
   return charge.endsWith("-") ? -magnitude : magnitude;
+}
+
+/** Letters that state the whole formal charge already account for every part of its mark share. */
+function labelShowsWholeFormalCharge(atom: MoleculeAtom): boolean {
+  const letters = labelLetterCharge(atom);
+  return letters !== 0 && letters === atom.formalCharge;
 }
 
 /** Distance from a point to an object's frame, turned with the object. */
@@ -376,7 +383,8 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
   for (const entry of undecided) {
     const { contribution } = entry.decision;
     entry.takers = entry.candidates.filter(live =>
-      covers(open.get(live)!, contribution) && !(contribution.charge !== 0 && chargeMisfit(live)));
+      covers(open.get(live)!, contribution) && !(contribution.charge !== 0 &&
+        (chargeMisfit(live) || labelShowsWholeFormalCharge(live.atom))));
     entry.decision.takers = entry.takers.map(refOf);
     const target = entry.takers.length === 1 ? only : maybe;
     for (const live of entry.takers) target.set(live, [...(target.get(live) ?? []), entry]);
@@ -482,7 +490,7 @@ export function signOpeningDecisions(page: DocumentPage): SignOpeningPageDecisio
         const letters = labelLetterCharge(live.atom);
         // Letters that show exactly the atom's whole charge own it, whatever its sign: nothing is drawn.
         // Otherwise only their charge of the share's sign reduces it; the opposite sign would be cancelling.
-        const shown = letters !== 0 && letters === live.atom.formalCharge
+        const shown = labelShowsWholeFormalCharge(live.atom)
           ? uncovered.charge
           : Math.sign(letters) === Math.sign(uncovered.charge)
             ? Math.sign(letters) * Math.min(Math.abs(letters), Math.abs(uncovered.charge))

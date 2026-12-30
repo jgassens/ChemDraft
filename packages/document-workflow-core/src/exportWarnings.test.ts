@@ -5,6 +5,52 @@ import { moleculeSmiles, nativeSmilesRadicalWarnings } from "./moleculeSmiles";
 import type { ExportWarning } from "@chemdraft/export-engine";
 import { invalidCarbonDocument, invalidCarbonMolecule, invalidCarbonWarning } from "../test/invalidStructureFixtures";
 import { chargeSeparationCases } from "../test/chargeSeparationFixtures";
+import { createEmptyDocument, type ChemDraftDocument, type DocumentObject } from "@chemdraft/chem-core";
+
+describe("unassigned opening signs in export warnings", () => {
+  const warning = {
+    code: "export.unresolved_electron_mark",
+    message: "A charge or radical sign belongs to no atom; the exported chemistry uses the saved charges.",
+    severity: "warning"
+  };
+  const documentWith = (objects: DocumentObject[]): ChemDraftDocument => {
+    const document = createEmptyDocument({ pageId: "p", now: "2026-12-30T00:00:00.000Z" });
+    document.pages[0]!.objects = objects;
+    return document;
+  };
+  const molecule = (markShareUncovered?: { charge?: number; radicals?: number }): DocumentObject => ({
+    id: "m", type: "molecule", x: 100, y: 100, width: 0, height: 0, rotation: 0, style: {},
+    structureFormat: "unknown", structure: "", atoms: [{
+      id: "c", element: "C", x: 100, y: 100, formalCharge: 0,
+      ...(markShareUncovered !== undefined ? { markShareUncovered } : {})
+    }], bonds: [], superatoms: [], rGroups: []
+  });
+  const sign = (atomAssociation?: "explicit" | "unresolved"): DocumentObject => ({
+    id: "s", type: "electron-mark", markKind: "charge", charge: 1,
+    x: 106, y: 96, width: 8, height: 8, rotation: 0, style: {},
+    anchor: { kind: "point", point: { x: 110, y: 100 } },
+    ...(atomAssociation ? { atomAssociation } : {})
+  });
+
+  it("is absent without an unresolved mark or uncovered-share record, including with ordinary signs", () => {
+    expect(nativeDocumentExportWarnings(documentWith([molecule(), sign()]))).toEqual([]);
+    expect(nativeDocumentExportWarnings(documentWith([molecule(), sign("explicit")]))).toEqual([]);
+  });
+
+  it.each([
+    ["an unresolved mark", [molecule(), sign("unresolved")]],
+    ["an uncovered charge", [molecule({ charge: 1 })]],
+    ["an uncovered radical share", [molecule({ radicals: 1 })]]
+  ])("appears for %s", (_name, objects) => {
+    expect(nativeDocumentExportWarnings(documentWith(objects))).toEqual([warning]);
+  });
+
+  it("appears once per document when several pages and records need it", () => {
+    const document = documentWith([molecule({ charge: 1 }), sign("unresolved")]);
+    document.pages.push({ ...document.pages[0]!, id: "p2", objects: [molecule({ radicals: 2 }), sign("unresolved")] });
+    expect(nativeDocumentExportWarnings(document)).toEqual([warning]);
+  });
+});
 
 describe.each([false, true])("invalid structure diagnostics (suppressed=%s)", suppressed => {
   it("retains validation and metadata independently of badge suppression", () => {

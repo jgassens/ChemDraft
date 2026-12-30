@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyDocument, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
-import { electronMarkAtomContribution, nativeElectronMarkAssignments, nativeElectronMarkAtomKey } from "../src/electronMarks";
+import { committedElectronMarkAssignments, electronMarkAtomContribution, nativeElectronMarkAssignments, nativeElectronMarkAtomKey } from "../src/electronMarks";
 
 function fixture() {
   const page = createEmptyDocument().pages[0]!;
@@ -32,6 +32,19 @@ describe("nativeElectronMarkAssignments", () => {
     expect([...result.assignedChargeByAtomKey]).toEqual([[nativeElectronMarkAtomKey(molecule.id, "oxygen"), -1]]);
     expect([...result.assignedRadicalsByAtomKey]).toEqual([[nativeElectronMarkAtomKey(molecule.id, "oxygen"), 1]]);
     expect(page).toEqual(before);
+  });
+
+  it("never counts an opening-unresolved mark, even when it is nearest and could fill the saved share", () => {
+    const { page, molecule, mark } = fixture();
+    molecule.atoms[0]!.formalCharge = -1;
+    molecule.atoms[0]!.markCharge = -1;
+    mark.atomAssociation = "unresolved";
+    for (const assignments of [nativeElectronMarkAssignments(page), committedElectronMarkAssignments(page)]) {
+      expect(assignments.anchorByMarkId.has(mark.id)).toBe(true);
+      expect(assignments.anchorByMarkId.get(mark.id)).toBeUndefined();
+      expect(assignments.assignedChargeByAtomKey.size).toBe(0);
+      expect(assignments.assignedRadicalsByAtomKey.size).toBe(0);
+    }
   });
 
   it.each([false, true])("retains a distant atom anchor only when explicit is %s", explicit => {

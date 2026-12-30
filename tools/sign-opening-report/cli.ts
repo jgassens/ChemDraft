@@ -5,7 +5,9 @@
 //
 // PRIVACY: the inputs are someone's private drawings. Standard output carries counts only, and neither
 // stream ever carries a file name, path, id, element, label, SMILES or coordinate, errors included.
+import { realpathSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { fileURLToPath } from "node:url";
 import { UsageError } from "./output";
 import type { DecoderChoice } from "./protocol";
 
@@ -33,6 +35,15 @@ const diagnosticVariables = ["NODE_DEBUG", "NODE_DEBUG_NATIVE", "TSX_DEBUG"] as 
 const fail = (message: string, code: number): never => {
   process.stderr.write(`sign-opening-report: ${message}\n`);
   process.exit(code);
+};
+
+const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
+const atRepositoryRoot = () => {
+  try {
+    return realpathSync(process.cwd()) === realpathSync(repositoryRoot);
+  } catch {
+    return false;
+  }
 };
 
 /** What may be printed about an error: a fixed message, or an errno-style code, never the error's own text. */
@@ -102,6 +113,7 @@ async function main(argv: string[]): Promise<number> {
     if (!values.out || Object.keys(values).some(name => name !== "out")) {
       return fail(`report takes --out only.\n${usage}`, 2);
     }
+    if (!atRepositoryRoot()) return fail("report must run from this checkout's repository root.", 2);
     const { report } = await import("./report");
     try {
       const { summary, exitCode } = await report(values.out);

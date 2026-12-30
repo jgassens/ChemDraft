@@ -2,8 +2,8 @@
 
 A report tool that changes nothing. It answers one question: if ChemDraft decided once, when a file is
 opened, which atom owns each charge or radical sign (the agreed opening rule, implemented in
-`packages/document-workflow-core/src/signOpeningRule.ts`), what would that do to real files? Nothing in
-`apps/` or in any package calls the rule. It is not exported from the package index.
+`packages/document-workflow-core/src/signOpeningRule.ts`), what would that do to real files? The rule and
+its pure apply step are exported from `document-workflow-core`; this tool reads the rule without applying it.
 
 ```sh
 node --import tsx tools/sign-opening-report/cli.ts collect --list paths.txt --out results --decoder-root /path/to/chemdraft-1.2.5
@@ -58,6 +58,9 @@ SHA-256 (identical files collapse to one), `<out>/private/index.tsv` (id, origin
 place paths are kept) and `<out>/private/collect.jsonl` (id and status).
 
 ## report
+
+Run this command with this checkout's repository root as the current working directory. It refuses any
+other directory, so tsx cannot resolve the rule from another checkout.
 
 Reads exactly the files that `<out>/private/index.tsv` marks as collected (other `<id>.chemdraft` files are
 ignored), each `<out>/private/chemdraft/<id>.chemdraft` from a private read-only copy with this checkout's

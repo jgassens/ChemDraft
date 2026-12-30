@@ -50,6 +50,8 @@ export * from "./sourceBondSemantics";
 export * from "./drawingDefaults";
 export * from "./nativeStylePresets";
 export * from "./electronMarks";
+export * from "./signOpeningRule";
+export * from "./signOpeningApply";
 export * from "./electronMarkResolution";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 export * from "./tables";

@@ -170,6 +170,10 @@ export const NativeDocumentFeatureVersions: Readonly<Record<string, NativeDocume
   // even outside the proximity radius. Ignoring it can change chemistry; require support.
   "field:pages.*.objects.*[type=electron-mark].atomAssociation": { introducedIn: "1.2.0", kind: "feature", ignorable: false },
   'value:pages.*.objects.*[type=electron-mark].atomAssociation="explicit"': { introducedIn: "1.2.0", kind: "feature", ignorable: false },
+  'value:pages.*.objects.*[type=electron-mark].atomAssociation="unresolved"': { introducedIn: "1.2.7", kind: "feature", ignorable: false },
+  "field:pages.*.objects.*[type=molecule].atoms.*.markShareUncovered": { introducedIn: "1.2.7", kind: "feature", ignorable: false },
+  "field:pages.*.objects.*[type=molecule].atoms.*.markShareUncovered.charge": { introducedIn: "1.2.7", kind: "feature", ignorable: false },
+  "field:pages.*.objects.*[type=molecule].atoms.*.markShareUncovered.radicals": { introducedIn: "1.2.7", kind: "feature", ignorable: false },
 
   // #331: conditions text belongs to a particular reaction arrow. The relation, side and
   // local placement frame govern coupled edits; omitting any part loses document meaning.

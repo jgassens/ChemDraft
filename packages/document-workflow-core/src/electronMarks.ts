@@ -33,7 +33,7 @@ export function electronMarkAtomContribution(mark: ElectronMarkObject): { charge
   return { charge: 0, radicals: mark.markKind === "radical-dot" ? 1 : 0 };
 }
 
-/** Explicit point anchors stay floating; explicit atom anchors stay bound at any distance.
+/** Explicit point anchors and opening-unresolved marks stay floating; explicit atom anchors stay bound at any distance.
  * Legacy anchors are sticky within radius.
  * Other marks use the nearest atom in radius without valence-based reassignment.
  * Evaluate on the original page before any geometry changes. Point marks outside the radius float. */
@@ -68,8 +68,10 @@ export function nativeElectronMarkAssignments(
   const anchorByMarkId = new Map<string, { objectId: string; atomId: string } | undefined>();
   // A direct drop already made this decision with its own capture radius. Never reinterpret
   // the user's floating placement during an unrelated edit, layout operation or file open.
+  // An opening-unresolved mark likewise belongs to no atom, even when it is the nearest one.
   for (const mark of electronMarks) {
-    if (mark.atomAssociation === "explicit" && mark.anchor.kind === "point") anchorByMarkId.set(mark.id, undefined);
+    if (mark.atomAssociation === "unresolved" ||
+        (mark.atomAssociation === "explicit" && mark.anchor.kind === "point")) anchorByMarkId.set(mark.id, undefined);
   }
   // Recording an unassigned result also blocks pass 2 from applying the wider legacy radius.
   for (const id of options.floatingElectronMarkIds ?? []) anchorByMarkId.set(id, undefined);

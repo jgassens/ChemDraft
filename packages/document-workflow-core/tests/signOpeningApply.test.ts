@@ -1,0 +1,272 @@
+import { describe, expect, it } from "vitest";
+import {
+  createEmptyDocument,
+  type ChemDraftDocument,
+  type DocumentObject,
+  type ElectronMarkObject,
+  type MoleculeAtom,
+  type MoleculeObject
+} from "@chemdraft/chem-core";
+import { electronMarkAssociationRadiusPx } from "@chemdraft/layout-engine";
+import {
+  committedElectronMarkAssignments,
+  nativeElectronMarkAssignments,
+  nativeElectronMarkAtomKey
+} from "../src/electronMarks";
+import { applySignOpeningDecisions } from "../src/signOpeningApply";
+import { signOpeningDecisions } from "../src/signOpeningRule";
+
+const R = electronMarkAssociationRadiusPx();
+
+function atom(id: string, x: number, y: number, extra: Partial<MoleculeAtom> = {}): MoleculeAtom {
+  return { id, element: "C", x, y, formalCharge: 0, ...extra };
+}
+
+function molecule(id: string, atoms: MoleculeAtom[]): MoleculeObject {
+  const xs = atoms.map(item => item.x), ys = atoms.map(item => item.y);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return {
+    id, type: "molecule", x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y,
+    rotation: 0, style: {}, structureFormat: "unknown", structure: "", atoms, bonds: [], superatoms: [], rGroups: []
+  };
+}
+
+type SignOptions = {
+  charge?: number;
+  radical?: boolean;
+  kind?: ElectronMarkObject["markKind"];
+  anchor?: ElectronMarkObject["anchor"];
+  association?: "explicit" | "unresolved";
+};
+
+function sign(id: string, cx: number, cy: number, options: SignOptions = {}): ElectronMarkObject {
+  return {
+    id, type: "electron-mark", markKind: options.kind ?? (options.charge === undefined ? "radical-dot" : "charge"),
+    x: cx - 4, y: cy - 4, width: 8, height: 8, rotation: 0, style: {},
+    anchor: options.anchor ?? { kind: "point", point: { x: cx, y: cy } },
+    ...(options.charge !== undefined ? { charge: options.charge } : {}),
+    ...(options.radical ? { radical: true } : {}),
+    ...(options.association ? { atomAssociation: options.association } : {})
+  };
+}
+
+const onAtom = (objectId: string, atomId: string): ElectronMarkObject["anchor"] => ({ kind: "atom", objectId, atomId });
+const chargedN = (id: string, x: number, markCharge: number, extra: Partial<MoleculeAtom> = {}) =>
+  atom(id, x, 100, { element: "N", formalCharge: markCharge, markCharge, ...extra });
+
+function documentOf(objects: DocumentObject[]): ChemDraftDocument {
+  const document = createEmptyDocument({ pageId: "p", now: "2026-12-30T00:00:00.000Z" });
+  document.pages[0]!.width = 1400;
+  document.pages[0]!.objects = objects;
+  return document;
+}
+
+function formalCharges(document: ChemDraftDocument) {
+  return document.pages.map(page => page.objects.flatMap(object =>
+    object.type === "molecule" ? object.atoms.map(atom => [object.id, atom.id, atom.formalCharge] as const) : []));
+}
+
+function applyChecked(input: ChemDraftDocument) {
+  const before = structuredClone(input);
+  const charges = formalCharges(input);
+  const result = applySignOpeningDecisions(input);
+  expect(input).toEqual(before);
+  expect(formalCharges(result.document)).toEqual(charges);
+  return result;
+}
+
+const objectsOf = (document: ChemDraftDocument) => document.pages[0]!.objects;
+const marksOf = (document: ChemDraftDocument) => objectsOf(document).filter((object): object is ElectronMarkObject =>
+  object.type === "electron-mark");
+const markOf = (document: ChemDraftDocument, id: string) => marksOf(document).find(mark => mark.id === id)!;
+const atomOf = (document: ChemDraftDocument, objectId: string, atomId: string) =>
+  (objectsOf(document).find(object => object.type === "molecule" && object.id === objectId) as MoleculeObject)
+    .atoms.find(atom => atom.id === atomId)!;
+
+describe("applySignOpeningDecisions: sign outcomes", () => {
+  it("ADOPTED records the atom owner without moving the sign and emits no line", () => {
+    const input = documentOf([molecule("m", [chargedN("n", 100, 1)]), sign("s", 112, 100, { charge: 1 })]);
+    const frame = (({ x, y, width, height, rotation }) => ({ x, y, width, height, rotation }))(markOf(input, "s"));
+    const { document, lines } = applyChecked(input);
+    expect(lines).toEqual([]);
+    expect(markOf(document, "s")).toMatchObject({
+      ...frame, atomAssociation: "explicit", anchor: { kind: "atom", objectId: "m", atomId: "n" }
+    });
+  });
+
+  it.each([
+    ["RIVAL", () => documentOf([
+      molecule("a", [chargedN("n1", 100, 1)]), molecule("b", [chargedN("n2", 130, 1)]),
+      sign("s", 115, 100, { charge: 1 })
+    ])],
+    ["AMOUNT", () => documentOf([molecule("m", [chargedN("n", 100, 2)]), sign("s", 112, 100, { charge: 1 })])],
+    ["MAYBE-FREE", () => documentOf([molecule("m", [chargedN("n", 100, 1)]), sign("s", 100 + 0.95 * R, 100, { charge: 1 })])],
+    ["NO-TAKER", () => documentOf([molecule("m", [atom("c", 100, 100)]), sign("s", 112, 100, { charge: 1 })])],
+    ["NO-CANDIDATE", () => documentOf([sign("s", 500, 500, { charge: 1 })])]
+  ] as const)("%s records an ownerless point mark at the same displayed position", (reason, makeDocument) => {
+    const input = makeDocument();
+    const before = markOf(input, "s");
+    const { document, lines } = applyChecked(input);
+    const after = markOf(document, "s");
+    expect(after).toMatchObject({
+      x: before.x, y: before.y, width: before.width, height: before.height, atomAssociation: "unresolved",
+      anchor: { kind: "point", point: { x: before.x + before.width / 2, y: before.y + before.height / 2 } }
+    });
+    expect(after.anchor).not.toHaveProperty("objectId");
+    expect(after.anchor).not.toHaveProperty("atomId");
+    expect(lines.filter(line => line.kind === "unresolved")).toEqual([{ kind: "unresolved", pageId: "p", markId: "s", reason }]);
+  });
+
+  it("leaves OWNED, FREE-ON-PURPOSE, LONE-PAIR, UNKNOWN-KIND and NO-CHEMISTRY marks alone with no lines", () => {
+    const input = documentOf([
+      molecule("m", [chargedN("n", 100, 1)]),
+      sign("owned", 100, 85, { charge: 1, anchor: onAtom("m", "n"), association: "explicit" }),
+      sign("free", 112, 100, { charge: 1, association: "explicit" }),
+      sign("pair", 100, 115, { kind: "lone-pair" }),
+      sign("unknown", 90, 100, { kind: "unknown" }),
+      sign("zero", 100, 100, { charge: 0 })
+    ]);
+    const { document, lines } = applyChecked(input);
+    expect(document).toBe(input);
+    expect(lines).toEqual([]);
+  });
+
+  it("a recorded unresolved sign is nearest but belongs to no atom in either assignment pass", () => {
+    const input = documentOf([
+      molecule("m", [chargedN("n", 100, 1)]),
+      sign("s", 100, 100, { charge: 1, association: "unresolved" })
+    ]);
+    for (const assignments of [
+      nativeElectronMarkAssignments(input.pages[0]!), committedElectronMarkAssignments(input.pages[0]!)
+    ]) {
+      expect(assignments.anchorByMarkId.get("s")).toBeUndefined();
+      expect(assignments.assignedChargeByAtomKey.get(nativeElectronMarkAtomKey("m", "n")) ?? 0).toBe(0);
+      expect(assignments.assignedRadicalsByAtomKey.get(nativeElectronMarkAtomKey("m", "n")) ?? 0).toBe(0);
+    }
+  });
+
+  it("NH3+ with its charge in the letters leaves a loose + unresolved and draws nothing", () => {
+    const input = documentOf([
+      molecule("m", [atom("n", 100, 100, { element: "NH3+", formalCharge: 1, markCharge: 1 })]),
+      sign("s", 112, 100, { charge: 1 })
+    ]);
+    expect(signOpeningDecisions(input.pages[0]!).signs[0]).toMatchObject({ reason: "NO-TAKER", status: "unresolved" });
+    const { document, lines } = applyChecked(input);
+    expect(objectsOf(document)).toHaveLength(2);
+    expect(markOf(document, "s").atomAssociation).toBe("unresolved");
+    expect(atomOf(document, "m", "n").markShareUncovered).toBeUndefined();
+    expect(lines).toEqual([{ kind: "unresolved", pageId: "p", markId: "s", reason: "NO-TAKER" }]);
+  });
+});
+
+describe("applySignOpeningDecisions: atom actions", () => {
+  it("DRAW-CHARGE adds the native explicitly owned circled charge mark", () => {
+    const input = documentOf([molecule("m", [chargedN("n", 100, 1)])]);
+    const { document, lines } = applyChecked(input);
+    const [mark] = marksOf(document);
+    expect(mark).toMatchObject({
+      type: "electron-mark", markKind: "charge", charge: 1, width: 18, height: 18, rotation: 0,
+      style: { source: "chemdraft-native-charge" }, atomAssociation: "explicit",
+      anchor: { kind: "atom", objectId: "m", atomId: "n" }
+    });
+    expect(mark).not.toHaveProperty("chargeStyle");
+    expect(mark).not.toHaveProperty("radical");
+    expect(lines).toEqual([{
+      kind: "drawn", pageId: "p", markId: mark!.id, objectId: "m", atomId: "n", reason: "DRAW-CHARGE", charge: 1
+    }]);
+  });
+
+  it("DRAW-RADICAL adds one native explicitly owned dot per uncovered radical", () => {
+    const input = documentOf([molecule("m", [atom("c", 100, 100, { markRadicals: 2 })])]);
+    const { document, lines } = applyChecked(input);
+    const marks = marksOf(document);
+    expect(marks).toHaveLength(2);
+    expect(new Set(marks.map(mark => mark.id)).size).toBe(2);
+    for (const mark of marks) expect(mark).toMatchObject({
+      markKind: "radical-dot", width: 18, height: 18, style: { source: "chemdraft-native-charge" },
+      atomAssociation: "explicit", anchor: { kind: "atom", objectId: "m", atomId: "c" }
+    });
+    expect(lines).toEqual(marks.map(mark => ({
+      kind: "drawn", pageId: "p", markId: mark.id, objectId: "m", atomId: "c", reason: "DRAW-RADICAL", radicals: 2
+    })));
+  });
+
+  it("SIGNS-EXCEED-SHARE draws nothing, changes no chemistry and emits one line", () => {
+    const input = documentOf([
+      molecule("m", [chargedN("n", 100, 1)]),
+      sign("o1", 100, 85, { charge: 1, anchor: onAtom("m", "n"), association: "explicit" }),
+      sign("o2", 100, 115, { charge: 1, anchor: onAtom("m", "n"), association: "explicit" })
+    ]);
+    const { document, lines } = applyChecked(input);
+    expect(document).toBe(input);
+    expect(marksOf(document)).toHaveLength(2);
+    expect(lines).toEqual([{
+      kind: "signs-exceed-share", pageId: "p", objectId: "m", atomId: "n", reason: "SIGNS-EXCEED-SHARE", charge: -1
+    }]);
+  });
+
+  it("RADICALS-EXCEED-SHARE draws nothing, changes no chemistry and emits one line", () => {
+    const input = documentOf([
+      molecule("m", [atom("c", 100, 100, { markRadicals: 1 })]),
+      sign("d1", 100, 85, { anchor: onAtom("m", "c"), association: "explicit" }),
+      sign("d2", 100, 115, { anchor: onAtom("m", "c"), association: "explicit" })
+    ]);
+    const { document, lines } = applyChecked(input);
+    expect(document).toBe(input);
+    expect(lines).toEqual([{
+      kind: "radicals-exceed-share", pageId: "p", objectId: "m", atomId: "c",
+      reason: "RADICALS-EXCEED-SHARE", radicals: -1
+    }]);
+  });
+
+  it("CONVERT-TO-OWN removes the mark charge without changing formalCharge", () => {
+    const input = documentOf([molecule("m", [chargedN("n", 100, 10)])]);
+    const { document, lines } = applyChecked(input);
+    expect(atomOf(document, "m", "n")).toMatchObject({ formalCharge: 10 });
+    expect(atomOf(document, "m", "n")).not.toHaveProperty("markCharge");
+    expect(marksOf(document)).toEqual([]);
+    expect(lines).toEqual([{
+      kind: "converted", pageId: "p", objectId: "m", atomId: "n", reason: "CONVERT-TO-OWN", charge: 10
+    }]);
+  });
+
+  it("UNCOVERED-BESIDE-SIGN records only the uncovered share and draws nothing", () => {
+    const input = documentOf([molecule("m", [chargedN("n", 100, 1)]), sign("s", 112, 100, { charge: 2 })]);
+    const { document, lines } = applyChecked(input);
+    expect(atomOf(document, "m", "n")).toMatchObject({ formalCharge: 1, markCharge: 1, markShareUncovered: { charge: 1 } });
+    expect(marksOf(document)).toHaveLength(1);
+    expect(lines).toEqual([
+      { kind: "unresolved", pageId: "p", markId: "s", reason: "NO-TAKER" },
+      { kind: "uncovered-beside-sign", pageId: "p", objectId: "m", atomId: "n", reason: "UNCOVERED-BESIDE-SIGN", charge: 1 }
+    ]);
+  });
+
+  it("LABEL-SHOWS-CHARGE changes nothing and emits no line", () => {
+    const input = documentOf([
+      molecule("m", [atom("n", 100, 100, { element: "NH4+", formalCharge: 1, markCharge: 1 })])
+    ]);
+    const { document, lines } = applyChecked(input);
+    expect(document).toBe(input);
+    expect(lines).toEqual([]);
+  });
+});
+
+describe("applySignOpeningDecisions: whole-document invariants", () => {
+  it("is idempotent across adoption, drawing, unresolved shares and conversion", () => {
+    const input = documentOf([
+      molecule("adopted", [chargedN("n", 100, 1)]), sign("adopt", 112, 100, { charge: 1 }),
+      molecule("drawn", [chargedN("n", 300, 2)]),
+      molecule("radical", [atom("c", 500, 100, { markRadicals: 1 })]),
+      molecule("converted", [chargedN("n", 700, 10)]),
+      molecule("uncovered", [chargedN("n", 900, 1)]), sign("loose", 912, 100, { charge: 2 }),
+      molecule("label", [atom("n", 1100, 100, { element: "NH3+", formalCharge: 1, markCharge: 1 })]),
+      sign("label-loose", 1112, 100, { charge: 1 })
+    ]);
+    const first = applyChecked(input);
+    expect(first.lines.length).toBeGreaterThan(0);
+    const second = applyChecked(first.document);
+    expect(second.document).toEqual(first.document);
+    expect(second.lines).toEqual([]);
+    expect(formalCharges(second.document)).toEqual(formalCharges(input));
+  });
+});
