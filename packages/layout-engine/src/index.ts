@@ -12116,13 +12116,29 @@ export function moleculeSelectionBounds(
   frame: LayoutBounds = object,
   atomIds?: ReadonlySet<string>
 ): LayoutBounds {
-  const labels = planMoleculeAtomLabels(object).filter(plan => !atomIds || atomIds.has(plan.atom.id)).map(plan => ({
-    x: plan.anchor.x + plan.layout.bounds.x, y: plan.anchor.y + plan.layout.bounds.y,
-    width: plan.layout.bounds.width, height: plan.layout.bounds.height
-  }));
+  const planned = planMoleculeAtomLabels(object).filter(plan => !atomIds || atomIds.has(plan.atom.id));
+  const weights = moleculeLabelDepthWeights(object, planned.map(plan => plan.atom.id));
+  const labels = planned.map(plan => depthCuedLabelBox(plan, depthCuedLabelScale(weights.get(plan.atom.id))));
   if (labels.every(box => box.x >= frame.x && box.y >= frame.y && box.x + box.width <= frame.x + frame.width &&
     box.y + box.height <= frame.y + frame.height)) return frame;
   return unionLayoutBounds([frame, ...labels])!;
+}
+
+/**
+ * The page box of a label as it is painted: its layout box scaled about its anchor by the depth cue
+ * (`depthCuedLabelScale`, up to 108%), as the label's own transform does. A terminal ammonium's sign drawn clear
+ * of its bond is already in `bounds` scaled (`withDepthCuedChargeBounds`), so the body and the sign are scaled
+ * apart and joined, never the joined box twice. Held too is the label's glyph ink (`atomLabelGlyphBounds`).
+ */
+function depthCuedLabelBox(plan: AtomLabelPlan, scale: number): LayoutBounds {
+  const { bounds, bodyBounds, chargeBounds } = plan.layout;
+  const place = (box: LayoutBounds, factor: number): LayoutBounds => ({
+    x: plan.anchor.x + box.x * factor, y: plan.anchor.y + box.y * factor, width: box.width * factor, height: box.height * factor
+  });
+  // The glyphs can reach a little past the padded layout box (a long label in a narrow face), so the ink is held too.
+  const ink = place(atomLabelGlyphBounds(plan), scale);
+  if (scale === 1) return unionLayoutBounds([place(bounds, 1), ink])!;
+  return unionLayoutBounds(bodyBounds && chargeBounds ? [place(bodyBounds, scale), place(chargeBounds, scale), ink] : [place(bounds, scale), ink])!;
 }
 
 /** Page-axis bounds of a caption's stored frame, using the same pivot as text SVG rendering. */
@@ -12287,8 +12303,9 @@ export function moleculeDrawnBounds(object: MoleculeObject): LayoutBounds | null
     include(point.x - r, point.y - r); include(point.x + r, point.y + r);
     if (turned && r > 0) { include(point.x - r, point.y + r); include(point.x + r, point.y - r); }
   };
+  const depthWeights = moleculeLabelDepthWeights(object, labels.map(plan => plan.atom.id));
   for (const plan of labels) {
-    const box = plan.layout.bounds, x = plan.anchor.x + box.x, y = plan.anchor.y + box.y;
+    const box = depthCuedLabelBox(plan, depthCuedLabelScale(depthWeights.get(plan.atom.id))), x = box.x, y = box.y;
     add({ x, y }); add({ x: x + box.width, y: y + box.height });
     if (turned) { add({ x: x + box.width, y }); add({ x, y: y + box.height }); }
   }

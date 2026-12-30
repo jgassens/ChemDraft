@@ -1328,7 +1328,7 @@ import {
   nativeMoleculeSelectionDragIntent, nativeMoleculeSelectionHasVisibleTargets, nativeSelectionColorTarget,
   nativeSelectionContextContainsHit, nativeSelectionFromHit, nativeSelectionRenderKey, nativeSelectionWithHitToggled,
   nativeTransformableSelectionPart, nativeWarningSuppressionScopeForSelection, pruneNativeMoleculePart,
-  coveredFragmentSelections, copyAsSelectionDocument, selectionClipboardContents, flipSelection, moleculeIdsFlippedWhole, nativeTransformTarget, rotateSelection90
+  companionPartDragTargets, coveredFragmentSelections, nativeDeleteTargetsFromParts, copyAsSelectionDocument, partDragCompanions, selectionClipboardContents, flipSelection, moleculeIdsFlippedWhole, nativeSelectionCoveredAtomIds, nativeTransformTarget, rotateSelection90
 } from "./documentWindow/selection/nativeSelectionParts";
 import {
   activeNativeTargetShortcutCommand, hoveredNativeTargetShortcutCommand, nativeDeleteTargetFromSelectionPart,
@@ -5735,16 +5735,14 @@ export function MainWindow({
     // (single atom/bond) still routes through the same part-delete path.
     // Delete EVERY selected native part, across molecules (Phase 7 cross-molecule selection), not
     // just the primary slot — otherwise selecting a bond on A then Shift-selecting a bond on B and
-    // pressing Delete would remove only B. Ring parts aren't deletable (excluded here). A lasso
+    // pressing Delete would remove only B. A ring deletes its own atoms and bonds (never the molecule it is on). A lasso
     // "parts" fragment or a genuine multi-molecule selection takes precedence over a hovered
     // atom/bond; a lone atom/bond part still defers to the hovered target (single-select feel).
     // Read through the ref, not the captured array. The deps below track only the LAST part's
     // identity, so the array could shrink — part pruning, a double-click dropping back to one
     // part — while that element stayed the same, leaving this callback holding the pre-shrink
     // array. Delete then destroyed a bond the user had just deselected.
-    const selectedDeleteTargets = selectedNativeMoleculePartsRef.current
-      .map((part) => nativeTransformableSelectionPart(part))
-      .filter((part): part is NativeMoleculeTransformableSelectionPart => part !== undefined);
+    const selectedDeleteTargets = nativeDeleteTargetsFromParts(selectedNativeMoleculePartsRef.current);
     const selectionTakesPrecedence = selectedDeleteTargets.length > 1
       || selectedDeleteTargets.some((part) => part.kind === "parts");
     const target = selectionTakesPrecedence ? undefined : hoveredNativeKeyTarget();
@@ -20902,7 +20900,11 @@ export function MainWindow({
     const molecule = findDocumentObject(drag.startDocument, drag.objectId);
     if (molecule?.type !== "molecule") return moveNativeMoleculeParts(drag.startDocument, drag.target, rawDelta);
     const delta = snapNativeMoleculePartDragDelta(molecule, drag.target, moleculeFrameDelta(molecule, rawDelta));
-    return moveNativeMoleculeParts(drag.startDocument, drag.target, delta, "molecule");
+    const moved = moveNativeMoleculeParts(drag.startDocument, drag.target, delta, "molecule");
+    // The parts of other molecules the selection holds move by what the pressed one did (its snap included), in page terms.
+    const along = partDragCompanions.get(drag) ?? [];
+    const pageDelta = moleculeFrameDelta(molecule, delta, true);
+    return along.reduce((current, target) => moveNativeMoleculeParts(current, target, pageDelta), moved);
   }, []);
 
   const previewNativePartDrag = useCallback((drag: NativePartDragState, point: ClientPoint) => {
@@ -23609,7 +23611,7 @@ export function MainWindow({
         return;
       }
 
-      const dragIntent = nativeMoleculeSelectionDragIntent(document, objectId, selectedNativeMoleculePart, nativeMoleculeHit);
+      const dragIntent = nativeMoleculeSelectionDragIntent(document, objectId, selectedPartOfObject(objectId), nativeMoleculeHit);
       if (dragIntent.kind === "whole-object") {
         event.stopPropagation();
         const groupObjectIds = groupedPointerObjectIds;
@@ -23644,8 +23646,12 @@ export function MainWindow({
         replacePresentDocument(selectedDocument);
         clearTransientInteractionChrome();
         setActiveGraphicTransformObjectId(undefined);
-        setSelectedNativeMoleculePart(dragIntent.target);
-        nativePartDragRef.current = {
+        // A press on a part the selection already holds leaves the selection alone (it may hold parts of other molecules,
+        // which a drag moves with this one); a press on an atom it does not hold selects that atom.
+        const heldPart = selectedPartOfObject(objectId);
+        const pressedHeldPart = heldPart !== undefined && dragIntent.target === heldPart;
+        if (!pressedHeldPart) setSelectedNativeMoleculePart(dragIntent.target);
+        const partDrag: NativePartDragState = {
           pointerId: event.pointerId,
           objectId,
           // What moves is what the selection covers; the selection itself stays as picked.
@@ -23655,6 +23661,10 @@ export function MainWindow({
           latestPoint: point,
           dragging: false
         };
+        if (pressedHeldPart) {
+          partDragCompanions.set(partDrag, companionPartDragTargets(selectedDocument, selectedNativeMoleculePartsRef.current, objectId));
+        }
+        nativePartDragRef.current = partDrag;
         objectDragMachineRef.current = interactionReducer(initialInteractionState(), { type: "pointerDown", pointerId: event.pointerId, world: point, target: { kind: "object", objectId }, dragKind: "object-move" });
         captureGesturePointer((pageRef.current ?? event.currentTarget), event.pointerId);
         setStatus(dragIntent.target.kind === "atom"
@@ -23985,13 +23995,14 @@ export function MainWindow({
     }) !== "toggle") {
       return false;
     }
-    const selectedPart = selectedNativeMoleculePartRef.current;
-    const target = selectedPart?.objectId === object.id ? nativeTransformTarget(object, selectedPart) : undefined;
+    const selectedPart = selectedPartOfObject(object.id);
+    const target = selectedPart ? nativeTransformTarget(object, selectedPart) : undefined;
     const bounds = target ? nativeMoleculePartBounds(object, target) : undefined;
-    if (!bounds) {
+    if (!selectedPart || !bounds) {
       return false;
     }
-    const frame = moleculeTransformFrameForSelection(object, bounds);
+    // The frame as it is drawn: it holds the labels of the covered atoms only (not every label of the molecule).
+    const frame = moleculeTransformFrameForSelection(object, bounds, new Set(nativeSelectionCoveredAtomIds(object, selectedPart)));
     // Only compact fragments whose frame is expanded in both dimensions need this exception.
     // Normal-sized selection handles retain their existing priority, including Shift stretching.
     if (frame.width <= bounds.width || frame.height <= bounds.height) {

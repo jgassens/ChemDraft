@@ -10,6 +10,7 @@ import { loadCommitStereoEngine } from "../../commitChemistryGuard";
 import { createPhase4Document, refreshNativeSingleBondGraph } from "../../documentWorkflow";
 import { metalLigand } from "../../pointerGrid/drawings";
 import { installGlobals, MountedWindow, setClockAdvance, uninstallGlobals } from "../../pointerGrid/harness";
+import { frameAtoms } from "../../pointerGrid/selectionCoverage";
 
 const copied = vi.hoisted((): string[] => []);
 
@@ -55,6 +56,13 @@ describe("a box over the ligand of a metal complex", () => {
       await boxLigand(window);
       expect(attribute(window, "data-selected-atom-id")).toEqual(["c1", "c2", "c3", "p"]);
       expect(attribute(window, "data-selected-bond-id")).toContain("b2");
+    });
+  });
+
+  it("frames the ligand alone: the transform frame holds the lit atoms and leaves the Pd and the Cl outside", async () => {
+    await withWindow(drawing, async window => {
+      await boxLigand(window);
+      expect(frameAtoms(window, moleculeOf(drawing))).toEqual(["c1", "c2", "c3", "p"]);
     });
   });
 

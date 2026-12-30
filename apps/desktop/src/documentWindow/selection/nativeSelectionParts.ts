@@ -313,6 +313,29 @@ export function partScopedSelection(
 }
 
 /**
+ * The covered atoms of every other molecule a selection holds parts of, as the targets a drag of `pressedObjectId` moves
+ * along with its own (the highlight lights them, so the drag moves them). A molecule selected whole is not among them: the
+ * press that begins such a drag is on a part, and moves parts.
+ */
+export function companionPartDragTargets(
+  document: ChemDraftDocument,
+  parts: readonly NativeMoleculeSelectionPart[],
+  pressedObjectId: string
+): NativeMoleculeTransformableSelectionPart[] {
+  const targets: NativeMoleculeTransformableSelectionPart[] = [];
+  for (const part of parts) {
+    if (part.objectId === pressedObjectId) continue;
+    const molecule = nativeMoleculeById(document, part.objectId);
+    const target = molecule ? nativeTransformTarget(molecule, part) : undefined;
+    if (target) targets.push(target);
+  }
+  return targets;
+}
+
+/** The targets that move with a part drag, by drag (`NativePartDragState` is shared with other gestures and holds no field for them). */
+export const partDragCompanions = new WeakMap<object, readonly NativeMoleculeTransformableSelectionPart[]>();
+
+/**
  * What Copy and Cut read from a selection with molecule parts. `partScopedSelection`, except that a molecule whose every atom
  * the parts cover goes whole, as a selected object: its payload is the whole-object one, carrying everything stored with the
  * molecule (stereo records, isotope labels, file records), and Cut deletes the whole molecule. A molecule covered only in
@@ -638,6 +661,23 @@ export function nativeTransformableSelectionPart(
   part: NativeMoleculeSelectionPart | undefined
 ): NativeMoleculeTransformableSelectionPart | undefined {
   return part?.kind === "ring" || part?.kind === "rings" ? undefined : part;
+}
+
+/**
+ * What Delete removes of each selected part: the part itself, and for a selected ring (or rings) its own atoms and bonds
+ * as a fragment. A ring is not a drag or handle target (`nativeTransformableSelectionPart`), but it is not nothing either:
+ * left out of the delete targets it left its molecule selected whole, and Delete took the whole substituted molecule.
+ */
+export function nativeDeleteTargetsFromParts(
+  parts: readonly NativeMoleculeSelectionPart[]
+): NativeMoleculeTransformableSelectionPart[] {
+  return parts.flatMap((part): NativeMoleculeTransformableSelectionPart[] => {
+    if (part.kind !== "ring" && part.kind !== "rings") return [part];
+    const rings = nativeRingSelectionItems(part);
+    return [{ objectId: part.objectId, kind: "parts",
+      atomIds: [...new Set(rings.flatMap((ring) => [...ring.atomIds]))],
+      bondIds: [...new Set(rings.flatMap((ring) => [...ring.bondIds]))] }];
+  });
 }
 
 function toggledSelectionIds(ids: readonly string[], id: string): string[] {

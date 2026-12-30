@@ -104,6 +104,21 @@ describe("Flip of a part whose result is an exact mirror image of the whole mole
   }, 30_000);
 });
 
+describe("Flip of a whole molecule", () => {
+  it("is still the mirror image it asks for, and no stored descriptor is left to disagree with it", async () => {
+    await loadCommitStereoEngine();
+    const drawing = selectDocumentObjects(stereoMolecule({ wedge: true }), stereoMolecule({ wedge: true }).pages[0]!.id, ["m1"]);
+    await withWindow(drawing, async window => {
+      const molecule = moleculeOf(drawing);
+      await window.command("layout.flipHorizontal");
+      expect(window.status()).not.toMatch(/stereo|refus/i);
+      const after = moleculeOf(window.document());
+      expect(atomAt(after, "cl")).toEqual({ x: atomAt(molecule, "me").x, y: atomAt(molecule, "me").y });
+      expect(after.chemistry?.stereochemistry ?? []).not.toContain("c:R");
+    });
+  }, 30_000);
+});
+
 /** The middle of the bond's catcher, so a press lands on the bond and not on a label. */
 function bondPoint(window: MountedWindow, bondId: string) {
   const line = window.container.querySelector(`.native-molecule-overlay-visual line.native-bond-hit-target[data-bond-id="${bondId}"]`)!;
@@ -282,7 +297,7 @@ describe("a selection over two molecules", () => {
     });
   });
 
-  it("turns only the covered atoms of each molecule with either one's rotate handle", async () => {
+  it("turns only the covered atoms of the molecule whose rotate handle is dragged", async () => {
     await withWindow(drawing, async window => {
       await selectAtoms(window, [["m1", "a1"], ["m1", "a2"], ["m2", "a1"], ["m2", "a2"]]);
       await window.withShiftHeld(async () => {
@@ -294,7 +309,8 @@ describe("a selection over two molecules", () => {
       });
       const after = window.document();
       expect(movedAtoms(moleculeOf(drawing, "m1"), moleculeOf(after, "m1"))).toEqual(["a1"]);
-      expect(movedAtoms(moleculeOf(drawing, "m2"), moleculeOf(after, "m2"))).toEqual(["a1"]);
+      // Each molecule's frame has its own handle, and it turns what its own frame advertises; the other's selection stays.
+      expect(movedAtoms(moleculeOf(drawing, "m2"), moleculeOf(after, "m2"))).toEqual([]);
     });
   });
 });

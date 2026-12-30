@@ -204,6 +204,29 @@ describe("preset colour and handwriting regression coverage", () => {
     expect(partFrame.x).toBeGreaterThan(160);
   });
 
+  it.each(presetRenderingCases)("$name: the frame holds a depth-cued label as it is painted, scaled about its anchor", ({ style }) => {
+    // A near label is painted at up to 108% (`depthCuedLabelScale`); a frame measured on its unscaled box fell short of its ink.
+    const molecule = presetRenderingMolecule(style);
+    molecule.atoms = [
+      { id: "c", element: "C", x: 140, y: 160, formalCharge: 0 },
+      { id: "o", element: "OCH3", labelLiteral: true, x: 184, y: 160, formalCharge: 0 }
+    ];
+    molecule.bonds = [{ id: "b1", fromAtomId: "c", toAtomId: "o", order: "single", display: { depthWeight: 1 } }];
+    molecule.x = 140; molecule.y = 160; molecule.width = 44; molecule.height = 0;
+    const scale = depthCuedLabelScale(1);
+    expect(scale).toBeCloseTo(1.08);
+    const partFrame = moleculeSelectionBounds(molecule, { x: 184, y: 160, width: 0, height: 0 }, new Set(["o"]));
+    for (const [bounds, only] of [[moleculeSelectionBounds(molecule), undefined], [partFrame, "o"], [moleculeDrawnBounds(molecule)!, undefined]] as const) {
+      for (const plan of planMoleculeAtomLabels(molecule).filter(candidate => !only || candidate.atom.id === only)) {
+        const ink = atomLabelGlyphBounds(plan);
+        expect(bounds.x).toBeLessThanOrEqual(plan.anchor.x + ink.x * scale + 1e-6);
+        expect(bounds.x + bounds.width).toBeGreaterThanOrEqual(plan.anchor.x + (ink.x + ink.width) * scale - 1e-6);
+        expect(bounds.y).toBeLessThanOrEqual(plan.anchor.y + ink.y * scale + 1e-6);
+        expect(bounds.y + bounds.height).toBeGreaterThanOrEqual(plan.anchor.y + (ink.y + ink.height) * scale - 1e-6);
+      }
+    }
+  });
+
   it.each(presetRenderingCases)("$name returns the frame itself when every label fits inside it", ({ style }) => {
     const molecule = presetRenderingMolecule(style);
     molecule.atoms = [{ id: "n", element: "N", x: 160, y: 160, formalCharge: 0 }];
