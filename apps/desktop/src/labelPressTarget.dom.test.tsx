@@ -1321,7 +1321,18 @@ describe("a press on a label's letters", () => {
       }
     });
 
-    const drawings = [["C-NH2", levelAmine, false], ["HO-NH2", () => pasted("NO"), true]] as const;
+    // HO-NH2 for the covered case: a 22 px label font (no place of either label keeps the bond its floor, so both stay where they are
+    // drawn), the 22 px bond at 60 degrees. The middle (300, 300) lies in the 1.9 px gap between the HO's letters (to y 298.83) and the
+    // NH2's (from y 300.73), each of which covers a part of the bond beside it: of the 25 points within 3 px of the middle, 15 lie in a
+    // label's box, 1 is blank paper beside a covered part of the bond, and 24 are lit as the bond (the 15 under the letters among them).
+    // (At the paste's 15 px the bond floor moves the H2 off the bond, and nothing covers its middle; the pasted pair in 22 px lies wholly
+    // under the letters, so no blank paper is left beside it.)
+    const coveredPair = () => {
+      const document = drawing(["NO", [305.5, 309.526], [294.5, 290.474]]);
+      const [molecule] = molecules(document);
+      return change(document, molecule!.id, { style: { ...molecule!.style, atomLabelFontSizePx: 22 } } as Partial<MoleculeObject>);
+    };
+    const drawings = [["C-NH2", levelAmine, false], ["HO-NH2", coveredPair, true]] as const;
     it.each(drawings.flatMap(([name, make, covered]) => ["tool.bond", "tool.chain", "tool.cyclohexane"].map((tool) => [name, tool, make, covered] as const)))(
       "of %s, %s: everywhere within 3 px of it, what is lit is what the click acts on", async (_name, tool, make, covered) => {
         const document = make();
