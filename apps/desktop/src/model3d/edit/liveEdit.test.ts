@@ -3895,9 +3895,9 @@ describe("element and number keys on the model", () => {
   it("only says so for every other command of the key tables, on an atom and on a bond", async () => {
     const t = await setup();
     const before = t.w.doc;
-    const done = new RegExp("^(atom\\.setHoveredElement\\.|atom\\.addSingleBondToHoveredAtom$|bond\\.setHoveredBondOrder\\.)");
-    const others = (kind: "atom" | "bond") => [...new Set(Object.values(defaultHoverShortcuts(kind))), "edit.deleteHoveredNativeTarget"]
-      .filter(id => !done.test(id));
+    // Delete and Backspace erase (liveEdit.erase.test.ts).
+    const done = new RegExp("^(atom\\.setHoveredElement\\.|atom\\.addSingleBondToHoveredAtom$|bond\\.setHoveredBondOrder\\.|edit\\.(forward)?[dD]eleteHoveredNativeTarget$)");
+    const others = (kind: "atom" | "bond") => [...new Set(Object.values(defaultHoverShortcuts(kind)))].filter(id => !done.test(id));
     expect(others("atom").length).toBeGreaterThan(20);
     const at = atom(t, 1);
     for (const id of others("atom")) {

@@ -719,9 +719,14 @@ export class Workshop3dController {
     return undefined;
   }
 
-  /** A key's command for what `editTarget` names. */
-  editCommand(commandId: string): void {
-    this.models().find(live => live.editTarget())?.editCommand(commandId);
+  /** A key's command for what `editTarget` names; `repeat`: a held key's repeat. */
+  editCommand(commandId: string, repeat = false): void {
+    this.models().find(live => live.editTarget())?.editCommand(commandId, repeat);
+  }
+
+  /** The 3D editing try-out: the pointer is on a live model's box with nothing of it lit, where a Delete takes nothing. */
+  editSpace(): boolean {
+    return this.models().some(live => live.editSpace());
   }
 
   /** The label box open on an atom of a live model (Atom Label and Text tools), if any. */

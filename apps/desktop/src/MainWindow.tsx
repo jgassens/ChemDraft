@@ -1215,7 +1215,7 @@ import {
 } from "./documentWindow/workshop3d/drawModel3dView";
 import { useWorkshop3dPanel } from "./documentWindow/workshop3d/useWorkshop3dPanel";
 import { editToolFor } from "./model3d/edit/liveEdit";
-import { EDIT_3D_GUARD_REFUSAL, MODEL_SELECTED } from "./model3d/edit/editWords";
+import { EDIT_3D_GUARD_REFUSAL, MODEL_SELECTED, NOTHING_LIT } from "./model3d/edit/editWords";
 import { flatOntoModelRefusal } from "./model3d/edit/flatSide";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
@@ -2018,6 +2018,10 @@ interface LitNativeHover {
   target?: NativeMoleculeDeleteTarget;
   press?: NativeMoleculeDeleteTarget;
 }
+
+/** The app's Delete and Backspace commands, by its own key tables. */
+const isDeleteKeyCommand = (commandId: string | undefined) =>
+  commandId === "edit.deleteHoveredNativeTarget" || commandId === "edit.forwardDeleteHoveredNativeTarget";
 
 export function MainWindow({
   listenForAppHandoff,
@@ -18268,11 +18272,23 @@ export function MainWindow({
           }
           return;
         }
-        if (commandId && !commandId.startsWith("tool.") && !commandId.startsWith("view.") && !editHistoryDirection(commandId)) {
+        // Parts of a molecule selected on the page go first with Delete, as they do over a flat drawing: the window's own
+        // selection delete below takes them.
+        const deletesParts = isDeleteKeyCommand(commandId) && selectedNativeMoleculePartsRef.current.length > 0;
+        if (commandId && !deletesParts && !commandId.startsWith("tool.") && !commandId.startsWith("view.") && !editHistoryDirection(commandId)) {
           event.preventDefault();
-          workshop3d.editCommand(commandId);
+          workshop3d.editCommand(commandId, event.repeat);
           return;
         }
+      }
+
+      // The 3D editing try-out: Delete or Backspace with the pointer on a live model's box and nothing of it lit takes
+      // nothing, neither the hidden drawing nor the whole object; with the pointer elsewhere it is the window's.
+      if (!modelTarget && !event.metaKey && !event.ctrlKey && !event.altKey && selectedNativeMoleculePartsRef.current.length === 0 &&
+          workshop3d.editSpace() && isDeleteKeyCommand(shortcutRegistry.resolve(event))) {
+        event.preventDefault();
+        if (!event.repeat) setStatus(NOTHING_LIT);
+        return;
       }
 
       if (!modelTarget && !event.metaKey && !event.ctrlKey && !event.altKey) {
