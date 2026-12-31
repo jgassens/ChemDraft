@@ -168,9 +168,9 @@ const hasManagerMark = (payload: ClipboardReadPayload) => payload.types.some(typ
 /** Plain text that is a file manager's own addresses: a file manager's mark, and every line a `file:` address
  * (X11 file managers offer a copied file's address also as text). Beside any other line it is text. */
 function isManagerAddresses(payload: ClipboardReadPayload, plainText: string): boolean {
+  if (!hasManagerMark(payload)) return false;
   const lines = textLines(plainText);
-  return hasManagerMark(payload)
-    && lines.length > 0 && lines.every(line => line.startsWith("file:"));
+  return lines.length > 0 && lines.every(line => line.startsWith("file:"));
 }
 
 /** A file copied in the file manager: a file URL, with no plain text but that file's name or path. A copied
@@ -209,8 +209,8 @@ function fileListWanted(payload: ClipboardReadPayload, meaning: AttachmentClipbo
 /** The system clipboard's file list is what was copied. With text beside it, every listed path's name (or path) is a
  * whole line of that text: "see a.png" beside a.png stays text. Other lines are tolerated beside a file-list type,
  * since macOS leaves a copied file that is gone or renamed out of the list while its name stays in the text; without
- * one, every line must name a listed file or a file URL. A file manager's addresses are the exception: every line
- * must name a listed file, so a copy the list holds only a part of is refused whole by `isFileCopy`. */
+ * one, every line must name a listed file or a file URL. A file manager's addresses must match the complete list
+ * by path, except file reference URLs which have no path. */
 function isFileList(
   files: ClipboardFileList | undefined, payload: ClipboardReadPayload, meaning: AttachmentClipboardMeaning,
   decision: AttachmentPasteDecision
@@ -218,10 +218,29 @@ function isFileList(
   if (!files?.entries.length || !fileListWanted(payload, meaning, decision)) return false;
   const lines = textLines(meaning.plainText);
   if (lines.length === 0) return true;
+  const addresses = isManagerAddresses(payload, meaning.plainText);
+  if (addresses && lines.some(line => /[?#]/.test(line))) return false;
+  if (addresses && !lines.some(isFileReferenceUrl)) {
+    const remaining = files.entries.map(entry => entry.path);
+    if (lines.length !== remaining.length) return false;
+    return lines.every(line => {
+      try {
+        const url = new URL(line);
+        if (url.protocol !== "file:" || (url.hostname && url.hostname !== "localhost")) return false;
+        let path = decodeURIComponent(url.pathname);
+        if (!/^\/[a-z]:\/$/i.test(path)) path = path.replace(/\/+$/, "") || "/";
+        if (/^\/[a-z]:\//i.test(path)) path = path.slice(1).replace(/\//g, "\\");
+        const index = remaining.indexOf(path);
+        if (index < 0) return false;
+        remaining.splice(index, 1);
+        return true;
+      } catch { return false; }
+    });
+  }
   const named = lines.map(lineNames);
   const names = files.entries.map(entry => pathName(entry.path));
   if (!names.every(name => named.some(given => given.includes(name)))) return false;
-  if (isManagerAddresses(payload, meaning.plainText)) return onlyFileNames(meaning.plainText, names);
+  if (addresses) return onlyFileNames(meaning.plainText, names);
   return hasFileListType(payload) || onlyFileNames(meaning.plainText, [...names, ...fileUrlNames(payload)]);
 }
 
