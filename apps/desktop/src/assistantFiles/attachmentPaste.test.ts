@@ -855,6 +855,19 @@ describe("a file copied in the file manager", () => {
   const one = x11("file:///home/me/my one.png", "file:///home/me/my%20one.png\r\n");
   const two = x11("file:///home/me/a.png\nfile:///home/me/b.pdf\n", "file:///home/me/a.png\r\nfile:///home/me/b.pdf\r\n");
 
+  it("does not split ordinary clipboard text into lines to check for a manager mark", async () => {
+    const text = Array(1000).fill("ordinary text").join("\n");
+    clipboard.read.mockResolvedValue(payload([], text));
+    const original = String.prototype.split;
+    let splits = 0;
+    vi.spyOn(String.prototype, "split").mockImplementation(function (this: string, separator, limit) {
+      if (String(this) === text) splits++;
+      return original.call(this, separator, limit);
+    });
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "text", text });
+    expect(splits).toBe(0);
+  });
+
   it("adds a file manager's own address as the file, not as text: Dolphin under X11, one file with a space", async () => {
     clipboard.read.mockResolvedValue(one);
     const list = listOf(["/home/me/my one.png"]);
@@ -883,6 +896,29 @@ describe("a file copied in the file manager", () => {
     clipboard.files.mockResolvedValue(listOf(["/home/me/a%20b.png"]));
     await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "files" });
     expect(added()).toEqual(["a%20b.png"]);
+  });
+
+  it("adds the file beside a folder whose address ends in a slash", async () => {
+    const text = "file:///home/me/Folder/\nfile:///home/me/a.png";
+    clipboard.read.mockResolvedValue(x11(text, text));
+    const list = listOf(["/home/me/Folder", "/home/me/a.png"], { "/home/me/Folder": "folder" });
+    clipboard.files.mockResolvedValue(list);
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "files" });
+    expect(clipboard.grant).toHaveBeenCalledExactlyOnceWith(list.list, [1]);
+    expect(names(store)).toEqual(["a.png"]);
+    expect(store.getSnapshot().notAdded).toEqual(["Folder is a folder. Add the files inside it instead."]);
+  });
+
+  it.each([
+    ["file:///home/me/a.png?old", ["/home/me/a.png"]],
+    ["file:///home/me/a.png#part", ["/home/me/a.png"]],
+    ["file:///home/me/a.png\nfile://server/share/a.png", ["/home/me/a.png"]],
+    ["file:///home/me/a.png", ["/other/a.png"]]
+  ])("refuses addresses that do not match the complete local file list", async (text, paths) => {
+    clipboard.read.mockResolvedValue(x11(text, text));
+    clipboard.files.mockResolvedValue(listOf(paths));
+    await expect(readNativeAttachmentPaste(store)).resolves.toEqual({ kind: "refused", message: PASTE_NOTHING });
+    expect(clipboard.grant).not.toHaveBeenCalled();
   });
 
   it.each([
