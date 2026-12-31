@@ -15968,18 +15968,22 @@ class HydrogenSideFloor {
         if (lineVisibleOutside({ x1: from.x, y1: from.y, x2: to.x, y2: to.y }, letters) + 1e-7 < this.floorOf(bond)) return false;
       }
     }
-    const { plans: before, prints } = known ?? this.before(current, ids);
-    const after = this.finalPlans(moves, ids);
+    const { prints } = known ?? this.before(current, ids);
+    // Judge each bond in the same two-end sign area as failing() and solve(): a neighbor's relocated sign can change its
+    // visible length even when the moved atom's own area leaves that sign where it was.
+    const beforeBond = (bond: CoreMoleculeBond) => this.bondPlans(current, bond,
+      () => this.finalPlans(current, [bond.fromAtomId, bond.toAtomId]));
+    const afterBond = (bond: CoreMoleculeBond) => this.bondPlans(moves, bond,
+      () => this.finalPlans(moves, [bond.fromAtomId, bond.toAtomId]));
     for (const atomId of ids) {
-      if (this.ownBonds(atomId).some((bond) => !this.kept(bond, after))) return false;
+      if (this.ownBonds(atomId).some((bond) => !this.kept(bond, afterBond(bond)))) return false;
     }
     const { bondsByAtom } = this.context();
     const near = new Set(ids.flatMap((id) => [id, ...(bondsByAtom.get(id) ?? []).map((bond) => otherEnd(bond, id))]));
     for (const atomId of near) {
-      const [was, is] = [before(atomId), after(atomId)];
-      if (!ids.includes(atomId) && was === is) continue;
-      if (this.ownBonds(atomId).some((bond) => !this.kept(bond, after) && this.kept(bond, before))) return false;
+      if (this.ownBonds(atomId).some((bond) => !this.kept(bond, afterBond(bond)) && this.kept(bond, beforeBond(bond)))) return false;
     }
+    const after = this.finalPlans(moves, ids);
     return ids.every((atomId) => {
       const [was, is] = [prints(atomId), this.printsOver(atomId, after)];
       return is.lines <= was.lines && is.labels <= was.labels;

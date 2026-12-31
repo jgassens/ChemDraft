@@ -488,6 +488,19 @@ describe("the bond floor reads a failing bond with both of its labels as the pla
       restore();
     }
   });
+
+  it("does not alternate placements when mixed font sizes leave no placement that keeps the floor", () => {
+    const atom = (id: string, element: string, x: number, y: number, formalCharge = 0): MoleculeAtom => ({ id, element, x, y, formalCharge });
+    const molecule = crowdedSulfonium();
+    molecule.style = { ...molecule.style, atomLabelFontSizes: { a: 6, f: 26, g: 26, h: 26 } };
+    molecule.atoms = [atom("a", "N", 259, 264), atom("n", "S", 250, 277, 2), atom("f", "F", 266, 289),
+      atom("g", "Cl", 234, 266), atom("h", "F", 239, 294)];
+    // The centered and right places measure 0.274 and 1.048 px around both ends. Acceptance must not read either as 4 px
+    // by planning only the moved atom's sign area, which made the solver alternate between those places forever.
+    expect(placeOf(planOf(molecule))).toBe("centered");
+    expect(belowFloor(molecule)).toEqual(["b0 0.21 of 3.00 pt"]);
+    expect(listedAtoms(molecule)).toEqual(["a"]);
+  }, 5_000);
 });
 
 describe("one drawing style object serves molecules whose atoms share ids", () => {
