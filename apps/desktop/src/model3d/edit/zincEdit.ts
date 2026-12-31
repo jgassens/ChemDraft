@@ -13,8 +13,8 @@ import { add, at, cross, dist, dot, editGraph, norm, sub, unit, type EditGraph, 
 /**
  * Angstrom: how long a bond to zinc may be, by the partner's element. A quarter of an Angstrom, as for every other
  * bond, around the lengths the engine aims at (O 1.96 to 2.16, N 2.00 to 2.20, Cl 2.25, S 2.29, I 2.55), and for O and N
- * down to the 1.83 of an engine without zinc's measured lengths, with a tenth to spare. A carbon, which only a zinc of
- * fewer than four partners holds (plain UFF, about 1.95), as much on either side.
+ * down to the 1.83 of an engine without zinc's measured lengths, with a tenth to spare. A carbon, which a zinc holds at
+ * any count, not only below four partners (plain UFF, about 1.95), as much on either side.
  */
 const ZINC_BOND: Readonly<Record<string, readonly [number, number]>> = {
   O: [1.71, 2.41], N: [1.73, 2.45], Cl: [2.0, 2.5], S: [2.04, 2.54], I: [2.3, 2.8], C: [1.7, 2.3]

@@ -282,26 +282,63 @@ describe("a zinc being built", () => {
   });
 
   /** The sentence the charge gets: what `has` says of the zinc and its bonds, and what to do. */
-  const TOO_HIGH = "Make the bonds from neutral donors dative, or type";
+  const TOO_HIGH = "Make the bonds from neutral donors dative, or";
   it.each([
     // [ordinary bonds, charge, the whole sentence]
     [0, 1, "The zinc has charge +1 and 0 ordinary bonds; together they must make 2. Type Zn2+ on it."],
     [0, 0, "The zinc has charge 0 and 0 ordinary bonds; together they must make 2. Type Zn2+ on it."],
-    [0, 3, "The zinc has charge +3 and 0 ordinary bonds; together they must make 2. Type Zn2+ on it. Until then some bonds may be too short."],
+    [0, 3, "The zinc has charge +3 and 0 ordinary bonds; together they must make 2. Type Zn2+ on it."],
     [1, 0, "The zinc has charge 0 and 1 ordinary bond; together they must make 2. Type Zn+ on it."],
-    [1, 2, `The zinc has charge +2 and 1 ordinary bond; together they must make 2. ${TOO_HIGH} Zn+ on it. Until then some bonds may be too short.`],
-    [2, -1, "The zinc has charge -1 and 2 ordinary bonds; together they must make 2. Type Zn on it."],
-    [2, 1, `The zinc has charge +1 and 2 ordinary bonds; together they must make 2. ${TOO_HIGH} Zn on it. Until then some bonds may be too short.`],
-    [2, 2, `The zinc has charge +2 and 2 ordinary bonds; together they must make 2. ${TOO_HIGH} Zn on it. Until then some bonds may be too short.`],
+    [1, 2, `The zinc has charge +2 and 1 ordinary bond; together they must make 2. ${TOO_HIGH} type Zn+ on it. Until then some bonds may be too short.`],
+    [2, -1, "The zinc has charge -1 and 2 ordinary bonds; together they must make 2. Take the charge off it."],
+    [2, 1, `The zinc has charge +1 and 2 ordinary bonds; together they must make 2. ${TOO_HIGH} take the charge off it. Until then some bonds may be too short.`],
+    [2, 2, `The zinc has charge +2 and 2 ordinary bonds; together they must make 2. ${TOO_HIGH} take the charge off it. Until then some bonds may be too short.`],
     [3, -2, "The zinc has charge -2 and 3 ordinary bonds; together they must make 2. Type Zn- on it."],
-    [3, 0, `The zinc has charge 0 and 3 ordinary bonds; together they must make 2. ${TOO_HIGH} Zn- on it. Until then some bonds may be too short.`],
+    [3, 0, `The zinc has charge 0 and 3 ordinary bonds; together they must make 2. ${TOO_HIGH} type Zn- on it. Until then some bonds may be too short.`],
     [4, -3, "The zinc has charge -3 and 4 ordinary bonds; together they must make 2. Type Zn2- on it."],
-    [4, 0, `The zinc has charge 0 and 4 ordinary bonds; together they must make 2. ${TOO_HIGH} Zn2- on it. Until then some bonds may be too short.`]
+    [4, 0, `The zinc has charge 0 and 4 ordinary bonds; together they must make 2. ${TOO_HIGH} type Zn2- on it. Until then some bonds may be too short.`]
   ])("says, of a zinc with %i ordinary bonds and charge %i, what fits", (ordinary, charge, sentence) => {
     // Four partners with the waters, so that this is the only sentence.
     const molecule = chlorinated(ordinary, 4 - ordinary, charge);
     expect(zincComplexIssue(molecule)).toBeUndefined();
     expect(zincShapeNote(molecule)).toBe(sentence);
+  });
+
+  it("says nothing of short bonds for Zn3+ with four dative ammonias, where no ordinary bond is", () => {
+    const molecule = zincWith("N", 4, { charge: 3 });
+    expect(zincShapeNote(molecule)).not.toContain("too short");
+    expect(zincShapeNote(molecule)).toBe("The zinc has charge +3 and 0 ordinary bonds; together they must make 2. Type Zn2+ on it.");
+  });
+
+  /** Zn(II) with three waters on dative bonds and one `halide` with charge `charge` on an ordinary or a dative bond; `extra` more partners of its kind. */
+  const withHalide = (halide: string, charge: number, bonded: "ordinary" | "dative", partners: number) => {
+    const d = new ZincDrawing();
+    const zinc = d.atom({ element: "Zn", x: 100, y: 100, formalCharge: bonded === "ordinary" ? 1 : 2 });
+    for (let i = 0; i < partners - 1; i += 1) d.dative(d.atom({ element: "O", x: 70, y: 40 + 30 * i }), zinc);
+    const atom = d.atom({ element: halide, x: 130, y: 100, formalCharge: charge });
+    if (bonded === "dative") d.dative(atom, zinc);
+    else d.bond(zinc, atom);
+    return d.molecule();
+  };
+
+  it.each(["Cl", "I"])("refuses %s- on an ordinary bond to zinc at 1 to 5 partners, by name", halide => {
+    for (const partners of [1, 2, 3, 4, 5]) {
+      const molecule = withHalide(halide, -1, "ordinary", partners);
+      const index = molecule.atoms.length - 1;
+      expect(zincComplexIssue(molecule), `${partners} partners`).toBe(
+        `${halide}${index + 1} has charge -1 and an ordinary bond to Zn1; make that bond dative, or take the charge off ${halide}${index + 1}`);
+    }
+  });
+
+  it.each(["Cl", "I"])("allows %s- on a dative bond, and neutral %s on an ordinary one", halide => {
+    for (const partners of [1, 2, 3, 4]) {
+      expect(zincComplexIssue(withHalide(halide, -1, "dative", partners)), `dative, ${partners}`).toBeUndefined();
+      expect(zincComplexIssue(withHalide(halide, 0, "ordinary", partners)), `neutral, ${partners}`).toBeUndefined();
+    }
+  });
+
+  it("allows O- on an ordinary bond to zinc", () => {
+    for (const partners of [1, 2, 3, 4]) expect(zincComplexIssue(withHalide("O", -1, "ordinary", partners)), `${partners}`).toBeUndefined();
   });
 
   it("never refuses for a charge that doesn't fit, with six partners either", () => {
@@ -326,7 +363,7 @@ describe("a zinc being built", () => {
     const molecule = d.molecule();
     expect(zincComplexIssue(molecule)).toBeUndefined();
     expect(zincShapeNote(molecule)).toBe(
-      `Zn1 has charge +2 and 1 ordinary bond; together they must make 2. ${TOO_HIGH} Zn+ on it. Until then some bonds may be too short. ` +
+      `Zn1 has charge +2 and 1 ordinary bond; together they must make 2. ${TOO_HIGH} type Zn+ on it. Until then some bonds may be too short. ` +
       "Zn2 has charge 0 and 1 ordinary bond; together they must make 2. Type Zn+ on it.");
   });
 
@@ -338,7 +375,7 @@ describe("a zinc being built", () => {
 
   it("says all that holds: a carbon, a charge that doesn't fit, and six partners", () => {
     expect(zincShapeNote(built(1, 3, 2))).toBe("The zinc is bonded to carbon, which isn't modeled yet. Its shape is only a rough guide. " +
-      `The zinc has charge +2 and 1 ordinary bond; together they must make 2. ${TOO_HIGH} Zn+ on it. Until then some bonds may be too short.`);
+      `The zinc has charge +2 and 1 ordinary bond; together they must make 2. ${TOO_HIGH} type Zn+ on it. Until then some bonds may be too short.`);
     expect(zincShapeNote(built(1, 5, 0))).toBe("The zinc is bonded to carbon, which isn't modeled yet. Its shape is only a rough guide. " +
       "The zinc has charge 0 and 1 ordinary bond; together they must make 2. Type Zn+ on it. " +
       "The shape around zinc is an estimate: Zn1 has six partners.");
