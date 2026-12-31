@@ -4,7 +4,7 @@
  * 12 from both ends), and the Bond tool would add a carbon where a higher order was meant.
  */
 import type { Model3dAtom } from "@chemdraft/chem-core";
-import type { Model3DLayout, ProjectedModel3DAtom } from "@chemdraft/layout-engine/model3d";
+import { depthAlongBond, type Model3DLayout, type ProjectedModel3DAtom } from "@chemdraft/layout-engine/model3d";
 import { BOND_HIT_SCREEN_PX } from "../../interaction/hitTest";
 import type { LivePoint } from "../liveGeometry";
 
@@ -39,8 +39,8 @@ export function bondAt(layout: Pick<Model3DLayout, "atoms">, atoms: readonly Mod
     const t = ((pointer.x - a.x) * dx + (pointer.y - a.y) * dy) / (length * length);
     if (t < BOND_MIDDLE_FROM || t > BOND_MIDDLE_TO) continue;
     if (Math.abs((pointer.x - a.x) * dy - (pointer.y - a.y) * dx) / length > reach) continue;
-    // Larger depth is nearer the viewer, as the page paints it.
-    const depth = a.depth + t * (b.depth - a.depth);
+    // Larger depth is nearer the viewer, as the page paints it. With perspective, not straight along the screen line.
+    const depth = depthAlongBond({ depth: a.depth, scale: a.scale || 1 }, { depth: b.depth, scale: b.scale || 1 }, t);
     if (!best || depth > best.depth) best = { id: bond.id, depth, ends: [a, b] };
   }
   if (!best) return undefined;

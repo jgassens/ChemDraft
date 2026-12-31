@@ -17,9 +17,10 @@ export function electronMarkDropTarget(
 ): NativeMoleculeDeleteTarget | undefined {
   const radius = documentDrawingDefaults(document).bondLengthPx * ELECTRON_MARK_DROP_CAPTURE_BOND_LENGTHS;
   const found = reposition && existingMarkAtom(document, reposition.mark);
-  // An atom of a hidden drawing is kept only by a mark that belonged to it before this move.
-  const source = found && (!moleculeDrawingHidden(found.molecule) || markBelongedTo(document, reposition.mark, found))
-    ? found : undefined;
+  // An atom of a hidden drawing is kept only by a mark that belonged to it before this move. `document` may
+  // hold the mark already moved, where `found` is the atom nearest its new place: so ask the old place.
+  const hiddenOwner = reposition && hiddenOwnerBefore(document, reposition.mark);
+  const source = hiddenOwner ?? (found && !moleculeDrawingHidden(found.molecule) ? found : undefined);
   const keepSource = source && reposition && withinAssociationRadius(source, reposition.center);
   const target = nearestElectronMarkAtom(document, pageId, point, () => radius,
     (molecule, atom) => keepSource === true || molecule.id !== source?.molecule.id || atom.id !== source.atom.id);
@@ -75,6 +76,15 @@ function existingMarkAtom(document: ChemDraftDocument, mark: ElectronMarkObject)
   if (anchor.kind === "atom" || anchor.kind === "point") return associatedAtom(document, anchor);
   const page = document.pages.find(page => page.objects.some(object => object.id === mark.id));
   return page && findAtomEndpoint(document, committedElectronMarkAssignments(page).anchorByMarkId.get(mark.id));
+}
+
+/** The atom of a hidden drawing that `mark`, as it was before the move, belonged to (`document` may already hold it moved). */
+function hiddenOwnerBefore(document: ChemDraftDocument, mark: ElectronMarkObject): AtomEndpoint | undefined {
+  const page = document.pages.find(page => page.objects.some(object => object.id === mark.id));
+  const before = page && { ...document, pages: document.pages.map(candidate => candidate !== page ? candidate
+    : { ...page, objects: page.objects.map(object => object.id === mark.id ? mark : object) }) };
+  const owner = before && existingMarkAtom(before, mark);
+  return owner && moleculeDrawingHidden(owner.molecule) && markBelongedTo(document, mark, owner) ? owner : undefined;
 }
 
 /** Whether commit gave `mark`, as it was before the move, to `endpoint` (`document` may already hold it moved). */
