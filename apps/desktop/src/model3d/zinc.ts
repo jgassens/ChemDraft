@@ -135,6 +135,11 @@ export function zincComplexIssue(molecule: MoleculeObject): string | undefined {
         const label = atoms[partner]!.element.trim();
         return `zinc bound to ${kind === label ? kind : `"${label}"`} isn't supported yet`;
       }
+      // Cl- and I- have no bond to spare: an ordinary one is one too many, and the drawing can't be read either way.
+      if ((kind === "Cl" || kind === "I") && atoms[partner]!.formalCharge === -1 && !isDativeBond(bond)) {
+        return `${name(partner)} has charge -1 and an ordinary bond to ${name(zincIndex)}; make that bond dative, ` +
+          `or take the charge off ${name(partner)}`;
+      }
       if (!carbon && !unfinished && !counts!.includes(partners.length)) {
         return `${name(zincIndex)} has ${partners.length} partners, and zinc bound to ${name(partner)} is modeled only with ` +
           `${counts!.join(" or ")}`;
@@ -183,11 +188,14 @@ export function zincShapeNote(molecule: MoleculeObject): string | undefined {
     if (zinc.formalCharge !== fits) {
       const has = `${who} has charge ${zinc.formalCharge > 0 ? "+" : ""}${zinc.formalCharge} and ${plural(ordinary, "ordinary bond")}; ` +
         "together they must make 2.";
-      const label = `Zn${chargeText(fits)}`;
-      // Too much charge: its donors are better dative, and until then the bonds the force field draws are short.
-      notes.push(zinc.formalCharge < fits ? `${has} Type ${label} on it.`
-        : ordinary ? `${has} Make the bonds from neutral donors dative, or type ${label} on it. Until then some bonds may be too short.`
-          : `${has} Type ${label} on it. Until then some bonds may be too short.`);
+      // A bare "Zn" typed in the flat drawing keeps the atom's charge, so for 0 the charge has to be taken off instead.
+      const fix = fits === 0 ? "take the charge off it" : `type Zn${chargeText(fits)} on it`;
+      const sentence = (words: string) => words[0]!.toUpperCase() + words.slice(1) + ".";
+      // Too much charge: with ordinary bonds, their donors are better dative, and until then the bonds the force field
+      // draws are short. Those come from ordinary bonds to neutral donors only: with none, the lengths are right.
+      notes.push(zinc.formalCharge < fits ? `${has} ${sentence(fix)}`
+        : ordinary ? `${has} Make the bonds from neutral donors dative, or ${fix}. Until then some bonds may be too short.`
+          : `${has} ${sentence(fix)}`);
     }
   }
   const reasons = zincs.filter(zinc => partnersOf.get(zinc.id)!.size === 6).map(zinc => `${name(zinc)} has six partners`);
