@@ -8,8 +8,10 @@ import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { drawingStereo } from "./drawingStereo";
 import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, workshopModel } from "./editTestKit";
-import { erase, type EraseResult, type EraseTarget } from "./erase";
-import { add, at, cross, dihedral, dot, norm, orderOf, sub, unit, type Vec3 } from "./geometry";
+import { declaredChange } from "./declaredChange";
+import { openingEngine } from "./editInput";
+import { erase, erasePlan, type EraseResult, type EraseTarget } from "./erase";
+import { add, at, cross, dihedral, dot, norm, orderOf, smallRings, sub, unit, type Vec3 } from "./geometry";
 import { graphPieces, pieceTouches } from "./pieces";
 
 vi.mock("../../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
@@ -121,5 +123,52 @@ describe("every atom and bond erased", () => {
       expect(angleOf(own[0]!, own[1]!)).toBeCloseTo(120, 3);
       for (const h of own) expect(angleOf(h, 1)).toBeCloseTo(120, 3);
     }
+  });
+});
+
+describe("rings stored with aromatic bonds", () => {
+  /** The same drawing with every ring bond stored as "aromatic" (a file's benzene), as the editor reads it as alternating. */
+  async function stored(smiles: string): Promise<Model> {
+    const now = await workshopModel(tools, rdkit, smiles);
+    const rings = smallRings(engineMolecule(now.molecule, now.shape.hydrogenParents).graph);
+    const index = (id: string) => now.molecule.atoms.findIndex(atom => atom.id === id);
+    const inRing = (bond: MoleculeObject["bonds"][number]) => rings.some(ring => ring.includes(index(bond.fromAtomId)) && ring.includes(index(bond.toAtomId)));
+    return { molecule: { ...now.molecule, bonds: now.molecule.bonds.map(bond => inRing(bond) ? { ...bond, order: "aromatic" as const } : bond) }, shape: now.shape };
+  }
+  const aromatic = (molecule: MoleculeObject) => molecule.bonds.filter(bond => bond.order === "aromatic").length;
+
+  // Where the ring stays a ring (the shared bond of naphthalene leaves one of ten) or is not touched (a methyl), the erase lands.
+  it.each([["c1ccccc1", 0], ["c1ccncc1", 0], ["c1ccc2ccccc2c1", 1], ["Cc1ccc2ccccc2c1", 3]] as const)("%s: every erase lands or is refused in plain words", LIMIT, async (smiles, lands) => {
+    const now = await stored(smiles);
+    expect(aromatic(now.molecule)).toBeGreaterThan(5);
+    let landed = 0;
+    for (const target of targets(now.molecule)) {
+      const plan = erasePlan(now.molecule, now.shape, target);
+      const result = await erase({ ...now, target, tools, settle: true, timeLimitMs: 15_000 });
+      if (plan.status === "refused") {
+        expect(plan.reason).toBe("the ring is stored with aromatic bonds, which can't be erased in 3D yet");
+        expect(result).toMatchObject({ status: "refused", reason: plan.reason });
+        continue;
+      }
+      if (result.status !== "erased") throw new Error(`${JSON.stringify(target)}: ${result.reason}`);
+      // What the page does at the landing: the drawing must still be one the editor opens.
+      expect(() => openingEngine(result.molecule, result.settled!, true)).not.toThrow();
+      expect(declaredChange(now.molecule, result.molecule, result.declared)).toBeUndefined();
+      landed++;
+    }
+    expect(landed).toBe(lands);
+  });
+
+  it("leaves a ring the erase does not touch as it is stored", LIMIT, async () => {
+    const toluene = await stored("Cc1ccccc1");
+    const result = await erase({ ...toluene, target: { atomId: toluene.molecule.atoms[0]!.id }, tools, settle: true, timeLimitMs: 15_000 });
+    if (result.status !== "erased") throw new Error(result.reason);
+    expect(aromatic(result.molecule)).toBe(6);
+    const biphenyl = await stored("c1ccc(-c2ccccc2)cc1");
+    const bond = biphenyl.molecule.bonds.find(each => each.order !== "aromatic")!;
+    const cut = await erase({ ...biphenyl, target: { bondId: bond.id }, tools, settle: true, timeLimitMs: 15_000 });
+    if (cut.status !== "erased") throw new Error(cut.reason);
+    expect(aromatic(cut.molecule)).toBe(12);
+    expect(declaredChange(biphenyl.molecule, cut.molecule, cut.declared)).toBeUndefined();
   });
 });

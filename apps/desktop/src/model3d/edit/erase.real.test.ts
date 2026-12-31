@@ -52,7 +52,7 @@ async function removed(now: Model, target: EraseTarget, expected: string): Promi
   if (result.status !== "erased") throw new Error(result.reason);
   expect(result.declared.erased).toMatchObject({ atoms: plan.atoms, bonds: plan.bonds });
   expect(piecesOf(result.molecule).length > piecesOf(molecule).length).toBe(plan.cuts);
-  expect(declaredChange(result.mirrored?.molecule ?? molecule, result.molecule, result.declared)).toBeUndefined();
+  expect(declaredChange(molecule, result.molecule, result.declared)).toBeUndefined();
   expect(smiles(result.molecule)).toBe(canonical(expected));
   expect(result).toMatchObject({ resting: true, settleOn: false });
   const after = { molecule: result.molecule, shape: result.settled! };
@@ -215,16 +215,29 @@ describe("a model in pieces", () => {
 
 
 describe("double-bond statements after an erase", () => {
-  it("states a side that exists only now, as the model shows it", LIMIT, async () => {
-    const now = await model("CC(C)=CC");
-    const double = now.molecule.bonds.find(bond => bond.order === "double")!;
-    const branch = bondOf(now.molecule, 1, 2);
-    const result = await erase({ ...now, target: { bondId: branch.id, litAtomId: now.molecule.atoms[2]!.id }, tools, settle: true, timeLimitMs: SLOW });
-    if (result.status !== "erased") throw new Error(result.reason);
-    const reading = drawingStereo(rdkit, result.molecule);
-    expect(reading.doubles.has(double.id)).toBe(true);
-    expect(reading.check(result.settled!.drawn)).toBeUndefined();
-    expect(smiles(result.molecule)).toMatch(/[\\/]/);
+  it("states a side that exists only now if the drawing shows the model's, and opens it if not: never the other", LIMIT, async () => {
+    const start = await model("CC(C)=CC");
+    const double = start.molecule.bonds.find(bond => bond.order === "double")!;
+    const [a, b, end] = [1, 3, 4].map(i => start.molecule.atoms[i]!);
+    // The same drawing with its far carbon over the double bond's axis: the two drawings show opposite sides of one model.
+    const [dx, dy] = [b.x - a.x, b.y - a.y];
+    const along = ((end.x - a.x) * dx + (end.y - a.y) * dy) / (dx * dx + dy * dy);
+    const turned = { ...start.molecule, atoms: start.molecule.atoms.map(atom => atom !== end ? atom
+      : { ...atom, x: 2 * (a.x + along * dx) - atom.x, y: 2 * (a.y + along * dy) - atom.y }) };
+    const branch = bondOf(start.molecule, 1, 2);
+    const states: boolean[] = [];
+    for (const molecule of [start.molecule, turned]) {
+      const result = await erase({ molecule, shape: start.shape, target: { bondId: branch.id, litAtomId: molecule.atoms[2]!.id }, tools, settle: true, timeLimitMs: SLOW });
+      if (result.status !== "erased") throw new Error(result.reason);
+      const reading = drawingStereo(rdkit, result.molecule);
+      expect(declaredChange(molecule, result.molecule, result.declared)).toBeUndefined();
+      expect(reading.check(result.settled!.drawn)).toBeUndefined();
+      const stated = reading.doubles.has(double.id);
+      expect(result.declared.erased!.opened?.includes(double.id) ?? false).toBe(!stated);
+      expect(smiles(result.molecule)).toMatch(stated ? /[\\/]/ : /^[^\\/]*$/);
+      states.push(stated);
+    }
+    expect(states.filter(Boolean)).toHaveLength(1);
   });
 
   it("loses the statement only where the flat drawing loses the side", LIMIT, async () => {

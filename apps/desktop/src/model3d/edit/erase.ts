@@ -1,16 +1,18 @@
 /**
  * The Eraser and Delete on a model. The flat drawing's own delete decides what goes, and only a result without a 3D form
- * refuses: room, strain, the engine and the clock never do. No atom that stays moves (a piece a cut makes only slides
+ * refuses (a typed label, a zinc complex, a hydrogen count the drawing can't give, an aromatic ring the erase breaks, whose
+ * bonds `declaredChange` has no word to write as Kekulé ones): room, strain, the engine and the clock never do. No atom that stays moves (a piece a cut makes only slides
  * away), so the first shape keeps every remaining side by construction. Each end that lost a bond gets its hydrogens on
  * its own, and what the drawing can no longer state is opened or named in `declared.erased`.
  */
 import { chemicalBonds, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { refreshNativeSingleBondGraph } from "@chemdraft/document-workflow-core";
+import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { assertDrawnHydrogenCounts, atomPullStandIns, drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { applyNativeMoleculeDeleteTarget, createPhase4Document, type NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
 import { zincComplexIssue } from "../zinc";
-import { ownMark, withoutMark, type DeclaredChange } from "./declaredChange";
+import { withoutMark, type DeclaredChange } from "./declaredChange";
 import type { DrawingStereo } from "./drawingStereo";
 import { flatShape, neighborsOf } from "./editDrawing";
 import { engineMolecule, messageOf, refused, split, type EditShape, type EditTools, type Refusal } from "./editEngine";
@@ -47,8 +49,6 @@ export type EraseResult =
   | {
     status: "erased"; molecule: MoleculeObject; shape: EditShape; settled?: EditShape; resting: boolean; settleOn: boolean;
     note?: GrowNote; times: EditTimes; gone: readonly number[]; declared: DeclaredChange;
-    /** Never set: an erase mirrors nothing. Left until erase.real.test.ts stops asking for it. */
-    mirrored?: { molecule: MoleculeObject };
   }
   | Refusal;
 
@@ -60,6 +60,8 @@ function deleted(molecule: MoleculeObject, target: EraseTarget): MoleculeObject 
     : { kind: "bond", bondId: target.bondId, terminalAtomId: target.litAtomId, distanceToPointer: 0, objectId: molecule.id }) as unknown as NativeMoleculeDeleteTarget);
   return done.pages[0]!.objects.find((object): object is MoleculeObject => object.id === molecule.id && object.type === "molecule");
 }
+
+const AROMATIC_RING = "the ring is stored with aromatic bonds, which can't be erased in 3D yet";
 
 function typedBallProblem(molecule: MoleculeObject, target: EraseTarget): string | undefined {
   const standIns = new Set(atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, [])).atoms);
@@ -95,6 +97,10 @@ function planned(molecule: MoleculeObject, shape: EditShape, target: EraseTarget
     if (!atoms.length && !bonds.length) return no("the flat drawing refused the erase");
     const zinc = zincComplexIssue(after);
     if (zinc) return no(zinc);
+    // A broken ring's bonds stay "aromatic" in the flat drawing's delete, and a chain can't have them; writing them as the
+    // Kekulé bonds the editor reads is a change `declaredChange` has no kind for. A ring the erase leaves whole is fine.
+    const orders = nativeBondOrderResolution(after.atoms, after.bonds);
+    if (orders.unresolvedAromaticBondCount || orders.nonRingAromaticBondCount) return no(AROMATIC_RING);
     const counts = drawnHydrogenCounts(after);
     const missing = after.atoms.find((_, i) => counts[i] === undefined);
     if (missing) return no(`the hydrogens on ${missing.element}${molecule.atoms.findIndex(atom => atom.id === missing.id) + 1} would not have a count the drawing can give`);
@@ -179,11 +185,20 @@ async function erasedStart(run: TimedEdit, input: EraseInput, { after, removed }
   return { full: out, parents: allParents, gone, ends };
 }
 
-/** Whether the atom surely is no center any more: two of its neighbors, hydrogens included, are of one class. */
+/**
+ * Whether the atom surely is no center any more: two of its neighbors, hydrogens included, are one group (two hydrogens, two
+ * methyls). Two ways round one ring that look alike are not: cis and trans still differ.
+ */
 function endedCenter(molecule: MoleculeObject, id: string): boolean {
   const { graph, classes } = classedGraph(molecule, true);
-  const near = graph.neighbors[molecule.atoms.findIndex(atom => atom.id === id)]!;
-  return new Set(near.map(i => classes[i])).size < near.length;
+  const center = molecule.atoms.findIndex(atom => atom.id === id);
+  const near = graph.neighbors[center]!;
+  const apart = (from: number, to: number) => {
+    const seen = new Set([center, from]);
+    for (const i of seen) for (const j of graph.neighbors[i]!) if (i !== center) seen.add(j);
+    return !seen.has(to);
+  };
+  return near.some((a, k) => near.slice(k + 1).some(b => classes[a] === classes[b] && apart(a, b)));
 }
 
 /**
@@ -235,25 +250,34 @@ async function erasedDrawing(run: TimedEdit, deletion: Deletion, drawn: Float64A
     after = { ...after, bonds: after.bonds.map(bond => bond.id === mark.id ? withoutMark(bond) : bond) };
     reading = await run.read(after);
   }
-  const marked: string[] = [], unstated: string[] = [];
+  let marked: string[] = [], unstated: string[] = [];
   for (const center of original.centers) {
     if (!after.atoms.some(atom => atom.id === center) || reading.centers.has(center)) continue;
-    let found = false;
     const tries = after.bonds.filter(each => each.fromAtomId === center && !each.display?.bondStyle).flatMap(bond => (["wedge", "hashed"] as const).map(style => ({ bond, style })));
     for (const { bond, style } of tries) {
       const tried = { ...after, bonds: after.bonds.map(each => each.id === bond.id ? { ...each, display: { ...each.display, bondStyle: style } } : each) };
       const read = await run.read(tried);
       if (!read.centers.has(center) || read.check(drawn) !== undefined) continue;
-      [after, reading, found] = [tried, read, true];
+      [after, reading] = [tried, read];
       marked.push(bond.id);
       break;
     }
-    // No mark can keep it: the erase still goes through, and says so unless the center keeps a mark or surely ended.
-    if (!found && !ownMark(after, center) && !endedCenter(after, center)) unstated.push(center);
   }
-  if (marksGone.length || marked.length) {
-    after = refreshNativeSingleBondGraph(after, after.atoms, after.bonds);
-    reading = await run.read(after);
+  // After the last reading, every center stated before that exists and is not read any more is named, unless it surely ended.
+  // A mark that stays at one says nothing any more: it goes too, so that the drawing doesn't pretend.
+  for (let dirty = marksGone.length > 0 || marked.length > 0;; dirty = true) {
+    if (dirty) {
+      after = refreshNativeSingleBondGraph(after, after.atoms, after.bonds);
+      reading = await run.read(after);
+    }
+    unstated = [...original.centers].filter(center => after.atoms.some(atom => atom.id === center) && !reading.centers.has(center) && !endedCenter(after, center));
+    const own = after.bonds.filter(bond => unstated.includes(bond.fromAtomId) && ["wedge", "hashed"].includes(bond.display?.bondStyle ?? ""));
+    if (!own.length) break;
+    for (const { id } of own) {
+      marked = marked.filter(each => each !== id);
+      if (!marksGone.includes(id) && deletion.after.bonds.some(bond => bond.id === id && ["wedge", "hashed"].includes(bond.display?.bondStyle ?? ""))) marksGone.push(id);
+    }
+    after = { ...after, bonds: after.bonds.map(bond => own.includes(bond) ? withoutMark(bond) : bond) };
   }
   // Once, by ids: the drawing agrees with the first shape, and every side stated before is stated, cleared or opened (every
   // center is by the loop above).

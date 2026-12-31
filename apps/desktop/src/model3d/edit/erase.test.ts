@@ -63,6 +63,18 @@ describe("erasePlan", () => {
       .toMatchObject({ status: "erases", atoms: [molecule.atoms[1]!.id], bonds: [molecule.bonds[0]!.id] });
   });
 
+  it("refuses an erase that breaks a ring stored with aromatic bonds, and takes one that leaves it whole", async () => {
+    const hexagon = Array.from({ length: 6 }, (_, i) => ["C", 30 * Math.cos(i * Math.PI / 3), 30 * Math.sin(i * Math.PI / 3)] as [string, number, number]);
+    const rim = Array.from({ length: 6 }, (_, i) => [i + 1, (i + 1) % 6 + 1, 4] as [number, number, number]);
+    const { molecule, shape } = await model([...hexagon, ["C", 60, 0]], [...rim, [1, 7]]);
+    expect(molecule.bonds.filter(bond => bond.order === "aromatic")).toHaveLength(6);
+    const refused = { status: "refused", reason: "the ring is stored with aromatic bonds, which can't be erased in 3D yet" };
+    expect(erasePlan(molecule, shape, { atomId: molecule.atoms[3]!.id })).toEqual(refused);
+    expect(erasePlan(molecule, shape, { bondId: molecule.bonds[2]!.id })).toEqual(refused);
+    expect(await erase({ molecule, shape, target: { atomId: molecule.atoms[3]!.id }, tools: fakeTools().tools })).toMatchObject(refused);
+    expect(erasePlan(molecule, shape, { atomId: molecule.atoms[6]!.id })).toMatchObject({ status: "erases", atoms: [molecule.atoms[6]!.id] });
+  });
+
   it("refuses a bond or neighbor of a typed ball, but allows the ball itself", async () => {
     const { molecule, shape } = await chain();
     const labeled = { ...molecule, atoms: molecule.atoms.map((atom, i) => i === 1 ? { ...atom, element: "OMe", labelLiteral: true } : atom) };

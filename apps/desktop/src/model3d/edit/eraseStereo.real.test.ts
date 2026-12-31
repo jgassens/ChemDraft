@@ -68,3 +68,70 @@ describe("erase beside a stated center", () => {
     });
   }
 });
+
+/** The bonds at `center` drawn toward it (none begins there) or away from it, the one to `gone` marked `style`. */
+function drawnAt(now: Model, center: string, gone: string, toward: boolean, style: "wedge" | "hashed"): Model {
+  const bonds = now.molecule.bonds.map(bond => {
+    if (bond.fromAtomId !== center && bond.toAtomId !== center) return bond;
+    const other = bond.fromAtomId === center ? bond.toAtomId : bond.fromAtomId;
+    const { display, ...rest } = bond;
+    const { bondStyle: _style, ...look } = display ?? {};
+    const plain = { ...rest, ...(Object.keys(look).length ? { display: look } : {}) };
+    if (other === gone) return { ...plain, fromAtomId: center, toAtomId: other, display: { ...look, bondStyle: style } };
+    return toward ? { ...plain, fromAtomId: other, toAtomId: center } : { ...plain, fromAtomId: center, toAtomId: other };
+  });
+  return { molecule: { ...now.molecule, bonds }, shape: now.shape };
+}
+
+describe("a center that no mark can keep", () => {
+  // 1-fluoro-4-methylcyclohexane's two centers are read only as a pair: erase one's methyl, and cis and trans still differ.
+  for (const text of ["F[C@]1(C)CC[C@@H](C)CC1", "F[C@@]1(C)CC[C@@H](C)CC1"]) for (const toward of [true, false]) {
+    it(`${text}: bonds drawn ${toward ? "toward" : "away from"} the center, erase its methyl`, LIMIT, async () => {
+      const opening = await workshopModel(tools, rdkit, text);
+      const [center, methyl] = [opening.molecule.atoms[1]!.id, opening.molecule.atoms[2]!.id];
+      // The mark on the erased bond that shows this model's centers: only such a drawing can be edited at all.
+      const now = (["wedge", "hashed"] as const).map(style => drawnAt(opening, center, methyl, toward, style))
+        .find(each => drawingStereo(rdkit, each.molecule).check(each.shape.drawn) === undefined)!;
+      expect(now).toBeDefined();
+      const before = drawingStereo(rdkit, now.molecule);
+      expect([...before.centers].sort()).toEqual([center, opening.molecule.atoms[5]!.id].sort());
+      const result = await erase({ ...now, target: { atomId: methyl }, tools, settle: true, timeLimitMs: 15_000 });
+      if (result.status !== "erased") throw new Error(result.reason);
+      expect(declaredChange(now.molecule, result.molecule, result.declared)).toBeUndefined();
+      const reading = drawingStereo(rdkit, result.molecule);
+      expect(reading.check(result.settled!.drawn)).toBeUndefined();
+      const { unstated = [], marked = [] } = result.declared.erased!;
+      for (const id of before.centers) expect(reading.centers.has(id) || unstated.includes(id)).toBe(true);
+      if (toward) {
+        // No bond of the center can carry a mark: both centers are named, and no mark is left at either that says nothing.
+        expect([...unstated].sort()).toEqual([...before.centers].sort());
+        for (const id of unstated) expect(result.molecule.bonds.some(bond => bond.fromAtomId === id && ["wedge", "hashed"].includes(bond.display?.bondStyle ?? ""))).toBe(false);
+        expect(result.declared.erased!.marksGone.length).toBeGreaterThan(0);
+        expect(reading.centers.size).toBe(0);
+      } else {
+        expect(unstated).toEqual([]);
+        expect(marked).toHaveLength(1);
+        expect(reading.centers.size).toBe(2);
+      }
+    });
+  }
+
+  it("names a center whose two ways round one ring look alike, and not the one that surely ended", LIMIT, async () => {
+    // The methyl of the other center goes: that one is a CH2 now, and the first has two ways round that look alike, no center
+    // the drawing can read, and nothing that proves it ended.
+    const opening = await workshopModel(tools, rdkit, "F[C@]1(C)CC[C@@H](C)CC1");
+    const result = await erase({ ...opening, target: { atomId: opening.molecule.atoms[6]!.id }, tools, settle: true, timeLimitMs: 15_000 });
+    if (result.status !== "erased") throw new Error(result.reason);
+    expect(declaredChange(opening.molecule, result.molecule, result.declared)).toBeUndefined();
+    const reading = drawingStereo(rdkit, result.molecule);
+    expect(reading.centers.has(opening.molecule.atoms[1]!.id) || result.declared.erased!.unstated?.includes(opening.molecule.atoms[1]!.id)).toBe(true);
+    expect(result.declared.erased!.unstated?.includes(opening.molecule.atoms[5]!.id) ?? false).toBe(false);
+  });
+
+  it("does not name a center that surely ended: two hydrogens", LIMIT, async () => {
+    const opening = await workshopModel(tools, rdkit, "C[C@H](F)CC");
+    const result = await erase({ ...opening, target: { atomId: opening.molecule.atoms[3]!.id }, tools, settle: true, timeLimitMs: 15_000 });
+    if (result.status !== "erased") throw new Error(result.reason);
+    expect(result.declared.erased!.unstated).toBeUndefined();
+  });
+});
