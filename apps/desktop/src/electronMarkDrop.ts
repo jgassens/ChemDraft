@@ -10,17 +10,25 @@ import { committedElectronMarkAssignments, committedElectronMarkAtoms, electronM
 /** Document-space radius, independent of zoom and of the direct-editing preference. */
 export const ELECTRON_MARK_DROP_CAPTURE_BOND_LENGTHS = 0.5;
 
-/** Geometric target shared by the drag highlight and the committed drop, including refused targets. */
+/**
+ * Geometric target shared by the drag highlight and the committed drop, including refused targets. `document` is the one
+ * the target is looked up in. For a mark being repositioned, `before` is the document as it was before the move (the mark
+ * and any molecules at their old places); without it `document` is that document, as in a direct drag. The mark's owner
+ * is the atom it had in `before` (`markOwnerBefore`): the document given may hold the mark and molecules already moved.
+ */
 export function electronMarkDropTarget(
   document: ChemDraftDocument, point: PagePoint, pageId = document.pages[0]?.id,
-  reposition?: { mark: ElectronMarkObject; center: PagePoint }
+  reposition?: { mark: ElectronMarkObject; center: PagePoint; before?: ChemDraftDocument }
 ): NativeMoleculeDeleteTarget | undefined {
   const radius = documentDrawingDefaults(document).bondLengthPx * ELECTRON_MARK_DROP_CAPTURE_BOND_LENGTHS;
   const found = reposition && existingMarkAtom(document, reposition.mark);
-  // An atom of a hidden drawing is kept only by a mark that belonged to it before this move. `document` may
-  // hold the mark already moved, where `found` is the atom nearest its new place: so ask the old place.
-  const hiddenOwner = reposition && hiddenOwnerBefore(document, reposition.mark);
-  const source = hiddenOwner ?? (found && !moleculeDrawingHidden(found.molecule) ? found : undefined);
+  // An atom of a hidden drawing is kept only by a mark that belonged to it before this move; it is taken where `document`
+  // has it now. A mark of a visible drawing is as before: the atom `document` gives it.
+  const owner = reposition && markOwnerBefore(reposition.before ?? document, reposition.mark);
+  const hiddenOwner = owner && moleculeDrawingHidden(owner.molecule)
+    ? atomEndpoint(findDocumentObject(document, owner.molecule.id), owner.atom.id) : undefined;
+  const source = owner && moleculeDrawingHidden(owner.molecule) ? hiddenOwner
+    : found && !moleculeDrawingHidden(found.molecule) ? found : undefined;
   const keepSource = source && reposition && withinAssociationRadius(source, reposition.center);
   const target = nearestElectronMarkAtom(document, pageId, point, () => radius,
     (molecule, atom) => keepSource === true || molecule.id !== source?.molecule.id || atom.id !== source.atom.id);
@@ -78,21 +86,15 @@ function existingMarkAtom(document: ChemDraftDocument, mark: ElectronMarkObject)
   return page && findAtomEndpoint(document, committedElectronMarkAssignments(page).anchorByMarkId.get(mark.id));
 }
 
-/** The atom of a hidden drawing that `mark`, as it was before the move, belonged to (`document` may already hold it moved). */
-function hiddenOwnerBefore(document: ChemDraftDocument, mark: ElectronMarkObject): AtomEndpoint | undefined {
-  const page = document.pages.find(page => page.objects.some(object => object.id === mark.id));
-  const before = page && { ...document, pages: document.pages.map(candidate => candidate !== page ? candidate
-    : { ...page, objects: page.objects.map(object => object.id === mark.id ? mark : object) }) };
-  const owner = before && existingMarkAtom(before, mark);
-  return owner && moleculeDrawingHidden(owner.molecule) && markBelongedTo(document, mark, owner) ? owner : undefined;
-}
-
-/** Whether commit gave `mark`, as it was before the move, to `endpoint` (`document` may already hold it moved). */
-function markBelongedTo(document: ChemDraftDocument, mark: ElectronMarkObject, endpoint: AtomEndpoint): boolean {
-  const page = document.pages.find(page => page.objects.some(object => object.id === mark.id));
-  const before = page && { ...page, objects: page.objects.map(object => object.id === mark.id ? mark : object) };
-  const owner = before && committedElectronMarkAssignments(before).anchorByMarkId.get(mark.id);
-  return owner?.objectId === endpoint.molecule.id && owner.atomId === endpoint.atom.id;
+/**
+ * The atom `mark` belonged to in `before`, the document before the move with everything at its old place: commit's own
+ * answer for the mark as it lay there (`mark` stands in for the stored one).
+ */
+function markOwnerBefore(before: ChemDraftDocument, mark: ElectronMarkObject): AtomEndpoint | undefined {
+  const page = before.pages.find(page => page.objects.some(object => object.id === mark.id));
+  if (!page) return undefined;
+  const placed = { ...page, objects: page.objects.map(object => object.id === mark.id ? mark : object) };
+  return findAtomEndpoint(before, committedElectronMarkAssignments(placed).anchorByMarkId.get(mark.id));
 }
 
 function findAtomEndpoint(document: ChemDraftDocument, owner?: { objectId?: string; atomId?: string }): AtomEndpoint | undefined {
@@ -207,7 +209,7 @@ function planElectronMarkDrop(
   before: ChemDraftDocument, moved: ChemDraftDocument, mark: ElectronMarkObject, center: PagePoint, dropPoint: PagePoint
 ): ElectronMarkDrop {
   const pageId = before.pages.find(page => page.objects.some(object => object.id === mark.id))?.id;
-  const target = electronMarkDropTarget(moved, dropPoint, pageId, { mark, center });
+  const target = electronMarkDropTarget(moved, dropPoint, pageId, { mark, center, before });
   return planElectronMarkAssignment(before, mark, center, target);
 }
 
@@ -238,7 +240,16 @@ function legacyAnchorAssociationChanges(
     // Moved by itself onto an atom of a hidden drawing, whatever became of its anchor.
     const off = (next.x !== mark.x || next.y !== mark.y) &&
       electronMarkAnchorOffHiddenDrawing(nextPage, mark.id, before.get(mark.id));
-    if (off) return [{ mark, anchor: off.anchor, source, destination: associatedAtom(document, off.anchor) }];
+    if (off) {
+      // The atom of a hidden drawing it belonged to keeps it while the mark stays in reach of it, as in a direct drag.
+      const owner = source && moleculeDrawingHidden(source.molecule)
+        ? atomEndpoint(nextObjects.get(source.molecule.id), source.atom.id) : undefined;
+      if (owner && withinAssociationRadius(owner, nativeChargeMarkCenter(next))) {
+        const anchor: ElectronMarkObject["anchor"] = { kind: "atom", objectId: owner.molecule.id, atomId: owner.atom.id };
+        return [{ mark, anchor, source, destination: associatedAtom(document, anchor) }];
+      }
+      return [{ mark, anchor: off.anchor, source, destination: associatedAtom(document, off.anchor) }];
+    }
     // A lone pair carries no chemistry to transfer.
     if (mark.markKind === "lone-pair" || next.anchor.kind !== mark.anchor.kind ||
         next.anchor.objectId !== mark.anchor.objectId || next.anchor.bondId !== mark.anchor.bondId) return [];

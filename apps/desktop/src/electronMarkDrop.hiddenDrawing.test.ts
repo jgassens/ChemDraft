@@ -1,12 +1,13 @@
 // A mark of a molecule shown as its 3D model alone keeps the atom it had when it is dragged: in a selection
 // (the document it is given already holds the mark moved) as when dragged by itself. A visible drawing is as before.
+// The owner of a mark is the atom it had before the move, with everything at its old place, also when molecules move with it.
 import { buildModel3dRecord, createEmptyDocument, readModel3d, withModel3d, withoutModel3d, type ChemDraftDocument,
   type DocumentObject, type ElectronMarkObject, type Model3dAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { committedElectronMarkAssignments, moleculeDrawingHidden } from "@chemdraft/document-workflow-core";
 import { storedModel3dMolecule as stored, storedModel3dPage } from "@chemdraft/layout-engine/testing";
 import { describe, expect, it } from "vitest";
-import { normalizeCommittedDocument, selectDocumentObjects } from "./documentWorkflow";
-import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget } from "./electronMarkDrop";
+import { moveCanvasSelection, normalizeCommittedDocument, selectDocumentObjects } from "./documentWorkflow";
+import { dropElectronMark, dropElectronMarksInSelection, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 
 type Point = { x: number; y: number };
 
@@ -151,5 +152,145 @@ describe("the same drag of a mark of a visible drawing", () => {
     const { a0, a1, document, delta } = setup(plain, { markKind: "lone-pair" }, 26);
     expect(ownerOf(document)).toEqual({ objectId: plain.id, atomId: a0.id });
     expect(ownerOf(inSelection(document, delta))).toEqual({ objectId: plain.id, atomId: a1.id });
+  });
+});
+
+/** The mark's charge and radical count and the atoms of `molecule`, as the chemistry sees them (not where they lie). */
+const chemistryOf = (molecule: MoleculeObject) => molecule.atoms.map(({ id, element, formalCharge, markCharge, markRadicals }) =>
+  ({ id, element, formalCharge, markCharge, markRadicals }));
+const charges = (document: ChemDraftDocument) => Object.fromEntries(moleculesOf(document)
+  .flatMap(molecule => molecule.atoms.map(atom => [`${molecule.id}.${atom.id}`, atom.formalCharge])));
+const moleculeOf = (document: ChemDraftDocument, id: string) => moleculesOf(document).find(molecule => molecule.id === id)!;
+const sameChemistry = (after: ChemDraftDocument, before: ChemDraftDocument, ids: readonly string[]) => {
+  for (const id of ids) expect(chemistryOf(moleculeOf(after, id)), id).toEqual(chemistryOf(moleculeOf(before, id)));
+};
+
+/** `molecule` with `atomId` carrying the +1 that a charge mark on it counts, its drawing still hidden. */
+function chargedHidden(molecule: MoleculeObject, atomId: string): MoleculeObject {
+  return remodeled({ ...molecule, atoms: molecule.atoms.map(atom => atom.id === atomId ? { ...atom, formalCharge: 1, markCharge: 1 } : atom) });
+}
+
+/** A visible molecule of one nitrogen at `at`, with the +1 that a charge mark counts. */
+const lone = (id: string, at: Point, charged: boolean): MoleculeObject => ({
+  ...withoutModel3d(stored("caffeine")), id, x: at.x - 50, y: at.y - 30, width: 100, height: 60, bonds: [],
+  atoms: [{ id: "n", element: charged ? "N" : "C", formalCharge: charged ? 1 : 0, ...(charged ? { markCharge: 1 } : {}), x: at.x, y: at.y }]
+});
+
+/** `molecule`, moved so that its atom `atomId` lies at `at`. */
+function placed(molecule: MoleculeObject, atomId: string, at: Point, hidden: boolean): MoleculeObject {
+  const atom = molecule.atoms.find(candidate => candidate.id === atomId)!;
+  const dx = at.x - atom.x, dy = at.y - atom.y;
+  const moved = { ...molecule, x: molecule.x + dx, y: molecule.y + dy,
+    atoms: molecule.atoms.map(each => ({ ...each, x: each.x + dx, y: each.y + dy })) };
+  return hidden ? remodeled(moved) : moved;
+}
+
+describe("a mark dragged in a selection that holds a molecule, with its drawing shown or hidden", () => {
+  const mark = (at: Point, owner: string): ElectronMarkObject => markAt(at, { markKind: "charge", charge: 1, anchor: { kind: "object", objectId: owner } });
+
+  it("a visible nitrogen's charge is not given to a hidden oxygen that the move brings to the mark's old place", () => {
+    // Well down the page: a group whose hidden model reaches above the page edge is pushed down by the clamp.
+    const n = { x: 300, y: 400 }, start = { x: 308, y: 400 }, delta = { x: -15, y: 13 };
+    const nitrogen = lone("nitrogen", n, true);
+    // The oxygen a3 of the hidden caffeine lies at the old place of the mark only once the molecule is moved by the delta.
+    const hidden = placed(stored("caffeine", { id: "hidden" }), "a3", { x: start.x - delta.x, y: start.y - delta.y }, true);
+    const document = normalizeCommittedDocument(documentOf(nitrogen, hidden, mark(start, "nitrogen")));
+    expect(ownerOf(document)).toEqual({ objectId: "nitrogen", atomId: "n" });
+    const end = { x: start.x + delta.x, y: start.y + delta.y };
+    // The mark's new place is nearer the nitrogen than the oxygen, but further than the capture radius from it.
+    expect(Math.hypot(end.x - n.x, end.y - n.y)).toBeGreaterThan(11);
+    expect(Math.hypot(end.x - n.x, end.y - n.y)).toBeLessThan(Math.hypot(delta.x, delta.y));
+    expect(moleculeDrawingHidden(moleculeOf(document, "hidden"))).toBe(true);
+    const selected = selectDocumentObjects(document, "page_1", ["mark", "hidden"]);
+    const afterSelection = dropElectronMarksInSelection(selected, ["mark", "hidden"], delta, { grabbedObjectId: "mark", point: end }).document;
+    const alone = direct(document, delta);
+    for (const [how, after] of [["selection", afterSelection], ["direct", alone]] as const) {
+      expect(charges(after)["hidden.a3"], how).toBe(0);
+      expect(charges(after)["nitrogen.n"], how).toBe(1);
+      expect(chemistryOf(moleculeOf(after, "hidden")), how).toEqual(chemistryOf(moleculeOf(document, "hidden")));
+      expect(markOf(after).anchor, how).toMatchObject({ kind: "atom", objectId: "nitrogen", atomId: "n" });
+      expect(ownerOf(after), how).toEqual({ objectId: "nitrogen", atomId: "n" });
+    }
+    sameChemistry(afterSelection, alone, ["nitrogen", "hidden"]);
+    expect(moveDocumentChargeCount(afterSelection)).toBe(moveDocumentChargeCount(document));
+  });
+
+  it("a hidden oxygen keeps its charge when a visible atom is moved onto the mark's old place, the mark staying in its reach", () => {
+    const hiddenOxygen = chargedHidden(stored("caffeine", { id: "hidden" }), "a3");
+    const o = hiddenOxygen.atoms.find(atom => atom.id === "a3")!, a2 = hiddenOxygen.atoms.find(atom => atom.id === "a2")!;
+    const length = Math.hypot(a2.x - o.x, a2.y - o.y), u = { x: (a2.x - o.x) / length, y: (a2.y - o.y) / length };
+    // 8 px beyond the oxygen, away from its neighbor; the group moves 14 px across, 16 px from the oxygen at the end.
+    const start = { x: o.x - u.x * 8, y: o.y - u.y * 8 }, delta = { x: -u.y * 14, y: u.x * 14 };
+    const end = { x: start.x + delta.x, y: start.y + delta.y };
+    expect(Math.hypot(end.x - o.x, end.y - o.y)).toBeLessThan(25.3);
+    const shown = placed(lone("shown", { x: 0, y: 0 }, false), "n", { x: start.x - delta.x, y: start.y - delta.y }, false);
+    const document = normalizeCommittedDocument(documentOf(hiddenOxygen, shown, mark(start, "hidden")));
+    expect(ownerOf(document)).toEqual({ objectId: "hidden", atomId: "a3" });
+    const selected = selectDocumentObjects(document, "page_1", ["mark", "shown"]);
+    const afterSelection = dropElectronMarksInSelection(selected, ["mark", "shown"], delta, { grabbedObjectId: "mark", point: end }).document;
+    const alone = direct(document, delta);
+    for (const [how, after] of [["selection", afterSelection], ["direct", alone]] as const) {
+      expect(charges(after)["hidden.a3"], how).toBe(1);
+      expect(charges(after)["shown.n"], how).toBe(0);
+      expect(markOf(after).anchor, how).toMatchObject({ kind: "atom", objectId: "hidden", atomId: "a3" });
+      expect(ownerOf(after), how).toEqual({ objectId: "hidden", atomId: "a3" });
+    }
+    sameChemistry(afterSelection, document, ["hidden", "shown"]);
+    sameChemistry(alone, document, ["hidden", "shown"]);
+  });
+});
+
+const moveDocumentChargeCount = (document: ChemDraftDocument) => Object.values(charges(document)).reduce((sum, charge) => sum + charge, 0);
+
+describe("an old-kind charge of a hidden oxygen, nudged by one pixel or far", () => {
+  const nudged = (document: ChemDraftDocument, delta: Point) => normalizeCommittedDocument(
+    resolveElectronMarksInSelectionTransform(document, moveCanvasSelection(document, [], delta)).document);
+
+  /** A +1 on the hidden oxygen a3 and a mark on the line to its neighbor a2, `from` px from the oxygen (the atoms 22 px apart). */
+  function chargedOxygen(from: number, anchor: ElectronMarkObject["anchor"]) {
+    const hidden = chargedHidden(stored("caffeine"), "a3");
+    const o = hidden.atoms.find(atom => atom.id === "a3")!, a2 = hidden.atoms.find(atom => atom.id === "a2")!;
+    const length = Math.hypot(a2.x - o.x, a2.y - o.y), u = { x: (a2.x - o.x) / length, y: (a2.y - o.y) / length };
+    const at = { x: o.x + u.x * from, y: o.y + u.y * from };
+    const document = selectDocumentObjects(normalizeCommittedDocument(documentOf(hidden, markAt(at, { markKind: "charge", charge: 1, anchor }))), "page_1", ["mark"]);
+    return { hidden, u, document };
+  }
+  const anchors = (hidden: MoleculeObject) => [{ kind: "object" as const, objectId: hidden.id },
+    { kind: "bond" as const, objectId: hidden.id, bondId: ends(hidden).bond.id }];
+
+  it("one pixel to where the neighboring hidden atom is a hair nearer, keeps the oxygen's charge, as a direct drag does", () => {
+    for (const make of [(hidden: MoleculeObject) => anchors(hidden)[0]!, (hidden: MoleculeObject) => anchors(hidden)[1]!]) {
+      const { hidden, u, document } = chargedOxygen(10.6, make(stored("caffeine")));
+      expect(ownerOf(document)).toEqual({ objectId: hidden.id, atomId: "a3" });
+      const delta = { x: u.x, y: u.y };
+      const after = nudged(document, delta);
+      const alone = direct(document, delta);
+      // The neighbor is the nearer atom now, but the oxygen is in reach.
+      const moved = markOf(after), o = moleculeOf(after, hidden.id).atoms.find(atom => atom.id === "a3")!;
+      expect(Math.hypot(centerOf(moved).x - o.x, centerOf(moved).y - o.y)).toBeLessThan(25.3);
+      expect(charges(after)["caffeine.a3"]).toBe(1);
+      expect(charges(alone)["caffeine.a3"]).toBe(1);
+      expect(moleculesOf(after)[0]!.atoms).toEqual(moleculesOf(document)[0]!.atoms);
+      expect(markOf(after).anchor).toMatchObject({ kind: "atom", objectId: hidden.id, atomId: "a3" });
+      expect(ownerOf(after)).toEqual({ objectId: hidden.id, atomId: "a3" });
+      expect(ownerOf(after)).toEqual(ownerOf(alone));
+      expect(markOf(after).anchor.kind).toBe(markOf(alone).anchor.kind);
+      expect(chemistryOf(moleculesOf(after)[0]!)).toEqual(chemistryOf(moleculesOf(alone)[0]!));
+    }
+  });
+
+  it("far out of reach, floats and the oxygen gives up its charge, as a direct drag does", () => {
+    for (const anchor of anchors(stored("caffeine"))) {
+      const { hidden, u, document } = chargedOxygen(10.6, anchor);
+      const delta = { x: u.x * 150, y: u.y * 150 };
+      const after = nudged(document, delta), alone = direct(document, delta);
+      expect(ownerOf(alone)).toBeUndefined();
+      expect(ownerOf(after)).toBeUndefined();
+      expect(markOf(after).anchor.kind).toBe(markOf(alone).anchor.kind);
+      expect(markOf(after).anchor.kind).toBe("point");
+      expect(charges(after)[`${hidden.id}.a3`]).toBe(0);
+      expect(charges(after)).toEqual(charges(alone));
+      expect(chemistryOf(moleculesOf(after)[0]!)).toEqual(chemistryOf(moleculesOf(alone)[0]!));
+    }
   });
 });
