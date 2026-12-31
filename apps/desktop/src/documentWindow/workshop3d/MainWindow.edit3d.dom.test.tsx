@@ -832,19 +832,21 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     };
     await act(async () => { pointer("pointermove", held); frames(); });
     expect(arrowStart()).toEqual({ x: expect.closeTo(held.x, 2), y: expect.closeTo(held.y, 2) });
-    // Let go over the bonded neighbor (no snap there): the atom goes back, and the arrow is the neighbor's.
+    // Let go over the bonded neighbor (no snap there): no pull, the atom goes back, the line says why, and the arrow is the neighbor's.
     await act(async () => pointer("pointerdown", held));
     await act(async () => { pointer("pointermove", { x: held.x - 20, y: held.y + 20 }); frames(); });
     await act(async () => { pointer("pointermove", neighbor); frames(); });
     await act(async () => pointer("pointerup", neighbor));
-    await until(() => host.moveCalls.length === 1);
+    await until(() => status() === "Can't close the ring: the two atoms are bonded already.");
     await act(async () => { frames(300); frames(); });
+    expect(host.moveCalls).toHaveLength(0);
+    expect(status()).toBe("Can't close the ring: the two atoms are bonded already.");
     expect(arrowStart()).toEqual({ x: expect.closeTo(neighbor.x, 2), y: expect.closeTo(neighbor.y, 2) });
-    // Let go over empty space: no arrow at all.
+    // Let go over empty space: a pull, and no arrow at all.
     await act(async () => pointer("pointerdown", neighbor));
     await act(async () => { pointer("pointermove", { x: neighbor.x, y: neighbor.y + 45 }); frames(); });
     await act(async () => pointer("pointerup", { x: neighbor.x, y: neighbor.y + 45 }));
-    await until(() => host.moveCalls.length === 2);
+    await until(() => host.moveCalls.length === 1);
     await act(async () => { frames(300); frames(); });
     expect(arrowStart()).toBeUndefined();
   });

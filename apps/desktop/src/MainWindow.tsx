@@ -1207,7 +1207,7 @@ import {
   openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer, shouldEnableEdit3dTryout
 } from "./documentWindow/browserGates";
 import {
-  MODEL_COVERS_STATUS, MODEL_ONLY_EDIT_STATUS, statusWriteCounter, useWorkshop3d, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID,
+  MODEL_COVERS_STATUS, MODEL_ONLY_EDIT_STATUS, statusWriteCounter, useWorkshop3d, type Workshop3dController, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID,
   WORKSHOP3D_SHOW_2D_COMMAND_ID, WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
 } from "./documentWindow/workshop3d/useWorkshop3d";
 import {
@@ -1216,6 +1216,7 @@ import {
 import { useWorkshop3dPanel } from "./documentWindow/workshop3d/useWorkshop3dPanel";
 import { editToolFor } from "./model3d/edit/liveEdit";
 import { EDIT_3D_GUARD_REFUSAL, MODEL_SELECTED } from "./model3d/edit/editWords";
+import { flatOntoModelRefusal } from "./model3d/edit/flatSide";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
 import { WebPaletteTitle } from "./WebPaletteTitle";
@@ -6735,7 +6736,11 @@ export function MainWindow({
   }, [cancelSpin3dSession, setStatus, spinAtomPull]);
   // Assigned where the tool switch and the drag refs exist, further down.
   const selectToolForWorkshopRef = useRef<() => boolean>(() => false);
-  const selectModelForEditRef = useRef<(objectId: string) => boolean>(() => false);
+  // The 3D editing try-out: the Bond tool's drag from a flat molecule's atom ends on a model's atom it is over, and its release
+  // joins the two (`Workshop3dController.joinFlatDrop`). The controller only while the try-out is on; the drag and its target.
+  const workshop3dForBondDragRef = useRef<Workshop3dController | undefined>(undefined);
+  const bondDragModelTargetRef = useRef<{ drag: NativeBondDragState; target: NonNullable<ReturnType<Workshop3dController["modelAtomAt"]>> } | undefined>(undefined);
+  const selectModelForEditRef = useRef<(objectId: string, press?: { event: { pointerId: number; pointerType: string; button: number }; point: ClientPoint }) => boolean>(() => false);
   // A move previewed by re-planning the page (text attached to an arrow): the live model gives way to that picture.
   const previewMovedIds = useMemo(() => {
     if (gesturePagePreview?.source !== document) return undefined;
@@ -6792,14 +6797,20 @@ export function MainWindow({
     movingIds: objectTransformPreview?.objectIds ?? previewMovedIds
   });
   // The 3D editing try-out: a press of a tool that edits models on another molecule's model that can be edited selects it,
-  // and its model goes live; the press does nothing more.
-  selectModelForEditRef.current = (objectId: string) => {
+  // and its model goes live. The press is kept and handed to the model once it is live: on one of its atoms or bonds it
+  // counts as if the model had been live (`Workshop3dController.keepPress`); elsewhere it only selected it.
+  selectModelForEditRef.current = (objectId, press) => {
     if (edit3dEditTool === undefined || edit3dEditTool === "keys" || !workshop3d.editable(objectId)) return false;
+    if (press) {
+      const { event, point } = press;
+      workshop3d.keepPress(objectId, { pointerId: event.pointerId, x: point.x, y: point.y, pointerType: event.pointerType || "mouse", button: event.button });
+    }
     replacePresentDocument(current => selectDocumentObjects(current, current.pages[0].id, [objectId]));
     setSelectedNativeMoleculeParts([]);
     setStatus(MODEL_SELECTED);
     return true;
   };
+  workshop3dForBondDragRef.current = edit3dTryout ? workshop3d : undefined;
   workshop3dGestureEndedRef.current = workshop3dGestureEnded;
   workshop3dEndRef.current = workshop3d.end;
   workshop3dPauseRef.current = workshop3d.pause;
@@ -17714,6 +17725,10 @@ export function MainWindow({
       assignHoveredNativeDeleteTarget(undefined);
       setFreeformNativeBond(undefined);
       setHoveredNativeAtom(undefined);
+      if (bondDragModelTargetRef.current) {
+        bondDragModelTargetRef.current = undefined;
+        workshop3dForBondDragRef.current?.showDropTarget(undefined);
+      }
       return "Bond canceled";
     }
     return undefined;
@@ -19771,6 +19786,33 @@ export function MainWindow({
       setFreeformNativeBond(undefined);
       return;
     }
+    // The 3D editing try-out: over a model's atom the drag ends on it (a ring there, the line to it), as its release joins them.
+    const workshop = workshop3dForBondDragRef.current;
+    const onModel = workshop && drag.dragging && !drag.bondStyle ? workshop.modelAtomAt(point, drag.objectId) : undefined;
+    const before = bondDragModelTargetRef.current?.drag === drag ? bondDragModelTargetRef.current.target : undefined;
+    if (onModel) {
+      bondDragModelTargetRef.current = { drag, target: onModel };
+      workshop!.showDropTarget({ x: onModel.atom.x, y: onModel.atom.y, radius: onModel.atom.radius });
+      // The line ends on the model's atom, in the flat molecule's own frame as the preview draws it.
+      const end = inverseTransformPointForObject(molecule, { x: onModel.atom.x, y: onModel.atom.y });
+      const atom = molecule.atoms.find(each => each.id === drag.atomId);
+      const length = atom ? Math.hypot(atom.x - end.x, atom.y - end.y) : 0;
+      const bond: FreeformNativeBondPreview = { objectId: molecule.id, atomId: drag.atomId, newAtomPoint: end, customLength: true,
+        lengthAngstrom: Number((length / nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx * 1.54).toFixed(3)) };
+      drag.plannedBond = bond;
+      setFreeformNativeBond(bond);
+      setFreeformBondMarksPreview(undefined);
+      // What refuses the join is said while over the atom, and stays.
+      if (before?.model.molecule.id !== onModel.model.molecule.id || before.atom.id !== onModel.atom.id) {
+        const refused = flatOntoModelRefusal(molecule, drag.atomId, onModel.model, onModel.atom.id);
+        if (refused) setStatus(refused);
+      }
+      return;
+    }
+    if (before) {
+      bondDragModelTargetRef.current = undefined;
+      workshop?.showDropTarget(undefined);
+    }
 
     const page = sourceDocument.pages[0];
     // Where the drag ends, decided once: the release plans from the same inputs. An end on another
@@ -19816,7 +19858,7 @@ export function MainWindow({
       if (planned.pages[0] !== page && planned.pages[0]?.id === page.id) marks = { bond, source: sourceDocument, page: planned.pages[0] };
     }
     setFreeformBondMarksPreview(marks);
-  }, []);
+  }, [setStatus]);
 
   const clearNativeBondDrag = useCallback((event: ObjectPointerEvent) => {
     const drag = nativeBondDragRef.current;
@@ -19824,6 +19866,10 @@ export function MainWindow({
       nativeBondDragRef.current = null;
       setFreeformNativeBond(undefined);
       setFreeformBondMarksPreview(undefined);
+      if (bondDragModelTargetRef.current) {
+        bondDragModelTargetRef.current = undefined;
+        workshop3dForBondDragRef.current?.showDropTarget(undefined);
+      }
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId);
       }
@@ -19842,7 +19888,12 @@ export function MainWindow({
     if (drag.dragging && drag.plannedDocument !== documentRef.current) {
       updateFreeformBondPreview(documentRef.current, drag, drag.latestPoint);
     }
-    if (drag.dragging && drag.existingBond) {
+    const onModel = drag.dragging && bondDragModelTargetRef.current?.drag === drag ? bondDragModelTargetRef.current.target : undefined;
+    const workshop = workshop3dForBondDragRef.current;
+    if (onModel && workshop) {
+      // The 3D editing try-out: let go on a model's atom, the flat molecule and the model become one, never a loose bond.
+      workshop.joinFlatDrop(drag.objectId, drag.atomId, onModel);
+    } else if (drag.dragging && drag.existingBond) {
       applyBondToolToBondTarget(drag.existingBond, drag, drag.atomId);
     } else if (drag.dragging) {
       applyFreeformBondDocumentAtPoint(selectDocumentObject(documentRef.current, drag.objectId), drag.objectId, drag.atomId, drag.latestPoint,
@@ -21843,7 +21894,7 @@ export function MainWindow({
         // A part in front of the model is found by what the tool's own lookup names (a label's letters beyond its atom's
         // circle are not in the geometric one), so the model's refusal never answers for it.
         const partInFront = resolved ? pointerPart(resolved) : nativeMoleculeCanvasHoverTarget(document, point, undefined, tolerance);
-        if (model && !partInFront && selectModelForEditRef.current(model.objectId)) {
+        if (model && !partInFront && selectModelForEditRef.current(model.objectId, { event, point })) {
           event.preventDefault();
           event.stopPropagation();
           return;
@@ -23388,7 +23439,7 @@ export function MainWindow({
     }
 
     if (modelPress && activeToolState.activeCommandId !== "tool.select") {
-      if (selectModelForEditRef.current(objectId)) {
+      if (selectModelForEditRef.current(objectId, { event, point })) {
         event.preventDefault();
         event.stopPropagation();
         return;

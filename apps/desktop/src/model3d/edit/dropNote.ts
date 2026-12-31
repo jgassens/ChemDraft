@@ -1,0 +1,15 @@
+/** What a drop that made its bond has to tell. The bond is always made; the status line says what came with it. */
+export interface DropNote {
+  /** `strained`: settled, but far from the usual lengths and angles. `unsettled`: no settled shape, the atoms stand where the start put them. */
+  shape?: "strained" | "unsettled";
+  /** Atoms that have more bonds now than their element can have, by id. */
+  overfull?: readonly string[];
+  /** Double bonds whose drawn side is gone: their new ring is too small to hold it, by id. */
+  sidesGone?: readonly string[];
+  /** Double bonds drawn as open (E or Z not stated) now, because the drawing can't show the model's side, by id. */
+  opened?: readonly string[];
+  /** Wedge, hashed or wavy bonds whose mark was taken away or turned over, by id. */
+  marks?: readonly string[];
+}
+
+export const noteOf = (result: object): DropNote | undefined => (result as { note?: DropNote }).note;

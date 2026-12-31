@@ -14,7 +14,7 @@ import { fakeOpenPull, manualTime, recordingSurface, settle, type FakeSession } 
 import { buildModel3dRecordFromSession } from "../record";
 import { model3dDrawingView } from "../view";
 import { coneShape, fakeTools } from "./editTestKit";
-import { FLAT_TARGET, JOIN_DROPPED, JOIN_DROPPED_CHANGED } from "./editWords";
+import { JOIN_DROPPED, JOIN_DROPPED_CHANGED, NO_SHAPE_FOR_OTHER } from "./editWords";
 import type { CloseRingInput } from "./closeRing";
 import type { GrowCarbonInput } from "./growCarbon";
 import type { JoinModelsInput, JoinModelsResult } from "./joinModels";
@@ -30,7 +30,10 @@ const stub = vi.hoisted(() => ({
   /** What the page handed the edits that make atoms and bonds, and the pulls it asked for. */
   growCalls: [] as GrowCarbonInput[],
   closeCalls: [] as CloseRingInput[],
-  moveCalls: [] as MoveAtomInput[]
+  moveCalls: [] as MoveAtomInput[],
+  /** The molecules the first-shape step makes no shape for, and those it was asked for. */
+  noShape: new Set<string>(),
+  shapesAsked: [] as string[]
 }));
 vi.mock("./growCarbon", async original => {
   const actual = await original<typeof import("./growCarbon")>();
@@ -70,6 +73,8 @@ function chain(count: number, x: number, id: string, y = 85): MoleculeObject {
 
 /** The drawing flat in the screen plane at 1.3 Å bonds, turned a little, with hydrogens in a cone at each atom. */
 async function coneFirstShape(asked: { molecule: MoleculeObject }) {
+  stub.shapesAsked.push(asked.molecule.id);
+  if (stub.noShape.has(asked.molecule.id)) return { status: "unavailable" as const, reason: "RDKit could not embed a 3D shape" };
   const coords = Float64Array.from(asked.molecule.atoms.flatMap(atom => [atom.x / UNITS, -atom.y / UNITS, 0]));
   const cone = await coneShape(asked.molecule, [...coords]);
   return {
@@ -192,6 +197,8 @@ async function setup(options: Setup = {}) {
   time.frame();
   stub.joinCalls.length = stub.signals.length = stub.growCalls.length = stub.closeCalls.length = stub.moveCalls.length = 0;
   stub.gate = undefined;
+  stub.noShape.clear();
+  stub.shapesAsked.length = 0;
   return { w, live, time, drawing, sessions, statuses, host, changed };
 }
 type T = Awaited<ReturnType<typeof setup>>;
@@ -396,21 +403,96 @@ describe("joining two models by a drag", () => {
     }
   }, 60_000);
 
-  it("says once over a molecule shown in 2D only that it must be shown in 3D, and lights nothing there", async () => {
-    const t = await setup({ others: [chain(3, 230, "flat")] });
-    const held = atom(t, 2);
-    expect(t.live.press(pointer(held.x, held.y))).toBe("held");
-    t.live.move(pointer(200, 100));
-    t.time.frame();
-    t.live.move(pointer(231, 101));
-    t.time.frame();
-    t.live.move(pointer(232, 100));
-    t.time.frame();
-    expect(t.statuses.filter(each => each === FLAT_TARGET)).toHaveLength(1);
-    expect(heldRings(t)).toHaveLength(1);
-    t.live.release(1, false, pointer(232, 100));
+  it("joins a drop on a molecule shown in 2D only: its first shape is made at the drop, one Undo step gives both back", async () => {
+    const flat = chain(3, 230, "flat");
+    const t = await setup({ others: [flat] });
+    const before = digits(t.w.doc);
+    const target = { x: flat.atoms[0]!.x, y: flat.atoms[0]!.y };
+    const at = await snapOnto(t, 2, target);
+    // Lit as a model's atom is: the held atom a bond's length away, rings on both, the bond between them. Nothing made yet.
+    const rings = heldRings(t);
+    expect(rings).toHaveLength(2);
+    expect(rings[1]).toMatchObject(target);
+    expect(t.drawing.last()!.edit!.bond?.to).toEqual(target);
+    expect(stub.shapesAsked).toEqual([]);
+    t.live.release(1, false, pointer(at.x, at.y));
+    await until(t, () => t.w.labels.includes("Join molecules"));
+    expect(stub.shapesAsked).toEqual(["flat"]);
+    expect(t.w.doc.pages[0]!.objects.map(object => object.id)).toEqual(["m"]);
+    expect(t.w.molecule().atoms).toHaveLength(6);
+    expect(t.w.edited.at(-1)).toEqual(["m", "flat"]);
+    expect(readModel3d(t.w.molecule()).status).toBe("current");
+    expect(t.statuses.at(-1)).toBe("Joined C3 to C1 of the other molecule.");
+    const after = digits(t.w.doc);
+    t.w.sync();
     await idle(t);
+    t.w.undo();
+    t.w.sync();
+    await idle(t);
+    expect(digits(t.w.doc)).toBe(before);
+    t.w.redo();
+    t.w.sync();
+    await idle(t);
+    expect(digits(t.w.doc)).toBe(after);
+  }, 60_000);
+
+  it("makes a new shape for an out-of-date model at the drop, and keeps its look", async () => {
+    const stored = await modeled(chain(3, 230, "o"), { settings: { style: "space-filling" } as Partial<Model3dSettings> });
+    // The drawing changed since its model was made: out of date.
+    const outdated = { ...stored, atoms: stored.atoms.map((each, i) => i === 2 ? { ...each, element: "O" } : each) };
+    const t = await setup({ others: [outdated] });
+    const at = await snapOnto(t, 2, farAtom(t, "o", 0));
+    t.live.release(1, false, pointer(at.x, at.y));
+    await until(t, () => t.w.labels.includes("Join molecules"));
+    expect(stub.shapesAsked).toEqual(["o"]);
+    const read = readModel3d(t.w.molecule());
+    expect(read.status === "current" && read.model.settings.style).toBe("space-filling");
+    expect(t.w.molecule().atoms.map(each => each.element)).toEqual(["C", "C", "C", "C", "C", "O"]);
+  }, 60_000);
+
+  it("says, and keeps saying once all is at rest, that no 3D shape could be made for the molecule dropped on", async () => {
+    const flat = chain(3, 230, "flat");
+    const t = await setup({ others: [flat] });
+    stub.noShape.add("flat");
+    const before = digits(t.w.doc);
+    const at = await snapOnto(t, 2, { x: flat.atoms[0]!.x, y: flat.atoms[0]!.y });
+    t.live.release(1, false, pointer(at.x, at.y));
+    await until(t, () => t.statuses.at(-1) === NO_SHAPE_FOR_OTHER);
+    await idle(t);
+    t.live.hoverAt(pointer(at.x, at.y));
+    await idle(t);
+    expect(t.statuses.at(-1)).toBe(NO_SHAPE_FOR_OTHER);
+    expect(digits(t.w.doc)).toBe(before);
     expect(stub.joinCalls).toHaveLength(0);
+  }, 60_000);
+
+  it("says over a flat molecule with a typed label why, and keeps it as the last word after the drop: no pull", async () => {
+    const flat = chain(3, 230, "flat");
+    const typed = { ...flat, atoms: flat.atoms.map((each, i) => i === 2 ? { ...each, label: "OMe", labelAsGroup: true } : each) };
+    const t = await setup({ others: [typed] });
+    const at = await snapOnto(t, 2, { x: flat.atoms[0]!.x, y: flat.atoms[0]!.y });
+    const reason = "Can't join to that molecule: it has a typed label, which can't be edited in 3D yet.";
+    expect(t.statuses.at(-1)).toBe(reason);
+    expect(heldRings(t)).toHaveLength(1);
+    t.live.release(1, false, pointer(at.x, at.y));
+    await idle(t);
+    expect(t.statuses.at(-1)).toBe(reason);
+    expect(stub.moveCalls).toHaveLength(0);
+    expect(stub.shapesAsked).toEqual([]);
+  }, 60_000);
+
+  it("says after a drop on its own neighbor that the two are bonded already, and pulls nothing", async () => {
+    const t = await setup({ held: chain(4, 60, "m") });
+    const [held, target] = [atom(t, 0), atom(t, 1)];
+    expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+    t.live.move(pointer(target.x - 20, target.y + 20));
+    t.time.frame();
+    t.live.move(pointer(target.x + 1, target.y));
+    t.time.frame();
+    t.live.release(1, false, pointer(target.x + 1, target.y));
+    await idle(t);
+    expect(t.statuses.at(-1)).toBe("Can't close the ring: the two atoms are bonded already.");
+    expect(stub.moveCalls).toHaveLength(0);
   }, 60_000);
 
   it("leaves a drag within one model as it was: it never looks at the other models, and closes no join", async () => {

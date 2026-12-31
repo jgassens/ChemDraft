@@ -330,22 +330,21 @@ describe("joining two molecules shown as 3D models, in the window (try-out)", ()
     expect(marks.filter(mark => !stayed(mark)).length).toBeGreaterThan(0);
   });
 
-  it("selects the other molecule's model at a press of the Bond tool, and a drag from it joins it onto the first", async () => {
+  it("selects the other molecule's model at a press of the Bond tool, the click counting once it is live, and a drag from it joins it onto the first", async () => {
     await mount(drawing([chain(A, 100, 85), await modeled(chain(B, 230, 85))]));
     await openWorkshop(A, "tool.bond");
     const on = storedAtom(A, B, 1);
     await act(async () => pointer("pointerdown", on));
     await act(async () => pointer("pointerup", on));
-    await act(async () => { frames(); await settle(); frames(); });
     expect(snapshot().selection.objectIds).toEqual([B]);
-    expect(status()).toBe(MODEL_SELECTED);
-    expect(molecule(B)!.atoms).toHaveLength(3);
-    await vi.waitFor(() => expect(container.querySelector(`[data-workshop3d-live='${B}']`)).not.toBeNull());
-    await act(async () => { frames(); await settle(); frames(); });
+    // The click was on one of its atoms: it adds a carbon there, as on a model that was live.
+    await until(() => molecule(B)!.atoms.length === 4);
+    expect(status()).not.toBe(MODEL_SELECTED);
+    expect(container.querySelector(`[data-workshop3d-live='${B}']`)).not.toBeNull();
     // Now from B onto the first molecule's atom.
     await dragOnto(B, 0, storedAtom(B, A, 2), 1);
     await until(() => molecule(A) === undefined);
-    expect(molecule(B)!.atoms).toHaveLength(6);
+    expect(molecule(B)!.atoms).toHaveLength(7);
     expect(snapshot().selection.objectIds).toEqual([B]);
   });
 

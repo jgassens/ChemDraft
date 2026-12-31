@@ -246,6 +246,11 @@ export interface LiveModel3dEditHost {
   land(landing: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean; zinc?: (drawn: Float64Array) => string | undefined } | undefined): void;
   /** The press this editor holds turns the model instead, as one beside it does, from where it was pressed to `to`. */
   turn(from: LiveModel3dPointer, to: LiveModel3dPointer): void;
+  /**
+   * The first 3D shape of another molecule of the page, made as 3D Workshop makes one (`firstModel3dShape` with this model's
+   * own embed and stereo check); `fresh` leaves a stored model aside. For a drop on a molecule with no model to join.
+   */
+  firstShape?(molecule: MoleculeObject, signal: AbortSignal, fresh: boolean): Promise<FirstModel3dShapeResult>;
   /** What the editor shows beyond the frame (its label box) changed: the owner draws again. */
   changed(): void;
   /** An editor that was asked to retire has nothing left to finish: the model hands over to the next tool's editor. */
@@ -680,6 +685,7 @@ export class LiveModel3d {
         engine: MODEL3D_ENGINE
       }),
       land: landing => { this.landing = landing; },
+      firstShape: (molecule, signal, fresh) => this.firstShapeOf(molecule, signal, fresh),
       changed: () => this.owner.changed?.(),
       // Not inside the editor's own call: it may still be using itself.
       retired: () => queueMicrotask(() => {
@@ -709,6 +715,19 @@ export class LiveModel3d {
       molecule: this.molecule, shape: model.shape, topology: model.topology, place: placeOf(model.place), settings, show,
       center: this.center(), paper, record, layout
     };
+  }
+
+  /**
+   * The first 3D shape of a molecule of the page, made as this model's own is (`firstModel3dShape` with its embed and stereo
+   * check); `fresh` leaves a stored model aside. For the 3D editing try-out's drops on a molecule with no model to join.
+   */
+  async firstShapeOf(molecule: MoleculeObject, signal: AbortSignal, fresh: boolean): Promise<FirstModel3dShapeResult> {
+    try {
+      const checkStereo = await untilAborted(this.stereoCheck(molecule), signal);
+      return await this.firstShape({ molecule, checkStereo, signal, fresh, ...(this.options.embed ? { embed: this.options.embed } : {}) });
+    } catch (error) {
+      return { status: "unavailable", reason: messageOf(error) };
+    }
   }
 
   /** Draws what is waiting for the next frame now: the window moved the drawing and takes its move preview off. */
@@ -2625,6 +2644,7 @@ function defaultScheduleFrame(callback: () => void): () => void {
 }
 
 // Spin 3D's strict drawing check, one per molecule object as the main window keeps it.
+export const liveModelStereoCheck: LiveModel3dStereoCheck = molecule => defaultStereoCheck(molecule);
 const stereoChecks = new WeakMap<MoleculeObject, Promise<(drawn: Float64Array) => string | undefined>>();
 const defaultStereoCheck: LiveModel3dStereoCheck = molecule => {
   let check = stereoChecks.get(molecule);

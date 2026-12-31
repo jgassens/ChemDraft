@@ -4,7 +4,10 @@
  * to do where something can be done.
  */
 
+import { chemicalBonds, type MoleculeObject } from "@chemdraft/chem-core";
+import { pullReasonWords } from "../../atomPull/pullReasons";
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
+import type { DropNote } from "./dropNote";
 import type { GrowNote } from "./growCarbon";
 import type { NextBondOrder } from "./setBondOrder";
 import { NO_LONE_PAIR } from "./zincEdit";
@@ -136,8 +139,16 @@ export const joinedWords = (atom: string, other: string) => `Joined ${atom} to $
 /** Said once a donor and a zinc of two molecules were joined by the Dative Bond tool. */
 export const joinedDativeWords = (donor: string) => `${donor} is bonded to the zinc now, by a dative bond.`;
 
-/** Said over an atom of a molecule shown in 2D only, while an atom is held: only models join. */
-export const FLAT_TARGET = "Show that molecule in 3D too, then join them.";
+/** Said when a drop on a molecule with no 3D model to join could not make one: nothing was joined. */
+export const NO_SHAPE_FOR_OTHER = "Can't join the molecules: no 3D shape could be made for the other molecule. Nothing was changed.";
+
+/** Said when the Bond tool's drag from a flat molecule onto a 3D model could not make a 3D shape of that molecule. */
+export const NO_SHAPE_FOR_HELD = "Can't join the molecules: no 3D shape could be made for this molecule. Nothing was changed.";
+
+/** Said while a drop waits for a 3D shape of the molecule dropped on, when that takes longer than a moment. */
+export const MAKING_OTHER_SHAPE = "Making a 3D shape for the other molecule\u2026";
+/** As `MAKING_OTHER_SHAPE`, for the flat molecule a Bond tool's drag came from. */
+export const MAKING_HELD_SHAPE = "Making a 3D shape for this molecule\u2026";
 
 /** Said when a join was dropped before it was stored: Esc, or the document changed meanwhile. */
 export const JOIN_DROPPED = "The molecules were not joined.";
@@ -178,6 +189,9 @@ export function dativeClickWords(plan: { status: "dative" } | { status: "same" }
   return editStatus("order", plan.reason, {}, dativeWords("", bond).cantMake);
 }
 
+/** The start of a sentence of the 3D engine's, which the user never reads as it is. */
+const ENGINE_SENTENCE = /(?:^|: )(?:Rejected UFF step|UFF |Interactive 3D |Avogadro )/;
+
 /** Atom names as the edit functions write them: element and number. */
 const ATOM_NAME = /\b[A-Z][a-z]?\d+\b/g;
 
@@ -205,6 +219,8 @@ function plainReason(kind: EditWordsKind, reason: string, names: { atom?: string
   if (/would lie on top of each other|would be [\d.]+ Å long|would be crushed|would go through a ring|not sound|missing or infinite/.test(text)) {
     return { text: "the 3D shape came out wrong", hint: UNSOUND_HINT[kind] };
   }
+  // The 3D engine's own sentences ("pulled: Rejected UFF step because ...") are said in its plain words.
+  if (ENGINE_SENTENCE.test(text)) text = pullReasonWords(text.replace(/^(?:turned|pulled): /, ""), "put-back").replace(/[.\s]+$/, "");
   if (text === "no answer in time") return { text: "the 3D engine took too long for this molecule" };
   if (text.startsWith("it found no resting place nearer")) return { text: "it found no resting place there", hint: UNSOUND_HINT.back };
   if (text.startsWith("no sound ring came out")) return { text: "no sound ring came out", hint: UNSOUND_HINT.close };
@@ -243,4 +259,113 @@ function plainReason(kind: EditWordsKind, reason: string, names: { atom?: string
 export function asStatusSentence(text: string): string {
   const trimmed = text.trim().replace(/[.\s]+$/, "");
   return trimmed ? `${trimmed[0]!.toUpperCase()}${trimmed.slice(1)}.` : "";
+}
+
+const NUMBER_WORDS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+const MARK_NAMES: Record<string, string> = { wedge: "wedge", hashed: "hashed bond", wavy: "wavy bond" };
+const MARKED = (bond?: MoleculeObject["bonds"][number]) => bond?.display?.bondStyle !== undefined && bond.display.bondStyle in MARK_NAMES;
+/** Said of a drop's notes past this many of one kind, in one sentence for them all. */
+const MOST_NAMED = 3;
+
+/**
+ * What a drop that made its bond adds to its own words (`DropNote`), as whole sentences, or "" when there is nothing to tell.
+ * `molecule`: the molecule after the drop, which the note's ids are in. `before`: the drawing before it (the pair, for a join
+ * of two molecules), where a mark's bond is read as it was. `name`: how an atom is named (by id), the molecule's own
+ * numbering ("C2") by default.
+ */
+export function dropNoteWords(molecule: MoleculeObject, note: DropNote | undefined,
+  options: { before?: MoleculeObject; name?: (atomId: string) => string | undefined } = {}): string {
+  if (!note) return "";
+  const { before } = options;
+  const own = (atomId: string, where = molecule) => {
+    const index = where.atoms.findIndex(atom => atom.id === atomId);
+    return index < 0 ? undefined : `${where.atoms[index]!.element}${index + 1}`;
+  };
+  const name = (atomId: string) => options.name?.(atomId) ?? own(atomId) ?? (before && own(atomId, before));
+  const bondOf = (id: string) => molecule.bonds.find(bond => bond.id === id);
+  const bondName = (bond: MoleculeObject["bonds"][number]) => {
+    const [a, b] = [name(bond.fromAtomId), name(bond.toAtomId)];
+    return a && b ? `${a}-${b}` : undefined;
+  };
+  const sentences: string[] = [];
+  if (note.shape === "strained") sentences.push("The shape is strained.");
+  if (note.shape === "unsettled") sentences.push("No settled shape was found; the atoms stay where they are.");
+
+  const overfull = (note.overfull ?? []).filter(id => name(id) !== undefined);
+  if (overfull.length > MOST_NAMED) sentences.push(`${capital(NUMBER_WORDS[overfull.length] ?? String(overfull.length))} atoms have more bonds now than their elements can have.`);
+  else for (const id of overfull) sentences.push(overfullSentence(molecule, id, name(id)!));
+
+  const sides = (note.sidesGone ?? []).flatMap(id => bondOf(id) ?? []);
+  for (const bond of sides.slice(0, MOST_NAMED)) {
+    const ring = smallestRing(molecule, bond);
+    const named = bondName(bond);
+    const subject = named ? `The double bond ${named}` : "A double bond";
+    sentences.push(ring ? `${subject} is cis now: a ring of ${NUMBER_WORDS[ring] ?? ring} can't hold it trans.` : `${subject} is cis now: its new ring can't hold it trans.`);
+  }
+  if (sides.length > MOST_NAMED) sentences.push(`${capital(NUMBER_WORDS[sides.length - MOST_NAMED] ?? String(sides.length - MOST_NAMED))} more double bonds are cis now.`);
+
+  const opened = (note.opened ?? []).flatMap(id => bondOf(id) ?? []);
+  for (const bond of opened.slice(0, MOST_NAMED)) {
+    const named = bondName(bond);
+    sentences.push(`${named ? `The double bond ${named}` : "A double bond"} is drawn without cis or trans now: the drawing can't show the side the model has.`);
+  }
+  if (opened.length > MOST_NAMED) sentences.push("More double bonds are drawn without cis or trans now.");
+
+  const marks = note.marks ?? [];
+  for (const id of marks.slice(0, MOST_NAMED)) sentences.push(markSentence(id, molecule, before, name));
+  if (marks.length > MOST_NAMED) sentences.push("More wedge, hashed or wavy bond marks were removed or turned over.");
+  return sentences.join(" ");
+}
+
+const capital = (text: string) => `${text[0]!.toUpperCase()}${text.slice(1)}`;
+
+/** "C2 has five bonds now": its bonds counted as the lines drawn (a double bond two), with an atom's word where that can't be told. */
+function overfullSentence(molecule: MoleculeObject, atomId: string, name: string): string {
+  const weight: Record<string, number> = { single: 1, double: 2, triple: 3 };
+  let lines = 0;
+  for (const bond of chemicalBonds(molecule.bonds)) {
+    if (bond.fromAtomId !== atomId && bond.toAtomId !== atomId) continue;
+    const each = weight[bond.order];
+    if (each === undefined) return `${name} has more bonds now than ${elementName(molecule.atoms.find(atom => atom.id === atomId)?.element ?? "")} can have.`;
+    lines += each;
+  }
+  return lines > 0 && lines < NUMBER_WORDS.length ? `${name} has ${NUMBER_WORDS[lines]} bonds now.`
+    : `${name} has more bonds now than ${elementName(molecule.atoms.find(atom => atom.id === atomId)?.element ?? "")} can have.`;
+}
+
+/** The size of the smallest ring through `bond`, or undefined where it is in none. */
+function smallestRing(molecule: MoleculeObject, bond: MoleculeObject["bonds"][number]): number | undefined {
+  const next = new Map<string, string[]>();
+  for (const each of chemicalBonds(molecule.bonds)) {
+    if (each.id === bond.id) continue;
+    next.set(each.fromAtomId, [...next.get(each.fromAtomId) ?? [], each.toAtomId]);
+    next.set(each.toAtomId, [...next.get(each.toAtomId) ?? [], each.fromAtomId]);
+  }
+  const steps = new Map([[bond.fromAtomId, 0]]);
+  for (let queue = [bond.fromAtomId]; queue.length;) {
+    const at = queue.shift()!;
+    for (const to of next.get(at) ?? []) {
+      if (steps.has(to)) continue;
+      steps.set(to, steps.get(at)! + 1);
+      if (to === bond.toAtomId) return steps.get(to)! + 1;
+      queue.push(to);
+    }
+  }
+  return undefined;
+}
+
+/** What became of the wedge, hashed or wavy mark of bond `id`: removed, or turned over (another kind, or the other way). */
+function markSentence(id: string, molecule: MoleculeObject, before: MoleculeObject | undefined, name: (atomId: string) => string | undefined): string {
+  const was = before?.bonds.find(bond => bond.id === id);
+  const now = molecule.bonds.find(bond => bond.id === id);
+  const bond = MARKED(was) ? was! : now;
+  const at = bond && name(bond.fromAtomId);
+  const kind = bond?.display?.bondStyle && MARK_NAMES[bond.display.bondStyle];
+  if (!at || !kind) return MARK_GONE;
+  const the = `The ${kind} at ${at}`;
+  if (!MARKED(now)) return `${the} was removed.`;
+  if (!was || !MARKED(was)) return `${the} was turned over.`;
+  const style = now!.display!.bondStyle!;
+  if (style !== was.display!.bondStyle) return `${the} is ${MARK_NAMES[style] === "wedge" ? "a wedge" : `a ${MARK_NAMES[style]}`} now.`;
+  return `${the} was turned over.`;
 }
