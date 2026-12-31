@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { declaredChange } from "./declaredChange";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
 import { erase, erasePlan } from "./erase";
-import type { EditShape } from "./editEngine";
+import { engineMolecule, whole, type EditShape } from "./editEngine";
+import { add, at, dist, dot, hydrogenLength, sub, unit, type Vec3 } from "./geometry";
+import { graphPieces } from "./pieces";
 import type { MoleculeObject } from "@chemdraft/chem-core";
 
 async function model(atoms: [string, number, number][], bonds: [number, number, number?, number?][]): Promise<{ molecule: MoleculeObject; shape: EditShape }> {
@@ -89,5 +91,43 @@ describe("erase", () => {
     const result = await erase({ molecule, shape, target: { atomId: molecule.atoms[0]!.id }, tools });
     expect(result).toMatchObject({ status: "erased", resting: true, settleOn: false });
     expect(fakes).toHaveLength(0);
+  });
+});
+
+describe("erase on the fake engine", () => {
+  it.each([false, true])("moves the cut piece away from its old partner, the bond drawn %s", async backward => {
+    const four = await model([["C", 0, 0], ["C", 30, 0], ["C", 60, 0], ["C", 90, 0]], backward ? [[1, 2], [3, 2], [3, 4]] : [[1, 2], [2, 3], [3, 4]]);
+    const bond = four.molecule.bonds[1]!;
+    const [from, to] = [bond.fromAtomId, bond.toAtomId].map(id => four.molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
+    const middle = add(at(four.shape.drawn, from), sub(at(four.shape.drawn, to), at(four.shape.drawn, from)), 0.5);
+    const along = unit(sub(at(four.shape.drawn, to), at(four.shape.drawn, from)));
+    const result = await erase({ ...four, target: { bondId: bond.id }, tools: fakeTools().tools });
+    if (result.status !== "erased") throw new Error(result.reason);
+    const graph = engineMolecule(result.molecule, result.shape.hydrogenParents).graph;
+    const full = whole(result.shape);
+    const center = (atom: number) => {
+      const piece = graphPieces(graph).find(each => each.includes(atom))!;
+      return piece.reduce<Vec3>((sum, i) => add(sum, at(full, i), 1 / piece.length), [0, 0, 0]);
+    };
+    expect(dot(sub(center(from), middle), along)).toBeLessThan(0);
+    expect(dot(sub(center(to), middle), along)).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["with the engine's hydrogens", () => fakeTools().tools],
+    ["without them", () => ({ ...fakeTools().tools, placeHydrogens: async () => { throw new Error("no placer"); } })]
+  ])("gives an atom left alone four tetrahedral hydrogens, one along the bond that went, %s", async (_name, make) => {
+    const ethene = await model([["C", 0, 0], ["C", 30, 0]], [[1, 2, 2]]);
+    const result = await erase({ ...ethene, target: { atomId: ethene.molecule.atoms[0]!.id }, tools: make() });
+    if (result.status !== "erased") throw new Error(result.reason);
+    const alone = result.molecule.atoms.findIndex(atom => atom.id === ethene.molecule.atoms[1]!.id);
+    const graph = engineMolecule(result.molecule, result.shape.hydrogenParents).graph;
+    const full = whole(result.shape);
+    const own = graph.neighbors[alone]!;
+    expect(own).toHaveLength(4);
+    for (const h of own) expect(dist(full, alone, h)).toBeCloseTo(hydrogenLength("C"), 6);
+    for (const [k, h] of own.entries()) for (const g of own.slice(k + 1)) expect(dist(full, h, g)).toBeCloseTo(hydrogenLength("C") * Math.sqrt(8 / 3), 6);
+    const way = unit(sub(at(ethene.shape.drawn, 0), at(ethene.shape.drawn, 1)));
+    expect(Math.max(...own.map(h => dot(unit(sub(at(full, h), at(full, alone))), way)))).toBeCloseTo(1, 9);
   });
 });

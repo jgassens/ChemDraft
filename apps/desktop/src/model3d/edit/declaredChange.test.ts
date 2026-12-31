@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { declaredChange } from "./declaredChange";
 import { drawn } from "./editTestKit";
+import type { MoleculeObject } from "@chemdraft/chem-core";
 
 const declaration = (ids: readonly string[]) => ({ addedCarbons: [], addedBonds: [], movedPiece: { atoms: ids } });
 
@@ -58,5 +59,49 @@ describe("a moved flat piece", () => {
     expect(declaredChange(one, turned(one, 90), declaration(one.atoms.map(atom => atom.id)))).toBeUndefined();
     const two = drawn([["C", 0, 0], ["O", 30, 0]], [[1, 2]]);
     expect(declaredChange(two, turned(two, 90), declaration(two.atoms.map(atom => atom.id)))).toBeUndefined();
+  });
+});
+
+describe("a stated center left without a mark", () => {
+  // A center with a wedge to the bromine; the second drawing has a hashed bond from it as well.
+  const center = (second = false) => drawn([["C", 0, 0], ["F", 30, 0], ["Cl", -30, 0], ["Br", 0, 30], ["C", 0, -30]],
+    [[1, 2, 1, second ? 6 : 0], [1, 3], [1, 4, 1, 1], [1, 5]]);
+  const without = (molecule: MoleculeObject, atomId: string): MoleculeObject => ({ ...molecule,
+    atoms: molecule.atoms.filter(atom => atom.id !== atomId),
+    bonds: molecule.bonds.filter(bond => bond.fromAtomId !== atomId && bond.toAtomId !== atomId) });
+  const erasing = (before: MoleculeObject, unstated?: readonly string[]) => {
+    const bromine = before.atoms.find(atom => atom.element === "Br")!;
+    const bond = before.bonds.find(each => each.toAtomId === bromine.id)!;
+    return { after: without(before, bromine.id), declared: { addedCarbons: [], addedBonds: [], erased: { atoms: [bromine.id], bonds: [bond.id], marksGone: [], ...(unstated ? { unstated } : {}) } } };
+  };
+
+  it("accepts the atom named, which was stated and has no mark of its own now", () => {
+    const before = center();
+    const { after, declared } = erasing(before, [before.atoms[0]!.id]);
+    expect(declaredChange(before, after, declared)).toBeUndefined();
+  });
+
+  it("refuses an atom that was no stated center", () => {
+    const before = center();
+    const { after, declared } = erasing(before, [before.atoms[4]!.id]);
+    expect(declaredChange(before, after, declared)).toContain("unstated");
+  });
+
+  it("refuses an atom that still has a mark of its own", () => {
+    const before = center(true);
+    const { after, declared } = erasing(before, [before.atoms[0]!.id]);
+    expect(declaredChange(before, after, declared)).toContain("unstated");
+  });
+
+  it("refuses an atom that is gone", () => {
+    const before = center();
+    const { after, declared } = erasing(before, [before.atoms[3]!.id]);
+    expect(declaredChange(before, after, declared)).toContain("unstated");
+  });
+
+  it("still accepts the erase without the list: it only tells what the page has to say", () => {
+    const before = center();
+    const { after, declared } = erasing(before);
+    expect(declaredChange(before, after, declared)).toBeUndefined();
   });
 });

@@ -9,7 +9,7 @@ import { atomPullStandIns, drawnHydrogenCounts } from "../../atomPull/engineInpu
 import { applyNativeMoleculeDeleteTarget, createPhase4Document, type NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
 import { zincComplexIssue } from "../zinc";
-import { checkedEdit, withoutMark, type DeclaredChange } from "./declaredChange";
+import { checkedEdit, ownMark, withoutMark, type DeclaredChange } from "./declaredChange";
 import { drawingChange, NEW_SIDE_UNSEEN, type DrawingStereo } from "./drawingStereo";
 import { drawnOrder, flatShape, neighborsOf } from "./editDrawing";
 import {
@@ -23,6 +23,7 @@ import { ledgerChange, sides } from "./ledger";
 import { mirroredOver, type Referred } from "./mirror";
 import { graphPieces, pieceApart, piecesOf, translatedPiece } from "./pieces";
 import { filledShape, inLine, openPlaces, planeBeyond, shownSide, type OrderStart } from "./setBondOrderShape";
+import { classedGraph } from "./setBondOrderGroups";
 import { zincChange } from "./zincEdit";
 
 /** `litAtomId`: of a bond, the end nearer the pointer, which goes when both ends are end atoms (methanol). */
@@ -174,15 +175,16 @@ async function erasedStart(run: TimedEdit, input: EraseInput, after: MoleculeObj
     const beyond = heavy.find(i => orderOf(graph, end, i) === "double");
     const axis = beyond === undefined ? undefined : unit(sub(at(full, beyond), at(full, end)));
     const plane = beyond === undefined ? undefined : planeBeyond(graph, full, end, beyond, axis!);
-    const fromRdkit = given.flatMap(({ parent, place }) => parent === end ? [place] : []);
-    let places = fromRdkit.length === total && !plane && !(flat && heavy.some(i => inLine(full, i, end, heavy[0]!)))
-      ? fromRdkit : openPlaces(full, end, heavy, total, flat, plane, hydrogenLength(graph.elements[end]!));
-    if (!single && places.length !== total) return refused(`the hydrogens on ${molecule.atoms[oldEnd]!.element}${oldEnd + 1} have no places the model can hold`);
     const directions = removed.flatMap(bond => {
       if (bond.fromAtomId !== molecule.atoms[oldEnd]!.id && bond.toAtomId !== molecule.atoms[oldEnd]!.id) return [];
       const other = molecule.atoms.findIndex(atom => atom.id === (bond.fromAtomId === molecule.atoms[oldEnd]!.id ? bond.toAtomId : bond.fromAtomId));
       return [{ other, direction: unit(sub(at(shape.drawn, other), at(shape.drawn, oldEnd))) }];
     });
+    // An atom left alone has no neighbor to turn RDKit's places by: its own are tetrahedral, one along the bond that went.
+    const fromRdkit = heavy.length ? given.flatMap(({ parent, place }) => parent === end ? [place] : []) : [];
+    let places = fromRdkit.length === total && !plane && !(flat && heavy.some(i => inLine(full, i, end, heavy[0]!)))
+      ? fromRdkit : openPlaces(full, end, heavy, total, flat, plane ?? (heavy.length ? undefined : directions[0]?.direction), hydrogenLength(graph.elements[end]!));
+    if (!single && places.length !== total) return refused(`the hydrogens on ${molecule.atoms[oldEnd]!.element}${oldEnd + 1} have no places the model can hold`);
     if (single) {
       for (const { direction } of directions) fresh.push({ parent: end, place: add(at(full, end), direction, hydrogenLength(graph.elements[end]!)) });
       placed.push([]);
@@ -252,6 +254,13 @@ interface ErasedDrawing {
   mirrored?: { molecule: MoleculeObject; over: readonly string[] };
 }
 
+/** Whether the atom surely is no center any more: two of its neighbors, hydrogens included, are of one class. */
+function endedCenter(molecule: MoleculeObject, id: string): boolean {
+  const { graph, classes } = classedGraph(molecule, true);
+  const near = graph.neighbors[molecule.atoms.findIndex(atom => atom.id === id)]!;
+  return new Set(near.map(i => classes[i])).size < near.length;
+}
+
 /** Keeps every surviving mark that still agrees with the model, drops an opposite one, and reads new double-bond sides. */
 async function erasedDrawing(run: TimedEdit, input: EraseInput, plan: Extract<ErasePlan, { status: "erases" }>, start: ErasedStart,
   original: DrawingStereo): Promise<ErasedDrawing | Refusal> {
@@ -271,15 +280,15 @@ async function erasedDrawing(run: TimedEdit, input: EraseInput, plan: Extract<Er
   }
 
   const marked: { id: string; style: "wedge" | "hashed" }[] = [];
+  const unstated: string[] = [];
   for (const center of original.centers) {
     if (!after.atoms.some(atom => atom.id === center) || reading.centers.has(center)) continue;
     const candidates = after.bonds.filter(bond => bond.fromAtomId === center && !bond.display?.bondStyle);
-    let found = false, remains = false;
+    let found = false;
     for (const bond of candidates) {
       for (const style of ["wedge", "hashed"] as const) {
         const tried = { ...after, bonds: after.bonds.map(each => each.id === bond.id ? { ...each, display: { ...each.display, bondStyle: style } } : each) };
         const read = await run.read(tried);
-        remains ||= read.centers.has(center);
         if (!read.centers.has(center) || read.check(start.drawn) !== undefined) continue;
         after = tried;
         reading = read;
@@ -289,16 +298,15 @@ async function erasedDrawing(run: TimedEdit, input: EraseInput, plan: Extract<Er
       }
       if (found) break;
     }
-    // RDKit may find that the erased neighbor ended the center; its old statement is gone with the declared erased bond.
-    const noPlace = !candidates.length && after.bonds.some(bond => [bond.fromAtomId, bond.toAtomId].includes(center));
-    if (!found && (remains || noPlace)) return refused("the drawing could not keep the stereocenter stated after the erase");
+    // No mark can keep it: the erase still goes through, and says so unless the center keeps a mark or surely ended with its neighbor.
+    if (!found && !ownMark(after, center) && !endedCenter(after, center)) unstated.push(center);
   }
 
   const could = original.possibleDoubles?.() ?? original.doubles;
   let can = reading.possibleDoubles?.() ?? reading.doubles;
-  const unstated = [...original.doubles].filter(id => after.bonds.some(bond => bond.id === id) && !can.has(id));
-  if (unstated.length) {
-    after = refreshNativeSingleBondGraph(after, after.atoms, after.bonds.map(bond => unstated.includes(bond.id) ? { ...bond, stereo: undefined } : bond));
+  const staleSides = [...original.doubles].filter(id => after.bonds.some(bond => bond.id === id) && !can.has(id));
+  if (staleSides.length) {
+    after = refreshNativeSingleBondGraph(after, after.atoms, after.bonds.map(bond => staleSides.includes(bond.id) ? { ...bond, stereo: undefined } : bond));
     reading = await run.read(after);
     can = reading.possibleDoubles?.() ?? reading.doubles;
   }
@@ -326,12 +334,12 @@ async function erasedDrawing(run: TimedEdit, input: EraseInput, plan: Extract<Er
     mirrored = { molecule: base, over };
     after = deletedDrawing(base, input.target)!;
     after = { ...after, bonds: after.bonds.map(bond => {
-      const plain = unstated.includes(bond.id) ? { ...bond, stereo: undefined } : bond;
+      const plain = staleSides.includes(bond.id) ? { ...bond, stereo: undefined } : bond;
       if (marksGone.includes(bond.id)) return withoutMark(plain);
       const added = marked.find(each => each.id === bond.id);
       return added ? { ...plain, display: { ...plain.display, bondStyle: added.style } } : plain;
     }) };
-    if (unstated.length || marked.length) after = refreshNativeSingleBondGraph(after, after.atoms, after.bonds);
+    if (staleSides.length || marked.length) after = refreshNativeSingleBondGraph(after, after.atoms, after.bonds);
     reading = await run.read(after);
   }
   for (const id of opened) {
@@ -348,7 +356,7 @@ async function erasedDrawing(run: TimedEdit, input: EraseInput, plan: Extract<Er
     addedCarbons: [], addedBonds: [],
     erased: {
       atoms: plan.atoms, bonds: plan.bonds, marksGone, ...(opened.length ? { opened } : {}), ...(marked.length ? { marked: marked.map(({ id }) => id) } : {}),
-      ...(unstated.length ? { unstated } : {})
+      ...(staleSides.length ? { staleSides } : {}), ...(unstated.length ? { unstated } : {})
     }
   };
   const basis = mirrored?.molecule ?? molecule;
@@ -392,7 +400,8 @@ export async function erase(input: EraseInput): Promise<EraseResult> {
         const a = start.oldDrawn.indexOf(molecule.atoms.findIndex(atom => atom.id === oldBond.fromAtomId));
         const b = start.oldDrawn.indexOf(molecule.atoms.findIndex(atom => atom.id === oldBond.toAtomId));
         const direction = unit(sub(at(full, b), at(full, a)));
-        away = moving.includes(a) ? direction : [-direction[0], -direction[1], -direction[2]];
+        // `direction` runs from a to b: the piece holding a goes the other way.
+        away = moving.includes(a) ? [-direction[0], -direction[1], -direction[2]] : direction;
       }
       // The contact clearance is in addition to the old bond's length, not merely a van der Waals gap.
       full = translatedPiece(full, moving, add([0, 0, 0], away, 1.5));
@@ -409,9 +418,12 @@ export async function erase(input: EraseInput): Promise<EraseResult> {
     const number = oldNumbering(start, before.graph, n, molecule, plan.bonds);
     const was = sides(before.graph, whole(shape));
     const now = sides(after.graph, full, number, before.graph.elements);
-    const touched = new Set(molecule.bonds.filter(bond => plan.bonds.includes(bond.id)).flatMap(bond => [bond.fromAtomId, bond.toAtomId])
-      .map(id => molecule.atoms.findIndex(atom => atom.id === id)).flatMap(i => [`${before.graph.elements[i]}${i + 1}`]));
-    const ended = new Set([...was].flatMap(([row]) => !now.has(row) && [...touched].some(name => row.includes(name)) ? [row] : []));
+    const name = (id: string) => { const i = molecule.atoms.findIndex(atom => atom.id === id); return `${before.graph.elements[i]}${i + 1}`; };
+    const touched = new Set(molecule.bonds.filter(bond => plan.bonds.includes(bond.id)).flatMap(bond => [bond.fromAtomId, bond.toAtomId]).map(name));
+    // An erased atom has no row in the new ledger, whether or not a bond of it went (a loose atom has none).
+    const erased = new Set(plan.atoms.map(name));
+    const ended = new Set([...was].flatMap(([row]) => !now.has(row) && ([...touched].some(each => row.includes(each)) ||
+      (row.match(/[A-Z][a-z]?\d+/g) ?? []).some(each => erased.has(each))) ? [row] : []));
     const wrong = (coords: Float64Array) => {
       const problem = drawing.reading.check(coords.slice(0, 3 * n));
       const current = sides(after.graph, coords, number, before.graph.elements);

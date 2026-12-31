@@ -28,11 +28,25 @@ export interface DeclaredChange {
    * each on an atom that has become a center, where it says other than the model shows. `opened`: as for a changed bond.
    */
   changedElement?: { id: string; element: string; charge?: number; marksGone: readonly string[]; opened?: readonly string[] };
-  /** Atoms and bonds the flat drawing's delete took, and surviving stereo marks the model made untrue. */
-  erased?: { atoms: readonly string[]; bonds: readonly string[]; marksGone: readonly string[]; opened?: readonly string[]; marked?: readonly string[]; unstated?: readonly string[] };
+  /**
+   * Atoms and bonds the flat drawing's delete took, and surviving stereo marks the model made untrue. `marked`: bonds that
+   * gained a wedge or hashed mark to keep a center stated. `staleSides`: double bonds whose stored side is dropped because the
+   * erase left them none to state. `unstated`: atoms that were stated stereocenters (a wedge or hashed bond at them) and have no
+   * mark of their own now, which no bond left could carry as RDKit reads it, and that did not surely end as centers (a center
+   * with two hydrogens, or two groups of one class, did). The erase goes through; the page has to tell that the drawing no
+   * longer states the stereochemistry of these atoms, which may still be centers, and that the model keeps the shape they had.
+   */
+  erased?: {
+    atoms: readonly string[]; bonds: readonly string[]; marksGone: readonly string[]; opened?: readonly string[]; marked?: readonly string[];
+    staleSides?: readonly string[]; unstated?: readonly string[];
+  };
   /** Joining pieces: the held piece's atoms moved in the flat drawing as one rigid body, never mirrored. */
   movedPiece?: { atoms: readonly string[] };
 }
+
+/** Whether a bond of `molecule` starts at the atom with one of `marks`: the mark that states it as a center. */
+export const ownMark = (molecule: MoleculeObject, id: string, marks: readonly string[] = MARKS) =>
+  molecule.bonds.some(bond => bond.fromAtomId === id && marks.includes(bond.display?.bondStyle ?? ""));
 
 /** Fields the app derives again with every edit: bounds, the stored chemical text and its summary. */
 const DERIVED = new Set(["x", "y", "width", "height", "structure", "structureFormat", "chemistry", "atoms", "bonds"]);
@@ -102,13 +116,16 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
     if (!now && erased?.bonds.includes(bond.id)) continue;
     const problem = bond === old ? orderChange(bond, now, changed!)
       : erased?.marked?.includes(bond.id) ? erasedMarkAdded(bond, now)
-      : erased?.unstated?.includes(bond.id) ? same({ ...bond, stereo: undefined }, now) ? undefined : "more than its stale side changed"
+      : erased?.staleSides?.includes(bond.id) ? same({ ...bond, stereo: undefined }, now) ? undefined : "more than its stale side changed"
       : marksGone.includes(bond.id) ? erased ? erasedMarkGone(bond, now) : markGone(bond, now, ends, before)
       : nowOpen.includes(bond.id) ? opened(bond, now, old, before, after)
       : same(bond, now) ? undefined : "";
     if (problem !== undefined) return `the bond ${bond.id} changed${problem && `: ${problem}`}`;
   }
   if (erased?.bonds.some(id => !before.bonds.some(bond => bond.id === id) || afterBonds.has(id))) return "a bond said to be erased was not, or is still there";
+  if (erased?.unstated?.some(id => !ownMark(before, id, ["wedge", "hashed"]) || !afterAtoms.has(id) || ownMark(after, id))) {
+    return "an atom said to be unstated was not a stated center, is gone, or has a mark of its own";
+  }
   if ([...marksGone, ...nowOpen].some(id => id === old?.id || !before.bonds.some(bond => bond.id === id))) {
     return "a mark or side said to go is not on another bond";
   }

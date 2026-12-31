@@ -326,20 +326,23 @@ export function hydrogensApart(graph: EditGraph, drawnCount: number, full: Float
 
 /**
  * Without RDKit's: `count` places for hydrogens on `end` beside its drawn neighbors, flat (two in a plane) or
- * tetrahedral. `across`: the way out, where it is known better; `length`: how far out.
+ * tetrahedral. `across`: the way out, where it is known better; `length`: how far out. An `end` without neighbors gets up to
+ * four corners of a tetrahedron, the first along `across`.
  */
 export function openPlaces(full: Float64Array, end: number, heavy: readonly number[], count: number, flat: boolean, across?: Vec3, length = 1.09): Vec3[] {
   const rays = heavy.map(i => unit(sub(at(full, i), at(full, end))));
   const out = unit(rays.reduce<Vec3>((sum, ray) => sub(sum, ray), [0, 0, 0]));
   const some = (axis: Vec3) => unit(cross(axis, Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
   // Two neighbors in line leave none.
-  const lead = across ?? (norm(rays.reduce<Vec3>((sum, ray) => add(sum, ray), [0, 0, 0])) < 0.1 && rays.length ? some(rays[0]!) : out);
+  const lone = !rays.length;
+  const lead = across ?? (lone ? [1, 0, 0] as Vec3 : norm(rays.reduce<Vec3>((sum, ray) => add(sum, ray), [0, 0, 0])) < 0.1 ? some(rays[0]!) : out);
   const side = rays.length === 2 ? unit(cross(rays[0]!, lead)) : some(lead);
   const round = (from: number, spread: number, k: number): Vec3 => {
     const turn = from + (2 * Math.PI * k) / 3, other = cross(lead, side);
     return add(add(add([0, 0, 0], lead, Math.cos(spread)), side, Math.sin(spread) * Math.cos(turn)), other, Math.sin(spread) * Math.sin(turn));
   };
-  const directions: Vec3[] = rays.length >= 3 || (flat && rays.length === 2) ? [lead]
+  const directions: Vec3[] = lone ? [lead, ...[0, 1, 2].map(k => round(0, Math.acos(-1 / 3), k))]
+    : rays.length >= 3 || (flat && rays.length === 2) ? [lead]
     : rays.length === 2 ? [1, -1].map(k => add(add([0, 0, 0], lead, Math.sqrt(1 / 3)), side, k * Math.sqrt(2 / 3)))
     : flat ? [1, -1].map(k => add(add([0, 0, 0], lead, 0.5), side, k * Math.sqrt(0.75)))
     : [0, 1, 2].map(k => round(0, Math.acos(1 / 3), k));

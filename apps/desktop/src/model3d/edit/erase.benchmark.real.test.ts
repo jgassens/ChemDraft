@@ -91,12 +91,13 @@ function sidesChanged(before: Model, after: Model, touchedIds: ReadonlySet<strin
   const was = sides(old.graph, whole(before.shape));
   const now = sides(next.graph, whole(after.shape), number, old.graph.elements);
   const names = new Set(before.molecule.atoms.flatMap((atom, i) => touchedIds.has(atom.id) ? [`${atom.element}${i + 1}`] : []));
-  return [...was].filter(([row, side]) => ![...names].some(name => row.includes(name)) && now.get(row) !== side).length;
+  return [...was].filter(([row, side]) => !(row.match(/[A-Z][a-z]?\d+/g) ?? []).some(name => names.has(name)) && now.get(row) !== side).length;
 }
 
+/** Marks gone from bonds the edit kept, and not declared: the mark of an erased bond went with it. */
 function marksLostElsewhere(before: MoleculeObject, after: Done): number {
   const declared = after.declared.erased ?? after.declared.changedBond ?? after.declared.changedElement;
-  const allowed = new Set([...(declared?.marksGone ?? []), ...(after.declared.erased?.marked ?? [])]);
+  const allowed = new Set([...(declared?.marksGone ?? []), ...(after.declared.erased?.marked ?? []), ...(after.declared.erased?.bonds ?? [])]);
   return before.bonds.filter(bond => ["wedge", "hashed"].includes(bond.display?.bondStyle ?? "") && !allowed.has(bond.id) &&
     !["wedge", "hashed"].includes(after.molecule.bonds.find(each => each.id === bond.id)?.display?.bondStyle ?? "")).length;
 }
@@ -112,7 +113,7 @@ describe.runIf(RUN)("erase and pieces, a random trial", () => {
       let now = await workshopModel(tools, rdkit, smiles, coords);
       const refusals: string[] = [], notes: string[] = [], outcomes: string[] = [], first: number[] = [], total: number[] = [];
       let sidesChangedCount = 0, marksLost = 0, planDifferences = 0, moved = 0, touching = 0, closest = Infinity;
-      for (let step = 1; step <= 60; step++) {
+      for (let step = 1; step <= 60 && now.molecule.atoms.length; step++) {
         const before = now;
         const kind = Math.floor(next() * 5);
         let touched = new Set<string>(), result: Done | undefined, refusal: string | undefined, plan: ReturnType<typeof erasePlan> | undefined;
@@ -130,7 +131,7 @@ describe.runIf(RUN)("erase and pieces, a random trial", () => {
           })] : "atomId" in target ? [target.atomId] : []);
           const made = await erase({ ...before, target, tools, settle: true, onStart });
           if (made.status === "refused") refusal = made.reason;
-          else result = { molecule: made.molecule, shape: made.settled!, gone: made.gone, declared: made.declared, resting: made.resting, settleOn: made.settleOn, note: made.note, first: firstFrame };
+          else result = { molecule: made.molecule, shape: made.settled ?? made.shape, gone: made.gone, declared: made.declared, resting: made.resting, settleOn: made.settleOn, note: made.note, first: firstFrame };
           if (plan.status === "erases" && (made.status === "refused" || JSON.stringify(made.declared.erased?.atoms) !== JSON.stringify(plan.atoms) ||
             JSON.stringify(made.declared.erased?.bonds) !== JSON.stringify(plan.bonds))) planDifferences++;
           if (plan.status === "refused" && (made.status !== "refused" || made.reason !== plan.reason)) planDifferences++;
@@ -140,7 +141,7 @@ describe.runIf(RUN)("erase and pieces, a random trial", () => {
           const place = defaultGrowPlace(before.molecule, before.shape, atomId);
           const made = await growCarbon({ ...before, atomId, place, tools, settle: true, onStart });
           if (made.status === "refused") refusal = made.reason;
-          else result = { molecule: made.molecule, shape: made.settled!, gone: place === undefined ? [] : [place], declared: {
+          else result = { molecule: made.molecule, shape: made.settled ?? made.shape, gone: place === undefined ? [] : [place], declared: {
             addedCarbons: [made.newAtomId], addedBonds: [[atomId, made.newAtomId]]
           }, resting: made.resting, settleOn: made.settleOn, note: made.note, first: firstFrame };
         } else if (kind === 2 && next() < 0.5) {
@@ -152,20 +153,21 @@ describe.runIf(RUN)("erase and pieces, a random trial", () => {
             const place = defaultGrowPlace(before.molecule, before.shape, atomId);
             const made = await growCarbon({ ...before, atomId, element, place, tools, settle: true, onStart });
             if (made.status === "refused") refusal = made.reason;
-            else result = { molecule: made.molecule, shape: made.settled!, gone: place === undefined ? [] : [place], declared: {
+            else result = { molecule: made.molecule, shape: made.settled ?? made.shape, gone: place === undefined ? [] : [place], declared: {
               addedCarbons: [made.newAtomId], addedBonds: [[atomId, made.newAtomId]], addedElement: element
             }, resting: made.resting, settleOn: made.settleOn, note: made.note, first: firstFrame };
           } else {
             const made = await changeElement({ ...before, atomId, element, tools, settle: true, onStart });
             if (made.status === "refused") refusal = made.reason;
-            else result = { molecule: made.molecule, shape: made.settled!, gone: made.gone, declared: made.declared, resting: made.resting, settleOn: made.settleOn, note: made.note, first: firstFrame };
+            else result = { molecule: made.molecule, shape: made.settled ?? made.shape, gone: made.gone, declared: made.declared, resting: made.resting, settleOn: made.settleOn, note: made.note, first: firstFrame };
           }
         } else if (kind === 2 && before.molecule.bonds.length) {
           const bondId = choose(before.molecule.bonds, next).id;
-          touched = new Set([before.molecule.bonds.find(bond => bond.id === bondId)!.fromAtomId]);
+          const bond = before.molecule.bonds.find(each => each.id === bondId)!;
+          touched = new Set([bond.fromAtomId, bond.toAtomId]);
           const made = await setBondOrder({ ...before, bondId, tools, settle: true, onStart });
           if (made.status === "refused") refusal = made.reason;
-          else result = { molecule: made.molecule, shape: made.settled!, gone: made.gone, declared: made.declared, resting: made.resting, settleOn: made.settleOn, note: made.note, first: firstFrame };
+          else result = { molecule: made.molecule, shape: made.settled ?? made.shape, gone: made.gone, declared: made.declared, resting: made.resting, settleOn: made.settleOn, note: made.note, first: firstFrame };
         } else if (kind === 3) {
           const atomId = choose(before.molecule.atoms, next).id;
           touched = new Set([atomId]);
@@ -182,7 +184,7 @@ describe.runIf(RUN)("erase and pieces, a random trial", () => {
         } else {
           const atoms = before.molecule.atoms;
           const from = choose(atoms, next), to = choose(atoms, next);
-          touched = new Set([from.id]);
+          touched = new Set([from.id, to.id]);
           const a = atoms.indexOf(from), b = atoms.indexOf(to);
           const reason = ringPartnerRefusal(before.molecule, before.shape, from.id, to.id);
           const hydrogens = nearestHydrogens(before.shape, a, b);
@@ -212,7 +214,7 @@ describe.runIf(RUN)("erase and pieces, a random trial", () => {
         const lost = marksLostElsewhere(before.molecule, result);
         marksLost += lost;
         moved += otherPiecesMoved(before, result, touched, result.gone);
-        if (drawingStereo(rdkit, result.molecule).check(result.shape.drawn)) wrong.push(`${name}, step ${step}: drawing and model disagree`);
+        if (result.molecule.atoms.length && drawingStereo(rdkit, result.molecule).check(result.shape.drawn)) wrong.push(`${name}, step ${step}: drawing and model disagree`);
         closest = Math.min(closest, closestNonbonded(result));
         now = result;
       }
