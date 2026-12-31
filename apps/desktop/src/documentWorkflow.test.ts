@@ -12950,7 +12950,7 @@ describe("Phase 4 document workflow", () => {
       expect(warnings[1]).toContain("(Zn) is drawn with 0 radical electrons");
       expect(warnings[1]).toContain("cannot be reliably determined without the structure engine");
       // Flattening the bond also changes the implied carbon hydrogen count.
-      expect(warnings[2]).toBe("Atom atom_003 (C) is drawn with 3 total hydrogens; SMILES would imply 2 total hydrogens.");
+      expect(warnings[2]).toBe("Atom atom_004 (C) is drawn with 3 total hydrogens; SMILES would imply 2 total hydrogens.");
     });
 
     it("writes V3000 with coordination bond type 9 and no warning; V2000 flattens with a warning", () => {

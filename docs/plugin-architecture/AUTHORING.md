@@ -1770,6 +1770,64 @@ only objects selected when that command started plus its accepted insertions. Fl
 1–256 operations are atomic. The direct write is one undo entry labeled with the plugin and command;
 it does not open the proposal review tray/window. Assistant writes join one transaction per request.
 
+**Records of atoms and bonds.** Atom and bond ids are local to their molecule. A molecule keeps
+records beside its parts under their ids: a colour, a font size or any other per-part style, a query,
+a reaction role, stereo, what an opened CDXML or CDX file said about the part, and whatever a plugin
+or a newer version keeps under ids.
+
+*The reservation rule.* ChemDraft does not give out an id again while anything in the molecule's data
+names it, or the data a document keeps for the molecule from a newer version. The rule does not
+depend on where or how a record keeps an id. `reservedPartIds(molecule)` reads every object key and
+every string anywhere in the molecule (the atoms and bonds themselves, `style`, `compatibility`,
+`chemistry`, groups, R-groups, and any field a newer version added that the molecule still holds) and
+treats as taken, for atoms and bonds alike: the whole string, each word of it split at white space,
+`|`, `:`, `,` and parentheses, and every run of letters, digits and `_` in it (also with `-` and `.`
+kept inside a run), so ids joined by `;`, `>`, `/`, `=`, brackets, quotes or braces, or held in JSON
+inside a string, are found too. When a file of a newer version is opened, its fields that this
+version does not know (ones its `ignorableFields` allow) are kept by the document, outside the
+molecule, and written back at save. `reservedPartIdsInDocument(document, molecule)` reserves
+everything `reservedPartIds` does, plus every key, string and word in the kept fields of that
+molecule's own page and object; a kept field whose path does not name a page and object by id is read
+for every molecule, and when the molecule is not found in the document, all kept fields are read. Pass
+its sets to `nextFreePartIds(prefix, ids, count, reserved)`. The reader's renumbering of an id that a
+file repeats reads the file's molecule as written, newer fields included. All of it reserves more than
+it needs, and skips a number rather than risk a record passing to a part it was not written for.
+Nothing more is promised: an id that appears nowhere in this data is free. When your plugin picks atom or bond ids itself,
+pick ids that no atom, bond or record of the molecule holds; ids the molecule has never seen are
+always safe.
+
+*Tidying.* The host removes the records ChemDraft itself writes once their part is certainly gone,
+and only a value in the exact shape ChemDraft writes it (a map of text for the ids an opened file
+gave, a map of numbers for stroke widths, and so on). It does this for per-part styles, queries,
+reaction roles, stereo, file source records, group members and anchors, and for the ends of a label.
+Every other record stays exactly as you wrote it, also after its part is deleted, and keeps its id
+taken: a plugin's own map, a field a newer version added, and a known record whose value has any other
+shape (`{ "version": 2, "entries": { ... } }` where a map of ids is written). The host does the
+tidying once, at the end of each patch, a batch included, and never between its operations. Inside
+one batch:
+
+- Order-independent: a record the batch writes for an atom or bond stays when the part is there at
+  the end of the batch, whether the record comes before or after the operation that adds the part.
+- Order-independent: a record from before the batch goes when an operation of the batch removed its
+  part, even if a later operation adds a part with the same id; for a molecule the batch itself
+  added, "before the batch" means as it was added. Sending the old record back unchanged does not
+  keep it: to give the new part a record, write it in the batch with a new value. The same holds for
+  the flat position a tilted molecule keeps for the removed atom.
+- Order-independent: a record of a kind ChemDraft writes that names a part not there at the end of
+  the batch is dropped, without an error.
+- Not order-independent: two operations that each write a whole map (all of `style.atomLabelColors`,
+  say) still replace one another in the order they come, as any two writes of one field do. Write
+  each map once per batch, or merge it yourself.
+
+*A patch that writes `style` replaces the whole `style` object* (as `compatibility` and every other
+top-level field of an object is replaced): the fields you leave out are gone, per-part maps and ring
+fills included. To change one entry, read the molecule's current `style`, merge your change into
+a copy, and write the complete object back. The same holds one level down: a map you write
+(`atomLabelColors`) replaces the whole map, so merge it with the current one.
+
+Typing over a group's label (an element or another group) keeps the group's records. Whether the new
+label still means the hidden structure of a closed group is the label grammar's to say.
+
 The host also refuses indirect changes outside that scope. For example, removing a selected molecule
 is refused if it would remove membership references from an unselected bracket; select the bracket
 as well. After a write passes these scope checks, the host may remove the original glyphs of a

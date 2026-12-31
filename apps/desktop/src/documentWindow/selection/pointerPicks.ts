@@ -13,7 +13,7 @@ import type { ClientPoint } from "../types/canvasTypes";
 import type { MoleculeTransformFrame, ObjectResizeCorner, ObjectTransformPreviewState } from "../types/gestureStateTypes";
 import type { ContextMenuSelection, NativeMoleculeSelectionPart, NativeMoleculeTransformableSelectionPart } from "../types/selectionTypes";
 import { pointInRect } from "./hitGeometry";
-import { nativeRingSelectionItems, nativeSelectionCoveredAtomIds, nativeTransformableSelectionPart } from "./nativeSelectionParts";
+import { nativeRingSelectionItems, nativeSelectionCoveredAtomIds, nativeTransformTarget } from "./nativeSelectionParts";
 import { objectBounds } from "./regionSelection";
 
 export function selectionChromeConsumesPointerTarget(target: EventTarget | null): boolean {
@@ -136,7 +136,7 @@ export function contextMenuSelectionAtPoint(
         })) return { objectId: object.id, part };
         continue;
       }
-      const target = nativeTransformableSelectionPart(part);
+      const target = nativeTransformTarget(object, part);
       const bounds = target && nativeMoleculePartBounds(object, target);
       if (part && !bounds) continue;
       const atomIds = part && new Set(nativeSelectionCoveredAtomIds(object, part));

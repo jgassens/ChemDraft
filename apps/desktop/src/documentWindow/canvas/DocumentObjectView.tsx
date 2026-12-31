@@ -36,12 +36,12 @@ import { tiltBadgeCentres } from "../../problemBadgePlacement";
 import type { BondStereoBadgeRequest } from "../../useBondStereoPopover";
 import { type AtomLabelEditState, type AtomLabelFinishReason, inlineEditorBlurEndsEdit } from "../atomLabelEditSession";
 import { DOCUMENT_OBJECT_LAYER_OFFSET, cssEscapeIdentifier, formatSvgNumber, pageScaledCssPx } from "../canvasPrimitives";
-import { graphicObjectIsFreehandPath, isNativeMoleculeGraph } from "../documentLookup";
+import { isNativeMoleculeGraph } from "../documentLookup";
 import { STORED_MODEL_HIT_SCREEN_PX, holdsStoredModel3d } from "@chemdraft/document-workflow-core";
 import { shownStoredModel3d, storedModel3dDrawnBounds, storedModel3dHitShapes, type StoredModel3dRecord } from "@chemdraft/layout-engine";
 import {
-  nativeMoleculeSelectionHasVisibleTargets, nativeRingSelectionItems, nativeSelectionIncludesAtom, nativeSelectionIncludesBond,
-  nativeTransformableSelectionPart
+  nativeMoleculeSelectionHasVisibleTargets, nativeRingSelectionItems, nativeSelectionCoveredAtomIds, nativeSelectionIncludesBond,
+  nativeTransformTarget
 } from "../selection/nativeSelectionParts";
 import { moleculeTransformFrameForSelection } from "../selection/pointerPicks";
 import { nativeReactionArrowAriaLabel } from "../status/placementStatusText";
@@ -66,6 +66,7 @@ import {
   graphicVisualCssRotationDegrees, graphicVisualCssStyle, objectTransformPreviewCssOrigin, projectArtPoint, textSelectionFrame
 } from "./objectProjection";
 import { renderStaticPageSvgFragment, stripPageSvgFragmentByKey } from "./pageSvgFragments";
+import { objectShiftRotationHandles } from "./rotationHandles";
 import { textScriptForTextObject } from "./textObjectContent";
 import {
   ArtObjectTransformFrame, ObjectResizeHandles, ObjectResizeInputPopover, ObjectResizeReadout, ProjectedPlaneTiltIcon,
@@ -700,7 +701,7 @@ function DocumentObjectViewContent({
       frameStyle={artObjectTransformFrameStyle}
       compactResizeHandles={compactElectronMarkFrame}
       targetLabel="selected art object"
-      canProjectedPlaneTilt={object.type !== "electron-mark" && (object.type !== "graphic" || !graphicObjectIsFreehandPath(object))}
+      canProjectedPlaneTilt={objectShiftRotationHandles(object, { directElectronMarkEditing }) === "rotate-and-tilt"}
       rotationHandlesVisible={rotationHandlesVisible}
       rotateReadout={rotateReadout}
       projectedPlaneTiltReadout={projectedPlaneTiltReadout}
@@ -760,21 +761,16 @@ function DocumentObjectViewContent({
               .filter((bond) => nativeSelectionIncludesBond(selectedPart, bond.id))
               .map((bond) => bond.id)
       );
+      // The atoms drawn as selected are the ones the selection covers, which are the ones a drag or turn moves: a
+      // selected bond with one end selected does not light its far atom.
       const selectedAtomIds = new Set(
         wholeNativeMoleculeSelected
           ? object.atoms.map((atom) => atom.id)
-          : object.atoms
-              .filter((atom) => nativeSelectionIncludesAtom(selectedPart, atom.id))
-              .map((atom) => atom.id)
+          : selectedPart?.objectId === object.id ? nativeSelectionCoveredAtomIds(object, selectedPart) : []
       );
-      object.bonds
-        .filter((bond) => selectedBondIds.has(bond.id))
-        .forEach((bond) => {
-          selectedAtomIds.add(bond.fromAtomId);
-          selectedAtomIds.add(bond.toAtomId);
-        });
-      const transformableSelectedPart = nativeTransformableSelectionPart(
-        selectedPart?.objectId === object.id ? selectedPart : undefined
+      // Framed as the transforms take it (`nativeTransformTarget`).
+      const transformableSelectedPart = nativeTransformTarget(
+        object, selectedPart?.objectId === object.id ? selectedPart : undefined
       );
       const hasVisibleSelectionTargets = nativeMoleculeSelectionHasVisibleTargets(object, selected, transformableSelectedPart);
       const moleculeRings = nativeMoleculeRings(object);
@@ -799,7 +795,8 @@ function DocumentObjectViewContent({
           : rotationInput || resizeInput ? undefined : modelLocalFrame;
       const transformTargetLabel = selectedFragmentBounds ? "selected molecule fragment" : "selected molecule";
       // Tilting a hidden drawing would distort it unseen: a model alone has no tilt handle.
-      const canProjectedPlaneTilt = transformFrame !== undefined && !modelOnly;
+      const canProjectedPlaneTilt = transformFrame !== undefined &&
+        objectShiftRotationHandles(object, { directElectronMarkEditing, modelOnly }) === "rotate-and-tilt";
       const transformFrameStyle = transformFrame ? {
         left: `calc(${transformFrame.x}px * var(--page-scale))`,
         top: `calc(${transformFrame.y}px * var(--page-scale))`,

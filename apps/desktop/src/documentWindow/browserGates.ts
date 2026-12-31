@@ -40,6 +40,20 @@ export function shouldEnableArtStyleQaLayer(): boolean {
   }
 }
 
+/**
+ * The try-out of editing a structure in its live 3D model with the Bond tool: off unless `?edit3d=1` or localStorage
+ * `chemdraft.edit3dTryout` is "enabled", and never in the web demo. Read once, when the window opens.
+ */
+export function shouldEnableEdit3dTryout(): boolean {
+  if (WEB_DEMO || typeof window === "undefined") return false;
+  try {
+    return new URLSearchParams(window.location.search).get("edit3d") === "1" ||
+      window.localStorage.getItem("chemdraft.edit3dTryout") === "enabled";
+  } catch {
+    return false;
+  }
+}
+
 export function openBrowserUtilityWindow(windowKind: string, section = ""): boolean {
   if (typeof window === "undefined") {
     return false;

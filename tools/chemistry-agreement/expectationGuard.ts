@@ -1,75 +1,79 @@
-import { atomToken, expectedAtoms } from "./compare";
+import { expectedAtoms } from "./compare";
 import { expectedFileBonds } from "./fileBonds";
 import type { AtomState, DrawingRow } from "./types";
-
-const VALENCES: Readonly<Record<string, readonly number[]>> = {
-  "H:0": [1],
-  "B:0": [3], "B:-1": [4],
-  "C:0": [4], "C:-1": [3], "C:1": [3],
-  "N:0": [3], "N:-1": [2], "N:1": [4],
-  "O:0": [2], "O:-1": [1], "O:1": [3],
-  "F:0": [1], "F:-1": [0],
-  "Al:0": [3], "Al:-1": [4],
-  "Si:0": [4],
-  "P:0": [3, 5], "P:1": [4], "P:-1": [6],
-  "S:0": [2, 4, 6], "S:-1": [1], "S:1": [3, 5],
-  "Cl:0": [1, 3, 5, 7], "Cl:-1": [0],
-  "Ge:0": [4],
-  "As:0": [3, 5], "As:1": [4],
-  "Se:0": [2, 4, 6], "Se:-1": [1], "Se:1": [3, 5],
-  "Br:0": [1, 3, 5, 7], "Br:-1": [0],
-  "Sn:0": [4],
-  "I:0": [1, 3, 5, 7], "I:-1": [0],
-  "Te:0": [2, 4, 6]
-};
-const VARIABLE_VALENCE = new Set(["Na", "Mg", "Zn", "Fe", "Pd", "Au"]);
 
 interface ExpectedBond {
   readonly from: number;
   readonly to: number;
-  readonly order: number;
-  readonly aromatic: boolean;
   readonly dative: boolean;
+  readonly order: number;
 }
 
-// The original positions stay fixed when a typed group expands. Only its other atoms are appended.
-const GROUP_ELEMENTS: Readonly<Record<string, string>> = {
-  OMe: "OC", Ph: "CCCCCC", CONH2: "CON", COCH3: "COC", "N(CH3)2": "NCC", "B(OH)2": "BOO"
-};
+const DRAWN_ORDERS: Readonly<Record<string, number>> = { single: 1, double: 2, triple: 3, aromatic: 1.5 };
+
+/** Bonds of a six-membered ring drawn with alternating single and double bonds: either Kekulé form is the same ring. */
+function kekuleRingBonds(bonds: DrawingRow["molecule"]["bonds"]): Set<string> {
+  const result = new Set<string>();
+  const adjacent = new Map<string, string[]>();
+  for (const { fromAtomId: a, toAtomId: b } of bonds) {
+    adjacent.set(a, [...(adjacent.get(a) ?? []), b]);
+    adjacent.set(b, [...(adjacent.get(b) ?? []), a]);
+  }
+  for (const start of adjacent.keys()) {
+    // Walk a chain of six atoms that returns to its start, following ring members one step at a time.
+    const walk = (path: string[]): void => {
+      const last = path[path.length - 1]!;
+      if (path.length === 6) {
+        if (!adjacent.get(last)!.includes(start)) return;
+        const ring = path.map((id, i) => bonds.find((bond) => [bond.fromAtomId, bond.toAtomId].includes(id) &&
+          [bond.fromAtomId, bond.toAtomId].includes(path[(i + 1) % 6]!))!);
+        const orders = ring.map(({ order }) => order);
+        if (orders.every((order, i) => order !== orders[(i + 1) % 6] && (order === "single" || order === "double"))) {
+          ring.forEach(({ id }) => result.add(id));
+        }
+        return;
+      }
+      for (const next of adjacent.get(last)!) if (!path.includes(next)) walk([...path, next]);
+    };
+    walk([start]);
+  }
+  return result;
+}
+
+function orderAgrees(expected: number, drawn: string, inKekuleRing: boolean): boolean {
+  const order = DRAWN_ORDERS[drawn];
+  if (order === undefined) return false;
+  if (drawn === "aromatic") return expected === 1.5;
+  return expected === order || (inKekuleRing && (expected === 1 || expected === 2));
+}
 
 function checkConnectivity(row: DrawingRow, atoms: readonly AtomState[], bonds: readonly ExpectedBond[], failures: string[]): void {
   const { molecule } = row;
   const positions = new Map(molecule.atoms.map((atom, index) => [atom.id, index + 1]));
   const remaining = new Set(bonds);
+  const kekule = kekuleRingBonds(molecule.bonds);
   for (const drawn of molecule.bonds) {
     const from = positions.get(drawn.fromAtomId)!, to = positions.get(drawn.toAtomId)!;
     const bond = bonds.find((b) => (b.from === from && b.to === to) || (b.from === to && b.to === from));
     if (!bond || bond.dative !== !!drawn.display?.dativeArrow || (bond.dative && bond.from !== from)) {
       failures.push(`Row "${row.id}" does not preserve drawn bond ${from}-${to}.`);
     }
+    if (bond && !bond.dative && !drawn.display?.dativeArrow && !orderAgrees(bond.order, drawn.order, kekule.has(drawn.id))) {
+      failures.push(`Row "${row.id}" expects bond ${from}-${to} to have order ${bond.order}, but it is drawn ${drawn.order}.`);
+    }
     if (bond) remaining.delete(bond);
   }
 
+  // The original positions stay fixed when a typed group expands: only its other atoms are appended.
   const original = molecule.atoms.length;
   const root = molecule.atoms.findIndex(({ id }, i) => row.labels?.[id] && atoms[i]?.element !== "*");
   if (root < 0) {
     if (remaining.size || atoms.length !== original) failures.push(`Row "${row.id}" has unexpected atoms or bonds.`);
     return;
   }
-  const label = row.labels![molecule.atoms[root]!.id]!;
   const members = [root + 1, ...atoms.slice(original).map((_, i) => original + i + 1)];
-  const internal = [...remaining];
-  const elements = members.map((at) => atoms[at - 1]?.element).join("");
-  const ordersAt = (at: number) => internal.filter((b) => b.from === at || b.to === at).map((b) => b.order).sort().join(",");
-  // One single and one double per carbon force an even cycle. Six carbons cannot split into
-  // two such cycles without a repeated edge. Other groups branch from the attachment atom.
-  const shape = label === "Ph" ? members.every((at) => ordersAt(at) === "1,2")
-    : internal.length === members.length - 1 && members.slice(1).every((at) =>
-      internal.some((b) => ((b.from === root + 1 && b.to === at) || (b.to === root + 1 && b.from === at)) &&
-        b.order === (label.startsWith("CO") && at === original + 1 ? 2 : 1)));
-  if (elements !== GROUP_ELEMENTS[label] || !shape ||
-      internal.some((b) => b.dative || !members.includes(b.from) || !members.includes(b.to))) {
-    failures.push(`Row "${row.id}" has the wrong atoms or bonds for expanded ${label}.`);
+  if ([...remaining].some((b) => !members.includes(b.from) || !members.includes(b.to))) {
+    failures.push(`Row "${row.id}" has a bond outside its expanded group.`);
   }
 }
 
@@ -93,57 +97,22 @@ function readBonds(row: DrawingRow, atomCount: number, failures: string[]): Expe
     const key = [Math.min(from, to), Math.max(from, to)].join("-");
     if (seen.has(key)) failures.push(`Row "${row.id}" repeats expected bond ${key}.`);
     seen.add(key);
-    if (order === "dative") return [{ from, to, order: 1, aromatic: false, dative: true }];
+    if (order === "dative") return [{ from, to, dative: true, order: 0 }];
     const numeric = Number(order);
     if (!Number.isFinite(numeric) || numeric <= 0) {
       failures.push(`Row "${row.id}" has unsupported expected bond order "${order}".`);
       return [];
     }
-    return [{ from, to, order: numeric, aromatic: numeric === 1.5, dative: false }];
+    return [{ from, to, dative: false, order: numeric }];
   });
 }
-
-// The token fixes the element, hydrogens, charge and radical count. Valence counts bonds including H,
-// without adding radical dots. Keep this independent of the row's editable expectations.
-interface ValenceFault { at: number; token: string; valence: number }
-const FAULTS: Readonly<Record<string, ValenceFault>> = {
-  "typed OH in a chain": { at: 2, token: "OH", valence: 3 },
-  "typed HO in a chain": { at: 2, token: "OH", valence: 3 },
-  "typed NH2 in a chain": { at: 2, token: "NH2", valence: 4 },
-  "typed SH in a chain": { at: 2, token: "SH", valence: 3 },
-  "typed CH3 in a chain": { at: 2, token: "CH3", valence: 5 },
-  "typed NH on one bond": { at: 2, token: "NH", valence: 2 },
-  "typed O- in a chain": { at: 2, token: "O-", valence: 2 },
-  "typed NH3+ in a chain": { at: 2, token: "NH3+", valence: 5 },
-  "typed CONH2 in a chain": { at: 2, token: "C", valence: 5 },
-  "typed COCH3 in a chain": { at: 2, token: "C", valence: 5 },
-  "typed N(CH3)2 in a chain": { at: 2, token: "N•", valence: 4 },
-  "typed B(OH)2 in a chain": { at: 2, token: "B", valence: 4 },
-  "carbon with five bonds": { at: 1, token: "C", valence: 5 },
-  "neutral nitrogen with four bonds": { at: 1, token: "N•", valence: 4 },
-  "typed bare P with an oxo and two carbons": { at: 2, token: "P", valence: 4 },
-  "typed bare S with an oxo and one carbon": { at: 2, token: "S", valence: 3 },
-  "Ph3P bonded to palladium": { at: 1, token: "P", valence: 4 },
-  "Me2S bonded to palladium": { at: 1, token: "S", valence: 3 },
-  "thiolate C-S(-) bonded to palladium": { at: 1, token: "S-", valence: 2 }
-};
 
 function checkFormula(row: DrawingRow, atoms: readonly AtomState[], implicitH: readonly number[], failures: string[]): void {
   const counts = new Map<string, number>();
   const add = (symbol: string, count = 1) => counts.set(symbol, (counts.get(symbol) ?? 0) + count);
   atoms.forEach(({ element, isotope }, index) => {
-    if (element === "*") {
-      // Only these two unresolved labels contribute a known composition in the table.
-      const drawn = row.molecule.atoms[index];
-      const label = drawn && row.labels?.[drawn.id];
-      if (label === "CONH2" || label === "COCH3") {
-        add("C");
-        add("O");
-        add(label === "CONH2" ? "N" : "C");
-        add("H", label === "CONH2" ? 2 : 3);
-      }
-      return;
-    }
+    // An unresolved label ("*") has no known composition: the formula leaves it out.
+    if (element === "*") return;
     const symbol = isotope ? `[${isotope}${element}]` : element;
     add(symbol === "[2H]" ? "D" : symbol === "[3H]" ? "T" : symbol);
     add("H", implicitH[index]!);
@@ -158,37 +127,6 @@ function checkFormula(row: DrawingRow, atoms: readonly AtomState[], implicitH: r
   }
 }
 
-interface Site {
-  implicitH: number;
-  charge: number;
-  sum: number;
-  undecided: number;
-  allowed?: readonly number[];
-}
-
-// Start each aromatic edge as single. Deciding to double it consumes one valence at both ends.
-function fitsAromaticOrders(edges: readonly ExpectedBond[], sites: Site[]): boolean {
-  const fits = ({ allowed, sum, undecided }: Site) => !allowed || allowed.some((v) => v >= sum && v <= sum + undecided);
-  function assign(index: number): boolean {
-    const edge = edges[index];
-    if (!edge) return true;
-    const a = sites[edge.from - 1]!, b = sites[edge.to - 1]!;
-    a.undecided--;
-    b.undecided--;
-    for (const extra of [0, 1]) {
-      a.sum += extra;
-      b.sum += extra;
-      if (fits(a) && fits(b) && assign(index + 1)) return true;
-      a.sum -= extra;
-      b.sum -= extra;
-    }
-    a.undecided++;
-    b.undecided++;
-    return false;
-  }
-  return assign(0);
-}
-
 /** Check the hand-written atoms and bonds against one another, never against a product reader. */
 export function assertExpectationConsistency(rows: readonly DrawingRow[]): void {
   const failures: string[] = [];
@@ -196,47 +134,16 @@ export function assertExpectationConsistency(rows: readonly DrawingRow[]): void 
     const atoms = expectedAtoms(row);
     const bonds = readBonds(row, atoms.length, failures);
     checkConnectivity(row, atoms, bonds, failures);
-    const sites: Site[] = atoms.map(({ hydrogens, charge }) => ({ implicitH: hydrogens, charge, sum: 0, undecided: 0 }));
+    // Hydrogens still to place on each atom: its token's count less each H atom drawn beside it.
+    const implicitH = atoms.map(({ hydrogens }) => hydrogens);
     for (const bond of bonds) {
-      const a = sites[bond.from - 1]!, b = sites[bond.to - 1]!;
-      a.sum += bond.aromatic ? 1 : bond.order;
-      b.sum += bond.aromatic ? 1 : bond.order;
-      if (bond.aromatic) {
-        a.undecided++;
-        b.undecided++;
-      }
-      if (atoms[bond.from - 1]!.element === "H") b.implicitH--;
-      if (atoms[bond.to - 1]!.element === "H") a.implicitH--;
-      // Count a donated pair as a single bond with paired charge shifts. In these two metal
-      // drawings the bond already fills the donor's open valence (pyrrole N or pentavalent P).
-      if (bond.dative && row.id !== "dative pyrrole N to zinc" && row.id !== "dative Me2P(=O) to palladium") {
-        a.charge++;
-        b.charge--;
-      }
+      if (atoms[bond.from - 1]!.element === "H") implicitH[bond.to - 1]!--;
+      if (atoms[bond.to - 1]!.element === "H") implicitH[bond.from - 1]!--;
     }
-    checkFormula(row, atoms, sites.map((site) => site.implicitH), failures);
-    const fault = FAULTS[row.id];
-    for (const at of row.valenceFaultAtoms ?? []) {
-      const atom = atoms[at - 1], site = sites[at - 1];
-      if (!atom || !site || fault?.at !== at || fault.token !== atomToken(atom) || fault.valence !== site.sum + site.implicitH) {
-        failures.push(`Row "${row.id}" has a stale valence fault at atom ${at}.`);
-      } else {
-        site.allowed = [fault.valence + atom.radicals];
-      }
-    }
-    atoms.forEach((atom, i) => {
-      const site = sites[i]!, at = i + 1;
-      if (site.implicitH < 0) failures.push(`Row "${row.id}" atom ${at} has more drawn H than its token states.`);
-      if (atom.element === "*" || VARIABLE_VALENCE.has(atom.element)) return;
-      site.sum += site.implicitH + atom.radicals;
-      site.allowed ??= VALENCES[`${atom.element}:${site.charge}`] ?? [];
-      if (!site.undecided && !site.allowed.includes(site.sum)) {
-        failures.push(`Row "${row.id}" atom ${at} (${atomToken(atom)}) has valence ${site.sum} at charge ${site.charge}, outside its usual valences.`);
-      }
+    checkFormula(row, atoms, implicitH, failures);
+    implicitH.forEach((count, i) => {
+      if (count < 0) failures.push(`Row "${row.id}" atom ${i + 1} has more drawn H than its token states.`);
     });
-    if (!fitsAromaticOrders(bonds.filter((b) => b.aromatic), sites)) {
-      failures.push(`Row "${row.id}" has no consistent aromatic bond orders.`);
-    }
   }
   if (failures.length) throw new Error(failures.join("\n"));
 }

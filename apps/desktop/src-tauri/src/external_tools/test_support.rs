@@ -30,6 +30,32 @@ pub(super) fn timeouts_held(cwd: &Path) -> bool {
     TIMEOUT_HOLDS.lock().unwrap().iter().any(|held| held == cwd)
 }
 
+static GRACE_KILL_HOLDS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Holds the kill that follows an elapsed grace, for every run whose working directory is `cwd`,
+/// until the guard drops. The polite signal is still sent and `kill_now` still kills at once, so a
+/// test can let a slow program finish its own stop however busy the computer is.
+pub(super) struct GraceKillHold(PathBuf);
+pub(super) fn hold_grace_kills(cwd: &Path) -> GraceKillHold {
+    GRACE_KILL_HOLDS.lock().unwrap().push(cwd.to_owned());
+    GraceKillHold(cwd.to_owned())
+}
+impl Drop for GraceKillHold {
+    fn drop(&mut self) {
+        let mut holds = GRACE_KILL_HOLDS.lock().unwrap();
+        if let Some(index) = holds.iter().position(|held| held == &self.0) {
+            holds.swap_remove(index);
+        }
+    }
+}
+pub(super) fn grace_kills_held(cwd: &Path) -> bool {
+    GRACE_KILL_HOLDS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|held| held == cwd)
+}
+
 /// One finished run, as the watchdog saw it: the timeout it was configured with and the
 /// terminal status it published.
 #[derive(Debug, Clone, PartialEq)]

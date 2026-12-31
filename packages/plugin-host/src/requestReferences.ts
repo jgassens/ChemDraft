@@ -1,5 +1,5 @@
 import { checkChangedObjectReferences } from "@chemdraft/chem-core";
-import type { Anchor, ApplyPatchOptions, ChemDraftDocument, DocumentObject, DocumentPatch } from "@chemdraft/chem-core";
+import type { Anchor, ApplyPatchOptions, ChemDraftDocument, DocumentObject, DocumentPatch, MoleculeObject } from "@chemdraft/chem-core";
 import { RequestWriteError } from "./requestWrites";
 
 /** All AnchorSchema fields in chem-core, including molecule attachment metadata. */
@@ -15,14 +15,35 @@ export function objectAnchors(object: DocumentObject): readonly Anchor[] {
   }
 }
 
-function missingReferences(object: DocumentObject, objects: ReadonlyMap<string, DocumentObject>): string[] {
+/** What a group's list holds for an atom it lost (chem-core's `gone`, with underscores added where an atom has that id). */
+const LOST_ATOM_MARKER = /^gone_*$/;
+
+/** The members of a molecule's groups that are no living atom of it: stale ids, and the markers of atoms lost. */
+function staleMembers(molecule: MoleculeObject): Set<string> {
+  const atoms = new Set(molecule.atoms.map(atom => atom.id));
+  return new Set(molecule.superatoms.flatMap(group => (group.atomIds ?? []).filter(id => !atoms.has(id))));
+}
+
+/**
+ * The references of `object` that name nothing. `before` is the object as it was before the write, when it had one: a group's
+ * member that is no living atom, and an attachment to one, are ignored only if the molecule already had them (ids are never
+ * given out again, so they name nothing and harm nothing). One the write adds, a fresh insertion included, is reported. The
+ * marker chem-core leaves in a group for an atom the write removed is the host's own, and is not the plugin's.
+ */
+function missingReferences(object: DocumentObject, objects: ReadonlyMap<string, DocumentObject>, before?: DocumentObject): string[] {
   const missing: string[] = [];
+  const old = before?.type === "molecule" && object.type === "molecule" ? before : undefined;
+  const staleBefore = old ? staleMembers(old) : new Set<string>();
+  const anchorsBefore = new Set(old ? objectAnchors(old).map(anchor => JSON.stringify(anchor)) : []);
   const check = (id: string, type?: DocumentObject["type"]) => {
     const target = objects.get(id);
     if (!target || (type && target.type !== type)) missing.push(id);
   };
   for (const anchor of objectAnchors(object)) {
     if (anchor.kind === "point") continue;
+    // An attachment, unchanged, to an atom of this molecule that was a stale member before the write.
+    if (old && object.type === "molecule" && anchor.kind === "atom" && anchor.objectId === object.id && anchor.atomId !== undefined &&
+      staleBefore.has(anchor.atomId) && anchorsBefore.has(JSON.stringify(anchor)) && !object.atoms.some(atom => atom.id === anchor.atomId)) continue;
     const target = anchor.objectId && objects.get(anchor.objectId);
     if (!target || (anchor.kind === "atom" &&
       (target.type !== "molecule" || !target.atoms.some(atom => atom.id === anchor.atomId))) ||
@@ -60,8 +81,16 @@ function missingReferences(object: DocumentObject, objects: ReadonlyMap<string, 
       for (const bond of object.bonds) {
         if (!atoms.has(bond.fromAtomId) || !atoms.has(bond.toAtomId)) missing.push(bond.id);
       }
+      // A group's member that is no living atom names nothing, and is harmless when the molecule already had it before the
+      // write, so that a plugin's write to such a molecule does not fail for it. One the write adds is a dangling reference.
+      const lostMembers = old ? old.superatoms.flatMap(group => group.atomIds ?? []).filter(id =>
+        old.atoms.some(atom => atom.id === id) && !atoms.has(id)) : [];
       for (const group of object.superatoms) {
-        for (const id of group.atomIds ?? []) if (!atoms.has(id)) missing.push(id);
+        for (const id of group.atomIds ?? []) {
+          if (atoms.has(id) || staleBefore.has(id)) continue;
+          if (LOST_ATOM_MARKER.test(id) && lostMembers.length > 0) continue;
+          missing.push(id);
+        }
       }
       break;
     }
@@ -75,10 +104,10 @@ export function assertPreviewReferences(before: readonly DocumentObject[], after
   const original = new Map(before.map(object => [object.id, object]));
   const current = new Map(after.map(object => [object.id, object]));
   for (const object of after) {
-    const missing = missingReferences(object, current);
-    if (!missing.length) continue;
     const old = original.get(object.id);
-    const previous = new Set(old && !edited.has(object.id) ? missingReferences(old, original) : []);
+    const missing = missingReferences(object, current, old);
+    if (!missing.length) continue;
+    const previous = new Set(old && !edited.has(object.id) ? missingReferences(old, original, old) : []);
     const problem = missing.find(id => !previous.has(id));
     if (problem !== undefined) throw new RequestWriteError("invalid", `Invalid native reference "${problem}" in "${object.id}".`);
   }
@@ -144,8 +173,8 @@ export function assertRequestReferences(before: ChemDraftDocument, after: ChemDr
     for (const object of page.objects) {
       const old = original.get(object.id);
       if (object !== old) checkScope(page.id, old, object);
-      const missing = missingReferences(object, current);
-      const previousMissing = new Set(old && missing.length ? missingReferences(old, original) : []);
+      const missing = missingReferences(object, current, old);
+      const previousMissing = new Set(old && missing.length ? missingReferences(old, original, old) : []);
       const problem = missing.find(id => edited.has(object.id) || !previousMissing.has(id));
       if (problem !== undefined) throw new RequestWriteError("invalid", `Invalid native reference "${problem}" in "${object.id}".`);
       if (edited.has(object.id)) continue;
