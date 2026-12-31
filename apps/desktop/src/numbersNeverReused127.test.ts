@@ -316,7 +316,7 @@ describe("a structure-editor save never gives two atoms or two bonds one id, or 
       compatibility: { warnings: [], unknown: { pluginNotesByAtomId: { atom_006: "kept" }, pluginNotesByBondId: { bond_002: "kept" } } } } });
     const result = save(document, chainV3000(4));
     const after = expectRepaired(result, "A second atom atom_002 is now atom_007. A second bond bond_001 is now bond_004. " +
-      "Atom atom_007 lost its colour or notes, which stay with atom_002.");
+      "Atom atom_007 lost its color or notes, which stay with atom_002.");
     expect(idsOf(after).atoms).toEqual(["atom_001", "atom_002", "atom_007", "atom_005"]);
     // The third bond of the result is new: it is numbered in the first batch, so the repeat takes the number after it.
     expect(endpoints(after)).toEqual([["bond_001", "atom_001", "atom_002"], ["bond_004", "atom_002", "atom_007"], ["bond_003", "atom_007", "atom_005"]]);
@@ -348,7 +348,7 @@ describe("a structure-editor save never gives two atoms or two bonds one id, or 
       bonds: [bond("bond_001", "atom_001", "atom_002"), bond("bond_001", "atom_002", "atom_004"), bond("bond_004", "atom_004", "atom_005")],
       style: { bondColors: { bond_001: "#00ff00" } } } });
     const after = expectRepaired(save(document, chainV3000(4)), "A second bond bond_001 is now bond_005. " +
-      "Bond bond_005 lost its colour or notes, which stay with bond_001.");
+      "Bond bond_005 lost its color or notes, which stay with bond_001.");
     expect(endpoints(after)).toEqual([["bond_001", "atom_001", "atom_002"], ["bond_005", "atom_002", "atom_004"], ["bond_004", "atom_004", "atom_005"]]);
   });
 

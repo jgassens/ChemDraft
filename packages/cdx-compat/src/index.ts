@@ -6126,7 +6126,7 @@ function importFragment(
       code: "cdxml.bond_endpoints_invalid",
       message: `Skipped ${skipped.length} ${context.sourceFormat} bond${one ? "" : "s"} (id${one ? "" : "s"} ${named.join(", ")}` +
         `${skipped.length > named.length ? ` and ${skipped.length - named.length} more` : ""}) ` +
-        `that did not join two different atoms of the fragment; nothing the file says about ${one ? "it" : "them"}, such as an order or a colour, was kept.`,
+        `that did not join two different atoms of the fragment; nothing the file says about ${one ? "it" : "them"}, such as an order or a color, was kept.`,
       sourceObjectId: objectId
     });
   }
