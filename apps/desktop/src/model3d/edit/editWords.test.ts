@@ -1,7 +1,8 @@
 // The status line's words for the 3D editing try-out: short, no atom numbers, and what to do where something can be done.
+import type { MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it } from "vitest";
 import {
-  asStatusSentence, BOTH_BRACKETED, bondClickWords, bondRefusal, CHANGED_NOTE, changedNote, DATIVE_CLICK, dativeClickWords, dativeWords, editStatus, elementWords,
+  asStatusSentence, BOTH_BRACKETED, dropNoteWords, MARK_GONE, bondClickWords, bondRefusal, CHANGED_NOTE, changedNote, DATIVE_CLICK, dativeClickWords, dativeWords, editStatus, elementWords,
   GROWN_NOTE, HELD_BRACKETED, joinRefusal, noZincReason, orderWords, ZINC_BOND_WORDS, zincBondWords
 } from "./editWords";
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
@@ -130,5 +131,61 @@ describe("edit status words", () => {
     expect(carbon).not.toContain("Dative Bond tool");
     // Any other reason is said as the tool says it, with no atom number.
     expect(zincBondWords("N2 has a charge (formalCharge 1)", "N2", "N")).toBe("The bond from the zinc to nitrogen stays as it is: this atom has a charge.");
+  });
+
+  it("says the 3D engine's own sentences in plain words, never as the engine wrote them", () => {
+    const said = editStatus("back", "pulled: Rejected UFF step because it would invert or flatten a stereocenter.");
+    expect(said).toBe("The atom went back: it would turn over a stereocenter.");
+    expect(said).not.toMatch(/UFF|Rejected|pulled/);
+    expect(editStatus("join", "UFF optimization failed for the current molecule.")).not.toMatch(/optimization failed/);
+  });
+});
+
+/** A small molecule by hand: atoms `[id, element]`, bonds `[id, from, to, order, style?]`, in a row. */
+function molecule(atoms: [string, string][], bonds: [string, string, string, string, string?][]): MoleculeObject {
+  return {
+    id: "m", type: "molecule", x: 0, y: 0, width: 100, height: 20, rotation: 0, style: {}, structureFormat: "molfile-v2000", structure: "",
+    atoms: atoms.map(([id, element], i) => ({ id, element, x: 20 * i, y: 0, formalCharge: 0 })),
+    bonds: bonds.map(([id, fromAtomId, toAtomId, order, style]) => ({ id, fromAtomId, toAtomId, order: order as "single",
+      ...(style ? { display: { bondStyle: style as "wedge" } } : {}) })),
+    superatoms: [], rGroups: []
+  };
+}
+
+describe("what a drop that made its bond adds (dropNoteWords)", () => {
+  const ring = (order: string) => molecule([["a", "C"], ["b", "C"], ["c", "C"], ["d", "C"], ["e", "C"], ["f", "C"]],
+    [["ab", "a", "b", "single"], ["bc", "b", "c", "single"], ["cd", "c", "d", order], ["de", "d", "e", "single"], ["ef", "e", "f", "single"], ["fa", "f", "a", "single"]]);
+
+  it("says nothing for no note, and each kind in a short sentence of its own", () => {
+    expect(dropNoteWords(ring("single"), undefined)).toBe("");
+    expect(dropNoteWords(ring("single"), {})).toBe("");
+    expect(dropNoteWords(ring("single"), { shape: "strained" })).toBe("The shape is strained.");
+    expect(dropNoteWords(ring("single"), { shape: "unsettled" })).toBe("No settled shape was found; the atoms stay where they are.");
+    expect(dropNoteWords(ring("double"), { sidesGone: ["cd"] })).toBe("The double bond C3-C4 is cis now: a ring of six can't hold it trans.");
+    expect(dropNoteWords(ring("double"), { opened: ["cd"] }))
+      .toBe("The double bond C3-C4 is drawn without cis or trans now: the drawing can't show the side the model has.");
+  });
+
+  it("counts the bonds of an atom that has too many as the lines drawn", () => {
+    const five = molecule([["a", "C"], ["b", "C"], ["c", "C"], ["d", "C"], ["e", "C"], ["f", "C"]],
+      [["ab", "a", "b", "single"], ["ac", "a", "c", "single"], ["ad", "a", "d", "single"], ["ae", "a", "e", "single"], ["af", "a", "f", "single"]]);
+    expect(dropNoteWords(five, { overfull: ["a"] })).toBe("C1 has five bonds now.");
+    const double = molecule([["a", "C"], ["b", "O"], ["c", "C"], ["d", "C"]], [["ab", "a", "b", "double"], ["ac", "a", "c", "double"], ["ad", "a", "d", "single"]]);
+    expect(dropNoteWords(double, { overfull: ["a"], shape: "strained" })).toBe("The shape is strained. C1 has five bonds now.");
+  });
+
+  it("tells a mark that was removed from one that was turned over, from the drawing before", () => {
+    const before = molecule([["a", "C"], ["b", "C"], ["c", "C"]], [["ab", "a", "b", "single", "wedge"], ["bc", "b", "c", "single", "hashed"]]);
+    const after = molecule([["a", "C"], ["b", "C"], ["c", "C"]], [["ab", "a", "b", "single"], ["bc", "b", "c", "single", "wedge"]]);
+    expect(dropNoteWords(after, { marks: ["ab"] }, { before })).toBe("The wedge at C1 was removed.");
+    expect(dropNoteWords(after, { marks: ["bc"] }, { before })).toBe("The hashed bond at C2 is a wedge now.");
+    // Not known before, and gone now: said without a name that may be wrong.
+    expect(dropNoteWords(after, { marks: ["gone"] })).toBe(MARK_GONE);
+  });
+
+  it("names atoms as the caller does: the other molecule's by its own number", () => {
+    const five = molecule([["a", "C"], ["b", "C"], ["c", "C"], ["d", "C"], ["e", "C"], ["f", "C"]],
+      [["ab", "a", "b", "single"], ["ac", "a", "c", "single"], ["ad", "a", "d", "single"], ["ae", "a", "e", "single"], ["af", "a", "f", "single"]]);
+    expect(dropNoteWords(five, { overfull: ["a"] }, { name: () => "C2 of the other molecule" })).toBe("C2 of the other molecule has five bonds now.");
   });
 });
