@@ -113,19 +113,10 @@ describe("which molecules with a metal 3D Workshop models", () => {
   });
 
   it("puts a zinc reason in a sentence of its own", () => {
-    expect(refusal(zincWith("O", 3))).toBe("3D Workshop can't model this zinc complex: Zn1 has 3 partners; zinc is modeled with 4 to 6");
+    expect(refusal(zincWith("O", 7))).toBe("3D Workshop can't model this zinc complex: Zn1 has 7 partners; zinc is modeled with 4 to 6");
   });
 
   it.each([
-    ["charge 0 with dative bonds only", zincWith("O", 4, { charge: 0 }),
-      "Zn1 has charge 0 and 0 ordinary bonds, which together must make 2 for zinc(II); draw the bonds from neutral donors as dative bonds"],
-    ["charge +2 with ordinary bonds to waters", (() => {
-      const d = new ZincDrawing();
-      const zinc = d.atom({ element: "Zn", x: 100, y: 100, formalCharge: 2 });
-      for (let i = 0; i < 4; i += 1) d.bond(zinc, d.atom({ element: "O", x: 100 + 30 * Math.cos(i), y: 100 + 30 * Math.sin(i) }));
-      return d.molecule();
-    })(), "Zn1 has charge +2 and 4 ordinary bonds, which together must make 2 for zinc(II); draw the bonds from neutral donors as dative bonds"],
-    ["three partners", zincWith("O", 3), "Zn1 has 3 partners; zinc is modeled with 4 to 6"],
     ["seven partners", zincWith("O", 7), "Zn1 has 7 partners; zinc is modeled with 4 to 6"],
     ["a double bond", zincWithThreeWatersAnd((d, zinc) => d.bond(zinc, d.atom({ element: "O", x: 130, y: 100 }), "double")),
       "the bond between Zn1 and O5 must be single or dative, not double"],
@@ -219,9 +210,58 @@ describe("the note that the shape around zinc is an estimate", () => {
       d.dative(o, a);
       d.dative(o, b);
     }
-    expect(zincShapeNote(d.molecule())).toBe("The shape around zinc is an estimate: two atoms bridge Zn1 and Zn2.");
+    expect(zincShapeNote(d.molecule())).toBe("Zn1 has 2 partners. Its shape is only a rough guide until it has 4. " +
+      "Zn2 has 2 partners. Its shape is only a rough guide until it has 4. The shape around zinc is an estimate: two atoms bridge Zn1 and Zn2.");
     expect(zincShapeNote(twoZincCore())).toBeUndefined();
     expect(zincShapeNote(zincWithFourWaters())).toBeUndefined();
+  });
+});
+
+describe("a zinc being built", () => {
+  /** Zn with `count` ordinary bonds to methyls (carbon only by an ordinary bond, below four) and `waters` waters. */
+  const built = (methyls: number, waters: number, charge = 2) => {
+    const d = new ZincDrawing();
+    const zinc = d.atom({ element: "Zn", x: 100, y: 100, formalCharge: charge });
+    for (let i = 0; i < methyls; i += 1) d.bond(zinc, d.atom({ element: "C", x: 130, y: 70 + 30 * i }));
+    for (let i = 0; i < waters; i += 1) d.dative(d.atom({ element: "O", x: 70, y: 70 + 30 * i }), zinc);
+    return d.molecule();
+  };
+
+  it.each([0, 1, 2, 3])("is modeled with %i partners, and said to be rough", count => {
+    const molecule = zincWith("O", count);
+    expect(zincComplexIssue(molecule)).toBeUndefined();
+    expect(model3dMetalRefusal(molecule, ["Zn"])).toBeUndefined();
+    expect(zincShapeNote(molecule)).toBe(`The zinc has ${count} partner${count === 1 ? "" : "s"}. Its shape is only a rough guide until it has 4.`);
+  });
+
+  it("holds a carbon by an ordinary bond below four partners, and at four or by a dative bond not", () => {
+    expect(zincComplexIssue(built(1, 2, 1))).toBeUndefined();
+    expect(zincComplexIssue(built(2, 1, 0))).toBeUndefined();
+    expect(zincComplexIssue(built(1, 3, 1))).toBe("zinc bound to C isn't supported yet");
+    const dative = zincWith("C", 2);
+    expect(zincComplexIssue(dative)).toBe("zinc bound to C isn't supported yet");
+  });
+
+  it("is never refused for a charge that does not fit its bonds, at any number of partners: the note names the label that fits", () => {
+    for (const [molecule, label] of [[zincWith("O", 4, { charge: 0 }), "Zn2+"], [built(1, 1, 2), "Zn+"], [built(2, 0, 2), "Zn"], [built(3, 0, 0), "Zn-"]] as const) {
+      expect(zincComplexIssue(molecule)).toBeUndefined();
+      expect(zincShapeNote(molecule)).toContain(`The zinc's charge doesn't fit its bonds: type ${label} on it.`);
+    }
+    expect(zincShapeNote(built(1, 1, 1))).toBe("The zinc has 2 partners. Its shape is only a rough guide until it has 4.");
+    expect(zincShapeNote(zincWith("O", 6, { charge: 1 }))).toBe(
+      "The zinc's charge doesn't fit its bonds: type Zn2+ on it. The shape around zinc is an estimate: Zn1 has six partners.");
+  });
+
+  it("refuses still what was refused below four: another kind of partner, one without its hydrogen, bonds between partners", () => {
+    expect(zincComplexIssue(zincWith("F", 2))).toBe("zinc bound to F isn't supported yet");
+    const d = new ZincDrawing();
+    const zinc = d.atom({ element: "Zn", x: 100, y: 100, formalCharge: 2 });
+    const [a, b] = [d.atom({ element: "O", x: 130, y: 90 }), d.atom({ element: "O", x: 130, y: 110 })];
+    d.bond(a, b);
+    d.dative(a, zinc);
+    d.dative(b, zinc);
+    expect(zincComplexIssue(d.molecule())).toBe("O2 and O3 are bonded to each other and both to Zn1, which isn't supported yet");
+    expect(model3dMetalRefusal(zincWith("O", 2), ["Fe", "Zn"])).toBe("3D Workshop can't model Fe: UFF has no usable parameters for coordination geometry");
   });
 });
 

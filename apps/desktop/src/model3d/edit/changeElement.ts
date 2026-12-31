@@ -4,6 +4,10 @@
  * why chemistry refuses, when the key is pressed. A charge stays with its atom. The heavy atoms keep their places but for
  * the new bond lengths, and what follows is as with a new bond order: marks, sides and settling (`editDrawing.ts`,
  * `editShape.ts`).
+ *
+ * A name typed in the label box (`typed`, read by `typedAtom`) does what it does in the flat drawing's label box, but makes
+ * an ordinary atom, as the key would: its own charge where one was typed, else none; spelled hydrogens must be the ones
+ * the app counts. A zinc typed over an atom takes its place, its bonds at their new lengths.
  */
 import { isDativeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { labelOnBondedAtom } from "@chemdraft/document-workflow-core";
@@ -16,13 +20,14 @@ import { drawnElement, editedDrawing } from "./editDrawing";
 import { engineMolecule, messageOf, refused, whole, type EditShape, type EditTools, type EngineMolecule, type Refusal } from "./editEngine";
 import { axisProblem, newAxis, openingEngine } from "./editInput";
 import { editedShape, givenHydrogens, timedEdit } from "./editShape";
-import { bondLength, orderOf } from "./geometry";
-import { editedAtomRefusal, type EditTimes, type GrowNote } from "./growCarbon";
+import { editBondLength, orderOf } from "./geometry";
+import { editedAtomRefusal, grownDeclared, sketchGrowth, typedLabel, type EditTimes, type GrowNote } from "./growCarbon";
 import { rowsEndedAt } from "./ledger";
 import type { Referred } from "./mirror";
-import { newPartIds } from "./newPartIds";
 import { handedRun } from "./setBondOrderGroups";
-import { zincAtomRefusal } from "./zincEdit";
+import { modelElementRefusal } from "./typedAtom";
+import { chargeText, zincDativeBonds } from "../zinc";
+import { zincEditProblem } from "./zincEdit";
 
 /** What an element key makes of an atom. Synchronous, without RDKit or the engine: asked when the key is pressed. */
 export type ElementPlan =
@@ -34,11 +39,17 @@ export type ElementPlan =
   | { status: "same" }
   | { status: "refused"; reason: string };
 
+/**
+ * What an atom becomes. `typed`: from the label box, not a key. Without `charge` a typed name leaves no charge of its own,
+ * as in the flat drawing; a key keeps the atom's. `hydrogens`: spelled out in the typed name ("NH3+").
+ */
+export interface AtomChange { element: string; typed?: true; charge?: number; hydrogens?: number }
+
 export interface ChangeElementInput {
   molecule: MoleculeObject;
   shape: EditShape;
   atomId: string;
-  element: string;
+  element: string | AtomChange;
   tools: EditTools;
   signal?: AbortSignal;
   timeLimitMs?: number;
@@ -69,30 +80,45 @@ const LONE_PAIR_CENTERS = ["S", "P", "Se", "As"];
 /** The app draws these with three bonds and more too, but RDKit, which reads every drawing here, only with one. */
 const ONE_BOND = ["Cl", "Br"];
 
-function openAtom(molecule: MoleculeObject, shape: EditShape, atomId: string, element: string, onHydrogen: boolean): Opened {
+const asChange = (change: string | AtomChange): AtomChange => typeof change === "string" ? { element: change } : change;
+
+/** A typed name as it would have to be spelled: "NH2+", "O-", "CH3". */
+const spelling = (element: string, hydrogens: number, charge: number) =>
+  `${element}${hydrogens ? `H${hydrogens > 1 ? hydrogens : ""}` : ""}${chargeText(charge)}`;
+
+/** Why spelled hydrogens are not those the app counts on the atom, with the spelling that fits; undefined when they are. */
+function spelledProblem(change: AtomChange, name: string, count: number, charge: number): string | undefined {
+  if (change.hydrogens === undefined || change.hydrogens === count) return undefined;
+  return `${spelling(change.element, change.hydrogens, charge)} doesn't fit here: ${name} would have ${count} hydrogen${count === 1 ? "" : "s"} (${spelling(change.element, count, charge)})`;
+}
+
+function openAtom(molecule: MoleculeObject, shape: EditShape, atomId: string, change: AtomChange, onHydrogen: boolean): Opened {
+  const { element } = change;
+  const typed = change.typed === true;
   if (["H", "D", "T"].includes(element)) return refused("hydrogens follow their atom on a model");
   const engine = openingEngine(molecule, shape, true);
   const index = molecule.atoms.findIndex(each => each.id === atomId);
   if (index < 0) return refused("the atom is not in this molecule");
-  if (bondLength(element, "C", "single") === undefined) return refused(`the 3D model can't hold ${element}`);
+  const unheld = modelElementRefusal(element);
+  if (unheld) return refused(unheld);
   const atom = molecule.atoms[index]!;
   const name = `${atom.element}${index + 1}`;
   if (molecule.rotation) return refused("a tilted drawing can't be edited in 3D yet");
-  const zinc = zincAtomRefusal(molecule, atomId);
-  if (zinc) return refused(zinc);
-  if (engine.standIns.includes(index) || atom.labelLiteral || atom.labelAsGroup) return refused(`${name} is a typed label`);
-  if (!onHydrogen && atom.element === element) return { status: "same" };
+  if (engine.standIns.includes(index) || typedLabel(atom)) return refused(`${name} is a typed label`);
+  // A typed name without a charge leaves none of its own, as the label box does; a key keeps the atom's.
+  const charge = typed ? change.charge ?? 0 : atom.formalCharge;
+  if (!onHydrogen && atom.element === element && charge === atom.formalCharge) return { status: "same" };
   const own = molecule.bonds.filter(bond => bond.fromAtomId === atomId || bond.toAtomId === atomId);
-  if (own.some(isDativeBond)) return refused(`${name} has a dative bond`);
   if (atom.markRadicals) return refused(`${name} has an unpaired electron`);
   if (atom.hydrogenCount !== undefined) return refused(`${name} has a stated hydrogen count`);
 
-  const flat = labelOnBondedAtom(element, atom, molecule);
-  const adds = onHydrogen || flat.kind === "substituent";
+  const flat = labelOnBondedAtom(element, atom, molecule, typed);
+  // A typed charge is that atom's own, never a new atom beside it, as in the label box.
+  const adds = onHydrogen || (flat.kind === "substituent" && change.charge === undefined);
   // The flat drawing would change a full atom instead, for lack of a place for the bond.
   if ((adds && !shape.hydrogenParents.includes(index)) || (!onHydrogen && flat.reason === "source-valence")) return refused(`${name} already has all its bonds`);
   if (adds) {
-    const problem = editedAtomRefusal(molecule, engine, index, true) ?? growthProblem(molecule, shape, engine, index, element);
+    const problem = editedAtomRefusal(molecule, engine, index, true) ?? growthProblem(molecule, shape, engine, index, change);
     return problem ? refused(problem) : { status: "adds" };
   }
 
@@ -101,20 +127,25 @@ function openAtom(molecule: MoleculeObject, shape: EditShape, atomId: string, el
     own.some(bond => bond.fromAtomId === atomId && ["wedge", "hashed", "wavy"].includes(bond.display?.bondStyle ?? ""))) {
     return refused(`${name} carries a wedge or hashed bond`);
   }
-  const drawn = drawnElement(molecule, atomId, element);
+  const drawn = drawnElement(molecule, atomId, element, typed ? { typed, charge } : {});
   if (!drawn) return refused(`the flat drawing can't make ${name} ${element}`);
   const cannot = `${element} can't hold ${COUNTS[flat.external] ?? flat.external} bond${flat.external === 1 ? "" : "s"}${
-    atom.formalCharge ? ` with a charge of ${atom.formalCharge > 0 ? "+" : "−"}${Math.abs(atom.formalCharge)}` : ""} (${name})`;
+    charge ? ` with a charge of ${charge > 0 ? "+" : "−"}${Math.abs(charge)}` : ""} (${name})`;
   const count = drawnHydrogenCounts(drawn)[index];
-  if (count === undefined || broken(molecule, drawn).includes(atomId) || (ONE_BOND.includes(element) && !atom.formalCharge && flat.external > 1)) return refused(cannot);
-  const problem = structureProblem(molecule, drawn) ??
-    checkedEdit(molecule, drawn, { addedCarbons: [], addedBonds: [], changedElement: { id: atomId, element, marksGone: [] } }) ?? handedRun(molecule, drawn, [index]);
+  if (count === undefined || broken(molecule, drawn).includes(atomId) || (ONE_BOND.includes(element) && !charge && flat.external > 1)) return refused(cannot);
+  // A dative bond is the donor's to a metal: an atom that stops being either end of one can't keep it.
+  const zincBonds = zincDativeBonds(drawn).map(({ donorAtomId, zincAtomId }) => [donorAtomId, zincAtomId].sort().join());
+  const stray = own.some(bond => isDativeBond(bond) && !zincBonds.includes([bond.fromAtomId, bond.toAtomId].sort().join()));
+  const problem = spelledProblem(change, name, count, charge) ?? structureProblem(molecule, drawn) ?? zincEditProblem(molecule, drawn) ??
+    (stray ? `${name} would hold a dative bond without a metal at its end` : undefined) ??
+    checkedEdit(molecule, drawn, { addedCarbons: [], addedBonds: [], changedElement: { id: atomId, element, ...(typed ? { charge } : {}), marksGone: [] } }) ??
+    handedRun(molecule, drawn, [index]);
   if (problem) return refused(problem);
   // Its hydrogens as the new element has them, all others as they are: what the engine and the record would get.
   const parents = [...shape.hydrogenParents.filter(parent => parent !== index), ...Array<number>(count).fill(index)];
   const { graph } = engineMolecule(drawn, parents);
   // The engine's record has no such bond at all: iodine's triple one.
-  const odd = graph.neighbors[index]!.map(j => ({ j, order: orderOf(graph, index, j)! })).find(({ j, order }) => bondLength(element, graph.elements[j]!, order) === undefined);
+  const odd = graph.neighbors[index]!.map(j => ({ j, order: orderOf(graph, index, j)! })).find(({ j, order }) => editBondLength(element, graph.elements[j]!, order) === undefined);
   if (odd) return refused(`${element} can't hold a ${odd.order} bond (${name})`);
   const axis = axisProblem(engine.graph, graph);
   return axis ? refused(axis) : { status: "changes", index, engine, drawn, count };
@@ -133,29 +164,28 @@ function structureProblem(before: MoleculeObject, after: MoleculeObject): string
   return other < 0 ? undefined : `the bonds of ${after.atoms[other]!.element}${other + 1} would not fit any more`;
 }
 
-/** Why a new atom of `element` can't stand on the atom `index`, as far as it can be told before a flat place is looked for. */
-function growthProblem(molecule: MoleculeObject, shape: EditShape, engine: EngineMolecule, index: number, element: string): string | undefined {
-  const [[id], [bond]] = [newPartIds(molecule, "atom", 1), newPartIds(molecule, "bond", 1)];
+/** Why a new atom of the change's element can't stand on the atom `index`, as far as it can be told before a flat place is looked for. */
+function growthProblem(molecule: MoleculeObject, shape: EditShape, engine: EngineMolecule, index: number, change: AtomChange): string | undefined {
+  const { element, charge = 0 } = change;
   const from = molecule.atoms[index]!;
-  const grown: MoleculeObject = {
-    ...molecule, atoms: [...molecule.atoms, { id: id!, element, x: from.x, y: from.y, formalCharge: 0 }],
-    bonds: [...molecule.bonds, { id: bond!, fromAtomId: from.id, toAtomId: id!, order: "single" }]
-  };
-  const problem = structureProblem(molecule, grown) ??
-    checkedEdit(molecule, grown, { addedCarbons: [id!], addedBonds: [[from.id, id!]], addedElement: element });
+  const { molecule: grown, newAtomId } = sketchGrowth(molecule, from.id, element, charge);
+  const n = molecule.atoms.length;
+  const problem = structureProblem(molecule, grown) ?? zincEditProblem(molecule, grown) ?? checkedEdit(molecule, grown, grownDeclared(from.id, newAtomId, element, charge)) ??
+    spelledProblem(change, `the new ${element}`, drawnHydrogenCounts(grown)[n] ?? 0, charge);
   if (problem) return problem;
-  const n = molecule.atoms.length, place = shape.hydrogenParents.indexOf(index);
+  const place = shape.hydrogenParents.indexOf(index);
   const parents = [...shape.hydrogenParents.filter((_, h) => h !== place), ...Array<number>(drawnHydrogenCounts(grown)[n] ?? 0).fill(n)];
   return newAxis(engine.graph, engineMolecule(grown, parents).graph);
 }
 
 /**
- * `element`: a symbol as the app's key commands name it ("N", "Cl"). `onHydrogen`: the key was pressed on one of its added
- * hydrogens: always a new atom in its place, never "same".
+ * `change`: a symbol as the app's key commands name it ("N", "Cl"), or what the label box typed (`typedAtom`). `onHydrogen`:
+ * the key was pressed on one of its added hydrogens: always a new atom in its place, never "same". For "adds", `growCarbon`
+ * takes the change's element and charge.
  */
-export function elementPlan(molecule: MoleculeObject, shape: EditShape, atomId: string, element: string, onHydrogen: boolean): ElementPlan {
+export function elementPlan(molecule: MoleculeObject, shape: EditShape, atomId: string, change: string | AtomChange, onHydrogen: boolean): ElementPlan {
   try {
-    const plan = openAtom(molecule, shape, atomId, element, onHydrogen);
+    const plan = openAtom(molecule, shape, atomId, asChange(change), onHydrogen);
     return plan.status === "refused" ? plan : { status: plan.status };
   } catch (error) {
     return refused(messageOf(error));
@@ -164,16 +194,19 @@ export function elementPlan(molecule: MoleculeObject, shape: EditShape, atomId: 
 
 /** Makes one atom of the model another element; see the head of this file. */
 export async function changeElement(input: ChangeElementInput): Promise<ChangeElementResult> {
-  const { molecule, shape, atomId, element, tools } = input;
+  const { molecule, shape, atomId, tools } = input;
+  const change = asChange(input.element);
+  const { element } = change;
   return timedEdit<Extract<ChangeElementResult, { status: "changed" }>>(input, async run => {
-    const open = openAtom(molecule, shape, atomId, element, false);
+    const open = openAtom(molecule, shape, atomId, change, false);
     if (open.status === "refused") return open;
     if (open.status !== "changes") return refused(open.status === "same" ? `the atom is ${element} already` : `${element} would be a new atom on it`);
     const { index, engine: before, count } = open;
+    const typed = change.typed ? { typed: true, charge: change.charge ?? 0 } : undefined;
     const drawing = await editedDrawing({
       molecule, shape, graph: before.graph, referred: input.referred, drawn: open.drawn,
-      make: each => drawnElement(each, atomId, element) ?? refused(`the flat drawing can't make it ${element}`),
-      declared: ({ either: _either, ...marks }) => ({ addedCarbons: [], addedBonds: [], changedElement: { id: atomId, element, ...marks } })
+      make: each => drawnElement(each, atomId, element, typed ?? {}) ?? refused(`the flat drawing can't make it ${element}`),
+      declared: ({ either: _either, ...marks }) => ({ addedCarbons: [], addedBonds: [], changedElement: { id: atomId, element, ...(typed ? { charge: typed.charge } : {}), ...marks } })
     }, run.read);
     if ("status" in drawing) return drawing;
     const { molecule: changed, reading, declared, mirrored } = drawing;

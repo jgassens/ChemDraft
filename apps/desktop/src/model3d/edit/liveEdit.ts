@@ -24,16 +24,13 @@ import {
 } from "../liveModel";
 import type { LiveModel3dEditMarks } from "../livePaint";
 import { hasZinc } from "../zinc";
-import type { ElementPlan } from "./changeElement";
-import { nearestHydrogens } from "./closeRing";
-import {
-  changeElement, closeRing, dativeGrowthRefusal, dativePlan, elementPlan, growCarbon, ringPartnerRefusal, setBondOrder, type AtomChange
-} from "./contractStandIn";
+import { changeElement, elementPlan, type AtomChange, type ElementPlan } from "./changeElement";
+import { closeRing, givingHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
 import { engineMolecule, messageOf, whole, type EditShape, type EditTools } from "./editEngine";
 import { onlyExchanged, referredIn } from "./exchange";
 import { add, at, bondLength, dot, norm, sub, unit, type Vec3 } from "./geometry";
-import { defaultGrowPlace, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
+import { dativeGrowthRefusal, defaultGrowPlace, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
 import { cameraProjection, frozenLayout, holdCamera, type EditCamera } from "./liveEditView";
 import { bondAt } from "./editPick";
 import {
@@ -42,7 +39,7 @@ import {
 } from "./editWords";
 import { labelBoxText } from "./labelBox";
 import { moveAtom } from "./moveAtom";
-import { mirrorProblem, nextBondOrder, type BondOrderValue } from "./setBondOrder";
+import { dativePlan, mirrorProblem, nextBondOrder, setBondOrder, type BondOrderValue } from "./setBondOrder";
 import { typedAtom } from "./typedAtom";
 import { snap, SNAP_ON_PX, type SnapState } from "./snap";
 import { zincAtomRefusal, zincKept } from "./zincEdit";
@@ -153,7 +150,7 @@ interface Drag {
    * The two hydrogens that leave for the snap, worked out once when it snaps, with the held atom in its snapped place:
    * the pair lit and the pair the ring closes with, at any moment of the ease onto it.
    */
-  snapPair?: [number, number];
+  snapPair?: readonly number[];
   /** The snap target drawn in a frame since the snap last changed: only a snap that was seen closes a ring. */
   shownSnap?: number;
 }
@@ -883,10 +880,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
         label: dative ? "Add dative bond in 3D" : words ? "Add an atom" : "Add atom in 3D", structure: true,
         molecule: result.molecule, shape: live(result.settled ?? result.shape),
         from: live(result.shape), anchors: rest.molecule.atoms.map((_, i) => i), settleOn: result.settleOn, gone: job.gone,
-        // `addedElement` says the new atom is not a carbon, `addedCharge` that it has one, `dativeBonds` that its bond is dative.
-        declared: { addedCarbons: [result.newAtomId], addedBonds: [[click.atomId, result.newAtomId]],
-          ...(element === undefined || element === "C" ? {} : { addedElement: element }),
-          ...(charge ? { addedCharge: charge } : {}), ...(dative ? { dativeBonds: [[click.atomId, result.newAtomId]] } : {}) } as DeclaredChange,
+        declared: result.declared,
         ...(result.from ? { grownFrom: result.from } : {}),
         ...(dative ? { done: dativeSaid.zincAdded } : words ? { done: words.added } : {}), ...(note ? { note } : {})
       });
@@ -1127,9 +1121,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
       drag.anim = { from: before, start: now };
       drag.shownSnap = undefined;
       drag.snapDir = next.target === undefined ? undefined : this.approach(drag, next.target);
-      // No hydrogen gives way for a dative bond: no pair is lit.
-      drag.snapPair = next.target === undefined || this.tool === "dative" ? undefined
-        : nearestHydrogens(edit(moved(drag.picture.rest.shape, drag.moving, snapGoal(drag, next.target))), drag.index, next.target);
+      // One on each atom that gives one: none for a dative bond, the donor's for an ordinary bond to the zinc.
+      drag.snapPair = next.target === undefined ? undefined
+        : givingHydrogens(drag.picture.rest.molecule, edit(moved(drag.picture.rest.shape, drag.moving, snapGoal(drag, next.target))), drag.index, next.target,
+          this.tool === "dative");
     }
   }
 
@@ -1223,19 +1218,18 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const [fromAtomId, toAtomId] = [drag.index, target].map(i => rest.molecule.atoms[i]!.id) as [string, string];
     // The pair the snap lit: nearest each other with the held atom snapped, not at a moment of the ease onto it.
     const dative = this.tool === "dative";
-    const pair = dative ? [] as const : drag.snapPair;
+    const pair = drag.snapPair;
     const names = { atom: nameOf(rest.molecule, drag.index), other: nameOf(rest.molecule, target) };
     if (!pair) return this.refuse(job, editStatus("close", "an atom has no free place for a bond"), true);
-    // The donor and the metal, whichever of the two was dragged.
-    const metalFirst = rest.molecule.atoms[drag.index]!.element === "Zn";
-    const [donorId, metalId] = metalFirst ? [toAtomId, fromAtomId] : [fromAtomId, toAtomId];
+    // The donor, whichever of the two was dragged.
+    const donorId = rest.molecule.atoms[drag.index]!.element === "Zn" ? toAtomId : fromAtomId;
     void closeRing({
       molecule: rest.molecule, shape: edit(rest.shape), fromAtomId, toAtomId, hydrogens: pair, ...(dative ? { dative: true as const } : {}),
       tools: this.options.tools, signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs
     }).then(result => {
       if (!this.current(job)) return;
       if (result.status === "refused") return this.refuse(job, closeStatus(rest.molecule, drag.index, target, result.reason), true);
-      const kept = shape.hydrogenParents.flatMap((_, h) => pair.includes(h as never) ? [] : [h]);
+      const kept = shape.hydrogenParents.flatMap((_, h) => result.gone.includes(h) ? [] : [h]);
       const from: LiveShape = {
         drawn: shape.drawn, hydrogens: Float64Array.from(kept.flatMap(h => at(shape.hydrogens, h))),
         hydrogenParents: kept.map(h => shape.hydrogenParents[h]!), hiddenHydrogens: []
@@ -1243,9 +1237,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
       const donor = nameOf(rest.molecule, rest.molecule.atoms.findIndex(atom => atom.id === donorId));
       this.land(job, rest, {
         label: dative ? "Add dative bond in 3D" : "Close ring in 3D", structure: true, molecule: result.molecule, shape: live(result.shape), from,
-        anchors: rest.molecule.atoms.flatMap((_, i) => i === drag.index ? [] : [i]), settleOn: !result.resting, gone: pair,
-        declared: { addedCarbons: [], addedBonds: [[fromAtomId, toAtomId]],
-          ...(dative ? { dativeBonds: [[donorId, metalId]] } : {}) } as DeclaredChange,
+        anchors: rest.molecule.atoms.flatMap((_, i) => i === drag.index ? [] : [i]), settleOn: !result.resting, gone: result.gone,
+        declared: result.declared,
         ...(dative ? { done: dativeWords(donor, "").holds } : {})
       });
     }).catch(error => this.failed(job, "close", error));

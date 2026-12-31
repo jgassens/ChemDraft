@@ -506,7 +506,8 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
       const molecule = done.document.pages[0]!.objects.find(candidate => candidate.id === "m") as MoleculeObject;
       const kept = input.shape.hydrogenParents.flatMap((_, h) => input.hydrogens.includes(h) ? [] : [h]);
       return {
-        status: "closed", molecule, energy: 0, resting: true, tried: 1, sound: 1, ringSize: 4,
+        status: "closed", molecule, energy: 0, resting: true, tried: 1, sound: 1, ringSize: 4, gone: input.hydrogens,
+        declared: { addedCarbons: [], addedBonds: [[input.fromAtomId, input.toAtomId]] },
         shape: {
           drawn: input.shape.drawn,
           hydrogens: Float64Array.from(kept.flatMap(h => [...input.shape.hydrogens.slice(3 * h, 3 * h + 3)])),

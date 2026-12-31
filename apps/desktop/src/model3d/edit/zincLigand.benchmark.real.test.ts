@@ -83,7 +83,7 @@ describe.runIf(RUN)("the settle that goes on after a click, on a zinc complex of
       const wallMs = Math.round(performance.now() - started);
       const state = session.state;
       const full = Float64Array.from([...state.drawn, ...state.hydrogens]);
-      const stillHeld = zincChange(graph, full, whole(stored), drawn);
+      const stillHeld = zincChange(graph, full, whole(stored), drawn, graph);
       session.close();
       return {
         frames: traces.filter(event => event.kind === "optimize").length, wallMs, stopReason: after.optimizationStopReason,

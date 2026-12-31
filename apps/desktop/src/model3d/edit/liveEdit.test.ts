@@ -15,7 +15,7 @@ import { model3dDrawingView } from "../view";
 import { withoutZincDativeBonds } from "../zinc";
 import type { ChangeElementResult, ElementPlan } from "./changeElement";
 import type { closeRing as CloseRing } from "./closeRing";
-import type { AtomChange, ChangeElementInput, elementPlan as ElementPlanOf } from "./contractStandIn";
+import type { AtomChange, ChangeElementInput, elementPlan as ElementPlanOf } from "./changeElement";
 import type { TypedAtom } from "./typedAtom";
 import type { DeclaredChange } from "./declaredChange";
 import type { EditShape } from "./editEngine";
@@ -65,7 +65,7 @@ const stub = vi.hoisted(() => ({
   },
   dativeCalls: [] as string[],
   /** The other half's dativePlan: the bond of a zinc and its donor; dative already when dashed. */
-  dativePlan(molecule: MoleculeObject, _shape: EditShape, bondId: string): ReturnType<typeof import("./contractStandIn").dativePlan> {
+  dativePlan(molecule: MoleculeObject, _shape: EditShape, bondId: string): ReturnType<typeof import("./setBondOrder").dativePlan> {
     const bond = molecule.bonds.find(each => each.id === bondId)!;
     const [a, b] = [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.find(atom => atom.id === id)!);
     const metal = [a!, b!].find(atom => atom.element === "Zn");
@@ -587,7 +587,11 @@ async function standInClose(input: Parameters<typeof CloseRing>[0]): ReturnType<
   const molecule = done.document.pages[0]!.objects.find(candidate => candidate.id === input.molecule.id) as MoleculeObject;
   const kept = input.shape.hydrogenParents.flatMap((_, h) => input.hydrogens.includes(h) ? [] : [h]);
   return {
-    status: "closed", molecule, energy: 0, resting: true, tried: 1, sound: 1, ringSize: 4,
+    status: "closed", molecule, energy: 0, resting: true, tried: 1, sound: 1, ringSize: 4, gone: input.hydrogens,
+    declared: {
+      addedCarbons: [], addedBonds: [input.dative && from!.element === "Zn" ? [to!.id, from!.id] : [from!.id, to!.id]],
+      ...(input.dative ? { addedDative: true as const } : {})
+    },
     shape: {
       drawn: input.shape.drawn, hydrogens: Float64Array.from(kept.flatMap(h => [...input.shape.hydrogens.slice(3 * h, 3 * h + 3)])),
       hydrogenParents: kept.map(h => input.shape.hydrogenParents[h]!)
