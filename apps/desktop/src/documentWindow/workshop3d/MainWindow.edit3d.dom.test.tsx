@@ -1301,6 +1301,7 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
       });
     });
   });
+
   describe("with the Atom Label and Text tools", () => {
     const LABEL = "Edit Atom Label";
     const elements = () => object().atoms.map(each => each.element).join("");
@@ -1515,5 +1516,17 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
       expect(liveLayer()!.querySelector("[data-live-model3d-arrow]")).toBeNull();
       expect(status()).toBe("Can't put a zinc on C2: carbon has no lone pair to give.");
     });
+  });
+
+  it("stands the Atom Label box above the live model's layer, so that it is seen", async () => {
+    await mount();
+    await openWorkshop();
+    await menuCommand("tool.atom");
+    await act(async () => { frames(); await settle(); });
+    await click(atom(0));
+    const box = container.querySelector<HTMLElement>("[data-model3d-label-box]");
+    expect(box).not.toBeNull();
+    const layer = Number((liveLayer() as SVGElement).style.zIndex);
+    expect(Number(box!.style.zIndex)).toBeGreaterThan(layer);
   });
 });

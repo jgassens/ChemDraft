@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { atomLabelEditorWidth } from "../../atomLabelEditorWidth";
+import { DOCUMENT_OBJECT_LAYER_OFFSET } from "../canvasPrimitives";
 import { inlineEditorBlurEndsEdit } from "../atomLabelEditSession";
 import type { Workshop3dController } from "./useWorkshop3d";
 
@@ -38,6 +39,8 @@ function LabelInput({ controller, box }: { controller: Workshop3dController; box
     input.current?.select();
   }, []);
   const { font } = box;
+  // Above every live model's layer, which sits at its object's layer index plus the same offset.
+  const above = Math.max(0, ...controller.layerModels().map(model => model.layerIndex)) + DOCUMENT_OBJECT_LAYER_OFFSET + 1;
   return (
     <input
       ref={input}
@@ -52,6 +55,7 @@ function LabelInput({ controller, box }: { controller: Workshop3dController; box
       data-atom-id={box.atomId}
       spellCheck={false}
       style={{
+        zIndex: above,
         left: `calc(${box.at.x}px * var(--page-scale))`,
         top: `calc(${box.at.y}px * var(--page-scale))`,
         width: atomLabelEditorWidth(draft, font),
