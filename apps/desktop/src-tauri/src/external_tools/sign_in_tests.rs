@@ -330,6 +330,7 @@ fn a_linux_wrapper_forwards_cancel_and_quit_to_its_login_in_the_same_group() {
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         // If forwarding fails, clean up the descendant even when launch or an assertion panics.
         let mut child = ChildGuard::new(pid_file.clone(), true);
+        let _held = test_support::hold_grace_kills(&dir);
         let launch = start_on(
             ProbePlatform::Linux,
             &state,
@@ -348,31 +349,62 @@ fn a_linux_wrapper_forwards_cancel_and_quit_to_its_login_in_the_same_group() {
         } else {
             state.sign_ins.cancel(ToolId::Codex, PLUGIN, &id).unwrap();
         }
-        // The wrapper is gone: it was reaped.
+        // With the kill held, the signal reaches the wrapper however busy the computer is: it
+        // forwards the stop, reaps its login, writes `child-done` and exits.
         assert!(run.wait_finished(HANG_GUARD));
-        // What is guaranteed is that the real login is gone too. The wrapper forwards the stop
-        // and writes `child-done` once it has reaped the login, but it has only the grace (500 ms
-        // on a quit, two seconds on a cancel) before the group is killed, and a busy computer can
-        // miss either; then the group kill ends the login, and `child-done` never appears.
-        let login = fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse::<libc::pid_t>()
-            .unwrap();
-        assert!(login > 1);
-        let deadline = Instant::now() + HANG_GUARD;
-        // SAFETY: signal 0 only asks whether the process exists. Once the wrapper is gone the
-        // login is reparented and reaped by the system, so a live answer is a surviving login.
-        while unsafe { libc::kill(login, 0) } == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "the real login outlived its wrapper (quit: {quit})"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        assert!(
+            child_done.exists(),
+            "the login was not ended by its wrapper (quit: {quit})"
+        );
+        assert!(
+            test_support::finished_runs(&dir)
+                .last()
+                .is_some_and(|finished| !finished.kill_now),
+            "the run was killed at once (quit: {quit})"
+        );
         child.disarm();
         state.shutdown();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linux_sign_in_that_ignores_the_stop_is_killed_once_the_grace_has_passed() {
+    let temp = TempDir::new();
+    let state = ExternalToolsState::for_tests();
+    let dir = signin_dir(&temp);
+    let ready = dir.join("ready");
+    let survived = dir.join("survived");
+    let release = dir.join("release");
+    let launch = start_on(
+        ProbePlatform::Linux,
+        &state,
+        &dir,
+        (ToolId::Codex, PLUGIN),
+        &[
+            "descendant",
+            &ready.to_string_lossy(),
+            &survived.to_string_lossy(),
+            &release.to_string_lossy(),
+        ],
+        HANG_GUARD * 10,
+        never_verified(),
+    )
+    .unwrap();
+    let id = id(&launch);
+    // It has ignored the stop by the time it says it is ready.
+    wait_for(&ready);
+    let run = state.sign_ins.run_of(&id);
+    let cancelled = Instant::now();
+    state.sign_ins.cancel(ToolId::Codex, PLUGIN, &id).unwrap();
+    assert!(run.wait_finished(HANG_GUARD));
+    // It ignores the polite stop, so only the kill after the grace ends it.
+    assert!(
+        cancelled.elapsed() >= Duration::from_secs(2),
+        "{:?}",
+        cancelled.elapsed()
+    );
+    state.shutdown();
 }
 
 #[test]
