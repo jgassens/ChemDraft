@@ -170,6 +170,42 @@ describe("context.web", () => {
     expect(vi.mocked(engine.request).mock.calls[0]![0]).not.toEqual(vi.mocked(engine.cancelAllForPlugin).mock.calls[0]![0]);
   });
 
+  it("gives the plugin a new owner when the worker of its registration ends, and ignores any other registration", async () => {
+    const engine = implementation();
+    const host = new PluginHost({ web: engine });
+    const plugin = manifest("web", "^0.1.34", ["network.fetch"], false);
+    const running = gate();
+    const options = { commandHandlers: {
+      "plugin.web.send": (async (context: PluginCommandContext) => { await running.promise; return context.web!.request(request); }) as never,
+      "plugin.web.other": ((context: PluginCommandContext) => context.web!.request(request)) as never
+    } };
+    host.registerPlugin(plugin, options);
+    const during = host.invokeCommand("plugin.web.send");
+    await host.invokeCommand("plugin.web.other");
+    const first = vi.mocked(engine.request).mock.calls[0]![0] as { id: string; ownerId: string };
+
+    // A worker that never became this registration changes nothing.
+    host.renewWebOwner(plugin.id, { commandHandlers: {} });
+    host.renewWebOwner("org.test.unknown", options);
+    expect(engine.cancelAllForPlugin).not.toHaveBeenCalled();
+    await host.invokeCommand("plugin.web.other");
+    expect(vi.mocked(engine.request).mock.calls[1]![0]).toBe(first);
+
+    host.renewWebOwner(plugin.id, options);
+    expect(engine.cancelAllForPlugin).toHaveBeenCalledExactlyOnceWith(first);
+    // The command that was running keeps its old owner, which has ended.
+    running.open();
+    await expect(during).rejects.toMatchObject(refusal);
+    expect(engine.request).toHaveBeenCalledTimes(2);
+    // The next command works under a new owner of the same plugin.
+    await host.invokeCommand("plugin.web.other");
+    const next = vi.mocked(engine.request).mock.calls[2]![0] as { id: string; ownerId: string };
+    expect(next.id).toBe(first.id);
+    expect(next.ownerId).not.toBe(first.ownerId);
+    host.renewWebOwner(plugin.id, options);
+    expect(engine.cancelAllForPlugin).toHaveBeenLastCalledWith(next);
+  });
+
   it("does not fail an unregister when the service cannot confirm the stop", async () => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
     for (const [index, failing] of [() => { throw new Error("boom"); }, () => Promise.reject(new Error("boom"))].entries()) {

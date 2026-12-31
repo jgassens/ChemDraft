@@ -17,7 +17,7 @@ export interface PluginWebControllerOptions {
 interface Registration {
   pluginId: string;
   end: AbortController;
-  /** Requests and pages waiting for the user's answer or for native to take them. */
+  /** Requests and pages waiting for the user's answer; a call to a service that is already allowed takes no place. */
   waiting: number;
   /** Called with the service whose allowance is taken back, or with nothing when all of the plugin's are. */
   withdrawals: Set<(serviceId?: string) => void>;
@@ -118,11 +118,6 @@ export class PluginWebController implements PluginHostWeb {
     this.releaseWhere(() => true);
   }
 
-  /** The plugin's worker stopped by itself, so no one holds its request ids any more. */
-  releasePlugin(pluginId: string): void {
-    this.releaseWhere(registration => registration.pluginId === pluginId);
-  }
-
   private releaseWhere(matches: (registration: Registration) => boolean): void {
     for (const [ownerId, registration] of [...this.registrations]) {
       if (!matches(registration)) continue;
@@ -184,38 +179,28 @@ export class PluginWebController implements PluginHostWeb {
     for (const pending of this.withdrawing) {
       if (pending.pluginId === plugin.id && (!pending.serviceId || !serviceId || pending.serviceId === serviceId)) throw stopped();
     }
-    if (registration.waiting >= PluginWebLimits.waitingRequests) throw fail("Two requests are already waiting for an answer.", "busy");
     const { signal, abort, dispose } = linked(command, registration.end.signal);
     // A page waits on the first service, which is known only once described: any withdrawal of the plugin ends it.
     const withdrawn = (service?: string) => { if (!serviceId || !service || service === serviceId) abort(); };
     registration.withdrawals.add(withdrawn);
-    registration.waiting++;
-    let waiting = true;
-    const leave = () => {
-      if (!waiting) return;
-      waiting = false;
-      signal.removeEventListener("abort", leave);
-      registration.waiting--;
-    };
-    signal.addEventListener("abort", leave, { once: true });
     try {
-      await this.permission(plugin, serviceId, command !== undefined, signal);
+      await this.permission(plugin, registration, serviceId, command !== undefined, signal);
       assertWanted(signal);
       this.retryReleases();
-      leave();
       return await send(signal);
     } catch (error) {
       assertWanted(signal);
       return refusal(error);
     } finally {
-      leave();
       registration.withdrawals.delete(withdrawn);
       dispose();
     }
   }
 
-  private async permission(plugin: PluginWebOwner, serviceId: string | undefined, mayAsk: boolean, signal: AbortSignal): Promise<void> {
+  private async permission(plugin: PluginWebOwner, registration: Registration, serviceId: string | undefined, mayAsk: boolean,
+    signal: AbortSignal): Promise<void> {
     let count: string | undefined;
+    let place = false;
     const read = async (active: AbortSignal) => {
       assertWanted(active);
       this.retryReleases();
@@ -229,33 +214,43 @@ export class PluginWebController implements PluginHostWeb {
         serviceId === undefined ? "notAllowed" : "invalidArgs");
       return { service, installId: described.installId, identity: install.identity };
     };
-    for (;;) {
-      const { service, installId, identity } = await read(signal);
-      assertWanted(signal);
-      if (service.granted) return;
-      if (!mayAsk) throw fail("This plugin is not allowed to contact this service.", "notAllowed");
-      const key = JSON.stringify([plugin.ownerId, service.id, installId]);
-      try {
-        await this.questions.ask(key, signal, async question => {
-          const dialog = question.dialog = new AbortController();
-          const current = await read(dialog.signal);
-          assertWanted(dialog.signal);
-          if (current.identity !== identity) throw fail(INSTALL_CHANGED);
-          if (current.service.granted) return;
-          const presenter = this.options.presenter?.();
-          if (!presenter?.consentWeb) throw fail("ChemDraft cannot ask for permission here.", "notAllowed");
-          const { label, host } = current.service;
-          const answer = await unlessAborted(presenter.consentWeb(plugin, { label, host }, dialog.signal), dialog.signal);
-          assertWanted(dialog.signal);
-          if (answer !== "granted") throw fail("Permission to contact this service was declined.", "notAllowed");
-          this.retryReleases();
-          await unlessAborted(this.engine.allow(plugin.id, service.id, installId, true), dialog.signal);
-        });
-        return;
-      } catch (error) {
-        // The install changed while the user was asked: ask again about the new one.
-        if (!hasCode(error, INSTALL_CHANGED)) throw error;
+    try {
+      for (;;) {
+        const { service, installId, identity } = await read(signal);
+        assertWanted(signal);
+        if (service.granted) return;
+        if (!mayAsk) throw fail("This plugin is not allowed to contact this service.", "notAllowed");
+        // Only a call that waits for the user's answer takes one of the waiting places.
+        if (!place) {
+          if (registration.waiting >= PluginWebLimits.waitingRequests) throw fail("Two requests are already waiting for an answer.", "busy");
+          registration.waiting++;
+          place = true;
+        }
+        const key = JSON.stringify([plugin.ownerId, service.id, installId]);
+        try {
+          await this.questions.ask(key, signal, async question => {
+            const dialog = question.dialog = new AbortController();
+            const current = await read(dialog.signal);
+            assertWanted(dialog.signal);
+            if (current.identity !== identity) throw fail(INSTALL_CHANGED);
+            if (current.service.granted) return;
+            const presenter = this.options.presenter?.();
+            if (!presenter?.consentWeb) throw fail("ChemDraft cannot ask for permission here.", "notAllowed");
+            const { label, host } = current.service;
+            const answer = await unlessAborted(presenter.consentWeb(plugin, { label, host }, dialog.signal), dialog.signal);
+            assertWanted(dialog.signal);
+            if (answer !== "granted") throw fail("Permission to contact this service was declined.", "notAllowed");
+            this.retryReleases();
+            await unlessAborted(this.engine.allow(plugin.id, service.id, installId, true), dialog.signal);
+          });
+          return;
+        } catch (error) {
+          // The install changed while the user was asked: ask again about the new one.
+          if (!hasCode(error, INSTALL_CHANGED)) throw error;
+        }
       }
+    } finally {
+      if (place) registration.waiting--;
     }
   }
 

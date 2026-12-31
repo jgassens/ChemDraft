@@ -19,4 +19,11 @@ describe("webConsentSnapshot", () => {
     expect(snapshot.toolName).toBe("🧪".repeat(40));
     expect(snapshot.disclosure).toContain(`${"d".repeat(61)}.`);
   });
+  it("leaves Unicode format characters out of the plugin's name and the service's label", () => {
+    const snapshot = webConsentSnapshot({ id: "org.example.lab", name: "L\u202Eab\u200B\u2066" },
+      { label: "\u200FExample\u200D service\uFEFF", host: "api.example.org" });
+    expect(snapshot).toMatchObject({ title: "Example service for Lab", toolName: "Example service", pluginName: "Lab" });
+    expect(snapshot.disclosure.startsWith("Lab asks to contact api.example.org.")).toBe(true);
+    expect(JSON.stringify(snapshot)).not.toMatch(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/);
+  });
 });

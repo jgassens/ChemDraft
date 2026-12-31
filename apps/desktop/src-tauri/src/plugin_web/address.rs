@@ -11,8 +11,9 @@ const MAX_PAGE: usize = 2048;
 const LOCAL_SUFFIXES: [&str; 4] = [".localhost", ".local", ".internal", ".home.arpa"];
 const PRACTICE_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
-/// A lowercase ASCII host name of at least two labels: no IP address, port, trailing dot or name
-/// that only this computer or network knows.
+/// A lowercase ASCII host name of at least two labels whose last label begins with a letter: no
+/// IP address (in any of its forms), port, trailing dot or name that only this computer or
+/// network knows.
 pub fn valid_host(text: &str) -> bool {
     if text.is_empty() || text.len() > MAX_ORIGIN || text.ends_with('.') {
         return false;
@@ -27,8 +28,8 @@ pub fn valid_host(text: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
-        // A numeric last label is an IPv4 address in one of its forms.
-        && !labels[labels.len() - 1].bytes().all(|b| b.is_ascii_digit())
+        // A last label that begins with a digit can be a number: an IPv4 address in one of its forms.
+        && labels[labels.len() - 1].starts_with(|c: char| c.is_ascii_lowercase())
         && !LOCAL_SUFFIXES.iter().any(|suffix| text.ends_with(suffix))
 }
 

@@ -753,7 +753,7 @@ function buildInstalledDescriptor(options: {
   origin?: string;
   hostApiVersion: string;
   createWorker?: (entryUrl: URL) => import("@chemdraft/plugin-api").PluginWorkerHandle;
-  runtime: Pick<DesktopPluginRuntime, "web">;
+  runtime: Pick<DesktopPluginRuntime, "host">;
 }): PackagedPluginDescriptor {
   const { manifest, hostApiVersion, createWorker, runtime } = options;
   const origin = options.origin ?? defaultOrigin();
@@ -771,7 +771,7 @@ function buildInstalledDescriptor(options: {
       // governs the load is the package's own document, not a value this module could have edited.
       manifest: JSON.parse(JSON.stringify(toPackagedDocument(manifest, options)))
     },
-    { hostApiVersion, createWorker, onWorkerEnded: () => runtime.web?.releasePlugin(manifest.id) }
+    { hostApiVersion, createWorker, onWorkerEnded: registration => runtime.host.renewWebOwner(manifest.id, registration) }
   );
   descriptor.installedRecord = options.record;
   return descriptor;

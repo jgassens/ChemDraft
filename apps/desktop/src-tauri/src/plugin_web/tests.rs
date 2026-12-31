@@ -1031,3 +1031,59 @@ async fn no_server_is_unreachable() {
     };
     assert_eq!(poll.status, failed(FailCode::Unreachable));
 }
+
+fn key(text: &str) -> Secret {
+    Secret::parse(text.into()).unwrap()
+}
+
+#[tokio::test]
+async fn a_save_that_began_before_another_one_finished_does_not_replace_it() {
+    let store = Arc::new(TestStore::default());
+    let sign_ins = SignIns::new(store.clone(), Duration::from_secs(5));
+    let account = super::sign_ins::account(PLUGIN, "https://api.example.org");
+    let generation = sign_ins.generation(&account);
+    // Both began at the same generation; the one passed first is queued, and so finishes, first.
+    let (finishes_first, finishes_second) = tokio::join!(
+        sign_ins.save(&account, key("test-key-2"), generation),
+        sign_ins.save(&account, key("test-key-1"), generation),
+    );
+    assert_eq!(finishes_first.unwrap(), Kept::InPasswordStore);
+    assert_eq!(finishes_second.unwrap_err().code, ErrorCode::Cancelled);
+    assert_eq!(store.held()[&account], "test-key-2");
+    assert_eq!(sign_ins.generation(&account), generation + 1);
+    // A save that began after the first one finished can replace it.
+    sign_ins
+        .save(&account, key("test-key-3"), generation + 1)
+        .await
+        .unwrap();
+    assert_eq!(store.held()[&account], "test-key-3");
+}
+
+#[tokio::test]
+async fn accounts_of_plugin_ids_that_differ_only_in_case_stay_apart() {
+    let origin = "https://api.example.org";
+    let (upper, lower) = ("Org.Example.Lab", "org.example.lab");
+    // An id without an uppercase letter keeps the plain form.
+    assert_eq!(
+        super::sign_ins::account(lower, origin),
+        format!("{lower} {origin}")
+    );
+    let (a, b) = (
+        super::sign_ins::account(upper, origin),
+        super::sign_ins::account(lower, origin),
+    );
+    assert_ne!(a.to_lowercase(), b.to_lowercase());
+
+    let sign_ins = SignIns::new(Arc::new(TestStore::default()), Duration::from_secs(5));
+    sign_ins.save(&a, key("test-key-1"), 0).await.unwrap();
+    sign_ins.save(&b, key("test-key-2"), 0).await.unwrap();
+    let other = super::sign_ins::account(upper, "https://other.example.org");
+    sign_ins.save(&other, key("test-key-3"), 0).await.unwrap();
+    let mut found = sign_ins.accounts_of(upper);
+    found.sort();
+    let mut expected = vec![a.clone(), other];
+    expected.sort();
+    assert_eq!(found, expected);
+    assert_eq!(sign_ins.accounts_of(lower), vec![b]);
+    assert!(sign_ins.accounts_of("org.example").is_empty());
+}

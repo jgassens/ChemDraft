@@ -13,11 +13,14 @@ function clamp(text: string, max: number): string {
   return out;
 }
 
+/** The words a plugin supplies, without Unicode format characters (`\p{Cf}`: direction marks, zero-width joiners). */
+const withoutFormat = (text: string): string => text.replace(/\p{Cf}/gu, "");
+
 /** The permission question for a plugin's web access, in the shape of the programs' question (one dialog for both). */
 export function webConsentSnapshot(plugin: { id: string; name: string }, service: WebConsentTarget): ToolInstallSnapshot {
-  const label = clamp(service.label, 80);
+  const label = clamp(withoutFormat(service.label), 80);
   const host = clamp(service.host, 260);
-  const who = clamp(plugin.name, 128);
+  const who = clamp(withoutFormat(plugin.name), 128);
   return {
     intent: "use",
     title: clamp(`${label} for ${who}`, 256),

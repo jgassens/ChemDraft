@@ -1105,8 +1105,9 @@ export const labManifest = parsePluginManifest({
 - `services` lists one to four services. `id` is lowercase letters, digits and hyphens, 1 to 32 characters, and
   unique. `label` is plain text of 1 to 60 characters with no control characters; the user sees it in the permission
   question and in Plugin Manager. `origin` is `https://` and a lowercase ASCII host name, nothing else: no port, path,
-  query, fragment, user name or trailing slash, no IP address, no single-label name or trailing dot, no name ending in
-  `.localhost`, `.local`, `.internal` or `.home.arpa`, at most 253 characters, and different for each service.
+  query, fragment, user name or trailing slash, no IP address, no single-label name or trailing dot, a last label that
+  begins with a letter, no name ending in `.localhost`, `.local`, `.internal` or `.home.arpa`, at most 253 characters,
+  and different for each service.
 - `pages` lists up to eight exact host names under the same rules, without a scheme or a wildcard. It is empty by
   default. `openPage` opens only these hosts, and the hosts of the services.
 

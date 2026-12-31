@@ -384,16 +384,16 @@ impl Allowances {
                             .entry(r.plugin_id.clone())
                             .or_insert_with(|| this.installed(&r.plugin_id).ok())
                             .as_ref()?;
-                        let service = installed.service(&r.service_id)?;
-                        (installed.install_id == r.install_id && service.origin == r.origin).then(
-                            || Allowance {
-                                plugin_id: r.plugin_id.clone(),
-                                service_id: r.service_id.clone(),
-                                label: service.label.clone(),
-                                host: service.host.clone(),
-                                origin: r.origin.clone(),
-                            },
-                        )
+                        // An allowance counts by origin and install, as `with_view` judges it, so
+                        // it is listed under the service's id as the manifest names it now.
+                        let service = installed.services.iter().find(|s| s.origin == r.origin)?;
+                        (installed.install_id == r.install_id).then(|| Allowance {
+                            plugin_id: r.plugin_id.clone(),
+                            service_id: service.id.clone(),
+                            label: service.label.clone(),
+                            host: service.host.clone(),
+                            origin: r.origin.clone(),
+                        })
                     })
                     .collect())
             })
@@ -537,6 +537,41 @@ mod tests {
             ),
         );
         assert!(!s.granted().await);
+    }
+
+    #[tokio::test]
+    async fn an_allowance_is_listed_under_the_service_id_the_manifest_has_now() {
+        let dir = temp_dir("allow-renamed");
+        install(&dir, "i-1", &manifest(main_service()));
+        let s = store(&dir);
+        s.answer(&s.question().await, true).await.unwrap();
+        // An update of the same install renames the service and keeps its origin.
+        install(
+            &dir,
+            "i-1",
+            &manifest(
+                json!([{ "id": "primary", "label": "Renamed service", "origin": "https://api.example.org" }]),
+            ),
+        );
+        let listed = s.list().await.unwrap();
+        assert_eq!(
+            listed,
+            vec![Allowance {
+                plugin_id: PLUGIN.into(),
+                service_id: "primary".into(),
+                label: "Renamed service".into(),
+                host: "api.example.org".into(),
+                origin: "https://api.example.org".into(),
+            }]
+        );
+        let (origins, written) = s
+            .withdraw(PLUGIN.into(), Some(listed[0].service_id.clone()))
+            .await
+            .unwrap();
+        written.unwrap();
+        assert_eq!(origins, vec!["https://api.example.org".to_string()]);
+        assert!(s.list().await.unwrap().is_empty());
+        assert!(s.read().unwrap().is_empty());
     }
 
     #[tokio::test]

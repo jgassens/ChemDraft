@@ -131,22 +131,40 @@ describe("PluginWebController", () => {
       expect(e.request).not.toHaveBeenCalled();
     });
 
-    it("lets two calls of a plugin wait at a time and leaves the running limit to native", async () => {
+    it("lets two calls of a plugin wait for an answer at a time, and no more", async () => {
       const e = engine();
-      const gate = deferred<PluginWebDescription>();
-      e.describe.mockReturnValueOnce(gate.promise).mockReturnValueOnce(gate.promise);
-      const controller = new PluginWebController(e);
+      e.describe.mockImplementation(async (pluginId: string) => described(pluginId === other.id));
+      const asked = deferred<void>();
+      const consent = openQuestion(asked);
+      const controller = new PluginWebController(e, { presenter: presenter(consent) });
       const stop = command();
-      const blocked = [1, 2].map(() => controller.request(plugin, request, stop.signal).catch(error => error));
+      const waiting = [1, 2].map(() => controller.request(plugin, request, stop.signal).catch(error => error));
+      await asked.promise;
       await expect(controller.request(plugin, request, command().signal)).rejects.toMatchObject({ code: "busy" });
       await expect(controller.openPage(plugin, { url: "https://pay.example.org/" }, command().signal)).rejects.toMatchObject({ code: "busy" });
       await controller.request(other, request, command().signal);
       stop.abort();
-      await expect(Promise.all(blocked)).resolves.toMatchObject([{ code: "cancelled" }, { code: "cancelled" }]);
-      await Promise.all([controller.request(plugin, request, command().signal), controller.request(plugin, request, command().signal)]);
+      await expect(Promise.all(waiting)).resolves.toMatchObject([{ code: "cancelled" }, { code: "cancelled" }]);
+      // The places are free again.
+      const stopAgain = command();
+      const again = [1, 2].map(() => controller.request(plugin, request, stopAgain.signal).catch(error => error));
+      await vi.waitFor(() => expect(consent).toHaveBeenCalledTimes(2));
+      await expect(controller.request(plugin, request, command().signal)).rejects.toMatchObject({ code: "busy" });
+      stopAgain.abort();
+      await expect(Promise.all(again)).resolves.toMatchObject([{ code: "cancelled" }, { code: "cancelled" }]);
+    });
+
+    it("starts four requests sent together to an allowed service, and leaves the running limit to native", async () => {
+      const e = engine();
+      const gate = deferred<PluginWebDescription>();
+      e.describe.mockReturnValue(gate.promise);
+      const controller = new PluginWebController(e);
+      const four = [1, 2, 3, 4].map(() => controller.request(plugin, request, command().signal));
+      gate.resolve(described(true));
+      await expect(Promise.all(four)).resolves.toHaveLength(4);
+      expect(e.request).toHaveBeenCalledTimes(4);
       e.request.mockRejectedValueOnce(Object.assign(new Error("The plugin already has four web requests running."), { code: "busy" }));
       await expect(controller.request(plugin, request, command().signal)).rejects.toMatchObject({ code: "busy" });
-      gate.resolve(described(true));
     });
   });
 
@@ -372,16 +390,6 @@ describe("PluginWebController", () => {
       await vi.waitFor(() => expect(e.ownerRelease.mock.calls).toEqual([
         [ids], [{ pluginId: other.id, ownerId: other.ownerId }], [{ pluginId: plugin.id, ownerId: "owner-3" }]
       ]));
-    });
-
-    it("releases only that plugin's owners when its worker stops by itself", async () => {
-      const e = engine();
-      const controller = new PluginWebController(e);
-      await controller.request(plugin, request, command().signal);
-      await controller.status(other, { serviceId: "main" });
-      controller.releasePlugin(plugin.id);
-      await vi.waitFor(() => expect(e.ownerRelease).toHaveBeenCalledExactlyOnceWith(ids));
-      await expect(controller.request(plugin, request, command().signal)).resolves.toHaveProperty("requestId");
     });
 
     it("retries a failed release before the next call, without delaying it", async () => {

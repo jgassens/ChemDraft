@@ -26,13 +26,16 @@ export const PluginWebLimits = Object.freeze({
 const hostLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const refusedHostSuffixes = [".localhost", ".local", ".internal", ".home.arpa"];
 
-/** A lowercase ASCII host name of at least two labels: no IP address, port, trailing dot or local-only zone. */
+/**
+ * A lowercase ASCII host name of at least two labels whose last label begins with a letter: no IP address (in any of
+ * its forms), port, trailing dot or local-only zone.
+ */
 export function isPluginWebHostName(host: string): boolean {
   if (host.length === 0 || host.length > PluginWebLimits.hostChars) return false;
   const labels = host.split(".");
   if (labels.length < 2 || !labels.every(label => hostLabel.test(label))) return false;
-  // A last label of digits only is an address (127.0.0.1, 127.1), never a registered name.
-  if (/^[0-9]+$/.test(labels[labels.length - 1]!)) return false;
+  // A last label that begins with a digit can be a number: an IPv4 address in one of its forms (127.1, 0x7f.0x1).
+  if (!/^[a-z]/.test(labels[labels.length - 1]!)) return false;
   return host !== "home.arpa" && !refusedHostSuffixes.some(suffix => host.endsWith(suffix));
 }
 

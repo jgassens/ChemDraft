@@ -230,14 +230,17 @@ interface FakeWorkerOptions {
   /** Never send `ready`, to simulate an entry that fails to start. */
   silent?: boolean;
   onSetup?: () => void | Promise<void>;
+  /** A command makes one `context.web.request` before it settles. */
+  webRequest?: boolean;
 }
 
 /**
  * A worker that speaks just enough of the real protocol to complete (or fail) the real handshake, and to
  * settle a command so an invocation can be traced back to *which* copy of a plugin is live.
  */
-function createFakeWorker(options: FakeWorkerOptions = {}): { handle: PluginWorkerHandle; terminated: () => boolean } {
+function createFakeWorker(options: FakeWorkerOptions = {}): { handle: PluginWorkerHandle; terminated: () => boolean; crash: () => void } {
   let terminated = false;
+  let running: number | undefined;
   const listeners = new Map<string, Set<(event: { data: unknown }) => void>>();
   const emit = (data: unknown): void => {
     if (terminated) return;
@@ -249,7 +252,15 @@ function createFakeWorker(options: FakeWorkerOptions = {}): { handle: PluginWork
   const handle: PluginWorkerHandle = {
     postMessage: (message: unknown) => {
       const request = message as { kind?: string; commandRequestId?: number };
-      if (request.kind === "invokeCommand") {
+      if (request.kind === "invokeCommand" && options.webRequest) {
+        running = request.commandRequestId;
+        queueMicrotask(() => emit({ kind: "capabilityRequest", commandRequestId: request.commandRequestId, requestId: 1,
+          namespace: "web", method: "request", args: [{ serviceId: "main", method: "GET", path: "/v1/things" }] }));
+      } else if (request.kind === "capabilityResult") {
+        queueMicrotask(() =>
+          emit({ kind: "commandSettled", commandRequestId: running, ok: true, value: { from: "installed" } })
+        );
+      } else if (request.kind === "invokeCommand") {
         queueMicrotask(() =>
           emit({ kind: "commandSettled", commandRequestId: request.commandRequestId, ok: true, value: { from: "installed" } })
         );
@@ -275,7 +286,7 @@ function createFakeWorker(options: FakeWorkerOptions = {}): { handle: PluginWork
             data: {
               kind: "ready",
               protocolVersion: options.protocolVersion ?? PLUGIN_WORKER_PROTOCOL_VERSION,
-              apiVersion: options.apiVersion ?? "^0.1.0",
+              apiVersion: options.apiVersion ?? (options.webRequest ? "^0.1.34" : "^0.1.0"),
               ...(options.onSetup ? { hasSetupHandler: true } : {})
             }
           });
@@ -287,7 +298,12 @@ function createFakeWorker(options: FakeWorkerOptions = {}): { handle: PluginWork
     }
   } as unknown as PluginWorkerHandle;
 
-  return { handle, terminated: () => terminated };
+  return {
+    handle,
+    terminated: () => terminated,
+    /** The worker stops by itself, as when it runs out of memory. */
+    crash: () => { for (const listener of listeners.get("error") ?? []) listener({ data: new Error("worker stopped") }); }
+  };
 }
 
 function createRuntime(createStorage?: typeof createPersistentPluginStorage): DesktopPluginRuntime {
@@ -1307,6 +1323,69 @@ describe("web access across updates and uninstall", () => {
     expect(both).toMatchObject({ code: "PLUGIN_UNINSTALL_EXTERNAL_TOOL_CONSENT_CLEAR_FAILED" });
     expect((both as Error).message).toBe(`Plugin "${PLUGIN_ID}" was uninstalled, but its external-tool permissions could not be deleted: ` +
       `tool store Plugin "${PLUGIN_ID}" was uninstalled, but its web permissions and sign-ins could not be deleted: web store`);
+  });
+});
+
+describe("web access when a worker ends by itself", () => {
+  const owners = (engine: { request: ReturnType<typeof vi.fn> }) =>
+    engine.request.mock.calls.map(([start]) => (start as { ownerId: string }).ownerId);
+
+  async function setUp() {
+    const engine = {
+      describe: vi.fn(async () => ({ installId: "installed:one#0", pages: [],
+        services: [{ id: "main", label: "Example service", host: "api.example.org", origin: "https://api.example.org", granted: true, practice: false }] })),
+      request: vi.fn(async ({ requestId }: { requestId: string }) => ({ requestId })),
+      cancel: vi.fn(async () => undefined),
+      ownerRelease: vi.fn(async () => undefined),
+      disallow: vi.fn(async () => undefined)
+    };
+    const runtime = createPluginRuntime({
+      getActiveDocument: () => undefined,
+      getSelection: () => ({ objectIds: [], molecules: [] }),
+      pluginWebEngine: engine as unknown as PluginWebEngine
+    });
+    const fs = new MemoryStagingFs();
+    const workers: ReturnType<typeof createFakeWorker>[] = [];
+    const createWorker = () => { workers.push(createFakeWorker({ webRequest: true })); return workers.at(-1)!.handle; };
+    const zip = await createPackage({ manifest: manifestDocument(webManifest) });
+    const inspection = await inspectPluginPackage({ zipBytes: zip, sidecar: await sidecarFor(zip) });
+    const installed = await installPluginPackage({ runtime, fs, inspection, origin: ORIGIN, createWorker });
+    return { engine, runtime, fs, workers, createWorker, installed };
+  }
+
+  it("gives the plugin's next command a new owner, so its web requests work again without loading it again", async () => {
+    const { engine, runtime, workers } = await setUp();
+    await runtime.invokeCommand(COMMAND_ID);
+    const [before] = owners(engine);
+    expect(engine.ownerRelease).not.toHaveBeenCalled();
+
+    workers[0]!.crash();
+    await vi.waitFor(() => expect(engine.ownerRelease).toHaveBeenCalledExactlyOnceWith({ pluginId: PLUGIN_ID, ownerId: before }));
+
+    await expect(runtime.invokeCommand(COMMAND_ID)).resolves.toEqual({ from: "installed" });
+    const [, after] = owners(engine);
+    expect(after).toBeDefined();
+    expect(after).not.toBe(before);
+    expect(engine.ownerRelease).toHaveBeenCalledOnce();
+    expect(workers).toHaveLength(2);
+  });
+
+  it("leaves the installed version's requests running when an update's worker does not start", async () => {
+    const { engine, runtime, fs, installed, workers } = await setUp();
+    await runtime.invokeCommand(COMMAND_ID);
+    const [before] = owners(engine);
+
+    const candidate = createFakeWorker({ protocolVersion: 99 });
+    await expect(updateInstalledPluginPackage({
+      runtime, fs, current: installedCatalogEntry(installed), disabled: false, origin: ORIGIN,
+      inspection: await updateInspection("2.1.0", webManifest), createWorker: () => candidate.handle
+    })).rejects.toThrow(/kept the installed version/i);
+    expect(candidate.terminated()).toBe(true);
+
+    await expect(runtime.invokeCommand(COMMAND_ID)).resolves.toEqual({ from: "installed" });
+    expect(owners(engine)).toEqual([before, before]);
+    expect(engine.ownerRelease).not.toHaveBeenCalled();
+    expect(workers).toHaveLength(1);
   });
 });
 

@@ -22,7 +22,8 @@ webAccess: {
 - `id`: `/^[a-z0-9][a-z0-9-]{0,31}$/`, unique. `label`: plain text of 1 to 60 characters, no control characters.
 - `origin`: `https://` and a lowercase ASCII host name only. No port, path, query, fragment, user name, trailing slash, IP
   address, single-label name, trailing dot, or name ending in `.localhost`, `.local`, `.internal` or `.home.arpa`. The
-  host name is at most 253 characters. Unique among services.
+  last label of the host name begins with a letter, so no form of an IP address passes. The host name is at most 253
+  characters. Unique among services.
 - `pages`: exact host names under the same host rules, without a scheme or a wildcard.
 
 TypeScript (zod, in `packages/plugin-api/src/webAccess.ts`) and Rust apply the same rules. One table of good and bad
@@ -94,7 +95,10 @@ The desktop app serves `PluginHostWeb` from native code (`apps/desktop/src-tauri
 services and pages from the installed manifest itself and never takes an origin, host or label from the web view. A
 sign-in is stored under the service name `org.chemdraft.desktop.plugin-web` (with `.dev` added for a non-stable build) and
 the account is the plugin id, a space and the service's origin, so a plugin update that changes the origin does not get the
-old sign-in, and a sign-in goes only to the origin it came from. It is never in a file, log, error text, environment
+old sign-in, and a sign-in goes only to the origin it came from. Windows compares credential names without case, so an id
+with an uppercase letter also ends its account in a space and the id's bytes in lowercase hex, which keeps ids that differ
+only in case apart. A successful save raises the account's generation, as signing out does, so an answer that belongs to a
+sign-in started before it is `cancelled` and does not replace it. It is never in a file, log, error text, environment
 variable, command line, the web view or any message to the plugin.
 
 The user is asked on the first `request` or `openPage` for a service (pages count as the first service's), never by
@@ -116,17 +120,22 @@ one plain sentence with `notReady`. `PluginWebController` implements `PluginHost
 - It asks only during a plugin command, that is after the user did something in the plugin, in the permission dialog
   programs use (`presentExternalToolInstall.ts`, text in `webConsent.ts`). Calls that arrive together share one question;
   it is withdrawn when no call waits for it any more, or when the user takes the permission back meanwhile. At most two
-  calls per plugin wait for it (`busy`).
+  calls per plugin wait for it (`busy`); a call to a service that is already allowed does not wait and takes no place.
 - A request whose command ended before the id reached the plugin is cancelled (`plugin_web_cancel`); after two failed
-  cancels the owner is released. The owner is released (`plugin_web_owner_release`) when the plugin is unregistered,
-  when its worker ends, and when the window's page goes.
+  cancels the owner is released. The owner is released (`plugin_web_owner_release`) when the plugin is unregistered
+  and when the window's page goes. When the worker of the plugin's registered version ends by itself, the host gives the
+  plugin a new owner and releases the old one: the commands that were running stop, and the plugin's next command makes
+  web requests under the new owner without the plugin being loaded again. A worker that never became the registered one,
+  such as one of an update that did not start and was rolled back, changes nothing for the installed version.
 - `overlays.readAttachment` reads from the same registry as `tools.run` files (`overlayAttachmentRegistry.ts`), with
   the same checks and sentences.
 
 A plugin bundled with the app has no installed manifest, so native refuses its calls with `notAllowed` and one sentence
 saying it is not installed with web access.
 
-Plugin Manager shows one row per allowance, with its label and host, and Revoke calls `plugin_web_disallow`. The install
+Plugin Manager shows one row per allowance, with its label and host, and Revoke calls `plugin_web_disallow`. An allowance
+is in effect while its origin is one of the installed manifest's and the install is the same, so its row carries the
+service's id, label and host as the manifest names them now, also after an update that renamed the service. The install
 review names the hosts beside `network.fetch`, and a package declaring `network.fetch` without `webAccess` is refused before
 anything is staged; one installed earlier stays listed so it can be removed. Uninstalling clears the plugin's allowances and
 sign-ins and reports a failure as for other permissions. An update keeps the install, and its allowances, only while it

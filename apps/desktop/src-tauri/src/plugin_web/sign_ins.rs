@@ -2,8 +2,9 @@
 //! queued in order and run one at a time on a blocking thread; a command can stop waiting without
 //! cancelling its turn. The short state lock protects what is held in memory.
 //!
-//! Each account has a generation. Signing out and taking the allowance back raise it, so a save
-//! that was decided before cannot bring an old sign-in back.
+//! Each account has a generation. Signing out, taking the allowance back and a successful save
+//! raise it, so a save that was decided before cannot bring an old sign-in back or replace a
+//! newer one.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -20,9 +21,15 @@ pub const STORE_WAIT: Duration = Duration::from_secs(60);
 type Turn = Box<dyn FnOnce() + Send>;
 type Answer<T> = oneshot::Receiver<Result<T, WebError>>;
 
-/// The password-store account: plugin id, a space, and the origin requests go to.
+/// The password-store account: plugin id, a space, and the origin requests go to. Windows
+/// compares credential names without case, so an id with an uppercase letter also ends in a
+/// space and its bytes in lowercase hex, which keeps ids that differ only in case apart.
 pub fn account(plugin: &str, origin: &str) -> String {
-    format!("{plugin} {origin}")
+    if !plugin.bytes().any(|b| b.is_ascii_uppercase()) {
+        return format!("{plugin} {origin}");
+    }
+    let hex: String = plugin.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("{plugin} {origin} {hex}")
 }
 
 #[derive(Default)]
@@ -159,8 +166,9 @@ impl SignIns {
         self.wait(answer).await
     }
 
-    /// Saves `secret` unless the account was signed out or withdrawn since `generation`. A
-    /// password store that refuses leaves the sign-in in memory until quit.
+    /// Saves `secret` unless the account was signed out, withdrawn or saved since `generation`;
+    /// a successful save raises the generation. A password store that refuses leaves the sign-in
+    /// in memory until quit.
     pub async fn save(
         self: &Arc<Self>,
         account: &str,
@@ -182,6 +190,7 @@ impl SignIns {
                 }
                 return Err(super::error::cancelled());
             }
+            entry.generation += 1;
             entry.token = Token::Known(Arc::new(secret));
             Ok(kept)
         });

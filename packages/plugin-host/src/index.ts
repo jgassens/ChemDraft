@@ -1725,8 +1725,7 @@ export class PluginHost {
     const webOwner = this.webOwners.get(pluginId);
     if (webOwner) {
       this.webOwners.delete(pluginId);
-      try { void Promise.resolve(this.web?.cancelAllForPlugin(webOwner)).catch(reportWebStopFailure); }
-      catch { reportWebStopFailure(); }
+      this.stopWebOwner(webOwner);
     }
     this.assistant?.closeAllForPlugin(pluginId);
     for (const [token, invocation] of this.#activeCommandInvocations) {
@@ -1739,6 +1738,23 @@ export class PluginHost {
     this.panelClosedHandlers.delete(pluginId);
     this.toolAndDocumentHandlers.delete(pluginId);
     this.notifySubscribers();
+  }
+
+  /**
+   * The worker of the registration made with `registration` ended by itself. Its web owner ends, so its running
+   * commands stop, and the plugin's next command starts under a new owner. Does nothing unless `registration` is the
+   * options object the plugin is registered with now: a worker that never became the registration changes nothing.
+   */
+  renewWebOwner(pluginId: string, registration: RegisterPluginOptions): void {
+    const ended = this.webOwners.get(pluginId);
+    if (!ended || this.toolAndDocumentHandlers.get(pluginId) !== registration) return;
+    this.webOwners.set(pluginId, Object.freeze({ id: ended.id, name: ended.name, ownerId: crypto.randomUUID() }));
+    this.stopWebOwner(ended);
+  }
+
+  private stopWebOwner(owner: PluginWebOwner): void {
+    try { void Promise.resolve(this.web?.cancelAllForPlugin(owner)).catch(reportWebStopFailure); }
+    catch { reportWebStopFailure(); }
   }
 
   /** Desktop lifecycle entry for an enabled installed plugin. */
