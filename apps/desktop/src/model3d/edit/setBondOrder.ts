@@ -306,7 +306,9 @@ async function dativeBond(input: SetBondOrderInput): Promise<SetBondOrderResult>
 function plainedShape({ graph, drawnCount: n, full }: OrderShapeInput, donor: number, metal: number, left: number): OrderStart {
   const own = graph.neighbors[donor]!.filter(i => i >= n);
   const gone = own.length > left ? [own.reduce((best, h) => dist(full, h, metal) < dist(full, best, metal) ? h : best) - n] : [];
-  return assembled({ graph, drawnCount: n, ends: [donor] }, full, new Map(), gone, []);
+  // The hydrogens that stay are where they were.
+  const stays = new Map(own.filter(h => !gone.includes(h - n)).map(h => [h, at(full, h)] as const));
+  return assembled({ graph, drawnCount: n, ends: [donor] }, full, stays, gone, []);
 }
 
 /** Changes the order of one bond of the model; see the head of this file. */

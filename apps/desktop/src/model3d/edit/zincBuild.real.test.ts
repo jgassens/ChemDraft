@@ -2,7 +2,7 @@
 // grown by the Dative Bond tool, donors dropped onto it, carbons and element keys on it, until it holds four to six.
 // After each step the zinc is read back here, not by the code under test: its partners, their lengths (within the ranges
 // zincEdit allows), nothing else as near; the hydrogens are the app's count, and RDKit reads the drawing in the shape.
-import type { MoleculeObject } from "@chemdraft/chem-core";
+import { isDativeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -13,10 +13,10 @@ import { changeElement, type AtomChange } from "./changeElement";
 import { closeRing, givingHydrogens } from "./closeRing";
 import { drawingStereo } from "./drawingStereo";
 import { NO_SINGLE_ATOM_SHAPE, engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
-import { realTools, workshopModel } from "./editTestKit";
-import { dist, soundShape } from "./geometry";
+import { realTools, staleFields, workshopModel } from "./editTestKit";
+import { at, dist, soundShape } from "./geometry";
 import { growCarbon } from "./growCarbon";
-import { setBondOrder } from "./setBondOrder";
+import { nextBondOrder, setBondOrder, type SetBondOrderInput } from "./setBondOrder";
 import { typedAtom } from "./typedAtom";
 import { zincBondRange } from "./zincEdit";
 import { zincModel } from "./zincEditKit";
@@ -352,5 +352,99 @@ describe("a zinc built on the model", () => {
       expect(lone.shape.hydrogens.length, element).toBeGreaterThan(0);
     }
     expect(asked).toBeGreaterThan(0);
+  }, LIMIT);
+});
+
+describe("a dative bond made ordinary again", () => {
+  type Donor = "methylamine" | "ammonia" | "water" | "dimethylamine" | "hydroxide";
+  /** The donor's hydrogens with the arrow, and with the ordinary bond to the zinc (which takes one of them where it has one to give). */
+  const HYDROGENS: Record<Donor, [dative: number, ordinary: number]> = { methylamine: [2, 1], ammonia: [3, 2], water: [2, 1], dimethylamine: [1, 0], hydroxide: [1, 0] };
+
+  /** A zinc on a pyridine nitrogen, `others` partners in all but the donor, and the donor on it by an ordinary bond: the model before the arrow. */
+  async function donorOnZinc(donor: Donor, zincCharge: number, others: 1 | 3): Promise<{ now: Model; zinc: number; atom: number }> {
+    let now = await workshopModel(tools, rdkit, "c1ccncc1");
+    now = await grown(now, nitrogens(now.molecule)[0]!, { element: "Zn", dative: true });
+    const zinc = zincOf(now.molecule);
+    if (zincCharge === 0) now = await typed(now, zinc, { element: "Zn", typed: true });
+    // Water and ammonia beside the pyridine, each by its key and the arrow.
+    for (const element of others === 3 ? ["O", "N"] : []) {
+      now = await grown(now, zinc);
+      const carbon = now.molecule.atoms.length - 1;
+      now = await typed(now, carbon, element);
+      now = await ordered(now, carbon, zinc, "dative");
+    }
+    now = await grown(now, zinc);
+    const atom = now.molecule.atoms.length - 1;
+    now = await typed(now, atom, donor === "water" ? "O" : donor === "hydroxide" ? { element: "O", typed: true, charge: -1 } : "N");
+    if (donor === "methylamine" || donor === "dimethylamine") now = await grown(now, atom);
+    if (donor === "dimethylamine") now = await grown(now, atom);
+    expect(partnersOf(now.molecule, zinc)).toHaveLength(others + 1);
+    expect(hydrogensOn(now, atom), donor).toBe(HYDROGENS[donor][1]);
+    return { now, zinc, atom };
+  }
+  /** The formula by atoms and the app's hydrogens, the net charge, and every atom's charge. */
+  const makeUp = ({ molecule }: Model) => {
+    const counts: Record<string, number> = { H: drawnHydrogenCounts(molecule).reduce<number>((sum, count) => sum + (count ?? 0), 0) };
+    for (const { element } of molecule.atoms) counts[element] = (counts[element] ?? 0) + 1;
+    return { counts, charges: molecule.atoms.map(atom => atom.formalCharge) };
+  };
+
+  it("gives up exactly the hydrogen nearest the zinc and keeps the others where they stand: every donor, Zn2+ and Zn, one and three other partners", async () => {
+    for (const donor of Object.keys(HYDROGENS) as Donor[]) for (const zincCharge of [2, 0]) for (const others of [1, 3] as const) {
+      const name = `${donor} on Zn${zincCharge ? "2+" : ""} with ${others} other`;
+      const { now: ordinary, zinc, atom } = await donorOnZinc(donor, zincCharge, others);
+      const arrow = await ordered(ordinary, atom, zinc, "dative");
+      expect(hydrogensOn(arrow, atom), name).toBe(HYDROGENS[donor][0]);
+      expect(zincDativeBonds(arrow.molecule).some(bond => bond.donorAtomId === arrow.molecule.atoms[atom]!.id), name).toBe(true);
+
+      // The Bond tool's click and the key 1: no order asked, the next one is single, and the bond lights up for it.
+      const starts: EditShape[] = [];
+      const bondId = bondBetween(arrow.molecule, atom, zinc).id;
+      expect(nextBondOrder(arrow.molecule, arrow.shape, bondId), name).toEqual({ status: "next", from: "dative", order: "single" });
+      const input: SetBondOrderInput = { ...arrow, bondId, tools, settle: true, timeLimitMs: SLOW, onStart: ({ shape }) => starts.push(shape) };
+      const result = await setBondOrder(input);
+      if (result.status !== "set") throw new Error(`${name}: ${result.reason}`);
+      const back = { molecule: result.molecule, shape: result.settled! };
+      sound(back, name);
+      expect(result.order, name).toBe("single");
+      expect(isDativeBond(bondBetween(back.molecule, atom, zinc)), name).toBe(false);
+
+      // As before the arrow: hydrogens, formula, charges, and the zinc's other bonds.
+      expect(hydrogensOn(back, atom), name).toBe(HYDROGENS[donor][1]);
+      expect(drawnHydrogenCounts(back.molecule), name).toEqual(drawnHydrogenCounts(ordinary.molecule));
+      expect(makeUp(back), name).toEqual(makeUp(ordinary));
+      const others_ = (model: Model) => model.molecule.bonds.filter(bond => bond.id !== bondId).map(bond => JSON.stringify(bond));
+      expect(others_(back), name).toEqual(others_(arrow));
+      expect(staleFields(back.molecule), name).toEqual([]);
+
+      // The start: the donor's hydrogens that stay are where they were, the one given up was the nearest the zinc.
+      const [start] = starts;
+      const before = [...arrow.shape.drawn, ...arrow.shape.hydrogens];
+      const own = arrow.shape.hydrogenParents.flatMap((parent, h) => parent === atom ? [h] : []);
+      if (own.length > HYDROGENS[donor][1]) {
+        const n = arrow.molecule.atoms.length;
+        const nearest = own.reduce((best, h) => dist(before, n + h, zinc) < dist(before, n + best, zinc) ? h : best);
+        const kept = own.filter(h => h !== nearest).map(h => at(before, n + h));
+        const stays = start!.hydrogenParents.flatMap((parent, h) => parent === atom ? [at(start!.hydrogens, h)] : []);
+        expect(stays, name).toEqual(kept);
+      }
+    }
+  }, 600_000);
+
+  it("a donor with no hydrogen to give can't take an ordinary bond, which is said in chemistry's words before anything is placed: acetate's oxygens, a pyridine nitrogen", async () => {
+    for (const [name, smiles, donors] of [["acetate", "CC(=O)[O-]", (m: MoleculeObject) => [oxygen(m, 0), oxygen(m, -1)]], ["pyridine", "c1ccncc1", (m: MoleculeObject) => [nitrogens(m)[0]!]]] as const) {
+      let now = await workshopModel(tools, rdkit, smiles);
+      const [first, second] = donors(now.molecule);
+      now = await grown(now, first!, { element: "Zn", dative: true });
+      const zinc = zincOf(now.molecule);
+      if (second !== undefined) now = await dropped(now, second, zinc, true);
+      for (const donor of partnersOf(now.molecule, zinc)) {
+        const result = await setBondOrder({ ...now, bondId: bondBetween(now.molecule, donor, zinc).id, tools, settle: true, timeLimitMs: SLOW });
+        const bondId = bondBetween(now.molecule, donor, zinc).id;
+        const label = `${name} ${donor + 1}`;
+        expect(result, label).toEqual({ status: "refused", reason: `${now.molecule.atoms[donor]!.element}${donor + 1} already has all its bonds` });
+        expect(nextBondOrder(now.molecule, now.shape, bondId), label).toEqual(result);
+      }
+    }
   }, LIMIT);
 });
