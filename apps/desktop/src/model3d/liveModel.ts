@@ -248,6 +248,8 @@ export interface LiveModel3dEditHost {
   turn(from: LiveModel3dPointer, to: LiveModel3dPointer): void;
   /** What the editor shows beyond the frame (its label box) changed: the owner draws again. */
   changed(): void;
+  /** An editor that was asked to retire has nothing left to finish: the model hands over to the next tool's editor. */
+  retired(): void;
 }
 
 /** Takes presses on atoms first, and may draw in place of the model. */
@@ -296,6 +298,12 @@ export interface LiveModel3dEditor {
    * itself (a show), with the same atoms, bonds and shape.
    */
   moleculeChanged(landed: boolean, own?: boolean): void;
+  /**
+   * Another tool was chosen. True when the editor has accepted work (a typed name, a click or key, running or waiting): it
+   * lets go of what it has not accepted, takes nothing more, finishes that work and then calls `host.retired`. False: it
+   * has none, and ends now (`dispose`).
+   */
+  retire?(): boolean;
   /** The tab's document may have changed (each sync and render of the window while an editor exists). */
   documentChanged(): void;
   dispose(): void;
@@ -450,6 +458,8 @@ export class LiveModel3d {
   private displayOnly?: Model3dReadonly<Model3dRecordV1>;
   private preflightChecked?: { molecule: MoleculeObject; refusal: string | undefined };
   private editor?: LiveModel3dEditor;
+  /** The editor of the tool chosen while the one above finishes what it accepted (`retire`); the last tool chosen counts. */
+  private nextEditor?: { create: (host: LiveModel3dEditHost) => LiveModel3dEditor };
   /** The pointer holding a press the editor took. */
   private editHeld?: number;
   private landing?: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean; zinc?: (drawn: Float64Array) => string | undefined };
@@ -608,18 +618,27 @@ export class LiveModel3d {
     if (!this.disposed) this.editor?.documentChanged();
   }
 
-  /** The 3D editing try-out: `create` makes the editor while a drawing tool edits the model; undefined ends it. */
+  /**
+   * The 3D editing try-out: `create` makes the editor while a drawing tool edits the model; undefined ends it. A new `create`
+   * with an editor that has accepted work (a typed name, a click) lets that finish first, then takes its place.
+   */
   setEditor(create: ((host: LiveModel3dEditHost) => LiveModel3dEditor) | undefined): void {
-    if (this.disposed || !create === !this.editor) return;
+    if (this.disposed || (!create && !this.editor)) return;
+    this.nextEditor = undefined;
+    if (create && this.editor?.retire?.()) {
+      this.nextEditor = { create };
+      return;
+    }
+    if (this.editor) {
+      this.editor.dispose();
+      this.editor = undefined;
+      if (this.editHeld !== undefined && this.hold.holder === this) this.hold.holder = undefined;
+      this.editHeld = undefined;
+    }
     if (create) {
       this.editor = create(this.editHost());
       // A pointer already resting here lights an atom: a key acts on that one.
       this.editor.hover(this.hover);
-    } else {
-      this.editor!.dispose();
-      this.editor = undefined;
-      if (this.editHeld !== undefined && this.hold.holder === this) this.hold.holder = undefined;
-      this.editHeld = undefined;
     }
     this.requestDraw();
     this.report();
@@ -662,6 +681,11 @@ export class LiveModel3d {
       }),
       land: landing => { this.landing = landing; },
       changed: () => this.owner.changed?.(),
+      // Not inside the editor's own call: it may still be using itself.
+      retired: () => queueMicrotask(() => {
+        const next = this.nextEditor;
+        if (next && !this.disposed) this.setEditor(next.create);
+      }),
       turn: (from, to) => {
         if (this.editHeld !== undefined) this.release(this.editHeld, true);
         // About the model's own middle, whatever lies under the pointer.
@@ -1174,6 +1198,7 @@ export class LiveModel3d {
     this.storeAtEnd();
     this.editor?.dispose();
     this.editor = undefined;
+    this.nextEditor = undefined;
     this.disposed = true;
     this.previewed = {};
     this.lifetime.abort();

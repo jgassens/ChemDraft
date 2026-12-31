@@ -7,6 +7,7 @@
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import type { GrowNote } from "./growCarbon";
 import type { NextBondOrder } from "./setBondOrder";
+import { NO_LONE_PAIR } from "./zincEdit";
 
 /**
  * `back`: a let-go atom that went back to where it was. `order`: a click or key on a bond. `element`: an element key. `join`: an
@@ -104,6 +105,19 @@ export function bondRefusal(reason: string, donor: string): string | undefined {
 
 /** Said on a bond to the zinc that is ordinary, for the Bond tool: it neither raises it nor makes it dative. */
 export const ZINC_BOND_WORDS = "The bond to the zinc can be ordinary or dative. Use the Dative Bond tool to make it dative.";
+
+/**
+ * `ZINC_BOND_WORDS` where the Dative Bond tool takes the bond; where it refuses (`reason`, from its own question,
+ * `dativePlan`), what helps instead. `atom`: the partner's name (`C3`), `symbol`: its element.
+ */
+export function zincBondWords(reason: string | undefined, atom: string, symbol: string): string {
+  if (reason === undefined) return ZINC_BOND_WORDS;
+  const partner = elementName(symbol);
+  const lead = `The bond from the zinc to ${partner} stays as it is`;
+  // The one refusal the user can act on: another atom there would give a pair.
+  if (reason === NO_LONE_PAIR) return `${lead}. Change the ${partner} to N or O first, then it can be dative.`;
+  return editStatus("order", reason, { atom }, lead);
+}
 
 /**
  * Said for a drop on an atom of another model that can't join the two: `reason` as the functions word it, or a sentence of

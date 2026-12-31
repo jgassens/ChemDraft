@@ -311,11 +311,9 @@ export class Workshop3dController {
       }
     }
     if (editToolOf(next) !== editToolOf(previous)) {
-      // Another tool is another editor: what the first holds, shows or has open ends with it.
-      for (const entry of this.entries.values()) {
-        entry.live?.setEditor(undefined);
-        entry.live?.setEditor(this.editorFor());
-      }
+      // Another tool is another editor: what the first holds, shows or has open ends with it, but what it has accepted (a
+      // typed name, a click or key) is finished first, and the last tool chosen takes its place. No tool: it ends at once.
+      for (const entry of this.entries.values()) entry.live?.setEditor(this.editorFor());
     }
     if (unfinished !== undefined) this.sayNotFinished(next, unfinished, true);
     // Said after the edit's own words: not while a label is typed or a drag previews the edit.

@@ -4930,6 +4930,32 @@ describe("an ordinary bond to the zinc, with the Bond tool", () => {
   }, 60_000);
 });
 
+describe("an ordinary bond from the zinc to a carbon, with the Bond tool", () => {
+  const WORDS = "The bond from the zinc to carbon stays as it is. Change the carbon to N or O first, then it can be dative.";
+  const cones = (asked: { molecule: MoleculeObject }) => coneFirstShape({ molecule: withoutZincDativeBonds(asked.molecule) });
+
+  it("does not name the Dative Bond tool, which would refuse it: it says what helps, at the hover and at the click", async () => {
+    // C2 holds the zinc C3 by an ordinary bond: a carbon has no lone pair to give.
+    const t = await setup({ molecule: complex(3, { c: { element: "Zn", formalCharge: 2 } }), firstShape: cones });
+    const spot = { x: (atom(t, 1).x + atom(t, 2).x) / 2, y: (atom(t, 1).y + atom(t, 2).y) / 2 };
+    t.live.hoverAt(pointer(spot.x, spot.y));
+    t.time.frame();
+    await settle();
+    expect(t.statuses.at(-1)).toBe(WORDS);
+    const before = t.w.doc;
+    clickAt(t, spot);
+    await idle(t, 10);
+    expect(t.statuses.at(-1)).toBe(WORDS);
+    expect(t.w.doc).toBe(before);
+    expect(stub.orderCalls).toHaveLength(0);
+    // The tool the words would have named does refuse it, in the same words as the question the hint came from.
+    const dative = await setup({ tool: "dative", molecule: complex(3, { c: { element: "Zn", formalCharge: 2 } }), firstShape: cones });
+    clickAt(dative, spot);
+    await idle(dative, 10);
+    expect(dative.statuses.at(-1)).toMatch(/^Can't make C2-Zn3 a dative bond: carbon has no lone pair to give/);
+  }, 60_000);
+});
+
 describe("a drop that can't make an ordinary bond to the zinc", () => {
   const JOIN = "Use the Dative Bond tool to join N1 to the zinc.";
   const NO_HYDROGEN = "N1 has no hydrogen to give for an ordinary bond to the zinc; the Dative Bond tool bonds it as it is";
@@ -4994,5 +5020,199 @@ describe("the ring closed in a model of several pieces", () => {
     const salt = chain(5);
     const apart = { ...salt, bonds: salt.bonds.filter(bond => bond.id !== "cd") };
     expect((await closed(apart, 0, 2)).settleOn).toBe(false);
+  }, 60_000);
+});
+
+describe("another tool chosen while the editor has accepted an edit", () => {
+  const LABEL = "Edit Atom Label";
+  const FINISHING = "The last edit is still being finished. Try again in a moment.";
+  const steps = (t: T) => t.w.labels.slice(1);
+  const elements = (t: T) => t.w.molecule().atoms.map(each => each.element).join("");
+  /** The editor of another tool, as the window makes it when the tool is chosen. */
+  const toolEditor = (t: T, tool: EditToolKind) => (given: LiveModel3dEditHost) => new LiveEdit3d(given, {
+    tool, tools: t.tools, document: () => t.w.doc, commit: (...args) => t.w.commit(...args), putOff: () => (t.w.putOff?.length ?? 0) > 0
+  });
+  /** The engine holds back every change of an atom until `open`. */
+  function holdChange() {
+    let open!: () => void;
+    const shut = new Promise<void>(resolve => { open = resolve; });
+    stub.changeElement = async input => { await shut; return stub.change(input); };
+    return open;
+  }
+  /** A name typed on atom `index` and taken at once, its change running at the engine. */
+  async function named(t: T, index: number, text: string) {
+    click(t, index);
+    await until(t, () => t.live.labelBox() !== undefined);
+    t.live.labelDraft(text);
+    t.live.finishLabelBox(true);
+    await until(t, () => stub.changeCalls.length === 1);
+  }
+  /** The Dative Bond tool's editor is there when a carbon is told it gives no lone pair. */
+  async function dativeIsThere(t: T) {
+    click(t, 1);
+    await idle(t, 5);
+    expect(t.statuses.at(-1)).toBe("Can't put a zinc on C2: carbon has no lone pair to give.");
+  }
+
+  it("stores a name that was taken, with its own tool, once, after the tool is chosen; the new tool takes over then", async () => {
+    const t = await setup({ tool: "label" });
+    const open = holdChange();
+    await named(t, 2, "N");
+    t.live.setEditor(toolEditor(t, "dative"));
+    // Not stored by the new tool, and not lost: it runs under the old one.
+    await idle(t, 10);
+    expect(steps(t)).toEqual([]);
+    open();
+    await until(t, () => steps(t).length === 1);
+    t.w.sync();
+    await idle(t, 10);
+    expect(steps(t)).toEqual([LABEL]);
+    expect(elements(t)).toBe("CCN");
+    expect(stub.changeCalls).toHaveLength(1);
+    expect(t.live.labelBox()).toBeUndefined();
+    await dativeIsThere(t);
+    expect(stub.growCalls).toHaveLength(0);
+  }, 60_000);
+
+  it("takes the name of a box still open and typed in when the tool is chosen, as leaving the box does", async () => {
+    const t = await setup({ tool: "label" });
+    click(t, 2);
+    await until(t, () => t.live.labelBox() !== undefined);
+    t.live.labelDraft("N");
+    t.live.setEditor(toolEditor(t, "dative"));
+    await until(t, () => steps(t).length === 1);
+    t.w.sync();
+    expect(elements(t)).toBe("CCN");
+    expect(t.live.labelBox()).toBeUndefined();
+    await dativeIsThere(t);
+  }, 60_000);
+
+  it.each(["a box closed with Escape", "a box nothing was typed in", "a press held", "an atom lit"] as const)(
+    "ends what was not accepted, %s, as before: the new tool is there at once and nothing is stored", async what => {
+      const t = await setup({ tool: what === "a press held" || what === "an atom lit" ? "bond" : "label" });
+      const at = atom(t, 2);
+      if (what === "a press held") {
+        expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+      } else if (what === "an atom lit") {
+        t.live.hoverAt(pointer(at.x, at.y));
+        t.time.frame();
+      } else {
+        click(t, 2);
+        await until(t, () => t.live.labelBox() !== undefined);
+        if (what === "a box closed with Escape") {
+          t.live.labelDraft("N");
+          t.live.finishLabelBox(false);
+        }
+      }
+      t.live.setEditor(toolEditor(t, "dative"));
+      expect(t.live.labelBox()).toBeUndefined();
+      if (what === "a press held") t.live.release(1, false, pointer(at.x, at.y));
+      await idle(t, 10);
+      expect(steps(t)).toEqual([]);
+      expect(stub.changeCalls).toHaveLength(0);
+      expect(stub.growCalls).toHaveLength(0);
+      await dativeIsThere(t);
+    }, 60_000);
+
+  it("finishes a click's growth with the tool it was made with, and a key's change of an atom", async () => {
+    const t = await setup({ tool: "bond" });
+    const gate = gateHydrogens(t);
+    click(t, 2);
+    await until(t, () => gate.signals.length === 1);
+    t.live.setEditor(toolEditor(t, "label"));
+    gate.open();
+    await until(t, () => adds(t) === 1);
+    t.w.sync();
+    await idle(t, 10);
+    expect(adds(t)).toBe(1);
+    expect(stub.growCalls).toHaveLength(1);
+    // The Atom Label tool's editor: a click opens its box, no carbon.
+    click(t, 0);
+    await until(t, () => t.live.labelBox() !== undefined);
+    expect(adds(t)).toBe(1);
+
+    const k = await setup({ tool: "bond" });
+    const open = holdChange();
+    const spot = atom(k, 2);
+    k.live.hoverAt(pointer(spot.x, spot.y));
+    k.live.editCommand(atomElementCommandId("N"));
+    await until(k, () => stub.changeCalls.length === 1);
+    k.live.setEditor(toolEditor(k, "dative"));
+    open();
+    await until(k, () => steps(k).length === 1);
+    k.w.sync();
+    expect(elements(k)).toBe("CCN");
+    expect(stub.changeCalls).toHaveLength(1);
+    await dativeIsThere(k);
+  }, 60_000);
+
+  it("tells a click or key made meanwhile to wait: it is done with neither tool, and the edit is stored once", async () => {
+    const t = await setup({ tool: "label" });
+    const open = holdChange();
+    await named(t, 2, "N");
+    t.live.setEditor(toolEditor(t, "bond"));
+    // A press on an atom, as the model takes it, and a key over one.
+    click(t, 0);
+    expect(t.statuses.at(-1)).toBe(FINISHING);
+    const at = atom(t, 1);
+    t.live.hoverAt(pointer(at.x, at.y));
+    t.live.editCommand(atomElementCommandId("O" as "N"));
+    expect(t.statuses.at(-1)).toBe(FINISHING);
+    open();
+    await until(t, () => steps(t).length === 1);
+    t.w.sync();
+    await idle(t, 15);
+    expect(steps(t)).toEqual([LABEL]);
+    expect(elements(t)).toBe("CCN");
+    expect(stub.growCalls).toHaveLength(0);
+    expect(stub.changeCalls).toHaveLength(1);
+    // The Bond tool's own click is taken after.
+    click(t, 0);
+    await until(t, () => adds(t) === 1);
+  }, 60_000);
+
+  it("ends the edit when the document changes under it, as without a tool change, and the new tool is there", async () => {
+    const t = await setup({ tool: "label" });
+    const open = holdChange();
+    await named(t, 2, "N");
+    t.live.setEditor(toolEditor(t, "dative"));
+    t.w.write(replaced(t.w.doc, { ...t.w.molecule(), style: { color: "#cc0000" } }), "Style");
+    t.w.sync();
+    open();
+    await idle(t, 15);
+    t.w.sync();
+    expect(steps(t)).toEqual(["Style"]);
+    expect(elements(t)).toBe("CCC");
+    await dativeIsThere(t);
+  }, 60_000);
+
+  it("ends it when the tool is turned off, and takes the last of several tools chosen", async () => {
+    const off = await setup({ tool: "label" });
+    const release = holdChange();
+    await named(off, 2, "N");
+    off.live.setEditor(toolEditor(off, "dative"));
+    off.live.setEditor(undefined);
+    release();
+    await idle(off, 15);
+    off.w.sync();
+    expect(steps(off)).toEqual([]);
+    expect(elements(off)).toBe("CCC");
+
+    const t = await setup({ tool: "label" });
+    const open = holdChange();
+    await named(t, 2, "N");
+    t.live.setEditor(toolEditor(t, "dative"));
+    t.live.setEditor(toolEditor(t, "label"));
+    t.live.setEditor(toolEditor(t, "bond"));
+    open();
+    await until(t, () => steps(t).length === 1);
+    t.w.sync();
+    await idle(t, 10);
+    // The Bond tool: a click adds a carbon, no zinc, no box.
+    click(t, 0);
+    await until(t, () => adds(t) === 1);
+    expect(stub.growCalls[0]!.dative).toBeUndefined();
+    expect(t.live.labelBox()).toBeUndefined();
+    expect(stub.changeCalls).toHaveLength(1);
   }, 60_000);
 });
