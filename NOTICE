@@ -219,6 +219,39 @@ heck 0.5.0
   Copyright (c) 2015 The Rust Project Developers.
   Source: https://github.com/withoutboats/heck
 
+keyring 4.2.0
+  MIT or Apache-2.0; ChemDraft uses them under MIT. Copyright (c) 2016 keyring
+  Developers, for keyring, keyring-core, apple-native-keyring-store 1.0.3,
+  windows-native-keyring-store 1.1.0 and zbus-secret-service-keyring-store 1.0.1.
+  Source: https://github.com/open-source-cooperative/keyring-rs
+  secret-service 5.2.0 (Linux): Copyright (c) 2025 secret-service Developers.
+  Source: https://github.com/hwchen/secret-service-rs
+
+  Cryptography crates pulled in by secret-service on Linux (RustCrypto, https://github.com/RustCrypto)
+    MIT or Apache-2.0; ChemDraft uses them under MIT.
+    aes 0.9.4: Copyright (c) 2018-2024 The RustCrypto Project Developers; (c) 2018 Artyom Pavlov.
+    cbc 0.2.1: Copyright (c) 2018-2022 RustCrypto Developers; (c) 2018 Artyom Pavlov.
+    cipher 0.5.3: Copyright (c) 2016-2025 RustCrypto Developers.
+    crypto-common 0.2.2: Copyright (c) 2021-2026 RustCrypto Developers.
+    digest 0.11.3: Copyright (c) 2017-2025 RustCrypto Developers; (c) 2017 Artyom Pavlov.
+    hkdf 0.13.0: Copyright (c) 2015-2018 Vlad Filippov; (c) 2018-2021 RustCrypto Developers.
+    hmac 0.13.0: Copyright (c) 2017 Artyom Pavlov.
+    sha2 0.11.3: Copyright (c) 2016-2026 The RustCrypto Project Developers; (c) 2016 Artyom Pavlov;
+    (c) 2009-2013 Mozilla Foundation; (c) 2006-2009 Graydon Hoare.
+    block-buffer 0.12.3: Copyright (c) 2018-2025 The RustCrypto Project Developers.
+    block-padding 0.4.2: Copyright (c) 2018-2025 The RustCrypto Project Developers.
+    inout 0.2.6: Copyright (c) 2022-2025 The RustCrypto Project Developers; (c) 2022 Artyom Pavlov.
+    hybrid-array 0.4.16: Copyright (c) 2022-2026 The RustCrypto Project Developers.
+    cmov 0.5.4: Copyright (c) 2022-2026 The RustCrypto Project Developers.
+    cpubits 0.1.1: Copyright (c) 2023-2026 The RustCrypto Project Developers.
+    const-oid 0.10.3: Copyright (c) 2020-2026 The RustCrypto Project Developers.
+    ctutils 0.4.9: Copyright (c) 2025-2026 The RustCrypto Project Developers.
+
+  Numeric crates pulled in by secret-service on Linux (https://github.com/rust-num)
+    MIT or Apache-2.0; ChemDraft uses them under MIT. num 0.4.3, num-bigint 0.4.8,
+    num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2:
+    Copyright (c) 2014 The Rust Project Developers.
+
 OPSIN (vendored Java archive, name-to-structure)
   MIT. Copyright (c) 2017 Daniel Lowe.
   Source: https://github.com/dan2097/opsin, release 2.9.0. Modified only by code
