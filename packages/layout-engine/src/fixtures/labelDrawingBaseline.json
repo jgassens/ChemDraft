@@ -1014,4 +1014,18 @@
 {"label":"Xx2+","charge":1,"drawn":{"one-left":"Xx 2_ +^ +^ |2","one-right":"Xx 2_ +^ +^ |2","opposed":"Xx 2_ +^ +^ |2","chain":"Xx 2_ +^ +^ |2"}},
 {"label":"Xx2+","charge":2,"drawn":{"one-left":"Xx 2+^ |1","one-right":"Xx 2+^ |1","opposed":"Xx 2+^ |1","chain":"Xx 2+^ |1"}},
 {"label":"Xx2+","charge":3,"drawn":{"one-left":"Xx 2_ +^ 3+^ |2","one-right":"Xx 2_ +^ 3+^ |2","opposed":"Xx 2_ +^ 3+^ |2","chain":"Xx 2_ +^ 3+^ |2"}}
-]}
+],"plain":{"commit":"d0a222253","entries":[
+{"name":"NC, pasted","before":"a0 NH2 null: NH@0.00,0.00 2_@9.90,5.10","now":"a0 NH2 null: NH@0.00,0.00 2_@9.90,5.10"},
+{"name":"NN, pasted","before":"a0 NH2 null: NH@0.00,0.00 2_@9.90,5.10; a1 H2N null: H@-11.42,0.00 2_@-5.42,5.10 N@0.00,0.00","now":"a0 NH2 {\"side\":\"start\",\"length\":1}: NH@-5.42,0.00 2_@16.55,5.10; a1 H2N null: H@-11.42,0.00 2_@-5.42,5.10 N@0.00,0.00"},
+{"name":"NO, pasted","before":"a0 NH2 null: NH@0.00,0.00 2_@9.90,5.10; a1 HO null: H@-5.83,0.00 O@0.00,0.00","now":"a0 NH2 {\"side\":\"start\",\"length\":1}: NH@-5.42,0.00 2_@16.55,5.10; a1 HO null: H@-5.83,0.00 O@0.00,0.00"},
+{"name":"OO, pasted","before":"a0 OH null: OH@0.00,0.00; a1 HO null: H@-5.83,0.00 O@0.00,0.00","now":"a0 OH {\"side\":\"start\",\"length\":1}: OH@-5.83,0.00; a1 HO null: H@-5.83,0.00 O@0.00,0.00"},
+{"name":"NC, 14 px bond","before":"a0 NH2 null: NH@0.00,0.00 2_@9.90,5.10","now":"a0 NH2 {\"side\":\"start\",\"length\":1}: NH@-5.42,0.00 2_@16.55,5.10"},
+{"name":"NC, 16 px bond","before":"a0 NH2 null: NH@0.00,0.00 2_@9.90,5.10","now":"a0 NH2 null: NH@0.00,0.00 2_@9.90,5.10"},
+{"name":"NO, 14 px bond","before":"a0 NH2 null: NH@0.00,0.00 2_@9.90,5.10; a1 HO null: H@-5.83,0.00 O@0.00,0.00","now":"a0 NH2 null: NH@0.00,0.00 2_@9.90,5.10; a1 HO null: H@-5.83,0.00 O@0.00,0.00"},
+{"name":"c1cc[nH]c1, pasted","before":"a3 NH null: NH@0.00,0.00","now":"a3 NH null: NH@0.00,0.00"},
+{"name":"c1cc[nH]c1, tilted","before":"a3 NH null: NH@0.00,0.00","now":"a3 NH {\"side\":\"start\",\"length\":1}: NH@-5.42,0.00"},
+{"name":"c1cc[nH]c1, tilted, N+ by a mark","before":"a3 NH2 null: NH@0.00,0.00 2_@9.90,5.10","now":"a3 NH2 null: NH@0.00,0.00 2_@9.90,5.10"},
+{"name":"CC, C+ by a mark, 36 px","before":"a0 CH2 null: CH@0.00,0.00 2_@23.76,12.24","now":"a0 CH2 null: CH@0.00,0.00 2_@23.76,12.24"},
+{"name":"CC, C+ in the label, 36 px","before":"a0 CH2+ null: CH@0.00,0.00 2_@23.76,12.24 +^@37.80,-9.29","now":"a0 CH2+ {\"side\":\"start\",\"length\":1}: CH@-13.00,0.00 2_@39.71,12.24 +^@57.00,-9.29"},
+{"name":"C[NH3+], 36 px","before":"a0 NH3+ null: NH@0.00,0.00 3_@23.76,12.24 +^@37.80,-9.29","now":"a0 NH3+ {\"side\":\"start\",\"length\":1}: NH@-13.00,0.00 3_@39.71,12.24 +^@57.00,-9.29"}
+]}}
