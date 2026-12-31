@@ -36,9 +36,10 @@ export function isPluginWebHostName(host: string): boolean {
   return host !== "home.arpa" && !refusedHostSuffixes.some(suffix => host.endsWith(suffix));
 }
 
-/** `https://` and a host name that passes {@link isPluginWebHostName}, nothing after it. */
+/** `https://` and a host name that passes {@link isPluginWebHostName}, nothing after it: 253 characters in all. */
 export function isPluginWebOrigin(origin: string): boolean {
-  return origin.startsWith("https://") && isPluginWebHostName(origin.slice("https://".length));
+  return origin.length <= PluginWebLimits.hostChars && origin.startsWith("https://") &&
+    isPluginWebHostName(origin.slice("https://".length));
 }
 
 /** The part of a request path before its query, where a dot segment would climb out of the service's folders. */

@@ -25,6 +25,7 @@ import type {
   PreparedPluginUpdate
 } from "./pluginUpdates";
 import { createPluginRuntime, type DesktopPluginRuntime } from "./createPluginRuntime";
+import type { PluginWebAllowance, PluginWebEngine } from "../pluginWeb/pluginWebEngine";
 import { fakeNamingEngine, namingManifest } from "./structureNamingTestFixtures";
 import { OFFICIAL_PLUGIN_CATALOG, type OfficialPluginCatalogEntry } from "./pluginUpdates";
 import { applyEnabledPlugins, createWorkerRoutedOptions, type BundledPluginDescriptor } from "./registerBundledPlugins";
@@ -547,6 +548,36 @@ const networkPluginManifest: PluginManifest = {
   ...installedManifest,
   permissions: ["ui.menu", "network.fetch"]
 };
+
+const webPluginManifest: PluginManifest = {
+  ...installedManifest,
+  apiVersion: "^0.1.34",
+  permissions: ["ui.menu", "network.fetch"],
+  webAccess: {
+    services: [
+      { id: "main", label: "Example service", origin: "https://api.example.org" },
+      { id: "files", label: "Example files", origin: "https://files.example.org" }
+    ],
+    pages: ["pay.example.org"]
+  }
+};
+
+/** A runtime whose native web side lists `allowances` and takes them back as native does. */
+function webRuntime(allowances: PluginWebAllowance[]) {
+  let rows = [...allowances];
+  const engine = {
+    allowances: vi.fn(async () => rows),
+    disallow: vi.fn(async (pluginId: string, serviceId?: string) => {
+      rows = rows.filter(row => row.pluginId !== pluginId || (serviceId !== undefined && row.serviceId !== serviceId));
+    })
+  } as unknown as PluginWebEngine;
+  const runtime = createPluginRuntime({
+    getActiveDocument: () => undefined,
+    getSelection: () => ({ objectIds: [], molecules: [] }),
+    pluginWebEngine: engine
+  });
+  return { runtime, engine };
+}
 
 /** A catalog entry shaped like a real install, with a descriptor carrying real command handlers. */
 function installedEntry(
@@ -1702,7 +1733,7 @@ describe("PluginManagerDialog", () => {
     expect(document.querySelector(".plugin-manager-error")).toBeNull();
   });
 
-  it("identifies network.fetch as unavailable and refuses to install the package", async () => {
+  it("identifies network.fetch without webAccess as unavailable, says why, and refuses to install the package", async () => {
     const runtime = createRuntime();
     const onInstallPackage = vi.fn(async (_inspection: PluginPackageInspection) => {});
     applyEnabledPlugins(runtime, new Set(), descriptors);
@@ -1724,15 +1755,49 @@ describe("PluginManagerDialog", () => {
     expect(permission?.className).toContain("is-dangerous");
     expect(permission?.className).toContain("is-unavailable");
     expect(permission?.textContent).toContain("unavailable in this build");
-    expect(document.querySelector('[data-testid="plugin-package-unavailable"]')?.textContent).toContain(
-      "Cannot install this package"
+    expect(document.querySelector('[data-testid="plugin-package-unavailable"]')?.textContent).toBe(
+      `Cannot install this package. Plugin "${installedPluginId}" declares network.fetch without webAccess: ChemDraft grants ` +
+      "network.fetch only to a plugin that needs plugin API 0.1.34 or later and names the services it contacts in webAccess."
     );
+    expect(document.querySelector('[data-testid="plugin-web-hosts"]')).toBeNull();
 
     const install = document.querySelector<HTMLButtonElement>('[data-action="confirm-install-package"]')!;
     expect(install.disabled).toBe(true);
     expect(install.textContent).toBe("Cannot install");
     install.click();
     expect(onInstallPackage).not.toHaveBeenCalled();
+  });
+
+  it("names the hosts of webAccess beside network.fetch and installs a 0.1.34 package that declares them", async () => {
+    const runtime = createRuntime();
+    const onInstallPackage = vi.fn(async (_inspection: PluginPackageInspection) => {});
+    applyEnabledPlugins(runtime, new Set(), descriptors);
+    mount(
+      createElement(Harness, {
+        runtime,
+        onClose: vi.fn(),
+        onPluginsChanged: vi.fn(),
+        onPickPackage: vi.fn(async () => pickedPackage(webPluginManifest)),
+        onInstallPackage
+      })
+    );
+
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-action="add-plugin-package"]')!.click();
+    });
+
+    const permission = document.querySelector('[data-permission="network.fetch"]');
+    expect(permission?.className).toContain("is-dangerous");
+    expect(permission?.className).not.toContain("is-unavailable");
+    expect(permission?.textContent).toBe(
+      "network.fetch — contacts api.example.org, files.example.org; opens pages on pay.example.org"
+    );
+    expect(document.querySelector('[data-testid="plugin-package-unavailable"]')).toBeNull();
+
+    const install = document.querySelector<HTMLButtonElement>('[data-action="confirm-install-package"]')!;
+    expect(install.disabled).toBe(false);
+    await act(async () => install.click());
+    expect(onInstallPackage).toHaveBeenCalledOnce();
   });
 
   it("treats a cancelled picker as a no-op, not a failure", async () => {
@@ -1847,6 +1912,61 @@ describe("PluginManagerDialog", () => {
     await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith("claude", installedPluginId));
     await vi.waitFor(() => expect(document.querySelector('[data-testid="plugin-external-tool-access"]')).toBeNull());
     expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists each web allowance with its label and host, and takes one back through native", async () => {
+    const { runtime, engine } = webRuntime([
+      { pluginId: installedPluginId, serviceId: "main", label: "Example service", host: "api.example.org", origin: "https://api.example.org" },
+      { pluginId: installedPluginId, serviceId: "files", label: "Example files", host: "files.example.org", origin: "https://files.example.org" },
+      { pluginId: "org.example.other", serviceId: "main", label: "Other", host: "other.example.org", origin: "https://other.example.org" }
+    ]);
+    mount(createElement(Harness, {
+      runtime,
+      onClose: vi.fn(),
+      onPluginsChanged: vi.fn(),
+      installedPlugins: [installedEntry(webPluginManifest)]
+    }));
+
+    const rows = () => [...document.querySelectorAll(`[data-plugin-id="${installedPluginId}"] [data-testid="plugin-web-access"] p`)]
+      .map(row => row.textContent);
+    await vi.waitFor(() => expect(rows()).toEqual([
+      "Web access: Example service (api.example.org): allowed",
+      "Web access: Example files (files.example.org): allowed"
+    ]));
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(
+        `[data-action="revoke-web-access"][data-plugin-id="${installedPluginId}"][data-service="files"]`)!.click();
+    });
+    await vi.waitFor(() => expect(rows()).toEqual(["Web access: Example service (api.example.org): allowed"]));
+    expect(engine.disallow).toHaveBeenCalledExactlyOnceWith(installedPluginId, "files");
+    expect(document.querySelector(".plugin-manager-error")).toBeNull();
+  });
+
+  it("reports a web allowance that could not be taken back, the way the other permissions do", async () => {
+    const { runtime, engine } = webRuntime([
+      { pluginId: installedPluginId, serviceId: "main", label: "Example service", host: "api.example.org", origin: "https://api.example.org" }
+    ]);
+    vi.mocked(engine.disallow).mockRejectedValueOnce(Object.assign(
+      new Error("Permission is taken back until ChemDraft quits, but ChemDraft could not save that."), { code: "notReady" }));
+    mount(createElement(Harness, {
+      runtime, onClose: vi.fn(), onPluginsChanged: vi.fn(), installedPlugins: [installedEntry(webPluginManifest)]
+    }));
+    await vi.waitFor(() => expect(document.querySelector('[data-action="revoke-web-access"]')).not.toBeNull());
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-action="revoke-web-access"]')!.click();
+    });
+    await vi.waitFor(() => expect(document.querySelector(".plugin-manager-error")?.textContent).toContain(
+      "Could not take back web access: Permission is taken back until ChemDraft quits, but ChemDraft could not save that."));
+  });
+
+  it("shows no web access rows in a build without web access", async () => {
+    const runtime = createRuntime();
+    expect(runtime.web).toBeUndefined();
+    mount(createElement(Harness, {
+      runtime, onClose: vi.fn(), onPluginsChanged: vi.fn(), installedPlugins: [installedEntry(webPluginManifest)]
+    }));
+    await act(async () => {});
+    expect(document.querySelector('[data-testid="plugin-web-access"]')).toBeNull();
   });
 
   it.each(["today", "yesterday"])("shows the saved check time from %s without checking and explains daily automatic checks", async day => {

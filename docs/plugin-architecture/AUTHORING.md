@@ -1082,7 +1082,9 @@ the last two require 0.1.33. A plugin declaring 0.1.32 or older receives no `mod
 A plugin can send requests to web services it names in its manifest, after the user allowed them, and open
 pages in the user's browser. Declare `apiVersion: "^0.1.34"`, the permission `network.fetch` and `webAccess`; each
 needs the other, and a manifest declaring an earlier API may not carry `webAccess`. A plugin declaring 0.1.33 or
-older keeps what it had: no `context.web`, and no `overlays.readAttachment`.
+older keeps what it had: no `context.web`, and no `overlays.readAttachment`. ChemDraft installs a package declaring
+`network.fetch` only with `webAccess`, refuses one without it before installing anything, and names the hosts beside the
+permission in the install review.
 
 ```ts
 export const labManifest = parsePluginManifest({
@@ -1203,7 +1205,8 @@ poll or cancel a request you started earlier.
 **Asking the user.** The first `request` or `openPage` for a service asks the user, once per plugin and service, in
 ChemDraft's permission window; calls that arrive together share the question. The user can take the permission back in
 Plugin Manager, which stops the plugin's running requests to that service with `notAllowed` and deletes its saved sign-in.
-Uninstalling the plugin removes its permissions and sign-ins. `status`, `poll`, `cancel` and `signOut` never ask.
+Uninstalling the plugin removes its permissions and sign-ins, and an update that changes a service's origin asks again.
+`status`, `poll`, `cancel` and `signOut` never ask.
 
 ### Reading an attachment
 

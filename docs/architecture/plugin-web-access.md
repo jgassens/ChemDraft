@@ -101,3 +101,33 @@ The user is asked on the first `request` or `openPage` for a service (pages coun
 `status`, `poll`, `cancel` or `signOut`: one yes or no per plugin, install and origin, with calls that arrive together
 sharing one question. Plugin Manager lists each allowance with its label and host, and taking it back stops the plugin's
 running requests to that origin (`notAllowed`) and deletes the saved sign-in. Uninstalling removes allowances and sign-ins.
+
+## The desktop side in TypeScript
+
+`apps/desktop/src/pluginWeb/` joins the facade to native code. `TauriPluginWebEngine` makes the typed `plugin_web_*`
+calls and checks every answer against a schema; a refusal keeps its code and sentence, and anything unreadable becomes
+one plain sentence with `notReady`. `PluginWebController` implements `PluginHostWeb`:
+
+- It makes each request id itself (`crypto.randomUUID()`) and binds the request to the plugin and the registration's
+  owner, which belongs to one window. An answer to a start that does not name that id is cancelled.
+- It reads the plugin's services from `plugin_web_describe`, so the question shows only words native read from the
+  installed manifest. The `installId` it gets back, ending in `#` and a count, goes to `plugin_web_allow` unchanged; a
+  changed install refuses the question and a later call asks again.
+- It asks only during a plugin command, that is after the user did something in the plugin, in the permission dialog
+  programs use (`presentExternalToolInstall.ts`, text in `webConsent.ts`). Calls that arrive together share one question;
+  it is withdrawn when no call waits for it any more, or when the user takes the permission back meanwhile. At most two
+  calls per plugin wait for it (`busy`).
+- A request whose command ended before the id reached the plugin is cancelled (`plugin_web_cancel`); after two failed
+  cancels the owner is released. The owner is released (`plugin_web_owner_release`) when the plugin is unregistered,
+  when its worker ends, and when the window's page goes.
+- `overlays.readAttachment` reads from the same registry as `tools.run` files (`overlayAttachmentRegistry.ts`), with
+  the same checks and sentences.
+
+A plugin bundled with the app has no installed manifest, so native refuses its calls with `notAllowed` and one sentence
+saying it is not installed with web access.
+
+Plugin Manager shows one row per allowance, with its label and host, and Revoke calls `plugin_web_disallow`. The install
+review names the hosts beside `network.fetch`, and a package declaring `network.fetch` without `webAccess` is refused before
+anything is staged; one installed earlier stays listed so it can be removed. Uninstalling clears the plugin's allowances and
+sign-ins and reports a failure as for other permissions. An update keeps the install, and its allowances, only while it
+keeps `network.fetch`; native keys an allowance by origin, so an update that changes an origin asks again.

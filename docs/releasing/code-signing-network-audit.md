@@ -60,8 +60,10 @@ Evidence: `apps/desktop/src/plugins/pluginUpdates.ts:297–330`, `:412`, `:487`,
 The bundled mass-fragment plugin loads locally (`apps/desktop/src/plugins/registerBundledPlugins.ts:1`,
 `:80–84`); no external network call was found in `examples/plugins/mass-fragment-demo/src`.
 Installed plugin workers have `connect-src 'self'`
-(`apps/desktop/src-tauri/src/installed_plugins.rs:65–71`); desktop `network.fetch` is unavailable
-(`apps/desktop/src/plugins/createPluginRuntime.ts:166–170`). Plugin code/data/WASM load from local
+(`apps/desktop/src-tauri/src/installed_plugins.rs:65–71`); desktop `network.fetch` is granted only to a
+package that declares `webAccess` (API 0.1.34 or later), and reaches only the services that manifest names, through
+native code after the user allowed each one (`getUnavailableDesktopPluginPermissions` in
+`apps/desktop/src/plugins/createPluginRuntime.ts`; see [Plugin web access](../architecture/plugin-web-access.md)). Plugin code/data/WASM load from local
 app storage via `tauri://localhost` on macOS or `http://tauri.localhost` on Windows, not a remote
 server (`installed_plugins.rs:49–55`, `:74–85`).
 

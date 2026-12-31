@@ -304,6 +304,14 @@ export function usePluginRuntime(providers: PluginRuntimeProviders): PluginRunti
     documentTabId: () => providersRef.current.getActiveDocumentTab?.().id
   }), [runtime]);
   useEffect(() => {
+    // The window goes: its plugins' web requests end with it.
+    const web = runtime.web;
+    if (!web) return;
+    const release = () => web.releaseAll();
+    window.addEventListener("pagehide", release);
+    return () => { window.removeEventListener("pagehide", release); release(); };
+  }, [runtime]);
+  useEffect(() => {
     const unsubscribeHost = runtime.host.subscribe(bumpVersion);
     const unsubscribeRuntime = runtime.onDidChange(bumpVersion);
     const unsubscribePanels = runtime.panels.subscribe(bumpVersion);

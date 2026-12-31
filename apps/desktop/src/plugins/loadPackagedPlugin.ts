@@ -57,6 +57,8 @@ export interface LoadPackagedPluginOptions {
    * non-browser host (or a test) can supply an equivalent handle for the same entry URL.
    */
   createWorker?: (entryUrl: URL) => PluginWorkerHandle;
+  /** Called when the plugin's worker stops by itself. */
+  onWorkerEnded?: () => void;
 }
 
 export interface PackagedPluginDescriptor extends BundledPluginDescriptor {
@@ -153,7 +155,8 @@ export function loadPackagedPlugin(
     const bridge = new PluginWorkerBridge({
       pluginId: packaged.manifest.id,
       createWorker: () => createWorker(entryUrl),
-      hostApiVersion: options.hostApiVersion ?? PluginApiVersion
+      hostApiVersion: options.hostApiVersion ?? PluginApiVersion,
+      ...(options.onWorkerEnded ? { onWorkerEnded: options.onWorkerEnded } : {})
     });
     descriptor.bridge = bridge;
     descriptor.options = createWorkerRoutedOptions(packaged.manifest, bridge);

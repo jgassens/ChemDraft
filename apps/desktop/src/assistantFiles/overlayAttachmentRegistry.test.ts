@@ -54,6 +54,30 @@ describe("OverlayAttachmentRegistry", () => {
     } finally { text.byteSize = size; }
   });
 
+  it("reads one file as overlays.readAttachment returns it", async () => {
+    const { registry, ids } = await submitted();
+    expect(ids.map(id => registry.read("org.test.chat", id))).toEqual([
+      { kind: "image", name: "a.png", mediaType: "image/png", base64: "AAAA" },
+      { kind: "pdf", name: "b.pdf", base64: "BBBB" },
+      { kind: "text", name: "c.txt", text: "ccc" }
+    ]);
+  });
+
+  it("refuses a read with the sentences tools.run uses", async () => {
+    const { registry, store, ids } = await submitted();
+    const ended = { code: "invalidArgs", message: "An attached file is no longer part of a running request. Add it again and send a new request." };
+    expect(() => registry.read("org.test.other", ids[0]!)).toThrow(expect.objectContaining(ended));
+    expect(() => registry.read("org.test.chat", "not-an-id")).toThrow(expect.objectContaining(ended));
+    const text = files["c.txt"]!;
+    const size = text.byteSize;
+    try {
+      text.byteSize = 401 * 1024;
+      expect(() => registry.read("org.test.chat", ids[2]!)).toThrow(/c\.txt can't be added: the text in this request/);
+    } finally { text.byteSize = size; }
+    store.settle(ids, true);
+    expect(() => registry.read("org.test.chat", ids[0]!)).toThrow(expect.objectContaining(ended));
+  });
+
   it("has nothing for an overlay without attachments, and drops the files of a plugin that is gone", async () => {
     const { registered, registry, store } = await submitted();
     expect(registry.get("overlay.plain.main")).toBeUndefined();

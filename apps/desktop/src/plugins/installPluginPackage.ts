@@ -37,7 +37,7 @@ import {
 import type { PluginAppHandoffProvenance } from "@chemdraft/plugin-host";
 
 import {
-  getUnavailableDesktopPluginPermissions,
+  unavailableDesktopPermissionMessage,
   type DesktopPluginRuntime
 } from "./createPluginRuntime";
 import {
@@ -95,6 +95,7 @@ export const PluginInstallErrorCodes = {
   CatalogUnreadable: "PLUGIN_CATALOG_UNREADABLE",
   UninstallHandoffConsentClearFailed: "PLUGIN_UNINSTALL_HANDOFF_CONSENT_CLEAR_FAILED",
   UninstallExternalToolConsentClearFailed: "PLUGIN_UNINSTALL_EXTERNAL_TOOL_CONSENT_CLEAR_FAILED",
+  UninstallWebAccessClearFailed: "PLUGIN_UNINSTALL_WEB_ACCESS_CLEAR_FAILED",
   UninstallStorageDeleteFailed: "PLUGIN_UNINSTALL_STORAGE_DELETE_FAILED",
   Unsupported: "PLUGIN_INSTALL_UNSUPPORTED"
 } as const;
@@ -115,18 +116,21 @@ export function isCommittedUninstallError(error: unknown): error is PluginInstal
   return error instanceof PluginInstallError && (
     error.code === PluginInstallErrorCodes.UninstallStorageDeleteFailed ||
     error.code === PluginInstallErrorCodes.UninstallHandoffConsentClearFailed ||
-    error.code === PluginInstallErrorCodes.UninstallExternalToolConsentClearFailed
+    error.code === PluginInstallErrorCodes.UninstallExternalToolConsentClearFailed ||
+    error.code === PluginInstallErrorCodes.UninstallWebAccessClearFailed
   );
 }
 
 /**
- * Whether a package's saved permissions (app handoff, external tools) are bound to one install. The
- * install ID that carries that binding is shared by both: it is recorded as `handoffInstallId`. An
- * update that drops either permission takes a new ID, so a saved decision for the dropped one can
- * never apply again, whether or not deleting its rows succeeded.
+ * Whether a package's saved permissions (app handoff, external tools, web access) are bound to one install. The
+ * install ID that carries that binding is shared by all three: it is recorded as `handoffInstallId`. An
+ * update that drops any of them takes a new ID, so a saved decision for the dropped one can
+ * never apply again, whether or not deleting its rows succeeded. Web access is also bound to each service's
+ * origin, so an update that changes an origin asks again.
  */
 function bindsPermissionsToInstall(manifest: PluginManifest): boolean {
-  return manifest.permissions.includes("apps.handoff") || manifest.permissions.includes("assistant.run");
+  return manifest.permissions.includes("apps.handoff") || manifest.permissions.includes("assistant.run") ||
+    manifest.permissions.includes("network.fetch");
 }
 
 /**
@@ -525,11 +529,13 @@ async function updateInspectedPackage(options: UpdateInstalledPluginPackageOptio
     // assistant.run without native.execute: dropping either drops assistant.run.
     const dropsExternalTools = current.manifest.permissions.includes("assistant.run") &&
       !inspection.manifest.permissions.includes("assistant.run");
+    const dropsWeb = current.manifest.permissions.includes("network.fetch") &&
+      !inspection.manifest.permissions.includes("network.fetch");
     let handoffInstallId: string | undefined;
     if (bindsPermissionsToInstall(inspection.manifest)) {
       // Match the native fallback for records written before the install ID was introduced.
       handoffInstallId =
-        bindsPermissionsToInstall(current.manifest) && !dropsHandoff && !dropsExternalTools
+        bindsPermissionsToInstall(current.manifest) && !dropsHandoff && !dropsExternalTools && !dropsWeb
           ? persisted.handoffInstallId ?? `legacy:${persisted.installedAt}:${persisted.sourceChecksum}`
           : crypto.randomUUID();
     }
@@ -548,7 +554,8 @@ async function updateInspectedPackage(options: UpdateInstalledPluginPackageOptio
       record,
       origin: options.origin,
       hostApiVersion,
-      createWorker
+      createWorker,
+      runtime
     });
     await candidate.bridge.whenReady();
 
@@ -585,7 +592,7 @@ async function updateInspectedPackage(options: UpdateInstalledPluginPackageOptio
 
       // The new install ID already stops any leftover row from applying, so a failed clear is only
       // reported: the update stands, and the rows are deleted to keep the saved list tidy.
-      if (dropsHandoff || dropsExternalTools) {
+      if (dropsHandoff || dropsExternalTools || dropsWeb) {
         try {
           await runtime.appHandoffConsents?.clearPlugin(pluginId);
         } catch (clearFailure: unknown) {
@@ -604,6 +611,18 @@ async function updateInspectedPackage(options: UpdateInstalledPluginPackageOptio
             "installed-plugin-update-external-tool-consent-clear-failed",
             `Plugin "${pluginId}" updated to ${record.version} without external tools, but its saved ` +
               `external-tool choices could not be deleted: ${clearFailure instanceof Error ? clearFailure.message : String(clearFailure)}`
+          );
+        }
+      }
+
+      if (dropsWeb) {
+        try {
+          await runtime.web?.disallow(pluginId);
+        } catch (clearFailure: unknown) {
+          runtime.panels.reportDiagnostic(
+            "installed-plugin-update-web-access-clear-failed",
+            `Plugin "${pluginId}" updated to ${record.version} without web access, but its saved web permissions and ` +
+              `sign-ins could not be deleted: ${clearFailure instanceof Error ? clearFailure.message : String(clearFailure)}`
           );
         }
       }
@@ -734,8 +753,9 @@ function buildInstalledDescriptor(options: {
   origin?: string;
   hostApiVersion: string;
   createWorker?: (entryUrl: URL) => import("@chemdraft/plugin-api").PluginWorkerHandle;
+  runtime: Pick<DesktopPluginRuntime, "web">;
 }): PackagedPluginDescriptor {
-  const { manifest, hostApiVersion, createWorker } = options;
+  const { manifest, hostApiVersion, createWorker, runtime } = options;
   const origin = options.origin ?? defaultOrigin();
   if (!origin) {
     throw new PluginInstallError(
@@ -751,7 +771,7 @@ function buildInstalledDescriptor(options: {
       // governs the load is the package's own document, not a value this module could have edited.
       manifest: JSON.parse(JSON.stringify(toPackagedDocument(manifest, options)))
     },
-    { hostApiVersion, createWorker }
+    { hostApiVersion, createWorker, onWorkerEnded: () => runtime.web?.releasePlugin(manifest.id) }
   );
   descriptor.installedRecord = options.record;
   return descriptor;
@@ -856,12 +876,12 @@ export async function loadInstalledPlugins(options: {
     let manifest: PluginManifest | undefined;
     try {
       manifest = await readStagedManifest(fs, record);
-      const unavailablePermissions = getUnavailableDesktopPluginPermissions(manifest);
-      if (unavailablePermissions.length > 0) {
+      const unavailableMessage = unavailableDesktopPermissionMessage(manifest);
+      if (unavailableMessage) {
         // Keep an older install visible and uninstallable, but never spawn or register its worker. This
         // is the migration-safe form of fail-closed: the package is not silently orphaned on disk.
         installed.push({ record, manifest, descriptor: undefined });
-        failures.push({ record, message: unavailablePermissionMessage(manifest.id, unavailablePermissions) });
+        failures.push({ record, message: `${unavailableMessage} The package was not loaded.` });
         continue;
       }
       // The descriptor is always built — it is lazy, so this spawns no worker — and only the *enabled*
@@ -873,7 +893,8 @@ export async function loadInstalledPlugins(options: {
         record,
         origin: options.origin,
         hostApiVersion,
-        createWorker
+        createWorker,
+        runtime
       });
       if (!disabledIds.has(record.id)) {
         await descriptor.bridge.whenReady();
@@ -998,20 +1019,8 @@ export async function pruneOrphanedPluginPackages(
 }
 
 function assertInstallPermissionsAvailable(manifest: PluginManifest): void {
-  const unavailablePermissions = getUnavailableDesktopPluginPermissions(manifest);
-  if (unavailablePermissions.length === 0) return;
-  throw new PluginInstallError(
-    PluginInstallErrorCodes.Unsupported,
-    unavailablePermissionMessage(manifest.id, unavailablePermissions)
-  );
-}
-
-function unavailablePermissionMessage(pluginId: string, permissions: readonly string[]): string {
-  return (
-    `Plugin "${pluginId}" declares ${permissions.join(", ")}, but ${
-      permissions.length === 1 ? "that permission is" : "those permissions are"
-    } reserved and unavailable in this ChemDraft build. The package was not loaded.`
-  );
+  const message = unavailableDesktopPermissionMessage(manifest);
+  if (message) throw new PluginInstallError(PluginInstallErrorCodes.Unsupported, `${message} The package was not loaded.`);
 }
 
 /** An installed plugin in the manager's catalog, whether currently enabled or not. */
@@ -1200,13 +1209,21 @@ async function uninstallPluginLocked(options: UninstallPluginOptions): Promise<v
       `Plugin "${pluginId}" was uninstalled, but its app handoff consents could not be deleted: ${error instanceof Error ? error.message : String(error)}`
     );
   }
-  const consentCleanupError =
-    externalToolCleanupError && handoffCleanupError
-      ? new PluginInstallError(
-          externalToolCleanupError.code,
-          `${externalToolCleanupError.message} ${handoffCleanupError.message}`
-        )
-      : externalToolCleanupError ?? handoffCleanupError;
+  let webCleanupError: PluginInstallError | undefined;
+  try {
+    await runtime.web?.disallow(pluginId);
+  } catch (error) {
+    webCleanupError = new PluginInstallError(
+      PluginInstallErrorCodes.UninstallWebAccessClearFailed,
+      `Plugin "${pluginId}" was uninstalled, but its web permissions and sign-ins could not be deleted: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  const cleanupErrors = [externalToolCleanupError, handoffCleanupError, webCleanupError].filter(
+    (error): error is PluginInstallError => error !== undefined
+  );
+  const consentCleanupError = cleanupErrors.length > 1
+    ? new PluginInstallError(cleanupErrors[0]!.code, cleanupErrors.map((error) => error.message).join(" "))
+    : cleanupErrors[0];
   if (bundledOwner) {
     // The bundled copy is still the live plugin for this id; its setup receipt and settings are its own.
     if (consentCleanupError) throw consentCleanupError;

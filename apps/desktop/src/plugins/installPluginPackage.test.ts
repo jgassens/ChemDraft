@@ -30,6 +30,7 @@ import { INSTALL_CHANGED, INSTALL_CHANGED_MESSAGE, type ExternalToolStatus, type
 import { createZipFixture, sidecarFor, tamperByte } from "../testSupport/zipFixture";
 import { deferred } from "../testSupport/deferred";
 import { createPluginRuntime, type DesktopPluginRuntime } from "./createPluginRuntime";
+import type { PluginWebEngine } from "../pluginWeb/pluginWebEngine";
 import { INSTALLED_PLUGINS_RECORD_FILE } from "./installedPluginPaths";
 import {
   createInstalledPluginRecord,
@@ -156,6 +157,12 @@ class MemoryStagingFs implements PluginStagingFs {
     return [...this.files.keys()].filter((key) => key.startsWith(prefix)).sort();
   }
 }
+
+const webManifest = {
+  apiVersion: "^0.1.34",
+  permissions: ["ui.menu", "ui.panel", "network.fetch"],
+  webAccess: { services: [{ id: "main", label: "Example service", origin: "https://api.example.org" }], pages: ["pay.example.org"] }
+} satisfies Partial<PluginManifest>;
 
 function manifestDocument(overrides: Partial<PluginManifest> = {}): Record<string, unknown> {
   const manifest: PluginManifest = {
@@ -529,7 +536,7 @@ describe("installPluginPackage", () => {
     expect(registered?.manifest.permissions).toEqual(["ui.menu", "ui.panel"]);
   });
 
-  it("refuses network.fetch before staging or starting a worker", async () => {
+  it("refuses network.fetch without webAccess before staging or starting a worker, and says why", async () => {
     const fs = new MemoryStagingFs();
     const runtime = createRuntime();
     const zip = await createPackage({ manifest: manifestDocument({ permissions: ["ui.menu", "network.fetch"] }) });
@@ -547,7 +554,11 @@ describe("installPluginPackage", () => {
           return createFakeWorker().handle;
         }
       })
-    ).rejects.toMatchObject({ code: PluginInstallErrorCodes.Unsupported });
+    ).rejects.toMatchObject({
+      code: PluginInstallErrorCodes.Unsupported,
+      message: `Plugin "${PLUGIN_ID}" declares network.fetch without webAccess: ChemDraft grants network.fetch only to a plugin ` +
+        "that needs plugin API 0.1.34 or later and names the services it contacts in webAccess. The package was not loaded."
+    });
 
     expect(workerStarts).toBe(0);
     expect(fs.pathsUnder(`installed-plugins/${PLUGIN_ID}/`)).toEqual([]);
@@ -585,8 +596,18 @@ describe("installPluginPackage", () => {
     expect(workerStarts).toBe(0);
     expect(loaded.installed).toHaveLength(1);
     expect(loaded.installed[0]?.descriptor).toBeUndefined();
-    expect(loaded.failures[0]?.message).toMatch(/network\.fetch.*unavailable/i);
+    expect(loaded.failures[0]?.message).toMatch(/declares network\.fetch without webAccess: .*0\.1\.34.*The package was not loaded\.$/);
     expect(runtime.host.getPlugin(PLUGIN_ID)).toBeUndefined();
+  });
+
+  it("installs a package that names its services in webAccess and grants it network.fetch", async () => {
+    const zip = await createPackage({ manifest: manifestDocument(webManifest) });
+    const { runtime, result } = await installFixture({ zip });
+
+    expect(runtime.host.hasPermission(PLUGIN_ID, "network.fetch")).toBe(true);
+    expect(result.descriptor.manifest.webAccess).toEqual(webManifest.webAccess);
+    // Web access is bound to the install, as the programs' and app handoff permissions are.
+    expect(result.record.handoffInstallId).toEqual(expect.any(String));
   });
 
   // Criterion 4 (the real half): a package that passes inspection but cannot load must not half-install.
@@ -1222,6 +1243,70 @@ describe("external-tool consent across installs and updates", () => {
 
     await t.run();
     expect(t.consent).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("web access across updates and uninstall", () => {
+  function webRuntime() {
+    const engine = { disallow: vi.fn(async () => undefined) } as unknown as PluginWebEngine;
+    const runtime = createPluginRuntime({
+      getActiveDocument: () => undefined,
+      getSelection: () => ({ objectIds: [], molecules: [] }),
+      pluginWebEngine: engine
+    });
+    return { runtime, engine };
+  }
+  const update = async (runtime: DesktopPluginRuntime, fs: MemoryStagingFs, current: Awaited<ReturnType<typeof installPluginPackage>>,
+    version: string, overrides: Partial<PluginManifest>) => updateInstalledPluginPackage({
+    runtime, fs, current: installedCatalogEntry(current), disabled: false, origin: ORIGIN,
+    inspection: await updateInspection(version, overrides),
+    createWorker: () => createFakeWorker().handle
+  });
+
+  it("keeps the install for an update that keeps network.fetch, and clears allowances and sign-ins when one drops it", async () => {
+    const fs = new MemoryStagingFs();
+    const { runtime, engine } = webRuntime();
+    const { result } = await installFixture({ fs, runtime, zip: await createPackage({ manifest: manifestDocument(webManifest) }) });
+
+    // Native binds each allowance to the install and the origin: a changed origin is asked about again.
+    const moved = { ...webManifest, webAccess: { services: [{ ...webManifest.webAccess.services[0], origin: "https://api2.example.org" }], pages: [] } };
+    const kept = await update(runtime, fs, result, "2.1.0", moved);
+    expect(kept.record.handoffInstallId).toBe(result.record.handoffInstallId);
+    expect(engine.disallow).not.toHaveBeenCalled();
+
+    const dropped = await update(runtime, fs, kept, "2.2.0", { permissions: ["ui.menu", "ui.panel"] });
+    expect(dropped.record.handoffInstallId).toBeUndefined();
+    expect(engine.disallow).toHaveBeenCalledExactlyOnceWith(PLUGIN_ID, undefined);
+  });
+
+  it("clears allowances and sign-ins on uninstall, and reports a failed clear with its own code once the rest is done", async () => {
+    const fs = new MemoryStagingFs();
+    const { runtime, engine } = webRuntime();
+    const { result } = await installFixture({ fs, runtime, zip: await createPackage({ manifest: manifestDocument(webManifest) }) });
+    vi.mocked(engine.disallow).mockRejectedValueOnce(Object.assign(new Error("ChemDraft could not read or save the plugin permissions for web access."), { code: "notReady" }));
+
+    const failure = await uninstallPlugin({ runtime, fs, pluginId: PLUGIN_ID, descriptor: result.descriptor })
+      .then(() => undefined, (error: unknown) => error);
+
+    expect(failure).toMatchObject({
+      code: "PLUGIN_UNINSTALL_WEB_ACCESS_CLEAR_FAILED",
+      message: `Plugin "${PLUGIN_ID}" was uninstalled, but its web permissions and sign-ins could not be deleted: ` +
+        "ChemDraft could not read or save the plugin permissions for web access."
+    });
+    expect(isCommittedUninstallError(failure)).toBe(true);
+    expect(engine.disallow).toHaveBeenCalledExactlyOnceWith(PLUGIN_ID, undefined);
+    expect(runtime.host.getPlugin(PLUGIN_ID)).toBeUndefined();
+    expect(await loadInstalledPluginRecords(fs)).toEqual([]);
+
+    // Every failed clear is named in one report.
+    const second = await installFixture({ fs, runtime, zip: await createPackage({ manifest: manifestDocument(webManifest) }) });
+    vi.mocked(engine.disallow).mockRejectedValueOnce(new Error("web store"));
+    vi.spyOn(runtime.externalTools, "consentClearPlugin").mockRejectedValueOnce(new Error("tool store"));
+    const both = await uninstallPlugin({ runtime, fs, pluginId: PLUGIN_ID, descriptor: second.result.descriptor })
+      .then(() => undefined, (error: unknown) => error);
+    expect(both).toMatchObject({ code: "PLUGIN_UNINSTALL_EXTERNAL_TOOL_CONSENT_CLEAR_FAILED" });
+    expect((both as Error).message).toBe(`Plugin "${PLUGIN_ID}" was uninstalled, but its external-tool permissions could not be deleted: ` +
+      `tool store Plugin "${PLUGIN_ID}" was uninstalled, but its web permissions and sign-ins could not be deleted: web store`);
   });
 });
 
