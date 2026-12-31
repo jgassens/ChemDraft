@@ -91,16 +91,20 @@ export function noZincReason(atom: string, symbol: string, reason: string): stri
 }
 
 /**
- * Said for a drop that can't bond `atom` to `other` (named `N4`; `otherIsZinc`: said "the zinc"), when the reason is that
- * the atom has no hydrogen to give for an ordinary bond: the other tool is told. Another reason reads as any ring's.
+ * Said for a drop that can't make an ordinary bond between the zinc and `donor` (named `N4`), when the reason is that the
+ * donor has no hydrogen to give: the other tool is told, which bonds it as it is. Another reason reads as any ring's.
  */
-export function bondRefusal(reason: string, atom: string, other: string, otherIsZinc: boolean): string | undefined {
+export function bondRefusal(reason: string, donor: string): string | undefined {
   if (!/\bhas no hydrogen to give( up)?\b/.test(reason)) return undefined;
-  return `Can't bond ${atom} to ${otherIsZinc ? "the zinc" : other}: it has no hydrogen to give up. Use the Dative Bond tool.`;
+  return `Use the Dative Bond tool to join ${donor} to the zinc.`;
 }
+
+/** Said on a bond to the zinc that is ordinary, for the Bond tool: it neither raises it nor makes it dative. */
+export const ZINC_BOND_WORDS = "The bond to the zinc can be ordinary or dative. Use the Dative Bond tool to make it dative.";
 
 /** What an order key says of the bond it was pressed on (`C2-C3`). */
 export const orderWords = (bond: string, order: string) => ({
+  done: `${bond} is a ${order} bond now`,
   already: `${bond} is a ${order} bond already`,
   cant: `Can't make ${bond} a ${order} bond`
 });

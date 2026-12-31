@@ -867,7 +867,10 @@ export class LiveModel3d {
 
   /** The 3D editing try-out: what a key would act on here; none while the model is held by its own gesture. */
   editTarget(): LiveModel3dKeyTarget | undefined {
-    return this.disposed || this.gesture ? undefined : this.editor?.keyTarget?.();
+    if (this.disposed || !this.editor) return undefined;
+    // The model's own turn, move, resize or pull: what is under the pointer is moving, so a key reaches no part through the
+    // place it had, and none goes on to the page's selection (a Delete would take the drawing).
+    return this.gesture ? { kind: "held" } : this.editor.keyTarget?.();
   }
 
   /** The label box open on an atom of this model, if any. */
@@ -1049,7 +1052,7 @@ export class LiveModel3d {
     if (!this.disposed && this.editHeld !== undefined && this.editHeld === pointerId) {
       if (at && !lost) this.move(at);
       // The editor may have handed the press back as a turn on that last move: the turn ends here.
-      if (this.editHeld === undefined) return this.release(pointerId, lost);
+      if (this.editHeld === undefined) return this.release(pointerId, lost, at);
       this.editHeld = undefined;
       if (this.hold.holder === this) this.hold.holder = undefined;
       this.editor?.release(lost);
@@ -1061,6 +1064,12 @@ export class LiveModel3d {
     if (this.disposed || !gesture || gesture.pointerId !== pointerId) return false;
     this.gesture = undefined;
     if (this.hold.holder === this) this.hold.holder = undefined;
+    if (this.editor) {
+      // The pointer is where it was let go, not where the gesture began: a key acts on what is there now, or on nothing.
+      this.hover = at && !lost && at.pointerType !== "touch" ? at : undefined;
+      this.editor.hover(this.hover);
+      this.drawNow();
+    }
     if (gesture.kind === "pull") {
       if (!gesture.cancelled && gesture.grabbed && this.session) {
         this.session.release();

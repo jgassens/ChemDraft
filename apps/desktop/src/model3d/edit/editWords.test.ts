@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   asStatusSentence, bondClickWords, bondRefusal, CHANGED_NOTE, changedNote, DATIVE_CLICK, dativeClickWords, dativeWords, editStatus, elementWords,
-  GROWN_NOTE, noZincReason
+  GROWN_NOTE, noZincReason, orderWords, ZINC_BOND_WORDS
 } from "./editWords";
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import { NO_ROOM_ON_PAGE } from "./growCarbon";
@@ -95,14 +95,20 @@ describe("edit status words", () => {
   it("says why no zinc goes on an atom without naming it by number, and tells a donor without a hydrogen the other tool", () => {
     expect(`${dativeWords("C3", "").cantPut}: ${noZincReason("C3", "C", "C3 has no lone pair to give")}.`)
       .toBe("Can't put a zinc on C3: carbon has no lone pair to give.");
-    expect(bondRefusal("N4 has no hydrogen to give", "N4", "Zn5", true))
-      .toBe("Can't bond N4 to the zinc: it has no hydrogen to give up. Use the Dative Bond tool.");
-    expect(bondRefusal("N4 has no hydrogen to give up", "N4", "C2", false))
-      .toBe("Can't bond N4 to C2: it has no hydrogen to give up. Use the Dative Bond tool.");
+    // The words are the other tool's job to join the two, said whichever way the drop was made.
+    expect(bondRefusal("N4 has no hydrogen to give for an ordinary bond to the zinc; the Dative Bond tool bonds it as it is", "N4"))
+      .toBe("Use the Dative Bond tool to join N4 to the zinc.");
+    expect(bondRefusal("N4 has no hydrogen to give up", "N4")).toBe("Use the Dative Bond tool to join N4 to the zinc.");
     // Another reason reads as any ring's.
-    expect(bondRefusal("C1 has no free place for a bond", "C1", "C4", false)).toBeUndefined();
+    expect(bondRefusal("C1 has no free place for a bond", "C1")).toBeUndefined();
     expect(dativeClickWords({ status: "dative" }, "N4-Zn5")).toBe(DATIVE_CLICK);
     expect(dativeClickWords({ status: "same" }, "N4-Zn5")).toBe("N4-Zn5 is a dative bond already.");
     expect(dativeClickWords({ status: "refused", reason: "neither atom is a metal" }, "C1-C2")).toMatch(/^Can't make C1-C2 a dative bond/);
+  });
+
+  it("says what a key did to a bond in a sentence of its own, and what a click on a bond to the zinc leaves", () => {
+    expect(orderWords("C2-C3", "double").done).toBe("C2-C3 is a double bond now");
+    expect(orderWords("C2-C3", "double").already).toBe("C2-C3 is a double bond already");
+    expect(ZINC_BOND_WORDS).toBe("The bond to the zinc can be ordinary or dative. Use the Dative Bond tool to make it dative.");
   });
 });

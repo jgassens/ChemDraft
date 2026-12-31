@@ -1153,6 +1153,33 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
       expect(host.changeCalls).toHaveLength(0);
     });
 
+    it("holds every key while the model turns, and takes the next at the atom the pointer is let go on", async () => {
+      await mount(drawing(chain(3)));
+      await openWorkshop();
+      const before = digits();
+      const [a, b, c] = [atom(0), atom(1), atom(2)];
+      const from = { x: (a.x + c.x) / 2, y: (a.y + c.y) / 2 + 8 };
+      // The pointer rested on the middle atom, then a turn begins in empty space.
+      await point(b);
+      await point(from);
+      await act(async () => pointer("pointerdown", from));
+      await act(async () => { pointer("pointermove", { x: from.x + 30, y: from.y + 22 }); frames(); });
+      // No key reaches an atom, and none goes on to the page's selection: a Delete would take the drawing.
+      for (const key of ["Delete", "n"]) {
+        await press(key);
+        expect([key, status()]).toEqual([key, "Finish or cancel the current drag first"]);
+      }
+      expect(object().atoms).toHaveLength(3);
+      expect(host.changeCalls).toHaveLength(0);
+      // Let go on a drawn atom of the turned model, and the very next key is that atom's.
+      const there = atom(2);
+      await act(async () => { pointer("pointerup", there); frames(); });
+      await press("n");
+      await until(() => elements() === "CCN");
+      expect(status()).toBe("C3 is nitrogen now");
+      expect(before).not.toBe(digits());
+    });
+
     it("drops a key that waits at Esc", async () => {
       await mount(drawing(chain(3)));
       await openWorkshop();
