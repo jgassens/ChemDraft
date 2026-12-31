@@ -168,7 +168,7 @@ const stub = vi.hoisted(() => ({
     }
     const shape: EditShape = { drawn: shifted, hydrogens: Float64Array.from(places.flat()), hydrogenParents: parents };
     input.onStart?.({ molecule, shape });
-    const declared = { addedCarbons: [], addedBonds: [], testOrders: [[bond.id, order]], ...(dative ? { dativeBonds: [[bond.fromAtomId, bond.toAtomId]] } : {}) } as DeclaredChange;
+    const declared = { addedCarbons: [], addedBonds: [], ...(dative ? { changedBond: { id: bond.id, order: "dative", either: false, marksGone: [] } } : { testOrders: [[bond.id, order]] }) } as DeclaredChange;
     return { status: "set", molecule, order, shape, resting: true, settleOn: options.settleOn ?? false, times: {}, gone, declared };
   }
 }));
@@ -236,7 +236,7 @@ vi.mock("./closeRing", async original => {
     return stub.partner ? stub.partner(from, to, dative) : (actual.ringPartnerRefusal as (...args: unknown[]) => string | undefined)(molecule, shape, from, to);
   } };
 });
-vi.mock("./typedAtom", () => ({ typedAtom: (text: string) => stub.typedAtom(text) }));
+vi.mock("./typedAtom", async original => ({ ...await original<typeof import("./typedAtom")>(), typedAtom: (text: string) => stub.typedAtom(text) }));
 vi.mock("./growCarbon", async original => {
   const actual = await original<typeof import("./growCarbon")>();
   return { ...actual, growCarbon: (input: Parameters<typeof actual.growCarbon>[0]) => {
@@ -251,7 +251,8 @@ vi.mock("./growCarbon", async original => {
     return grow().then(result => {
       if (result.status !== "grown") return result;
       const start = made(result.molecule, result.shape, result.newAtomId);
-      return { ...result, ...start, ...(result.settled ? { settled: made(result.molecule, result.settled, result.newAtomId).shape } : {}) };
+      const declared: DeclaredChange = { ...result.declared, addedElement: element, ...(charge ? { addedCharge: charge } : {}), ...(dative ? { addedDative: true } : {}) };
+      return { ...result, ...start, declared, ...(result.settled ? { settled: made(result.molecule, result.settled, result.newAtomId).shape } : {}) };
     });
   }, dativeGrowthRefusal: (molecule: MoleculeObject, shape: EditShape, atomId: string) => stub.dativeRefusal(molecule, shape, atomId) };
 });
@@ -291,32 +292,8 @@ vi.mock("./setBondOrder", () => ({
 vi.mock("./declaredChange", async original => {
   const actual = await original<typeof import("./declaredChange")>();
   return { ...actual, declaredChange: (before: MoleculeObject, after: MoleculeObject, declared: DeclaredChange) => {
-    const { addedElement, changedElement, addedCharge, dativeBonds, ...rest } = declared as DeclaredChange & {
-      addedElement?: string; changedElement?: { id: string; element: string; charge?: number }; addedCharge?: number; dativeBonds?: [string, string][];
-    };
-    if (addedElement !== undefined || changedElement || addedCharge || dativeBonds) {
-      stub.declaredSeen.push(declared);
-      // The other half's fields, applied to the drawings before the real check of the rest.
-      const meant = {
-        ...before,
-        atoms: before.atoms.map(atom => atom.id === changedElement?.id
-          ? { ...atom, element: changedElement.element, ...(changedElement.charge === undefined ? {} : { formalCharge: changedElement.charge }) } : atom)
-      };
-      const dashed = (bond: MoleculeObject["bonds"][number]) => dativeBonds?.some(([a, b]) =>
-        (bond.fromAtomId === a && bond.toAtomId === b) || (bond.fromAtomId === b && bond.toAtomId === a));
-      // A dative bond gives no hydrogen: it is taken out of the new drawing, and a zinc is a carbon of the same bonds
-      // for the rest of the check, which the other half's check does with its own words.
-      const asCarbon = (atoms: MoleculeObject["atoms"]) => atoms.map(atom => dativeBonds && atom.element === "Zn" ? { ...atom, element: "C", formalCharge: 0 } : atom);
-      const carbons = {
-        ...after,
-        atoms: asCarbon(after.atoms).map(atom => rest.addedCarbons.includes(atom.id) && atom.element === addedElement
-          ? { ...atom, element: "C", ...(addedCharge ? { formalCharge: 0 } : {}) } : atom),
-        bonds: after.bonds.filter(bond => !(dashed(bond) && !before.bonds.some(old => old.id === bond.id)))
-      };
-      const meantBonds = { ...meant, atoms: asCarbon(meant.atoms), bonds: meant.bonds.map(bond => dashed(bond) ? { ...bond, display: { ...bond.display, bondStyle: "dashed" as const } } : bond) };
-      const left = { ...rest, addedBonds: rest.addedBonds.filter(([a, b]) => !dativeBonds?.some(([c, d]) => (a === c && b === d) || (a === d && b === c))) };
-      return actual.declaredChange(meantBonds, carbons, left);
-    }
+    const { addedElement, changedElement, addedCharge, addedDative } = declared;
+    if (addedElement !== undefined || changedElement || addedCharge || addedDative || declared.changedBond) stub.declaredSeen.push(declared);
     const orders = (declared as { testOrders?: [string, BondOrderValue][] }).testOrders;
     if (!orders) return actual.declaredChange(before, after, declared);
     stub.declaredSeen.push(declared);
@@ -4686,7 +4663,7 @@ describe("the Dative Bond tool on the model", () => {
         expect(steps(t)).toEqual([DATIVE]);
         expect(stub.closeCalls[0]).toMatchObject({ dative: true, hydrogens: [] });
         // The donor first, whichever way it was dragged.
-        expect(stub.declaredSeen.at(-1)).toMatchObject({ dativeBonds: [["a", "d"]] });
+        expect(stub.declaredSeen.at(-1)).toMatchObject({ addedDative: true, addedBonds: [["a", "d"]] });
         expect(stub.partnerCalls.every(call => call.dative === true)).toBe(true);
         expect(t.statuses.at(-1)).toBe("N1 holds the zinc with a dative bond now.");
         expect(t.w.molecule().bonds).toHaveLength(5);
