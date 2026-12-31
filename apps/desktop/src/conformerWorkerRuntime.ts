@@ -565,10 +565,7 @@ async function embedConformer(
     optimize: "auto",
     seed: request.options?.seed,
     embedCandidates: SPIN3D_EMBED_CANDIDATES,
-    ignoreInterfragInteractions: request.options?.ignoreInterfragInteractions,
-    // fallback:false is 3D Workshop's zinc request: no other engine to fall back to, and RDKit's
-    // ordinary start fails for small complexes such as Zn2+ with four ammonias.
-    ...(request.options?.fallback === false ? { retryRandomCoords: true } : {})
+    ignoreInterfragInteractions: request.options?.ignoreInterfragInteractions
   };
   if (engine === "rdkit-wasm") {
     return rdkitGenerate3DConformerProgressive(input, embedOptions);

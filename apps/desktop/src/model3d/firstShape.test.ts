@@ -14,7 +14,7 @@ import { serializeEngine3dMolfile } from "../engine3dSidecar";
 import { conformerWorkerEmbed, firstModel3dShape, type FirstModel3dShapeResult, type Model3dEmbed } from "./firstShape";
 import { fakeShape } from "./liveModelTestKit";
 import { buildModel3dRecordFromSession } from "./record";
-import { zincWithFourWaters } from "./zincTestKit";
+import { ZincDrawing, zincChlorideWithPyridines, zincWith, zincWithFourWaters } from "./zincTestKit";
 
 const LIMIT = { timeout: 120_000 };
 let placeHydrogens: Awaited<ReturnType<typeof directHydrogenPlacer>>;
@@ -192,6 +192,9 @@ describe("another start for a zinc complex", () => {
     });
     return { result, inputs, seeds: inputs.map(input => input.seed) };
   }
+  /** The molfile of `molecule` with its zinc atoms at `charge`, as the serializer writes it. */
+  const embedMolfileOf = (molecule: MoleculeObject, charge: number) =>
+    serializeEngine3dMolfile({ ...molecule, atoms: molecule.atoms.map(atom => atom.element === "Zn" ? { ...atom, formalCharge: charge } : atom) }, []);
   const fails = (reason: string): Start => () => failed(reason);
 
   it("takes the first start that can be used, asked for as any molecule's", async () => {
@@ -199,7 +202,72 @@ describe("another start for a zinc complex", () => {
     const { result, inputs } = await run(molecule, [good]);
     expect(result.status).toBe("ready");
     // Only RDKit may make it: the worker's OpenChemLib shape leaves out the bonds to zinc.
-    expect(inputs).toEqual([{ molfile: serializeEngine3dMolfile(molecule, []), originalAtomCount: 5, fallback: false }]);
+    expect(inputs).toEqual([{ molfile: embedMolfileOf(molecule, -2), originalAtomCount: 5, fallback: false }]);
+  });
+
+  it("writes zinc with charge -2 in the molfile it embeds, however it is drawn, and nothing else changes", async () => {
+    const charges = (molfile: string) => molfile.split("\n").filter(line => line.startsWith("M  CHG"));
+    // Drawn 2+ with dative bonds, and drawn 0 with two ordinary bonds beside dative ones.
+    const drawn = [zincWithFourWaters(), zincChlorideWithPyridines()];
+    for (const molecule of drawn) {
+      const before = structuredClone(molecule);
+      const { inputs } = await run(molecule, [good]);
+      expect(inputs[0]!.molfile).toBe(embedMolfileOf(molecule, -2));
+      expect(charges(inputs[0]!.molfile)).toEqual([expect.stringMatching(/^M {2}CHG {2}1 +1 +-2$/)]);
+      expect(molecule).toEqual(before);
+    }
+    // The other atoms keep their charges; the drawn one is not what is sent.
+    const ammonium = zincWith("N", 4);
+    ammonium.atoms[1] = { ...ammonium.atoms[1]!, formalCharge: 1 };
+    const { inputs } = await run(ammonium, [good]);
+    expect(charges(inputs[0]!.molfile)).toEqual(["M  CHG  2   1  -2   2   1"]);
+    expect(inputs[0]!.molfile).not.toBe(serializeEngine3dMolfile(ammonium, []));
+  });
+
+  /** Zn at (x, 100) with `n` ethylenediamine arms (N-C-C-N, both N dative) going up and down. */
+  function addChelates(d: ZincDrawing, zinc: number, x: number, n: number, charge = 2) {
+    d.atoms[zinc] = { ...d.atoms[zinc]!, formalCharge: charge };
+    for (let i = 0; i < n; i += 1) {
+      const y = i % 2 ? 160 : 40;
+      const [n1, c1, c2, n2] = [d.atom({ element: "N", x: x - 30, y }), d.atom({ element: "C", x: x - 15, y }), d.atom({ element: "C", x: x + 15, y }), d.atom({ element: "N", x: x + 30, y })];
+      d.bond(n1, c1), d.bond(c1, c2), d.bond(c2, n2), d.dative(n1, zinc), d.dative(n2, zinc);
+    }
+  }
+  const zincCharges = async (molecule: MoleculeObject) => {
+    const { inputs } = await run(molecule, [good]);
+    return inputs[0]!.molfile;
+  };
+
+  it("keeps the drawn charge on a zinc that a ligand chelates and writes -2 on one with separate ligands", async () => {
+    const chelate = new ZincDrawing();
+    addChelates(chelate, chelate.atom({ element: "Zn", x: 100, y: 100 }), 100, 2);
+    const chelated = chelate.molecule("chelate");
+    expect(await zincCharges(chelated)).toBe(serializeEngine3dMolfile(chelated, []));
+
+    const separate = zincWith("N", 4);
+    expect(await zincCharges(separate)).toBe(embedMolfileOf(separate, -2));
+
+    // One of each: the first zinc is chelated, the second has four ammonias and nothing joining them.
+    const both = new ZincDrawing();
+    addChelates(both, both.atom({ element: "Zn", x: 100, y: 100 }), 100, 2);
+    const second = both.atom({ element: "Zn", x: 300, y: 100, formalCharge: 2 });
+    for (const dx of [-45, -15, 15, 45]) both.dative(both.atom({ element: "N", x: 300 + dx, y: 100 }), second);
+    const mixed = both.molecule("mixed");
+    const sent = await zincCharges(mixed);
+    expect(sent).toBe(serializeEngine3dMolfile({ ...mixed, atoms: mixed.atoms.map(atom => atom.id === mixed.atoms[second]!.id ? { ...atom, formalCharge: -2 } : atom) }, []));
+    expect(sent.split("\n").filter(line => line.startsWith("M  CHG"))).toEqual([expect.stringMatching(/^M {2}CHG {2}2 +1 +2 +\d+ +-2$/)]);
+  });
+
+  it("does not count a path through zinc: two zincs sharing four oxygens, and nothing else, are both written at -2", async () => {
+    const d = new ZincDrawing();
+    const left = d.atom({ element: "Zn", x: 100, y: 100, formalCharge: 2 });
+    const right = d.atom({ element: "Zn", x: 160, y: 100, formalCharge: 2 });
+    for (const y of [40, 70, 130, 160]) {
+      const o = d.atom({ element: "O", x: 130, y, formalCharge: -1 });
+      d.dative(o, left), d.dative(o, right);
+    }
+    const molecule = d.molecule("zn-o4-zn");
+    expect(await zincCharges(molecule)).toBe(embedMolfileOf(molecule, -2));
   });
 
   it("goes on after an embed that fails and one that throws, from seeds not used yet", async () => {
