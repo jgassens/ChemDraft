@@ -46,6 +46,15 @@ describe("which molecules with a metal 3D Workshop models", () => {
     expect(refusal(molecule)).toBeUndefined();
   });
 
+  it("models a typed Ph on an ordinary bond to zinc(I) as the carbon it is attached through, at four partners", () => {
+    const molecule = zincWithThreeWatersAnd((d, zinc) => {
+      d.atoms[zinc]!.formalCharge = 1;
+      d.bond(zinc, d.atom({ element: "Ph", labelLiteral: true, x: 130, y: 100 }));
+    });
+    expect(refusal(molecule)).toBeUndefined();
+    expect(engineAtomKinds(molecule)[4]).toBe("C");
+  });
+
   /** The element the engine gets for atom `partner`: its line in the molfile it is sent, a placeholder standing in as it does. */
   const engineElement = (molecule: MoleculeObject, partner: number) =>
     molfileAtomSymbols(atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, [])).molfile)[partner];
@@ -127,9 +136,8 @@ describe("which molecules with a metal 3D Workshop models", () => {
       d.dative(a, zinc);
     }), "O5 and O2 are bonded to each other and both to Zn1, which isn't supported yet"],
     ["bromide", zincWith("Br", 4), "zinc bound to Br isn't supported yet"],
-    ["a typed Ph", zincWithThreeWatersAnd((d, zinc) => {
-      d.atoms[zinc]!.formalCharge = 1;
-      d.bond(zinc, d.atom({ element: "Ph", labelLiteral: true, x: 130, y: 100 }));
+    ["a typed Ph on a dative bond", zincWithThreeWatersAnd((d, zinc) => {
+      d.dative(d.atom({ element: "Ph", labelLiteral: true, x: 130, y: 100 }), zinc);
     }), "zinc bound to \"Ph\" isn't supported yet"],
     ["a placeholder R", zincWithThreeWatersAnd((d, zinc) => {
       d.atoms[zinc]!.formalCharge = 1;
@@ -218,11 +226,19 @@ describe("the note that the shape around zinc is an estimate", () => {
 });
 
 describe("a zinc being built", () => {
-  /** Zn with `count` ordinary bonds to methyls (carbon only by an ordinary bond, below four) and `waters` waters. */
+  /** Zn with `methyls` ordinary bonds to methyls and `waters` waters on dative bonds. */
   const built = (methyls: number, waters: number, charge = 2) => {
     const d = new ZincDrawing();
     const zinc = d.atom({ element: "Zn", x: 100, y: 100, formalCharge: charge });
     for (let i = 0; i < methyls; i += 1) d.bond(zinc, d.atom({ element: "C", x: 130, y: 70 + 30 * i }));
+    for (let i = 0; i < waters; i += 1) d.dative(d.atom({ element: "O", x: 70, y: 70 + 30 * i }), zinc);
+    return d.molecule();
+  };
+  /** Zn with `ordinary` chlorides on ordinary bonds and `waters` waters on dative ones: no carbon. */
+  const chlorinated = (ordinary: number, waters: number, charge: number) => {
+    const d = new ZincDrawing();
+    const zinc = d.atom({ element: "Zn", x: 100, y: 100, formalCharge: charge });
+    for (let i = 0; i < ordinary; i += 1) d.bond(zinc, d.atom({ element: "Cl", x: 130, y: 70 + 30 * i }));
     for (let i = 0; i < waters; i += 1) d.dative(d.atom({ element: "O", x: 70, y: 70 + 30 * i }), zinc);
     return d.molecule();
   };
@@ -234,22 +250,105 @@ describe("a zinc being built", () => {
     expect(zincShapeNote(molecule)).toBe(`The zinc has ${count} partner${count === 1 ? "" : "s"}. Its shape is only a rough guide until it has 4.`);
   });
 
-  it("holds a carbon by an ordinary bond below four partners, and at four or by a dative bond not", () => {
-    expect(zincComplexIssue(built(1, 2, 1))).toBeUndefined();
-    expect(zincComplexIssue(built(2, 1, 0))).toBeUndefined();
-    expect(zincComplexIssue(built(1, 3, 1))).toBe("zinc bound to C isn't supported yet");
-    const dative = zincWith("C", 2);
-    expect(zincComplexIssue(dative)).toBe("zinc bound to C isn't supported yet");
+  it.each([[1, 0], [1, 1], [1, 2], [1, 3], [1, 4], [1, 5], [2, 3], [3, 0]])(
+    "holds a carbon by an ordinary bond at any count: %i of them and %i waters", (methyls, waters) => {
+      const charge = 2 - methyls;
+      const molecule = built(methyls, waters, charge);
+      expect(zincComplexIssue(molecule)).toBeUndefined();
+      expect(model3dMetalRefusal(molecule, ["Zn"])).toBeUndefined();
+    });
+
+  it("refuses a carbon on a dative bond at any count, and more than six partners with a carbon", () => {
+    for (const count of [1, 2, 4, 6]) expect(zincComplexIssue(zincWith("C", count))).toBe("zinc bound to C isn't supported yet");
+    expect(zincComplexIssue(built(1, 6, 1))).toBe("Zn1 has 7 partners; zinc is modeled with 4 to 6");
   });
 
-  it("is never refused for a charge that does not fit its bonds, at any number of partners: the note names the label that fits", () => {
-    for (const [molecule, label] of [[zincWith("O", 4, { charge: 0 }), "Zn2+"], [built(1, 1, 2), "Zn+"], [built(2, 0, 2), "Zn"], [built(3, 0, 0), "Zn-"]] as const) {
-      expect(zincComplexIssue(molecule)).toBeUndefined();
-      expect(zincShapeNote(molecule)).toContain(`The zinc's charge doesn't fit its bonds: type ${label} on it.`);
+  it("counts a carbon in with the partners the other elements are measured with", () => {
+    const sulfurs = (count: number) => {
+      const d = new ZincDrawing();
+      const zinc = d.atom({ element: "Zn", x: 100, y: 100, formalCharge: 1 });
+      d.bond(zinc, d.atom({ element: "C", x: 130, y: 100 }));
+      for (let i = 0; i < count; i += 1) d.dative(d.atom({ element: "S", x: 70, y: 40 + 30 * i, formalCharge: -1 }), zinc);
+      return d.molecule();
+    };
+    expect(zincComplexIssue(sulfurs(3))).toBeUndefined();
+    expect(zincComplexIssue(sulfurs(4))).toBe("Zn1 has 5 partners, and zinc bound to S3 is modeled only with 4");
+    const chlorides = built(1, 0, 1);
+    const d = new ZincDrawing();
+    chlorides.atoms.forEach(atom => d.atom(atom));
+    chlorides.bonds.forEach(bond => d.bonds.push(bond));
+    for (let i = 0; i < 5; i += 1) d.dative(d.atom({ element: "Cl", x: 70, y: 40 + 30 * i }), 0);
+    expect(zincComplexIssue(d.molecule())).toBe("Zn1 has 6 partners, and zinc bound to Cl3 is modeled only with 4 or 5");
+  });
+
+  /** The sentence the charge gets: what `has` says of the zinc and its bonds, and what to do. */
+  const TOO_HIGH = "Make the bonds from neutral donors dative, or type";
+  it.each([
+    // [ordinary bonds, charge, the whole sentence]
+    [0, 1, "The zinc has charge +1 and 0 ordinary bonds; together they must make 2. Type Zn2+ on it."],
+    [0, 0, "The zinc has charge 0 and 0 ordinary bonds; together they must make 2. Type Zn2+ on it."],
+    [0, 3, "The zinc has charge +3 and 0 ordinary bonds; together they must make 2. Type Zn2+ on it. Until then some bonds may be too short."],
+    [1, 0, "The zinc has charge 0 and 1 ordinary bond; together they must make 2. Type Zn+ on it."],
+    [1, 2, `The zinc has charge +2 and 1 ordinary bond; together they must make 2. ${TOO_HIGH} Zn+ on it. Until then some bonds may be too short.`],
+    [2, -1, "The zinc has charge -1 and 2 ordinary bonds; together they must make 2. Type Zn on it."],
+    [2, 1, `The zinc has charge +1 and 2 ordinary bonds; together they must make 2. ${TOO_HIGH} Zn on it. Until then some bonds may be too short.`],
+    [2, 2, `The zinc has charge +2 and 2 ordinary bonds; together they must make 2. ${TOO_HIGH} Zn on it. Until then some bonds may be too short.`],
+    [3, -2, "The zinc has charge -2 and 3 ordinary bonds; together they must make 2. Type Zn- on it."],
+    [3, 0, `The zinc has charge 0 and 3 ordinary bonds; together they must make 2. ${TOO_HIGH} Zn- on it. Until then some bonds may be too short.`],
+    [4, -3, "The zinc has charge -3 and 4 ordinary bonds; together they must make 2. Type Zn2- on it."],
+    [4, 0, `The zinc has charge 0 and 4 ordinary bonds; together they must make 2. ${TOO_HIGH} Zn2- on it. Until then some bonds may be too short.`]
+  ])("says, of a zinc with %i ordinary bonds and charge %i, what fits", (ordinary, charge, sentence) => {
+    // Four partners with the waters, so that this is the only sentence.
+    const molecule = chlorinated(ordinary, 4 - ordinary, charge);
+    expect(zincComplexIssue(molecule)).toBeUndefined();
+    expect(zincShapeNote(molecule)).toBe(sentence);
+  });
+
+  it("never refuses for a charge that doesn't fit, with six partners either", () => {
+    const molecule = zincWith("O", 6, { charge: 1 });
+    expect(zincComplexIssue(molecule)).toBeUndefined();
+    expect(zincShapeNote(molecule)).toBe("The zinc has charge +1 and 0 ordinary bonds; together they must make 2. Type Zn2+ on it. " +
+      "The shape around zinc is an estimate: Zn1 has six partners.");
+  });
+
+  it("says nothing for a charge that fits, with 0 to 4 ordinary bonds", () => {
+    for (let ordinary = 0; ordinary <= 4; ordinary += 1) expect(zincShapeNote(chlorinated(ordinary, 4 - ordinary, 2 - ordinary))).toBeUndefined();
+  });
+
+  it("names each zinc whose charge doesn't fit, one too high and one too low, in place of \"The zinc\"", () => {
+    const d = new ZincDrawing();
+    const high = d.atom({ element: "Zn", x: 100, y: 100, formalCharge: 2 });
+    const low = d.atom({ element: "Zn", x: 300, y: 100, formalCharge: 0 });
+    for (const zinc of [high, low]) {
+      d.bond(zinc, d.atom({ element: "Cl", x: d.atoms[zinc]!.x, y: 70 }));
+      for (let i = 0; i < 3; i += 1) d.dative(d.atom({ element: "O", x: d.atoms[zinc]!.x - 30, y: 70 + 30 * i }), zinc);
     }
-    expect(zincShapeNote(built(1, 1, 1))).toBe("The zinc has 2 partners. Its shape is only a rough guide until it has 4.");
-    expect(zincShapeNote(zincWith("O", 6, { charge: 1 }))).toBe(
-      "The zinc's charge doesn't fit its bonds: type Zn2+ on it. The shape around zinc is an estimate: Zn1 has six partners.");
+    const molecule = d.molecule();
+    expect(zincComplexIssue(molecule)).toBeUndefined();
+    expect(zincShapeNote(molecule)).toBe(
+      `Zn1 has charge +2 and 1 ordinary bond; together they must make 2. ${TOO_HIGH} Zn+ on it. Until then some bonds may be too short. ` +
+      "Zn2 has charge 0 and 1 ordinary bond; together they must make 2. Type Zn+ on it.");
+  });
+
+  it("says a carbon isn't modeled yet at any count, instead of the sentence about four partners", () => {
+    const sentence = "The zinc is bonded to carbon, which isn't modeled yet. Its shape is only a rough guide.";
+    for (const waters of [0, 1, 2, 3, 4, 5]) expect(zincShapeNote(built(1, waters, 1)), `${waters} waters`).toBe(
+      waters === 5 ? `${sentence} The shape around zinc is an estimate: Zn1 has six partners.` : sentence);
+  });
+
+  it("says all that holds: a carbon, a charge that doesn't fit, and six partners", () => {
+    expect(zincShapeNote(built(1, 3, 2))).toBe("The zinc is bonded to carbon, which isn't modeled yet. Its shape is only a rough guide. " +
+      `The zinc has charge +2 and 1 ordinary bond; together they must make 2. ${TOO_HIGH} Zn+ on it. Until then some bonds may be too short.`);
+    expect(zincShapeNote(built(1, 5, 0))).toBe("The zinc is bonded to carbon, which isn't modeled yet. Its shape is only a rough guide. " +
+      "The zinc has charge 0 and 1 ordinary bond; together they must make 2. Type Zn+ on it. " +
+      "The shape around zinc is an estimate: Zn1 has six partners.");
+    // With several zincs: the carbon's one by its name.
+    const d = new ZincDrawing();
+    const first = d.atom({ element: "Zn", x: 100, y: 100, formalCharge: 1 });
+    d.bond(first, d.atom({ element: "C", x: 130, y: 100 }));
+    const second = d.atom({ element: "Zn", x: 300, y: 100, formalCharge: 2 });
+    for (let i = 0; i < 4; i += 1) d.dative(d.atom({ element: "O", x: 270, y: 40 + 30 * i }), second);
+    expect(zincShapeNote(d.molecule())).toBe("Zn1 is bonded to carbon, which isn't modeled yet. Its shape is only a rough guide.");
   });
 
   it("refuses still what was refused below four: another kind of partner, one without its hydrogen, bonds between partners", () => {

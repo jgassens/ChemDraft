@@ -10,7 +10,7 @@
  * tool on a donor puts a new zinc there (`dative`), held by an arrow from the donor, which keeps its hydrogens: the zinc
  * stands where the donor's lone pair points. What a zinc may hold is asked of the zinc rules, of the drawing after it.
  */
-import { isMetalSymbol, nativeDrawingStyleFromObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, isMetalSymbol, nativeDrawingStyleFromObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
 import { nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
 import { assertDrawnHydrogenCounts, atomPullStandIns, drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { bounded, DeadlinePassed } from "../../atomPull/engineLink";
@@ -182,6 +182,49 @@ export function defaultGrowPlace(molecule: MoleculeObject, shape: EditShape, ato
   return places.reduce((best, h) => score(h) > score(best) + 1e-9 ? h : best);
 }
 
+/** Under this angle from a partner, a direction at a metal is no free place for another. */
+const METAL_GAP = Math.PI / 4;
+/** In pixels: two places at a metal this close in freedom are equally free. */
+const EQUALLY_FREE = 1;
+
+/**
+ * The places tried first for a new atom on a metal, before the drawing's own (the zigzag's 120 degrees would put it near
+ * the partners it has): straight opposite its one partner; then, of two to four partners, the free places at right angles
+ * to the first, the freest first and of two equally free the one further from the rest of the molecule; from the fifth
+ * partner on, the middle of the widest gap, and the others by their width. None for any other atom, or a metal alone.
+ */
+function metalDirections(molecule: MoleculeObject, atom: MoleculeObject["atoms"][number], length: number): PagePoint[] {
+  if (!isMetalSymbol(atom.element)) return [];
+  const byId = new Map(molecule.atoms.map(a => [a.id, a]));
+  const angles = chemicalBonds(molecule.bonds).flatMap(bond => {
+    const other = bond.fromAtomId === atom.id ? byId.get(bond.toAtomId) : bond.toAtomId === atom.id ? byId.get(bond.fromAtomId) : undefined;
+    return other ? [Math.atan2(other.y - atom.y, other.x - atom.x)] : [];
+  });
+  if (!angles.length) return [];
+  const rest = molecule.atoms.filter(a => a.id !== atom.id);
+  const middle = { x: rest.reduce((sum, a) => sum + a.x, 0) / (rest.length || 1), y: rest.reduce((sum, a) => sum + a.y, 0) / (rest.length || 1) };
+  const turn = (angle: number): PagePoint => ({ x: Math.cos(angle), y: Math.sin(angle) });
+  const apart = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  const spot = (angle: number): PagePoint => ({ x: atom.x + Math.cos(angle) * length, y: atom.y + Math.sin(angle) * length });
+  const far = (angle: number) => Math.hypot(spot(angle).x - middle.x, spot(angle).y - middle.y);
+  // Freest first, in pixels of room; of two equally free, the one further from the rest of the molecule.
+  const byFreedom = (places: { angle: number; freedom: number }[]) => places
+    .sort((a, b) => Math.abs(a.freedom - b.freedom) > EQUALLY_FREE ? b.freedom - a.freedom : far(b.angle) - far(a.angle))
+    .map(place => turn(place.angle));
+  if (angles.length >= 4) {
+    const sorted = [...angles].sort((a, b) => a - b);
+    return byFreedom(sorted.map((angle, i) => {
+      const gap = (sorted[(i + 1) % sorted.length]! - angle + 2 * Math.PI) % (2 * Math.PI) || 2 * Math.PI;
+      return { angle: angle + gap / 2, freedom: gap * length };
+    }));
+  }
+  // At right angles to the first partner; the opposite one, where it is the only partner, comes first of all.
+  const rights = (angles.length === 1 ? [1, 3] : [1, 2, 3]).map(k => angles[0]! + (k * Math.PI) / 2)
+    .filter(angle => angles.every(partner => apart(angle, partner) >= METAL_GAP));
+  const places = byFreedom(rights.map(angle => ({ angle, freedom: -crowding(molecule, atom, spot(angle), length) })));
+  return angles.length === 1 ? [turn(angles[0]! + Math.PI), ...places] : places;
+}
+
 const FLAT_MARGIN = 10_000;
 /** Every 15 degrees: the other places, when the drawing's own directions are taken. */
 const AROUND = Array.from({ length: 24 }, (_, k) => ({ x: Math.cos((k * Math.PI) / 12), y: Math.sin((k * Math.PI) / 12) }));
@@ -218,7 +261,9 @@ export function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Pa
   const size = 4 * FLAT_MARGIN;
   const preview = previewNativeMoleculeBondGrowth(shifted, { x: atom.x + FLAT_MARGIN, y: atom.y + FLAT_MARGIN }, size, size, atomId);
   const length = nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx;
-  const own = preview?.candidateDirections ?? [];
+  const theirs = preview?.candidateDirections ?? [];
+  const metal = metalDirections(molecule, atom, length);
+  const own = metal.length ? [...metal, ...theirs] : theirs;
   const place = (d: PagePoint, k: number) => ({ x: atom.x + d.x * length * k, y: atom.y + d.y * length * k });
   const free = own.filter(d => flatFree(molecule, atom, place(d, 1), length));
   const crowdFirst = (directions: PagePoint[], k: number) => directions

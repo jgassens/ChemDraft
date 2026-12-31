@@ -179,11 +179,12 @@ describe("what is refused at the zinc, and said beforehand", () => {
   it("asks the zinc rules, of the drawing with the new carbon, what the zinc and its partners may hold", () => {
     const grown = (molecule: MoleculeObject, i: number) => zincEditProblem(molecule, sketchGrowth(molecule, molecule.atoms[i]!.id, "C").molecule);
     const two = twoZincCore();
-    expect(grown(two, two.atoms.findIndex(atom => atom.element === "Zn"))).toBe("zinc bound to C isn't supported yet");
+    // A carbon on a zinc with four partners: it takes the bond, the key and the Dative Bond tool come after.
+    expect(grown(two, two.atoms.findIndex(atom => atom.element === "Zn"))).toBeUndefined();
     // A pyridine's nitrogen has no lone pair left for a carbon; a plain ammonia's becomes a methylamine's.
     expect(grown(two, 9)).toBe("N10 has no lone pair to give");
     expect(grown(two, 15)).toBeUndefined();
-    // A zinc being built may hold a carbon.
+    // A zinc being built may hold a carbon too.
     const waters = zincWith("O", 2);
     expect(grown(waters, waters.atoms.findIndex(atom => atom.element === "Zn"))).toBeUndefined();
   });

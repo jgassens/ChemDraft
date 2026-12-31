@@ -16,11 +16,19 @@ import { withoutZincDativeBonds } from "../zinc";
 export type Referred = (atoms: ReadonlySet<string>, bonds: ReadonlySet<string>, moved?: boolean) => boolean;
 
 /**
- * The atoms on each side of `bond`, the smaller side first; undefined for a bond in a ring. A ring that only a dative bond
- * to zinc closes is none: that bond stays on its atoms, drawn across.
+ * The atoms on each side of `bond`, the smaller side first; undefined for a bond in a ring. Worked out on the whole
+ * drawing, so that a zinc a ligand holds by one donor turns with it. Only where a ring goes through the bond is it
+ * worked out again without the dative bonds to zinc: a ring only they close is none, and those bonds stay on their
+ * atoms, drawn across.
  */
 function sidesOf(drawn: MoleculeObject, bond: MoleculeBond): [Set<string>, Set<string>] | undefined {
-  const molecule = withoutZincDativeBonds(drawn);
+  const whole = sidesIn(drawn, bond);
+  if (whole) return whole;
+  const bare = withoutZincDativeBonds(drawn);
+  return bare === drawn ? undefined : sidesIn(bare, bond);
+}
+
+function sidesIn(molecule: MoleculeObject, bond: MoleculeBond): [Set<string>, Set<string>] | undefined {
   const smaller = doubleBondReflectionEnd(molecule, bond);
   if (!smaller) return undefined;
   // The other side: all that hangs on the other end, not the molecule's other pieces.

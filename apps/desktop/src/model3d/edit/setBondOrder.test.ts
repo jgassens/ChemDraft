@@ -10,9 +10,12 @@ import { engineMolecule, whole, type EditShape, type EditTools } from "./editEng
 import { coneHydrogens, coneShape, drawn, fakeTools } from "./editTestKit";
 import { at, atomClasses, dihedral, dist, dot, editGraph, sub, unit } from "./geometry";
 import { ledgerChange, rowsEnded, sides } from "./ledger";
+import { zincDativeBonds } from "../zinc";
+import { ZincDrawing } from "../zincTestKit";
 import { mirroredOver } from "./mirror";
 import { mirrorProblem, nextBondOrder, READING_LIMIT_MS, setBondOrder, type SetBondOrderInput } from "./setBondOrder";
 import { openPlaces, shownSide, squaredRuns, staggered } from "./setBondOrderShape";
+import { zincHexanediamine } from "./zincLigandKit";
 
 type Atoms = Parameters<typeof drawn>[0];
 type Bonds = Parameters<typeof drawn>[1];
@@ -234,6 +237,53 @@ describe("the mirrored drawing", () => {
     expect(mirroredOver(before, bondId(before, 1), () => true)).toMatchObject({ reason: expect.stringMatching(/left behind/) });
     const group = { ...before, superatoms: [{ label: "X", atomIds: [before.atoms[6]!.id], attachmentPoints: [] }] } as unknown as MoleculeObject;
     expect((mirroredOver(group, bondId(before, 1)) as MoleculeObject).atoms[6]).toEqual(before.atoms[6]);
+  });
+
+  describe("a zinc complex", () => {
+    /** Heptylamine on Zn(2+) by its nitrogen alone (N1 to C8, the chain a zigzag), with three waters. */
+    const heptylamine = () => {
+      const d = new ZincDrawing();
+      const chain = ["N", "C", "C", "C", "C", "C", "C", "C"].map((element, i) => d.atom({ element, x: 26 * i, y: i % 2 ? 85 : 100 }));
+      chain.slice(1).forEach((atom, i) => d.bond(chain[i]!, atom));
+      const zinc = d.atom({ element: "Zn", x: -10, y: 135, formalCharge: 2 });
+      d.dative(chain[0]!, zinc);
+      for (const [x, y] of [[-40, 150], [-30, 108], [12, 150]]) d.dative(d.atom({ element: "O", x: x!, y: y! }), zinc);
+      return d.molecule("zinc-heptylamine");
+    };
+    const datives = (molecule: MoleculeObject) => zincDativeBonds(molecule).map(({ donorAtomId, zincAtomId }) => {
+      const [a, b] = [donorAtomId, zincAtomId].map(id => molecule.atoms.find(atom => atom.id === id)!);
+      return Math.hypot(a!.x - b!.x, a!.y - b!.y);
+    });
+
+    it("turns with its ligand where one donor holds it: every dative bond keeps its length, whichever side moves", () => {
+      const before = heptylamine();
+      const over = bondId(before, 2);
+      const far = new Set(before.atoms.slice(4, 8).map(atom => atom.id));
+      // The smaller side is the chain's far end; with that held, the donor's side moves, the zinc and its waters with it.
+      for (const referred of [undefined, (atoms: ReadonlySet<string>) => [...atoms].some(id => far.has(id))]) {
+        const after = mirroredOver(before, over, referred) as MoleculeObject;
+        expect(after.atoms, "a drawing, not a reason").toBeDefined();
+        datives(after).forEach((length, i) => expect(length).toBeCloseTo(datives(before)[i]!, 8));
+        expect(after.atoms.filter((atom, i) => atom.x !== before.atoms[i]!.x || atom.y !== before.atoms[i]!.y).length).toBeGreaterThan(0);
+        expect(mirrorProblem(before, { molecule: after, over: [over] })).toBeUndefined();
+      }
+      const turned = mirroredOver(before, over, atoms => [...atoms].some(id => far.has(id))) as MoleculeObject;
+      expect(turned.atoms.slice(8).map((atom, i) => atom.x !== before.atoms[8 + i]!.x || atom.y !== before.atoms[8 + i]!.y)).toEqual([true, true, true, true]);
+      expect(turned.atoms.slice(4, 8)).toEqual(before.atoms.slice(4, 8));
+    });
+
+    it("leaves the zinc on its atoms where it closes a ring with the bond, drawn across", () => {
+      const before = zincHexanediamine();
+      const zinc = before.atoms.findIndex(atom => atom.element === "Zn");
+      const chain = before.bonds.filter(bond => bond.display?.bondStyle !== "dashed");
+      expect(chain.length).toBeGreaterThan(3);
+      for (const { id } of chain) {
+        const after = mirroredOver(before, id) as MoleculeObject;
+        expect(after.atoms, id).toBeDefined();
+        expect(after.atoms[zinc]).toEqual(before.atoms[zinc]);
+        expect(mirrorProblem(before, { molecule: after, over: [id] }), id).toBeUndefined();
+      }
+    });
   });
 
   it("mirrorProblem finds an atom, a charge, a mark, a bond or a hydrogen changed besides, and the wrong bond", () => {

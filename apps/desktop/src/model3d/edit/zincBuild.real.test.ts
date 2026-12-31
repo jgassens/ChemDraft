@@ -8,16 +8,18 @@ import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { zincDativeBonds, zincShapeNote } from "../zinc";
+import { ZincDrawing } from "../zincTestKit";
 import { changeElement, type AtomChange } from "./changeElement";
 import { closeRing, givingHydrogens } from "./closeRing";
 import { drawingStereo } from "./drawingStereo";
-import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
+import { NO_SINGLE_ATOM_SHAPE, engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, workshopModel } from "./editTestKit";
 import { dist, soundShape } from "./geometry";
 import { growCarbon } from "./growCarbon";
 import { setBondOrder } from "./setBondOrder";
 import { typedAtom } from "./typedAtom";
 import { zincBondRange } from "./zincEdit";
+import { zincModel } from "./zincEditKit";
 
 vi.mock("../../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
 
@@ -69,7 +71,8 @@ function sound({ molecule, shape }: Model, step: string) {
   molecule.atoms.forEach((atom, zinc) => {
     if (atom.element !== "Zn") return;
     const partners = partnersOf(molecule, zinc);
-    for (const partner of partners) {
+    // Measured lengths are the engine's from four partners on; a zinc being built has plain UFF's, noted as a rough guide.
+    for (const partner of partners.length < 4 ? [] : partners) {
       const [least, most] = zincBondRange("Zn", molecule.atoms[partner]!.element)!;
       const length = dist(full, zinc, partner);
       expect(length, `${step}: Zn${zinc + 1}–${molecule.atoms[partner]!.element}${partner + 1}`).toBeGreaterThanOrEqual(least);
@@ -132,7 +135,7 @@ describe("a zinc built on the model", () => {
     now = await ordered(now, n, carbon, "dative");
     expect(zincDativeBonds(now.molecule)).toEqual([{ donorAtomId: now.molecule.atoms[n]!.id, zincAtomId: now.molecule.atoms[carbon]!.id }]);
     expect(hydrogensOn(now, n)).toBe(1);
-    expect(zincShapeNote(now.molecule)).toContain("type Zn2+ on it");
+    expect(zincShapeNote(now.molecule)).toContain("Type Zn2+ on it");
   }, LIMIT);
 
   it("b: one Dative Bond tool click on a pyridine nitrogen puts a zinc there, 2+", async () => {
@@ -258,9 +261,36 @@ describe("a zinc built on the model", () => {
     now = await dropped(now, zinc, n7, true);
     expect(partnersOf(now.molecule, zinc)).toEqual([n1, n4, n7, oxygen].sort((p, q) => p - q));
     expect(zincShapeNote(now.molecule) ?? "").not.toContain("partners");
-    // A carbon on a finished zinc is chemistry the model can't hold yet.
-    const carbon = await growCarbon({ ...now, atomId: now.molecule.atoms[zinc]!.id, tools, settle: true, timeLimitMs: SLOW });
-    expect(carbon).toEqual({ status: "refused", reason: "zinc bound to C isn't supported yet" });
+    // A carbon on a finished zinc takes the bond too, and is said to be rough.
+    now = await grown(now, zinc);
+    expect(partnersOf(now.molecule, zinc)).toHaveLength(5);
+    expect(zincShapeNote(now.molecule)).toContain("The zinc is bonded to carbon, which isn't modeled yet.");
+  }, LIMIT);
+
+  it("h: a fourth partner by click, key and dative bond: zinc with N, N and a water, partners kept at each step", async () => {
+    let now = await workshopModel(tools, rdkit, "NCCN");
+    const [n1, n4] = nitrogens(now.molecule) as [number, number];
+    now = await grown(now, n1, { element: "Zn", dative: true });
+    const zinc = zincOf(now.molecule);
+    now = await dropped(now, n4, zinc, true);
+    now = await grown(now, zinc);
+    const water = now.molecule.atoms.length - 1;
+    now = await typed(now, water, "O");
+    now = await ordered(now, water, zinc, "dative");
+    const three = partnersOf(now.molecule, zinc);
+    expect(three).toEqual([n1, n4, water].sort((p, q) => p - q));
+    // The Bond tool's click on a zinc with three partners: the carbon is taken.
+    now = await grown(now, zinc);
+    const carbon = now.molecule.atoms.length - 1;
+    expect(partnersOf(now.molecule, zinc)).toEqual([...three, carbon]);
+    expect(zincShapeNote(now.molecule)).toContain("The zinc is bonded to carbon, which isn't modeled yet.");
+    now = await typed(now, carbon, "O");
+    expect(partnersOf(now.molecule, zinc)).toEqual([...three, carbon]);
+    now = await ordered(now, carbon, zinc, "dative");
+    expect(partnersOf(now.molecule, zinc)).toEqual([...three, carbon]);
+    expect(zincDativeBonds(now.molecule)).toHaveLength(4);
+    expect(hydrogensOn(now, carbon)).toBe(2);
+    expect(zincShapeNote(now.molecule) ?? "").not.toContain("carbon");
   }, LIMIT);
 
   // TODO(edit3d-zinc): a fifth and sixth partner by a drop. From a settled four-partner zinc the engine holds the
@@ -282,7 +312,7 @@ describe("a zinc built on the model", () => {
     const zinc = now.molecule.atoms.length - 1;
     now = await typed(now, zinc, { element: "Zn", typed: true });
     now = await ordered(now, n, zinc, "dative");
-    expect(zincShapeNote(now.molecule)).toContain("type Zn2+ on it");
+    expect(zincShapeNote(now.molecule)).toContain("Type Zn2+ on it");
     now = await typed(now, zinc, { element: "Zn", typed: true, charge: 2 });
     expect(now.molecule.atoms[zinc]!.formalCharge).toBe(2);
     expect(zincShapeNote(now.molecule)).not.toContain("charge");
@@ -300,6 +330,27 @@ describe("a zinc built on the model", () => {
     ethanol = await typed(ethanol, o, { element: "Zn", typed: true });
     expect(ethanol.molecule.atoms[o]!.element).toBe("Zn");
     expect(hydrogensOn(ethanol, o)).toBe(0);
-    expect(zincShapeNote(ethanol.molecule)).toContain("The zinc has 1 partner");
+    // Its one partner is a carbon: that is said, and the charge it doesn't fit with its one ordinary bond.
+    expect(zincShapeNote(ethanol.molecule)).toBe("The zinc is bonded to carbon, which isn't modeled yet. Its shape is only a rough guide. " +
+      "The zinc has charge 0 and 1 ordinary bond; together they must make 2. Type Zn+ on it.");
+  }, LIMIT);
+
+  it("i: a zinc that is the only atom of its drawing has no 3D shape, said before the engine is asked; a lone water or methane opens", async () => {
+    let asked = 0;
+    const counted: EditTools = { ...tools, transport: () => { asked += 1; return tools.transport!(); } };
+    for (const charge of [2, 0]) {
+      const d = new ZincDrawing();
+      d.atom({ element: "Zn", x: 100, y: 100, formalCharge: charge });
+      await expect(zincModel(counted, d.molecule()), `Zn charge ${charge}`).rejects.toThrow(NO_SINGLE_ATOM_SHAPE);
+    }
+    expect(NO_SINGLE_ATOM_SHAPE).toBe("There is no 3D shape for a single atom.");
+    expect(asked).toBe(0);
+    for (const element of ["O", "C"]) {
+      const d = new ZincDrawing();
+      d.atom({ element, x: 100, y: 100 });
+      const lone = await zincModel(counted, d.molecule());
+      expect(lone.shape.hydrogens.length, element).toBeGreaterThan(0);
+    }
+    expect(asked).toBeGreaterThan(0);
   }, LIMIT);
 });
