@@ -129,6 +129,24 @@ export const split = (full: Float64Array, drawnCount: number, hydrogenParents: r
   ({ drawn: full.slice(0, drawnCount * 3), hydrogens: full.slice(drawnCount * 3), hydrogenParents });
 
 const NOT_SETTLED: readonly Engine3DOptimizeStopReason[] = ["refused", "failed", "unavailable", "atom-held"];
+
+/** The engine's sentence for a step it refused at a center of five or six ligands (engine3d_session.cpp, `addArrangement`). */
+const ARRANGEMENT_HELD = "Rejected UFF step because it would change which ligands lie opposite each other.";
+
+/** UFF stopped without settling (`stopReason`), with the engine's sentence why. The message is the one it always was. */
+export class NotSettled extends Error {
+  constructor(readonly stopReason: Engine3DOptimizeStopReason, readonly warning?: string) {
+    super(`UFF did not settle (${stopReason}${warning ? `: ${warning}` : ""})`);
+  }
+}
+
+/**
+ * Whether `error` (an `engineShape` failure) is the engine's refusal to settle a center of five or six ligands: it keeps
+ * the arrangement the center starts with, which ligands lie opposite each other, and a start that is no trigonal
+ * bipyramid can't settle from there. An overfull carbon or N+ with five neighbors does this; the edit keeps the shape it has.
+ */
+export const cannotSettle = (error: unknown): boolean => error instanceof NotSettled && error.warning === ARRANGEMENT_HELD;
+
 const UNDONE_IN_A_ROW = 6;
 
 /** `steps`: the settle steps the engine answered (none: it never answered one). */
@@ -222,7 +240,7 @@ async function engineSession(
       if (step.coords && Number.isFinite(energy)) frame?.(current);
       if (result.settled) {
         if (!Number.isFinite(energy)) throw new Error("UFF's energy of the settled shape is not finite");
-        if (NOT_SETTLED.includes(result.stopReason!)) throw new Error(`UFF did not settle (${result.stopReason}${result.warning ? `: ${result.warning}` : ""})`);
+        if (NOT_SETTLED.includes(result.stopReason!)) throw new NotSettled(result.stopReason!, result.warning);
         return { resting: result.stopReason !== "iteration-limit", shape: current, energy, stopReason: result.stopReason, openMs, settleMs: performance.now() - started - openMs, steps };
       }
       // An undone step: the engine is back where it was; fewer iterations next, as the pull's own settle does.

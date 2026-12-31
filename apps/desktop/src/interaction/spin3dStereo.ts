@@ -213,7 +213,9 @@ export class Spin3dStereoReference {
   /** Beside an omitted contact: the R-group label of each atom RDKit reads as a dummy, and of the contact's own, by atom id. */
   private readonly numbered: ReadonlyMap<string, string>;
 
-  constructor(private readonly rdkit: RdkitMinimalModule, readonly source: MoleculeObject) {
+  /** `named`: the drawing whose labels the messages give its atoms, when `source` stands in for it (the same atoms in
+   * the same order, some written as RDKit reads them: `withReadableValences`); `source` itself by default. */
+  constructor(private readonly rdkit: RdkitMinimalModule, readonly source: MoleculeObject, private readonly named = source) {
     const overfilledRefusal = overfilledSpelledLabelFlattenRefusal(source);
     if (overfilledRefusal) throw new Error(overfilledRefusal);
     // Written from the atoms, never read from `source.structure`: a document saved by 1.2.4 holds a
@@ -388,7 +390,7 @@ export class Spin3dStereoReference {
       }
       inspect?.(readGraph(mol));
       const atomIndex = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
-      const atomLabel = (i: number) => `${this.source.atoms[i]?.element ?? molecule.atoms[i].element}${i + 1}`;
+      const atomLabel = (i: number) => `${this.named.atoms[i]?.element ?? molecule.atoms[i].element}${i + 1}`;
       const key = (a: number, b: number) => `${Math.min(a, b)}:${Math.max(a, b)}`;
       const graphBonds = new Map(graph.bonds.map(bond => [key(...bond.atoms), bond]));
       const neighbors = graph.atoms.map((): number[] => []);
