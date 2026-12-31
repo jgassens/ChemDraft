@@ -37,7 +37,7 @@ type Model = { molecule: MoleculeObject; shape: EditShape };
 type Joined = Extract<JoinModelsResult, { status: "joined" }>;
 
 const SMILES = {
-  ethanol: "CCO", benzene: "c1ccccc1", ethane: "CC", water: "O", propene: "C=CC",
+  ethanol: "CCO", propane: "CCC", benzene: "c1ccccc1", ethane: "CC", water: "O", propene: "C=CC",
   ibuprofen: "CC(C)Cc1ccc(cc1)C(C)C(=O)O",
   cholesterol: "C[C@H](CCCC(C)C)[C@H]1CC[C@@H]2[C@@]1(CC[C@H]3[C@H]2CC=C4[C@@]3(CC[C@@H](C4)O)C)C",
   alanineEster: "COC(=O)[C@@H](C)N", butene: "C/C=C/C", halo: "CC[C@@](F)(Cl)Br", biaryl: "Cc1cccc(C)c1-c1c(C)cccc1",
@@ -45,7 +45,7 @@ const SMILES = {
   chain: "C=CC=CC=CC=CN", ring: "NC1CCCC1",
   quaternary: "CC(C)(C)C", pyridine: "c1ccncc1", fluoro: "CF"
 } as const;
-type Name = keyof typeof SMILES | "zinc";
+type Name = keyof typeof SMILES | "zinc" | "joined";
 
 /** Zn(2+) with two waters on it. */
 function zincWithWaters(): MoleculeObject {
@@ -124,7 +124,28 @@ async function join(heldName: Name, otherName: Name, from: number, to: number, o
   const after = documentWithModelsJoined(before, held.molecule, other.molecule, joined, result.pair);
   expect(modelsJoinedProblem(before, after, held.molecule, other.molecule, result)).toBeUndefined();
   expect(soundShape(engineMolecule(result.molecule, result.shape.hydrogenParents).graph, whole(result.shape))).toBeUndefined();
+  expectBent(result, held, other, from, to);
   return { held, other, result, before, after, joined };
+}
+
+/**
+ * The stored drawing after a join, at both joined atoms: an atom that had one bond makes 120 degrees with it, an atom
+ * with more has no two bonds in line (an end atom of a triple bond would be 180, which no join here uses).
+ */
+function expectBent(result: Joined, held: ModelSide, other: OtherModel, from: number, to: number) {
+  const ids = [held.molecule.atoms[from]!.id, result.pair.atomIdMap.get(other.molecule.atoms[to]!.id)!];
+  const byId = new Map(result.molecule.atoms.map(atom => [atom.id, atom]));
+  for (const id of ids) {
+    const atom = byId.get(id)!;
+    const rays = result.molecule.bonds.flatMap(bond => bond.fromAtomId === id || bond.toAtomId === id ? [byId.get(bond.fromAtomId === id ? bond.toAtomId : bond.fromAtomId)!] : [])
+      .map(next => Math.atan2(next.y - atom.y, next.x - atom.x));
+    const angles = rays.flatMap((ray, i) => rays.slice(i + 1).map(next => {
+      const turn = Math.abs(ray - next) * 180 / Math.PI % 360;
+      return turn > 180 ? 360 - turn : turn;
+    }));
+    if (rays.length === 2) expect(angles[0], `atom ${id}`).toBeCloseTo(120, 0);
+    else for (const angle of angles) expect(angle, `atom ${id}`).toBeLessThan(170);
+  }
 }
 
 const rows = ({ molecule, shape }: Model) => sides(engineMolecule(molecule, shape.hydrogenParents).graph, whole(shape));
@@ -161,6 +182,21 @@ describe("joining two models: the product", () => {
       for (const bond of result.molecule.bonds) {
         const [p, q] = [at.get(bond.fromAtomId)!, at.get(bond.toAtomId)!];
         expect(Math.hypot(p.x - q.x, p.y - q.y) / length).toBeCloseTo(1, 1);
+      }
+    }
+  });
+
+  it.skipIf(!TURNS)(turning("bonds propane's end carbon to benzene both ways round, and a second propane twice onto the end of the new chain: every joined chain atom at 120 degrees"), LIMIT, async () => {
+    for (const [heldName, otherName] of [["propane", "benzene"], ["benzene", "propane"]] as const) {
+      // The join checks the stored drawing at both joined atoms (`expectBent`); then a propane from its own model on the chain's end.
+      let { result } = await join(heldName, otherName, 0, 0);
+      for (let round = 0; round < 2; round++) {
+        models.joined = { molecule: result.molecule, shape: result.shape };
+        const ends = result.molecule.atoms.flatMap((atom, i) => atom.element === "C" && result.molecule.bonds.filter(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id).length === 1 ? [i] : []);
+        expect(ends).toHaveLength(1);
+        const atomsBefore = result.molecule.atoms.length;
+        ({ result } = await join("propane", "joined", 0, ends[0]!));
+        expect(result.molecule.atoms).toHaveLength(atomsBefore + 3);
       }
     }
   });
