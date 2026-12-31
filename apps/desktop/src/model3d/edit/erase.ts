@@ -23,7 +23,6 @@ import { ledgerChange, sides } from "./ledger";
 import { mirroredOver, type Referred } from "./mirror";
 import { graphPieces, pieceApart, piecesOf, translatedPiece } from "./pieces";
 import { filledShape, inLine, openPlaces, planeBeyond, shownSide, type OrderStart } from "./setBondOrderShape";
-import { surelyCenter } from "./setBondOrderGroups";
 import { zincChange } from "./zincEdit";
 
 /** `litAtomId`: of a bond, the end nearer the pointer, which goes when both ends are end atoms (methanol). */
@@ -273,21 +272,26 @@ async function erasedDrawing(run: TimedEdit, input: EraseInput, plan: Extract<Er
 
   const marked: { id: string; style: "wedge" | "hashed" }[] = [];
   for (const center of original.centers) {
-    if (reading.centers.has(center) || !surelyCenter(after, center)) continue;
+    if (!after.atoms.some(atom => atom.id === center) || reading.centers.has(center)) continue;
     const candidates = after.bonds.filter(bond => bond.fromAtomId === center && !bond.display?.bondStyle);
-    let found = false;
-    for (const bond of candidates) for (const style of ["wedge", "hashed"] as const) {
-      const tried = { ...after, bonds: after.bonds.map(each => each.id === bond.id ? { ...each, display: { ...each.display, bondStyle: style } } : each) };
-      const read = await run.read(tried);
-      if (!read.centers.has(center) || read.check(start.drawn) !== undefined) continue;
-      after = tried;
-      reading = read;
-      marked.push({ id: bond.id, style });
-      found = true;
-      break;
+    let found = false, remains = false;
+    for (const bond of candidates) {
+      for (const style of ["wedge", "hashed"] as const) {
+        const tried = { ...after, bonds: after.bonds.map(each => each.id === bond.id ? { ...each, display: { ...each.display, bondStyle: style } } : each) };
+        const read = await run.read(tried);
+        remains ||= read.centers.has(center);
+        if (!read.centers.has(center) || read.check(start.drawn) !== undefined) continue;
+        after = tried;
+        reading = read;
+        marked.push({ id: bond.id, style });
+        found = true;
+        break;
+      }
+      if (found) break;
     }
-    if (found) break;
-    if (!found) return refused("the drawing could not keep the stereocenter stated after the erase");
+    // RDKit may find that the erased neighbor ended the center; its old statement is gone with the declared erased bond.
+    const noPlace = !candidates.length && after.bonds.some(bond => [bond.fromAtomId, bond.toAtomId].includes(center));
+    if (!found && (remains || noPlace)) return refused("the drawing could not keep the stereocenter stated after the erase");
   }
 
   const could = original.possibleDoubles?.() ?? original.doubles;
@@ -374,13 +378,14 @@ export async function erase(input: EraseInput): Promise<EraseResult> {
     const made = await erasedStart(run, input, deletedDrawing(molecule, input.target)!, plan.bonds);
     if ("status" in made) return made;
     let start = made;
-    // New hydrogens left by a cut would point at each other: move the smaller piece away before any engine session.
+    // New hydrogens left by a cut would point at each other: move the smallest piece this cut made before any engine session.
     const n = start.oldDrawn.length;
+    const touchedAtoms = new Set(molecule.bonds.filter(bond => plan.bonds.includes(bond.id)).flatMap(bond => [bond.fromAtomId, bond.toAtomId])
+      .map(id => start.oldDrawn.indexOf(molecule.atoms.findIndex(atom => atom.id === id))).filter(i => i >= 0));
     let full: Float64Array = Float64Array.from([...start.drawn, ...start.hydrogens.flat()]);
     let after = engineMolecule(deletedDrawing(molecule, input.target)!, start.parents);
     if (plan.cuts) {
-      const pieces = graphPieces(after.graph);
-      const moving = pieces.at(-1)!;
+      const moving = graphPieces(after.graph).filter(piece => piece.some(i => touchedAtoms.has(i))).at(-1)!;
       const oldBond = molecule.bonds.find(bond => plan.bonds.includes(bond.id) && !plan.atoms.includes(bond.fromAtomId) && !plan.atoms.includes(bond.toAtomId));
       let away: Vec3 = [1, 0, 0];
       if (oldBond) {
@@ -389,9 +394,9 @@ export async function erase(input: EraseInput): Promise<EraseResult> {
         const direction = unit(sub(at(full, b), at(full, a)));
         away = moving.includes(a) ? direction : [-direction[0], -direction[1], -direction[2]];
       }
-      full = pieceApart(after.graph, full, moving, away);
       // The contact clearance is in addition to the old bond's length, not merely a van der Waals gap.
       full = translatedPiece(full, moving, add([0, 0, 0], away, 1.5));
+      full = pieceApart(after.graph, full, moving, away);
       start = { ...start, drawn: full.slice(0, 3 * n), hydrogens: Array.from({ length: start.parents.length }, (_, h) => at(full, n + h)) };
     }
     const drawing = await erasedDrawing(run, input, plan, start, original);
@@ -417,9 +422,10 @@ export async function erase(input: EraseInput): Promise<EraseResult> {
     run.timer.lap("checks");
     run.taken = true;
     const pieces = graphPieces(after.graph);
+    const settling = pieces.filter(piece => piece.some(i => touchedAtoms.has(i)));
     let kept: Float64Array = full, shown: Float64Array | undefined, resting = true, clean = true;
     let note: GrowNote | undefined;
-    for (const [k, piece] of pieces.entries()) {
+    for (const [k, piece] of settling.entries()) {
       const next = await settleAndKeep({
         tools, after, plain: k === 0 ? full : kept, time: run.time, settle: input.settle === true, timer: run.timer,
         right: coords => usableShape(after.graph, coords) && !wrong(coords),
@@ -428,7 +434,7 @@ export async function erase(input: EraseInput): Promise<EraseResult> {
           shown = begin;
           input.onStart?.({ molecule: drawing.molecule, shape: split(begin, n, start.parents) });
         },
-        piece: pieces[k]![0]
+        piece: piece[0]
       });
       if (!next) return refused("the edit was canceled");
       kept = next.keep;

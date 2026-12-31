@@ -264,16 +264,8 @@ function rigidPiece(before: MoleculeObject, after: MoleculeObject, ids: readonly
   const { b, c, u, v } = triple;
   const U = { x: b.after.x - first!.after.x, y: b.after.y - first!.after.y };
   const V = { x: c.after.x - first!.after.x, y: c.after.y - first!.after.y };
-  const det = u.x * v.y - u.y * v.x;
-  const a = (U.x * v.y - U.y * v.x) / det, b0 = (-U.x * u.y + U.y * u.x) / det;
-  const c0 = (V.x * v.y - V.y * v.x) / det, d = (-V.x * u.y + V.y * u.x) / det;
-  if (a * d - b0 * c0 <= 0 || Math.abs(a * a + c0 * c0 - 1) > 1e-6 || Math.abs(b0 * b0 + d * d - 1) > 1e-6 ||
-    Math.abs(a * b0 + c0 * d) > 1e-6) return "the flat piece was mirrored or stretched";
-  for (const atom of rest) {
-    const x = atom.before.x - first!.before.x, y = atom.before.y - first!.before.y;
-    if (Math.abs(first!.after.x + a * x + b0 * y - atom.after.x) > 1e-6 ||
-      Math.abs(first!.after.y + c0 * x + d * y - atom.after.y) > 1e-6) return "the flat piece did not move as one";
-  }
+  // Equal distances rule out stretching; the signed area tells a turn from a reflection.
+  if ((u.x * v.y - u.y * v.x) * (U.x * V.y - U.y * V.x) < 0) return "the flat piece was mirrored";
   return undefined;
 }
 

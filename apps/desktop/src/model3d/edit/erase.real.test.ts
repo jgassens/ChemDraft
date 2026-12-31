@@ -120,8 +120,25 @@ describe("erase atoms and bonds", () => {
   it("lets the whole zinc go with its dative bonds", LIMIT, async () => {
     const now = await zincModel(tools, zincImine());
     const zinc = now.molecule.atoms.find(atom => atom.element === "Zn")!;
-    const dative = now.molecule.bonds.find(bond => [bond.fromAtomId, bond.toAtomId].includes(zinc.id))!;
-    expect(erasePlan(now.molecule, now.shape, { bondId: dative.id })).toMatchObject({ status: "refused", reason: expect.stringContaining("partners") });
+    const dative = now.molecule.bonds.find(bond => {
+      if (![bond.fromAtomId, bond.toAtomId].includes(zinc.id)) return false;
+      const donor = bond.fromAtomId === zinc.id ? bond.toAtomId : bond.fromAtomId;
+      const index = now.molecule.atoms.findIndex(atom => atom.id === donor);
+      return now.shape.hydrogenParents.some(parent => parent === index);
+    })!;
+    const donorId = dative.fromAtomId === zinc.id ? dative.toAtomId : dative.fromAtomId;
+    const donor = now.molecule.atoms.findIndex(atom => atom.id === donorId);
+    const hydrogens = now.shape.hydrogenParents.filter(parent => parent === donor).length;
+    expect(hydrogens).toBeGreaterThan(0);
+    expect(now.molecule.bonds.filter(bond => [bond.fromAtomId, bond.toAtomId].includes(zinc.id))).toHaveLength(4);
+    expect(erasePlan(now.molecule, now.shape, { bondId: dative.id })).toMatchObject({ status: "erases", bonds: [dative.id] });
+    const bondResult = await erase({ ...now, target: { bondId: dative.id }, tools, settle: true, timeLimitMs: SLOW });
+    if (bondResult.status !== "erased") throw new Error(bondResult.reason);
+    expect(bondResult.molecule.bonds.some(bond => bond.id === dative.id)).toBe(false);
+    expect(bondResult.molecule.bonds.filter(bond => [bond.fromAtomId, bond.toAtomId].includes(zinc.id))).toHaveLength(3);
+    expect(drawnHydrogenCounts(bondResult.molecule)[donor]).toBe(hydrogens);
+    expect(declaredChange(now.molecule, bondResult.molecule, bondResult.declared)).toBeUndefined();
+    agrees({ molecule: bondResult.molecule, shape: bondResult.settled! });
     const result = await erase({ ...now, target: { atomId: zinc.id }, tools, settle: true, timeLimitMs: SLOW });
     if (result.status !== "erased") throw new Error(result.reason);
     expect(result.molecule.atoms.some(atom => atom.element === "Zn")).toBe(false);
