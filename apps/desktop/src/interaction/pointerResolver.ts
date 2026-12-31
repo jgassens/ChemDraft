@@ -20,7 +20,7 @@ import {
   nativePointOnDrawnBondInk, nativePointOnDrawnBondLine
 } from "@chemdraft/layout-engine";
 import {
-  nativeAtomHitRadiusPx, nativeBondKeepsBareMiddleAt, nativeLabelPressTarget, nativeMoleculeAsPainted
+  nativeAtomHitRadiusPx, nativeBondKeepsBareMiddleAt, nativeBondLineCoveredNearest, nativeLabelPressTarget, nativeMoleculeAsPainted
 } from "../documentWorkflow";
 import { findDocumentObject, isNativeMoleculeGraph } from "../documentWindow/documentLookup";
 import { nativeMoleculeRingSelectionFromPointerTarget } from "../documentWindow/selection/nativeSelectionParts";
@@ -42,8 +42,8 @@ export type PointerToolFamily = "select" | "lasso" | "directEdit" | "eraser";
  * - `sign`: a charge sign or a moved hydrogen beyond its atom's circle, where the label rule does not answer (a rotated
  *   molecule).
  * - `bond`: a bond within the hit radius (on bare paper, where its own line is drawn, or at its kept middle). The painted stub of
- *   a short bond to a large label, which a bare corner's round target covers, is the bond's from the stub's middle on
- *   (`stubBesideBareAtom`). A hydrogen bond also has the points of its own drawn line that lie inside an
+ *   a short bond to a large label, which a bare corner's round target covers, is the bond's from the stub's middle up to the
+ *   label's box (`stubBesideBareAtom`). A hydrogen bond also has the points of its own drawn line that lie inside an
  *   atom's circle: its line starts at the labels, so the circles would take much of what shows of it.
  * - `ring`: a ring's interior, offered only while the ring inspector is open.
  * - `mark-grab`: the empty part of an electron mark's grab area. Any part nearer than the mark's centre wins over it.
@@ -166,8 +166,7 @@ function pointerCandidates(
   // that shows, so a bond within the hit radius of the line but off it must not light or take the press. The middle of a
   // bond between two labelled atoms is the bond's even where no ink is, but only as far as the line there is bare:
   // not where a label's box covers it (`nativeBondKeepsBareMiddleAt`), which no selection tool takes.
-  const hit = onDash ?? stub?.bond ?? (stub?.label ? undefined : deliveredToBarePage(element) && !onDrawnLine(document, point, geometric) &&
-    !(geometric?.kind === "bond" && nativeBondKeepsBareMiddleAt(page, geometric, point)) ? undefined : geometric);
+  const hit = onDash ?? stub?.bond ?? (stub?.label ? undefined : withBlankPaperBondRule(document, point, element, geometric));
 
   // On a mark's grab area a part counts only when it is nearer than the mark; a label's letters always do.
   const markDistance = grabArea && owner
@@ -195,6 +194,51 @@ function pointerCandidates(
   return candidates;
 }
 
+/**
+ * The bond rule of blank paper, which the selection tools apply above and the drawing tools (bond, chain, ring, charge
+ * and mark, atom, electron-pushing arrow) apply to what their own lookups find: `target`, except a bond the browser
+ * delivers the event at `point` to no catcher of (`surface` is the bare page) whose own drawn line does not hold the
+ * point and whose kept middle (`nativeBondKeepsBareMiddleAt`) is not there. Such a bond is under a label's box, or near
+ * the point only, and the point takes nothing of it. Every other target is returned as it is.
+ *
+ * `drawing`: the drawing tools' form of the rule, which drops such a bond only on blank paper (in no label's box: a label's
+ * own space is read by their label rule, `nativeLabelPressTarget`) where the part of its line nearest the point is under a
+ * label's box (`nativeBondLineCoveredNearest`): blank paper beside a part of the bond a label covers. Where that part is
+ * bare (the clearance a line leaves short of a label, the unpainted middle of a short bond to a label), the bond stays the
+ * drawing tools', so that a click can still change it.
+ */
+export function withBlankPaperBondRule<T extends InteractionTarget>(
+  document: ChemDraftDocument, point: Point, surface: EventTarget | null | undefined, target: T | undefined,
+  { drawing = false }: { drawing?: boolean } = {}
+): T | undefined {
+  if (target?.kind !== "bond") return target;
+  const element = typeof Element !== "undefined" && surface instanceof Element ? surface : undefined;
+  const page = document.pages[0];
+  return deliveredToBarePage(element) && !onDrawnLine(document, point, target) &&
+    !nativeBondKeepsBareMiddleAt(page, target, point) &&
+    (!drawing || nativeBondLineCoveredNearest(page, target, point) && !inAnyLabelBox(document, point))
+    ? undefined : target;
+}
+
+/**
+ * The painted stub of a short bond to a large label (`stubBesideBareAtom`), for the tools that draw: the bare corner whose round
+ * target covers the stub is not what they take there. `target` as the tool's own lookup found it, except that where it is a
+ * bare corner and the point is on that stub (or in the clearance before the label's box), the bond the stub belongs to. Every
+ * other target is returned as it is. The label's box keeps the drawing tools' own rule, an atom's circle before the letters
+ * over it (`nativeLabelPressTarget`), which the selection tools do not share.
+ */
+export function withStubBesideBareAtom<T extends InteractionTarget>(
+  document: ChemDraftDocument, point: Point, scale: number, target: T | undefined
+): InteractionTarget | undefined {
+  return stubBesideBareAtom(document, point, scale, target)?.bond ?? target;
+}
+
+/** Whether `point` is in the box of a drawn label of any molecule shown on the page. */
+function inAnyLabelBox(document: ChemDraftDocument, point: Point): boolean {
+  return document.pages[0].objects.some((object) => object.type === "molecule" && !moleculeDrawingHidden(object) &&
+    atomLabelAtPoint(nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(object)), inverseTransformPointForObject(object, point)) !== undefined);
+}
+
 /** Whether the element the browser names is no catcher of a molecule's: the page itself, where a label's letters (which
  * take no pointer events) and the blank beside a cut-short bond catcher lie. Not so with no element named. */
 function deliveredToBarePage(element: Element | undefined): boolean {
@@ -215,8 +259,10 @@ function onDrawnLine(document: ChemDraftDocument, point: Point, target: Interact
  * circle reaches over most or all of it. The painted stub is clickable as its bond (the label's box is its labelled
  * atom's, the corner's own part of the circle is the corner's, as before):
  * - `bond`: a point of the corner's circle on the bond's side, at or beyond the middle of the painted stub (the corner keeps
- *   the nearer half, or its whole circle where the stub is longer than the circle is wide), up to the end of the stub, and
- *   within the bond's hit radius of the line it draws.
+ *   the nearer half, or its whole circle where the stub is longer than the circle is wide), up to the end of the stub and
+ *   within the bond's hit radius of the line it draws; and past the stub's end, in the clearance the line leaves short of the
+ *   label's box, within that radius of the bond's own line where the nearest part of it is under no label's box (so the
+ *   pointer never goes back to the corner on its way out along the bond).
  * - `label`: a point of the corner's circle inside the box of the label at the bond's other end, on the bond's side.
  * Undefined everywhere else: off the corner's circle, on another side, for a labelled corner, and for a hydrogen bond.
  * The painted stub is read from the lines the bond draws (`nativeDrawnBondLines`), the boxes from the label press boxes.
@@ -253,8 +299,13 @@ function stubBesideBareAtom(
     const lines = nativeDrawnBondLines(painted, bond.id);
     // Where the painted stub ends along the bond, from the corner; the corner keeps the first half of it.
     const end = Math.max(0, ...lines.flatMap(({ from, to }) => [from, to].map((p) => ((p.x - corner.x) * dx + (p.y - corner.y) * dy) / length)));
-    if (end === 0 || along < end / 2 || along > end) continue;
-    const distance = Math.min(...lines.map(({ from, to }) => distanceToSegment(local, from, to)));
+    if (end === 0 || along < end / 2 || along > length) continue;
+    // Past the painted end, the line stops a clearance short of the label's box: that gap is the bond's too, up to the box,
+    // measured to the bond's own line where the nearest part of it is not under a label's box.
+    const nearest = { x: corner.x + dx * along / length, y: corner.y + dy * along / length };
+    if (along > end && atomLabelAtPoint(boxes, nearest)) continue;
+    const distance = along > end ? Math.hypot(local.x - nearest.x, local.y - nearest.y)
+      : Math.min(...lines.map(({ from, to }) => distanceToSegment(local, from, to)));
     if (distance <= reach && (!best || distance < best.distance)) best = { bondId: bond.id, distance };
   }
   if (!best) return undefined;
