@@ -543,6 +543,7 @@ async function embedConformer(
     optimize: "auto",
     seed: request.options?.seed,
     embedCandidates: SPIN3D_EMBED_CANDIDATES,
+    quickLargeEmbed: true,
     ignoreInterfragInteractions: request.options?.ignoreInterfragInteractions
   };
   if (engine === "rdkit-wasm") {

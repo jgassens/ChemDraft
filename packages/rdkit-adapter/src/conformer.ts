@@ -35,6 +35,9 @@ import {
   setRdkitEngineLoader,
   throwIfRdkitEngineError
 } from "./engineGuard";
+import {
+  QUICK_LARGE_EMBED_MAX_ATOMS, QUICK_LARGE_EMBED_MIN_ATOMS, quickLargeEmbed, type EmbedPayload
+} from "./largeEmbed";
 import { withOpenUnspecifiedDoubleBonds } from "./openDoubleBonds";
 
 // --- injectable RDKit module ------------------------------------------------
@@ -54,6 +57,8 @@ export interface RdkitJsMol {
   get_prop?(name: string): string;
   /** RDKit's SSSR atom rings are in the rdkitRepresentation extension. */
   get_json?(): string;
+  /** Adds the missing hydrogens after the atoms there are, with coordinates when those have them. */
+  add_hs_in_place?(): void;
   /**
    * The canonical tautomer's V2000 molblock, or "" when canonicalisation fails.
    *
@@ -75,6 +80,16 @@ export type RdkitModuleLoader = () => Promise<RdkitMinimalModule>;
 export interface RdkitGenerate3DConformerOptions extends Generate3DConformerOptions {
   /** RDKit defaults to true; false includes nonbonded interactions between fragments. */
   ignoreInterfragInteractions?: boolean;
+  /**
+   * With several `embedCandidates`, make the first shape of a large molecule the quick way
+   * (./largeEmbed.ts) instead of ranking ordinary embeds. A molecule it does not take (too small or too
+   * large, or with a shape it can't check) is embedded as without this option. When it tries and finds
+   * nothing, everything that runs without this option follows (retry, other seeds, ranking), with all the
+   * embeds together limited to 20 seconds, counted from before the quick way starts.
+   */
+  quickLargeEmbed?: boolean;
+  /** Milliseconds; tests pass their own clock for the 20 seconds of `quickLargeEmbed`. */
+  now?: () => number;
 }
 
 export {
@@ -526,14 +541,6 @@ export async function generateSmiles2DMolfile(smiles: string, options: Smiles2DO
 
 // --- binding payloads (see ../vendor/BUILD.md) ------------------------------
 
-interface EmbedPayload {
-  embedOk: boolean;
-  coords3dByEngineAtom: number[];
-  engineToOriginalAtom: number[];
-  generatedHydrogenEngineAtoms: number[];
-  molblock: string;
-}
-
 interface OptimizePayload {
   embedOk: boolean;
   coords3dByEngineAtom: number[];
@@ -546,6 +553,8 @@ const DEFAULT_EMBED_TIMEOUT_SECONDS = 10;
 // coordinates: ETKDG's default (eigenvalue-decomposition) start fails on large, highly
 // flexible molecules (e.g. long peptides) that random coords embeds successfully.
 const RANDOM_COORDS_RETRY_MIN_ATOMS = 50;
+/** All the embeds of a request together, once the quick way has tried. */
+const QUICK_FALLBACK_TOTAL_SECONDS = 20;
 
 // Best-of-K initial embedding bounds (Spin 3D appearance policy, Slice B). The extra cost is
 // K embeds + K short MMFF scores, incurred only at generation time when a caller requests
@@ -712,12 +721,22 @@ export async function generate3DConformerProgressive(
     | { kind: "parse-failed" }
     | { kind: "error"; message: string }
     | { kind: "payload"; payload: EmbedPayload };
+  const now = options.now ?? (() => performance.now());
+  // Set once the quick way has tried and found nothing; until then each embed has its usual timeout.
+  let deadline: number | undefined;
+  // The engine takes whole seconds, and 0 means no limit: less than a second left is none.
+  const embedTimeoutSeconds = (): number => deadline === undefined
+    ? DEFAULT_EMBED_TIMEOUT_SECONDS
+    : Math.min(DEFAULT_EMBED_TIMEOUT_SECONDS, Math.floor((deadline - now()) / 1000));
   const attemptEmbed = (useRandomCoords: boolean, seed: number = options.seed ?? -1): EmbedAttempt => {
+    const timeoutSeconds = embedTimeoutSeconds();
+    // An embed that is not started counts as a failed one.
+    if (timeoutSeconds < 1) return { kind: "error", message: "no time left for another embed" };
     const mol = rdkit.get_mol(input.molfile, JSON.stringify({ removeHs: false }));
     if (!mol) return { kind: "parse-failed" };
     try {
       const json = mol.generate_3d_embed(
-        JSON.stringify({ seed, timeoutSeconds: DEFAULT_EMBED_TIMEOUT_SECONDS, useRandomCoords })
+        JSON.stringify({ seed, timeoutSeconds, useRandomCoords })
       );
       return { kind: "payload", payload: JSON.parse(json) as EmbedPayload };
     } catch (error) {
@@ -755,8 +774,8 @@ export async function generate3DConformerProgressive(
   };
 
   const selectBestEmbed = (baseline: EmbedPayload): EmbedPayload => {
-    const candidateCount = effectiveCandidateCount(options.embedCandidates ?? 1, input.originalAtomCount ?? 0);
-    if (candidateCount <= 1) return baseline;
+    // Out of time only ends the ranking: the shape found is kept.
+    if (candidateCount <= 1 || embedTimeoutSeconds() < 1) return baseline;
     const forceField = refineForceFieldFor(options.optimize, undefined);
     const baseSeed = options.seed ?? DEFAULT_MULTI_EMBED_SEED;
     let best = baseline;
@@ -764,6 +783,7 @@ export async function generate3DConformerProgressive(
     // Candidate seeds are baseSeed+1.. so they never collide with the baseline (baseSeed),
     // and the winner is reproducible for a given molfile + seed + candidate count.
     for (let candidate = 1; candidate < candidateCount; candidate += 1) {
+      if (embedTimeoutSeconds() < 1) break;
       const next = attemptEmbed(false, baseSeed + candidate);
       if (next.kind !== "payload" || !next.payload.embedOk) continue;
       const energy = scoreEmbed(next.payload, forceField);
@@ -783,15 +803,25 @@ export async function generate3DConformerProgressive(
   const embedCandidateCount = effectiveCandidateCount(options.embedCandidates ?? 1, input.originalAtomCount ?? 0);
   const multiEmbedBaseSeed = options.seed ?? DEFAULT_MULTI_EMBED_SEED;
   const baselineSeed = options.seed ?? (embedCandidateCount > 1 ? multiEmbedBaseSeed : -1);
-  let attempt = attemptEmbed(false, baselineSeed);
+  const drawnAtoms = input.originalAtomCount ?? 0;
+  const startedAt = now();
+  const quick = options.quickLargeEmbed === true && (options.embedCandidates ?? 1) > 1 &&
+    drawnAtoms >= QUICK_LARGE_EMBED_MIN_ATOMS && drawnAtoms <= QUICK_LARGE_EMBED_MAX_ATOMS
+    ? quickLargeEmbed(rdkit, input.molfile, { seed: multiEmbedBaseSeed, timeoutSeconds: DEFAULT_EMBED_TIMEOUT_SECONDS, now })
+    : "not-taken";
+  // After a failed quick try the ordinary steps all run, within the time that is left of the 20 seconds.
+  if (quick !== "not-taken") deadline = startedAt + QUICK_FALLBACK_TOTAL_SECONDS * 1000;
+  // A shape the quick way found is used as it is, without ranking.
+  const candidateCount = quick !== "not-taken" && quick ? 1 : embedCandidateCount;
+  let attempt: EmbedAttempt = quick !== "not-taken" && quick
+    ? { kind: "payload", payload: quick }
+    : attemptEmbed(false, baselineSeed);
   if (attempt.kind === "parse-failed") {
     return failedEmbed(input, "RDKit could not parse the molfile", version);
   }
   // Retry a failed/empty embed of a large structure with random starting coordinates — the
-  // standard ETKDG remedy for big, flexible molecules (long peptides). NOTE: this takes
-  // effect only once the vendored WASM is rebuilt to honour `useRandomCoords` (see
-  // vendor/BUILD.md); the currently shipped binding ignores the flag, so the worker's OCL
-  // fallback is what actually rescues such structures today.
+  // standard ETKDG remedy for big, flexible molecules (long peptides), which the vendored binding
+  // honors (see vendor/BUILD.md).
   const embedFailed = attempt.kind === "error" || !attempt.payload.embedOk;
   if (embedFailed && (input.originalAtomCount ?? 0) >= RANDOM_COORDS_RETRY_MIN_ATOMS) {
     const retry = attemptEmbed(true);
@@ -802,9 +832,9 @@ export async function generate3DConformerProgressive(
   // request that asked for several candidates.
   if (
     (attempt.kind === "error" || (attempt.kind === "payload" && !attempt.payload.embedOk)) &&
-    embedCandidateCount > 1
+    candidateCount > 1
   ) {
-    for (let candidate = 1; candidate < embedCandidateCount; candidate += 1) {
+    for (let candidate = 1; candidate < candidateCount; candidate += 1) {
       const rescue = attemptEmbed(false, multiEmbedBaseSeed + candidate);
       if (rescue.kind === "payload" && rescue.payload.embedOk) {
         attempt = rescue;
@@ -867,6 +897,8 @@ export async function generate3DConformerProgressive(
   });
 
   const embeddedCoords = scatterToOriginal(payload.coords3dByEngineAtom, engineToOriginalAtom, originalAtomCount);
+  // Also for the quick way: its short UFF pass belongs to placing the hydrogens. The refinement the caller
+  // may ask for has not run.
   const embedded = buildResult(embeddedCoords, { name: "none", status: "not-run" });
 
   if (options.optimize === "none") {
