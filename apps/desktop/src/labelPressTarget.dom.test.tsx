@@ -698,15 +698,24 @@ describe("a press on a label's letters", () => {
     });
 
     it("the source stays the atom pressed when the release slips into another's circle", async () => {
-      const document = drawnAt(pasted("NC"), [[300, 300], [286, 300]]);
+      // A 16 px bond, on which the NH2 stays centred (its bond keeps its floor there), so its letters reach toward the C:
+      // on a 14 px bond the bond floor moves its H2 to the right, and no letter outside the N's circle is near the C's.
+      const document = drawnAt(pasted("NC"), [[300, 300], [284, 300]]);
       const [molecule] = molecules(document);
+      const [nitrogen, carbon] = molecule!.atoms;
+      const press = { x: 292, y: 305.5 }, release = { x: 291.5, y: 302.5 };
+      // Pressed on the N's letters, outside both circles; let go in the C's circle only.
+      expect(labelOf(molecule!, "NH2").runs.some((run) => inBox(run, press))).toBe(true);
+      expect(Math.min(gap(press, nitrogen!), gap(press, carbon!))).toBeGreaterThan(nativeAtomHitRadiusPx);
+      expect(gap(release, carbon!)).toBeLessThan(nativeAtomHitRadiusPx);
+      expect(gap(release, nitrogen!)).toBeGreaterThan(nativeAtomHitRadiusPx);
       for (const tool of bondTools) {
         await mount(tool, document);
-        await hover({ x: 293, y: 305 });
+        await hover(press);
         expect(highlight(), tool).toEqual({ atomId: molecule!.atoms[0]!.id, bond: false });
-        await pointer("pointerdown", { x: 293, y: 305 });
-        await pointer("pointermove", { x: 292.5, y: 302 });
-        await pointer("pointerup", { x: 292.5, y: 302 });
+        await pointer("pointerdown", press);
+        await pointer("pointermove", release);
+        await pointer("pointerup", release);
         expect(molecules(current()), tool).toHaveLength(1);
         expect(grownFrom(molecule!), tool).toEqual([molecule!.atoms[0]!.id]);
       }
@@ -1259,11 +1268,16 @@ describe("a press on a label's letters", () => {
     });
 
     it("the middle of HO-NH2's bond is still the bond's", async () => {
-      const document = pasted("NO");
+      // In a 22 px label font, where no place of either label keeps the bond its floor, so both stay where they are
+      // drawn and the NH2's letters cover the middle. At the paste's 15 px the bond floor moves the H2 off the bond,
+      // and no letter is left over its middle.
+      const pastedPair = pasted("NO");
+      const document = change(pastedPair, molecules(pastedPair)[0]!.id,
+        { style: { ...molecules(pastedPair)[0]!.style, atomLabelFontSizePx: 22 } } as Partial<MoleculeObject>);
       const [molecule] = molecules(document);
       const middle = middleOf(molecule!);
       expect([labelOf(molecule!, "NH2"), labelOf(molecule!, "HO")].some(({ runs }) => runs.some((run) => inBox(run, middle)))).toBe(true);
-      // The very middle, the N's letters beside it, and the bare line on its other side.
+      // The very middle and the N's letters beside it, and on its other side the O's letters (at this size the N's too).
       for (const point of [middle, plus(middle, 2, 0), plus(middle, 0, -2), plus(middle, -2, 0)]) {
         await mount("tool.bond", document);
         const before = molecules(current());
@@ -1346,8 +1360,12 @@ describe("a press on a label's letters", () => {
     it("is the letters' where the pointer is near it but not on the bond", async () => {
       const document = pasted("NN");
       const [molecule] = molecules(document);
-      const point = { x: 300, y: 297.25 };
+      // On the NH2's N, 2.38 px off the bond's line (within its catcher at 400%, clear of its stroke), beside the middle:
+      // the bond floor draws this NH2's H2 after its N, so its letters start 4.1 px right of the middle.
+      const point = { x: 304.6, y: 294.6 };
       expect(gap(middleOf(molecule!), { x: 300, y: 300 })).toBeLessThan(0.01);
+      expect(labelOf(molecule!, "NH2").runs[0]!.left).toBeLessThan(point.x);
+      expect(labelOf(molecule!, "NH2").runs.some((run) => inBox(run, point))).toBe(true);
       for (const tool of ["tool.cyclohexane", "tool.bond", "tool.chain"]) {
         await mount(tool, document, 400);
         await hover(point);
