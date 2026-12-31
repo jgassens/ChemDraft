@@ -18,15 +18,9 @@ export function openingEngine(molecule: MoleculeObject, shape: EditShape, change
   const ids = new Set(molecule.atoms.map(a => a.id));
   if (ids.size !== molecule.atoms.length) throw new Error("the molecule has duplicate atom ids");
   if (new Set(molecule.bonds.map(b => b.id)).size !== molecule.bonds.length) throw new Error("the molecule has duplicate bond ids");
-  const adjacent = new Map([...ids].map(id => [id, [] as string[]]));
   for (const { fromAtomId: a, toAtomId: b } of chemicalBonds(molecule.bonds)) {
     if (!ids.has(a) || !ids.has(b)) throw new Error("a bond has a missing atom");
-    adjacent.get(a)!.push(b);
-    adjacent.get(b)!.push(a);
   }
-  const piece = new Set([...ids].slice(0, 1));
-  for (const id of piece) for (const n of adjacent.get(id)!) piece.add(n);
-  if (piece.size !== ids.size) throw new Error("a molecule of several pieces can't be edited in 3D yet");
   if (changesStructure && moleculeSourceHasAtomMaps(molecule)) throw new Error("the edit would lose atom maps");
   if (changesStructure && hasGroups(molecule)) throw new Error("the edit would lose stereo groups");
   const orders = nativeBondOrderResolution(molecule.atoms, molecule.bonds);

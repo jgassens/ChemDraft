@@ -9,6 +9,7 @@ import { openAtomPull } from "../../atomPull/atomPullController";
 import { openingEngine } from "./editInput";
 import { budget, checkTime, drawingCheck, engineShape, failure, split, stereoChange, whole, type Budget, type EditShape, type EditTools } from "./editEngine";
 import { at, bondsAway, norm, soundShape, sub, turnableBonds, turnSearch, type Vec3 } from "./geometry";
+import { movePiece, piecesOf } from "./pieces";
 import { zincChange } from "./zincEdit";
 
 /** How far the far half of the molecule may move for a shape to count as leaving the rest where it was. */
@@ -58,6 +59,12 @@ export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
     if (index < 0) return back("the atom is not in this molecule");
     const engine = openingEngine(molecule, shape, false);
     const { check: strict } = await drawingCheck(tools, molecule, time, shape);
+    if (piecesOf(molecule).length > 1) {
+      const moved = movePiece(molecule, shape, atomId, release);
+      const distance = norm(sub(at(moved.shape.drawn, index), release));
+      const candidate = { name: "turned" as const, ms: 0, distance, restMoved: 0, resting: true, shape: moved.shape };
+      return { status: "moved", winner: "turned", resting: true, shape: moved.shape, startDistance, candidates: [candidate] };
+    }
     if (engine.standIns.includes(index) || molecule.atoms[index]!.labelLiteral) return back("a typed label can't be moved in 3D yet");
     const { graph } = engine;
     const n = molecule.atoms.length;

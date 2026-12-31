@@ -24,6 +24,10 @@ export interface DeclaredChange {
    * as for a changed bond.
    */
   changedElement?: { id: string; element: string; marksGone: readonly string[]; opened?: readonly string[] };
+  /** Atoms and bonds the flat drawing's delete took, and surviving stereo marks the model made untrue. */
+  erased?: { atoms: readonly string[]; bonds: readonly string[]; marksGone: readonly string[]; opened?: readonly string[]; marked?: readonly string[]; unstated?: readonly string[] };
+  /** Joining pieces: the held piece's atoms moved in the flat drawing as one rigid body, never mirrored. */
+  movedPiece?: { atoms: readonly string[] };
 }
 
 /** Fields the app derives again with every edit: bounds, the stored chemical text and its summary. */
@@ -51,18 +55,28 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
     if (new Set(molecule.bonds.map(bond => bond.id)).size !== molecule.bonds.length) return "the molecule has duplicate bond ids";
   }
   const oldIds = new Set(before.atoms.map(atom => atom.id));
-  if (after.atoms.filter(atom => oldIds.has(atom.id)).some((atom, i) => atom.id !== before.atoms[i]?.id)) return "the old atoms changed order";
+  const afterAtoms = new Map(after.atoms.map(atom => [atom.id, atom]));
+  const oldOrder = before.atoms.filter(atom => afterAtoms.has(atom.id)).map(atom => atom.id);
+  if (after.atoms.filter(atom => oldIds.has(atom.id)).some((atom, i) => atom.id !== oldOrder[i])) return "the old atoms changed order";
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
     if (!DERIVED.has(key) && !same(before[key as keyof MoleculeObject], after[key as keyof MoleculeObject])) return `the molecule's ${key} changed`;
   }
-  const afterAtoms = new Map(after.atoms.map(atom => [atom.id, atom]));
+  const erased = declared.erased;
+  const moving = new Set(declared.movedPiece?.atoms ?? []);
   for (const atom of before.atoms) {
     const now = afterAtoms.get(atom.id);
-    if (!now) return `${atom.element} ${atom.id} is gone`;
+    if (!now) {
+      if (!erased?.atoms.includes(atom.id)) return `${atom.element} ${atom.id} is gone`;
+      continue;
+    }
     const element = declared.changedElement;
-    const problem = element?.id === atom.id ? elementChange(atom, now, element.element) : same(atom, now) ? undefined : "";
+    const placed = moving.has(atom.id) && same({ ...atom, x: 0, y: 0 }, { ...now, x: 0, y: 0 });
+    const problem = element?.id === atom.id ? elementChange(atom, now, element.element) : same(atom, now) || placed ? undefined : "";
     if (problem !== undefined) return `${atom.element} ${atom.id} changed${problem && `: ${problem}`}`;
   }
+  if (erased?.atoms.some(id => !oldIds.has(id) || afterAtoms.has(id))) return "an atom said to be erased was not, or is still there";
+  const rigid = declared.movedPiece && rigidPiece(before, after, declared.movedPiece.atoms);
+  if (rigid) return rigid;
   const added = after.atoms.filter(atom => !before.atoms.some(old => old.id === atom.id));
   if (added.length !== declared.addedCarbons.length || added.some(atom => !declared.addedCarbons.includes(atom.id))) return "other atoms were added";
   if (added.some(({ id, x, y, ...rest }) => !same(rest, { element: declared.addedElement ?? "C", formalCharge: 0 }) || !Number.isFinite(x + y) || !id)) {
@@ -74,15 +88,19 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
   if (changed && !old) return "the changed bond is not in the molecule";
   if (declared.changedElement && (old || !oldIds.has(declared.changedElement.id))) return "the changed atom is not in the molecule, or a bond changed with it";
   const ends = old ? [old.fromAtomId, old.toAtomId] : [];
-  const { marksGone = [], opened: nowOpen = [] } = changed ?? declared.changedElement ?? {};
+  const { marksGone = [], opened: nowOpen = [] } = erased ?? changed ?? declared.changedElement ?? {};
   for (const bond of before.bonds) {
     const now = afterBonds.get(bond.id);
+    if (!now && erased?.bonds.includes(bond.id)) continue;
     const problem = bond === old ? orderChange(bond, now, changed!)
-      : marksGone.includes(bond.id) ? markGone(bond, now, ends, before)
+      : erased?.marked?.includes(bond.id) ? erasedMarkAdded(bond, now)
+      : erased?.unstated?.includes(bond.id) ? same({ ...bond, stereo: undefined }, now) ? undefined : "more than its stale side changed"
+      : marksGone.includes(bond.id) ? erased ? erasedMarkGone(bond, now) : markGone(bond, now, ends, before)
       : nowOpen.includes(bond.id) ? opened(bond, now, old, before, after)
       : same(bond, now) ? undefined : "";
     if (problem !== undefined) return `the bond ${bond.id} changed${problem && `: ${problem}`}`;
   }
+  if (erased?.bonds.some(id => !before.bonds.some(bond => bond.id === id) || afterBonds.has(id))) return "a bond said to be erased was not, or is still there";
   if ([...marksGone, ...nowOpen].some(id => id === old?.id || !before.bonds.some(bond => bond.id === id))) {
     return "a mark or side said to go is not on another bond";
   }
@@ -93,9 +111,13 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
   const gained = old ? LINES[changed!.order]! - LINES[old.order]! : 0;
   const [was, now] = [drawnHydrogenCounts(before), drawnHydrogenCounts(after)];
   for (const [i, atom] of before.atoms.entries()) {
+    if (erased?.atoms.includes(atom.id)) continue;
     const count = now[after.atoms.findIndex(a => a.id === atom.id)];
+    const touched = erased && before.bonds.some(bond => erased.bonds.includes(bond.id) && [bond.fromAtomId, bond.toAtomId].includes(atom.id));
     const lost = declared.addedBonds.flat().filter(id => id === atom.id).length + (ends.includes(atom.id) ? gained : 0);
-    if (was[i] === undefined || (atom.id === declared.changedElement?.id ? count === undefined : count !== was[i]! - lost)) return `the hydrogens on ${atom.element} ${atom.id} changed`;
+    const wrong = touched ? count === undefined : was[i] === undefined ||
+      (atom.id === declared.changedElement?.id ? count === undefined : count !== was[i]! - lost);
+    if (wrong) return `the hydrogens on ${atom.element} ${atom.id} changed`;
   }
   return undefined;
 }
@@ -166,6 +188,58 @@ function opened(old: MoleculeBond, now: MoleculeBond | undefined, changed: Molec
   // A run of double bonds that the change broke: it held both bonds.
   const broken = doubleBondRuns(was.graph).some(run => run.length > 2 && both?.every(i => run.includes(i)));
   return broken || (!bondSided(before, was, a, b) && bondSided(after, is, a, b)) ? undefined : "its side was there before the change, or is not there now";
+}
+
+function erasedMarkGone(old: MoleculeBond, now: MoleculeBond | undefined): string | undefined {
+  if (!MARKS.includes(old.display?.bondStyle ?? "")) return "it had no mark to lose";
+  return same(withoutMark(old), now) ? undefined : "more than its mark changed";
+}
+
+function erasedMarkAdded(old: MoleculeBond, now: MoleculeBond | undefined): string | undefined {
+  if (!["wedge", "hashed"].includes(now?.display?.bondStyle ?? "")) return "it did not gain a wedge or hashed mark";
+  const { display, ...rest } = now!;
+  const { bondStyle: _style, depthWeight: _weight, ...kept } = display ?? {};
+  const { display: was, ...oldRest } = old;
+  const { bondStyle: _oldStyle, depthWeight: _oldWeight, ...oldKept } = was ?? {};
+  return same({ ...oldRest, ...(Object.keys(oldKept).length ? { display: oldKept } : {}) },
+    { ...rest, ...(Object.keys(kept).length ? { display: kept } : {}) }) ? undefined : "more than a new mark changed";
+}
+
+/** Why the named atoms did not move by one rotation and translation in the page's plane. */
+function rigidPiece(before: MoleculeObject, after: MoleculeObject, ids: readonly string[]): string | undefined {
+  if (!ids.length || new Set(ids).size !== ids.length) return "the moved piece names no atoms, or names one twice";
+  const old = new Map(before.atoms.map(atom => [atom.id, atom]));
+  const now = new Map(after.atoms.map(atom => [atom.id, atom]));
+  if (ids.some(id => !old.has(id) || !now.has(id))) return "the moved piece names an atom that is not there";
+  if (ids.length === 1) return undefined;
+  const [first, ...rest] = ids.map(id => ({ before: old.get(id)!, after: now.get(id)! }));
+  const distance = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
+  for (let i = 0; i < rest.length; i++) {
+    if (Math.abs(distance(first!.before, rest[i]!.before) - distance(first!.after, rest[i]!.after)) > 1e-6) return "the flat piece did not move rigidly";
+    for (let j = i + 1; j < rest.length; j++) {
+      if (Math.abs(distance(rest[i]!.before, rest[j]!.before) - distance(rest[i]!.after, rest[j]!.after)) > 1e-6) return "the flat piece did not move rigidly";
+    }
+  }
+  const triple = rest.flatMap((b, i) => rest.slice(i + 1).flatMap(c => {
+    const u = { x: b.before.x - first!.before.x, y: b.before.y - first!.before.y };
+    const v = { x: c.before.x - first!.before.x, y: c.before.y - first!.before.y };
+    return Math.abs(u.x * v.y - u.y * v.x) > 1e-6 ? [{ b, c, u, v }] : [];
+  }))[0];
+  if (!triple) return undefined;
+  const { b, c, u, v } = triple;
+  const U = { x: b.after.x - first!.after.x, y: b.after.y - first!.after.y };
+  const V = { x: c.after.x - first!.after.x, y: c.after.y - first!.after.y };
+  const det = u.x * v.y - u.y * v.x;
+  const a = (U.x * v.y - U.y * v.x) / det, b0 = (-U.x * u.y + U.y * u.x) / det;
+  const c0 = (V.x * v.y - V.y * v.x) / det, d = (-V.x * u.y + V.y * u.x) / det;
+  if (a * d - b0 * c0 <= 0 || Math.abs(a * a + c0 * c0 - 1) > 1e-6 || Math.abs(b0 * b0 + d * d - 1) > 1e-6 ||
+    Math.abs(a * b0 + c0 * d) > 1e-6) return "the flat piece was mirrored or stretched";
+  for (const atom of rest) {
+    const x = atom.before.x - first!.before.x, y = atom.before.y - first!.before.y;
+    if (Math.abs(first!.after.x + a * x + b0 * y - atom.after.x) > 1e-6 ||
+      Math.abs(first!.after.y + c0 * x + d * y - atom.after.y) > 1e-6) return "the flat piece did not move as one";
+  }
+  return undefined;
 }
 
 /** The bond without its wedge, hashed or wavy style, and everything else as it is. */

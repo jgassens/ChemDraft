@@ -80,11 +80,11 @@ interface Bond { bond: MoleculeBond; a: number; b: number; left: number[]; right
 
 /** The bond to change, or why this molecule or bond can't be edited, whatever the order. Throws for what `openingEngine` refuses. */
 function openBond(molecule: MoleculeObject, shape: EditShape, bondId: string): Bond | Refusal {
-  const engine = openingEngine(molecule, shape, true);
   const bond = molecule.bonds.find(each => each.id === bondId);
   if (!bond) return refused("the bond is not in this molecule");
-  if (molecule.rotation) return refused("a tilted drawing can't be edited in 3D yet");
   if (bond.order === "hydrogen") return refused("a hydrogen bond has no order to change");
+  const engine = openingEngine(molecule, shape, true);
+  if (molecule.rotation) return refused("a tilted drawing can't be edited in 3D yet");
   if (isDativeBond(bond)) return refused("a dative bond can't change its order in 3D");
   if (!linesOf(bond.order)) return refused(`a bond stored as ${bond.order} can't change its order in 3D`);
   const [a, b] = [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
@@ -229,7 +229,7 @@ export async function setBondOrder(input: SetBondOrderInput): Promise<SetBondOrd
     const start = lines > 0 ? raisedShape(shaped, lines, side) : await lowered(shaped, changed, -lines, run, tools);
     let unturned: Float64Array | undefined;
     const kept = await editedShape(run, {
-      tools, settle: input.settle === true, molecule, shape, before, changed, reading, start, onStart: input.onStart,
+      tools, settle: input.settle === true, molecule, shape, before, changed, reading, start, onStart: input.onStart, piece: a,
       ended: after => rowsEnded(before.graph, after, a, b, start.gone.map(h => molecule.atoms.length + h)),
       cisRings: order === "double",
       // A new double bond in a ring is kept cis or not at all: its start, which stands, may be bent, and says so (the note).

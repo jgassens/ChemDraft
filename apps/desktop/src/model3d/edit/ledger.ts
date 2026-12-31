@@ -68,7 +68,7 @@ function flatEnds(graph: EditGraph, run: readonly number[]): boolean {
 export function sides(graph: EditGraph, shape: ArrayLike<number>, index = (i: number) => i, elements?: readonly string[]): Ledger {
   const result = new Map<string, Side>();
   const name = (i: number) => (elements?.[index(i)] ?? graph.elements[i]) + String(index(i) + 1);
-  const near = graph.neighbors.map(list => [...list].sort((a, b) => a - b));
+  const near = graph.neighbors.map(list => [...list].sort((a, b) => index(a) - index(b)));
   const others = (a: number, b: number) => near[a]!.filter(i => i !== b);
 
   for (const [i, list] of near.entries()) {

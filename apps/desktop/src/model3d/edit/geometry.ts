@@ -90,6 +90,18 @@ export function angleFloor(graph: EditGraph, center: number, a: number, b: numbe
   return near.some(n => n !== center && graph.neighbors[b]!.includes(n)) ? 65 : 80;
 }
 
+/** How close two non-bonded atoms may come, or undefined for a bonded pair. The same limits guide pieces apart. */
+export function contactLimit(graph: EditGraph, i: number, j: number): number | undefined {
+  if (graph.neighbors[i]!.includes(j)) return undefined;
+  const [a, b] = [graph.elements[i]!, graph.elements[j]!];
+  const near = bondsAwayWithin(graph, i, 3);
+  const light = hydrogen(a) || hydrogen(b);
+  const two = near.has(j) && graph.neighbors[i]!.some(n => graph.neighbors[n]!.includes(j));
+  // The shortest settled 1,4 contacts in the real tests are about 0.8 of the sum.
+  const factor = near.has(j) ? (light ? 0.5 : 0.6) : (light ? 0.55 : 0.7);
+  return two ? (light ? 1.0 : 1.6) : (VDW[a]! + VDW[b]!) * factor;
+}
+
 /**
  * Why a shape is not sound, or undefined: a bond far from its normal length, a crushed angle, two atoms on top of
  * each other (hydrogens included), or a bond through a ring of up to sixteen atoms.
@@ -117,17 +129,10 @@ export function soundShape(graph: EditGraph, shape: ArrayLike<number>): string |
   }
   const threaded = bondThroughRing(graph, shape);
   if (threaded) return `the bond ${name(threaded[0])}-${name(threaded[1])} would go through a ring`;
-  for (const [i, a] of graph.elements.entries()) {
-    const near = bondsAwayWithin(graph, i, 3);
+  for (const i of graph.elements.keys()) {
     for (let j = i + 1; j < graph.elements.length; j++) {
-      if (graph.neighbors[i]!.includes(j)) continue;
-      const b = graph.elements[j]!;
-      const light = hydrogen(a) || hydrogen(b);
-      const two = near.has(j) && graph.neighbors[i]!.some(n => graph.neighbors[n]!.includes(j));
-      // The shortest settled 1,4 contacts in the real tests are about 0.8 of the sum.
-      const factor = near.has(j) ? (light ? 0.5 : 0.6) : (light ? 0.55 : 0.7);
-      const limit = two ? (light ? 1.0 : 1.6) : (VDW[a]! + VDW[b]!) * factor;
-      if (dist(shape, i, j) < limit) return `${name(i)} and ${name(j)} would lie on top of each other`;
+      const limit = contactLimit(graph, i, j);
+      if (limit !== undefined && dist(shape, i, j) < limit) return `${name(i)} and ${name(j)} would lie on top of each other`;
     }
   }
   return undefined;
@@ -282,15 +287,18 @@ export function turnableBonds(graph: EditGraph, _rings?: readonly number[][]): T
 
 /** `shape` with `moving` turned by `angle` about the axis from `axis[0]` to `axis[1]`. */
 export function turned(shape: Float64Array, { axis, moving }: Pick<TurnableBond, "axis" | "moving">, angle: number): Float64Array {
+  return rotated(shape, moving, at(shape, axis[1]), sub(at(shape, axis[1]), at(shape, axis[0])), angle);
+}
+
+/** `shape` with `moving` turned about an explicit origin and axis, by Rodrigues' rotation. */
+export function rotated(shape: Float64Array, moving: readonly number[], origin: Vec3, axis: Vec3, angle: number): Float64Array {
   const out = shape.slice();
-  const origin = at(shape, axis[1]);
-  const k = unit(sub(origin, at(shape, axis[0])));
+  const k = unit(axis);
   const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
   for (const i of moving) {
     const v = sub(at(shape, i), origin);
-    // Rodrigues' rotation.
-    const rotated = add(add([v[0] * cos, v[1] * cos, v[2] * cos], cross(k, v), sin), k, dot(k, v) * (1 - cos));
-    out.set(add(origin, rotated), 3 * i);
+    const next = add(add([v[0] * cos, v[1] * cos, v[2] * cos], cross(k, v), sin), k, dot(k, v) * (1 - cos));
+    out.set(add(origin, next), 3 * i);
   }
   return out;
 }
