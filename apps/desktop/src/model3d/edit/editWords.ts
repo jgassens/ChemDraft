@@ -43,6 +43,9 @@ export const NOT_ON_MODEL = "This doesn't work on a 3D model yet.";
 /** Said after an element key took a wedge, hashed or wavy mark out of the drawing. */
 export const MARK_GONE = "A wedge, hashed or wavy bond mark was removed.";
 
+/** Said when the window's chemistry guard refuses an edit: its own sentence names objects by id, so it only goes to the console. */
+export const EDIT_3D_GUARD_REFUSAL = "Can't do that in 3D: the drawing would change in a way this edit didn't ask for. Nothing was changed.";
+
 /** The elements the app's keys name, and the one metal the 3D model holds. */
 const ELEMENT_NAMES: Record<string, string> = {
   H: "hydrogen", B: "boron", C: "carbon", N: "nitrogen", O: "oxygen", F: "fluorine", P: "phosphorus", S: "sulfur", I: "iodine",

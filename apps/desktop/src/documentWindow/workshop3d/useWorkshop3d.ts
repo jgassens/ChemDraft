@@ -121,7 +121,7 @@ export interface Workshop3dSync {
    */
   currentDocument?(): ChemDraftDocument;
   /** An edit in 3D: the window's guarded commit, with a flat click's chemistry policy for a structure change. */
-  commitEdit?(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, structure: boolean,
+  commitEdit?(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, edited: string | undefined,
     check: (final: ChemDraftDocument) => void): boolean;
   setStatus(message: string): void;
   /** Takes `text` off this tab's status line if the line still says just that. */
@@ -793,7 +793,7 @@ export class Workshop3dController {
       tool, tools: pageEditTools(),
       document: () => this.syncState!.currentDocument?.() ?? this.syncState!.document,
       // A throw (the edit's final check) is the editor's to put in words.
-      commit: (update, label, structure, check) => this.syncState?.commitEdit?.(update, label, structure, check) === true,
+      commit: (update, label, edited, check) => this.syncState?.commitEdit?.(update, label, edited, check) === true,
       putOff: () => this.deferred.some(held => held.id === host.molecule().id)
     });
   }
@@ -1272,8 +1272,8 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
       ...(editTool ? { editTool } : {}),
       // Never into another tab's document.
       commit: (update, label) => latest.current.tabId === tab && latest.current.commit(update, label),
-      commitEdit: (update, label, structure, check) =>
-        latest.current.tabId === tab && latest.current.commitEdit?.(update, label, structure, check) === true,
+      commitEdit: (update, label, edited, check) =>
+        latest.current.tabId === tab && latest.current.commitEdit?.(update, label, edited, check) === true,
       currentDocument: () => latest.current.tabId === tab ? latest.current.currentDocument?.() ?? latest.current.document : document,
       setStatus: message => {
         const { setTabStatus, setStatus } = latest.current;

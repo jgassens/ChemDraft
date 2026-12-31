@@ -1213,6 +1213,7 @@ import {
 } from "./documentWindow/workshop3d/drawModel3dView";
 import { useWorkshop3dPanel } from "./documentWindow/workshop3d/useWorkshop3dPanel";
 import { editToolFor } from "./model3d/edit/liveEdit";
+import { EDIT_3D_GUARD_REFUSAL } from "./model3d/edit/editWords";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
 import { WebPaletteTitle } from "./WebPaletteTitle";
@@ -4563,7 +4564,10 @@ export function MainWindow({
   // clears as the overlay's other errors do (its next press, or the overlay closing), and on the next
   // change to the document, so it never stands over a later commit.
   const overlayRefusalRef = useRef<string | undefined>(undefined);
-  const reportChemistryRefusal = useCallback((message: string) => {
+  /** Puts another sentence in the user's place for the refusal being reported (an edit in 3D, which has its own words). */
+  const refusalWordsRef = useRef<((message: string) => string) | undefined>(undefined);
+  const reportChemistryRefusal = useCallback((reported: string) => {
+    const message = refusalWordsRef.current?.(reported) ?? reported;
     lastReportedCommitRefusalRef.current = message;
     setStatus(message);
     queueMicrotask(() => setStatus(message));
@@ -6740,9 +6744,17 @@ export function MainWindow({
     // An edit in 3D is checked as a flat click on an atom is, with its own check of the final document.
     ...(edit3dTryout ? {
       currentDocument: () => documentRef.current,
-      commitEdit: (update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, structure: boolean,
-        check: (final: ChemDraftDocument) => void) => commitDocumentChange(update, label, false, final => { check(final); },
-        structure ? structureEditChemistry("draw this bond") : PRESERVE_CHEMISTRY)
+      // The edit names its molecule: a change of charge or dative direction moves no atom or bond end, which the guard
+      // alone would not see. The editor's own check of the final document judges how that molecule came out.
+      commitEdit: (update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, edited: string | undefined,
+        check: (final: ChemDraftDocument) => void) => {
+        // The guard's sentence names objects by id: the user reads the editor's words, the console the full one.
+        refusalWordsRef.current = message => { console.warn(message); return EDIT_3D_GUARD_REFUSAL; };
+        try {
+          return commitDocumentChange(update, label, false, final => { check(final); },
+            edited ? structureEditChemistry("draw this bond", [edited]) : PRESERVE_CHEMISTRY);
+        } finally { refusalWordsRef.current = undefined; }
+      }
     } : {}),
     setStatus, cancelSpin3d: cancelSpin3dForWorkshop,
     // Its own tab's, so that its words follow that tab and its snapshot at once (setTabStatus is defined further down).

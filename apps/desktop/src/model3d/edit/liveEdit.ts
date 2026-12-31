@@ -84,8 +84,8 @@ export interface LiveEditOptions {
   tools: EditTools;
   /** The tab's document now, as the window holds it (a commit or Undo shows here at once). */
   document(): ChemDraftDocument;
-  /** The window's guarded commit; `check` throws for a final document that must not be stored. False when refused. */
-  commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, structure: boolean,
+  /** The window's guarded commit; `edited`: the id of the molecule the edit changes (none for a move); `check` throws for a final document that must not be stored. False when refused. */
+  commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, edited: string | undefined,
     check: (final: ChemDraftDocument) => void): boolean;
   /** The window holds back a record of this model (a drawing's handle is held) and stores it once that ends: it is still to come. */
   putOff?(): boolean;
@@ -1438,7 +1438,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const { grownFrom, mirrored } = change;
     const basis = grownFrom ? { molecule: grownFrom, problem: () => onlyExchanged(before, grownFrom) }
       : mirrored ? { molecule: mirrored.molecule, problem: () => mirrorProblem(before, mirrored) } : undefined;
-    const check = (final: ChemDraftDocument) => finalCheck(document, final, before, shift, change.declared, basis);
+    const check = (final: ChemDraftDocument) => {
+      try { finalCheck(document, final, before, shift, change.declared, basis); } catch (error) { throw new Error(withoutIds(messageOf(error), document, before)); }
+    };
     this.job = undefined;
     // What is remembered in the old numbering follows the hydrogens the edit takes, before the commit: the molecule
     // may come back inside it. Not kept, the edit is refused: restore the press and queue.
@@ -1451,7 +1453,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     this.host.land({ record, from, settleOn, ...(zinc ? { zinc } : {}) });
     let kept: boolean | string;
     try {
-      kept = this.options.commit(current => current === document ? stored : current, label, change.structure, check);
+      kept = this.options.commit(current => current === document ? stored : current, label, change.structure ? id : undefined, check);
     } catch (error) {
       // The final check refused the document: nothing was stored.
       kept = messageOf(error);
@@ -1610,6 +1612,17 @@ const drawnAt = (layout: Model3DLayout, index: number) => layout.atoms.find(cand
 
 /** The atom's name as the edit functions write it in a reason. */
 const nameOf = (molecule: MoleculeObject, index: number) => `${molecule.atoms[index]!.element}${index + 1}`;
+
+/** A reason as the user reads it: the ids of the document's objects, atoms and bonds are names inside the program. */
+function withoutIds(text: string, document: ChemDraftDocument, molecule: MoleculeObject): string {
+  const names: [string, string][] = [
+    ...molecule.atoms.flatMap((atom, i) => [[`${atom.element} ${atom.id}`, nameOf(molecule, i)], [atom.id, nameOf(molecule, i)]] as [string, string][]),
+    ...molecule.bonds.map(bond => [bond.id, "a bond"] as [string, string]),
+    ...document.pages.flatMap(page => page.objects.map(object => [object.id, object.id === molecule.id ? "the drawing" : "another object"] as [string, string]))
+  ];
+  // The longest first: an id may stand inside another.
+  return names.sort((a, b) => b[0].length - a[0].length).reduce((result, [id, name]) => result.split(id).join(name), text);
+}
 
 /** What the status line says of a drop that can't bond the held atom to another: the Bond tool is told of the other tool. */
 function closeStatus(molecule: MoleculeObject, held: number, other: number, reason: string): string {
