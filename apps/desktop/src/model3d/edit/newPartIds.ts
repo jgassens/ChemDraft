@@ -2,16 +2,16 @@
  * The one place where a new atom or bond of a 3D edit gets its id, by the app's own allocator. An id still named
  * anywhere is never given again, so a record of a part that is gone never comes to mean a new one; the record stays.
  */
-import { nextFreePartIds, reservedPartIds, type MoleculeObject } from "@chemdraft/chem-core";
+import { nextFreePartIds, reservedPartIds, type MoleculeObject, type ReservedPartIds } from "@chemdraft/chem-core";
 
-/** `count` new ids for `molecule`. `reserved`: ids that something else in the document names. */
-export function newPartIds(molecule: MoleculeObject, prefix: "atom" | "bond", count: number, reserved: ReadonlySet<string> = new Set()): string[] {
+/** `count` new ids for `molecule`. `reserved`: what something else in the document names (chem-core's, an atom's set for atoms, a bond's for bonds). */
+export function newPartIds(molecule: MoleculeObject, prefix: "atom" | "bond", count: number, reserved?: ReservedPartIds): string[] {
   const named = reservedPartIds(molecule)[`${prefix}s`];
-  return nextFreePartIds(prefix, molecule[`${prefix}s`].map(({ id }) => id), count, new Set([...named, ...reserved]));
+  return nextFreePartIds(prefix, molecule[`${prefix}s`].map(({ id }) => id), count, new Set([...named, ...(reserved?.[`${prefix}s`] ?? [])]));
 }
 
 /** `made`, which the app's own function made of `molecule` on a page of its own, with ids from here for its new atoms and bonds. */
-export function withNewPartIds(molecule: MoleculeObject, made: MoleculeObject, reserved?: ReadonlySet<string>): MoleculeObject {
+export function withNewPartIds(molecule: MoleculeObject, made: MoleculeObject, reserved?: ReservedPartIds): MoleculeObject {
   const renamed = (prefix: "atom" | "bond") => {
     const old = new Set(molecule[`${prefix}s`].map(({ id }) => id));
     const fresh = made[`${prefix}s`].map(({ id }) => id).filter(id => !old.has(id));

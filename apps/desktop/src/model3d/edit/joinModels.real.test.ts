@@ -181,6 +181,26 @@ describe("joining two models: the product", () => {
     expect([...rows(models.biaryl).keys()].some(key => key.startsWith("axis "))).toBe(true);
   });
 
+  it.skipIf(!TURNS)(turning("joins cholesterol's OH, the wide end of C3's wedge, to ethanol's carbon: an ether, the center kept in drawing and model; the narrow end stays refused"), LIMIT, async () => {
+    const { molecule } = models.cholesterol;
+    const oxygen = molecule.atoms.findIndex(atom => atom.element === "O");
+    const marked = molecule.bonds.find(bond => bond.toAtomId === molecule.atoms[oxygen]!.id);
+    expect(marked?.display?.bondStyle).toMatch(/^(wedge|hashed)$/);
+    const ether = await join("cholesterol", "ethanol", oxygen, 0);
+    expect(smilesOf(ether.result.molecule)).toBe(product(SMILES.cholesterol.replace("(C4)O)", "(C4)O%90)"), "C%90CO"));
+    sidesKept("cholesterol", "ethanol", oxygen, 0, ether.result);
+    // The mark is as it was, and every stereocenter of the drawing reads as before.
+    expect(ether.result.molecule.bonds.find(bond => bond.id === marked!.id)).toEqual(marked);
+    // The narrow end is the center the mark states: C3 stays refused, to the same carbon.
+    const center = molecule.atoms.findIndex(atom => atom.id === marked!.fromAtomId);
+    const { held, other } = twoModels("cholesterol", "ethanol");
+    const pair = modelPair(held, other);
+    if ("status" in pair) throw new Error(pair.reason);
+    const reason = modelJoinRefusal(pair, held.molecule.atoms[center]!.id, other.molecule.atoms[0]!.id);
+    expect(reason).toBe(`C${center + 1} carries a wedge or hashed bond`);
+    expect(await joinModels({ held, other, fromAtomId: held.molecule.atoms[center]!.id, toAtomId: other.molecule.atoms[0]!.id, tools })).toEqual({ status: "refused", reason });
+  });
+
   it("states the side of a double bond the join makes as the model shows it: ethane on propene's CH2 end", LIMIT, async () => {
     const { result } = await join("ethane", "propene", 0, 0);
     const read = smilesOf(result.molecule);

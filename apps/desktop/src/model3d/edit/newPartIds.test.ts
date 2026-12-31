@@ -28,7 +28,10 @@ describe("newPartIds", () => {
     const molecule = butane();
     const inUse = { ...molecule, atoms: molecule.atoms.map((atom, i) => i ? atom : { ...atom, id: "atom_005" }) };
     expect(newPartIds(inUse, "atom", 1)).toEqual(["atom_006"]);
-    expect(newPartIds(molecule, "atom", 1, new Set(["atom_005", "atom_006"]))).toEqual(["atom_007"]);
+    expect(newPartIds(molecule, "atom", 1, { atoms: new Set(["atom_005", "atom_006"]), bonds: new Set() })).toEqual(["atom_007"]);
+    // Each kind reads its own set.
+    expect(newPartIds(molecule, "bond", 1, { atoms: new Set(), bonds: new Set(["bond_004"]) })).toEqual(["bond_005"]);
+    expect(newPartIds(molecule, "bond", 1, { atoms: new Set(["bond_004"]), bonds: new Set() })).toEqual(["bond_004"]);
     expect(newPartIds(naming(molecule, { colors: { atom_005: "red" }, note: "see\natom_006, bond_004" }), "atom", 1)).toEqual(["atom_007"]);
     expect(newPartIds(naming(molecule, ["see bond_004"]), "bond", 1)).toEqual(["bond_005"]);
     // Part of a longer name is another one.

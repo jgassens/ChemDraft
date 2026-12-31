@@ -8,7 +8,7 @@
  * the donor, whichever of the two was dragged: the bond is an arrow from the donor to the zinc. A chelate ring is judged
  * by the zinc's own angles (`angleFloor`), and what a zinc may hold is asked of the zinc rules, of the drawing after it.
  */
-import { isMetalSymbol, type MoleculeObject } from "@chemdraft/chem-core";
+import { isMetalSymbol, type MoleculeObject, type ReservedPartIds } from "@chemdraft/chem-core";
 import { createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, type NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { hasZinc, MODELED_METALS } from "../zinc";
 import {
@@ -47,6 +47,12 @@ export interface CloseRingInput {
   tools: EditTools;
   signal?: AbortSignal;
   timeLimitMs?: number;
+  /** Ids the document still names beyond the molecule's own (`reservedPartIdsInDocument`): the new bond never takes one. */
+  reserved?: ReservedPartIds;
+  /** For a join of two pieces (`joinPieces`) only. The page: a flat place whose drawing stays on it comes first. */
+  page?: { width: number; height: number };
+  /** For a join only. The drawn atoms that come over with the held one: its piece by default, a whole model of several pieces for a model. */
+  moving?: readonly string[];
 }
 
 export type CloseRingResult =
@@ -106,10 +112,13 @@ export function ringPartnerRefusal(molecule: MoleculeObject, shape: EditShape, f
   }
   const zincs = [a!, b!].filter(i => MODELED_METALS.includes(engine.graph.elements[i]!));
   if (dative && zincs.length !== 1) return zincs.length ? "a dative bond can't join two metals" : "a dative bond goes to a metal, and neither atom is one";
+  // A join of two pieces leaves a wedge's wide end as it is; a ring closure, in one piece, does not.
+  const pieces = piecesOf(molecule);
+  const joins = pieces.findIndex(piece => piece.has(fromAtomId)) !== pieces.findIndex(piece => piece.has(toAtomId));
   for (const i of [a!, b!]) {
     const name = `${molecule.atoms[i]!.element}${i + 1}`;
     // A bond to the zinc leaves both atoms' charges as they are.
-    const limit = editedAtomRefusal(molecule, engine, i, zincs.length > 0, dative);
+    const limit = editedAtomRefusal(molecule, engine, i, zincs.length > 0, dative, joins);
     if (limit) return limit;
     if (zincs.includes(i)) continue;
     if (zincs.length) {
@@ -174,7 +183,7 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
       { newAtomPoint: { x: to.x, y: to.y }, targetAtomId: toAtomId, direction: { x: (to.x - from.x) / length, y: (to.y - from.y) / length } });
     const made = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
     if (done.refusal || !made) return refused(`the flat drawing refused the bond${done.refusal ? ` (${done.refusal})` : ""}`);
-    const bonded = withNewPartIds(molecule, made);
+    const bonded = withNewPartIds(molecule, made, input.reserved);
     const newBond = bonded.bonds.find(bond => !molecule.bonds.some(old => old.id === bond.id));
     const closed = dative && newBond ? drawnDative(bonded, newBond.id, donor) : bonded;
     if (!closed) return refused("the flat drawing refused the dative bond");

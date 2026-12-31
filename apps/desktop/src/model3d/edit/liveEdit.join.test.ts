@@ -3,7 +3,7 @@
 // engine, and a small window whose document a commit or Undo changes at once. What lights, what is stored as one Undo step,
 // what Undo and Redo give back, and what drops the join.
 import {
-  createEmptyDocument, readModel3d, withModel3d, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject,
+  createEmptyDocument, readModel3d, reservedPartIdsInDocument, withModel3d, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject,
   type Model3dRecordV1, type Model3dSettings, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { committedElectronMarkAssignments } from "@chemdraft/document-workflow-core";
@@ -15,7 +15,10 @@ import { buildModel3dRecordFromSession } from "../record";
 import { model3dDrawingView } from "../view";
 import { coneShape, fakeTools } from "./editTestKit";
 import { FLAT_TARGET, JOIN_DROPPED, JOIN_DROPPED_CHANGED } from "./editWords";
+import type { CloseRingInput } from "./closeRing";
+import type { GrowCarbonInput } from "./growCarbon";
 import type { JoinModelsInput, JoinModelsResult } from "./joinModels";
+import type { MoveAtomInput } from "./moveAtom";
 import { otherModels } from "./joinModels";
 import { LiveEdit3d, type EditToolKind } from "./liveEdit";
 
@@ -23,8 +26,24 @@ const stub = vi.hoisted(() => ({
   joinCalls: [] as JoinModelsInput[],
   /** Each join waits for this, when set. */
   gate: undefined as Promise<void> | undefined,
-  signals: [] as (AbortSignal | undefined)[]
+  signals: [] as (AbortSignal | undefined)[],
+  /** What the page handed the edits that make atoms and bonds, and the pulls it asked for. */
+  growCalls: [] as GrowCarbonInput[],
+  closeCalls: [] as CloseRingInput[],
+  moveCalls: [] as MoveAtomInput[]
 }));
+vi.mock("./growCarbon", async original => {
+  const actual = await original<typeof import("./growCarbon")>();
+  return { ...actual, growCarbon: (input: GrowCarbonInput) => { stub.growCalls.push(input); return actual.growCarbon(input); } };
+});
+vi.mock("./closeRing", async original => {
+  const actual = await original<typeof import("./closeRing")>();
+  return { ...actual, closeRing: (input: CloseRingInput) => { stub.closeCalls.push(input); return actual.closeRing(input); } };
+});
+vi.mock("./moveAtom", async original => {
+  const actual = await original<typeof import("./moveAtom")>();
+  return { ...actual, moveAtom: (input: MoveAtomInput) => { stub.moveCalls.push(input); return actual.moveAtom(input); } };
+});
 vi.mock("./joinModels", async original => {
   const actual = await original<typeof import("./joinModels")>();
   return { ...actual, joinModels: async (input: JoinModelsInput): Promise<JoinModelsResult> => {
@@ -128,13 +147,19 @@ interface Setup {
   others?: DocumentObject[];
   show?: "3d" | "both";
   tool?: EditToolKind;
+  /** Text the document's kept fields (a newer version's) hold for each molecule id: it names ids of parts that are gone. */
+  kept?: Record<string, string>;
 }
 
 async function setup(options: Setup = {}) {
   const held = options.held ?? chain(3, 100, "m");
   const empty = createEmptyDocument({ title: "Join in 3D", now: "2026-12-31T08:00:00.000Z", pageId: "p" });
   const page = { ...empty.pages[0]!, objects: [held, ...options.others ?? []] };
-  const w = new FakeWindow({ ...empty, pages: [page], selection: { pageId: "p", objectIds: [held.id] } }, held.id);
+  const nativeExtensions = Object.entries(options.kept ?? {}).map(([objectId, text]) => ({
+    path: ["pages", { id: "p" }, "objects", { id: objectId }, "futureNote"] as [string, ...(string | { id: string })[]], kind: "field" as const, originalValue: text
+  }));
+  const w = new FakeWindow({ ...empty, pages: [page], selection: { pageId: "p", objectIds: [held.id] },
+    ...(nativeExtensions.length ? { compatibility: { ...empty.compatibility, nativeExtensions } } : {}) }, held.id);
   const time = manualTime();
   const drawing = recordingSurface();
   const sessions: FakeSession[] = [];
@@ -165,7 +190,7 @@ async function setup(options: Setup = {}) {
     return new LiveEdit3d(given, { tool: options.tool ?? "bond", tools, document: () => w.doc, commit: (...args) => w.commit(...args) });
   });
   time.frame();
-  stub.joinCalls.length = stub.signals.length = 0;
+  stub.joinCalls.length = stub.signals.length = stub.growCalls.length = stub.closeCalls.length = stub.moveCalls.length = 0;
   stub.gate = undefined;
   return { w, live, time, drawing, sessions, statuses, host, changed };
 }
@@ -449,9 +474,14 @@ describe("joining onto a zinc of another model", () => {
         t.time.frame();
         expect(t.statuses.filter(each => each.startsWith("Use the Dative Bond tool"))).toHaveLength(1);
         expect(heldRings(t)).toHaveLength(1);
+        const stored = t.w.labels.length;
         t.live.release(1, false, pointer(zinc.x, zinc.y));
         await idle(t);
+        // Let go there, the line ends on the reason, not on a pull's "no resting place"; nothing is stored or asked for.
+        expect(t.statuses.at(-1)).toBe("Use the Dative Bond tool to join N2 to the zinc.");
         expect(stub.joinCalls).toHaveLength(0);
+        expect(stub.moveCalls).toHaveLength(0);
+        expect(t.w.labels).toHaveLength(stored);
         continue;
       }
       expect(heldRings(t)).toHaveLength(2);
@@ -463,6 +493,94 @@ describe("joining onto a zinc of another model", () => {
       expect(t.w.labels).toContain("Join molecules");
       expect(t.statuses.at(-1)).toBe("N2 is bonded to the zinc now, by a dative bond.");
     }
+  }, 60_000);
+});
+
+describe("letting go on an atom of another model that can't take the bond", () => {
+  /** Three carbons whose last atom is `element`. */
+  const ending = (element: string): MoleculeObject => ({ ...chain(3, 230, "o"), atoms: chain(3, 230, "o").atoms.map((each, i) => i === 2 ? { ...each, element } : each) });
+
+  it("says the reason last, takes the atom back at once and asks for no pull: a carbon on the other's chlorine", async () => {
+    const t = await setup({ others: [await modeled(ending("Cl"))] });
+    const stored = t.w.labels.length;
+    const chlorine = farAtom(t, "o", 2);
+    const at = await snapOnto(t, 2, chlorine);
+    // Over it the line says why.
+    const reason = t.statuses.at(-1)!;
+    expect(reason).toMatch(/already has all its bonds/);
+    expect(heldRings(t)).toHaveLength(1);
+    t.live.release(1, false, pointer(at.x, at.y));
+    await idle(t);
+    expect(t.statuses.at(-1)).toBe(reason);
+    expect(t.statuses.some(each => /resting place|went back/.test(each))).toBe(false);
+    expect(stub.moveCalls).toHaveLength(0);
+    expect(stub.joinCalls).toHaveLength(0);
+    expect(t.w.labels).toHaveLength(stored);
+    // The held atom is back where it was.
+    expect(t.live.state().raised).toBeUndefined();
+  }, 60_000);
+
+  it("still pulls the atom when it is let go beside the other model, over empty paper", async () => {
+    const t = await setup({ others: [await modeled(ending("Cl"))] });
+    const chlorine = farAtom(t, "o", 2);
+    const held = atom(t, 2);
+    expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+    t.live.move(pointer(chlorine.x - 60, chlorine.y + 80));
+    t.time.frame();
+    t.live.move(pointer(chlorine.x - 62, chlorine.y + 82));
+    t.time.frame();
+    t.live.release(1, false, pointer(chlorine.x - 62, chlorine.y + 82));
+    await idle(t);
+    expect(stub.moveCalls).toHaveLength(1);
+    expect(stub.joinCalls).toHaveLength(0);
+  }, 60_000);
+});
+
+describe("ids the document's kept fields still name", () => {
+  const NAMES = "an atom atom_004 and a bond bond_003 that are gone";
+
+  it("hands a new carbon the ids to skip, and it takes none of them", async () => {
+    const t = await setup({ kept: { m: NAMES } });
+    const held = atom(t, 0);
+    expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+    t.live.release(1, false, pointer(held.x, held.y));
+    await until(t, () => t.w.labels.includes("Add atom in 3D"));
+    expect(stub.growCalls).toHaveLength(1);
+    const { reserved } = stub.growCalls[0]!;
+    expect(reserved?.atoms.has("atom_004")).toBe(true);
+    expect(reserved?.bonds.has("bond_003")).toBe(true);
+    const grown = t.w.molecule();
+    expect(grown.atoms.at(-1)!.id).toBe("atom_005");
+    expect(grown.bonds.at(-1)!.id).toBe("bond_004");
+  }, 60_000);
+
+  it("hands a ring closure the ids to skip (what the function was given: the fake engine settles no sound ring)", async () => {
+    // Five atoms, four bonds: the next bond is bond_005.
+    const t = await setup({ held: chain(5, 60, "m"), kept: { m: "a bond bond_005 that is gone" } });
+    const [held, target] = [atom(t, 0), atom(t, 3)];
+    expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+    t.live.move(pointer(target.x - 20, target.y + 6));
+    t.time.frame();
+    t.live.move(pointer(target.x, target.y + 8));
+    t.time.frame();
+    t.time.frame(200);
+    t.live.release(1, false, pointer(target.x, target.y + 8));
+    await until(t, () => stub.closeCalls.length === 1);
+    expect(stub.closeCalls[0]!.reserved?.bonds.has("bond_005")).toBe(true);
+  }, 60_000);
+
+  it.each(["m", "o"])("hands a join the document, whichever molecule's field names them (%s), and no new part takes them", async kept => {
+    const other = await modeled(chain(3, 230, "o"));
+    const t = await setup({ others: [other], kept: { [kept]: NAMES } });
+    const at = await snapOnto(t, 2, farAtom(t, "o", 0));
+    t.live.release(1, false, pointer(at.x, at.y));
+    await until(t, () => t.w.labels.includes("Join molecules"));
+    const { document, held } = stub.joinCalls[0]!;
+    expect(reservedPartIdsInDocument(document!, kept === "m" ? held.molecule : other).atoms.has("atom_004")).toBe(true);
+    const joined = t.w.molecule();
+    expect(joined.atoms.map(each => each.id)).toEqual(["a", "b", "c", "atom_005", "atom_006", "atom_007"]);
+    expect(joined.bonds.map(each => each.id)).not.toContain("bond_003");
+    expect(new Set(joined.bonds.map(each => each.id)).size).toBe(joined.bonds.length);
   }, 60_000);
 });
 
