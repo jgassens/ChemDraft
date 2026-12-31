@@ -15,7 +15,13 @@ import {
   nativeRadicalDotFrameAtPoint,
   nativeRadicalPlacementPointForAtom
 } from "@chemdraft/layout-engine";
-import { nativeChargeMarkCenter } from "./electronMarks";
+import {
+  electronMarkAwaitsDecision,
+  electronMarkOwnerAtomKeys,
+  nativeChargeMarkCenter,
+  nativeElectronMarkAssignments,
+  nativeElectronMarkAtomKey
+} from "./electronMarks";
 import { nextObjectId } from "./shared";
 import {
   planSignOpening,
@@ -205,4 +211,127 @@ export function applySignOpeningDecisions(document: ChemDraftDocument): {
   const pages = document.pages.map(page => applyToPage(document, page, reservedIds, lines));
   if (!pages.some((page, index) => page !== document.pages[index])) return { document, lines };
   return { document: adoptDerivedDocument(document, { ...document, pages }), lines };
+}
+
+/**
+ * Record the opening rule once for the objects a paste, a template, a plugin or the assistant brings in, never adopting a
+ * sign by the drawing already on the page: on each page, the rule runs on a page holding only the incoming objects
+ * (`objectIds`), plus the signs any incoming atom already owns (so its share counts them) and less the incoming signs an
+ * atom outside them owns (those are final already). New signs get ids free in the whole document. Atom formal charges are
+ * never changed; every other object of the page is left as it is.
+ */
+export function applySignOpeningDecisionsToObjects(document: ChemDraftDocument, objectIds: Iterable<string>): {
+  document: ChemDraftDocument;
+  lines: SignOpeningReportLine[];
+} {
+  const incoming = new Set(objectIds);
+  const lines: SignOpeningReportLine[] = [];
+  if (incoming.size === 0) return { document, lines };
+  let reservedIds: Set<string> | undefined;
+  const pages = document.pages.map(page => {
+    const objects = page.objects.filter(object => incoming.has(object.id));
+    const holdsChemistry = objects.some(object => object.type === "electron-mark" ||
+      object.type === "molecule" && object.atoms.some(atom => (atom.markCharge ?? 0) !== 0 || (atom.markRadicals ?? 0) !== 0));
+    if (!holdsChemistry) return page;
+    const live = electronMarkOwnerAtomKeys(page);
+    const owners = nativeElectronMarkAssignments(page).anchorByMarkId;
+    const incomingMolecules = new Set(objects.flatMap(object => object.type === "molecule" ? [object.id] : []));
+    const members = page.objects.filter(object => {
+      if (object.type !== "electron-mark") return incoming.has(object.id);
+      const owner = owners.get(object.id);
+      if (owner) return incomingMolecules.has(owner.objectId);
+      if (!incoming.has(object.id)) return false;
+      // An undecided incoming sign is decided against the incoming atoms only; a final one is kept as a final record.
+      return electronMarkAwaitsDecision(object, (objectId, atomId) => live.has(nativeElectronMarkAtomKey(objectId, atomId))) ||
+        object.atomAssociation !== undefined;
+    });
+    const subPage: DocumentPage = { ...page, objects: members };
+    reservedIds ??= documentFileStrings(document);
+    const applied = applyToPage(document, subPage, reservedIds, lines);
+    if (applied === subPage) return page;
+    const replaced = new Map<object, DocumentPage["objects"][number]>();
+    members.forEach((object, index) => {
+      if (applied.objects[index] !== object) replaced.set(object, applied.objects[index]!);
+    });
+    const added = applied.objects.slice(members.length);
+    return { ...page, objects: [...page.objects.map(object => replaced.get(object) ?? object), ...added] };
+  });
+  if (!pages.some((page, index) => page !== document.pages[index])) return { document, lines };
+  return { document: adoptDerivedDocument(document, { ...document, pages }), lines };
+}
+
+/** The open-report code of every sign opening line (`signOpeningReportWarnings`). */
+export const SIGN_OPENING_REPORT_CODE = "document.sign_opening";
+
+/** A report line as the open report shows it: the code, a plain message, and what Show selects. */
+export interface SignOpeningReportWarning {
+  code: typeof SIGN_OPENING_REPORT_CODE;
+  message: string;
+  sourceObjectId?: string;
+  atomIds?: string[];
+}
+
+const unresolvedReasonText: Partial<Record<SignOpeningSignReason, string>> = {
+  RIVAL: "more than one atom could take it",
+  AMOUNT: "it does not match its atom's saved charge",
+  "MAYBE-FREE": "it may have been placed apart from the atom on purpose",
+  "NO-TAKER": "no atom near it saves a charge or radical it could show",
+  "NO-CANDIDATE": "no atom is near it"
+};
+
+const signedCharge = (charge: number) => `${Math.abs(charge) === 1 ? "" : Math.abs(charge)}${charge < 0 ? "-" : "+"}`;
+const radicalCount = (radicals: number) => `${radicals} unpaired electron${Math.abs(radicals) === 1 ? "" : "s"}`;
+
+/**
+ * The open report's lines for `lines` (from `applySignOpeningDecisions` on `document` or its result): one plain
+ * message each, naming the atom by its label and selecting the sign or the molecule. `source` heads each message
+ * (a candidate of a visible-layer conflict, say). Nothing here changes the document.
+ */
+export function signOpeningReportWarnings(
+  document: ChemDraftDocument,
+  lines: readonly SignOpeningReportLine[],
+  source?: string
+): SignOpeningReportWarning[] {
+  const atomLabel = (objectId: string, atomId: string) => {
+    for (const page of document.pages) {
+      const molecule = page.objects.find((object): object is MoleculeObject => object.type === "molecule" && object.id === objectId);
+      const index = molecule?.atoms.findIndex(atom => atom.id === atomId) ?? -1;
+      if (molecule && index >= 0) return `${molecule.atoms[index]!.element.trim() || "Atom"}${index + 1}`;
+    }
+    return "An atom";
+  };
+  const amount = (line: { charge?: number; radicals?: number }) => [
+    ...(line.charge !== undefined && line.charge !== 0 ? [`charge ${signedCharge(line.charge)}`] : []),
+    ...(line.radicals !== undefined && line.radicals !== 0 ? [radicalCount(line.radicals)] : [])
+  ].join(" and ") || "share";
+  const head = source ? `${source}: ` : "";
+  return lines.map((line): SignOpeningReportWarning => {
+    if (line.kind === "unresolved") {
+      return { code: SIGN_OPENING_REPORT_CODE, sourceObjectId: line.markId,
+        message: `${head}A charge or radical sign belongs to no atom: ${unresolvedReasonText[line.reason] ?? "it could not be matched"}. ` +
+          "It stays where it is and changes no atom's charge." };
+    }
+    const atom = atomLabel(line.objectId, line.atomId);
+    const select = { sourceObjectId: line.objectId, atomIds: [line.atomId] };
+    switch (line.kind) {
+      case "drawn":
+        return { code: SIGN_OPENING_REPORT_CODE, ...select,
+          message: `${head}${atom}: a sign was drawn for its saved ${amount(line)}, which had none.` };
+      case "converted":
+        return { code: SIGN_OPENING_REPORT_CODE, ...select,
+          message: `${head}${atom}: its saved ${amount(line)} is beyond what a sign can show, so it is shown as the atom's own charge.` };
+      case "signs-exceed-share":
+        return { code: SIGN_OPENING_REPORT_CODE, ...select,
+          message: `${head}${atom}: its signs show more charge than it saves; the saved charge is kept.` };
+      case "radicals-exceed-share":
+        return { code: SIGN_OPENING_REPORT_CODE, ...select,
+          message: `${head}${atom}: its signs show more unpaired electrons than it saves; the saved count is kept.` };
+      case "uncovered-beside-sign":
+        return { code: SIGN_OPENING_REPORT_CODE, ...select,
+          message: `${head}${atom}: part of its saved ${amount(line)} has no sign of its own; it is kept without one.` };
+      case "no-placement":
+        return { code: SIGN_OPENING_REPORT_CODE, ...select,
+          message: `${head}${atom}: there was no room to draw a sign for its saved ${amount(line)}; it is kept without one.` };
+    }
+  });
 }

@@ -5,7 +5,7 @@ import {
 import { loadCommitStereoEngine, tiltedPictureRefusal } from "../../commitChemistryGuard";
 import { adoptDerivedDocument, type ChemDraftDocument, type DocumentObject, type MoleculeObject } from "@chemdraft/chem-core";
 import { retainedCtabCompatibility, RequestWriteError, type RequestHistory } from "@chemdraft/plugin-host";
-import { normalizeCommittedDocument } from "../../documentWorkflow";
+import { insertedObjectIds, normalizeCommittedDocument, withIncomingSignsDecided } from "../../documentWorkflow";
 import { desktopWriteInspectionContext, inspectMolecule, inspectSmiles, type StructureInspectionContext } from "./structureIdentity";
 import { inspectWriteSmiles, stableRecord, verifiedChemicalRecord, verifyStoredSources, withoutGeometry } from "./storedChemistry";
 import { ChemistryRefusal, PLUGIN_WRITE_REFUSED, refusalSentence } from "./chemistryRefusal";
@@ -64,9 +64,14 @@ export function assertNormalizedWriteScope(before: ChemDraftDocument, patched: C
 }
 
 export async function verifyNormalizedWrite(context: StructureInspectionContext, before: ChemDraftDocument,
-  patched: ChemDraftDocument, scope: ReadonlySet<string>, expectedSmiles: ReadonlyMap<string, string> = new Map()
+  authoredPatch: ChemDraftDocument, authoredScope: ReadonlySet<string>, expectedSmiles: ReadonlyMap<string, string> = new Map()
 ): Promise<ChemDraftDocument> {
-  const normalized = normalizeCommittedDocument(patched);
+  // The signs the request brings in get their one decision, against its own atoms only; a sign drawn for an inserted
+  // atom's saved share joins the request's scope.
+  const patched = withIncomingSignsDecided(authoredPatch, insertedObjectIds(before, authoredPatch)).document;
+  const scope = patched === authoredPatch ? authoredScope
+    : new Set([...authoredScope, ...insertedObjectIds(authoredPatch, patched)]);
+  const normalized = normalizeCommittedDocument(patched, { before });
   const affectedOwners = assertNormalizedWriteScope(before, patched, normalized, scope);
   const previous = objectsById(before), proposed = objectsById(patched), committed = objectsById(normalized);
   const stored = new Map<string, MoleculeObject>();

@@ -12,7 +12,9 @@ import {
   atomProblem, nativeAtomProblemDisplayState, NativeTypedAcReadAsActiniumCode, readNativeDocumentContents, formulaSpansFromText,
   nativeElectronMarkAtomKey, nativeElectronMarkAssignments, electronMarkAtomContribution, isEditableNativeMoleculeGraph,
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
-  committedElectronMarkAssignments, replaceMovedRadicalDots, type NativeElectronMarkAssignmentOptions
+  committedElectronMarkAssignments, replaceMovedRadicalDots, type NativeElectronMarkAssignmentOptions,
+  electronMarkAwaitsDecision, electronMarkOwnerAtomKeys, signOpeningLabelCoveredCharge,
+  applySignOpeningDecisionsToObjects, signOpeningReportWarnings, type SignOpeningReportWarning
 } from "@chemdraft/document-workflow-core";
 export {
   isEditableNativeMoleculeGraph, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
@@ -72,7 +74,7 @@ import type { storedCoordinatesMatchStereo } from "@chemdraft/ocl-adapter";
 import type { DoubleBondStereoReader } from "./interaction/doubleBondStereo";
 import { CLEAN_UP_STEREO_READER_UNAVAILABLE, CleanUpStereoEngineTimeoutError, cleanUpDrawingMayCarryStereo, cleanUpStereoVerdict, type CleanUpSkip, type CleanUpStereoReader, type CleanUpStereoVerdict } from "./cleanUpStereoGuard";
 import { pasteOutsideMolText, type OutsideMolPasteKit } from "./outsideMolPaste";
-import { nativeDocumentExportWarnings, nativeMoleculeExportWarnings, plainDativeClipboardFallback,
+import { nativeDocumentExportWarnings, nativeDocumentSignExportWarnings, nativeMoleculeExportWarnings, plainDativeClipboardFallback,
   writeDativeClipboardSmiles } from "@chemdraft/document-workflow-core";
 import {
   FLAT_DRAWING_DROPPED_CODE, isTilted, moleculeBeforeTilt, openedFlatDrawings, withCommittedFlatDrawings, withFlatDrawingMoved,
@@ -10714,12 +10716,12 @@ export function applyChargeToolAtPoint(
   document: ChemDraftDocument,
   spec: NativeElectronMarkSpec | NativeChargeValue,
   point: PagePoint,
-  /** `floating`: the mark is kept where it is dropped and joins no atom (an explicit point anchor), however near one is, so that
-   * a press that lit no atom charges none. Without it a loose mark joins the nearest atom within reach when committed. */
-  { floating = false }: { floating?: boolean } = {}
+  /** The mark is always kept where it is dropped and joins no atom (an explicit point anchor), however near one is, so that
+   * a press that lit no atom charges none; `floating` is accepted for older callers and changes nothing. */
+  _options: { floating?: boolean } = {}
 ): ChemDraftDocument {
   const page = firstPage(document);
-  return addChargeMarkAtPoint(document, page.id, normalizeElectronMarkSpec(spec), point, undefined, 0, floating);
+  return addChargeMarkAtPoint(document, page.id, normalizeElectronMarkSpec(spec), point);
 }
 
 function normalizeElectronMarkSpec(spec: NativeElectronMarkSpec | NativeChargeValue): NativeElectronMarkSpec {
@@ -10728,9 +10730,8 @@ function normalizeElectronMarkSpec(spec: NativeElectronMarkSpec | NativeChargeVa
 
 /**
  * The charge tool places a SELECTABLE, MOVABLE charge-mark object beside the atom — the mark is
- * the user's handle on the charge. Its chemical effect (deprotonation, formula, validity) is
- * applied by `reconcileNativeChargeMarks`, which every document commit runs. A direct drop chooses
- * its atom explicitly; other operations keep the existing distance/valence association policy.
+ * the user's handle on the charge — recorded explicitly on that atom. Its chemical effect (deprotonation, formula,
+ * validity) is applied by `reconcileNativeChargeMarks`, which every document commit runs.
  */
 export function applyChargeToolAtNativeAtom(
   document: ChemDraftDocument,
@@ -10825,13 +10826,7 @@ export function applyChargeToolAtNativeAtom(
         ...(normalized.radical ? { radical: true } : {})
       });
   return point
-    ? addChargeMarkAtPoint(document, page.id, normalized, point, {
-        objectId: molecule.id,
-        atomId: target.atomId,
-        // Page-space placement must retain the chosen atom through legacy local-distance
-        // reconciliation. Leave unrotated tool marks byte-for-byte unchanged.
-        explicit: molecule.rotation !== 0
-      }, placement?.rotation)
+    ? addChargeMarkAtPoint(document, page.id, normalized, point, { objectId: molecule.id, atomId: target.atomId }, placement?.rotation)
     : document;
 }
 
@@ -10956,43 +10951,24 @@ export function nativeAtomChargeStackAtCap(
 }
 
 /**
- * The charge mark currently charging this atom: an anchor match wins, else the nearest
- * OBJECT-anchored mark of THIS molecule within the same association radius the reconciliation
- * uses. The fallback must not reach across molecule objects: in a tight coordination complex a
- * mark hovering over molecule A's metal can sit within a bond length of molecule B's ligand
- * atom, and counting it would bump A's mark when the user charges B's atom. Nor may it reach
- * another atom's mark inside this molecule: reconciliation re-anchors every associated mark on
- * its atom, so an atom-anchored mark is that atom's charge, and a neighbour sits one bond length
- * away — inside this radius. Atom-anchored marks are therefore matched by anchor only; a
- * still-floating point mark belongs to no molecule and is left for a fresh mark, not a bump.
+ * The charge mark currently charging this atom: the charge sign the atom owns (`committedElectronMarkAssignments`,
+ * recorded explicitly on it). A sign recorded unresolved, a free one, or one that merely stands near the atom is never
+ * this atom's, so a press never bumps it; the press places a fresh sign instead.
  */
 function nativeAssociatedChargeMarkForAtom(
   page: DocumentPage,
   molecule: MoleculeObject,
   atomId: string
 ): ElectronMarkObject | undefined {
-  const atom = molecule.atoms.find((candidate) => candidate.id === atomId);
-  if (!atom) {
-    return undefined;
-  }
   const marks = page.objects.filter((object): object is ElectronMarkObject =>
     object.type === "electron-mark" && object.markKind === "charge"
   );
-  const anchored = marks.find((mark) =>
-    mark.anchor.kind === "atom" && mark.anchor.objectId === molecule.id && mark.anchor.atomId === atomId
-  );
-  if (anchored) {
-    return anchored;
-  }
-  const radius = Math.max(
-    nativeChargeAssociationRadiusPx,
-    nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx * 1.15
-  );
-  return marks
-    .filter((mark) => mark.anchor.kind === "object" && mark.anchor.objectId === molecule.id)
-    .map((mark) => ({ mark, distance: distance(nativeChargeMarkCenter(mark), atom) }))
-    .filter((entry) => entry.distance <= radius)
-    .sort((left, right) => left.distance - right.distance)[0]?.mark;
+  if (!marks.length) return undefined;
+  const owners = committedElectronMarkAssignments(page).anchorByMarkId;
+  return marks.find((mark) => {
+    const owner = owners.get(mark.id);
+    return owner?.objectId === molecule.id && owner.atomId === atomId;
+  });
 }
 
 /** The growth the on-canvas arrow is showing: where the new atom lands, or which existing atom
@@ -11912,9 +11888,8 @@ function addChargeMarkAtPoint(
   pageId: string,
   spec: NativeElectronMarkSpec,
   point: PagePoint,
-  anchorAtom?: { objectId: string; atomId: string; explicit?: boolean },
-  rotation = 0,
-  floating = false
+  anchorAtom?: { objectId: string; atomId: string },
+  rotation = 0
 ): ChemDraftDocument {
   const page = firstPage(document);
   // The one page clamp (layout-engine): the corner stored, and the centre commit reads back from it,
@@ -11949,9 +11924,9 @@ function addChargeMarkAtPoint(
     anchor: anchorAtom
       ? { kind: "atom" as const, objectId: anchorAtom.objectId, atomId: anchorAtom.atomId }
       : { kind: "point" as const, point: center },
-    // Label clearance and rotated placement must retain the clicked atom explicitly.
-    ...(anchorAtom && (spec.kind === "lone-pair" || anchorAtom.explicit) || (floating && !anchorAtom)
-      ? { atomAssociation: "explicit" as const } : {}),
+    // Every placed mark records its decision: on the clicked atom, at any distance, or free where it was dropped
+    // (an explicit point), so no later edit gives it an owner by where it stands.
+    atomAssociation: "explicit" as const,
     ...(spec.kind === "charge"
       ? {
           charge: spec.charge,
@@ -11972,19 +11947,23 @@ function addChargeMarkAtPoint(
 }
 
 /**
- * Applies the chemistry of charge and radical marks. Direct drops record a chosen atom or an
- * intentionally floating point. Reconciliation respects either explicit placement and uses
- * distance-based association for legacy placements. A minus on a drawn OH removes its implicit proton.
+ * Applies the chemistry of charge and radical signs (AGENTS.md section 7). A sign counts toward an atom only when it
+ * is recorded explicitly on that atom (`committedElectronMarkAssignments`); no sign is ever given an owner by where it
+ * stands. A sign gets its owner once, when the document comes in (`applySignOpeningDecisions`), or by a chemist's
+ * action that records one (the charge and radical tools, a drop onto an atom).
  *
- * Runs on every document commit, so it must be a cheap, IDEMPOTENT normalization. The invariant
- * that makes it self-contained: `atom.markCharge` records exactly the portion of
- * `atom.formalCharge` the marks contributed. Each pass strips that portion back out (recovering
- * the atom's intrinsic, drawn/imported charge), re-assigns every mark to its nearest
- * atom unless its association is explicit, and writes both fields fresh — so deleted marks,
- * moved molecules, edited elements, and copies pasted without their mark all settle correctly
- * with no history diffing.
+ * Runs on every document commit and must be cheap and IDEMPOTENT. `atom.markCharge` (and `markRadicals`) is the part
+ * of the atom's charge (and unpaired electrons) its signs stand for, together with what opening accepted without a
+ * sign: a share the label's letters already show ("NH3+"), or one flagged `markShareUncovered`. With `before` (the
+ * committed document the edit started from) an atom's charge moves only by what the edit did to the signs it owns,
+ * so a flagged or letter-shown share is kept through every unrelated edit. Without it the share is rebuilt from the
+ * owned signs, keeping a flagged share and the part the letters show. A sign that still waits for its decision (a
+ * path that did not run opening) is recorded unresolved and every atom keeps its charge.
  */
-export type CommittedDocumentNormalizationOptions = NativeElectronMarkAssignmentOptions;
+export type CommittedDocumentNormalizationOptions = NativeElectronMarkAssignmentOptions & {
+  /** The committed document the edit started from (`reconcileNativeChargeMarks`). */
+  before?: ChemDraftDocument;
+};
 
 /** Documents produced by default commit normalization, each mapped to itself (see `committedNormalForm`). */
 const committedNormalForms = new WeakMap<ChemDraftDocument, ChemDraftDocument>();
@@ -11996,7 +11975,8 @@ const committedNormalForms = new WeakMap<ChemDraftDocument, ChemDraftDocument>()
  * in-app change — a paste of any format, a template, a plugin's patch, an agent command, a merge —
  * goes through, and where each side-dependent label ("SCN") gets its bond side recorded
  * (`withNativeDocumentLabelBondSides`) before a later rotation could change what it means. File
- * open and session restore preserve the stored electron marks and their atom contributions.
+ * open and session restore keep the stored electron marks and their atom shares as opening recorded them; the
+ * document so installed is its own committed normal form (`committedNormalForm`).
  */
 export function normalizeCommittedDocument(
   document: ChemDraftDocument,
@@ -12010,8 +11990,8 @@ export function normalizeCommittedDocument(
   const recorded = withCommittedFlatDrawings(withGoneCdxmlBonds(withNativeDocumentLabelBondSides(reconciled)));
   // Re-admitted to the patch engine's sharing, as `reconcileNativeChargeMarks` does.
   const normalized = recorded === reconciled ? reconciled : adoptDerivedDocument(reconciled, recorded);
-  // Idempotent: a document the default normalization produced is its own committed normal form.
-  if (Object.keys(options).length === 0) committedNormalForms.set(normalized, normalized);
+  // Idempotent: a committed document is its own committed normal form, an installed (opened) one included.
+  if (!options.floatingElectronMarkIds) committedNormalForms.set(normalized, normalized);
   return normalized;
 }
 
@@ -12034,9 +12014,8 @@ function withGoneCdxmlBonds(document: ChemDraftDocument): ChemDraftDocument {
 
 /**
  * What commit normalization makes of `document`, without normalizing again a document it already
- * produced (every committed present). The commit funnel's chemistry guard (`commitChemistryGuard.ts`)
- * judges an operation against this form of the document it started from, so a present opened with
- * its stored marks preserved is normalized once, and a committed one costs nothing.
+ * produced (every committed present, and a document as opened). Never a re-normalized or tidied copy of an installed
+ * document: that is the document itself.
  */
 export function committedNormalForm(document: ChemDraftDocument): ChemDraftDocument {
   let normalized = committedNormalForms.get(document);
@@ -12051,8 +12030,10 @@ export function reconcileNativeChargeMarks(
   document: ChemDraftDocument, options: CommittedDocumentNormalizationOptions = {}
 ): ChemDraftDocument {
   let changed = false;
+  const beforePages = options.before && options.before !== document
+    ? new Map(options.before.pages.map(page => [page.id, page] as const)) : undefined;
   const pages = document.pages.map((page) => {
-    const nextPage = reconcileNativeChargeMarksOnPage(page, options);
+    const nextPage = reconcileNativeChargeMarksOnPage(page, options, beforePages?.get(page.id));
     if (nextPage !== page) {
       changed = true;
     }
@@ -12080,89 +12061,204 @@ export function committedElectronMarkAtoms(page: DocumentPage, mark: ElectronMar
   const owners: { objectId: string; atomId: string }[] = [];
   const assigned = assignments.get(mark.id);
   if (assigned) owners.push(assigned);
-  if (mark.anchor.kind === "atom" && mark.anchor.objectId && mark.anchor.atomId) {
+  // An unresolved sign belongs to no atom, whatever its anchor still names.
+  if (mark.atomAssociation !== "unresolved" && mark.anchor.kind === "atom" && mark.anchor.objectId && mark.anchor.atomId) {
     owners.push({ objectId: mark.anchor.objectId, atomId: mark.anchor.atomId });
   }
   return owners;
 }
 
-function reconcileNativeChargeMarksOnPage(page: DocumentPage, options: CommittedDocumentNormalizationOptions): DocumentPage {
-  const electronMarks = page.objects.filter((object): object is ElectronMarkObject =>
-    object.type === "electron-mark" &&
-    (object.markKind === "lone-pair" ||
-      object.markKind === "radical-dot" ||
-      (object.markKind === "charge" && nativeChargeValue(object.charge) !== undefined))
-  );
+/**
+ * The signs a paste, a template, a plugin or the assistant brings in get their one decision as they come in
+ * (`incomingIds`: the ids the write added). A sign the write itself placed on an atom (an atom anchor naming a live
+ * atom, with no recorded association) is the producer's own choice and is recorded explicitly; every other incoming sign
+ * is decided by the opening rule against the incoming atoms only (`applySignOpeningDecisionsToObjects`), never by the
+ * drawing already on the page. `warnings` are the report's lines for the warnings list.
+ */
+export function withIncomingSignsDecided(document: ChemDraftDocument, incomingIds: Iterable<string>): {
+  document: ChemDraftDocument;
+  warnings: SignOpeningReportWarning[];
+} {
+  const incoming = new Set(incomingIds);
+  if (incoming.size === 0) return { document, warnings: [] };
+  const recorded: DocumentPatch[] = [];
+  for (const page of document.pages) {
+    let live: Set<string> | undefined;
+    for (const object of page.objects) {
+      if (object.type !== "electron-mark" || !incoming.has(object.id) || object.atomAssociation !== undefined) continue;
+      const { anchor } = object;
+      if (anchor.kind !== "atom" || !anchor.objectId || !anchor.atomId) continue;
+      live ??= electronMarkOwnerAtomKeys(page);
+      if (live.has(nativeElectronMarkAtomKey(anchor.objectId, anchor.atomId))) {
+        recorded.push({ op: "updateObject", objectId: object.id, changes: { atomAssociation: "explicit" } });
+      }
+    }
+  }
+  const explicit = recorded.length ? applyPatches(document, recorded, { now: phase4Timestamp }) : document;
+  const opened = applySignOpeningDecisionsToObjects(explicit, incoming);
+  return { document: opened.document, warnings: signOpeningReportWarnings(opened.document, opened.lines) };
+}
+
+/** The ids `after` holds that `before` does not, on any page: what an insert brought in. */
+export function insertedObjectIds(before: ChemDraftDocument, after: ChemDraftDocument): string[] {
+  const existing = new Set(before.pages.flatMap(page => page.objects.map(object => object.id)));
+  return after.pages.flatMap(page => page.objects.flatMap(object => existing.has(object.id) ? [] : [object.id]));
+}
+
+type MarkShare = { charge: number; radicals: number };
+
+/** Each atom of an eligible molecule of `page` by `nativeElectronMarkAtomKey`, the first of a repeated key only. */
+function eligibleAtomsByKey(page: DocumentPage): Map<string, MoleculeAtom> {
+  const atoms = new Map<string, MoleculeAtom>();
+  for (const object of page.objects) {
+    if (object.type !== "molecule" || !isEditableNativeMoleculeGraph(object)) continue;
+    for (const atom of object.atoms) {
+      const key = nativeElectronMarkAtomKey(object.id, atom.id);
+      if (!atoms.has(key)) atoms.set(key, atom);
+    }
+  }
+  return atoms;
+}
+
+/**
+ * The part of an atom's charge share that no owned sign stands for and its label letters do not show: what a
+ * `markShareUncovered.charge` flag accepts. Charge and radicals are judged each on their own.
+ */
+function uncoveredMarkShare(atom: MoleculeAtom, share: MarkShare, owned: MarkShare): MarkShare {
+  const open = share.charge - owned.charge;
+  return { charge: open - signOpeningLabelCoveredCharge(atom, open), radicals: share.radicals - owned.radicals };
+}
+
+function reconcileNativeChargeMarksOnPage(
+  page: DocumentPage, options: CommittedDocumentNormalizationOptions, beforePage?: DocumentPage
+): DocumentPage {
+  const electronMarks = page.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark");
   const molecules = page.objects.filter((object): object is MoleculeObject =>
     object.type === "molecule" && isEditableNativeMoleculeGraph(object)
   );
-  const hasMarkContributions = molecules.some((molecule) =>
-    molecule.atoms.some((atom) => (atom.markCharge ?? 0) !== 0 || (atom.markRadicals ?? 0) !== 0)
-  );
-  if (electronMarks.length === 0 && !hasMarkContributions) {
+  const hasShares = molecules.some((molecule) => molecule.atoms.some((atom) =>
+    (atom.markCharge ?? 0) !== 0 || (atom.markRadicals ?? 0) !== 0 || atom.markShareUncovered !== undefined));
+  if (electronMarks.length === 0 && !hasShares) {
     return page;
   }
 
-  const { anchorByMarkId, assignedChargeByAtomKey, assignedRadicalsByAtomKey } = committedElectronMarkAssignments(page, options);
-  const nextObjectById = new Map<string, DocumentObject>();
-
-  molecules.forEach((molecule) => {
-    let atomsChanged = false;
-    const atoms = molecule.atoms.map((atom) => {
-      const key = nativeElectronMarkAtomKey(molecule.id, atom.id);
-      const chargeContribution = assignedChargeByAtomKey.get(key) ?? 0;
-      const radicalContribution = assignedRadicalsByAtomKey.get(key) ?? 0;
-      const formalCharge = atom.formalCharge - (atom.markCharge ?? 0) + chargeContribution;
-      if (
-        formalCharge === atom.formalCharge &&
-        (atom.markCharge ?? 0) === chargeContribution &&
-        (atom.markRadicals ?? 0) === radicalContribution
-      ) {
-        return atom;
-      }
-
-      atomsChanged = true;
-      const { markCharge: _previousMarkCharge, markRadicals: _previousMarkRadicals, ...baseAtom } = atom;
-      return {
-        ...baseAtom,
-        formalCharge,
-        ...(chargeContribution === 0 ? {} : { markCharge: chargeContribution }),
-        ...(radicalContribution === 0 ? {} : { markRadicals: radicalContribution })
-      };
-    });
-    if (atomsChanged) {
-      nextObjectById.set(molecule.id, refreshNativeSingleBondGraph(molecule, atoms, molecule.bonds));
-    }
-  });
-
-  electronMarks.forEach((mark) => {
-    // The stored target and the atom receiving its chemistry are separate for legacy anchors.
-    if (mark.anchor.kind === "bond" || mark.anchor.kind === "object") return;
-    const anchor = anchorByMarkId.get(mark.id);
-    const currentAnchor = mark.anchor.kind === "atom"
-      ? { objectId: mark.anchor.objectId, atomId: mark.anchor.atomId }
-      : undefined;
-    if (anchor && (currentAnchor?.objectId !== anchor.objectId || currentAnchor?.atomId !== anchor.atomId)) {
-      nextObjectById.set(mark.id, {
+  // A sign that still waits for its one decision is recorded unresolved where it stands: it belongs to no atom, and
+  // no atom's charge changes for it (its share, if any, stays and is flagged below).
+  const live = electronMarkOwnerAtomKeys(page);
+  const liveAtom = (objectId: string, atomId: string) => live.has(nativeElectronMarkAtomKey(objectId, atomId));
+  const replaced = new Map<DocumentObject, DocumentObject>();
+  let recordedUnresolved = false;
+  for (const mark of electronMarks) {
+    if (electronMarkAwaitsDecision(mark, liveAtom)) {
+      const center = nativeChargeMarkCenter(mark);
+      replaced.set(mark, {
         ...mark,
-        ...(mark.atomAssociation === "explicit" ? { atomAssociation: undefined } : {}),
-        anchor: { kind: "atom", objectId: anchor.objectId, atomId: anchor.atomId }
+        ...(Number.isFinite(center.x) && Number.isFinite(center.y) ? { anchor: { kind: "point" as const, point: center } } : {}),
+        atomAssociation: "unresolved"
       });
-    } else if (!anchor && mark.anchor.kind === "atom") {
-      nextObjectById.set(mark.id, {
+      recordedUnresolved = true;
+    } else if (mark.markKind === "lone-pair" && mark.anchor.kind === "atom" && mark.anchor.objectId && mark.anchor.atomId &&
+      !liveAtom(mark.anchor.objectId, mark.anchor.atomId)) {
+      // A lone pair whose atom is gone stays where it is, on no atom.
+      replaced.set(mark, {
         ...mark,
         ...(mark.atomAssociation === "explicit" ? { atomAssociation: undefined } : {}),
         anchor: { kind: "point", point: nativeChargeMarkCenter(mark) }
       });
     }
+  }
+  const working = replaced.size ? { ...page, objects: page.objects.map(object => replaced.get(object) ?? object) } : page;
+
+  const { assignedChargeByAtomKey, assignedRadicalsByAtomKey } = committedElectronMarkAssignments(working, options);
+  const ownedOf = (assignments: { assignedChargeByAtomKey: Map<string, number>; assignedRadicalsByAtomKey: Map<string, number> },
+    key: string): MarkShare => ({
+    charge: assignments.assignedChargeByAtomKey.get(key) ?? 0,
+    radicals: assignments.assignedRadicalsByAtomKey.get(key) ?? 0
+  });
+  const previousAtoms = beforePage && eligibleAtomsByKey(beforePage);
+  const previousOwned = beforePage && committedElectronMarkAssignments(beforePage);
+
+  molecules.forEach((molecule) => {
+    let atomsChanged = false;
+    const atoms = molecule.atoms.map((atom) => {
+      const key = nativeElectronMarkAtomKey(molecule.id, atom.id);
+      const owned = ownedOf({ assignedChargeByAtomKey, assignedRadicalsByAtomKey }, key);
+      const stored: MarkShare = { charge: atom.markCharge ?? 0, radicals: atom.markRadicals ?? 0 };
+      const previous = previousAtoms?.get(key);
+      let share: MarkShare;
+      if (previous && previousOwned && (previous.markCharge ?? 0) === stored.charge && (previous.markRadicals ?? 0) === stored.radicals) {
+        // The edit left the share as it was: it moves only by what the edit did to the signs this atom owns. A sign
+        // given to an atom whose share is flagged uncovered first covers that accepted share (the chemist placing the
+        // sign it lacked), so its charge stays; only what goes beyond it changes the charge.
+        const was = ownedOf(previousOwned, key);
+        const gained = { charge: owned.charge - was.charge, radicals: owned.radicals - was.radicals };
+        share = { charge: stored.charge + gained.charge, radicals: stored.radicals + gained.radicals };
+        if (atom.markShareUncovered?.charge === true && gained.charge !== 0) {
+          const open = uncoveredMarkShare(atom, stored, was).charge;
+          if (Math.sign(open) === Math.sign(gained.charge)) {
+            share.charge -= Math.sign(gained.charge) * Math.min(Math.abs(open), Math.abs(gained.charge));
+          }
+        }
+        if (atom.markShareUncovered?.radicals === true && gained.radicals > 0) {
+          const open = stored.radicals - was.radicals;
+          if (open > 0) share.radicals -= Math.min(open, gained.radicals);
+        }
+      } else if (recordedUnresolved && !beforePage) {
+        // Item 3 of the 1.2.7 sign rule: a sign recorded unresolved here leaves every atom's share exactly as it was.
+        share = stored;
+      } else {
+        share = {
+          charge: atom.markShareUncovered?.charge === true
+            ? stored.charge : owned.charge + signOpeningLabelCoveredCharge(atom, stored.charge - owned.charge),
+          radicals: atom.markShareUncovered?.radicals === true ? stored.radicals : owned.radicals
+        };
+      }
+      share.radicals = Math.max(0, share.radicals);
+      const formalCharge = atom.formalCharge - stored.charge + share.charge;
+      const next = { ...atom, formalCharge };
+      // What no owned sign stands for: a share that fits its owned signs and is left uncovered is flagged accepted
+      // (never drawn for); a flag clears only once nothing of that kind is uncovered.
+      const uncovered = uncoveredMarkShare(next, share, owned);
+      const chargeFits = owned.charge === 0 ||
+        (Math.sign(owned.charge) === Math.sign(share.charge) && Math.abs(owned.charge) <= Math.abs(share.charge));
+      const flag = { ...atom.markShareUncovered };
+      if (uncovered.charge === 0) delete flag.charge;
+      else if (chargeFits) flag.charge = true;
+      if (uncovered.radicals === 0) delete flag.radicals;
+      else if (uncovered.radicals > 0) flag.radicals = true;
+      const flagChanged = (flag.charge === true) !== (atom.markShareUncovered?.charge === true) ||
+        (flag.radicals === true) !== (atom.markShareUncovered?.radicals === true) ||
+        (atom.markShareUncovered !== undefined && flag.charge !== true && flag.radicals !== true);
+      if (
+        formalCharge === atom.formalCharge &&
+        stored.charge === share.charge &&
+        stored.radicals === share.radicals &&
+        !flagChanged
+      ) {
+        return atom;
+      }
+
+      atomsChanged = true;
+      const {
+        markCharge: _previousMarkCharge, markRadicals: _previousMarkRadicals, markShareUncovered: _previousFlag, ...baseAtom
+      } = atom;
+      return {
+        ...baseAtom,
+        formalCharge,
+        ...(share.charge === 0 ? {} : { markCharge: share.charge }),
+        ...(share.radicals === 0 ? {} : { markRadicals: share.radicals }),
+        ...(flag.charge === true || flag.radicals === true ? { markShareUncovered: flag } : {})
+      };
+    });
+    if (atomsChanged) {
+      replaced.set(molecule, refreshNativeSingleBondGraph(molecule, atoms, molecule.bonds));
+    }
   });
 
-  if (nextObjectById.size === 0) {
+  if (replaced.size === 0) {
     return page;
   }
-
-  const objects = page.objects.map((object) => nextObjectById.get(object.id) ?? object);
-  return { ...page, objects };
+  return { ...page, objects: page.objects.map((object) => replaced.get(object) ?? object) };
 }
 
 /** Where an electron-pushing arrow may start or end: an atom, or a charge/electron mark. */
@@ -12307,41 +12403,24 @@ export interface ElectronMarkMoveAssociationResult {
 }
 
 /**
- * The association policy for a mark an operation moves. Direct drops have their own explicit
- * policy. A mark carried with its atom (`operation: "carry"`: a molecule transform, or any move
- * that `followElectronMarksWithMovedAtoms` follows) keeps its anchor, so its charge stays with its
- * atom (owner ruling 2026-11-21, charge always follows). Only a mark moved or transformed WITHOUT
- * its atom (`"move"`, `"transform"`: selected without its molecule) follows the mark-move policy:
- * a charge loses its sticky anchor; radicals and lone pairs keep theirs until normal
- * distance-based reconciliation releases them. Point anchors on the latter keep their old
- * coordinates. The editing preference never changes chemistry policy. Chemistry is reported
- * separately from the actual reconciled commit, never a predicted move.
+ * The association policy for a mark an operation moves. Direct drops have their own explicit policy
+ * (`electronMarkDrop.ts`). Moving never decides an owner, and never undoes one (the 1.2.7 sign rule): an explicit atom
+ * anchor keeps its atom at any distance, so its charge stays with its atom (owner ruling 2026-11-21, charge always
+ * follows); an explicit point or an unresolved sign moves its point with it and stays on no atom; a mark still waiting
+ * for its decision keeps what it has, and the commit records it unresolved where it ends. `operation` only says what
+ * moved it; the editing preference never changes chemistry policy.
  */
 export function electronMarkMoveAssociation(
   _document: ChemDraftDocument | DocumentPage,
   mark: ElectronMarkObject,
   from: PagePoint,
   to: PagePoint,
-  options: ElectronMarkMoveAssociationOptions = {}
+  _options: ElectronMarkMoveAssociationOptions = {}
 ): ElectronMarkMoveAssociationResult {
-  const operation = options.operation ?? "move";
-  // Layout/appearance edits cannot erase an intentional floating drop. A later direct atom
-  // drop can replace it; newly pasted copies retain their existing separate association policy.
-  if (mark.atomAssociation === "explicit" && mark.anchor.kind === "point" && operation !== "paste") {
-    return { anchor: from.x === to.x && from.y === to.y ? mark.anchor : { ...mark.anchor, point: to } };
+  if (mark.anchor.kind === "point") {
+    return { anchor: from.x === to.x && from.y === to.y ? mark.anchor : { ...mark.anchor, point: { x: to.x, y: to.y } } };
   }
-  // Turning/resizing a dropped mark about its own centre changes only its appearance.
-  if (mark.atomAssociation === "explicit" && operation !== "paste" && from.x === to.x && from.y === to.y) {
-    return { anchor: mark.anchor };
-  }
-  const reset = operation === "paste" || (mark.markKind === "charge" &&
-    operation !== "frame" && operation !== "carry" &&
-    (operation === "transform" || from.x !== to.x || from.y !== to.y));
-  const anchor: ElectronMarkObject["anchor"] = reset
-    ? { ...mark.anchor, kind: "point", point: { x: to.x, y: to.y } }
-    : mark.anchor;
-  return { anchor, ...(mark.atomAssociation === "explicit" && operation !== "frame" && operation !== "carry"
-    ? { atomAssociation: undefined } : {}) };
+  return { anchor: mark.anchor };
 }
 
 export interface ElectronMarkChemistryChange {
@@ -12385,14 +12464,10 @@ export function electronMarkChemistryChanges(
       for (const object of page.objects) {
         if (object.type === "electron-mark" && (!markIds || markIds.has(object.id))) {
           marks.set(object.id, object);
-          const { anchor } = object;
-          if (anchor.kind === "atom" && anchor.objectId && anchor.atomId) {
-            associations.set(object.id, { objectId: anchor.objectId, atomId: anchor.atomId });
-          } else if (anchor.kind === "bond" || anchor.kind === "object") {
-            assignments ??= committedElectronMarkAssignments(page).anchorByMarkId;
-            const owner = assignments.get(object.id);
-            if (owner) associations.set(object.id, owner);
-          }
+          // The commit's owner only: an unresolved or still undecided sign belongs to no atom, whatever its anchor names.
+          assignments ??= committedElectronMarkAssignments(page).anchorByMarkId;
+          const owner = assignments.get(object.id);
+          if (owner) associations.set(object.id, owner);
         }
         if (object.type === "molecule") for (const atom of object.atoms) {
           if (atomKeys && !atomKeys.has(atomKey(object.id, atom.id))) continue;
@@ -27407,9 +27482,20 @@ export function analysisSubjectKey(molecule: MoleculeObject, document?: ChemDraf
  * Copy and structure-list export share the same lazy engine route and warned native fallback.
  * Keep this import on demand: copying a drawing must not load RDKit at application startup.
  */
+/**
+ * The sign warning (`nativeDocumentSignExportWarnings`) for what a copy or export of `document` writes: its copy scope
+ * (`copyAsScopeObjects`), so an unresolved sign or an accepted uncovered share outside it is not reported.
+ */
+export function copyScopeSignExportWarnings(document: ChemDraftDocument): string[] {
+  const objects = copyAsScopeObjects(document);
+  const page = firstPage(document);
+  return nativeDocumentSignExportWarnings({ ...document, pages: [{ ...page, objects: [...objects] }] }).map(warning => warning.message);
+}
+
 export async function copyAsSmiles(document: ChemDraftDocument, warningsOut?: string[]): Promise<string | undefined> {
   if (refusePreservedChemistryCopy(document, "SMILES", warningsOut)) return undefined;
   const molecules = copyAsScopeMolecules(document);
+  if (molecules.length) warningsOut?.push(...copyScopeSignExportWarnings(document));
   reportRepeatUnitExportWarnings(document, "SMILES", molecules, warningsOut);
   if (molecules.length === 0) {
     return undefined;
@@ -27531,6 +27617,7 @@ export async function copyAsMolfileForExport(
 ): Promise<string | undefined> {
   const contents = copyAsMolfile(document, flavor, warningsOut);
   if (contents === undefined) return undefined;
+  warningsOut?.push(...copyScopeSignExportWarnings(document));
   const source = copyAsMolfile(document, flavor, undefined, { coordinateUnits: "raw" })!;
   // The user gets the hydrogen bonds (V3000 type 10); the engine check reads the same bytes without them.
   const covalent = documentWithoutHydrogenBonds(document);

@@ -5,7 +5,7 @@ import { compareNativeVersions, isNativeRecord, nativeExtensionTarget, NativeDoc
 
 export const NativeDocumentBaselineAppVersion = "1.1.1";
 export const NativeDocumentFormatVersion = "1.2.0";
-export const NativeDocumentReaderVersion = "1.2.6";
+export const NativeDocumentReaderVersion = "1.2.7";
 /**
  * The forward-read gate: a file whose minAppVersion is above this gets the forward reader
  * (declared display-only fields preserved, future enum values degraded). It stays at the 1.2.4

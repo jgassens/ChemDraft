@@ -45,14 +45,25 @@ export function nativeMoleculeExportWarnings(molecule: MoleculeObject, evidence?
 export function nativeDocumentExportWarnings(document: ChemDraftDocument): ExportWarning[] {
   const warnings = document.pages.flatMap(page => page.objects.flatMap(object =>
     object.type === "molecule" ? nativeMoleculeExportWarnings(object) : []));
+  return [...warnings, ...nativeDocumentSignExportWarnings(document)];
+}
+
+/** The code of the one warning a document with a sign that belongs to no atom, or an accepted uncovered share, carries. */
+export const UNRESOLVED_ELECTRON_MARK_EXPORT_CODE = "export.unresolved_electron_mark";
+
+/**
+ * The sign part of `nativeDocumentExportWarnings`: one warning per document when any sign is recorded unresolved or any
+ * atom has a true `markShareUncovered` flag, for every export route (SMILES, molfile, CLI and MCP document exports),
+ * not only the app's export dialog. The exported chemistry is always the saved charges.
+ */
+export function nativeDocumentSignExportWarnings(document: ChemDraftDocument): ExportWarning[] {
   const hasUnassignedSign = document.pages.some(page => page.objects.some(object =>
     object.type === "electron-mark" && object.atomAssociation === "unresolved" ||
     object.type === "molecule" && object.atoms.some(atom =>
       atom.markShareUncovered?.charge === true || atom.markShareUncovered?.radicals === true)));
-  if (hasUnassignedSign) warnings.push({
-    code: "export.unresolved_electron_mark",
+  return hasUnassignedSign ? [{
+    code: UNRESOLVED_ELECTRON_MARK_EXPORT_CODE,
     message: "Some charge or radical signs do not match an atom's saved charge; the exported chemistry uses the saved charges.",
     severity: "warning"
-  });
-  return warnings;
+  }] : [];
 }

@@ -297,11 +297,13 @@ describe("applySignOpeningDecisions: sign outcomes", () => {
     expect(result.signs.find(sign => sign.signId === "dead")).toMatchObject({
       reason: "ADOPTED", owner: { objectId: "nearby", atomId: "n" }
     });
-    expect(nativeElectronMarkAssignments(input.pages[0]!).anchorByMarkId.get("dead"))
-      .toEqual({ objectId: "nearby", atomId: "n" });
-    expect(applyChecked(input).document.pages[0]!.objects.find(object => object.id === "dead")).toMatchObject({
+    // Was: counting fell back to the nearest atom before opening — now the dead anchor owns nothing until opening records it.
+    expect(nativeElectronMarkAssignments(input.pages[0]!).anchorByMarkId.get("dead")).toBeUndefined();
+    const opened = applyChecked(input).document;
+    expect(opened.pages[0]!.objects.find(object => object.id === "dead")).toMatchObject({
       atomAssociation: "explicit", anchor: { kind: "atom", objectId: "nearby", atomId: "n" }
     });
+    expect(nativeElectronMarkAssignments(opened.pages[0]!).anchorByMarkId.get("dead")).toEqual({ objectId: "nearby", atomId: "n" });
   });
 
   it("never re-decides a saved unresolved sign, while a fresh sign is decided once", () => {

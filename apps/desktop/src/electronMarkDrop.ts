@@ -66,9 +66,9 @@ function associatedAtom(document: ChemDraftDocument, anchor: ElectronMarkObject[
   return anchor.kind === "atom" ? findAtomEndpoint(document, anchor) : undefined;
 }
 
+/** The atom a mark belongs to by the commit's rule (`committedElectronMarkAssignments`): an unresolved sign, a free one
+ * and one still waiting for its decision belong to none, whatever their anchor names. */
 function existingMarkAtom(document: ChemDraftDocument, mark: ElectronMarkObject): AtomEndpoint | undefined {
-  const { anchor } = mark;
-  if (anchor.kind === "atom" || anchor.kind === "point") return associatedAtom(document, anchor);
   const page = document.pages.find(page => page.objects.some(object => object.id === mark.id));
   return page && findAtomEndpoint(document, committedElectronMarkAssignments(page).anchorByMarkId.get(mark.id));
 }
@@ -311,6 +311,7 @@ export function resolveElectronMarksInSelectionTransform(
     const objects = new Map(page.objects.map(object => [object.id, object]));
     const nextObjects = new Map(nextPage.objects.map(object => [object.id, object]));
     let assignments: ReturnType<typeof nativeElectronMarkAssignments>["anchorByMarkId"] | undefined;
+    let owners: ReturnType<typeof committedElectronMarkAssignments>["anchorByMarkId"] | undefined;
     for (const mark of marks) {
       if (followedMarkIds.has(mark.id)) continue;
       const next = nextObjects.get(mark.id);
@@ -321,7 +322,9 @@ export function resolveElectronMarksInSelectionTransform(
       const previousCenter = nativeChargeMarkCenter(mark);
       // Stationary marks keep their association through `followElectronMarksWithMovedAtoms`.
       if (Math.hypot(center.x - previousCenter.x, center.y - previousCenter.y) <= 1e-6) continue;
-      const source = anchor.kind === "atom" && anchor.objectId ? atomEndpoint(objects.get(anchor.objectId), anchor.atomId) : undefined;
+      // The mark's owner, never a literal anchor: an unresolved or undecided sign has no source atom.
+      const owner = (owners ??= committedElectronMarkAssignments(page).anchorByMarkId).get(mark.id);
+      const source = owner ? atomEndpoint(objects.get(owner.objectId), owner.atomId) : undefined;
       const nextSource = source && atomEndpoint(nextObjects.get(source.molecule.id), source.atom.id);
       // A keyboard nudge or small transform can reposition a mark beside its original atom.
       // Use the sticky association radius there, and the drag capture radius for a new target.
@@ -360,7 +363,8 @@ function applyElectronMarkDrops(
   const anchorUpdates = drops.filter(drop => !drop.preserveAnchor).map(({ mark, anchor }) => ({
     op: "updateObject", objectId: mark.id, changes: { anchor, atomAssociation: "explicit" }
   } as const));
-  let after = normalizeCommittedDocument(anchorUpdates.length ? applyPatches(moved, anchorUpdates, { now: phase4Timestamp }) : moved);
+  let after = normalizeCommittedDocument(anchorUpdates.length ? applyPatches(moved, anchorUpdates, { now: phase4Timestamp }) : moved,
+    { before: document });
   const expected = new Map<string, { endpoint: AtomEndpoint; charge: number; radicals: number; drops: ElectronMarkDrop[] }>();
   for (const drop of drops) {
     const { mark, source } = drop;

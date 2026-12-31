@@ -453,13 +453,12 @@ export interface CommitChemistryCheck {
   /** The normalized document about to be committed: placement and normalization are done. */
   after: ChemDraftDocument;
   /**
-   * Commit normalization (idempotent). The operation is judged against what a commit of the
-   * UNCHANGED document would hold, `normalize(before)`, not against `before` itself: a file opened
-   * with its stored marks preserved can differ from that, and the first commit of any kind settles
-   * the difference. That settling is not the operation's doing, so it is never blamed on it, while a
-   * change the operation causes is caught even where the stored value happened to match it.
+   * Commit normalization. Not used to judge: the operation is judged against `before` itself, the document as
+   * installed before this commit (for the first edit of an opened file, the file as opened, its signs already decided
+   * by `applySignOpeningDecisions`), never a re-normalized or tidied copy of it, so whatever the commit changes is the
+   * commit's own and is checked. Kept for callers that still pass it.
    */
-  normalize: (document: ChemDraftDocument) => ChemDraftDocument;
+  normalize?: (document: ChemDraftDocument) => ChemDraftDocument;
   /** Resolves which atoms a mark's chemistry goes to; see `independentlyMovedMarkAtomKeys`. */
   markAtoms: MarkAtomResolver;
   operation?: string;
@@ -516,7 +515,8 @@ export interface CommitChemistryCheck {
  */
 export function commitChemistryRefusals(check: CommitChemistryCheck): string[] {
   if (check.before === check.after) return [];
-  const baseline = check.normalize(check.before);
+  // The document as installed before this commit (`CommitChemistryCheck.normalize`), never a re-normalized copy.
+  const baseline = check.before;
   let changes = [
     ...preexistingMoleculeChemistryChanges(baseline, check.after,
       { stereoEngine: check.stereoEngine, mirrorIsTheOperation: check.mirrorIsTheOperation, mirrorMoleculeIds: check.mirrorMoleculeIds,

@@ -4,8 +4,10 @@ import { createEmptyDocument, parseDocument, readDocument, serializeDocument } f
 import {
   minimumAppVersionForDocument,
   NativeDocumentFeatureVersions,
+  NativeDocumentReaderVersion,
   nativeSchemaInventory
 } from "../src/documentFeatures";
+import { compareNativeVersions } from "../src/nativeCompatibilityState";
 import { ChemDraftDocumentSchema } from "../src/schemas";
 
 // The old numeric share fixtures became true-only flags, whose literal values need feature entries too.
@@ -62,6 +64,23 @@ describe("1.2.7 opening electron-mark features", () => {
     expect(Released111DocumentSchema.safeParse(control).success).toBe(true);
     const saved = JSON.parse(serializeDocument(documentWith(objects)));
     expect(Released111DocumentSchema.safeParse(saved).success).toBe(false);
+  });
+
+  it("a 1.2.6-shaped reader (reader version 1.2.6) sees every new value as newer than it and not ignorable", () => {
+    const reader126 = "1.2.6";
+    expect(NativeDocumentReaderVersion).toBe("1.2.7");
+    expect(compareNativeVersions(NativeDocumentReaderVersion, reader126)).toBeGreaterThan(0);
+    for (const objects of [[mark], [molecule({ charge: true })], [molecule({ radicals: true })]]) {
+      const saved = JSON.parse(serializeDocument(documentWith(objects)));
+      // The file asks for a newer reader than 1.2.6 and declares nothing it may drop.
+      expect(compareNativeVersions(saved.minAppVersion, reader126)).toBeGreaterThan(0);
+      expect(saved.ignorableFields ?? []).toEqual([]);
+      for (const [token, feature] of Object.entries(NativeDocumentFeatureVersions)) {
+        if (feature.introducedIn !== "1.2.7" || !/atomAssociation="unresolved"|markShareUncovered/.test(token)) continue;
+        expect(compareNativeVersions(feature.introducedIn, reader126), token).toBeGreaterThan(0);
+        expect(feature.ignorable, token).toBe(false);
+      }
+    }
   });
 
   it("keeps the feature inventory exact against the released schema", () => {

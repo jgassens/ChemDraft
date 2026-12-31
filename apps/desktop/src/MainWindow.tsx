@@ -572,6 +572,8 @@ import {
   createMechanismArrowBetween,
   type MechanismArrowEndpoint,
   normalizeCommittedDocument,
+  withIncomingSignsDecided,
+  insertedObjectIds,
   documentContentMatchesExceptSelection,
   committedElectronMarkAtoms,
   committedNormalForm,
@@ -3091,6 +3093,22 @@ export function MainWindow({
     if (status !== undefined) noticeHeldRef.current = true;
     return true;
   }, []);
+  /**
+   * Keeps what the sign opening rule recorded for an insert (a paste, a plugin or assistant insert:
+   * `withIncomingSignsDecided`) in the warnings list, as edit notices, as `keepStoredSourceNotices` keeps its own.
+   */
+  const keepSignOpeningNotices = useCallback((warnings: readonly { code: string; message: string; sourceObjectId?: string; atomIds?: string[] }[]) => {
+    if (warnings.length === 0) return;
+    const entries: OpenWarning[] = warnings.map(warning => ({ ...warning, edit: true }));
+    const report = tabWarningsRef.current;
+    const title = documentTabsRef.current.find((tab) => tab.id === activeDocumentTabIdRef.current)?.title ?? "Untitled";
+    const next: OpenWarningsReport = report
+      ? { ...report, warnings: [...report.warnings, ...entries] }
+      : { displayName: title, sourceLabel: "ChemDraft document", warnings: entries };
+    tabWarningsRef.current = next;
+    openWarningsRef.current = fileWarningReports(next, tabSaveWarningsRef.current)[0];
+    setOpenWarningsReport(next);
+  }, []);
   /** `status` of an edit from `before` to `after` on the status line, with what the edit removed kept as above. */
   const setStatusWithNotices = useCallback((before: ChemDraftDocument, after: ChemDraftDocument, status: string) => {
     setStatus(status);
@@ -4508,7 +4526,7 @@ export function MainWindow({
       const selectionOnly = documentContentMatchesExceptSelection(currentHistory.present, nextDocument) ||
         (preserved !== undefined && documentContentMatchesExceptSelection(preserved, nextDocument));
       const present = preserved === nextDocument || selectionOnly ? nextDocument
-        : normalizeCommittedDocument(nextDocument, formatting ? { preserveElectronMarks: true } : undefined);
+        : normalizeCommittedDocument(nextDocument, formatting ? { preserveElectronMarks: true } : { before: currentHistory.present });
       if (formatting && !formattingInstalledOnlyItsOwnChanges(currentHistory.present, nextDocument, present)) {
         formatting.refused = true;
         return currentHistory;
@@ -4559,7 +4577,7 @@ export function MainWindow({
       ? restoreAtomLabelDraft(current, edit) : current;
     // An unchanged snapshot already passed commit normalization. Record it exactly, including
     // a floating electron mark deliberately left outside a direct drop's capture radius.
-    const clean = stripped === current ? current : normalizeCommittedDocument(stripped);
+    const clean = stripped === current ? current : normalizeCommittedDocument(stripped, { before: current });
     const label = documentUndoLabelsRef.current.get(current);
     if (label) documentUndoLabelsRef.current.set(clean, label);
     return clean;
@@ -4600,7 +4618,9 @@ export function MainWindow({
   const prepareDocumentCommit = useCallback((nextDocument: ChemDraftDocument, undoLabel?: string,
     assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void, before?: ChemDraftDocument,
     chemistry?: CommitChemistryPolicy) => {
-    const normalized = normalizeCommittedDocument(before ? committedMarksOfEdit(before, nextDocument, chemistry) : nextDocument);
+    const normalized = before
+      ? normalizeCommittedDocument(committedMarksOfEdit(before, nextDocument, chemistry), { before })
+      : normalizeCommittedDocument(nextDocument);
     const present = assertFinalDocument?.(normalized) ?? normalized;
     claimDocumentUndoLabel(present, undoLabel ?? ownDocumentUndoLabel(nextDocument));
     return present;
@@ -6615,7 +6635,7 @@ export function MainWindow({
         const { document, assertMembership } = prepareCleanupRepeatUnits(currentDocument, prepared, targetObjectIds);
         assertNoNewCleanupMoleculeOverlaps(currentDocument, document, cleanupLabel);
         const pendingStereoCheck = document === currentDocument ? undefined : pendingCommitStereoCheck(() => ({
-          before: committedNormalForm(currentDocument),
+          before: currentDocument,
           after: prepareDocumentCommit(document, undefined, undefined, currentDocument, PRESERVE_CHEMISTRY)
         }));
         if (pendingStereoCheck) {
@@ -8585,7 +8605,10 @@ export function MainWindow({
     if (payload.bounds.width > page.width || payload.bounds.height > page.height) {
       // Oversized content retains its prepared placement and the existing explicit page-size
       // choice. Repeat offsets and clamping apply only when the payload fits the current page.
-      return commitDocumentChangeWithPageFit(nextDocument, label, undefined, undefined, preserveChemistry("paste"), undefined, true);
+      const decided = withIncomingSignsDecided(nextDocument, insertedObjectIds(before, nextDocument));
+      const committed = commitDocumentChangeWithPageFit(decided.document, label, undefined, undefined, preserveChemistry("paste"), undefined, true);
+      if (committed) keepSignOpeningNotices(decided.warnings);
+      return committed;
     }
     const existingIds = new Set(page.objects.map(object => object.id));
     const inserted = nextDocument.pages[0]!.objects.filter(object => !existingIds.has(object.id));
@@ -8610,14 +8633,19 @@ export function MainWindow({
     }
     const translated = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
       point.x - payload.bounds.centerX, point.y - payload.bounds.centerY, options);
+    // The pasted signs get their one decision here, against the pasted atoms only, never the drawing already on the
+    // page (`withIncomingSignsDecided`); what it recorded goes in the warnings list once the paste commits.
+    const decided = withIncomingSignsDecided(translated, inserted.map(object => object.id));
     // A drawing copied from an older version is read here as a file is: its signs slide off the H of their own atom.
-    const placed = nativePayload ? withElectronMarksOffMovedHydrogens(translated, new Set(inserted.map(object => object.id))) : translated;
-    // The funnel checks the placed, normalized document: only here is it known which molecule a
-    // pasted object lands beside (a loose "+" there may otherwise be re-attributed to it).
+    const placed = nativePayload
+      ? withElectronMarksOffMovedHydrogens(decided.document, new Set(insertedObjectIds(before, decided.document)))
+      : decided.document;
     if (!commitDocumentChange(placed, label, false, undefined, preserveChemistry("paste"), true)) return false;
+    keepSignOpeningNotices(decided.warnings);
     if (placement) selectionClipboardPasteStateRef.current = { ...placement.state, document: documentRef.current };
     return true;
-  }, [commitDocumentChange, commitDocumentChangeWithPageFit, refusePasteAfterTabChange, refusePasteDuringHeldGesture, refuseStalePaste]);
+  }, [commitDocumentChange, commitDocumentChangeWithPageFit, keepSignOpeningNotices, refusePasteAfterTabChange, refusePasteDuringHeldGesture,
+    refuseStalePaste]);
 
   const applySyncClipboardPayload = useCallback((detectedPayload: ClipboardDetectedPayload, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
     if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
@@ -9278,7 +9306,7 @@ export function MainWindow({
     }
     // An untouched edit (nothing typed) is no draft: the flush writes the document as it is, never normalized here.
     if (atomLabelEditUntouched(edit) || (!atomLabelEditKeepsStartingText(edit) && !documentHasAtomLabelDraft(current, edit))) return current;
-    return includeDraft("atom label", () => normalizeCommittedDocument(finishedAtomLabelDraft(current, edit).document),
+    return includeDraft("atom label", () => normalizeCommittedDocument(finishedAtomLabelDraft(current, edit).document, { before: current }),
       () => restoreAtomLabelDraft(current, edit));
   }, [documentWithPrivateDrafts]);
 
@@ -12219,7 +12247,7 @@ export function MainWindow({
     }
     const snapshot = documentTabSnapshotsRef.current.get(tabId);
     if (!snapshot) throw new Error("The originating drawing is unavailable.");
-    const present = normalizeCommittedDocument(setDocumentCustomPageSize(snapshot.history.present, size));
+    const present = normalizeCommittedDocument(setDocumentCustomPageSize(snapshot.history.present, size), { before: snapshot.history.present });
     claimDocumentUndoLabel(present, "Set Custom Page Size");
     requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: snapshot.history.present, present }, {
       status: `Page size: custom ${formatPageSizeFieldValue(size.width)} × ${formatPageSizeFieldValue(size.height)} ${pageSizeUnitShortLabel(size.unit)}`
@@ -12248,7 +12276,7 @@ export function MainWindow({
       return;
     }
     if (result.document === source) return;
-    const present = normalizeCommittedDocument(result.document);
+    const present = normalizeCommittedDocument(result.document, { before: source });
     // The same commit-time chemistry guard as the active tab's funnel; the dialog shows the refusal.
     const refusal = commitChemistryRefusal(source, result.document, present,
       selectionTransformChemistry("adjust arrangement spacing", result.independentlyMovedMarkIds));
@@ -12313,7 +12341,7 @@ export function MainWindow({
       setSelectedNativeMoleculePart(result.part);
       setStatus(result.status);
     } else if (snapshot) {
-      const present = normalizeCommittedDocument(committedMarksOfEdit(source, result.document, result.chemistry));
+      const present = normalizeCommittedDocument(committedMarksOfEdit(source, result.document, result.chemistry), { before: source });
       claimDocumentUndoLabel(present, result.label);
       requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: source, present }, {
         parts: result.part ? [result.part] : [], status: result.status
@@ -12337,7 +12365,7 @@ export function MainWindow({
       commitDocumentChange(next, "Edit reaction conditions"); setStatus("Reaction conditions saved"); return;
     }
     if (next === current) return;
-    const present = normalizeCommittedDocument(next);
+    const present = normalizeCommittedDocument(next, { before: current });
     claimDocumentUndoLabel(present, "Edit reaction conditions");
     requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: current, present }, { status: "Reaction conditions saved" }, DIALOG_PARKED_WRITE));
   };
@@ -15398,8 +15426,12 @@ export function MainWindow({
             });
           }
         }
+        // The signs the write brings in get their one decision, against its own atoms only (`withIncomingSignsDecided`).
+        const incomingSigns = withIncomingSignsDecided(placed, insertedObjectIds(before, placed));
+        placed = incomingSigns.document;
+        applied.warnings.push(...incomingSigns.warnings.map(warning => warning.message));
         const authored = rebasePluginPatch(before, patch);
-        const normalized = normalizeCommittedDocument(placed);
+        const normalized = normalizeCommittedDocument(placed, { before });
         const refreshed = connectionPointEdit ? verifyConnectionPointEdit(before, normalized, connectionPointEdit, signal)
           : refreshPluginPatchChemistry(before, normalized, authored, writeScopeObjectIds, signal, writeScopePages);
         const isCurrent = () => mountedRef.current && !quitInteractionRef.current && documentIdentityRef.current === documentIdentity &&
@@ -15909,7 +15941,9 @@ export function MainWindow({
               page.id === prepared.pages[0]?.id ? { viewport: visible, covered: visible ? covered : [] } : {});
           }
         }
-        prepared = normalizeCommittedDocument(prepared);
+        const incomingSigns = withIncomingSignsDecided(prepared, insertedObjectIds(before, prepared));
+        prepared = normalizeCommittedDocument(incomingSigns.document, { before });
+        applyWarnings.push(...incomingSigns.warnings.map(warning => warning.message));
         const authored = rebasePluginPatch(before, proposal.proposal, true);
         const isCurrent = () => mountedRef.current && !quitInteractionRef.current &&
           activeDocumentTabIdRef.current === tab.id && documentIdentityRef.current === documentIdentity &&
@@ -20782,7 +20816,7 @@ export function MainWindow({
               coords3d: outcome.depictionCoords3d ?? coords3d,
               orientation: nextQuat,
               engine: model.engine
-            }));
+            }), { before: input.startDocument });
             assertSpin3dDocumentIdentity(input.startDocument, document, options.stereoReference);
           } else {
             rotationRefusal = `3D rotation not applied: ${outcome.refusalReasons[0] ?? "stereochemistry would change"}`;
@@ -21194,7 +21228,7 @@ export function MainWindow({
     // Owner ruling 2026-11-21 (charge always follows): every mark associated with a dragged atom
     // moves with it, so a part drag never changes chemistry and the commit guard checks that it
     // did not.
-    const committed = normalizeCommittedDocument(result.document);
+    const committed = normalizeCommittedDocument(result.document, { before: drag.startDocument });
     if (!commitDocumentHistoryFrom(drag.startDocument, committed, "Move", undefined, preserveChemistry("move"))) return;
     setStatus(result.status ?? "Moved selected molecule part");
   }, [commitDocumentHistoryFrom, nativePartDocumentFromDrag, replacePresentDocument]);
