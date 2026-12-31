@@ -10713,10 +10713,13 @@ export function nativeElectronMarkSpecFromCharge(charge: NativeChargeValue): Nat
 export function applyChargeToolAtPoint(
   document: ChemDraftDocument,
   spec: NativeElectronMarkSpec | NativeChargeValue,
-  point: PagePoint
+  point: PagePoint,
+  /** `floating`: the mark is kept where it is dropped and joins no atom (an explicit point anchor), however near one is, so that
+   * a press that lit no atom charges none. Without it a loose mark joins the nearest atom within reach when committed. */
+  { floating = false }: { floating?: boolean } = {}
 ): ChemDraftDocument {
   const page = firstPage(document);
-  return addChargeMarkAtPoint(document, page.id, normalizeElectronMarkSpec(spec), point);
+  return addChargeMarkAtPoint(document, page.id, normalizeElectronMarkSpec(spec), point, undefined, 0, floating);
 }
 
 function normalizeElectronMarkSpec(spec: NativeElectronMarkSpec | NativeChargeValue): NativeElectronMarkSpec {
@@ -11931,7 +11934,8 @@ function addChargeMarkAtPoint(
   spec: NativeElectronMarkSpec,
   point: PagePoint,
   anchorAtom?: { objectId: string; atomId: string; explicit?: boolean },
-  rotation = 0
+  rotation = 0,
+  floating = false
 ): ChemDraftDocument {
   const page = firstPage(document);
   // The one page clamp (layout-engine): the corner stored, and the centre commit reads back from it,
@@ -11967,7 +11971,8 @@ function addChargeMarkAtPoint(
       ? { kind: "atom" as const, objectId: anchorAtom.objectId, atomId: anchorAtom.atomId }
       : { kind: "point" as const, point: center },
     // Label clearance and rotated placement must retain the clicked atom explicitly.
-    ...(anchorAtom && (spec.kind === "lone-pair" || anchorAtom.explicit) ? { atomAssociation: "explicit" as const } : {}),
+    ...(anchorAtom && (spec.kind === "lone-pair" || anchorAtom.explicit) || (floating && !anchorAtom)
+      ? { atomAssociation: "explicit" as const } : {}),
     ...(spec.kind === "charge"
       ? {
           charge: spec.charge,
@@ -12660,9 +12665,22 @@ export function nativeBondKeepsBareMiddleAt(page: NativePageObjects, target: Nat
   const boxes = nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule));
   if (atomLabelAtPoint(boxes, local)) return true;
   // On blank paper: the part of the line nearest the point.
+  return !nativeBondLineCoveredNearest(page, target, point);
+}
+
+/**
+ * Whether the part of the line of the bond `target` names (from atom to atom) that is nearest `point` lies under a label's
+ * box: blank paper there is beside a part of the bond that a label covers. False where `target` names no bond. `point` is a
+ * page point; the line and the boxes are measured in the molecule's own frame.
+ */
+export function nativeBondLineCoveredNearest(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
+  const bond = nativePageBond(page, target);
+  const molecule = page.objects.find((object) => object.id === target?.objectId);
+  if (!bond || molecule?.type !== "molecule") return false;
+  const local = inverseTransformPointForObject(molecule, point);
   const [dx, dy] = [bond.to.x - bond.from.x, bond.to.y - bond.from.y], squared = dx * dx + dy * dy;
   const along = squared === 0 ? 0 : Math.min(Math.max(((local.x - bond.from.x) * dx + (local.y - bond.from.y) * dy) / squared, 0), 1);
-  return atomLabelAtPoint(boxes, { x: bond.from.x + dx * along, y: bond.from.y + dy * along }) === undefined;
+  return atomLabelAtPoint(nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule)), { x: bond.from.x + dx * along, y: bond.from.y + dy * along }) !== undefined;
 }
 
 /** The atom whose round target holds `point`, the nearest one in any molecule; at the same distance the one in front. */

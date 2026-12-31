@@ -103,7 +103,9 @@ import { Icon } from "./icons";
 import { snapRotationDegrees } from "./rotationSnap";
 import { createRotationSweep } from "./interaction/rotationSweep";
 import { followScrollListener } from "./documentWindow/selection/followScrollListener";
-import { pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer, type PointerTarget } from "./interaction/pointerResolver";
+import {
+  pageCanReachPart, pointerPart, pointerToolFamily, resolvePointer, withBlankPaperBondRule, withStubBesideBareAtom, type PointerTarget
+} from "./interaction/pointerResolver";
 import { planDisplayPage } from "./plannedDisplayPage";
 import { snapPlacementDegrees } from "./placementSnap";
 import { listenTauriEvent } from "./window-manager/tauriEvents";
@@ -2911,7 +2913,12 @@ export function MainWindow({
       : undefined;
   }, [document, hoveredNativeDeleteTarget]);
   // The status line gets the short reason; the long form, with the atom id, goes to the log.
-  const hoveredNativeWarning = hoveredNativeInvalidState?.invalidReason;
+  // Not while the pointer rests on an atom a drawing tool lit again after its own edit (`hoverWarningQuiet`): the words
+  // saying what the edit did stay on the status line until the pointer moves.
+  const [hoverWarningQuiet, setHoverWarningQuiet] = useState(false);
+  // The drawing the hover was last looked up again on, by a key, Undo or Redo (`rederiveNativeCanvasHoverFromLastPointer`).
+  const hoverRelitForRef = useRef<ChemDraftDocument | undefined>(undefined);
+  const hoveredNativeWarning = hoverWarningQuiet ? undefined : hoveredNativeInvalidState?.invalidReason;
   const hoveredNativeWarningDetail = hoveredNativeInvalidState?.invalidDetail;
   useEffect(() => {
     if (hoveredNativeWarningDetail) console.info(hoveredNativeWarningDetail);
@@ -2970,6 +2977,12 @@ export function MainWindow({
     },
     []
   );
+  // A press on a transform handle of a whole object drops that object's own part only. Every other molecule keeps exactly
+  // the parts it had: it stays in the document's selection, so dropping its parts would select it whole.
+  const forgetSelectedPartOfObject = useCallback((objectId: string) => {
+    setSelectedNativeMoleculeParts((parts) =>
+      parts.some((part) => part.objectId === objectId) ? parts.filter((part) => part.objectId !== objectId) : parts);
+  }, []);
   const [selectionMarquee, setSelectionMarquee] = useState<SelectionMarqueeState | undefined>();
   // What an Eraser marquee will remove on release, recomputed on every move by the same function
   // the release applies, so the live highlight and the result cannot disagree.
@@ -19343,7 +19356,8 @@ export function MainWindow({
   }, [applyNativeBondDisplayStyleDocumentTarget, assignHoveredNativeDeleteTarget, commitDocumentChange, cycleNativeBondOrder]);
 
   const applyChargeDocumentAtPoint = useCallback((spec: NativeElectronMarkSpec, point: ClientPoint) => {
-    const nextDocument = applyChargeToolAtPoint(documentRef.current, spec, point);
+    // A press that lit no atom charges none: the mark stays where it was dropped (`floating`), however near an atom it is.
+    const nextDocument = applyChargeToolAtPoint(documentRef.current, spec, point, { floating: true });
     if (nextDocument !== documentRef.current) {
       commitDocumentChange(nextDocument, electronMarkUndoLabel(documentRef.current, nextDocument, spec), false, undefined, CHEMISTRY_EDIT);
     }
@@ -19438,6 +19452,8 @@ export function MainWindow({
     aimed?: LitNativeHover
   ) => {
     hoverPagePointRef.current = point;
+    // Whatever asks for a hover shows the lit atom's warning again; the re-look after an edit hushes it once more (below).
+    setHoverWarningQuiet(false);
     // A key's aim lasts until something other than the re-resolve after that key's own edit asks again.
     hoverAimRef.current = aimed ? { aimed, document: sourceDocument } : undefined;
     if (!point) {
@@ -19476,16 +19492,26 @@ export function MainWindow({
         );
     // The selection tools ask the one resolver, which their press asks too; the other tools look up on their own.
     const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
-    const target = workshop3d.takesPoint(point, eventTarget) ? undefined
+    const found = workshop3d.takesPoint(point, eventTarget) ? undefined
       : resolverFamily ? pointerPart(resolvePointer({
           document: sourceDocument, point, scale: viewportRef.current.scale, tool: resolverFamily, surface: eventTarget
         }))
       : overNonMolecule ? undefined : targetAtPoint();
     // The empty part of a mark's grab area covers no letter: a press there reaches the label, as it does an atom.
-    const labelPress = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
-      ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : target,
+    const foundByLabel = drawsFromAtomToolActive && (!overNonMolecule || pointerIsOnElectronMarkGrabArea(eventTarget, owner))
+      ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : found,
         STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale)
       : undefined;
+    // The tools that edit drawings take no bond on blank paper beside a part of it a label covers, as the selection tools
+    // take none there (`withBlankPaperBondRule`, its drawing form), and their presses ask the same rule.
+    const blankPaperBondRule = (part: typeof found) => !resolverFamily && toolEditsDrawingsActive
+      ? withBlankPaperBondRule(sourceDocument, point, eventTarget, part, { drawing: true }) : part;
+    // The painted stub of a short bond to a large label is the bond's, not the bare corner's whose round target covers it
+    // (`withStubBesideBareAtom`), as for the selection tools; their presses ask the same.
+    const stubRule = (part: typeof found) => !resolverFamily && toolEditsDrawingsActive
+      ? withStubBesideBareAtom(sourceDocument, point, viewportRef.current.scale, part) : part;
+    const target = stubRule(blankPaperBondRule(found));
+    const labelPress = stubRule(blankPaperBondRule(foundByLabel));
     // A key has just acted on the atom `aimed`, and the pointer has not moved: that atom stays the target, and stays lit,
     // until the pointer moves, the tool changes or the atom is gone, also where its new label no longer reaches the
     // pointer. Whatever the pointer hits now, a bond or another atom, does not take its place; gone, nothing is the target.
@@ -19562,6 +19588,7 @@ export function MainWindow({
     activeToolState.activeCommandId,
     assignHoveredNativeDeleteTarget,
     drawsFromAtomToolActive,
+    toolEditsDrawingsActive,
     updateBondGrowthPreview,
     workshop3d
   ]);
@@ -19591,13 +19618,14 @@ export function MainWindow({
     // or put a bond under it, and the pointer has not moved: that atom stays the target of the next key, and stays lit,
     // until the pointer moves, the tool changes or the atom is gone, whatever the pointer hits now (`updateNativeCanvasHover`
     // decides). If the atom is gone, nothing is the target and nothing is lit.
+    hoverRelitForRef.current = sourceDocument;
     updateNativeCanvasHover(sourceDocument, clientPoint ? pagePointFromClientPoint(clientPoint) : undefined, eventTarget, aimed);
   }, [isSnapshotSessionActive, pagePointFromClientPoint, updateNativeCanvasHover]);
   rederiveNativeCanvasHoverRef.current = rederiveNativeCanvasHoverFromLastPointer;
 
   // The highlight is what a press would act on, so it is resolved again at the pointer's resting place whenever what it was
-  // resolved on has changed: every tool change, the zoom or scroll, a replaced document, and, for the selection tools, every
-  // committed edit, undo and redo. A layout effect: the new drawing is on screen, so the element under the pointer is the new
+  // resolved on has changed: every tool change, the zoom or scroll, a replaced document, and, for the selection tools and the
+  // tools that edit drawings, every committed edit, undo and redo. A layout effect: the new drawing is on screen, so the element under the pointer is the new
   // one. A key's aim holds only for the drawing that key made (`hoverAimRef`), and never across a tool change. A gesture in
   // progress keeps its own hover (`rederiveNativeCanvasHoverFromLastPointer`).
   const hoveredPageObjects = document.pages[0].objects;
@@ -19614,8 +19642,14 @@ export function MainWindow({
     const kept = hoverAimRef.current;
     const aimed = !toolChanged && kept?.document === documentRef.current ? kept.aimed : undefined;
     if (kept && !aimed) hoverAimRef.current = undefined;
-    if (!pointerToolFamily(tool) && !toolChanged && !cameraChanged && !replaced) return;
+    // The tools that edit drawings ask again after an edit too (`toolEditsDrawingsActive`): what they lit was resolved on the
+    // drawing as it was, and a click acts on what is under the pointer now.
+    if (!pointerToolFamily(tool) && !toolEditsDrawingsActive && !toolChanged && !cameraChanged && !replaced) return;
+    // A key, Undo or Redo already looked again on this drawing (their status may be the warning itself, so it stands).
+    const relitByAction = hoverRelitForRef.current === documentRef.current;
     rederiveNativeCanvasHoverRef.current(documentRef.current, aimed);
+    // That look is not a pointer move: the atom it lights keeps its warning off the status line, which holds what the edit did.
+    if (!pointerToolFamily(tool) && !toolChanged && !cameraChanged && !replaced && !relitByAction) setHoverWarningQuiet(true);
   }, [hoveredPageObjects, documentHistory.past, activeToolState.activeCommandId, viewport.scale, viewport.translateX, viewport.translateY]);
 
   // Scrolling moves the page under a resting pointer as a zoom does: the canvas region's ref callback (`attachCanvasRegion`)
@@ -21861,8 +21895,11 @@ export function MainWindow({
         templateHoverTargetRef.current,
         viewportRef.current.scale
       );
-      const pressTarget = nativeLabelPressTarget(document.pages[0], point, templateTarget,
-        STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) ?? templateTarget;
+      // A bond on blank paper is taken as the hover takes it (`withBlankPaperBondRule`).
+      // The painted stub of a short bond to a large label is the bond's (`withStubBesideBareAtom`), as the hover takes it.
+      const pressTarget = withStubBesideBareAtom(document, point, viewportRef.current.scale, withBlankPaperBondRule(document, point,
+        event.target, nativeLabelPressTarget(document.pages[0], point, templateTarget,
+          STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) ?? templateTarget, { drawing: true }));
       if (pressTarget) {
         applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId, pressTarget);
       } else if (!startNativePlacementDrag(event, point, { kind: "template", templateId: activeNativeTemplateId })) {
@@ -21922,10 +21959,11 @@ export function MainWindow({
       // A drawn label takes no pointer events, so a press on its letters beyond the atom's circle reaches the
       // page: it is a press on that atom, handled where the presses on the circle are. So is a press on a bond the
       // hover lights: beside a label the bond's catcher is as short as the line that shows, and the press misses it.
+      // A bond on blank paper is taken as the hover takes it (`withBlankPaperBondRule`).
       const target = nativeMoleculeCanvasHoverTarget(document, point, event.target, hitToleranceForScale(viewportRef.current.scale));
-      const pressTarget = nativeLabelPressTarget(document.pages[0], point, target,
+      const pressTarget = withBlankPaperBondRule(document, point, event.target, nativeLabelPressTarget(document.pages[0], point, target,
         STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) ??
-        (target?.kind === "bond" ? target : undefined);
+        (target?.kind === "bond" ? target : undefined), { drawing: true });
       if (pressTarget) {
         handleObjectPointerDownRef.current(pressTarget.objectId, event);
         return;
@@ -22184,7 +22222,7 @@ export function MainWindow({
         setActiveAtomLabelEdit(undefined);
         setHoveredNativeAtom(undefined);
         if (!objectRotateDrag.target) {
-          setSelectedNativeMoleculePart(undefined);
+          forgetSelectedPartOfObject(objectRotateDrag.objectId);
         }
         assignHoveredNativeDeleteTarget(undefined);
       }
@@ -22210,7 +22248,7 @@ export function MainWindow({
         setActiveAtomLabelEdit(undefined);
         setHoveredNativeAtom(undefined);
         if (!objectResizeDrag.target) {
-          setSelectedNativeMoleculePart(undefined);
+          forgetSelectedPartOfObject(objectResizeDrag.objectId);
         }
         setFreeformNativeBond(undefined);
         setNativeDoubleBondSidePreview(undefined);
@@ -23254,6 +23292,9 @@ export function MainWindow({
 
     const currentDocument = documentRef.current;
     const object = findDocumentObject(currentDocument, objectId);
+    // The tools that draw take the painted stub of a short bond to a large label as the bond's, as the hover does.
+    const withDrawingToolStub = (hit: NativeMoleculeDeleteHit | undefined, moleculeId: string) => hit && toolEditsDrawingsActive && point
+      ? withStubBesideBareAtom(currentDocument, point, viewportRef.current.scale, { objectId: moleculeId, ...hit }) : hit;
     const selectableObjectId = activeToolState.activeKind === "selection"
       ? selectableDocumentObjectIdForPointer(currentDocument, objectId)
       : objectId;
@@ -23263,14 +23304,14 @@ export function MainWindow({
     const electronMarkActive = object?.type === "electron-mark" && (directElectronMarkEditing || object.markKind === "charge");
     // Shown as its 3D model alone: its drawing is not there to pick or edit.
     const drawingHidden = object !== undefined && moleculeDrawingHidden(object);
-    const nativeMoleculeHit = resolution ? pointerPart(resolution) : labelPress ?? (object?.type === "molecule" && point && !drawingHidden
+    const nativeMoleculeHit = resolution ? pointerPart(resolution) : withDrawingToolStub(labelPress ?? (object?.type === "molecule" && point && !drawingHidden
       ? nativeMoleculeHitFromPointerTarget(
           object,
           point,
           event.target,
           hitToleranceForScale(viewportRef.current.scale)
         )
-      : undefined);
+      : undefined), objectId);
     const nativeMoleculeRingHit = resolution ? (resolution.kind === "ring" ? resolution.ring : undefined)
       : ringInspectorOpen && object?.type === "molecule" && point && !nativeMoleculeHit && !drawingHidden
         ? nativeMoleculeRingSelectionFromPointerTarget(object, event.target, point)
@@ -23595,9 +23636,14 @@ export function MainWindow({
         templateHoverTargetRef.current,
         viewportRef.current.scale
       );
-      applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId,
-        (pressReachesLabels ? nativeLabelPressTarget(document.pages[0], point, templateTarget,
-          STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) : undefined) ?? templateTarget);
+      // The inputs the hover takes (`updateNativeCanvasHover`): a text, arrow or mark in front owns the pointer and takes no
+      // part of the drawing behind it (its grab area reaches only the letters of a label), and a bond on blank paper is taken
+      // as the hover takes it (`withBlankPaperBondRule`).
+      const foreground = object !== undefined && (object.type !== "molecule" || !isNativeMoleculeGraph(object));
+      const pressedLabel = pressReachesLabels && (!foreground || electronGrabArea) ? nativeLabelPressTarget(document.pages[0], point,
+        templateTarget, STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale) : undefined;
+      applyNativeTemplateDocumentAtPoint(point, activeNativeTemplateId, withStubBesideBareAtom(document, point, viewportRef.current.scale,
+        withBlankPaperBondRule(document, point, event.target, pressedLabel ?? (foreground ? undefined : templateTarget), { drawing: true })));
       return;
     }
 
@@ -24312,8 +24358,9 @@ export function MainWindow({
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
     // The selection is the user's: a handle press never rewrites it (the part's expanded transform target is
-    // `selectedFragmentTarget`, kept apart). Only a press on a whole object clears the parts.
-    if (!selectedFragmentTarget) setSelectedNativeMoleculePart(undefined);
+    // `selectedFragmentTarget`, kept apart). A press on a whole object drops that object's own part only; the other
+    // molecules keep theirs (`forgetSelectedPartOfObject`).
+    if (!selectedFragmentTarget) forgetSelectedPartOfObject(objectId);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     assignHoveredNativeDeleteTarget(undefined);
@@ -24505,8 +24552,9 @@ export function MainWindow({
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
     // The selection is the user's: a handle press never rewrites it (the part's expanded transform target is
-    // `selectedFragmentTarget`, kept apart). Only a press on a whole object clears the parts.
-    if (!selectedFragmentTarget) setSelectedNativeMoleculePart(undefined);
+    // `selectedFragmentTarget`, kept apart). A press on a whole object drops that object's own part only; the other
+    // molecules keep theirs (`forgetSelectedPartOfObject`).
+    if (!selectedFragmentTarget) forgetSelectedPartOfObject(objectId);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     setProjectedPlaneTiltReadout(undefined);
@@ -25036,8 +25084,9 @@ export function MainWindow({
     setActiveAtomLabelEdit(undefined);
     setHoveredNativeAtom(undefined);
     // The selection is the user's: a handle press never rewrites it (the part's expanded transform target is
-    // `selectedFragmentTarget`, kept apart). Only a press on a whole object clears the parts.
-    if (!selectedFragmentTarget) setSelectedNativeMoleculePart(undefined);
+    // `selectedFragmentTarget`, kept apart). A press on a whole object drops that object's own part only; the other
+    // molecules keep theirs (`forgetSelectedPartOfObject`).
+    if (!selectedFragmentTarget) forgetSelectedPartOfObject(objectId);
     setFreeformNativeBond(undefined);
     setNativeDoubleBondSidePreview(undefined);
     assignHoveredNativeDeleteTarget(undefined);
@@ -25499,7 +25548,7 @@ export function MainWindow({
         setActiveAtomLabelEdit(undefined);
         setHoveredNativeAtom(undefined);
         if (!objectRotateDrag.target) {
-          setSelectedNativeMoleculePart(undefined);
+          forgetSelectedPartOfObject(objectRotateDrag.objectId);
         }
         assignHoveredNativeDeleteTarget(undefined);
       }
@@ -25524,7 +25573,7 @@ export function MainWindow({
         setActiveTextEditObjectId(undefined);
         setActiveAtomLabelEdit(undefined);
         setHoveredNativeAtom(undefined);
-        setSelectedNativeMoleculePart(undefined);
+        forgetSelectedPartOfObject(objectResizeDrag.objectId);
         setFreeformNativeBond(undefined);
         setNativeDoubleBondSidePreview(undefined);
         assignHoveredNativeDeleteTarget(undefined);
