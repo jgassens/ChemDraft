@@ -12,7 +12,7 @@ import { assertPullableAtoms, atomPullEngineInput, atomPullStandIns, coordsByAto
 import { bounded, DeadlinePassed, EngineLink } from "../../atomPull/engineLink";
 import type { HydrogenPlacement } from "../../chemistry3d/hydrogens";
 import { createDefaultEngine3dTransport, engine3dCoordsInAtomOrder, serializeEngine3dMolfile, type Engine3dTransport } from "../../engine3dSidecar";
-import { zincDativeBonds } from "../zinc";
+import { hasZinc, zincDativeBonds } from "../zinc";
 import type { DrawingStereo } from "./drawingStereo";
 import { ledgerChange, sides } from "./ledger";
 import { at, editGraph, type EditGraph } from "./geometry";
@@ -100,8 +100,13 @@ export interface EngineMolecule {
   hydrogenParents: readonly number[];
 }
 
+/** Said of a drawing that is a zinc alone: it has no hydrogens, and the engine's energy of one atom is no number. */
+export const NO_SINGLE_ATOM_SHAPE = "There is no 3D shape for a single atom.";
+
 /** Throws, with the reason, for a molecule the engine can't take (a metal among them). */
 export function engineMolecule(molecule: MoleculeObject, hydrogenParents: readonly number[]): EngineMolecule {
+  // Before the engine is asked. A lone water or methane has its hydrogens, and a shape.
+  if (molecule.atoms.length === 1 && !hydrogenParents.length && hasZinc(molecule)) throw new Error(NO_SINGLE_ATOM_SHAPE);
   const standIn = atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, []));
   assertPullableAtoms(molecule, standIn.molfile);
   const placement: HydrogenPlacement = { coords: new Float64Array(hydrogenParents.length * 3), parents: [...hydrogenParents] };

@@ -59,7 +59,13 @@ describe("the metals pulling takes", () => {
   });
 
   it("refuses any other zinc with the zinc rules' reason", () => {
-    expect(refusal(zincWith("O", 3))).toMatchObject({ code: "metal", message: "Zn1 has 3 partners; zinc is modeled with 4 to 6" });
+    expect(refusal(zincWith("O", 7))).toMatchObject({ code: "metal", message: "Zn1 has 7 partners; zinc is modeled with 4 to 6" });
+    expect(refusal(zincWith("C", 4))).toMatchObject({ code: "metal", message: "zinc bound to C isn't supported yet" });
+  });
+
+  it("takes a zinc with fewer than four partners, which is being built, and a carbon on it", () => {
+    expect(refusal(zincWith("O", 3))).toBeUndefined();
+    expect(refusal(zincWith("O", 1, { charge: 0 }))).toBeUndefined();
   });
 
   it("counts no valence for the bond to zinc of a label an atom stands in for", () => {

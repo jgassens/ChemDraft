@@ -186,8 +186,9 @@ describe("3D Workshop on a drawing with a metal", () => {
   };
   it.each([
     ["copper", copper, "3D Workshop can't model Cu: UFF has no usable parameters for coordination geometry"],
-    ["a zinc with three partners", () => zincWith("O", 3),
-      "3D Workshop can't model this zinc complex: Zn1 has 3 partners; zinc is modeled with 4 to 6"],
+    ["a zinc with seven partners", () => zincWith("O", 7),
+      "3D Workshop can't model this zinc complex: Zn1 has 7 partners; zinc is modeled with 4 to 6"],
+    ["a carbon on a dative bond", () => zincWith("C", 4), "3D Workshop can't model this zinc complex: zinc bound to C isn't supported yet"],
     ["a wedge at a donor", wedgeAtDonor, "3D Workshop can't model this zinc complex: the wedge bond at N5 touches Zn1 or an " +
       "atom bound to it, which the 3D check can't read yet; draw it as a plain bond"]
   ])("refuses %s with its reason", async (_name, draw, reason) => {
