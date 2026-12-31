@@ -115,12 +115,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Options of the shared open path. */
+export interface NativeDocumentReadOptions {
+  /** False reads the file as saved, its signs not yet given owners: only for tools/sign-opening-report, which counts
+   * what the opening rule does to a file. Everything that installs or exports a document leaves it on. */
+  signOpening?: boolean;
+}
+
 /** Shared app/agent open path. The caller injects the container decoder (native JSON or CDXML
  * envelope), which uses chem-core's tolerant reader and retains its warnings/version envelope.
  * Keeping decoding injected avoids coupling pure document workflows to a file-format package. */
 export function readNativeDocumentContents<T extends NativeDocumentPayload>(
   contents: string,
-  readPayload: (contents: string) => T
+  readPayload: (contents: string) => T,
+  options: NativeDocumentReadOptions = {}
 ): T {
   const result = readPayload(contents);
   const { conflict } = result;
@@ -129,7 +137,7 @@ export function readNativeDocumentContents<T extends NativeDocumentPayload>(
   const signLines: NativeDocumentOpenWarning[] = [];
   const asRead = (document: ChemDraftDocument, source?: string) => {
     const sided = withNativeDocumentLabelBondSides(document);
-    const opened = applySignOpeningDecisions(sided);
+    const opened = options.signOpening === false ? { document: sided, lines: [] } : applySignOpeningDecisions(sided);
     signLines.push(...signOpeningReportWarnings(opened.document, opened.lines, source));
     return withElectronMarksOffMovedHydrogens(opened.document);
   };

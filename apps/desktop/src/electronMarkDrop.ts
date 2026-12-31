@@ -69,6 +69,8 @@ function associatedAtom(document: ChemDraftDocument, anchor: ElectronMarkObject[
 /** The atom a mark belongs to by the commit's rule (`committedElectronMarkAssignments`): an unresolved sign, a free one
  * and one still waiting for its decision belong to none, whatever their anchor names. */
 function existingMarkAtom(document: ChemDraftDocument, mark: ElectronMarkObject): AtomEndpoint | undefined {
+  // A display-only mark carries no chemistry, so the counting code owns it to nothing; it goes with the atom it names.
+  if (mark.markKind === "unknown") return mark.anchor.kind === "atom" ? findAtomEndpoint(document, mark.anchor) : undefined;
   const page = document.pages.find(page => page.objects.some(object => object.id === mark.id));
   return page && findAtomEndpoint(document, committedElectronMarkAssignments(page).anchorByMarkId.get(mark.id));
 }

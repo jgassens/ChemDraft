@@ -9,7 +9,7 @@ import { atomIdsOnRingsClosedByNewBonds, electronMarkAssociationRadiusPx, electr
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 import {
   assertMolfileExportIdentity, assertTiltedMolfileExportIdentity, type ComputeStructureIdentifiers, moleculeToInteropMolfile, molfileWriterInput, nativeAnalysisMolfile,
-  atomProblem, nativeAtomProblemDisplayState, NativeTypedAcReadAsActiniumCode, readNativeDocumentContents, formulaSpansFromText,
+  atomProblem, nativeAtomProblemDisplayState, NativeTypedAcReadAsActiniumCode, readNativeDocumentContents, type NativeDocumentReadOptions, formulaSpansFromText,
   nativeElectronMarkAtomKey, nativeElectronMarkAssignments, electronMarkAtomContribution, isEditableNativeMoleculeGraph,
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
   committedElectronMarkAssignments, replaceMovedRadicalDots, type NativeElectronMarkAssignmentOptions,
@@ -12148,8 +12148,10 @@ function reconcileNativeChargeMarksOnPage(
   const liveAtom = (objectId: string, atomId: string) => live.has(nativeElectronMarkAtomKey(objectId, atomId));
   const replaced = new Map<DocumentObject, DocumentObject>();
   let recordedUnresolved = false;
+  const recordedIds = new Set<string>();
   for (const mark of electronMarks) {
     if (electronMarkAwaitsDecision(mark, liveAtom)) {
+      recordedIds.add(mark.id);
       const center = nativeChargeMarkCenter(mark);
       replaced.set(mark, {
         ...mark,
@@ -12176,7 +12178,8 @@ function reconcileNativeChargeMarksOnPage(
     radicals: assignments.assignedRadicalsByAtomKey.get(key) ?? 0
   });
   const previousAtoms = beforePage && eligibleAtomsByKey(beforePage);
-  const previousOwned = beforePage && committedElectronMarkAssignments(beforePage);
+  // A sign recorded unresolved here takes nothing from the atom that owned it before: no edit silently changes a charge.
+  const previousOwned = beforePage && committedElectronMarkAssignments(beforePage, { floatingElectronMarkIds: recordedIds });
 
   molecules.forEach((molecule) => {
     let atomsChanged = false;
@@ -12415,8 +12418,15 @@ export function electronMarkMoveAssociation(
   mark: ElectronMarkObject,
   from: PagePoint,
   to: PagePoint,
-  _options: ElectronMarkMoveAssociationOptions = {}
+  options: ElectronMarkMoveAssociationOptions = {}
 ): ElectronMarkMoveAssociationResult {
+  // A pasted copy starts from its place: its link is re-made only to an atom copied with it
+  // (`remapCopiedElectronMarkAssociations`), so it can never stay on an atom of the drawing already on the page; anything
+  // left undecided is decided against the pasted atoms only (`withIncomingSignsDecided`).
+  if (options.operation === "paste") {
+    return { anchor: { ...mark.anchor, kind: "point", point: { x: to.x, y: to.y } },
+      ...(mark.atomAssociation === "explicit" ? { atomAssociation: undefined } : {}) };
+  }
   if (mark.anchor.kind === "point") {
     return { anchor: from.x === to.x && from.y === to.y ? mark.anchor : { ...mark.anchor, point: { x: to.x, y: to.y } } };
   }
@@ -26931,10 +26941,10 @@ export function exportPhase4Cdxml(
  * bond side (an imported CDXML, a file from before the record existed) gets the side its drawing
  * shows now, and keeps it through every later layout change (`withNativeDocumentLabelBondSides`).
  */
-export function openNativeDocument(contents: string | Uint8Array): ChemDraftOpenResult {
+export function openNativeDocument(contents: string | Uint8Array, options: NativeDocumentReadOptions = {}): ChemDraftOpenResult {
   const result = withOpenedFlatDrawings(typeof contents === "string"
-    ? readNativeDocumentContents(contents, openChemDraftPayload)
-    : readNativeDocumentContents("", () => importCdx(contents)));
+    ? readNativeDocumentContents(contents, openChemDraftPayload, options)
+    : readNativeDocumentContents("", () => importCdx(contents), options));
   // The lone-H cache refresh runs when the read document is committed; a molecule it will keep
   // as stored (its cache is not ChemDraft's own earlier output for the drawing) is named in the open report.
   const notRefreshed = [...openedLoneHydrogenCacheWarnings(result), ...openedAtomMapWarnings(result)];

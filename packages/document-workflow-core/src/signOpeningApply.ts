@@ -279,7 +279,8 @@ const unresolvedReasonText: Partial<Record<SignOpeningSignReason, string>> = {
   "NO-CANDIDATE": "no atom is near it"
 };
 
-const signedCharge = (charge: number) => `${Math.abs(charge) === 1 ? "" : Math.abs(charge)}${charge < 0 ? "-" : "+"}`;
+/** A charge as the report reads it: "+1", "-2". */
+const signedCharge = (charge: number) => `${charge > 0 ? "+" : "-"}${Math.abs(charge)}`;
 const radicalCount = (radicals: number) => `${radicals} unpaired electron${Math.abs(radicals) === 1 ? "" : "s"}`;
 
 /**
