@@ -326,17 +326,21 @@ export function hydrogensApart(graph: EditGraph, drawnCount: number, full: Float
 
 /**
  * Without RDKit's: `count` places for hydrogens on `end` beside its drawn neighbors, flat (two in a plane) or
- * tetrahedral. `across`: the way out, where it is known better; `length`: how far out. An `end` without neighbors gets up to
- * four corners of a tetrahedron, the first along `across`.
+ * tetrahedral. `way`: the way out, where it is known better, but for a flat end with one neighbor, or two not in line,
+ * whose way out is away from them: there it is the direction across the double bond in its plane (`planeBeyond`), and
+ * the two places stand in that plane. `length`: how far out. An `end` without neighbors gets up to four corners of a
+ * tetrahedron, the first along `way`.
  */
-export function openPlaces(full: Float64Array, end: number, heavy: readonly number[], count: number, flat: boolean, across?: Vec3, length = 1.09): Vec3[] {
+export function openPlaces(full: Float64Array, end: number, heavy: readonly number[], count: number, flat: boolean, way?: Vec3, length = 1.09): Vec3[] {
   const rays = heavy.map(i => unit(sub(at(full, i), at(full, end))));
   const out = unit(rays.reduce<Vec3>((sum, ray) => sub(sum, ray), [0, 0, 0]));
   const some = (axis: Vec3) => unit(cross(axis, Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
   // Two neighbors in line leave none.
   const lone = !rays.length;
-  const lead = across ?? (lone ? [1, 0, 0] as Vec3 : norm(rays.reduce<Vec3>((sum, ray) => add(sum, ray), [0, 0, 0])) < 0.1 ? some(rays[0]!) : out);
-  const side = rays.length === 2 ? unit(cross(rays[0]!, lead)) : some(lead);
+  const straight = norm(rays.reduce<Vec3>((sum, ray) => add(sum, ray), [0, 0, 0])) < 0.1;
+  const planar = flat && !straight && (rays.length === 1 || rays.length === 2);
+  const lead = planar ? out : way ?? (lone ? [1, 0, 0] as Vec3 : straight ? some(rays[0]!) : out);
+  const side = planar && rays.length === 1 ? (way && across(way, out)) ?? some(lead) : rays.length === 2 ? unit(cross(rays[0]!, lead)) : some(lead);
   const round = (from: number, spread: number, k: number): Vec3 => {
     const turn = from + (2 * Math.PI * k) / 3, other = cross(lead, side);
     return add(add(add([0, 0, 0], lead, Math.cos(spread)), side, Math.sin(spread) * Math.cos(turn)), other, Math.sin(spread) * Math.sin(turn));

@@ -4,7 +4,7 @@ import { coneShape, drawn, fakeTools } from "./editTestKit";
 import { erase, erasePlan } from "./erase";
 import { engineMolecule, whole, type EditShape } from "./editEngine";
 import { add, at, dist, dot, hydrogenLength, sub, unit, type Vec3 } from "./geometry";
-import { graphPieces } from "./pieces";
+import { graphPieces, pieceTouches } from "./pieces";
 import type { MoleculeObject } from "@chemdraft/chem-core";
 
 async function model(atoms: [string, number, number][], bonds: [number, number, number?, number?][]): Promise<{ molecule: MoleculeObject; shape: EditShape }> {
@@ -129,5 +129,43 @@ describe("erase on the fake engine", () => {
     for (const [k, h] of own.entries()) for (const g of own.slice(k + 1)) expect(dist(full, h, g)).toBeCloseTo(hydrogenLength("C") * Math.sqrt(8 / 3), 6);
     const way = unit(sub(at(ethene.shape.drawn, 0), at(ethene.shape.drawn, 1)));
     expect(Math.max(...own.map(h => dot(unit(sub(at(full, h), at(full, alone))), way)))).toBeCloseTo(1, 9);
+  });
+
+  it("keeps the hydrogens of an end that lost only a single bond to the digit, and puts its new one along that bond", async () => {
+    const propene = await model([["C", 0, 0], ["C", 30, 0], ["C", 60, 0]], [[1, 2], [2, 3, 2]]);
+    const result = await erase({ ...propene, target: { atomId: propene.molecule.atoms[0]!.id }, tools: fakeTools().tools });
+    if (result.status !== "erased") throw new Error(result.reason);
+    // The CH= that lost its methyl had one hydrogen: it stays where it was, first, and the new one stands where the methyl's bond went.
+    const old = propene.shape.hydrogenParents.flatMap((parent, h) => parent === 1 ? [h] : []);
+    const own = result.shape.hydrogenParents.flatMap((parent, h) => parent === 0 ? [h] : []);
+    expect(own).toHaveLength(old.length + 1);
+    expect([...result.shape.hydrogens.slice(3 * own[0]!, 3 * own[0]! + 3)]).toEqual([...propene.shape.hydrogens.slice(3 * old[0]!, 3 * old[0]! + 3)]);
+    const way = unit(sub(at(propene.shape.drawn, 0), at(propene.shape.drawn, 1)));
+    const added = sub(at(result.shape.hydrogens, own.at(-1)!), at(result.shape.drawn, 0));
+    expect(dot(unit(added), way)).toBeCloseTo(1, 9);
+    // The far end's own are untouched.
+    for (const h of propene.shape.hydrogenParents.flatMap((parent, k) => parent === 2 ? [k] : [])) {
+      const now = h - result.gone.filter(gone => gone < h).length;
+      expect([...result.shape.hydrogens.slice(3 * now, 3 * now + 3)]).toEqual([...propene.shape.hydrogens.slice(3 * h, 3 * h + 3)]);
+    }
+  });
+
+  it("slides every new piece but the largest away from the erased atom, with an engine that fails", async () => {
+    const branched = await model([["C", 0, 0], ["C", 30, 0], ["C", -15, 26], ["C", -15, -26], ["C", 60, 0]], [[1, 2], [1, 3], [1, 4], [2, 5]]);
+    const failing = { ...fakeTools().tools, transport: () => { throw new Error("engine unavailable"); } };
+    const result = await erase({ ...branched, target: { atomId: branched.molecule.atoms[0]!.id }, tools: failing, settle: true });
+    if (result.status !== "erased") throw new Error(result.reason);
+    expect(result.note).toBe("engine");
+    const graph = engineMolecule(result.molecule, result.shape.hydrogenParents).graph;
+    const full = whole(result.shape);
+    for (const piece of graphPieces(graph)) expect(pieceTouches(graph, full, piece)).toBe(false);
+    const center = at(branched.shape.drawn, 0);
+    for (const [i, atom] of result.molecule.atoms.entries()) {
+      const was = branched.molecule.atoms.findIndex(each => each.id === atom.id);
+      const step = sub(at(result.shape.drawn, i), at(branched.shape.drawn, was));
+      // The ethyl, the largest, stays; each methane goes away from where the erased carbon was.
+      if (atom.id === branched.molecule.atoms[1]!.id || atom.id === branched.molecule.atoms[4]!.id) expect(step).toEqual([0, 0, 0]);
+      else expect(dot(step, sub(at(branched.shape.drawn, was), center))).toBeGreaterThan(0);
+    }
   });
 });
