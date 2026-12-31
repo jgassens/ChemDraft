@@ -1,14 +1,17 @@
 import type { MoleculeObject } from "@chemdraft/chem-core";
+import { refreshNativeSingleBondGraph } from "@chemdraft/document-workflow-core";
 import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { drawSmiles, spin3dShape } from "../../atomPull/atomPullTestKit";
+import { drawSmiles, fakeEngineTransport, spin3dShape } from "../../atomPull/atomPullTestKit";
+import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { declaredChange, withoutMark } from "./declaredChange";
 import { drawingStereo } from "./drawingStereo";
 import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, workshopModel } from "./editTestKit";
 import { erase, type EraseResult, type EraseTarget } from "./erase";
-import { add, at, dot, sub, unit, type Vec3 } from "./geometry";
+import { add, at, cross, dot, sub, unit, type Vec3 } from "./geometry";
+import { sides } from "./ledger";
 import { graphPieces, pieceTouches, piecesOf } from "./pieces";
 
 vi.mock("../../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
@@ -220,7 +223,7 @@ describe("a stated center that no bond left can state", () => {
     expect(now.molecule.bonds.filter(bond => bond.fromAtomId === center)).toEqual([marked]);
     const result = await removed(now, { bondId: marked.id, litAtomId: marked.toAtomId });
     expect(result.declared.erased?.unstated).toEqual([center]);
-    expect(declaredChange(result.mirrored?.molecule ?? now.molecule, result.molecule, result.declared)).toBeUndefined();
+    expect(declaredChange(now.molecule, result.molecule, result.declared)).toBeUndefined();
     expect(result.molecule.bonds.some(bond => bond.fromAtomId === center && ["wedge", "hashed"].includes(bond.display?.bondStyle ?? ""))).toBe(false);
     expect(drawingStereo(rdkit, result.molecule).check(result.settled!.drawn)).toBeUndefined();
   });
@@ -232,7 +235,7 @@ describe("a stated center that no bond left can state", () => {
     const now = theirWay(opening, center);
     const result = await removed(now, { bondId: marked.id, litAtomId: marked.toAtomId });
     expect(result.declared.erased?.unstated).toBeUndefined();
-    expect(declaredChange(result.mirrored?.molecule ?? now.molecule, result.molecule, result.declared)).toBeUndefined();
+    expect(declaredChange(now.molecule, result.molecule, result.declared)).toBeUndefined();
   });
 
   it("goes through and names the center when no mark tried reads as stating it", LIMIT, async () => {
@@ -251,5 +254,161 @@ describe("a stated center that no bond left can state", () => {
     const two = await workshopModel(tools, rdkit, "[C@H](F)(Cl)Br");
     const ended = await removed(two, { atomId: end(two) }, blind(two.molecule.atoms.length));
     expect(ended.declared.erased?.unstated).toBeUndefined();
+  });
+});
+
+/** The engine's frames and its answer mirrored (z turned over): every center it gives is turned over. */
+const mirroring = (): EditTools => ({ ...tools, transport: () => fakeEngineTransport({ change: (request, messages) => {
+  if (request.type !== "optimizeStep" && request.type !== "commit") return;
+  for (const message of messages as { coords3dByAtomId?: Record<string, { z: number }>; result?: { coords3dByAtomId?: Record<string, { z: number }> } }[]) {
+    for (const owner of [message, message.result]) {
+      if (owner?.coords3dByAtomId) owner.coords3dByAtomId = Object.fromEntries(Object.entries(owner.coords3dByAtomId).map(([id, point]) => [id, { ...point, z: -point.z }]));
+    }
+  }
+} }).transport });
+
+/** The handedness of the atom `id`'s first three neighbors in a shape, hydrogens included. */
+function hand({ molecule, shape }: Model, id: string): number {
+  const graph = engineMolecule(molecule, shape.hydrogenParents).graph;
+  const full = whole(shape);
+  const i = molecule.atoms.findIndex(atom => atom.id === id);
+  const [a, b, c] = graph.neighbors[i]!.map(j => sub(at(full, j), at(full, i)));
+  return Math.sign(dot(cross(a!, b!), c!));
+}
+
+const plainMarks = (molecule: MoleculeObject): MoleculeObject => ({ ...molecule, bonds: molecule.bonds.map(bond => withoutMark(bond)) });
+
+describe("a settled shape that turns a center over is not kept", () => {
+  it("a center with four different groups that loses its only wedge: named, and kept as it was", LIMIT, async () => {
+    const opening = await workshopModel(tools, rdkit, "[C@](C)(F)(Cl)Br");
+    const center = opening.molecule.atoms[0]!.id;
+    const marked = opening.molecule.bonds.find(bond => ["wedge", "hashed"].includes(bond.display?.bondStyle ?? ""))!;
+    // Every other bond drawn from its far end: nothing left can start a mark at the center.
+    const now = { ...opening, molecule: { ...opening.molecule, bonds: opening.molecule.bonds.map(bond => bond.id === marked.id || bond.fromAtomId !== center
+      ? bond : { ...bond, fromAtomId: bond.toAtomId, toAtomId: bond.fromAtomId }) } };
+    const result = await removed(now, { bondId: marked.id, litAtomId: marked.toAtomId }, mirroring());
+    expect(result.declared.erased?.unstated).toEqual([center]);
+    expect(result.note).toBe("engine");
+    const start = { molecule: result.molecule, shape: result.shape };
+    expect(hand({ molecule: result.molecule, shape: result.settled! }, center)).toBe(hand(start, center));
+  });
+
+  it("a center C10 without a mark when C1 is erased", LIMIT, async () => {
+    const opening = await workshopModel(tools, rdkit, "CCCCCCCCC[C@H](F)Cl");
+    const now = { ...opening, molecule: plainMarks(opening.molecule) };
+    const center = now.molecule.atoms[9]!.id;
+    expect(drawingStereo(rdkit, now.molecule).check(now.shape.drawn)).toBeUndefined();
+    const result = await removed(now, { atomId: now.molecule.atoms[0]!.id }, mirroring());
+    expect(result.note).toBe("engine");
+    expect(hand({ molecule: result.molecule, shape: result.settled! }, center)).toBe(hand({ molecule: result.molecule, shape: result.shape }, center));
+    expect(hand({ molecule: result.molecule, shape: result.shape }, center)).toBe(hand(now, center));
+    // On the real engine it settles, the center as it was.
+    const settled = await removed(now, { atomId: now.molecule.atoms[0]!.id });
+    expect(settled.resting).toBe(true);
+    expect(hand({ molecule: settled.molecule, shape: settled.settled! }, center)).toBe(hand(now, center));
+  });
+});
+
+describe("a squeezed alkene whose reference neighbor goes", () => {
+  it("opens the double bond the drawing would now state the other way, and marks the center that lost its wedge", LIMIT, async () => {
+    const opening = await workshopModel(tools, rdkit, "F[C@](Cl)(Br)C/C(C)=C/C");
+    const m = opening.molecule;
+    const [Z, X, A, R2] = [m.atoms[1]!, m.atoms[4]!, m.atoms[5]!, m.atoms[6]!];
+    // The only mark on the bond to the atom that goes; the methyl on the double bond turned onto that atom's side.
+    const bonds = m.bonds.map(bond => [bond.fromAtomId, bond.toAtomId].sort().join() === [Z.id, X.id].sort().join()
+      ? { ...withoutMark(bond), fromAtomId: Z.id, toAtomId: X.id, display: { ...bond.display, bondStyle: "wedge" as const } } : withoutMark(bond));
+    const turn = 110 * Math.PI / 180, [dx, dy] = [R2.x - A.x, R2.y - A.y];
+    const atoms = m.atoms.map(atom => atom.id === R2.id ? { ...atom, x: A.x + Math.cos(turn) * dx - Math.sin(turn) * dy, y: A.y + Math.sin(turn) * dx + Math.cos(turn) * dy } : atom);
+    const molecule = refreshNativeSingleBondGraph(m, atoms, bonds);
+    const double = molecule.bonds.find(bond => bond.order === "double")!;
+    const reading = drawingStereo(rdkit, molecule);
+    expect(reading.doubles.has(double.id)).toBe(true);
+    expect(reading.centers.has(Z.id)).toBe(true);
+    expect(reading.check(opening.shape.drawn)).toBeUndefined();
+    const result = await removed({ molecule, shape: opening.shape }, { atomId: X.id });
+    expect(result.declared.erased?.opened).toEqual([double.id]);
+    const now = result.molecule.bonds.find(bond => bond.id === double.id)!;
+    expect(now).toEqual({ ...molecule.bonds.find(bond => bond.id === double.id)!, stereo: "either" });
+    expect(result.declared.erased?.marked).toHaveLength(1);
+    expect(result.molecule.bonds.find(bond => bond.id === result.declared.erased!.marked![0])!.fromAtomId).toBe(Z.id);
+    expect(drawingStereo(rdkit, result.molecule).check(result.settled!.drawn)).toBeUndefined();
+    // The model keeps the side it had.
+    const graph = engineMolecule(result.molecule, result.shape.hydrogenParents).graph;
+    const row = [...sides(graph, whole(result.shape))].find(([key]) => key.startsWith("double bond"))!;
+    expect(sides(graph, whole(result.settled!)).get(row[0])).toBe(row[1]);
+  });
+});
+
+describe("an amide's nitrogen stays flat", () => {
+  /** How far the nitrogen stands out of the plane of its three neighbors, in Angstrom. */
+  const lift = ({ molecule, shape }: Model) => {
+    const graph = engineMolecule(molecule, shape.hydrogenParents).graph;
+    const full = whole(shape);
+    const n = molecule.atoms.findIndex(atom => atom.element === "N");
+    const [a, b, c] = graph.neighbors[n]!.map(i => at(full, i));
+    const normal = unit(cross(sub(b!, a!), sub(c!, a!)));
+    return Math.abs(dot(sub(at(full, n), a!), normal));
+  };
+  it.each([["N-vinylacetamide losing its =CH2", "CC(=O)NC=C"], ["N-ethylacetamide losing its CH3", "CC(=O)NCC"]])("%s", LIMIT, async (_name, text) => {
+    const now = await workshopModel(tools, rdkit, text);
+    expect(lift(now)).toBeLessThan(0.1);
+    const result = await removed(now, { atomId: now.molecule.atoms[5]!.id });
+    expect(lift({ molecule: result.molecule, shape: result.shape })).toBeLessThan(0.1);
+    expect(lift({ molecule: result.molecule, shape: result.settled! })).toBeLessThan(0.1);
+  });
+});
+
+describe("no clock and no engine refuse", () => {
+  it("isobutane's middle carbon with an engine that fails: three methanes, apart", LIMIT, async () => {
+    const now = await workshopModel(tools, rdkit, "CC(C)C");
+    const failing = { ...tools, transport: () => { throw new Error("engine unavailable"); } };
+    const result = await removed(now, { atomId: now.molecule.atoms[1]!.id }, failing);
+    expect(result.molecule.atoms).toHaveLength(3);
+    expect(result.note).toBe("engine");
+    expect(result.molecule.atoms.map((_, i) => result.shape.hydrogenParents.filter(parent => parent === i).length)).toEqual([4, 4, 4]);
+    for (const shape of [result.shape, result.settled!]) expectSeparated({ molecule: result.molecule, shape });
+  });
+
+  it("an erase whose time limit is 1 ms", LIMIT, async () => {
+    const now = await workshopModel(tools, rdkit, "C1=CC=CC=C1");
+    const result = await erase({ ...now, target: { atomId: now.molecule.atoms[0]!.id }, tools, settle: true, timeLimitMs: 1 });
+    if (result.status !== "erased") throw new Error(result.reason);
+    expect(result.molecule.atoms.map((_, i) => result.shape.hydrogenParents.filter(parent => parent === i).length)).toEqual(drawnHydrogenCounts(result.molecule));
+    expect(drawingStereo(rdkit, result.molecule).check(result.settled!.drawn)).toBeUndefined();
+  });
+});
+
+describe("the gem-dimethyl alkene that loses a methyl", () => {
+  it("opens the side its flat drawing would state other than the model shows", LIMIT, async () => {
+    const now = await workshopModel(tools, rdkit, "CC(C)=CC");
+    const double = now.molecule.bonds.find(bond => bond.order === "double")!;
+    const branch = now.molecule.bonds.find(({ fromAtomId, toAtomId }) => [fromAtomId, toAtomId].sort().join() === [now.molecule.atoms[1]!.id, now.molecule.atoms[2]!.id].sort().join())!;
+    const result = await removed(now, { bondId: branch.id, litAtomId: now.molecule.atoms[2]!.id });
+    expect(result.declared.erased?.opened).toEqual([double.id]);
+    expect(result.molecule.bonds.find(each => each.id === double.id)!.stereo).toBe("either");
+    const reading = drawingStereo(rdkit, result.molecule);
+    expect(reading.doubles.has(double.id)).toBe(false);
+    expect(reading.check(result.settled!.drawn)).toBeUndefined();
+    // Not asked of declaredChange yet: its check of an opened side reads the old atom numbers in the new molecule.
+    expect(result.molecule.bonds.filter(bond => bond.id !== double.id)).toEqual(now.molecule.bonds.filter(bond => bond.id !== double.id && bond.id !== branch.id));
+  });
+});
+
+describe("a side left unknown on purpose", () => {
+  it("stays unknown when the wavy bond at its end goes, though the drawing could state it now", LIMIT, async () => {
+    const opening = await workshopModel(tools, rdkit, "CCC(C)=CC");
+    const m = opening.molecule;
+    const [end, methyl] = [m.atoms[2]!, m.atoms[3]!];
+    // Only the wavy bond says the side is unknown: the double bond itself states nothing either way.
+    const molecule = refreshNativeSingleBondGraph(m, m.atoms, m.bonds.map(bond => [bond.fromAtomId, bond.toAtomId].sort().join() === [end.id, methyl.id].sort().join()
+      ? { ...bond, fromAtomId: end.id, toAtomId: methyl.id, display: { ...bond.display, bondStyle: "wavy" as const } } : bond.order === "double" ? { ...bond, stereo: undefined } : bond));
+    const double = molecule.bonds.find(bond => bond.order === "double")!;
+    expect(double.stereo).toBeUndefined();
+    const reading = drawingStereo(rdkit, molecule);
+    expect(reading.doubles.has(double.id)).toBe(false);
+    expect(reading.check(opening.shape.drawn)).toBeUndefined();
+    const result = await removed({ molecule, shape: opening.shape }, { atomId: methyl.id });
+    expect(result.molecule.bonds.find(bond => bond.id === double.id)).toEqual({ ...double, stereo: "either" });
+    expect(drawingStereo(rdkit, result.molecule).doubles.has(double.id)).toBe(false);
   });
 });

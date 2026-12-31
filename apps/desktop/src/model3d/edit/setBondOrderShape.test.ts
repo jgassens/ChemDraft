@@ -28,3 +28,35 @@ describe("openPlaces on an atom without neighbors", () => {
     expect(new Set(places.map(place => place.join())).size).toBe(4);
   });
 });
+
+describe("openPlaces on a flat end", () => {
+  const angle = (a: Vec3, b: Vec3) => Math.acos(dot(unit(a), unit(b))) * 180 / Math.PI;
+
+  it("with one neighbor, puts both in the plane the direction across the double bond gives, 120 degrees apart", () => {
+    // The neighbor along x; the plane's direction across the bond is turned off the axes, as planeBeyond gives it.
+    const full = Float64Array.from([0, 0, 0, 1.34, 0, 0]);
+    const across = unit([0, 1, 1]);
+    const places = openPlaces(full, 0, [1], 2, true, across);
+    expect(places).toHaveLength(2);
+    const normal = unit([0, -1, 1]);
+    for (const place of places) {
+      expect(Math.abs(dot(place, normal))).toBeLessThan(1e-9);
+      expect(angle(place, [1, 0, 0])).toBeCloseTo(120, 6);
+      expect(Math.hypot(...place)).toBeCloseTo(1.09, 9);
+    }
+    expect(angle(places[0]!, places[1]!)).toBeCloseTo(120, 6);
+  });
+
+  it("with two neighbors not in line, puts its one opposite both, whatever direction is given", () => {
+    const full = Float64Array.from([0, 0, 0, 1.5, 0, 0, -0.75, 1.3, 0]);
+    const [one] = openPlaces(full, 0, [1, 2], 1, true, [0, 0, 1]);
+    const out = unit(sub([0, 0, 0], add(unit([1.5, 0, 0]), unit([-0.75, 1.3, 0]))));
+    expect(angle(one!, out)).toBeCloseTo(0, 6);
+  });
+
+  it("with two neighbors in line, keeps the direction given", () => {
+    const full = Float64Array.from([0, 0, 0, 1.3, 0, 0, -1.3, 0, 0]);
+    const [one] = openPlaces(full, 0, [1, 2], 1, true, [0, 0, 1]);
+    expect(one).toEqual([0, 0, 1.09]);
+  });
+});

@@ -81,8 +81,8 @@ function otherPiecesMoved(before: Model, after: Model, touched: ReadonlySet<stri
   return moved;
 }
 
-/** Ledger rows away from the atoms named by the edit, compared in the opening numbering. */
-function sidesChanged(before: Model, after: Model, touchedIds: ReadonlySet<string>, gone: readonly number[]): number {
+/** Ledger rows away from the atoms named by the edit that turned, compared in the opening numbering. */
+function sidesChanged(before: Model, after: Model, touchedIds: ReadonlySet<string>, gone: readonly number[]): string[] {
   const old = engineMolecule(before.molecule, before.shape.hydrogenParents);
   const next = engineMolecule(after.molecule, after.shape.hydrogenParents);
   const oldDrawn = after.molecule.atoms.map(atom => before.molecule.atoms.findIndex(oldAtom => oldAtom.id === atom.id));
@@ -91,7 +91,9 @@ function sidesChanged(before: Model, after: Model, touchedIds: ReadonlySet<strin
   const was = sides(old.graph, whole(before.shape));
   const now = sides(next.graph, whole(after.shape), number, old.graph.elements);
   const names = new Set(before.molecule.atoms.flatMap((atom, i) => touchedIds.has(atom.id) ? [`${atom.element}${i + 1}`] : []));
-  return [...was].filter(([row, side]) => !(row.match(/[A-Z][a-z]?\d+/g) ?? []).some(name => names.has(name)) && now.get(row) !== side).length;
+  // A row the new graph has no more ended (a ring nitrogen whose ring opened elsewhere): only a side still there can turn.
+  return [...was].flatMap(([row, side]) => !(row.match(/[A-Z][a-z]?\d+/g) ?? []).some(name => names.has(name)) && now.has(row) && now.get(row) !== side
+    ? [`${row}: ${side} to ${now.get(row)}`] : []);
 }
 
 /** Marks gone from bonds the edit kept, and not declared: the mark of an erased bond went with it. */
@@ -108,6 +110,9 @@ describe.runIf(RUN)("erase and pieces, a random trial", () => {
   it("60 random steps on each molecule", LIMIT, async () => {
     const rows: (string | number)[][] = [];
     const wrong: string[] = [];
+    // Every refusal of an erase, each with its reason: only those the plan gives, or an opening that disagrees already.
+    const erasures: string[] = [];
+    let erases = 0;
     for (const [caseIndex, { smiles, name = smiles, coords }] of CASES.entries()) {
       const next = random(caseIndex * 1009 + 17);
       let now = await workshopModel(tools, rdkit, smiles, coords);
@@ -125,13 +130,16 @@ describe.runIf(RUN)("erase and pieces, a random trial", () => {
             ? { bondId: choose(before.molecule.bonds, next).id, litAtomId: undefined }
             : { atomId: choose(before.molecule.atoms, next).id };
           plan = erasePlan(before.molecule, before.shape, target);
+          erases++;
           touched = new Set(plan.status === "erases" ? [...plan.atoms, ...plan.bonds.flatMap(id => {
             const bond = before.molecule.bonds.find(each => each.id === id)!;
             return [bond.fromAtomId, bond.toAtomId];
           })] : "atomId" in target ? [target.atomId] : []);
           const made = await erase({ ...before, target, tools, settle: true, onStart });
-          if (made.status === "refused") refusal = made.reason;
-          else result = { molecule: made.molecule, shape: made.settled ?? made.shape, gone: made.gone, declared: made.declared, resting: made.resting, settleOn: made.settleOn, note: made.note, first: firstFrame };
+          if (made.status === "refused") {
+            refusal = made.reason;
+            erasures.push(`${name}, step ${step}: ${made.reason}`);
+          } else result = { molecule: made.molecule, shape: made.settled ?? made.shape, gone: made.gone, declared: made.declared, resting: made.resting, settleOn: made.settleOn, note: made.note, first: firstFrame };
           if (plan.status === "erases" && (made.status === "refused" || JSON.stringify(made.declared.erased?.atoms) !== JSON.stringify(plan.atoms) ||
             JSON.stringify(made.declared.erased?.bonds) !== JSON.stringify(plan.bonds))) planDifferences++;
           if (plan.status === "refused" && (made.status !== "refused" || made.reason !== plan.reason)) planDifferences++;
@@ -208,12 +216,15 @@ describe.runIf(RUN)("erase and pieces, a random trial", () => {
         first.push(result.first || elapsed);
         if (result.note) notes.push(result.note);
         outcomes.push(result.resting ? "at rest" : result.settleOn ? "clock" : `kept start${result.note ? ` (${result.note})` : ""}`);
-        const sideCount = sidesChanged(before, result, touched, result.gone);
+        const changedRows = sidesChanged(before, result, touched, result.gone), sideCount = changedRows.length;
         sidesChangedCount += sideCount;
-        if (sideCount) wrong.push(`${name}, step ${step}: ${sideCount} sides changed elsewhere`);
+        const edit = ["erase", "add", "change", "move", "join"][kind];
+        if (sideCount) wrong.push(`${name}, step ${step} (${edit}): ${sideCount} sides changed elsewhere (${changedRows.join("; ")})`);
         const lost = marksLostElsewhere(before.molecule, result);
         marksLost += lost;
-        moved += otherPiecesMoved(before, result, touched, result.gone);
+        const movedNow = otherPiecesMoved(before, result, touched, result.gone);
+        if (movedNow) wrong.push(`${name}, step ${step} (${edit}): ${movedNow} atoms of other pieces moved`);
+        moved += movedNow;
         if (result.molecule.atoms.length && drawingStereo(rdkit, result.molecule).check(result.shape.drawn)) wrong.push(`${name}, step ${step}: drawing and model disagree`);
         closest = Math.min(closest, closestNonbonded(result));
         now = result;
@@ -227,7 +238,7 @@ describe.runIf(RUN)("erase and pieces, a random trial", () => {
         median(first).toFixed(0), median(total).toFixed(0), Math.max(...total).toFixed(0)]);
     }
     console.log(`\nErase and pieces, 60 random steps each\n${table(["molecule", "steps", "refused (each reason)", "sides changed elsewhere", "marks lost elsewhere",
-      "plan differences", "other pieces moved", "touching pieces", "at rest / clock / kept start", "notes", "closest non-bonded Å", "median ms first", "median ms end", "slowest ms"], rows)}${wrong.length ? `\n${wrong.join("\n")}` : ""}`);
+      "plan differences", "other pieces moved", "touching pieces", "at rest / clock / kept start", "notes", "closest non-bonded Å", "median ms first", "median ms end", "slowest ms"], rows)}\n${erases} erases; their refusals: ${erasures.length ? `\n${erasures.join("\n")}` : "none"}${wrong.length ? `\n${wrong.join("\n")}` : ""}`);
     expect(wrong).toEqual([]);
   });
 });
