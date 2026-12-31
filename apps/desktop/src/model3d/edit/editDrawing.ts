@@ -7,7 +7,7 @@
 import type { ChemDraftDocument, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import {
   applyNativeBondDativeTarget, applyNativeMoleculeBondOrderValueTarget, commitNativeAtomLabelTarget, createPhase4Document, nativeBondOrderTargetRefusal,
-  type NativeBondOrderTarget, type NativeMoleculeDeleteTarget
+  refreshNativeSingleBondGraph, type NativeBondOrderTarget, type NativeMoleculeDeleteTarget
 } from "../../documentWorkflow";
 import { chargeText } from "../zinc";
 import { checkedEdit, withoutMark, type DeclaredChange } from "./declaredChange";
@@ -63,12 +63,18 @@ export function drawnOrder(molecule: MoleculeObject, bondId: string, order: Bond
 export function drawnElement(molecule: MoleculeObject, atomId: string, element: string, { typed = false, charge }: { typed?: boolean; charge?: number } = {}): MoleculeObject | undefined {
   const target: NativeMoleculeDeleteTarget = { kind: "atom", atomId, distanceToPointer: 0, objectId: molecule.id };
   const atom = molecule.atoms.find(each => each.id === atomId);
-  // No charge typed: a label without one keeps the atom's, so a charge that goes is taken off first.
-  const from = charge === 0 && atom?.formalCharge ? { ...molecule, atoms: molecule.atoms.map(each => each === atom ? { ...each, formalCharge: 0 } : each) } : molecule;
+  // No charge typed: a label without one keeps the atom's, so its own charge goes first. What its charge marks hold stays
+  // with the marks, as when the flat drawing's label box types the same bare name.
+  const share = atom?.markCharge ?? 0;
+  const from = charge === 0 && atom && atom.formalCharge !== share
+    ? { ...molecule, atoms: molecule.atoms.map(each => each === atom ? { ...each, formalCharge: share } : each) } : molecule;
   const label = charge === undefined || charge === 0 ? element : `${element}${chargeText(charge)}`;
-  const done = moleculeIn(commitNativeAtomLabelTarget(ownPage(from), target, label, typed ? { replaceElement: true } : {}).document, molecule.id);
+  const flat = moleculeIn(commitNativeAtomLabelTarget(ownPage(from), target, label, typed ? { replaceElement: true } : {}).document, molecule.id);
+  // The same element is "nothing changed" to the flat editor, which then keeps the stored text and formula of the old charge.
+  const done = flat && flat === from && from !== molecule ? refreshNativeSingleBondGraph(molecule, from.atoms, from.bonds) : flat;
   const made = done?.atoms.find(each => each.id === atomId);
-  return done?.atoms.length === molecule.atoms.length && made?.element === element && made.formalCharge === (charge ?? atom?.formalCharge) && !made.labelLiteral ? done : undefined;
+  const now = charge === undefined ? atom?.formalCharge : charge === 0 ? share : charge;
+  return done?.atoms.length === molecule.atoms.length && made?.element === element && made.formalCharge === now && !made.labelLiteral ? done : undefined;
 }
 
 /** The drawing with the bond made a dative arrow from `donorAtomId`, by the flat drawing's Dative tool; undefined where it makes something else. */

@@ -13,7 +13,7 @@ import { isDativeBond, type MoleculeObject, type ReservedPartIds } from "@chemdr
 import { labelOnBondedAtom } from "@chemdraft/document-workflow-core";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
-import { nativeMoleculeInvalidAtomStates } from "../../documentWorkflow";
+import { chargedLabelOnChargeMarkRefusal, nativeMoleculeInvalidAtomStates } from "../../documentWorkflow";
 import { elementHeavy, elementStart, type ElementShapeInput } from "./changeElementShape";
 import { checkedEdit, type DeclaredChange } from "./declaredChange";
 import { drawnElement, editedDrawing } from "./editDrawing";
@@ -107,8 +107,11 @@ function openAtom(molecule: MoleculeObject, shape: EditShape, atomId: string, ch
   const name = `${atom.element}${index + 1}`;
   if (molecule.rotation) return refused("a tilted drawing can't be edited in 3D yet");
   if (engine.standIns.includes(index) || typedLabel(atom)) return refused(`${name} is a typed label`);
-  // A typed name without a charge leaves the atom none; a key keeps the atom's.
-  const charge = typed ? change.charge ?? 0 : atom.formalCharge;
+  // The charge its marks hold stays with them, as in the flat drawing's label box: a typed charge is refused there, a bare name leaves that share.
+  const share = atom.markCharge ?? 0;
+  if (typed && change.charge !== undefined && share !== 0) return refused(chargedLabelOnChargeMarkRefusal);
+  // A typed name without a charge leaves the atom its marks' share; a key keeps the atom's charge.
+  const charge = typed ? change.charge ?? share : atom.formalCharge;
   if (!onHydrogen && atom.element === element && charge === atom.formalCharge) return { status: "same" };
   const own = molecule.bonds.filter(bond => bond.fromAtomId === atomId || bond.toAtomId === atomId);
   if (atom.markRadicals) return refused(`${name} has an unpaired electron`);
@@ -129,7 +132,7 @@ function openAtom(molecule: MoleculeObject, shape: EditShape, atomId: string, ch
     own.some(bond => bond.fromAtomId === atomId && ["wedge", "hashed", "wavy"].includes(bond.display?.bondStyle ?? ""))) {
     return refused(`${name} carries a wedge or hashed bond`);
   }
-  const drawn = drawnElement(molecule, atomId, element, typed ? { typed, charge } : {});
+  const drawn = drawnElement(molecule, atomId, element, typed ? { typed, charge: change.charge ?? 0 } : {});
   if (!drawn) return refused(`the flat drawing can't make ${name} ${element}`);
   const cannot = `${element} can't hold ${COUNTS[flat.external] ?? flat.external} bond${flat.external === 1 ? "" : "s"}${
     charge ? ` with a charge of ${charge > 0 ? "+" : "−"}${Math.abs(charge)}` : ""} (${name})`;
@@ -205,10 +208,12 @@ export async function changeElement(input: ChangeElementInput): Promise<ChangeEl
     if (open.status !== "changes") return refused(open.status === "same" ? `the atom is ${element} already` : `${element} would be a new atom on it`);
     const { index, engine: before, count } = open;
     const typed = change.typed ? { typed: true, charge: change.charge ?? 0 } : undefined;
+    // What the atom's charge is after it: a bare name leaves the share its charge marks hold.
+    const charged = change.charge ?? molecule.atoms[index]!.markCharge ?? 0;
     const drawing = await editedDrawing({
       molecule, shape, graph: before.graph, referred: input.referred, drawn: open.drawn,
       make: each => drawnElement(each, atomId, element, typed ?? {}) ?? refused(`the flat drawing can't make it ${element}`),
-      declared: ({ either: _either, ...marks }) => ({ addedCarbons: [], addedBonds: [], changedElement: { id: atomId, element, ...(typed ? { charge: typed.charge } : {}), ...marks } })
+      declared: ({ either: _either, ...marks }) => ({ addedCarbons: [], addedBonds: [], changedElement: { id: atomId, element, ...(typed ? { charge: charged } : {}), ...marks } })
     }, run.read);
     if ("status" in drawing) return drawing;
     const { molecule: changed, reading, declared, mirrored } = drawing;

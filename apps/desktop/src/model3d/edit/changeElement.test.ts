@@ -4,8 +4,8 @@ import type { MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it, vi } from "vitest";
 import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
-import { commitNativeAtomLabelTarget, createPhase4Document, nativeHotkeyElements } from "../../documentWorkflow";
-import { changeElement, elementPlan, type ChangeElementInput } from "./changeElement";
+import { chargedLabelOnChargeMarkRefusal, commitNativeAtomLabelTarget, createPhase4Document, nativeHotkeyElements } from "../../documentWorkflow";
+import { changeElement, elementPlan, type AtomChange, type ChangeElementInput } from "./changeElement";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
 import type { DrawingStereo } from "./drawingStereo";
 import { drawnElement } from "./editDrawing";
@@ -401,5 +401,42 @@ describe("growCarbon with an element", () => {
     const result = await growCarbon({ ...input, element: "C" });
     if (result.status !== "grown") throw new Error(result.reason);
     expect(result.molecule.atoms[1]).toEqual(molecule.atoms[1]);
+  });
+});
+
+describe("a name typed over an atom with a charge mark", () => {
+  /** Ethanol whose oxygen is -1 by a mark, or, without `mark`, by its own charge. */
+  const oxygen = (mark: boolean) => model(line("C", "C", "O"), chain(3), charge(3, -1), each => ({
+    ...each, atoms: each.atoms.map((atom, i) => i === 2 && mark ? { ...atom, markCharge: -1 } : atom)
+  }));
+  const typed = (element: string, chargeTyped?: number): AtomChange => ({ element, typed: true, ...(chargeTyped === undefined ? {} : { charge: chargeTyped }) });
+  const plan = (mark: boolean, change: string | AtomChange) => {
+    const { molecule, shape } = oxygen(mark);
+    return elementPlan(molecule, shape, molecule.atoms[2]!.id, change, false);
+  };
+
+  it("takes a bare name as the marks' share: the same as the atom already has is no change, another element changes", () => {
+    expect(plan(true, typed("O"))).toEqual({ status: "same" });
+    expect(plan(true, typed("Zn"))).toEqual({ status: "changes" });
+    expect(plan(true, typed("N"))).toEqual({ status: "changes" });
+    // An own charge, which the name takes off, is a change.
+    expect(plan(false, typed("O"))).toEqual({ status: "changes" });
+    expect(plan(false, typed("Zn"))).toEqual({ status: "changes" });
+  });
+
+  it("refuses a typed charge with the flat drawing's own words, whatever the name", () => {
+    const { molecule } = oxygen(true);
+    const document = createPhase4Document();
+    const page = { ...document, pages: [{ ...document.pages[0]!, objects: [molecule] }] };
+    for (const [name, chargeTyped] of [["Zn", 2], ["O", -1], ["N", 1]] as const) {
+      const text = `${name}${Math.abs(chargeTyped) > 1 ? Math.abs(chargeTyped) : ""}${chargeTyped > 0 ? "+" : "-"}`;
+      const flat = commitNativeAtomLabelTarget(page, { kind: "atom", atomId: molecule.atoms[2]!.id, distanceToPointer: 0, objectId: molecule.id }, text);
+      expect(flat.refusal, text).toBe(chargedLabelOnChargeMarkRefusal);
+      expect(plan(true, typed(name, chargeTyped)), text).toEqual({ status: "refused", reason: chargedLabelOnChargeMarkRefusal });
+    }
+    // Without a mark the same typed charge is the atom's own: allowed.
+    expect(plan(false, typed("Zn", 2))).toEqual({ status: "changes" });
+    // A key is not a typed name.
+    expect(plan(true, "N")).toEqual({ status: "changes" });
   });
 });

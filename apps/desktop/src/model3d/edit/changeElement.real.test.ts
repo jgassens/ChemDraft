@@ -5,12 +5,13 @@ import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
+import { chargedLabelOnChargeMarkRefusal, commitNativeAtomLabelTarget, createPhase4Document } from "../../documentWorkflow";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
 import { changeElement, elementPlan, type ChangeElementResult } from "./changeElement";
 import { declaredChange } from "./declaredChange";
 import { drawingStereo } from "./drawingStereo";
 import { engineMolecule, split, whole, type EditShape, type EditTools } from "./editEngine";
-import { realTools, workshopModel } from "./editTestKit";
+import { derivedFresh, realTools, staleFields, workshopModel } from "./editTestKit";
 import { bondLength, dihedral, dist, orderOf, sideOf, turned } from "./geometry";
 import { growCarbon } from "./growCarbon";
 import { sides } from "./ledger";
@@ -239,6 +240,56 @@ describe("what a key does to the stereo", () => {
         now = await key(now, atom, element, expected);
         expect(torsion(now, 0, 1, 2, 3) < 90, `${atom} ${element}`).toBe(cis);
       }
+    }
+  });
+});
+
+describe("a name typed over an atom with a charge mark", () => {
+  /** The model of `text` whose atom `index` has its charge from a mark, as the flat drawing records one (`markCharge`). */
+  async function marked(text: string, index: number): Promise<Model> {
+    const { molecule, shape } = await model(text);
+    const atoms = molecule.atoms.map((atom, i) => i === index ? { ...atom, markCharge: atom.formalCharge } : atom);
+    return { molecule: derivedFresh({ ...molecule, atoms }), shape };
+  }
+  /** The flat drawing's label box typing `label` over the atom. */
+  function flat(molecule: MoleculeObject, atomId: string, label: string) {
+    const document = createPhase4Document();
+    const page = { ...document, pages: [{ ...document.pages[0]!, objects: [molecule] }] };
+    const done = commitNativeAtomLabelTarget(page, { kind: "atom", atomId, distanceToPointer: 0, objectId: molecule.id }, label);
+    return { molecule: done.document.pages[0]!.objects[0] as MoleculeObject, refusal: done.refusal };
+  }
+
+  it("a bare name leaves what the marks hold: the drawing has the flat drawing's element, charge, marks and hydrogens, and so has the model", LIMIT, async () => {
+    // Ethanol's oxygen minus by a mark, dimethylammonium's nitrogen plus by one. The same element as it has is no change (a bare N over that nitrogen).
+    for (const [text, index, name] of [["CC[O-]", 2, "Zn"], ["CC[O-]", 2, "N"], ["CC[O-]", 2, "S"], ["C[NH2+]C", 1, "O"], ["C[NH2+]C", 1, "P"]] as const) {
+      const now = await marked(text, index);
+      const atomId = now.molecule.atoms[index]!.id;
+      const flatOne = flat(now.molecule, atomId, name);
+      const result = await changeElement({ ...now, atomId, element: { element: name, typed: true }, tools, settle: true, timeLimitMs: SLOW });
+      if (result.status !== "changed") throw new Error(`${name} on ${text}: ${result.reason}`);
+      const label = `${name} on ${text}`;
+      for (const field of ["element", "formalCharge", "markCharge", "markRadicals"] as const) expect(result.molecule.atoms[index]![field], `${label} ${field}`).toBe(flatOne.molecule.atoms[index]![field]);
+      expect(result.molecule.atoms[index]!.formalCharge, label).toBe(now.molecule.atoms[index]!.markCharge);
+      expect(result.molecule.atoms[index]!.element, label).toBe(name);
+      expect(drawnHydrogenCounts(result.molecule), label).toEqual(drawnHydrogenCounts(flatOne.molecule));
+      expect(result.molecule.bonds, label).toEqual(flatOne.molecule.bonds);
+      // The model has the drawing's hydrogens.
+      expect(result.molecule.atoms.map((_, i) => result.settled!.hydrogenParents.filter(parent => parent === i).length), label).toEqual(drawnHydrogenCounts(result.molecule));
+      expect(staleFields(result.molecule), label).toEqual([]);
+    }
+  });
+
+  it("a typed charge is refused in the flat drawing's words, and nothing changes", LIMIT, async () => {
+    for (const [text, index, label, element, charge] of [["CC[O-]", 2, "Zn2+", "Zn", 2], ["CC[O-]", 2, "O-", "O", -1], ["C[NH2+]C", 1, "N+", "N", 1]] as const) {
+      const now = await marked(text, index);
+      const atomId = now.molecule.atoms[index]!.id;
+      expect(flat(now.molecule, atomId, label).refusal, label).toBe(chargedLabelOnChargeMarkRefusal);
+      const change = { element, typed: true, charge } as const;
+      const expected = { status: "refused", reason: chargedLabelOnChargeMarkRefusal };
+      expect(elementPlan(now.molecule, now.shape, atomId, change, false), label).toEqual(expected);
+      const before = structuredClone(now.molecule);
+      expect(await changeElement({ ...now, atomId, element: change, tools, timeLimitMs: SLOW }), label).toEqual(expected);
+      expect(now.molecule).toEqual(before);
     }
   });
 });
