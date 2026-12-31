@@ -1213,7 +1213,7 @@ import {
 } from "./documentWindow/workshop3d/drawModel3dView";
 import { useWorkshop3dPanel } from "./documentWindow/workshop3d/useWorkshop3dPanel";
 import { editToolFor } from "./model3d/edit/liveEdit";
-import { EDIT_3D_GUARD_REFUSAL } from "./model3d/edit/editWords";
+import { EDIT_3D_GUARD_REFUSAL, MODEL_SELECTED } from "./model3d/edit/editWords";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
 import { WebPaletteTitle } from "./WebPaletteTitle";
@@ -6722,6 +6722,7 @@ export function MainWindow({
   }, [cancelSpin3dSession, setStatus, spinAtomPull]);
   // Assigned where the tool switch and the drag refs exist, further down.
   const selectToolForWorkshopRef = useRef<() => boolean>(() => false);
+  const selectModelForEditRef = useRef<(objectId: string) => boolean>(() => false);
   // A move previewed by re-planning the page (text attached to an arrow): the live model gives way to that picture.
   const previewMovedIds = useMemo(() => {
     if (gesturePagePreview?.source !== document) return undefined;
@@ -6745,14 +6746,16 @@ export function MainWindow({
     ...(edit3dTryout ? {
       currentDocument: () => documentRef.current,
       // The edit names its molecule: a change of charge or dative direction moves no atom or bond end, which the guard
-      // alone would not see. The editor's own check of the final document judges how that molecule came out.
-      commitEdit: (update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, edited: string | undefined,
+      // alone would not see. A join names both of the molecules it makes one. The editor's own check of the final document
+      // judges how they came out.
+      commitEdit: (update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, edited: string | readonly string[] | undefined,
         check: (final: ChemDraftDocument) => void) => {
         // The guard's sentence names objects by id: the user reads the editor's words, the console the full one.
         refusalWordsRef.current = message => { console.warn(message); return EDIT_3D_GUARD_REFUSAL; };
+        const named = edited === undefined ? [] : typeof edited === "string" ? [edited] : [...edited];
         try {
           return commitDocumentChange(update, label, false, final => { check(final); },
-            edited ? structureEditChemistry("draw this bond", [edited]) : PRESERVE_CHEMISTRY);
+            named.length ? structureEditChemistry("draw this bond", named) : PRESERVE_CHEMISTRY);
         } finally { refusalWordsRef.current = undefined; }
       }
     } : {}),
@@ -6775,6 +6778,15 @@ export function MainWindow({
       objectResizeReadout || projectedPlaneTiltReadout),
     movingIds: objectTransformPreview?.objectIds ?? previewMovedIds
   });
+  // The 3D editing try-out: a press of a tool that edits models on another molecule's model that can be edited selects it,
+  // and its model goes live; the press does nothing more.
+  selectModelForEditRef.current = (objectId: string) => {
+    if (edit3dEditTool === undefined || edit3dEditTool === "keys" || !workshop3d.editable(objectId)) return false;
+    replacePresentDocument(current => selectDocumentObjects(current, current.pages[0].id, [objectId]));
+    setSelectedNativeMoleculeParts([]);
+    setStatus(MODEL_SELECTED);
+    return true;
+  };
   workshop3dGestureEndedRef.current = workshop3dGestureEnded;
   workshop3dEndRef.current = workshop3d.end;
   workshop3dPauseRef.current = workshop3d.pause;
@@ -21790,14 +21802,19 @@ export function MainWindow({
           handleObjectPointerDownRef.current(model.objectId, event);
           return;
         }
-      } else if (toolEditsDrawingsActive) {
+      } else if (toolEditsDrawingsActive || edit3dEditTool === "label") {
         // A model on top takes the press from a tool that edits drawings: nothing under it is touched.
         const model = storedModelAtPoint(pageObjects, point, modelSlack);
         const tolerance = hitToleranceForScale(viewportRef.current.scale);
         // A part in front of the model is found by what the tool's own lookup names (a label's letters beyond its atom's
         // circle are not in the geometric one), so the model's refusal never answers for it.
         const partInFront = resolved ? pointerPart(resolved) : nativeMoleculeCanvasHoverTarget(document, point, undefined, tolerance);
-        if (model && !partInFront) {
+        if (model && !partInFront && selectModelForEditRef.current(model.objectId)) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        if (model && !partInFront && toolEditsDrawingsActive) {
           const covers = pageObjects.slice(0, model.layerIndex).some(object => object.type === "molecule" &&
             !moleculeDrawingHidden(object) && nativeMoleculeHitFromPointerTarget(object, point, undefined, tolerance));
           if (model.hidesDrawing || covers) {
@@ -23330,6 +23347,11 @@ export function MainWindow({
     }
 
     if (modelPress && activeToolState.activeCommandId !== "tool.select") {
+      if (selectModelForEditRef.current(objectId)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (drawingHidden && toolEditsDrawingsActive) {
         event.preventDefault();
         event.stopPropagation();

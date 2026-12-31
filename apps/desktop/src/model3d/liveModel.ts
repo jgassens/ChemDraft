@@ -98,6 +98,11 @@ export interface LiveModel3dState {
   hidesDrawing: boolean;
   /** A pointer holds this model. */
   held: boolean;
+  /**
+   * An editor holds an atom, or a drop on another model is under way: the model is drawn above the page's other models
+   * until it ends.
+   */
+  raised?: true;
   /** Why atoms can't be pulled here, once known. */
   pullRefused?: string;
   /** The stored model is shown as stored and can't be changed here: only a new one ("Make a new 3D model") changes it. */
@@ -229,8 +234,11 @@ export interface LiveModel3dEditHost {
   status(message: string): void;
   /** Changes with every status line written by anyone; undefined where the owner does not count them. */
   statusSerial?(): number | undefined;
-  /** A record of `shape` on `molecule` at `place`, with this model's show, settings and extra keys. */
-  recordFor(molecule: MoleculeObject, shape: LiveShape, place: LivePlace): Model3dRecordV1;
+  /**
+   * A record of `shape` on `molecule` at `place`, with this model's show, settings and extra keys; `look`: another model's
+   * show and settings in their place (a molecule joined onto that one takes its look).
+   */
+  recordFor(molecule: MoleculeObject, shape: LiveShape, place: LivePlace, look?: { settings: Model3dSettings; show: Model3dShow }): Model3dRecordV1;
   /**
    * When `record` comes back in the molecule, the model eases in from `from` (its record order), then settles on if asked.
    * `zinc`: why a frame of the drawn atoms is not the zinc the edit kept; no frame of that settle may be.
@@ -277,6 +285,8 @@ export interface LiveModel3dEditor {
   marks(frame: LiveModel3dHit["frame"]): LiveModel3dEditMarks | undefined;
   /** An edit's own picture stands in for the model, which would turn unseen behind it. */
   showing?(): boolean;
+  /** A drop on another model is under way: the model stays drawn above the others (`LiveModel3dState.raised`). */
+  raised?(): boolean;
   /** An edit runs, shows its picture or waits for its record: a box moved or resized now would end it, or be stored under it. */
   working?(): boolean;
   /** The model on the screen was moved, scaled, turned or shown another way, apart from an edit. */
@@ -478,6 +488,7 @@ export class LiveModel3d {
         : this.model?.show ?? this.displayOnly?.show ?? "2d";
     return {
       phase: this.phase, show, hidesDrawing: this.drawsModel() && show === "3d", held: this.gesture !== undefined || this.editHeld !== undefined,
+      ...(this.editHeld !== undefined || this.editor?.raised?.() ? { raised: true as const } : {}),
       ...(this.pullRefused ? { pullRefused: bareReason(pullReasonWords(this.pullRefused, "refused")) } : {}),
       ...(!this.model && this.displayOnly ? { displayOnly: true as const } : {}),
       ...(this.renewing ? { renewing: true as const } : {})
@@ -643,9 +654,10 @@ export class LiveModel3d {
       redraw: () => this.requestDraw(),
       status: message => this.sayStatus(message),
       statusSerial: () => this.owner.statusSerial?.(),
-      recordFor: (molecule, shape, place) => buildModel3dRecordFromSession({
+      recordFor: (molecule, shape, place, look) => buildModel3dRecordFromSession({
         molecule, session: { standInAtoms: [], standInHydrogens: shape.hiddenHydrogens }, state: shape,
-        view: model3dDrawingView(placeOf(place)), show: this.model!.show, settings: this.model!.settings, extra: this.model!.extra,
+        view: model3dDrawingView(placeOf(place)), show: look?.show ?? this.model!.show, settings: look?.settings ?? this.model!.settings,
+        extra: this.model!.extra,
         engine: MODEL3D_ENGINE
       }),
       land: landing => { this.landing = landing; },

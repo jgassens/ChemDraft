@@ -120,8 +120,11 @@ export interface Workshop3dSync {
    * last drawn). For the 3D editing try-out.
    */
   currentDocument?(): ChemDraftDocument;
-  /** An edit in 3D: the window's guarded commit, with a flat click's chemistry policy for a structure change. */
-  commitEdit?(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, edited: string | undefined,
+  /**
+   * An edit in 3D: the window's guarded commit, with a flat click's chemistry policy for a structure change of the molecules
+   * `edited` names (both, for a join of two).
+   */
+  commitEdit?(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, edited: string | readonly string[] | undefined,
     check: (final: ChemDraftDocument) => void): boolean;
   setStatus(message: string): void;
   /** Takes `text` off this tab's status line if the line still says just that. */
@@ -157,6 +160,8 @@ export interface Workshop3dLayerModel {
   hiddenMarkIds: readonly string[];
   /** The molecule is being moved, turned or resized: the page's own picture moves with it, the live one waits. */
   moving: boolean;
+  /** An atom of it is held, or dropped on another model and being joined: it is drawn above every other object. */
+  raised?: true;
 }
 
 const IDLE: LiveModel3dState = { phase: "2d", show: "2d", hidesDrawing: false, held: false };
@@ -651,7 +656,8 @@ export class Workshop3dController {
         hidesDrawing: hidesDrawing && !isMoving,
         hidesStoredModel: entry.paintVisible && state.show !== "2d" && !isMoving,
         hiddenMarkIds: hidesDrawing && !isMoving ? this.hiddenMarks(entry, page) : [],
-        moving: isMoving
+        moving: isMoving,
+        ...(state.raised ? { raised: true as const } : {})
       };
     });
   }
@@ -938,6 +944,17 @@ export class Workshop3dController {
     this.lostCount += 1;
     this.entries.get(id)?.live?.refused();
     this.say(sync, `${label} was not kept: ${why}.`, id);
+  }
+
+  /**
+   * The 3D editing try-out: whether the model of `id`, shown on the page and not selected, can be edited, so that a press of
+   * a tool that edits models selects it and it goes live. Not a model shown as stored only, out of date or refused.
+   */
+  editable(id: string): boolean {
+    const object = this.syncState?.page.objects.find(candidate => candidate.id === id);
+    if (id === this.selectedId || object?.type !== "molecule" || refusal(object) !== undefined) return false;
+    const read = this.readOf(object);
+    return read.status === "current" && read.model.show !== "2d" && !this.displayOnly(id, object, read);
   }
 
   /** Whether the stored model of `molecule` is shown as stored but can't be changed here (`LiveModel3d` display-only). */

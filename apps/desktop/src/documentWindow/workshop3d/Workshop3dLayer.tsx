@@ -24,10 +24,12 @@ export function Workshop3dLayer({ controller, pageElement, pxPerUnit }: {
 
 function Workshop3dModel({ controller, model }: { controller: Workshop3dController; model: Workshop3dLayerModel }) {
   const attach = useCallback((group: SVGGElement | null) => controller.attach(model.id, group), [controller, model.id]);
+  // A held atom and its rings are drawn above the page's other models, which it may be dropped on; then back in its layer.
+  const layer = model.raised ? controller.page()?.objects.length ?? model.layerIndex : model.layerIndex;
   return (
-    <svg className="page-svg-visual-layer" data-workshop3d-live={model.id}
+    <svg className="page-svg-visual-layer" data-workshop3d-live={model.id} {...(model.raised ? { "data-workshop3d-raised": "true" } : {})}
       viewBox={pageViewBox(controller)} aria-hidden="true"
-      style={{ zIndex: model.layerIndex + DOCUMENT_OBJECT_LAYER_OFFSET, pointerEvents: "none",
+      style={{ zIndex: layer + DOCUMENT_OBJECT_LAYER_OFFSET, pointerEvents: "none",
         ...(model.moving ? { visibility: "hidden" as const } : {}) }}>
       <g ref={attach} />
     </svg>
