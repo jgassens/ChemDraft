@@ -1,7 +1,7 @@
 // The live model with a fake clock, fake display frames and a fake engine session: the animations, the pointer in
 // every order, one record per finished action and none otherwise, and nothing left after dispose().
 import {
-  createEmptyDocument, readModel3d, withModel3d, withoutModel3d, type DocumentPage, type Model3dRecordV1, type Model3dSettings,
+  createEmptyDocument, model3dGraphSignature, readModel3d, withModel3d, withoutModel3d, type DocumentPage, type Model3dRecordV1, type Model3dSettings,
   type MoleculeObject
 } from "@chemdraft/chem-core";
 import { moleculeDrawnBounds, planPageSvgRender, transformPointForObject, type PageSvgFragment } from "@chemdraft/layout-engine";
@@ -618,6 +618,34 @@ describe("records from outside", () => {
     store(t, restyled);
     expect(t.owner.records).toHaveLength(1);
     expectSamePicture(t.drawing.last()!.model, layoutLiveRecord(t.molecule, restyled, { color: "#ffffff", dark: false })!.fragments);
+  });
+
+  it("one of other bond orders on the very same shape opens a new engine session: none is taken over from the order before", LIMIT, async () => {
+    const t = setup();
+    const record = await opened(t);
+    store(t, record);
+    const first = t.sessions.at(-1)!;
+    // Another style on the same shape and bonds (an Undo of a setting): the engine goes on.
+    store(t, { ...structuredClone(record), settings: { ...record.settings, style: "wireframe" as const } });
+    expect(first.closed).toBe(false);
+    // The same shape, hydrogens and all, with the C-N bond double: an Undo or Redo of a bond order.
+    const bond = t.molecule.bonds.find(each => [each.fromAtomId, each.toAtomId].some(id => t.molecule.atoms.find(atom => atom.id === id)!.element === "N"))!;
+    const other = withoutModel3d({ ...t.molecule, bonds: t.molecule.bonds.map(each => each.id === bond.id ? { ...each, order: "double" as const } : each) });
+    const ends = [bond.fromAtomId, bond.toAtomId].map(id => record.atoms.findIndex(atom => atom.id === id)).sort().join();
+    const changed: Model3dRecordV1 = { ...structuredClone(record), graphSignature: model3dGraphSignature(other),
+      bonds: record.bonds.map(([a, b, order]) => [a, b, [a, b].sort().join() === ends ? "double" : order]) };
+    t.molecule = withModel3d(other, changed);
+    expect(readModel3d(t.molecule).status).toBe("current");
+    t.live.update(t.molecule);
+    t.time.frame();
+    expect(first.closed).toBe(true);
+    // A pull opens its own session, for the bonds the drawing has now.
+    const pulls = t.pulls.length;
+    drag(t, atomSpot(t, 0), { x: 20, y: 0 });
+    await settle();
+    expect(t.pulls).toHaveLength(pulls + 1);
+    expect(t.pulls.at(-1)!.molecule.bonds.find(each => each.id === bond.id)?.order).toBe("double");
+    t.live.release(1);
   });
 
   it("an undo during the animation back to the drawing ends it and shows the record, recording nothing", LIMIT, async () => {
@@ -2287,6 +2315,101 @@ describe("a new model ended before it is finished", () => {
     const other = setup();
     await opened(other);
     expect(other.live.unfinished()).toBe(false);
+  });
+});
+
+describe("an editor and the bonds of the model", () => {
+  /** An editor that takes the bond `ab` wherever `at` says, and records its presses. */
+  function withEditor(t: Live, at: (pointer: LiveModel3dPointer) => boolean, takes = true) {
+    let host!: LiveModel3dEditHost;
+    const pressed: (string | undefined)[] = [];
+    t.live.setEditor(given => {
+      host = given;
+      return {
+        press: (_, hit) => { pressed.push(hit.bondId); return takes; },
+        bondAt: asked => at(asked) ? "ab" : undefined,
+        move: () => {}, release: () => {}, cancel: () => false, documentChanged: () => {}, hover: () => {},
+        moleculeChanged: () => {}, dispose: () => {}, frame: () => undefined, marks: () => undefined
+      };
+    });
+    t.time.frame();
+    return { host: () => host, pressed };
+  }
+
+  it("asks the editor for a bond before atoms, the box's inside and outside; Option turns as before", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const inside = emptySpot(t);
+    const box = t.live.box()!;
+    const outside = { x: box.x - 60, y: box.y - 60 };
+    let taking = false;
+    const { pressed } = withEditor(t, () => taking);
+    expect(t.live.hitTest(pointer(inside.x, inside.y))).toBe("space");
+    expect(t.live.hitTest(pointer(outside.x, outside.y))).toBeUndefined();
+    taking = true;
+    for (const spot of [inside, atomSpot(t, 0), outside]) {
+      expect(t.live.cursorAt(pointer(spot.x, spot.y))).toBe("grab");
+      expect(t.live.press(pointer(spot.x, spot.y))).toBe("held");
+      t.live.release(1);
+    }
+    expect(pressed).toEqual(["ab", "ab", "ab"]);
+    expect(t.live.cursorAt(pointer(inside.x, inside.y, { altKey: true }))).toBe("turn");
+  });
+
+  it("turns the model for a press the editor hands back, though an atom is under it", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const { host, pressed } = withEditor(t, () => true);
+    const spot = atomSpot(t, 0);
+    const before = t.owner.records.length;
+    expect(t.live.press(pointer(spot.x, spot.y))).toBe("held");
+    host().turn(pointer(spot.x, spot.y), pointer(spot.x + 30, spot.y + 10));
+    expect(t.live.cursorAt()).toBe("turn");
+    t.live.release(1);
+    await settle();
+    t.time.frame();
+    expect(pressed).toEqual(["ab"]);
+    expect(t.sessions.flatMap(session => session.calls).filter(call => call.startsWith("grab"))).toEqual([]);
+    expect(t.owner.records.slice(before).map(each => each.label)).toEqual(["Turn 3D model"]);
+  });
+
+  const gates = [
+    ["pulling was refused", (live: LiveModel3d) => { (live as unknown as { pullRefused: string }).pullRefused = "not this molecule"; }],
+    ["this build has no engine", (live: LiveModel3d) => { (live as unknown as { engineMissing: boolean }).engineMissing = true; }]
+  ] as const;
+
+  it.each(gates)("hands the editor bonds and atoms though %s; without an editor the model only turns", LIMIT, async (_, gate) => {
+    const t = setup();
+    await opened(t);
+    const spot = emptySpot(t), at = atomSpot(t, 0);
+    gate(t.live);
+    expect(t.live.hitTest(pointer(at.x, at.y))).toBe("space");
+    const { pressed } = withEditor(t, asked => asked.x === spot.x && asked.y === spot.y);
+    for (const each of [spot, at]) {
+      expect(t.live.hitTest(pointer(each.x, each.y))).toBe("atom");
+      expect(t.live.press(pointer(each.x, each.y))).toBe("held");
+      t.live.release(1);
+    }
+    expect(pressed).toEqual(["ab", undefined]);
+    // The Select tool again: gated as before, and no pull starts.
+    t.live.setEditor(undefined);
+    expect(t.live.hitTest(pointer(at.x, at.y))).toBe("space");
+    expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+    expect(t.live.cursorAt()).toBe("turn");
+    t.live.release(1);
+    expect(t.sessions.flatMap(session => session.calls).filter(call => call.startsWith("grab"))).toEqual([]);
+  });
+
+  it("turns, and pulls nothing, for an atom the editor does not take where pulls can't work", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const at = atomSpot(t, 0);
+    gates[0][1](t.live);
+    withEditor(t, () => false, false);
+    expect(t.live.press(pointer(at.x, at.y))).toBe("held");
+    expect(t.live.cursorAt()).toBe("turn");
+    t.live.release(1);
+    expect(t.sessions.flatMap(session => session.calls).filter(call => call.startsWith("grab"))).toEqual([]);
   });
 });
 

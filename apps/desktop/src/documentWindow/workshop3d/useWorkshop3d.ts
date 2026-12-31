@@ -730,7 +730,8 @@ export class Workshop3dController {
       tools: pageEditTools(),
       document: () => this.syncState!.currentDocument?.() ?? this.syncState!.document,
       // A throw (the edit's final check) is the editor's to put in words.
-      commit: (update, label, structure, check) => this.syncState?.commitEdit?.(update, label, structure, check) === true
+      commit: (update, label, structure, check) => this.syncState?.commitEdit?.(update, label, structure, check) === true,
+      putOff: () => this.deferred.some(held => held.id === host.molecule().id)
     });
   }
 

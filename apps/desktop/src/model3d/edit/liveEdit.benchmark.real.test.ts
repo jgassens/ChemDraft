@@ -1,14 +1,15 @@
 // The try-out on the page, measured on the real engine module: from a click on an atom to the first frame that shows
 // the new carbon and to the commit, at about 10, 50 and 200 heavy atoms, and the cost of one drag frame. The live
 // model is the real one with a fake clock; its own session is the test kit's fake (it only rests), the edits' engine
-// is real. Printed as a Markdown table. Opt-in, about two minutes: EDIT3D_BENCHMARK=1.
+// is real. Then the same for a click on a bond, to the first frame with its new hydrogens and to the commit (that part
+// needs the real setBondOrder). Printed as Markdown tables. Opt-in, about two minutes: EDIT3D_BENCHMARK=1.
 import { createCustomPageLayout, createEmptyDocument, withModel3d, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { quatFromAxisAngle } from "../../interaction/rotation3d";
 import { drawingScale } from "../liveFrame";
-import { LIVE_OPEN_MS, LiveModel3d } from "../liveModel";
+import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dEditHost } from "../liveModel";
 import { FakeSession, fakeOpenPull, manualTime, recordingOwner, recordingSurface, settle } from "../liveModelTestKit";
 import { model3dDrawingView } from "../view";
 import type { EditShape, EditTools } from "./editEngine";
@@ -90,22 +91,82 @@ async function opened(molecule: MoleculeObject, shape: EditShape) {
   store(withModel3d(current, owner.records.at(-1)!.record));
   time.frame();
   const measured: { firstFrame?: number; commit: number }[] = [];
-  live.setEditor(host => new LiveEdit3d(host, {
+  let host!: LiveModel3dEditHost;
+  live.setEditor(given => new LiveEdit3d(host = given, {
     tools: asFromAWorker(tools), document: () => document,
     commit: (update, _label, _structure, check) => {
       const next = update(document);
       check(next);
       document = next;
-      store(next.pages[0]!.objects[0] as MoleculeObject);
+      current = next.pages[0]!.objects[0] as MoleculeObject;
+      // The page draws the stored molecule after the commit returned; inside it, no edit would be measured.
+      setImmediate(() => { live.documentChanged(); live.update(current); });
       return true;
     },
     measured: (_, times) => { measured.push(times); }
   }));
   time.frame();
-  return { live, time, drawing, measured, sessions, molecule: () => current, statuses: owner.statuses };
+  return { live, time, drawing, measured, sessions, molecule: () => current, statuses: owner.statuses, hit: host.hit };
+}
+
+/** The middle of a drawn single bond that a press takes, between two carbons with a hydrogen each, the last one first. */
+function bondSpot(t: Awaited<ReturnType<typeof opened>>, shape: EditShape, tried: ReadonlySet<string>) {
+  const molecule = t.molecule();
+  const layout = t.drawing.last()!;
+  const at = (id: string) => layout.atoms.find(candidate => candidate.id === String(molecule.atoms.findIndex(atom => atom.id === id)))!;
+  const free = (id: string) => shape.hydrogenParents.includes(molecule.atoms.findIndex(atom => atom.id === id));
+  for (const bond of [...molecule.bonds].reverse()) {
+    if (bond.order !== "single" || tried.has(bond.id) || !free(bond.fromAtomId) || !free(bond.toAtomId)) continue;
+    const [a, b] = [at(bond.fromAtomId), at(bond.toAtomId)];
+    const spot = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    // The hit names the bond: a hand over an atom would do as well for the cursor.
+    if (t.hit({ pointerId: 1, ...spot, pointerType: "mouse" })?.bondId === bond.id) return { bond: bond.id, spot };
+  }
+  throw new Error("no bond to click");
+}
+
+/** Lets frames run while the edit works, then until the model rests again. */
+async function landed(t: Awaited<ReturnType<typeof opened>>, before: number) {
+  for (let round = 0; round < 2000 && t.measured.length === before; round += 1) {
+    await new Promise(resolve => setTimeout(resolve, 1));
+    t.time.frame();
+  }
+  for (let round = 0; round < 20; round += 1) { await settle(); t.time.frame(); t.sessions.at(-1)?.converge(); }
 }
 
 describe.runIf(RUN)("3D editing try-out on the page, measured", () => {
+  it("click on a bond to first frame and to commit", { timeout: 600_000 }, async () => {
+    const rows: string[] = [], unmeasured: string[] = [];
+    for (const [name, smiles] of SIZES) {
+      const { molecule, shape } = await workshopModel(tools, rdkit, smiles, smiles === BRANCHED.smiles ? BRANCHED.coords : undefined);
+      const t = await opened(molecule, shape);
+      const firsts: number[] = [], commits: number[] = [], statuses: string[] = [], tried = new Set<string>();
+      for (let k = 0; k < 4; k += 1) {
+        const { bond, spot } = bondSpot(t, shape, tried);
+        tried.add(bond);
+        const before = t.measured.length;
+        expect(t.live.press({ pointerId: 1, ...spot, pointerType: "mouse" })).toBe("held");
+        t.live.release(1);
+        await landed(t, before);
+        const result = t.measured.at(-1);
+        const raised = t.molecule().bonds.find(each => each.id === bond)!.order === "double";
+        statuses.push(raised ? "double" : `not raised (${t.statuses.at(-1) ?? "no reason given"})`);
+        if (raised && t.measured.length > before && result) {
+          if (result.firstFrame !== undefined) firsts.push(result.firstFrame);
+          commits.push(result.commit);
+        }
+      }
+      t.live.dispose();
+      if (!commits.length) unmeasured.push(`${name}: ${statuses.join(", ")}`);
+      rows.push(`| ${name} (${molecule.atoms.length}) | ${ms(firsts[0])} | ${ms(median(firsts.slice(1)))} | ${ms(commits[0])} | ${ms(median(commits.slice(1)))} | ${GOALS[name]} | ${statuses.join(", ")} |`);
+    }
+    console.log([
+      "| model (heavy atoms) | bond click → first frame, first | later (median) | bond click → commit, first | later (median) | goal, ms | clicks |",
+      "| --- | --- | --- | --- | --- | --- | --- |", ...rows
+    ].join("\n"));
+    expect(unmeasured, "no order edit was measured").toEqual([]);
+  });
+
   it("click to first frame and to commit, and one drag frame", { timeout: 600_000 }, async () => {
     const rows: string[] = [];
     for (const [name, smiles] of SIZES) {
@@ -123,11 +184,7 @@ describe.runIf(RUN)("3D editing try-out on the page, measured", () => {
         expect(t.live.press({ pointerId: 1, x: at.x, y: at.y, pointerType: "mouse" })).toBe("held");
         t.live.release(1);
         // Frames as the display would run them, while the edit works.
-        for (let round = 0; round < 2000 && t.measured.length === before; round += 1) {
-          await new Promise(resolve => setTimeout(resolve, 1));
-          t.time.frame();
-        }
-        for (let round = 0; round < 20; round += 1) { await settle(); t.time.frame(); t.sessions.at(-1)?.converge(); }
+        await landed(t, before);
         const result = t.measured.at(-1);
         statuses.push(t.molecule().atoms.length === atoms + 1 ? "added" : `not added (${t.statuses.at(-1) ?? "no reason given"})`);
         if (t.measured.length > before && result) {

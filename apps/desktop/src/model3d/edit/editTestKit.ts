@@ -86,12 +86,12 @@ export async function realTools(): Promise<{ tools: EditTools; rdkit: RdkitMinim
   };
 }
 
-/** A molecule from SMILES as the Workshop holds it: Spin 3D's shape, RDKit's hydrogens, settled by UFF. */
+/** A molecule from SMILES as the Workshop holds it: Spin 3D's shape (of `seed`: other seeds give other conformers), RDKit's hydrogens, settled by UFF. */
 export async function workshopModel(
-  tools: EditTools, rdkit: RdkitMinimalModule, smiles: string, given?: (molecule: MoleculeObject) => Float64Array
+  tools: EditTools, rdkit: RdkitMinimalModule, smiles: string, given?: (molecule: MoleculeObject) => Float64Array, seed?: number
 ): Promise<{ molecule: MoleculeObject; shape: EditShape }> {
   const molecule = drawSmiles(rdkit, smiles);
-  const coords = given?.(molecule) ?? await spin3dShape(molecule);
+  const coords = given?.(molecule) ?? await spin3dShape(molecule, seed);
   const molfile = atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, [])).molfile;
   const placed = await tools.placeHydrogens!(molfile, coords, new AbortController().signal);
   if (placed.status !== "placed") throw new Error("no hydrogens");

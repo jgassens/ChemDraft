@@ -41,7 +41,7 @@ import { nativeMoleculeLayoutQuality } from "./depiction2d/layoutQuality";
 import { planObjectArrangement, moleculeAnchorForArrangement, moleculeVisualBoundsForArrangement, textVisualBoundsForArrangement, type ArrangementLayout, type ArrangementOptions, type ArrangementItem, type LayoutBounds } from "@chemdraft/layout-engine";
 import { combinedLayoutBounds, planObjectAlignment, planObjectDistribution, type ObjectAlignMode, type ObjectDistributeAxis, type ObjectDistributeMode } from "@chemdraft/layout-engine";
 import { nativeFormattedTextObjectSize, reconcileReactionArrowAttachments } from "@chemdraft/document-workflow-core";
-import { STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingModelBounds, holdsStoredModel3d, moleculeDrawingHidden,
+import { STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingModelBounds, hiddenDrawingMoleculeIds, holdsStoredModel3d, moleculeDrawingHidden,
   pageShowsStoredModels, storedModelAtPoint } from "@chemdraft/document-workflow-core";
 import { moleculeDrawnBounds, moleculeDrawnBoundsLimit, objectFrameBoundsForPageFit, storedModel3dOnPage, textVisualBoundsForPageFit, unionLayoutBounds, withArrowAttachmentIds } from "@chemdraft/layout-engine";
 import {
@@ -5850,7 +5850,7 @@ function nativeTextObjectToAtomLabelTarget(
     return undefined;
   }
   const nearest = page.objects.flatMap((object, layerIndex) => {
-    if (object.type !== "molecule") return [];
+    if (object.type !== "molecule" || moleculeDrawingHidden(object)) return [];
     const hit = findNearestAtomAtPoint({ atoms: object.atoms, point: placementPoint ?? text, hitRadius });
     return hit ? [{ object, hit, layerIndex }] : [];
   }).sort((left, right) => left.hit.distance - right.hit.distance || right.layerIndex - left.layerIndex)[0];
@@ -11907,6 +11907,27 @@ export function nativeRingHotkeyFuseAtBondTarget(
   }
 }
 
+/**
+ * Asked only of a mark the present action makes, or moves by itself: its new anchor when commit would give it to an atom
+ * of a drawing shown as its 3D model alone that it did not belong to before (`belonged`). The user cannot see that atom,
+ * so the mark goes to a shown atom in reach, as if the hidden drawing were not there, or else floats for good.
+ */
+export function electronMarkAnchorOffHiddenDrawing(
+  page: DocumentPage, markId: string, belonged?: { objectId: string; atomId: string }
+): Pick<ElectronMarkObject, "anchor" | "atomAssociation"> | undefined {
+  const hidden = hiddenDrawingMoleculeIds(page.objects);
+  if (!hidden.size) return undefined;
+  const owner = committedElectronMarkAssignments(page).anchorByMarkId.get(markId);
+  if (!owner || !hidden.has(owner.objectId) || (owner.objectId === belonged?.objectId && owner.atomId === belonged.atomId)) {
+    return undefined;
+  }
+  const shown = committedElectronMarkAssignments({ ...page, objects: page.objects.filter((object) => !hidden.has(object.id)) })
+    .anchorByMarkId.get(markId);
+  if (shown) return { anchor: { kind: "atom", ...shown }, atomAssociation: undefined };
+  const mark = page.objects.find((object) => object.id === markId) as ElectronMarkObject;
+  return { anchor: { kind: "point", point: nativeChargeMarkCenter(mark) }, atomAssociation: "explicit" };
+}
+
 function addChargeMarkAtPoint(
   document: ChemDraftDocument,
   pageId: string,
@@ -11961,10 +11982,11 @@ function addChargeMarkAtPoint(
       : {})
   } satisfies ElectronMarkObject;
 
+  const offHidden = electronMarkAnchorOffHiddenDrawing({ ...page, objects: [...page.objects, chargeMark] }, chargeMark.id);
   return applyPatches(
     document,
     [
-      { op: "addObject", pageId, object: chargeMark },
+      { op: "addObject", pageId, object: { ...chargeMark, ...offHidden } },
       { op: "setSelection", pageId, objectIds: [chargeMark.id] }
     ],
     { now: phase4Timestamp }
@@ -12434,11 +12456,19 @@ export function electronMarkChemistryChanges(
   return changes;
 }
 
+/**
+ * Whether a point can find an atom or bond of `molecule`: its graph is editable and the page draws it. Shown as its 3D
+ * model alone, the drawing is blank page to every tool, the molecule selected or not.
+ */
+function hasPickableDrawing(molecule: MoleculeObject): boolean {
+  return isEditableNativeMoleculeGraph(molecule) && !moleculeDrawingHidden(molecule);
+}
+
 export function findNativeMoleculeAtomHit(
   molecule: MoleculeObject,
   point: PagePoint
 ): { atomId: string; degree: number; availableBonds: number; distance: number } | undefined {
-  if (!isEditableNativeMoleculeGraph(molecule)) {
+  if (!hasPickableDrawing(molecule)) {
     return undefined;
   }
 
@@ -12482,7 +12512,7 @@ export function findNativeMoleculeDeleteHit(
   point: PagePoint,
   tolerance?: NativeMoleculeHitTolerance
 ): NativeMoleculeDeleteHit | undefined {
-  if (!isEditableNativeMoleculeGraph(molecule)) {
+  if (!hasPickableDrawing(molecule)) {
     return undefined;
   }
 
@@ -12934,7 +12964,7 @@ export function findNativeMoleculeTemplateHit(
   point: PagePoint,
   tolerance?: NativeMoleculeHitTolerance
 ): NativeMoleculeDeleteHit | undefined {
-  if (!isEditableNativeMoleculeGraph(molecule)) {
+  if (!hasPickableDrawing(molecule)) {
     return undefined;
   }
 
@@ -13513,7 +13543,7 @@ export function nativeBondStereoAvailability(
 }
 
 /** Atoms on one end of an acyclic bond. Ring bonds cannot be reflected independently. */
-function doubleBondReflectionEnd(drawn: MoleculeObject, bond: MoleculeBond): Set<string> | undefined {
+export function doubleBondReflectionEnd(drawn: MoleculeObject, bond: MoleculeBond): Set<string> | undefined {
   // The reflected end is a covalent piece; a hydrogen-bonded partner stays where it is.
   const molecule = chemicalMolecule(drawn);
   const component = (start: string) => {

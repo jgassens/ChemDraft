@@ -23,14 +23,22 @@ function partsOf(molecule: MoleculeObject) {
   };
 }
 
+/** Whether a superatom or R-group of the molecule names one of these atoms or bonds. */
+export function groupsName(molecule: MoleculeObject, atoms: ReadonlySet<string>, bonds: ReadonlySet<string>): boolean {
+  const names = (group: { atomIds?: string[]; attachmentPoints: { atomId?: string; bondId?: string }[] }) =>
+    (group.atomIds ?? []).some(id => atoms.has(id)) || group.attachmentPoints.some(point => atoms.has(point.atomId!) || bonds.has(point.bondId!));
+  return [...molecule.superatoms, ...molecule.rGroups].some(names);
+}
+
 /**
  * Whether another object of `document` refers to one of `atoms` or `bonds` of the molecule `id`: an anchor or reference
  * with the molecule's id (a mark, a curved arrow, a note, a bond brought in front at a crossing), or a bracket pair
- * whose members hold some of the atoms but not all (or can't be told). A reaction scheme names the molecule only, and
- * each atom keeps its id.
+ * whose members hold some of the atoms but not all (or can't be told). With `moved` (atoms that go somewhere else, not
+ * into each other's places) a pair that holds all of them counts too: they could leave it. A reaction scheme names the
+ * molecule only, and each atom keeps its id.
  */
-export function referredIn(document: ChemDraftDocument, id: string): (atoms: ReadonlySet<string>, bonds: ReadonlySet<string>) => boolean {
-  return (atoms, bonds) => document.pages.some(page => {
+export function referredIn(document: ChemDraftDocument, id: string): (atoms: ReadonlySet<string>, bonds: ReadonlySet<string>, moved?: boolean) => boolean {
+  return (atoms, bonds, moved = false) => document.pages.some(page => {
     const refers = (value: unknown): boolean => {
       if (!value || typeof value !== "object") return false;
       const { objectId, atomId, bondId } = value as Record<string, string>;
@@ -40,7 +48,7 @@ export function referredIn(document: ChemDraftDocument, id: string): (atoms: Rea
       [...bracketPairs(page.objects).values()].some(pair => {
         const { members, unresolved, referencedObjectIds } = resolveRepeatUnitAtomMembership(pair, page.objects);
         const held = members.find(member => member.molecule.id === id)?.atomIds.filter(atom => atoms.has(atom)).length ?? 0;
-        return (unresolved && referencedObjectIds.has(id)) || (held > 0 && held < atoms.size);
+        return (unresolved && referencedObjectIds.has(id)) || (held > 0 && (moved || held < atoms.size));
       });
   });
 }
@@ -105,9 +113,7 @@ export function equalGroupsExchanged(molecule: MoleculeObject, bondId: string, a
     if (!search(0) || map.get(p) === p) return undefined;
     const atoms = new Set(members.map(i => ids[i]!));
     const bonds = new Set(molecule.bonds.filter(each => atoms.has(each.fromAtomId) || atoms.has(each.toAtomId)).map(each => each.id));
-    const names = (group: { atomIds?: string[]; attachmentPoints: { atomId?: string; bondId?: string }[] }) =>
-      (group.atomIds ?? []).some(id => atoms.has(id)) || group.attachmentPoints.some(point => atoms.has(point.atomId!) || bonds.has(point.bondId!));
-    if ([...molecule.superatoms, ...molecule.rGroups].some(names) || referred(atoms, bonds)) return undefined;
+    if (groupsName(molecule, atoms, bonds) || referred(atoms, bonds)) return undefined;
     return { ...molecule, atoms: molecule.atoms.map((atom, i) => group.has(i) ? { ...atom, x: molecule.atoms[map.get(i)!]!.x, y: molecule.atoms[map.get(i)!]!.y } : atom) };
   }
   return undefined;
