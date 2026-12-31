@@ -1,6 +1,7 @@
-// Overfull atoms, as the flat drawing's badge tells them, and their stand-ins for reading. No RDKit: what RDKit reads of
-// them is in fullAtoms.real.test.ts.
+// Overfull atoms, as the flat drawing's badge tells them, and their stand-ins for reading. A fake RDKit that answers the
+// probe (a tiny molfile of one atom and its carbons) by a rule: what the real one reads is in fullAtoms.real.test.ts.
 import type { MoleculeObject } from "@chemdraft/chem-core";
+import type { RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { describe, expect, it } from "vitest";
 import { nativeMoleculeInvalidAtomStates } from "../documentWorkflow";
 import { drawn } from "./edit/editTestKit";
@@ -13,6 +14,18 @@ function star(center: string, ligands: string[], charge = 0, extra: [number, num
   const chg = charge ? `M  CHG  1   1${String(charge).padStart(4)}` : "";
   return drawn(atoms, [...ligands.map((_, i): [number, number] => [1, i + 2]), ...extra], chg);
 }
+
+/** A fake RDKit: the molfiles it was asked, and a refusal for every probe unless `reads` says the probe's center is read. */
+function fakeRdkit(reads: (molfile: string) => boolean = () => false) {
+  const asked: string[] = [];
+  const rdkit = { get_mol: (molfile: string) => {
+    asked.push(molfile);
+    return reads(molfile) ? { delete: () => undefined } : null;
+  } } as unknown as RdkitMinimalModule;
+  return { rdkit, asked };
+}
+/** The element symbol of the first atom of a probe molfile. */
+const centerOf = (molfile: string) => molfile.split("\n")[4]!.slice(31, 34).trim();
 
 const ids = (molecule: MoleculeObject, ...indices: number[]) => indices.map(i => molecule.atoms[i]!.id);
 
@@ -57,18 +70,20 @@ describe("overfull atoms", () => {
 describe("the reading of a drawing with overfull atoms", () => {
   it("is the very same object for a drawing without one", () => {
     const molecule = star("C", ["C", "C", "C", "C"]);
-    expect(withReadableValences(molecule)).toBe(molecule);
+    const { rdkit, asked } = fakeRdkit();
+    expect(withReadableValences(rdkit, molecule)).toBe(molecule);
+    expect(asked).toEqual([]);
   });
 
   it("has the same atoms in the same order, ids and places, each overfull one written as P or S with no hydrogen", () => {
     const molecule = star("C", ["C", "C", "C", "C", "C"]);
-    const read = withReadableValences(molecule);
+    const read = withReadableValences(fakeRdkit().rdkit, molecule);
     expect(read.atoms.map(atom => [atom.id, atom.x, atom.y])).toEqual(molecule.atoms.map(atom => [atom.id, atom.x, atom.y]));
     expect(read.bonds).toEqual(molecule.bonds);
     expect(read.atoms[0]).toMatchObject({ element: "P", formalCharge: 0, hydrogenCount: 0, isotope: 1000 });
     expect(read.atoms.slice(1)).toEqual(molecule.atoms.slice(1));
     // An even number of lines: S. A charge and radicals go into the mass number, not the atom.
-    const oxide = withReadableValences(star("O", ["C", "C"], -1)).atoms[0]!;
+    const oxide = withReadableValences(fakeRdkit().rdkit, star("O", ["C", "C"], -1)).atoms[0]!;
     expect(oxide).toMatchObject({ element: "S", formalCharge: 0, hydrogenCount: 0, isotope: 1000 });
     expect(oxide.markRadicals).toBeUndefined();
   });
@@ -87,7 +102,7 @@ describe("the reading of a drawing with overfull atoms", () => {
     const molecule = drawn(atoms, bonds, ["M  CHG  1   7   1", "M  ISO  1  19  13"].join("\n"));
     expect([...overfullAtoms(molecule).keys()]).toEqual(ids(molecule, 0, 6, 12, 18));
     // Sorted by kind: "C", then "C" (isotope 13), then "N" (charge +1).
-    const masses = (each: MoleculeObject) => [0, 6, 12, 18].map(i => withReadableValences(each).atoms[i]!.isotope);
+    const masses = (each: MoleculeObject) => [0, 6, 12, 18].map(i => withReadableValences(fakeRdkit().rdkit, each).atoms[i]!.isotope);
     expect(masses(molecule)).toEqual([1000, 1002, 1000, 1001]);
     // A drawn mass at or above the first stand-in's moves them all above it.
     const heavy = { ...molecule, atoms: molecule.atoms.map((atom, i) => i === 3 ? { ...atom, isotope: 1200 } : atom) };
@@ -98,11 +113,65 @@ describe("the reading of a drawing with overfull atoms", () => {
     const molecule = drawn([["O", 0, 0], ["C", 30, 0], ["C", -30, 0], ["C", 0, 30], ["C", 10, -30], ["F", 40, -40]],
       [[1, 2, 1, 1], [1, 3], [1, 4], [5, 1, 1, 6], [5, 6]]);
     expect([...overfullAtoms(molecule).keys()]).toEqual(ids(molecule, 0));
-    const read = withReadableValences(molecule);
+    const read = withReadableValences(fakeRdkit().rdkit, molecule);
     expect(read.bonds[0]!.display?.bondStyle).toBeUndefined();
     expect(molecule.bonds[0]!.display?.bondStyle).toBe("wedge");
     expect(molecule.bonds[3]!.display?.bondStyle).toBe("hashed");
     expect(read.bonds.slice(1)).toEqual(molecule.bonds.slice(1));
+  });
+});
+
+describe("the reading of an overfull atom RDKit reads as it stands", () => {
+  // A sulfoxonium's S+: five lines (a double bond and three single ones, the badge says), wedge from the sulfur.
+  const sulfoxonium = () => drawn([["S", 0, 0], ["C", 30, 0], ["C", -30, 0], ["O", 0, 30], ["C", 0, -30]],
+    [[1, 2, 1, 1], [1, 3], [1, 4, 2], [1, 5]], "M  CHG  1   1   1");
+
+  it("is left exactly as drawn, wedge too, and is asked of RDKit with its own lines", () => {
+    const molecule = sulfoxonium();
+    expect([...overfullAtoms(molecule).keys()]).toEqual(ids(molecule, 0));
+    const { rdkit, asked } = fakeRdkit(molfile => centerOf(molfile) === "S");
+    expect(withReadableValences(rdkit, molecule)).toBe(molecule);
+    expect(molecule.bonds[0]!.display?.bondStyle).toBe("wedge");
+    // One carbon at each line, by the bond order it has: three singles and a double; charge and no radical.
+    expect(asked).toHaveLength(1);
+    const lines = asked[0]!.split("\n");
+    expect(lines[3]).toMatch(/^  5  4/);
+    expect(lines.slice(4, 9).map(line => line.slice(31, 34).trim())).toEqual(["S", "C", "C", "C", "C"]);
+    expect(lines.slice(9, 13).map(line => line.slice(0, 9))).toEqual(["  1  2  1", "  1  3  1", "  1  4  2", "  1  5  1"]);
+    expect(lines).toContain("M  CHG  1   1   1");
+    expect(lines.some(line => line.startsWith("M  RAD"))).toBe(false);
+  });
+
+  it("stays as drawn when another atom of the molecule is stood in for, which loses its own wedge only", () => {
+    // The sulfoxonium and, apart from it, a carbon with five lines and a wedge of its own.
+    const near = sulfoxonium();
+    const far = drawn([["C", 300, 0], ["C", 330, 0], ["C", 270, 0], ["C", 300, 30], ["C", 300, -30], ["C", 330, 30]],
+      [[1, 2, 1, 1], [1, 3], [1, 4], [1, 5], [1, 6]]);
+    const molecule: MoleculeObject = { ...near, atoms: [...near.atoms, ...far.atoms.map(atom => ({ ...atom, id: `far_${atom.id}` }))],
+      bonds: [...near.bonds, ...far.bonds.map(bond => ({ ...bond, id: `far_${bond.id}`, fromAtomId: `far_${bond.fromAtomId}`, toAtomId: `far_${bond.toAtomId}` }))] };
+    expect([...overfullAtoms(molecule).keys()]).toEqual([near.atoms[0]!.id, `far_${far.atoms[0]!.id}`]);
+    const read = withReadableValences(fakeRdkit(molfile => centerOf(molfile) === "S").rdkit, molecule);
+    expect(read.atoms[0]).toBe(molecule.atoms[0]);
+    expect(read.bonds[0]).toBe(molecule.bonds[0]);
+    expect(read.atoms[5]).toMatchObject({ element: "P", isotope: 1000 });
+    expect(read.bonds[4]!.display?.bondStyle).toBeUndefined();
+  });
+
+  it("is asked once for a kind of atom, though many in the molecule, or many molecules, have it", () => {
+    const { rdkit, asked } = fakeRdkit();
+    const five = star("C", ["C", "C", "C", "C", "C"]);
+    withReadableValences(rdkit, five);
+    withReadableValences(rdkit, five);
+    withReadableValences(rdkit, star("C", ["C", "C", "C", "C", "C"]));
+    expect(asked).toHaveLength(1);
+    // Another charge, other bond orders or radicals are other kinds; the neighbors are not.
+    withReadableValences(rdkit, star("N", ["C", "C", "C", "C", "C"], 1));
+    withReadableValences(rdkit, drawn([["C", 0, 0], ["O", 0, -30], ["C", 30, 0], ["C", -30, 0], ["C", 0, 30]], [[1, 2, 2], [1, 3], [1, 4], [1, 5]]));
+    withReadableValences(rdkit, star("C", ["N", "O", "F", "C", "C"]));
+    expect(asked).toHaveLength(3);
+    // The answers belong to one RDKit module.
+    withReadableValences(fakeRdkit().rdkit, five);
+    expect(asked).toHaveLength(3);
   });
 });
 

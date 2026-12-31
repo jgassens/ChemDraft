@@ -5,12 +5,13 @@ import type { MoleculeObject } from "@chemdraft/chem-core";
 import { ensureRdkit, resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { drawSmiles } from "../atomPull/atomPullTestKit";
+import { drawSmiles, spin3dShape } from "../atomPull/atomPullTestKit";
 import { atomPullStandIns, drawnHydrogenCounts } from "../atomPull/engineInput";
 import { placeHydrogensOnShape } from "../chemistry3d/hydrogens";
 import { refreshNativeSingleBondGraph } from "../documentWorkflow";
 import { serializeEngine3dMolfile } from "../engine3dSidecar";
 import { drawingStereo } from "./edit/drawingStereo";
+import { drawn } from "./edit/editTestKit";
 import { overfullAtoms, withReadableValences } from "./fullAtoms";
 import { model3dStereoReference } from "./zincStereo";
 
@@ -53,6 +54,9 @@ describe("the stereo reading of a drawing with an overfull atom", () => {
   it.each(OVERFULL)("reads %s: check, centers, double bonds and differs", (_name, smiles, a, b, full) => {
     const molecule = joined(smiles, a, b);
     expect([...overfullAtoms(molecule).keys()]).toEqual([idOf(molecule, full)]);
+    // RDKit refuses each of these as it stands, so each is stood in for: P for an odd number of lines, S for an even one.
+    const lines = overfullAtoms(molecule).get(idOf(molecule, full))!;
+    expect(withReadableValences(rdkit, molecule).atoms[full]).toMatchObject({ element: lines % 2 ? "P" : "S", formalCharge: 0, hydrogenCount: 0, isotope: 1000 });
     const stereo = drawingStereo(rdkit, molecule);
     expect(stereo.centers.size).toBe(0);
     expect(stereo.doubles.size).toBe(0);
@@ -66,7 +70,7 @@ describe("the stereo reading of a drawing with an overfull atom", () => {
     "reads %s, which is not overfull, as it is: the very same drawing", (_name, smiles, a, b) => {
     const molecule = joined(smiles, a, b);
     expect(overfullAtoms(molecule).size).toBe(0);
-    expect(withReadableValences(molecule)).toBe(molecule);
+    expect(withReadableValences(rdkit, molecule)).toBe(molecule);
     expect(model3dStereoReference(rdkit, molecule).source).toBe(molecule);
   });
 
@@ -151,5 +155,139 @@ describe("RDKit's hydrogens on a shape with an overfull atom", () => {
     const counts = molecule.atoms.map((_, i) => placed.parents.filter(parent => parent === i).length);
     expect(counts[full]).toBe(0);
     expect(counts).toEqual(drawnHydrogenCounts(molecule));
+  });
+});
+
+// An overfull atom (the badge's word) that RDKit reads as it stands is no stand-in: it keeps its wedges, and its side is
+// checked as before fullAtoms.ts. A reading of the molecule as the commit before it did is the molecule itself.
+/** Every way `n` lines fall to bonds of order 1 to 3, largest first. */
+function orderSets(n: number, most = 3): number[][] {
+  if (n === 0) return [[]];
+  return Array.from({ length: Math.min(n, most) }, (_, i) => Math.min(n, most) - i).flatMap(k => orderSets(n - k, k).map(rest => [k, ...rest]));
+}
+
+/**
+ * A center (atom 1) of `element` and `charge` with one ligand at each of `orders`, each ligand different from the others
+ * (a carbon chain as long as its place in the list for a single bond, O, S or Se for a double one, N for a triple one),
+ * a wedge on the first single bond (the first bond when there is none).
+ */
+function fan(element: string, charge: number, orders: readonly number[]): MoleculeObject {
+  const atoms: [string, number, number][] = [[element, 0, 0]];
+  const bonds: [number, number, number, number?][] = [];
+  const wedged = Math.max(0, orders.indexOf(1));
+  orders.forEach((order, i) => {
+    const [dx, dy] = [Math.cos((2 * Math.PI * i) / orders.length), Math.sin((2 * Math.PI * i) / orders.length)];
+    atoms.push([order === 2 ? ["O", "S", "Se"][i % 3]! : order === 3 ? "N" : "C", 30 * dx, 30 * dy]);
+    bonds.push([1, atoms.length, order, i === wedged ? 1 : 0]);
+    for (let k = 0; order === 1 && k < i; k++) {
+      atoms.push(["C", (60 + 30 * k) * dx, (60 + 30 * k) * dy]);
+      bonds.push([atoms.length - 1, atoms.length, 1]);
+    }
+  });
+  return drawn(atoms, bonds, charge ? `M  CHG  1   1${String(charge).padStart(4)}` : "");
+}
+
+/** RDKit with a count of the molfiles it is asked to read, and another identity (what it has been asked is kept per module). */
+function counting(): { module: RdkitMinimalModule; asked: () => number } {
+  let asked = 0;
+  const module = Object.create(rdkit) as RdkitMinimalModule;
+  module.get_mol = (...args: Parameters<RdkitMinimalModule["get_mol"]>) => {
+    asked++;
+    return rdkit.get_mol(...args);
+  };
+  return { module, asked: () => asked };
+}
+
+describe("an overfull atom that RDKit reads as it stands", () => {
+  // Measured on RDKit: of the atoms the badge calls invalid (S, P, Cl, Br, I, B, N, O, charge -1 to +1, one to seven
+  // lines, no radical), these are the lines RDKit reads, each as a sum over the bond orders (RDKit completes the atom
+  // with an implicit hydrogen where its valence is one short). N and O: none. B: none (only B2+ with four).
+  const READ: Record<string, number[]> = {
+    "S-": [2, 3, 4, 5], S: [3, 5], "S+": [4, 5], "P-": [3, 4, 5, 6], P: [4],
+    "Cl+": [3, 4, 5, 6], "Br+": [3, 4, 5, 6], "I-": [1, 2, 3, 4, 5, 6], I: [2, 4], "I+": [3, 4, 5, 6]
+  };
+
+  it("are, at the usual charges and up to seven lines, exactly these kinds", () => {
+    const found: Record<string, Set<number>> = {};
+    for (const element of ["S", "P", "Cl", "Br", "I", "B", "N", "O"]) for (const charge of [-1, 0, 1]) {
+      for (let lines = 1; lines <= 7; lines++) for (const orders of orderSets(lines)) {
+        const molecule = fan(element, charge, orders);
+        if (overfullAtoms(molecule).size === 0 || withReadableValences(rdkit, molecule) !== molecule) continue;
+        const kind = `${element}${charge < 0 ? "-" : charge > 0 ? "+" : ""}`;
+        (found[kind] ??= new Set()).add(lines);
+      }
+    }
+    expect(Object.fromEntries(Object.entries(found).map(([kind, lines]) => [kind, [...lines].sort()]))).toEqual(READ);
+  });
+
+  // One for each kind of those that carries a stereocenter (RDKit states it from the wedge), with orders it does:
+  // S-, S, S+, P-, Cl+, Br+, I-, I+ at the usual charges, and B2+.
+  it.each([
+    ["S-", "S", -1, [2, 1, 1]], ["S", "S", 0, [1, 1, 1]], ["S+", "S", 1, [2, 1, 1]], ["P-", "P", -1, [1, 1, 1]],
+    ["Cl+", "Cl", 1, [1, 1, 1]], ["Br+", "Br", 1, [1, 1, 1]], ["I-", "I", -1, [1, 1, 1]], ["I+", "I", 1, [1, 1, 1]],
+    ["B2+", "B", 2, [1, 1, 1, 1]]
+  ] as const)("is kept as drawn with its wedge, and its side checked: %s", (_kind, element, charge, orders) => {
+    const molecule = fan(element, charge, orders);
+    const center = molecule.atoms[0]!.id;
+    expect([...overfullAtoms(molecule).keys()]).toEqual([center]);
+    expect(withReadableValences(rdkit, molecule)).toBe(molecule);
+    expect(model3dStereoReference(rdkit, molecule).source).toBe(molecule);
+    const stereo = drawingStereo(rdkit, molecule);
+    expect([...stereo.centers]).toEqual([center]);
+    expect(stereo.differs!(molecule)).toBeUndefined();
+    expect(stereo.differs!(mirrored(molecule))).toBe(`the stereocenter at ${element}1 would invert`);
+  });
+
+  it("is a sulfoxonium whose stated side is checked: its reference is the drawing's own, and the other hand is refused", async () => {
+    const molecule = drawSmiles(rdkit, "CC[S@+](C)(=O)c1ccccc1");
+    const sulfur = molecule.atoms[2]!;
+    expect(sulfur.element).toBe("S");
+    expect([...overfullAtoms(molecule).keys()]).toEqual([sulfur.id]);
+    expect(molecule.bonds.some(bond => bond.fromAtomId === sulfur.id && bond.display?.bondStyle !== undefined &&
+      ["wedge", "hashed"].includes(bond.display.bondStyle))).toBe(true);
+    expect(withReadableValences(rdkit, molecule)).toBe(molecule);
+    const reference = model3dStereoReference(rdkit, molecule);
+    // What it was before fullAtoms.ts: the drawing itself, read as Spin 3D reads it.
+    expect(reference.source).toBe(molecule);
+    const stereo = drawingStereo(rdkit, molecule);
+    expect([...stereo.centers]).toEqual([sulfur.id]);
+    expect(stereo.differs!(mirrored(molecule))).toBe("the stereocenter at S3 would invert");
+    const coords = await spin3dShape(molecule);
+    expect(reference.checkGeometry(coords, true)).toBeUndefined();
+    expect(reference.checkGeometry(coords.map((value, i) => i % 3 === 2 ? -value : value), true)).toMatch(/S3/);
+    expect(stereo.check(coords)).toBeUndefined();
+    expect(stereo.check(coords.map((value, i) => i % 3 === 2 ? -value : value))).toMatch(/S3/);
+  }, 120_000);
+
+  it("is still checked beside a five-bonded carbon, which alone is stood in for", () => {
+    // The sulfoxonium, and a neopentane drawn apart whose central carbon (atom 13) takes a fifth line, to the ethyl's CH3.
+    const molecule = joined("CC[S@+](C)(=O)c1ccccc1.CC(C)(C)C", 0, 12);
+    const [sulfur, carbon] = [molecule.atoms[2]!, molecule.atoms[12]!];
+    expect([sulfur.element, carbon.element]).toEqual(["S", "C"]);
+    expect([...overfullAtoms(molecule).keys()]).toEqual([sulfur.id, carbon.id]);
+    const read = withReadableValences(rdkit, molecule);
+    expect(read.atoms[2]).toBe(sulfur);
+    expect(read.atoms[12]).toMatchObject({ element: "P", formalCharge: 0, isotope: 1000 });
+    expect(read.bonds.filter(bond => bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed"))
+      .toEqual(molecule.bonds.filter(bond => bond.display?.bondStyle === "wedge" || bond.display?.bondStyle === "hashed"));
+    expect(model3dStereoReference(rdkit, molecule).source.atoms[2]).toBe(sulfur);
+    const stereo = drawingStereo(rdkit, molecule);
+    expect([...stereo.centers]).toEqual([sulfur.id]);
+    expect(stereo.differs!(mirrored(molecule))).toBe("the stereocenter at S3 would invert");
+  });
+
+  it("asks RDKit nothing for a drawing without an overfull atom, and once for each kind that is", () => {
+    const whole = drawSmiles(rdkit, "CC[S@](=O)c1ccccc1");
+    const none = counting();
+    expect(withReadableValences(none.module, whole)).toBe(whole);
+    expect(none.asked()).toBe(0);
+    const probe = counting();
+    const sulfoxonium = drawSmiles(rdkit, "CC[S@+](C)(=O)c1ccccc1");
+    const carbon = joined("CC(C)(C)CCC", 1, 6);
+    for (let i = 0; i < 3; i++) {
+      withReadableValences(probe.module, sulfoxonium);
+      withReadableValences(probe.module, carbon);
+    }
+    expect(probe.asked()).toBe(2);
   });
 });
