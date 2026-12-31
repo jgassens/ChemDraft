@@ -5,6 +5,7 @@
  * the readings and the settle each have a clock of their own, and none of them decides whether the bond is taken.
  */
 import { isMetalSymbol, nativeDrawingStyleFromObjectStyle, type MoleculeObject, type ReservedPartIds } from "@chemdraft/chem-core";
+import { bondGrowthAngleDegrees } from "@chemdraft/layout-engine";
 import { createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, type NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { MODELED_METALS } from "../zinc";
 import type { CloseRingInput, CloseRingResult } from "./closeRing";
@@ -27,6 +28,8 @@ interface JoinDrawing { molecule: MoleculeObject; declared: DeclaredChange }
 export interface SideWant { c: number; d: number; left: readonly number[]; right: readonly number[]; side: SideSign }
 
 const TURNS = 72;
+/** A new bond this near to 180 degrees from the only other bond of a bent atom reads as a longer bond: never chosen. */
+const STRAIGHT = 10 * Math.PI / 180;
 /** Milliseconds the flat place may look: then the best place found so far is taken. */
 const FLAT_MS = 30;
 /** Far enough that a piece moved there is in no other's way, for a zinc's open place or a donor's lone pair. */
@@ -96,7 +99,9 @@ function contactGrid(points: readonly Point[], bonds: readonly [number, number][
 /**
  * The held flat piece turned and slid rigidly, never mirrored, then bonded by the drawing's own function (a dative arrow
  * from `donor` by its Dative tool). The whole held piece is judged against the whole other one: nothing on anything where
- * that is possible, then on the page, then the widest gap at the two ends, then the least crowded; never refused for room.
+ * that is possible, then on the page, then the angles at the two ends (the drawing's own growth angle at an atom with one
+ * bond, the middle of the widest opening at an atom with more), then the least crowded; never refused for room. Those angles
+ * are tried exactly, the 72 turns are the fallback, and no place runs straight on from the one bond of a bent atom.
  * `sides`: each new double bond's side the model shows, which the place must draw.
  */
 export function flatJoin(molecule: MoleculeObject, a: number, b: number, heldIds: ReadonlySet<string>,
@@ -117,25 +122,37 @@ export function flatJoin(molecule: MoleculeObject, a: number, b: number, heldIds
     return { ...molecule, atoms: atoms.map(i => molecule.atoms[i]!), bonds: molecule.bonds.filter(bond => ids.has(bond.fromAtomId) && ids.has(bond.toAtomId)) };
   };
   const [heldPiece, otherPiece] = [piece(held), piece(other)];
-  const gap = (drawing: MoleculeObject, source: Point & { id: string }, direction: Point) => {
+  const apart = (x: number, y: number) => Math.abs(Math.atan2(Math.sin(x - y), Math.cos(x - y)));
+  /** How a new bond leaves `source`: the directions wanted, how far a direction is from them, and whether it runs straight on. */
+  const outlook = (drawing: MoleculeObject, source: Point & { id: string }) => {
     const rays = drawing.bonds.flatMap(bond => {
       if (bond.fromAtomId !== source.id && bond.toAtomId !== source.id) return [];
       const next = drawing.atoms.find(atom => atom.id === (bond.fromAtomId === source.id ? bond.toAtomId : bond.fromAtomId))!;
       return [Math.atan2(next.y - source.y, next.x - source.x)];
     });
-    const own = Math.atan2(direction.y, direction.x);
-    return Math.min(Infinity, ...rays.map(ray => Math.abs(Math.atan2(Math.sin(own - ray), Math.cos(own - ray)))));
+    // One bond: the angle the drawing itself grows a bond at, on both sides of it. More: the middle of each widest opening.
+    const grown = rays.length === 1 ? bondGrowthAngleDegrees(source.id, drawing.bonds) * Math.PI / 180 : 0;
+    const sorted = [...rays].sort((p, q) => p - q);
+    const openings = sorted.map((ray, i) => ({ ray, width: (sorted[(i + 1) % sorted.length]! - ray + 2 * Math.PI) % (2 * Math.PI) || 2 * Math.PI }));
+    const widest = Math.max(0, ...openings.map(opening => opening.width));
+    const wanted = rays.length === 1 ? [rays[0]! + grown, ...grown < Math.PI - 1e-9 ? [rays[0]! - grown] : []]
+      : openings.filter(opening => opening.width > widest - 1e-9).map(opening => opening.ray + opening.width / 2);
+    const miss = (direction: number) => rays.length === 0 ? 0 : rays.length === 1 ? Math.abs(apart(direction, rays[0]!) - grown)
+      : widest / 2 - Math.min(...rays.map(ray => apart(direction, ray)));
+    const straight = (direction: number) => rays.length === 1 && grown < Math.PI - 1e-9 && apart(direction, rays[0]!) > Math.PI - STRAIGHT;
+    return { wanted, miss, straight };
   };
-  const directions = Array.from({ length: TURNS }, (_, k) => ({ x: Math.cos(2 * Math.PI * k / TURNS), y: Math.sin(2 * Math.PI * k / TURNS) }));
-  // The new bond at each end: in direction k from the fixed atom, and, held in its own frame, its partner at k - turn.
-  const fixedEnd = directions.map(direction => {
-    const point = { x: to.x + direction.x * length, y: to.y + direction.y * length };
-    return { free: flatFree(otherPiece, to, point, length), crowd: crowding(otherPiece, to, point, length), gap: gap(otherPiece, to, direction) };
+  // The fixed atom's new bond leaves at angle `phi` from it; the held atom's, toward the fixed one, at `beta` in the held
+  // piece's own frame, so that the piece turns by phi + 180 - beta. The wanted angles come first, then the 72 turns.
+  const grid = Array.from({ length: TURNS }, (_, k) => 2 * Math.PI * k / TURNS);
+  const [fixedOutlook, heldOutlook] = [outlook(otherPiece, to), outlook(heldPiece, from)];
+  const fixedEnd = [...fixedOutlook.wanted, ...grid].map(phi => {
+    const point = { x: to.x + Math.cos(phi) * length, y: to.y + Math.sin(phi) * length };
+    return { phi, free: flatFree(otherPiece, to, point, length), crowd: crowding(otherPiece, to, point, length), miss: fixedOutlook.miss(phi), straight: fixedOutlook.straight(phi) };
   });
-  const heldEnd = directions.map(direction => {
-    const point = { x: from.x - direction.x * length, y: from.y - direction.y * length };
-    return { free: flatFree(heldPiece, from, point, length), crowd: crowding(heldPiece, from, point, length),
-      gap: gap(heldPiece, from, { x: -direction.x, y: -direction.y }) };
+  const heldEnd = [...heldOutlook.wanted, ...grid].map(beta => {
+    const point = { x: from.x + Math.cos(beta) * length, y: from.y + Math.sin(beta) * length };
+    return { beta, free: flatFree(heldPiece, from, point, length), crowd: crowding(heldPiece, from, point, length), miss: heldOutlook.miss(beta), straight: heldOutlook.straight(beta) };
   });
   const contact = contactGrid(other.map(i => molecule.atoms[i]!), otherBonds, length);
   const relative = held.map(i => ({ x: molecule.atoms[i]!.x - from.x, y: molecule.atoms[i]!.y - from.y }));
@@ -145,21 +162,23 @@ export function flatJoin(molecule: MoleculeObject, a: number, b: number, heldIds
   const margin = length / 2;
   const sideCoords = new Float64Array(3 * molecule.atoms.length);
   // The best ends first, so that the clock leaves the best found so far, and a free place on the page ends the search early.
-  const order = directions.flatMap((_, k) => directions.map((__, turn) => {
-    const r = (k - turn + TURNS) % TURNS;
-    return { k, turn, gap: Math.min(fixedEnd[k]!.gap, heldEnd[r]!.gap), free: fixedEnd[k]!.free && heldEnd[r]!.free, crowd: fixedEnd[k]!.crowd + heldEnd[r]!.crowd };
-  })).sort((p, q) => q.gap - p.gap || p.crowd - q.crowd);
+  const order = fixedEnd.flatMap(f => heldEnd.flatMap(h => f.straight || h.straight ? [] : [{
+    phi: f.phi, beta: h.beta, miss: Math.max(f.miss, h.miss), free: f.free && h.free, crowd: f.crowd + h.crowd
+  }])).sort((p, q) => p.miss - q.miss || p.crowd - q.crowd);
   const deadline = performance.now() + FLAT_MS;
-  type Best = { k: number; turn: number; free: boolean; onPage: boolean; gap: number; crowd: number };
+  type Best = { phi: number; beta: number; free: boolean; onPage: boolean; miss: number; crowd: number };
   let best: Best | undefined;
   const better = (c: Best, d: Best) => c.free !== d.free ? c.free : c.onPage !== d.onPage ? c.onPage
-    : c.free ? c.gap > d.gap + 1e-9 || (c.gap >= d.gap - 1e-9 && c.crowd < d.crowd - 1e-9) : c.crowd < d.crowd - 1e-9 || (c.crowd <= d.crowd + 1e-9 && c.gap > d.gap + 1e-9);
-  for (const [tried, { k, turn, gap: endGap, free: endsFree, crowd: endsCrowd }] of order.entries()) {
-    // Nothing after a free place on the page can be better than it but by a gap as wide.
-    if (best?.free && best.onPage && endGap < best.gap - 1e-9) break;
+    : c.free ? c.miss < d.miss - 1e-9 || (c.miss <= d.miss + 1e-9 && c.crowd < d.crowd - 1e-9) : c.crowd < d.crowd - 1e-9 || (c.crowd <= d.crowd + 1e-9 && c.miss < d.miss - 1e-9);
+  const placeAt = (phi: number, beta: number) => {
+    const theta = phi + Math.PI - beta;
+    return { c: Math.cos(theta), s: Math.sin(theta), start: { x: to.x + Math.cos(phi) * length, y: to.y + Math.sin(phi) * length } };
+  };
+  for (const [tried, { phi, beta, miss, free: endsFree, crowd: endsCrowd }] of order.entries()) {
+    // Nothing after a free place on the page can be better than it but by angles as true.
+    if (best?.free && best.onPage && miss > best.miss + 1e-9) break;
     if (best && tried % 64 === 0 && performance.now() > deadline) break;
-    const theta = 2 * Math.PI * turn / TURNS, c = Math.cos(theta), s = Math.sin(theta);
-    const start = { x: to.x + directions[k]!.x * length, y: to.y + directions[k]!.y * length };
+    const { c, s, start } = placeAt(phi, beta);
     const points = relative.map(p => ({ x: start.x + c * p.x - s * p.y, y: start.y + s * p.x + c * p.y }));
     if (options.sides?.length) {
       const put = (i: number) => {
@@ -178,12 +197,11 @@ export function flatJoin(molecule: MoleculeObject, a: number, b: number, heldIds
       onPage = Math.min(otherBox.left, ...xs) >= margin && Math.min(otherBox.top, ...ys) >= margin &&
         Math.max(otherBox.right, ...xs) <= options.page.width - margin && Math.max(otherBox.bottom, ...ys) <= options.page.height - margin;
     }
-    const candidate = { k, turn, free: endsFree && !near.touch, onPage, gap: endGap, crowd: endsCrowd + near.crowd };
+    const candidate = { phi, beta, free: endsFree && !near.touch, onPage, miss, crowd: endsCrowd + near.crowd };
     if (!best || better(candidate, best)) best = candidate;
   }
   if (!best) return refused(NEW_SIDE_UNSEEN);
-  const theta = 2 * Math.PI * best.turn / TURNS, c = Math.cos(theta), s = Math.sin(theta);
-  const start = { x: to.x + directions[best.k]!.x * length, y: to.y + directions[best.k]!.y * length };
+  const { c, s, start } = placeAt(best.phi, best.beta);
   const drawing = { ...molecule, atoms: molecule.atoms.map((atom, i) => {
     if (!heldIds.has(atom.id)) return atom;
     const p = relative[local.get(i)!]!;
