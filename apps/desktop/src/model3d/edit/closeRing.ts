@@ -18,13 +18,18 @@ import {
 import { drawingChange } from "./drawingStereo";
 import { drawnDative } from "./editDrawing";
 import { newAxis, openingEngine, transRing } from "./editInput";
-import { add, at, bondsAway, dihedral, dist, editBondLength, editGraph, orderOf, ringThrough, sideOf, soundShape, sub, turnableBonds, turned, turnSearch, unit } from "./geometry";
+import {
+  add, at, bondsAway, dihedral, dist, editBondLength, editGraph, orderOf, ringThrough, sideOf, soundShape, sub, turnableBonds, turned, turnSearch, unit,
+  type Vec3
+} from "./geometry";
 import { checkedEdit, type DeclaredChange } from "./declaredChange";
 import { editedAtomRefusal } from "./growCarbon";
 import { newPartIds, withNewPartIds } from "./newPartIds";
 import { joinPieces } from "./joinPieces";
 import { piecesOf } from "./pieces";
-import { NO_LONE_PAIR, zincChange, zincEditProblem } from "./zincEdit";
+import { lonePairDirection, NO_LONE_PAIR, zincChange, zincEditProblem } from "./zincEdit";
+import { pulled } from "./moveAtom";
+import { turnedOverRefusal, zincDropStarts } from "./zincDrop";
 
 export interface CloseRingInput {
   molecule: MoleculeObject;
@@ -54,6 +59,10 @@ export type CloseRingResult =
   | Refusal;
 
 const MAX_STARTS = 16;
+/** Each pull of a donor onto a zinc's place may take this share of the time left. */
+const PULL_SHARE = 8;
+/** A start the engine stopped short in goes on from its last right shape this many times over, at most. */
+const MAX_GOES_ON = 2;
 const MIN_START_MS = 40;
 const FINAL_CHECK_MS = 20;
 
@@ -118,8 +127,16 @@ export function ringPartnerRefusal(molecule: MoleculeObject, shape: EditShape, f
   const donor = zincs.length && zincs[0] === a ? toAtomId : fromAtomId;
   const metal = donor === fromAtomId ? toAtomId : fromAtomId;
   const [id] = newPartIds(molecule, "bond", 1);
-  return zincEditProblem(molecule, { ...molecule, bonds: [...molecule.bonds, { id: id!, fromAtomId: donor, toAtomId: metal, order: "single",
+  const problem = zincEditProblem(molecule, { ...molecule, bonds: [...molecule.bonds, { id: id!, fromAtomId: donor, toAtomId: metal, order: "single",
     ...(dative ? { display: { bondStyle: "dashed", dativeArrow: true } } : {}) }] });
+  if (problem || zincs.length !== 1) return problem;
+  // The zinc comes to the donor's lone pair, or where its hydrogen gives way.
+  const [zinc, giver] = zincs[0] === a ? [a!, b!] : [b!, a!];
+  const full = whole(shape);
+  const given = dative ? undefined : givingHydrogens(molecule, shape, a!, b!)?.[0];
+  const toward = given === undefined ? lonePairDirection(full, giver, engine.graph.neighbors[giver]!)
+    : unit(sub(at(shape.hydrogens, given), at(full, giver)));
+  return turnedOverRefusal(engine.graph, full, zinc, giver, toward);
 }
 
 export async function closeRing(input: CloseRingInput): Promise<CloseRingResult> {
@@ -232,25 +249,48 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     const gap = (s: Float64Array) => Math.abs(dist(s, a, b) - reach);
     const starts = [first, ...turns.sort((p, q) => gap(p) - gap(q))];
     if (first !== full) starts.push(full);
+    if (metal) {
+      // A donor on a zinc: first the starts that stand as the zinc will (`zincDrop.ts`), each pulled there with the new bond.
+      const [zinc, donor] = metal === fromAtomId ? [a, b] : [b, a];
+      const pull = async (start: Float64Array, target: Vec3) => {
+        const limit = budget(time.left() / PULL_SHARE, input.signal);
+        try {
+          return asBefore(await pulled({ molecule: closed, shape: split(withoutPair(start), n, parents), tools }, donor, target, limit, reading.check, true));
+        } catch {
+          // The new bond can't open from here (an angle too small in a small ring): pulled without it.
+          return await pulled({ molecule, shape: split(start, n, shape.hydrogenParents), tools }, donor, target, limit, original.check, true);
+        } finally {
+          limit.end();
+        }
+      };
+      const deadline = performance.now() + time.left() / 4;
+      starts.unshift(...await zincDropStarts({ before: before.graph, ringed, full, donor, zinc, reach, bonds: pathBonds, ignore: gone, deadline }, pull));
+    }
 
     type Choice = { shape: Float64Array; energy: number };
     let best: Choice | undefined, fallback: Choice | undefined;
     let sound = 0;
     let lastProblem = "";
     let tried = 0;
-    for (const start of starts) {
+    // The checks every kept shape passes.
+    const problemOf = (settled: Float64Array) => reading.check(settled.slice(0, n * 3)) ?? soundShape(after.graph, settled) ??
+      zincChange(after.graph, settled, full, n, before.graph) ??
+      transRing(after.graph, settled) ??
+      stereoChange(before, full, asBefore(settled));
+    // How many times each start goes on from another's last right shape.
+    const goneOn = new Map<Float64Array, number>();
+    for (let k = 0; k < starts.length; k++) {
+      const start = starts[k]!;
       if (time.canceled) return refused("the edit was canceled");
       const left = time.left();
       if (left < MIN_START_MS + FINAL_CHECK_MS) break;
       const share = tried === 0 ? left / 4 : left / (starts.length - tried);
       const limit = budget(Math.max(MIN_START_MS, Math.min(share, left - FINAL_CHECK_MS)), input.signal);
       tried += 1;
+      let last: Float64Array | undefined;
       try {
-        const settled = await engineShape(tools, after, withoutPair(start), limit, true);
-        const problem = reading.check(settled.shape.slice(0, n * 3)) ?? soundShape(after.graph, settled.shape) ??
-          zincChange(after.graph, settled.shape, full, n, before.graph) ??
-          transRing(after.graph, settled.shape) ??
-          stereoChange(before, full, asBefore(settled.shape));
+        const settled = await engineShape(tools, after, withoutPair(start), limit, true, undefined, metal ? frame => { last = frame; } : undefined, a);
+        const problem = problemOf(settled.shape);
         if (problem) { lastProblem = problem; continue; }
         sound += 1;
         if (!settled.resting || settled.stopReason === "iteration-limit") {
@@ -258,6 +298,14 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
         } else if (!best || settled.energy < best.energy) best = settled;
       } catch (error) {
         lastProblem = failure(limit, error);
+        // The engine stopped short of the zinc's settled shape where the arrangement it holds from the start ends: the
+        // last right shape is a start of its own, whose arrangement it reads anew.
+        const times = (goneOn.get(start) ?? 0) + 1;
+        if (last && times <= MAX_GOES_ON && !time.canceled && !problemOf(last)) {
+          const next = asBefore(last);
+          goneOn.set(next, times);
+          starts.splice(k + 1, 0, next);
+        }
       } finally {
         limit.end();
       }
@@ -266,7 +314,7 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     if (!tried) return refused("no ring was found in time");
     const winner = best ?? fallback;
     const because = lastProblem ? ` (${lastProblem})` : "";
-    if (!winner && metal) return refused(`no sound shape came out for the zinc with this partner; bring the two closer first${because}`);
+    if (!winner && metal) return refused(`no sound shape came out for the zinc with this partner${because}`);
     if (!winner) return refused(`no sound ring came out; bring the two ends closer first${because}`);
     return {
       status: "closed", molecule: closed, shape: split(winner.shape, n, parents), resting: !!best, energy: winner.energy, tried, sound, ringSize: away[b]! + 1,
