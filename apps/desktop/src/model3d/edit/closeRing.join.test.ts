@@ -77,3 +77,35 @@ describe("closing a ring in one of two pieces", () => {
     expect(refused.count).toBe(settling.count);
   });
 });
+
+describe("the wide end of a wedge or hashed bond in a join", () => {
+  /** Carbon, carbon, oxygen with the bond from the second carbon (the center, narrow end) to the oxygen (wide end) marked `stereo`; beside it an ethyl. */
+  async function marked(stereo: number) {
+    const molecule = drawn([["C", 0, 0], ["C", 30, 0], ["O", 60, 0], ["C", 200, 0], ["C", 230, 0]], [[1, 2], [2, 3, 1, stereo], [4, 5]]);
+    const shape = await coneShape(molecule, [0, 0, 0, 1.5, 0, 0, 3, 0, 0, 8, 0, 0, 9.5, 0, 0]);
+    const ids = molecule.atoms.map(atom => atom.id);
+    return { molecule, shape, ids };
+  }
+
+  // The join itself, its drawing and its model, is on the real engine: joinModels.real.test.ts (cholesterol's OH on ethanol).
+  it.each([[1, "wedge"], [6, "hashed"]])("lets the wide end of a %#: %s join the other piece, whichever way round the drop goes", async (stereo, style) => {
+    const { molecule, shape, ids } = await marked(stereo);
+    expect(molecule.bonds[1]).toMatchObject({ fromAtomId: ids[1], toAtomId: ids[2], display: { bondStyle: style } });
+    // The oxygen is the wide end, dropped on the other piece's carbon, or the carbon dropped on the oxygen.
+    expect(ringPartnerRefusal(molecule, shape, ids[2]!, ids[3]!)).toBeUndefined();
+    expect(ringPartnerRefusal(molecule, shape, ids[3]!, ids[2]!)).toBeUndefined();
+  });
+
+  it("still refuses the narrow end, a wavy bond at either end, and the wide end where the bond closes a ring in one piece", async () => {
+    const { molecule, shape, ids } = await marked(1);
+    expect(ringPartnerRefusal(molecule, shape, ids[1]!, ids[3]!)).toMatch(/C2 carries a wedge or hashed bond/);
+    expect(ringPartnerRefusal(molecule, shape, ids[3]!, ids[1]!)).toMatch(/C2 carries a wedge or hashed bond/);
+    const wavy = await marked(4);
+    expect(wavy.molecule.bonds[1]!.display?.bondStyle).toBe("wavy");
+    for (const end of [1, 2]) expect(ringPartnerRefusal(wavy.molecule, wavy.shape, wavy.ids[end]!, wavy.ids[3]!)).toMatch(/carries a wedge or hashed bond/);
+    // Within one piece the wide end is as refused as ever: a ring closure.
+    const chain = drawn([["C", 0, 0], ["C", 17, -10], ["C", 34, 0], ["O", 51, -10]], [[1, 2], [2, 3], [3, 4, 1, 1]]);
+    const ring = await coneShape(chain, [0, 0, 0, 1.5, 0, 0, 1.5, 1.5, 0, 0, 1.5, 0]);
+    expect(ringPartnerRefusal(chain, ring, chain.atoms[3]!.id, chain.atoms[0]!.id)).toMatch(/O4 carries a wedge or hashed bond/);
+  });
+});

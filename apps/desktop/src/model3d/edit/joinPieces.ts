@@ -4,7 +4,7 @@
  * dative bond from the donor to the zinc (`dative`), whichever of the two is held. Only chemistry refuses: the flat place,
  * the readings and the settle each have a clock of their own, and none of them decides whether the bond is taken.
  */
-import { isMetalSymbol, nativeDrawingStyleFromObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
+import { isMetalSymbol, nativeDrawingStyleFromObjectStyle, type MoleculeObject, type ReservedPartIds } from "@chemdraft/chem-core";
 import { createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, type NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { MODELED_METALS } from "../zinc";
 import type { CloseRingInput, CloseRingResult } from "./closeRing";
@@ -15,19 +15,11 @@ import { budget, drawingCheck, engineMolecule, messageOf, refused, split, stereo
 import { newAxis, transRing } from "./editInput";
 import { READING_LIMIT_MS } from "./editShape";
 import { add, at, cross, dot, editBondLength, norm, rotated, sub, unit, type Vec3 } from "./geometry";
-import { crowding, editTimer, flatFree, settleAndKeep, usableShape } from "./growCarbon";
+import { crosses, crowding, editTimer, flatFree, segmentDistance, settleAndKeep, usableShape } from "./growCarbon";
 import { newPartIds, withNewPartIds } from "./newPartIds";
 import { pieceCrowding, piecesOf, translatedPiece } from "./pieces";
 import { shownSide, type SideSign } from "./setBondOrderShape";
 import { lonePairDirection, zincChange, zincPlace } from "./zincEdit";
-
-/** What a join of two models adds to `CloseRingInput`; `closeRing` hands its input on as it is. */
-export interface JoinPiecesInput extends CloseRingInput {
-  /** The page: a flat place whose drawing stays on it comes first. */
-  page?: { width: number; height: number };
-  /** The drawn atoms that come over with the held one: its piece by default, a whole model of several pieces for a model. */
-  moving?: readonly string[];
-}
 
 interface JoinDrawing { molecule: MoleculeObject; declared: DeclaredChange }
 
@@ -41,17 +33,6 @@ const FLAT_MS = 30;
 const FAR: Vec3 = [1e4, 0, 0];
 
 type Point = { x: number; y: number };
-
-function segmentDistance(p: Point, a: Point, b: Point): number {
-  const [dx, dy] = [b.x - a.x, b.y - a.y];
-  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
-  return Math.hypot(a.x + t * dx - p.x, a.y + t * dy - p.y);
-}
-
-function crosses(a: Point, b: Point, c: Point, d: Point): boolean {
-  const side = (p: Point, q: Point, r: Point) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
-  return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
-}
 
 /**
  * The fixed piece's atoms and bonds in cells a bond long, so that each place of the held piece asks only what is near it.
@@ -119,7 +100,7 @@ function contactGrid(points: readonly Point[], bonds: readonly [number, number][
  * `sides`: each new double bond's side the model shows, which the place must draw.
  */
 export function flatJoin(molecule: MoleculeObject, a: number, b: number, heldIds: ReadonlySet<string>,
-  options: { dative?: { donor: string; metal: string }; page?: { width: number; height: number }; sides?: readonly SideWant[] }): JoinDrawing | Refusal {
+  options: { dative?: { donor: string; metal: string }; page?: { width: number; height: number }; sides?: readonly SideWant[]; reserved?: ReservedPartIds }): JoinDrawing | Refusal {
   const fromAtomId = molecule.atoms[a]!.id, toAtomId = molecule.atoms[b]!.id;
   const index = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
   const held = molecule.atoms.flatMap((atom, i) => heldIds.has(atom.id) ? [i] : []);
@@ -214,7 +195,7 @@ export function flatJoin(molecule: MoleculeObject, a: number, b: number, heldIds
     { newAtomPoint: { x: to.x, y: to.y }, targetAtomId: toAtomId, direction: { x: (to.x - start.x) / length, y: (to.y - start.y) / length } });
   const made = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
   if (done.refusal || !made) return refused(`the flat drawing refused the bond${done.refusal ? ` (${done.refusal})` : ""}`);
-  const bonded = withNewPartIds(molecule, made);
+  const bonded = withNewPartIds(molecule, made, options.reserved);
   const newBond = bonded.bonds.find(bond => !molecule.bonds.some(old => old.id === bond.id));
   const joined = options.dative && newBond ? drawnDative(bonded, newBond.id, options.dative.donor) : bonded;
   if (!joined) return refused("the flat drawing refused the dative bond");
@@ -231,7 +212,7 @@ export function flatJoin(molecule: MoleculeObject, a: number, b: number, heldIds
  * hydrogen that gives way, a zinc's freest place, a donor's lone pair) at the bond's usual length, then the growth rule keeps
  * a sound-enough shape. `time`: the caller's, for its gate; the settle here has a clock of its own.
  */
-export async function joinPieces(input: JoinPiecesInput, a: number, b: number, _time: Budget): Promise<CloseRingResult> {
+export async function joinPieces(input: CloseRingInput, a: number, b: number, _time: Budget): Promise<CloseRingResult> {
   const { molecule, shape, tools } = input;
   const n = molecule.atoms.length;
   const full = whole(shape);
@@ -256,7 +237,7 @@ export async function joinPieces(input: JoinPiecesInput, a: number, b: number, _
     const keptHydrogens = shape.hydrogenParents.flatMap((_, h) => gone.has(n + h) ? [] : [h]);
     const parents = keptHydrogens.map(h => shape.hydrogenParents[h]!);
     // The graph after the bond, for the start: where the flat drawing puts the atoms is no part of it.
-    const [bondId] = newPartIds(molecule, "bond", 1);
+    const [bondId] = newPartIds(molecule, "bond", 1, input.reserved);
     const sketch = { ...molecule, bonds: [...molecule.bonds, { id: bondId!, fromAtomId: ids[dative ? donor : a]!, toAtomId: ids[dative ? zinc! : b]!, order: "single" as const,
       ...(dative ? { display: { bondStyle: "dashed" as const, dativeArrow: true as const } } : {}) }] };
     const sketched = engineMolecule(sketch, parents);
@@ -305,7 +286,7 @@ export async function joinPieces(input: JoinPiecesInput, a: number, b: number, _
     const plain = withoutPair(best);
 
     const ends = dative ? { donor: ids[donor]!, metal: ids[zinc!]! } : undefined;
-    const options = { ...(ends ? { dative: ends } : {}), ...(input.page ? { page: input.page } : {}) };
+    const options = { ...(ends ? { dative: ends } : {}), ...(input.page ? { page: input.page } : {}), ...(input.reserved ? { reserved: input.reserved } : {}) };
     let made = flatJoin(molecule, a, b, heldIds, options);
     if ("status" in made) return made;
     let reading = await drawingCheck(tools, made.molecule, reads);

@@ -28306,8 +28306,23 @@ function neighborAnglesForAtom(molecule: MoleculeObject, atomId: string): number
  * absorbed molecule carries follows its parts onto their new ids. So does a stated hydrogen count:
  * a re-minted atom is new to the host's diff (`clearChangedAtomHydrogenHints`) and keeps the count
  * it carries, and the joining bond, added afterward, drops only the counts of the atoms it reaches.
+ * `document`: the one the molecules are in, so that no new id is one its kept fields still name for either.
  */
 export function mergeNativeMoleculeObjects(
+  host: MoleculeObject,
+  absorbed: MoleculeObject,
+  document?: ChemDraftDocument
+): { molecule: MoleculeObject; atomIdMap: ReadonlyMap<string, string>; bondIdMap: ReadonlyMap<string, string> } | undefined {
+  // With `document`, the new ids also skip what its newer-version fields keep for either molecule (see `scopePartIdDocument`).
+  const release = document ? scopePartIdDocument(document) : undefined;
+  try {
+    return mergedMoleculeObjects(host, absorbed);
+  } finally {
+    release?.();
+  }
+}
+
+function mergedMoleculeObjects(
   host: MoleculeObject,
   absorbed: MoleculeObject
 ): { molecule: MoleculeObject; atomIdMap: ReadonlyMap<string, string>; bondIdMap: ReadonlyMap<string, string> } | undefined {

@@ -3,7 +3,7 @@
  * pointer leaves the held model's own box: which of their atoms count under the pointer, why one can't take the bond, and
  * the molecules shown in 2D only, which are no target. Picture and words only: the join itself is `joinModels`.
  */
-import { readModel3d, type DocumentPage } from "@chemdraft/chem-core";
+import { readModel3d, type ChemDraftDocument, type DocumentPage } from "@chemdraft/chem-core";
 import { transformPointForObject, type Model3dPaper } from "@chemdraft/layout-engine";
 import { messageOf } from "./editEngine";
 import { modelJoinRefusal, modelPair, otherModels, type ModelPair, type ModelSide, type OtherModel } from "./joinModels";
@@ -26,8 +26,11 @@ export class JoinTargets {
   /** Molecules shown in 2D only, their atoms where the page draws them. */
   private readonly flat: { id: string; atoms: { x: number; y: number }[] }[] = [];
 
-  /** `first`: the snap's index of the first atom of another model, past the held model's own. */
-  constructor(page: DocumentPage, private readonly held: ModelSide, paper: Readonly<Model3dPaper>, first: number) {
+  /**
+   * `first`: the snap's index of the first atom of another model, past the held model's own. `document`: the one the page is
+   * in, so that the pair's new ids skip what it keeps for either molecule (`modelPair`).
+   */
+  constructor(page: DocumentPage, private readonly held: ModelSide, paper: Readonly<Model3dPaper>, first: number, private readonly document?: ChemDraftDocument) {
     let next = first;
     for (const other of otherModels(page, held.molecule.id, paper)) {
       this.models.push({ other, first: next, refusals: new Map() });
@@ -71,7 +74,7 @@ export class JoinTargets {
     const far = this.models.find(each => each.other === model)!;
     if (far.pair === undefined) {
       try {
-        const made = modelPair(this.held, model);
+        const made = modelPair(this.held, model, this.document);
         far.pair = "status" in made ? made.reason : made;
       } catch (error) {
         far.pair = messageOf(error);

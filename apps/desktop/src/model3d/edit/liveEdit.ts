@@ -11,9 +11,9 @@
  * change to a press or a queued click.
  */
 import {
-  applyPatches, attachModel3d, isDativeBond, model3dDrawingCenter, moleculeBeforeTilt, nativeDrawingStyleFromObjectStyle, readModel3d, withModel3d,
-  withoutModel3d, type ChemDraftDocument, type DocumentPatch, type Model3dReadonly, type Model3dRecordV1, type Model3dSettings, type Model3dShow,
-  type MoleculeObject
+  applyPatches, attachModel3d, isDativeBond, model3dDrawingCenter, moleculeBeforeTilt, nativeDrawingStyleFromObjectStyle, readModel3d, reservedPartIdsInDocument,
+  withModel3d, withoutModel3d, type ChemDraftDocument, type DocumentPatch, type Model3dReadonly, type Model3dRecordV1, type Model3dSettings, type Model3dShow,
+  type MoleculeObject, type ReservedPartIds
 } from "@chemdraft/chem-core";
 import { phase4Timestamp } from "@chemdraft/document-workflow-core";
 import type { Model3dPaper } from "@chemdraft/layout-engine";
@@ -175,6 +175,8 @@ interface Drag {
   farGoal?: Vec3;
   /** The molecules shown in 2D only that the status line spoke of in this drag. */
   flatTold?: Set<string>;
+  /** The atom of another model under the pointer at its last move, where the held atom is not snapped: a drop there is never a pull. */
+  farOver?: FarAtom;
 }
 /** `atom`: what the press hit in the frame on the screen, by name: a drawn atom, or one of its hydrogens; none on a bond. */
 interface Held { press: LiveModel3dPointer; atom?: { atomId: string; hydrogen: boolean }; click: Queued; dragged: boolean; drag?: Drag | string }
@@ -411,7 +413,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     } else if (drag) {
       const { offset } = this.offsetAt(drag, this.host.clock());
       drag.picture.shape = moved(drag.picture.shape, drag.moving, offset);
-      if (drag.snap.target === undefined) this.moveTo(drag, add(drag.from, drag.follow));
+      if (drag.snap.target === undefined) this.dropOrPull(drag);
       else if (drag.shownSnap === drag.snap.target) this.close(drag);
       // A snap first made by the release itself was never seen: nothing is bonded, and the atom goes back.
       else this.refuse(undefined, SNAP_UNSEEN, true);
@@ -966,7 +968,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       tools: this.options.tools, signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs, settle: true,
       // A place whose drawing stays on the page comes first, then one that fits it once moved back whole.
       ...(page ? { page } : {}),
-      referred: referredIn(job.document, rest.molecule.id),
+      referred: referredIn(job.document, rest.molecule.id), reserved: reservedFor(job, rest.molecule),
       onStart: start => this.show(job, rest, camera, start)
     }).then(result => {
       if (!this.current(job)) return;
@@ -1018,7 +1020,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     void changeElement({
       molecule: rest.molecule, shape: edit(rest.shape), atomId: click.atomId, element: click.change ?? click.element, tools: this.options.tools,
       signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs, settle: true, referred: referredIn(job.document, rest.molecule.id),
-      onStart: start => this.show(job, rest, camera, start)
+      reserved: reservedFor(job, rest.molecule), onStart: start => this.show(job, rest, camera, start)
     }).then(result => {
       if (!this.current(job)) return;
       if (result.status === "refused") return this.refuse(job, editStatus("element", result.reason, { atom: name }, job.lead));
@@ -1215,7 +1217,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const atoms = drag.others.map(other => ({ index: other.index, x: other.x / px, y: other.y / px,
       possible: near(other.x, other.y) && this.possible(drag, other.index) }));
     // Atoms of the model in front under the pointer, where none of the held model's own is.
-    for (const atom of this.farAtoms(drag, pointer)) {
+    const far = this.farAtoms(drag, pointer);
+    for (const atom of far) {
       atoms.push({ index: atom.snap, x: atom.x / px, y: atom.y / px, possible: near(atom.x, atom.y) && this.farRefusal(drag, atom) === undefined });
     }
     const next = snap(drag.snap, { x: pointer.x / px, y: pointer.y / px }, atoms);
@@ -1223,11 +1226,12 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (next.target === undefined && !next.reason) this.tellRefused(drag, pointer);
     const changed = next.target !== drag.snap.target;
     drag.snap = next;
+    drag.farOver = next.target === undefined ? underPointer(far, pointer, px) : undefined;
     if (changed) {
       drag.anim = { from: before, start: now };
       drag.shownSnap = undefined;
-      const far = next.target === undefined ? undefined : this.farAtom(drag, next.target);
-      if (far) return this.snapFar(drag, far);
+      const snapped = next.target === undefined ? undefined : this.farAtom(drag, next.target);
+      if (snapped) return this.snapFar(drag, snapped);
       drag.snapDir = next.target === undefined ? undefined : this.approach(drag, next.target);
       // One on each atom that gives one: none for a dative bond, the donor's for an ordinary bond to the zinc.
       drag.snapPair = next.target === undefined ? undefined
@@ -1261,7 +1265,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const page = document.pages.find(candidate => candidate.objects.includes(rest.molecule));
     if (!page) return null;
     try {
-      const targets = new JoinTargets(page, heldSide(rest), rest.paper, rest.topology.drawnCount);
+      const targets = new JoinTargets(page, heldSide(rest), rest.paper, rest.topology.drawnCount, document);
       return targets.empty ? null : targets;
     } catch {
       // A page whose other models can't be read offers none: the drag goes on within its own model.
@@ -1328,8 +1332,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   /** Over an atom of another model the held atom can't bond to, or of a molecule shown in 2D only, the line says why once. */
   private tellFar(drag: Drag, pointer: LivePoint): void {
     const px = this.host.px();
-    const under = (atom: { x: number; y: number }) => Math.hypot(atom.x - pointer.x, atom.y - pointer.y) / px;
-    const over = this.farAtoms(drag, pointer).filter(atom => under(atom) <= SNAP_ON_PX).sort((a, b) => under(a) - under(b))[0];
+    const over = underPointer(this.farAtoms(drag, pointer), pointer, px);
     if (!over) {
       drag.told = undefined;
       const flat = drag.far?.flatAt(pointer, px);
@@ -1383,6 +1386,17 @@ export class LiveEdit3d implements LiveModel3dEditor {
     return { rings: [held, other, ...hydrogens], bond: { from: { x: held.x, y: held.y }, to: { x: other.x, y: other.y } } };
   }
 
+  /**
+   * A release where the held atom is not snapped: a pull, but never on an atom of another model that can't take the bond. There
+   * the atom goes back at once, and the reason the line gave over it is the last word, not a pull's own.
+   */
+  private dropOrPull(drag: Drag): void {
+    const over = drag.farOver;
+    const reason = over && this.farRefusal(drag, over);
+    if (over && reason) return this.refuse(undefined, farWords(drag.picture.rest.molecule, drag.index, over, reason), true);
+    this.moveTo(drag, add(drag.from, drag.follow));
+  }
+
   private moveTo(drag: Drag, release: Vec3): void {
     const { rest } = drag.picture;
     const job = this.jobFor("move", rest.molecule);
@@ -1418,7 +1432,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const donorId = rest.molecule.atoms[drag.index]!.element === "Zn" ? toAtomId : fromAtomId;
     void closeRing({
       molecule: rest.molecule, shape: edit(rest.shape), fromAtomId, toAtomId, hydrogens: pair, ...(dative ? { dative: true as const } : {}),
-      tools: this.options.tools, signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs
+      tools: this.options.tools, signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs, reserved: reservedFor(job, rest.molecule)
     }).then(result => {
       if (!this.current(job)) return;
       if (result.status === "refused") return this.refuse(job, closeStatus(rest.molecule, drag.index, target, result.reason), true);
@@ -1456,7 +1470,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
       held: heldSide(rest), other: far.model, fromAtomId, toAtomId: far.id, ...(dative ? { dative: true as const } : {}),
       tools: this.options.tools, signal: job.abort.signal, ...(this.options.timeLimitMs === undefined ? {} : { timeLimitMs: this.options.timeLimitMs }),
       // A flat place whose drawing stays on the page comes first.
-      ...(page ? { page: { width: page.width, height: page.height } } : {})
+      ...(page ? { page: { width: page.width, height: page.height } } : {}),
+      // No new atom or bond takes an id the document's kept fields still name for either molecule.
+      document: job.document
     }).then(result => {
       if (!this.current(job)) return;
       if (result.status === "refused") return this.refuse(job, farWords(rest.molecule, drag.index, far, result.reason), true);
@@ -1867,6 +1883,15 @@ type AtomHit = Extract<LiveModel3dHit, { atomId: string }>;
 
 /** The held model as a side of a join: as it stands at rest, with its look. */
 const heldSide = (rest: LiveModel3dAtRest): ModelSide => ({ molecule: rest.molecule, shape: edit(rest.shape), place: rest.place, settings: rest.settings });
+
+/** The ids the document still names for `molecule` beyond its own (newer-version fields): no new atom or bond of an edit takes one. */
+const reservedFor = (job: Job, molecule: MoleculeObject): ReservedPartIds => reservedPartIdsInDocument(job.document, molecule);
+
+/** The atom of another model nearest the pointer within the snap's reach, if any. */
+function underPointer(atoms: readonly FarAtom[], pointer: LivePoint, px: number): FarAtom | undefined {
+  const away = (atom: FarAtom) => Math.hypot(atom.x - pointer.x, atom.y - pointer.y) / px;
+  return atoms.filter(atom => away(atom) <= SNAP_ON_PX).sort((a, b) => away(a) - away(b))[0];
+}
 
 /** An atom of another model as the words name it: "C2 of the other molecule". */
 const farName = (far: FarAtom) => `${far.model.molecule.atoms[far.index]!.element}${far.index + 1} of the other molecule`;

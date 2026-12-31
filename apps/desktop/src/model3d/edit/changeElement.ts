@@ -9,7 +9,7 @@
  * an ordinary atom, as the key would: its own charge where one was typed, else none; spelled hydrogens must be the ones
  * the app counts. A zinc typed over an atom takes its place, its bonds at their new lengths.
  */
-import { isDativeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { isDativeBond, type MoleculeObject, type ReservedPartIds } from "@chemdraft/chem-core";
 import { labelOnBondedAtom } from "@chemdraft/document-workflow-core";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
@@ -40,8 +40,8 @@ export type ElementPlan =
   | { status: "refused"; reason: string };
 
 /**
- * What an atom becomes. `typed`: from the label box, not a key. Without `charge` a typed name leaves no charge of its own,
- * as in the flat drawing; a key keeps the atom's. `hydrogens`: spelled out in the typed name ("NH3+").
+ * What an atom becomes. `typed`: from the label box, not a key. Without `charge` a typed name leaves the atom none; a key
+ * keeps the atom's. `hydrogens`: spelled out in the typed name ("NH3+").
  */
 export interface AtomChange { element: string; typed?: true; charge?: number; hydrogens?: number }
 
@@ -58,6 +58,8 @@ export interface ChangeElementInput {
   onStart?: (start: { molecule: MoleculeObject; shape: EditShape }) => void;
   /** Something else in the document refers to one of these atoms or bonds: they are not mirrored. */
   referred?: Referred;
+  /** As in growCarbon. A change keeps every atom and bond and makes none, so it reads none: the page hands every stored edit the same. */
+  reserved?: ReservedPartIds;
 }
 
 /** The fields mean what they mean in `SetBondOrderResult`. */
@@ -105,7 +107,7 @@ function openAtom(molecule: MoleculeObject, shape: EditShape, atomId: string, ch
   const name = `${atom.element}${index + 1}`;
   if (molecule.rotation) return refused("a tilted drawing can't be edited in 3D yet");
   if (engine.standIns.includes(index) || typedLabel(atom)) return refused(`${name} is a typed label`);
-  // A typed name without a charge leaves none of its own, as the label box does; a key keeps the atom's.
+  // A typed name without a charge leaves the atom none; a key keeps the atom's.
   const charge = typed ? change.charge ?? 0 : atom.formalCharge;
   if (!onHydrogen && atom.element === element && charge === atom.formalCharge) return { status: "same" };
   const own = molecule.bonds.filter(bond => bond.fromAtomId === atomId || bond.toAtomId === atomId);

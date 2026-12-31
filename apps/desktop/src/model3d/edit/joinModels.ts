@@ -7,7 +7,7 @@
  */
 import {
   applyPatches, defaultModel3dSettings, MODEL3D_KEY, model3dDrawingCenter, moleculeBeforeTilt, nativeDrawingStyleFromObjectStyle, readModel3d,
-  type ChemDraftDocument, type DocumentObject, type DocumentPage, type Model3dSettings, type MoleculeObject
+  reservedPartIdsInDocument, type ChemDraftDocument, type DocumentObject, type DocumentPage, type Model3dSettings, type MoleculeObject, type ReservedPartIds
 } from "@chemdraft/chem-core";
 import { committedElectronMarkAssignments, normalizeNativeMoleculeGeometry, phase4Timestamp } from "@chemdraft/document-workflow-core";
 import { layoutStoredModel3d, shownStoredModel3d, transformPointForObject, type Model3dPaper, type StoredModel3dRecord } from "@chemdraft/layout-engine";
@@ -17,13 +17,12 @@ import { quatConjugate, quatMultiply, quatNormalize, rotateVectorByQuat } from "
 import { placeOf, type LivePlace } from "../liveFrame";
 import { model3dSessionSeed } from "../record";
 import { storedModel3dView } from "../view";
-import { closeRing, givingHydrogens, ringPartnerRefusal } from "./closeRing";
+import { closeRing, givingHydrogens, ringPartnerRefusal, type CloseRingInput } from "./closeRing";
 import { declaredChange, stable, type DeclaredChange } from "./declaredChange";
 import { engineMolecule, messageOf, refused, whole, type EditShape, type EditTools, type Refusal } from "./editEngine";
 import { openingEngine } from "./editInput";
 import { at, type Vec3 } from "./geometry";
 import { typedLabel } from "./growCarbon";
-import type { JoinPiecesInput } from "./joinPieces";
 import { movedPieceMarks } from "./pieces";
 
 /** A model as it stands on the page: at rest (the live one) or as stored (`model3dSessionSeed`). */
@@ -53,6 +52,8 @@ export interface JoinModelsInput {
   held: ModelSide; other: ModelSide; fromAtomId: string; toAtomId: string; dative?: true; tools: EditTools; signal?: AbortSignal; timeLimitMs?: number;
   /** The page: a flat place whose drawing stays on it comes first. */
   page?: { width: number; height: number };
+  /** The document both are in: no new atom or bond takes an id its kept fields still name, for either molecule. */
+  document?: ChemDraftDocument;
 }
 export type JoinModelsResult =
   /** `gone`: the added hydrogens of `pair.shape` that gave way. `declared`: from `pair.molecule` to `molecule`. */
@@ -172,11 +173,12 @@ function otherLook(merged: MoleculeObject["style"], other: MoleculeObject, ids: 
   return style as MoleculeObject["style"];
 }
 
-export function modelPair(held: ModelSide, other: ModelSide): ModelPair | Refusal {
+/** `document`: the one both are in, as in `JoinModelsInput`. */
+export function modelPair(held: ModelSide, other: ModelSide, document?: ChemDraftDocument): ModelPair | Refusal {
   const heldWhy = sideRefusal(held.molecule, held.shape, false), otherWhy = sideRefusal(other.molecule, other.shape, true);
   if (heldWhy) return refused(`the held molecule ${heldWhy}`);
   if (otherWhy) return refused(`the other molecule ${otherWhy}`);
-  const merged = mergeNativeMoleculeObjects(held.molecule, other.molecule);
+  const merged = mergeNativeMoleculeObjects(held.molecule, other.molecule, document);
   if (!merged) return refused("the two drawings can't be put into one");
   const nh = held.molecule.atoms.length, no = other.molecule.atoms.length;
   // Drawn at the other's bond length, about its own middle on the page.
@@ -249,8 +251,14 @@ export function modelJoinRefusal(pair: ModelPair, fromAtomId: string, toAtomId: 
   return reason && named(pair, reason);
 }
 
+/** What the document's kept fields still name for either molecule: the joining bond skips it as the merge skips it for the other's parts. */
+function reservedForJoin(document: ChemDraftDocument, held: MoleculeObject, other: MoleculeObject): ReservedPartIds {
+  const [a, b] = [reservedPartIdsInDocument(document, held), reservedPartIdsInDocument(document, other)];
+  return { atoms: new Set([...a.atoms, ...b.atoms]), bonds: new Set([...a.bonds, ...b.bonds]) };
+}
+
 export async function joinModels(input: JoinModelsInput): Promise<JoinModelsResult> {
-  const pair = modelPair(input.held, input.other);
+  const pair = modelPair(input.held, input.other, input.document);
   if ("status" in pair) return pair;
   const dative = input.dative === true;
   const why = modelJoinRefusal(pair, input.fromAtomId, input.toAtomId, dative);
@@ -259,10 +267,11 @@ export async function joinModels(input: JoinModelsInput): Promise<JoinModelsResu
   const [a, b] = [input.fromAtomId, toAtomId].map(id => pair.molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
   const hydrogens = givingHydrogens(pair.molecule, pair.shape, a, b, dative);
   if (!hydrogens) return refused(named(pair, `${pair.molecule.atoms[a]!.element}${a + 1} has no hydrogen to give`));
-  const close: JoinPiecesInput = {
+  const close: CloseRingInput = {
     molecule: pair.molecule, shape: pair.shape, fromAtomId: input.fromAtomId, toAtomId, hydrogens, ...(dative ? { dative: true as const } : {}),
     tools: input.tools, ...(input.signal ? { signal: input.signal } : {}), ...(input.timeLimitMs === undefined ? {} : { timeLimitMs: input.timeLimitMs }),
-    ...(input.page ? { page: input.page } : {}), moving: input.held.molecule.atoms.map(atom => atom.id)
+    ...(input.page ? { page: input.page } : {}), moving: input.held.molecule.atoms.map(atom => atom.id),
+    ...(input.document ? { reserved: reservedForJoin(input.document, input.held.molecule, input.other.molecule) } : {})
   };
   const result = await closeRing(close);
   if (result.status === "refused") return refused(named(pair, result.reason));

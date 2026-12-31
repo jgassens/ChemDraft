@@ -10,7 +10,7 @@
  * tool on a donor puts a new zinc there (`dative`), held by an arrow from the donor, which keeps its hydrogens: the zinc
  * stands where the donor's lone pair points. What a zinc may hold is asked of the zinc rules, of the drawing after it.
  */
-import { chemicalBonds, isMetalSymbol, nativeDrawingStyleFromObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, isMetalSymbol, nativeDrawingStyleFromObjectStyle, type MoleculeObject, type ReservedPartIds } from "@chemdraft/chem-core";
 import { nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
 import { assertDrawnHydrogenCounts, atomPullStandIns, drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { bounded, DeadlinePassed } from "../../atomPull/engineLink";
@@ -63,6 +63,8 @@ export interface GrowCarbonInput {
   page?: { width: number; height: number };
   /** Something else in the document refers to one of these atoms or bonds: two equal groups are not exchanged there. */
   referred?: (atoms: ReadonlySet<string>, bonds: ReadonlySet<string>) => boolean;
+  /** Ids the document still names beyond the molecule's own (`reservedPartIdsInDocument`): the new atom and bond never take one. */
+  reserved?: ReservedPartIds;
 }
 
 /**
@@ -101,8 +103,10 @@ export const typedLabel = (atom: MoleculeObject["atoms"][number]) => atom.labelA
  * Why an atom can't be edited in this try-out, or undefined. Full stereo, charges and labels come later. `keepsCharge`: the
  * edit leaves a charge as it is (an element key's, a zinc's new partner, a dative bond), so that a charge is no reason;
  * `dative`: the edit is a dative bond to the zinc, so that a stated mark on the double bond of an imine is no reason.
+ * `wideEnd`: the edit joins two pieces, so that the wide end of a wedge or hashed bond is no reason: it is not the center the
+ * mark states, and nothing about that center changes. The narrow end and a wavy bond still are.
  */
-export function editedAtomRefusal(molecule: MoleculeObject, engine: EngineMolecule, index: number, keepsCharge = false, dative = false): string | undefined {
+export function editedAtomRefusal(molecule: MoleculeObject, engine: EngineMolecule, index: number, keepsCharge = false, dative = false, wideEnd = false): string | undefined {
   const atom = molecule.atoms[index]!;
   const name = `${atom.element}${index + 1}`;
   if (molecule.rotation) return "a tilted drawing can't be edited in 3D yet";
@@ -110,7 +114,8 @@ export function editedAtomRefusal(molecule: MoleculeObject, engine: EngineMolecu
   if (atom.formalCharge && !keepsCharge) return `${name} has a charge`;
   if (atom.hydrogenCount !== undefined) return `${name} has a stated hydrogen count`;
   const own = molecule.bonds.filter(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
-  if (own.some(bond => ["wedge", "hashed", "wavy"].includes(bond.display?.bondStyle ?? ""))) return `${name} carries a wedge or hashed bond`;
+  const marked = own.filter(bond => ["wedge", "hashed", "wavy"].includes(bond.display?.bondStyle ?? ""));
+  if (marked.some(bond => !wideEnd || bond.display?.bondStyle === "wavy" || bond.fromAtomId === atom.id)) return `${name} carries a wedge or hashed bond`;
   // A dative bond to the zinc leaves the drawing its stereo is read from (`withoutZincDativeBonds`) as it was.
   if (!dative && own.some(bond => bond.stereo)) return `${name} carries a stated stereo mark`;
   return undefined;
@@ -248,8 +253,10 @@ export const NO_ROOM_ON_PAGE = "the page has no room left for the drawing";
  * tried again, longer or later: its side stays the same. A drawing too big at one bond is bigger at two, but its
  * shorter place that lies on a bond is still tried.
  * The wait for a moved-back place counts only the search's own time, not the caller's between two places.
+ * `reserved`: the ids the document still names, which the new atom and bond skip.
  */
-export function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page, element = "C", kind: { charge?: number; dative?: boolean } = {}): Generator<FlatGrowth, { reason: string }> {
+export function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page, element = "C", kind: { charge?: number; dative?: boolean } = {},
+  reserved?: ReservedPartIds): Generator<FlatGrowth, { reason: string }> {
   // A new atom never makes a drawing smaller, nor brings it back onto the page: nothing to look for, or nothing to wait for.
   if (page && (molecule.width > page.width || molecule.height > page.height)) return { reason: NO_ROOM_ON_PAGE };
   const past = page !== undefined && pastPage(molecule, page);
@@ -274,7 +281,7 @@ export function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Pa
   const grow = (direction: PagePoint, k: number): FlatGrowth | undefined => {
     const done = nativeSingleBondHotkeyAtAtomTarget({ ...document, pages: [page0] }, target, { newAtomPoint: place(direction, k), direction });
     const made = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
-    const carbon = made && withNewPartIds(molecule, made);
+    const carbon = made && withNewPartIds(molecule, made, reserved);
     const added = carbon?.atoms.filter(a => !molecule.atoms.some(old => old.id === a.id)) ?? [];
     if (done.refusal || !carbon || added.length !== 1) return undefined;
     const newAtomId = added[0]!.id;
@@ -399,13 +406,13 @@ export function crowding(molecule: MoleculeObject, source: PagePoint & { id: str
   return crowd;
 }
 
-function segmentDistance(p: PagePoint, a: PagePoint, b: PagePoint): number {
+export function segmentDistance(p: PagePoint, a: PagePoint, b: PagePoint): number {
   const [dx, dy] = [b.x - a.x, b.y - a.y];
   const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
   return Math.hypot(a.x + t * dx - p.x, a.y + t * dy - p.y);
 }
 
-function crosses(a: PagePoint, b: PagePoint, c: PagePoint, d: PagePoint): boolean {
+export function crosses(a: PagePoint, b: PagePoint, c: PagePoint, d: PagePoint): boolean {
   const side = (p: PagePoint, q: PagePoint, r: PagePoint) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
   return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
 }
@@ -493,7 +500,7 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
       return !lone(a) && !lone(b) && (ring === 0 || ring >= 8);
     });
     let grownDoubles: { could: ReadonlySet<string>; can: ReadonlySet<string> } | undefined;
-    const choices = flatChoices(molecule, atomId, input.page, element, { ...(charge === undefined ? {} : { charge }), dative });
+    const choices = flatChoices(molecule, atomId, input.page, element, { ...(charge === undefined ? {} : { charge }), dative }, input.reserved);
     let next = choices.next();
     // Every place the drawing offers, until one keeps the drawing's meaning and matches the model.
     while (!choice) {
