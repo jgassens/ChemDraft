@@ -4,7 +4,7 @@
  * or tetrahedral atom has them. Every other atom keeps its place within its side to the digit: the engine does the rest.
  */
 import {
-  add, at, BOND_TOLERANCE, bondLength, cross, dihedral, dist, dot, norm, orderOf, ringThrough, sideOf, sub, turned, unit, withoutDativeToZinc, type EditGraph, type Vec3
+  add, at, BOND_TOLERANCE, bondLength, cross, editBondLength, dihedral, dist, dot, norm, orderOf, ringThrough, sideOf, sub, turned, unit, withoutDativeToZinc, type EditGraph, type Vec3
 } from "./geometry";
 
 export type BondOrderValue = "single" | "double" | "triple";
@@ -146,7 +146,7 @@ export function slid({ graph, full, a, b, order }: { graph: EditGraph; full: Flo
   if (ringThrough(graph, a, b).length) return { full: full.slice(), moving: [] };
   const [sideA, sideB] = [sideOf(graph, a, b), sideOf(graph, b, a)];
   const moving = sideA.length < sideB.length ? sideA : sideB;
-  const length = bondLength(graph.elements[a]!, graph.elements[b]!, order);
+  const length = editBondLength(graph.elements[a]!, graph.elements[b]!, order);
   if (length === undefined) return { full: full.slice(), moving };
   const [fixed, end] = moving === sideA ? [b, a] : [a, b];
   const step = add([0, 0, 0], unit(sub(at(full, end), at(full, fixed))), length - dist(full, a, b));

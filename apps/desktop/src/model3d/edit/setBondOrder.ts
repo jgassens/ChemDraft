@@ -4,24 +4,29 @@
  * starts; after that the order is taken and the engine makes of the shape what it can, as with a new carbon
  * (`growCarbon.ts`). A new double bond is drawn with the side the model shows, or marked as open where the model shows
  * none; where the drawing has it the other way round, the drawing's smaller side is mirrored first (`mirror.ts`).
+ *
+ * The Dative Bond tool makes a single bond to a zinc a dative arrow from its donor (`order` "dative", `dativePlan`): the
+ * donor gets back the hydrogen the bond took. The Bond tool and the key 1 make a dative bond ordinary again, for one of
+ * the donor's hydrogens. What a zinc may hold is asked of the zinc rules, of the drawing after the change.
  */
-import { isDativeBond, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { isDativeBond, isMetalSymbol, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
-import type { DeclaredChange } from "./declaredChange";
-import { drawnOrder, editedDrawing, flatShape, neighborsOf } from "./editDrawing";
+import { MODELED_METALS, zincDativeBonds } from "../zinc";
+import { checkedEdit, type DeclaredChange } from "./declaredChange";
+import { drawnDative, drawnOrder, editedDrawing, flatShape, neighborsOf } from "./editDrawing";
 import { messageOf, refused, whole, type EditShape, type EditTools, type EngineMolecule, type Refusal } from "./editEngine";
 import { axisProblem, openingEngine } from "./editInput";
 import { editedShape, givenHydrogens, timedEdit, type TimedEdit } from "./editShape";
-import { at, editGraph, orderOf, ringThrough, sub, unit, withoutDativeToZinc, type EditGraph, type Vec3 } from "./geometry";
-import type { EditTimes, GrowNote } from "./growCarbon";
-import { rowsEnded } from "./ledger";
+import { at, dist, editGraph, orderOf, ringThrough, sub, unit, withoutDativeToZinc, type EditGraph, type Vec3 } from "./geometry";
+import { typedLabel, type EditTimes, type GrowNote } from "./growCarbon";
+import { rowsEnded, rowsEndedAt } from "./ledger";
 import type { Referred } from "./mirror";
 import { bondSided, classedGraph, handedRun, statesSide } from "./setBondOrderGroups";
 import {
-  inLine, loweredHeavy, loweredShape, openPlaces, planeBeyond, raisedShape, ringBent, ringTwisted, shownSide, staggered, STRAIGHT_RING, TRANS_RING,
-  type BondOrderValue, type OrderShapeInput, type SideSign
+  assembled, filledShape, inLine, loweredHeavy, loweredShape, openPlaces, planeBeyond, raisedShape, ringBent, ringTwisted, shownSide, staggered, STRAIGHT_RING, TRANS_RING,
+  type BondOrderValue, type OrderShapeInput, type OrderStart, type SideSign
 } from "./setBondOrderShape";
-import { ZINC_HYDROGEN, zincBondRefusal } from "./zincEdit";
+import { NO_LONE_PAIR, ZINC_HYDROGEN, zincEditProblem } from "./zincEdit";
 
 export { READING_LIMIT_MS } from "./editShape";
 export { mirrorProblem } from "./mirror";
@@ -34,15 +39,18 @@ export type NextBondOrder =
    * What a click makes of the bond. `skipped`: an order in between that does not fit, and why. `side`: what the model
    * shows for a new double bond that can be cis or trans; left out where it can't be, or where that isn't certain.
    */
-  | { status: "next"; from: BondOrderValue; order: BondOrderValue; skipped?: { order: BondOrderValue; reason: string }; side?: BondSide }
+  | { status: "next"; from: BondOrderValue | "dative"; order: BondOrderValue; skipped?: { order: BondOrderValue; reason: string }; side?: BondSide }
   | Refusal;
+
+/** What the Dative Bond tool would make of a bond: an arrow from the donor to the metal, nothing (it is dative already), or why not. */
+export type DativePlan = { status: "dative"; donorAtomId: string; metalAtomId: string } | { status: "same" } | Refusal;
 
 export interface SetBondOrderInput {
   molecule: MoleculeObject;
   shape: EditShape;
   bondId: string;
-  /** The next one that fits, by default. */
-  order?: BondOrderValue;
+  /** The next one that fits, by default; "dative": the Dative Bond tool's arrow from the donor to the zinc. */
+  order?: BondOrderValue | "dative";
   tools: EditTools;
   signal?: AbortSignal;
   timeLimitMs?: number;
@@ -55,7 +63,7 @@ export interface SetBondOrderInput {
 
 export type SetBondOrderResult =
   | {
-    status: "set"; molecule: MoleculeObject; order: BondOrderValue; side?: BondSide;
+    status: "set"; molecule: MoleculeObject; order: BondOrderValue | "dative"; side?: BondSide;
     /** The start shown first, and what is kept once settled, as in growCarbon. In both: the hydrogens that stay in their old order, then the new ones. */
     shape: EditShape; settled?: EditShape; resting: boolean; settleOn: boolean; note?: GrowNote; times: EditTimes;
     /** A mark elsewhere was taken out: it came to state a side the model doesn't show. */
@@ -76,7 +84,23 @@ const RING_SIDE = "the model shows the new double bond the other way round from 
 const RING_TRANS = "the ring is bent so that the new double bond would be trans, and it is too small for that";
 
 /** The bond, its ends and what the gate read; `left` and `right`: the drawn neighbors of each end, the bigger branch first. */
-interface Bond { bond: MoleculeBond; a: number; b: number; left: number[]; right: number[]; engine: EngineMolecule; from: BondOrderValue }
+interface Bond { bond: MoleculeBond; a: number; b: number; left: number[]; right: number[]; engine: EngineMolecule; from: BondOrderValue | "dative" }
+
+const sameEnds = (bond: MoleculeBond, a: string, b: string) => [bond.fromAtomId, bond.toAtomId].sort().join() === [a, b].sort().join();
+
+/** Why an atom at a changed bond can't be edited, or undefined. */
+function endRefusal(molecule: MoleculeObject, engine: EngineMolecule, i: number): string | undefined {
+  const atom = molecule.atoms[i]!;
+  const name = `${atom.element}${i + 1}`;
+  if (engine.standIns.includes(i) || typedLabel(atom)) return `${name} is a typed label`;
+  if (atom.hydrogenCount !== undefined) return `${name} has a stated hydrogen count`;
+  if (atom.markRadicals) return `${name} has an unpaired electron`;
+  if (["S", "P", "Se", "As"].includes(atom.element) &&
+    molecule.bonds.some(each => each.fromAtomId === atom.id && ["wedge", "hashed", "wavy"].includes(each.display?.bondStyle ?? ""))) {
+    return `${name} carries a wedge or hashed bond`;
+  }
+  return undefined;
+}
 
 /** The bond to change, or why this molecule or bond can't be edited, whatever the order. Throws for what `openingEngine` refuses. */
 function openBond(molecule: MoleculeObject, shape: EditShape, bondId: string): Bond | Refusal {
@@ -85,25 +109,23 @@ function openBond(molecule: MoleculeObject, shape: EditShape, bondId: string): B
   if (!bond) return refused("the bond is not in this molecule");
   if (molecule.rotation) return refused("a tilted drawing can't be edited in 3D yet");
   if (bond.order === "hydrogen") return refused("a hydrogen bond has no order to change");
-  if (isDativeBond(bond)) return refused("a dative bond can't change its order in 3D");
-  if (!linesOf(bond.order)) return refused(`a bond stored as ${bond.order} can't change its order in 3D`);
+  // A dative bond to zinc becomes an ordinary single bond again; no other.
+  const dative = isDativeBond(bond);
+  if (dative && !zincDativeBonds(molecule).some(({ donorAtomId, zincAtomId }) => sameEnds(bond, donorAtomId, zincAtomId))) {
+    return refused("a dative bond can't change its order in 3D");
+  }
+  if (!dative && !linesOf(bond.order)) return refused(`a bond stored as ${bond.order} can't change its order in 3D`);
   const [a, b] = [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
-  const zinc = zincBondRefusal(engine.graph, a, b);
-  if (zinc) return refused(zinc);
   for (const i of [a, b]) {
-    const atom = molecule.atoms[i]!;
-    const name = `${atom.element}${i + 1}`;
-    if (engine.standIns.includes(i) || atom.labelLiteral || atom.labelAsGroup) return refused(`${name} is a typed label`);
-    if (atom.hydrogenCount !== undefined) return refused(`${name} has a stated hydrogen count`);
-    if (atom.markRadicals) return refused(`${name} has an unpaired electron`);
-    if (["S", "P", "Se", "As"].includes(atom.element) &&
-      molecule.bonds.some(each => each.fromAtomId === atom.id && ["wedge", "hashed", "wavy"].includes(each.display?.bondStyle ?? ""))) {
-      return refused(`${name} carries a wedge or hashed bond`);
-    }
+    const refusal = endRefusal(molecule, engine, i);
+    if (refusal) return refused(refusal);
   }
   const { left, right } = neighborsOf(engine.graph, molecule.atoms.length, a, b);
-  return { bond, a, b, left, right, engine, from: bond.order as BondOrderValue };
+  return { bond, a, b, left, right, engine, from: dative ? "dative" : bond.order as BondOrderValue };
 }
+
+/** A metal end gives no hydrogen for a line, and gets none back. */
+const metalAt = (engine: EngineMolecule, i: number) => isMetalSymbol(engine.graph.elements[i]!);
 
 /** The drawing with `order`, or why that order does not fit: too few hydrogens at an end, or a straight atom in a small ring. */
 function fitting(molecule: MoleculeObject, shape: EditShape, { bond, a, b, engine, from }: Bond, order: BondOrderValue): MoleculeObject | Refusal {
@@ -112,7 +134,7 @@ function fitting(molecule: MoleculeObject, shape: EditShape, { bond, a, b, engin
   const name = (i: number) => `${molecule.atoms[i]!.element}${i + 1}`;
   for (const i of [a, b]) {
     const free = shape.hydrogenParents.filter(parent => parent === i).length;
-    if (free < lines) return refused(free ? `${name(i)} has only one free place for a bond` : `${name(i)} already has all its bonds`);
+    if (!metalAt(engine, i) && free < lines) return refused(free ? `${name(i)} has only one free place for a bond` : `${name(i)} already has all its bonds`);
   }
   const ring = ringThrough(engine.graph, a, b).length;
   if (ring > 0 && ring < STRAIGHT_RING) {
@@ -124,15 +146,17 @@ function fitting(molecule: MoleculeObject, shape: EditShape, { bond, a, b, engin
   const drawn = drawnOrder(molecule, bond.id, order);
   if ("status" in drawn) return drawn;
   const [was, now] = [drawnHydrogenCounts(molecule), drawnHydrogenCounts(drawn)];
-  const wrong = [a, b].find(i => now[i] === undefined || now[i] !== was[i]! - lines);
+  const wrong = [a, b].find(i => now[i] === undefined || now[i] !== was[i]! - (metalAt(engine, i) ? 0 : lines));
   // A nitrogen on the zinc that comes to stand between two double bonds is drawn without its hydrogen.
   if (engine.graph.zincs && wrong === undefined && now.some((count, i) => i !== a && i !== b && count !== was[i])) return refused(ZINC_HYDROGEN);
+  const zinc = zincEditProblem(molecule, drawn);
+  if (zinc) return refused(zinc);
   return wrong === undefined ? drawn : refused(`${name(wrong)} would not have the right number of hydrogens`);
 }
 
-/** The model's graph after the change, but for the numbers of the hydrogens. */
-function orderedGraph(graph: EditGraph, drawnCount: number, a: number, b: number, order: BondOrderValue): EditGraph {
-  const lines = linesOf(order) - linesOf(orderOf(graph, a, b)!);
+/** The model's graph after the change from `from`, but for the numbers of the hydrogens. */
+function orderedGraph(graph: EditGraph, drawnCount: number, a: number, b: number, order: BondOrderValue, from: BondOrderValue | "dative"): EditGraph {
+  const lines = linesOf(order) - linesOf(from);
   const gone = new Set([a, b].flatMap(end => graph.neighbors[end]!.filter(i => i >= drawnCount).slice(0, Math.max(0, lines))));
   const added = [a, b].flatMap(end => Array<number>(Math.max(0, -lines)).fill(end));
   return editGraph([...graph.elements, ...added.map(() => "H")], [
@@ -150,7 +174,7 @@ function plannedOrder(molecule: MoleculeObject, shape: EditShape, open: Bond, as
     const drawn = fitting(molecule, shape, open, order);
     if (!("status" in drawn)) {
       const { engine: { graph }, a, b } = open;
-      const problem = handedRun(molecule, drawn, [a, b]) ?? axisProblem(graph, orderedGraph(graph, molecule.atoms.length, a, b, order));
+      const problem = handedRun(molecule, drawn, [a, b]) ?? axisProblem(graph, orderedGraph(graph, molecule.atoms.length, a, b, order, open.from));
       return problem ? refused(problem) : { order, drawn, skipped };
     }
     // The first order's reason is the one that says why nothing fits.
@@ -202,13 +226,99 @@ export function nextBondOrder(molecule: MoleculeObject, shape: EditShape, bondId
   }
 }
 
+/** The bond as the Dative Bond tool takes it: its donor and metal ends and the drawing with the arrow, or why not. */
+type DativeOpen = { donor: number; metal: number; engine: EngineMolecule; drawn: MoleculeObject } | { status: "same" } | Refusal;
+
+function openDative(molecule: MoleculeObject, shape: EditShape, bondId: string): DativeOpen {
+  const engine = openingEngine(molecule, shape, true);
+  const bond = molecule.bonds.find(each => each.id === bondId);
+  if (!bond) return refused("the bond is not in this molecule");
+  if (molecule.rotation) return refused("a tilted drawing can't be edited in 3D yet");
+  if (bond.order === "hydrogen") return refused("a hydrogen bond can't become a dative bond");
+  if (isDativeBond(bond)) return { status: "same" };
+  if (bond.order !== "single") return refused("only a single bond can become a dative bond");
+  const ends = [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id));
+  const metals = ends.filter(i => MODELED_METALS.includes(engine.graph.elements[i]!));
+  if (metals.length !== 1) return refused(metals.length ? "a dative bond can't join two metals" : "a dative bond goes to a metal, and neither atom of this one is");
+  const metal = metals[0]!, donor = ends.find(i => i !== metal)!;
+  if (engine.graph.elements[donor] === "C") return refused(NO_LONE_PAIR);
+  const limit = endRefusal(molecule, engine, donor);
+  if (limit) return refused(limit);
+  const drawn = drawnDative(molecule, bondId, molecule.atoms[donor]!.id);
+  if (!drawn) return refused("the drawing refused the dative bond");
+  const problem = zincEditProblem(molecule, drawn) ??
+    checkedEdit(molecule, drawn, { addedCarbons: [], addedBonds: [], changedBond: { id: bondId, order: "dative", either: false, marksGone: [] } });
+  return problem ? refused(problem) : { donor, metal, engine, drawn };
+}
+
+/** Synchronous and without RDKit or the engine: the page asks it when a bond lights up with the Dative Bond tool. */
+export function dativePlan(molecule: MoleculeObject, shape: EditShape, bondId: string): DativePlan {
+  try {
+    const open = openDative(molecule, shape, bondId);
+    if ("status" in open) return open;
+    return { status: "dative", donorAtomId: molecule.atoms[open.donor]!.id, metalAtomId: molecule.atoms[open.metal]!.id };
+  } catch (error) {
+    return refused(messageOf(error));
+  }
+}
+
+/** Makes a single bond to the zinc a dative arrow: the donor gets back its hydrogen, where RDKit has it, or by plain geometry. */
+async function dativeBond(input: SetBondOrderInput): Promise<SetBondOrderResult> {
+  const { molecule, shape, bondId, tools } = input;
+  return timedEdit<Extract<SetBondOrderResult, { status: "set" }>>(input, async run => {
+    const open = openDative(molecule, shape, bondId);
+    if ("status" in open) return open.status === "same" ? refused("the bond is dative already") : open;
+    const { donor, engine: before } = open;
+    const donorId = molecule.atoms[donor]!.id;
+    const drawing = await editedDrawing({
+      molecule, shape, graph: before.graph, referred: input.referred, drawn: open.drawn,
+      make: each => drawnDative(each, bondId, donorId) ?? refused("the drawing refused the dative bond"),
+      declared: marks => ({ addedCarbons: [], addedBonds: [], changedBond: { id: bondId, order: "dative", ...marks } })
+    }, run.read);
+    if ("status" in drawing) return drawing;
+    const { molecule: changed, reading, declared, mirrored } = drawing;
+    run.timer.lap("flat");
+
+    run.shapeTime();
+    const n = molecule.atoms.length;
+    const { graph } = before;
+    const full = whole(shape);
+    const own = graph.neighbors[donor]!.filter(i => i >= n);
+    // The app's count says what the donor gets back: one hydrogen, or none (an O- donor, a pyrrole-type nitrogen).
+    const back = Math.max(0, (drawnHydrogenCounts(changed)[donor] ?? own.length) - own.length);
+    const given = back ? await givenHydrogens(run, tools, changed, graph, full, n, [donor]) : [];
+    const flat = graph.neighbors[donor]!.some(i => ["double", "aromatic"].includes(orderOf(graph, donor, i)!));
+    const places = given.length === own.length + back ? given.map(({ place }) => place)
+      : [...own.map(h => at(full, h)), ...openPlaces(full, donor, graph.neighbors[donor]!, back, flat)];
+    const start = filledShape({ graph, drawnCount: n, ends: [donor] }, full, [places]);
+    const kept = await editedShape(run, {
+      tools, settle: input.settle === true, molecule, shape, before, changed, reading, start, onStart: input.onStart,
+      ended: after => rowsEndedAt(graph, after, donor, n), cisRings: false
+    });
+    if ("status" in kept) return kept;
+    return { status: "set", molecule: changed, order: "dative", ...kept, declared, ...(mirrored ? { mirrored } : {}) };
+  });
+}
+
+/**
+ * The start of a dative bond made ordinary: the donor gives up the hydrogen nearest the metal where the app's count
+ * takes one (`left`: the count after), all else stays.
+ */
+function plainedShape({ graph, drawnCount: n, full }: OrderShapeInput, donor: number, metal: number, left: number): OrderStart {
+  const own = graph.neighbors[donor]!.filter(i => i >= n);
+  const gone = own.length > left ? [own.reduce((best, h) => dist(full, h, metal) < dist(full, best, metal) ? h : best) - n] : [];
+  return assembled({ graph, drawnCount: n, ends: [donor] }, full, new Map(), gone, []);
+}
+
 /** Changes the order of one bond of the model; see the head of this file. */
 export async function setBondOrder(input: SetBondOrderInput): Promise<SetBondOrderResult> {
+  if (input.order === "dative") return dativeBond(input);
   const { molecule, shape, bondId, tools } = input;
+  const asked = input.order;
   return timedEdit<Extract<SetBondOrderResult, { status: "set" }>>(input, async run => {
     const open = openBond(molecule, shape, bondId);
     if ("status" in open) return open;
-    const plan = plannedOrder(molecule, shape, open, input.order);
+    const plan = plannedOrder(molecule, shape, open, asked);
     if ("status" in plan) return plan;
     const { order } = plan;
     const { engine: before, a, b, left, right } = open;
@@ -226,7 +336,10 @@ export async function setBondOrder(input: SetBondOrderInput): Promise<SetBondOrd
     run.shapeTime();
     const lines = linesOf(order) - linesOf(open.from);
     const shaped: OrderShapeInput = { graph: before.graph, drawnCount: molecule.atoms.length, full: whole(shape), a, b, order, left, right };
-    const start = lines > 0 ? raisedShape(shaped, lines, side) : await lowered(shaped, changed, -lines, run, tools);
+    const metal = metalAt(before, a) ? a : b;
+    const donor = metal === a ? b : a;
+    const start = open.from === "dative" ? plainedShape(shaped, donor, metal, drawnHydrogenCounts(changed)[donor] ?? 0)
+      : lines > 0 ? raisedShape(shaped, lines, side) : await lowered(shaped, changed, -lines, run, tools);
     let unturned: Float64Array | undefined;
     const kept = await editedShape(run, {
       tools, settle: input.settle === true, molecule, shape, before, changed, reading, start, onStart: input.onStart,

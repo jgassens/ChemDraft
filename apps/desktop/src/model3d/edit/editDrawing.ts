@@ -6,9 +6,10 @@
  */
 import type { ChemDraftDocument, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import {
-  applyNativeMoleculeBondOrderValueTarget, commitNativeAtomLabelTarget, createPhase4Document, nativeBondOrderTargetRefusal,
+  applyNativeBondDativeTarget, applyNativeMoleculeBondOrderValueTarget, commitNativeAtomLabelTarget, createPhase4Document, nativeBondOrderTargetRefusal,
   type NativeBondOrderTarget, type NativeMoleculeDeleteTarget
 } from "../../documentWorkflow";
+import { chargeText } from "../zinc";
 import { checkedEdit, withoutMark, type DeclaredChange } from "./declaredChange";
 import { drawingChange, NEW_SIDE_UNSEEN, type DrawingStereo } from "./drawingStereo";
 import { refused, type EditShape, type Refusal } from "./editEngine";
@@ -51,11 +52,29 @@ export function drawnOrder(molecule: MoleculeObject, bondId: string, order: Bond
   return done;
 }
 
-/** The drawing with `atomId` made `element`, by the function the flat drawing's own keys call; undefined where that makes something else of it. */
-export function drawnElement(molecule: MoleculeObject, atomId: string, element: string): MoleculeObject | undefined {
+/**
+ * The drawing with `atomId` made `element`, by the function the flat drawing's own keys call; undefined where that makes
+ * something else of it. `typed`: as its label box types it, which puts a monovalent element in a ring carbon's place; still
+ * an ordinary atom, never a typed label. `charge`: the atom's charge after it, written after the symbol as the label box
+ * reads a typed charge ("Zn2+"); its own charge when left out, as a key leaves it.
+ */
+export function drawnElement(molecule: MoleculeObject, atomId: string, element: string, { typed = false, charge }: { typed?: boolean; charge?: number } = {}): MoleculeObject | undefined {
   const target: NativeMoleculeDeleteTarget = { kind: "atom", atomId, distanceToPointer: 0, objectId: molecule.id };
-  const done = moleculeIn(commitNativeAtomLabelTarget(ownPage(molecule), target, element).document, molecule.id);
-  return done?.atoms.length === molecule.atoms.length && done.atoms.some(atom => atom.id === atomId && atom.element === element) ? done : undefined;
+  const atom = molecule.atoms.find(each => each.id === atomId);
+  // No charge typed: a label without one keeps the atom's, so a charge that goes is taken off first.
+  const from = charge === 0 && atom?.formalCharge ? { ...molecule, atoms: molecule.atoms.map(each => each === atom ? { ...each, formalCharge: 0 } : each) } : molecule;
+  const label = charge === undefined || charge === 0 ? element : `${element}${chargeText(charge)}`;
+  const done = moleculeIn(commitNativeAtomLabelTarget(ownPage(from), target, label, typed ? { replaceElement: true } : {}).document, molecule.id);
+  const made = done?.atoms.find(each => each.id === atomId);
+  return done?.atoms.length === molecule.atoms.length && made?.element === element && made.formalCharge === (charge ?? atom?.formalCharge) && !made.labelLiteral ? done : undefined;
+}
+
+/** The drawing with the bond made a dative arrow from `donorAtomId`, by the flat drawing's Dative tool; undefined where it makes something else. */
+export function drawnDative(molecule: MoleculeObject, bondId: string, donorAtomId: string): MoleculeObject | undefined {
+  const target = { kind: "bond", bondId, distanceToPointer: 0, objectId: molecule.id } as unknown as NativeBondOrderTarget;
+  const done = moleculeIn(applyNativeBondDativeTarget(ownPage(molecule), target, donorAtomId), molecule.id);
+  const bond = done?.bonds.find(each => each.id === bondId);
+  return bond?.display?.dativeArrow === true && bond.fromAtomId === donorAtomId ? done : undefined;
 }
 
 /** One change of a drawing: a bond's new order, or an atom's new element. */

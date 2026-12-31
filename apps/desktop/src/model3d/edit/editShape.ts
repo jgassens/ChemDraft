@@ -155,7 +155,7 @@ export async function editedShape(run: TimedEdit, input: ShapeEdit): Promise<Edi
 
   run.taken = true;
   const already = bondThroughRing(before.graph, opening) !== undefined;
-  const zinc = (full: Float64Array) => zincChange(after.graph, full, opening, n);
+  const zinc = (full: Float64Array) => zincChange(after.graph, full, opening, n, before.graph);
   const threaded = (full: Float64Array) => (zinc(full) ?? (already ? undefined : bondThroughRing(after.graph, full))) !== undefined;
   const shown = await settleAndKeep({
     tools, after, plain, time: run.time, settle: input.settle, timer,

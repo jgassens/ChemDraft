@@ -2,7 +2,7 @@
 // the one reading of a drawing without its dative bonds to zinc.
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it, vi } from "vitest";
-import { twoZincCore, zincChlorideWithPyridines, zincWithFourWaters, ZincDrawing } from "../zincTestKit";
+import { twoZincCore, zincChlorideWithPyridines, zincWith, zincWithFourWaters, ZincDrawing } from "../zincTestKit";
 import { withoutZincDativeBonds } from "../zinc";
 import { ringPartnerRefusal } from "./closeRing";
 import { engineMolecule, type EditShape } from "./editEngine";
@@ -10,12 +10,12 @@ import { transRing } from "./editInput";
 import { coneShape, drawn } from "./editTestKit";
 import { bondClickWords, editStatus } from "./editWords";
 import { angleFloor, editGraph, soundShape, withoutDativeToZinc, type EditGraph, type Vec3 } from "./geometry";
-import { editedAtomRefusal } from "./growCarbon";
+import { sketchGrowth } from "./growCarbon";
 import { ledgerChange, sides } from "./ledger";
 import { nextBondOrder } from "./setBondOrder";
 import { bondSided, classedGraph } from "./setBondOrderGroups";
 import { ringBent, ringTwisted } from "./setBondOrderShape";
-import { ZINC_CHANGED, zincAtomRefusal, zincChange } from "./zincEdit";
+import { NO_LONE_PAIR, ZINC_CHANGED, zincAtomRefusal, zincChange, zincEditProblem } from "./zincEdit";
 import { zincDiamine, zincImine, zincWithWedge } from "./zincEditKit";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -76,7 +76,7 @@ describe("a sound shape with zinc", () => {
 describe("the zinc is kept", () => {
   const four = around(["O", "N", "Cl", "O"], [2, 2.1, 2.25, 2], CORNERS, [["C", [0, 0, 4]]]);
   const moved = (shape: readonly number[], i: number, place: Vec3) => { const out = [...shape]; out.splice(3 * i, 3, ...place); return out; };
-  const change = (graph: EditGraph, after: readonly number[], before: readonly number[]) => zincChange(graph, after, before, before.length / 3);
+  const change = (graph: EditGraph, after: readonly number[], before: readonly number[]) => zincChange(graph, after, before, before.length / 3, graph);
 
   it("finds nothing changed where nothing did", () => {
     expect(change(four.graph, four.shape, four.shape)).toBeUndefined();
@@ -92,7 +92,7 @@ describe("the zinc is kept", () => {
 
   it("sees a new atom, one there was none of before, as near as a partner", () => {
     const { graph, shape } = around(["O", "N", "Cl", "O"], [2, 2.1, 2.25, 2], CORNERS, [["C", [0, 0, 2.4]]]);
-    expect(zincChange(graph, shape, shape.slice(0, 15), 5)).toBe(ZINC_CHANGED);
+    expect(zincChange(graph, shape, shape.slice(0, 15), 5, graph)).toBe(ZINC_CHANGED);
   });
 
   it("lets what was out of range before the edit stay as it was, and go no further", () => {
@@ -120,7 +120,7 @@ describe("the zinc is kept", () => {
     const graph = editGraph(["C", "C"], [{ a: 0, b: 1, order: "single" }]);
     expect(Object.keys(graph)).toEqual(["elements", "bonds", "neighbors"]);
     expect(withoutDativeToZinc(graph)).toBe(graph);
-    expect(zincChange(graph, [NaN], [], 0)).toBeUndefined();
+    expect(zincChange(graph, [NaN], [], 0, graph)).toBeUndefined();
   });
 
   it("holds the groups of a four-bonded donor nitrogen in the ledger, and no side of a flat one or of the zinc", () => {
@@ -175,18 +175,17 @@ describe("what is refused at the zinc, and said beforehand", () => {
   /** A drawing flat in the plane, with the hydrogens it states in cones (which know no coordination bond). */
   const flat = (molecule: MoleculeObject): Promise<EditShape> =>
     coneShape(withoutZincDativeBonds(molecule), molecule.atoms.flatMap(atom => [atom.x / 20, -atom.y / 20, 0]));
-  const at = (molecule: MoleculeObject, i: number) => editedAtomRefusal(molecule, engineMolecule(molecule, []), i);
 
-  it("adds no carbon to the zinc or to an atom bound to it, whatever else that atom has, and says so in plain words", () => {
-    const words = (molecule: MoleculeObject, i: number) => editStatus("grow", at(molecule, i)!, { atom: `${molecule.atoms[i]!.element}${i + 1}` });
+  it("asks the zinc rules, of the drawing with the new carbon, what the zinc and its partners may hold", () => {
+    const grown = (molecule: MoleculeObject, i: number) => zincEditProblem(molecule, sketchGrowth(molecule, molecule.atoms[i]!.id, "C").molecule);
     const two = twoZincCore();
-    const zinc = two.atoms.findIndex(atom => atom.element === "Zn");
-    expect(words(two, zinc)).toBe("Can't add a carbon: this atom is the zinc.");
-    // The charged phenolate oxygen, a pyridine's nitrogen, a plain and a typed ammonia; and zinc chloride's ordinary Cl.
-    const partners = two.atoms.flatMap((atom, i) => ["O", "N", "NH3"].includes(atom.element) ? [i] : []);
-    expect(partners).toHaveLength(7);
-    for (const i of partners) expect(words(two, i)).toBe("Can't add a carbon: this atom holds the zinc.");
-    expect(words(zincChlorideWithPyridines(), 1)).toBe("Can't add a carbon: this atom holds the zinc.");
+    expect(grown(two, two.atoms.findIndex(atom => atom.element === "Zn"))).toBe("zinc bound to C isn't supported yet");
+    // A pyridine's nitrogen has no lone pair left for a carbon; a plain ammonia's becomes a methylamine's.
+    expect(grown(two, 9)).toBe("N10 has no lone pair to give");
+    expect(grown(two, 15)).toBeUndefined();
+    // A zinc being built may hold a carbon.
+    const waters = zincWith("O", 2);
+    expect(grown(waters, waters.atoms.findIndex(atom => atom.element === "Zn"))).toBeUndefined();
   });
 
   it("knows the zinc and its partners from the drawing, and no other atom", () => {
@@ -200,31 +199,31 @@ describe("what is refused at the zinc, and said beforehand", () => {
     expect(plain.atoms.map(atom => zincAtomRefusal(plain, atom.id))).toEqual([undefined, undefined]);
   });
 
-  it("closes no ring onto the zinc or an atom bound to it", async () => {
+  it("closes a ring at the zinc as the zinc rules allow it", async () => {
     const molecule = zincDiamine();
     const shape = await flat(molecule);
-    const refusal = (a: number, b: number) => {
-      const reason = ringPartnerRefusal(molecule, shape, molecule.atoms[a]!.id, molecule.atoms[b]!.id);
-      return reason && editStatus("close", reason, { atom: `${molecule.atoms[a]!.element}${a + 1}`, other: `${molecule.atoms[b]!.element}${b + 1}` });
-    };
-    expect(refusal(2, 0)).toBe("Can't close the ring: that atom is the zinc.");
-    expect(refusal(2, 4)).toBe("Can't close the ring: that atom holds the zinc.");
-    expect(refusal(5, 2)).toBe("Can't close the ring: this atom holds the zinc.");
+    const refusal = (a: number, b: number, dative = false) => ringPartnerRefusal(molecule, shape, molecule.atoms[a]!.id, molecule.atoms[b]!.id, dative);
+    expect(refusal(2, 0)).toBe("N2 and C3 are bonded to each other and both to Zn1, which isn't supported yet");
+    expect(refusal(0, 2, true)).toBe(NO_LONE_PAIR);
+    expect(refusal(5, 1)).toBe("O6 and N2 are bonded to each other and both to Zn1, which isn't supported yet");
+    // Away from the zinc, between atoms that hold it: as anywhere.
+    expect(refusal(2, 4)).toBeUndefined();
   });
 
-  it("changes no dative bond, no bond to the zinc and none at an atom that holds it, and says so on the hover", async () => {
+  it("makes a dative bond single where its donor has a hydrogen to give, and raises a bond at an atom that holds the zinc", async () => {
     const said = async (molecule: MoleculeObject) => {
       const shape = await flat(molecule);
       const out: Record<string, string[]> = {};
       for (const bond of molecule.bonds) (out[bondClickWords(nextBondOrder(molecule, shape, bond.id))] ??= []).push(bond.id);
       return out;
     };
-    const diamine = await said(zincDiamine());
-    expect(diamine["Can't raise this bond: a dative bond can't change its order in 3D."]).toHaveLength(4);
-    expect(diamine["Can't raise this bond: one of its atoms holds the zinc."]).toEqual(["b1", "b3"]);
-    expect(diamine["Click for a double bond (cis, as the model shows it)."]).toEqual(["b2"]);
+    expect(await said(zincDiamine())).toEqual({
+      "Click for a double bond (cis, as the model shows it).": ["b1", "b2", "b3"],
+      "Click for a single bond.": ["b4", "b5", "b6", "b7"]
+    });
     const chloride = await said(zincChlorideWithPyridines());
-    expect(chloride["Can't raise this bond: a bond to the zinc can't change its order."]).toEqual(["b1", "b2"]);
+    // The two Zn–Cl bonds, and the pyridines' ring bonds at their nitrogens, which have no hydrogen.
+    expect(chloride["Can't raise this bond: an atom already has all its bonds."]).toEqual(["b1", "b2", "b8", "b9", "b15", "b16"]);
   });
 
   it("announces trans where only the zinc closes a ring of nine, which no ring of nine atoms could have", async () => {

@@ -5,29 +5,36 @@
  * chemistry refuses, and only before the engine starts; after that the bond is taken and the engine makes room as it can.
  * Every atom whose bonding is unchanged keeps its start coordinates exactly, hydrogens included; the new atom's hydrogens
  * are RDKit's, as every other added hydrogen.
+ *
+ * A zinc gives no hydrogen for a new partner: the partner stands in the freest place at it (`zincPlace`). The Dative Bond
+ * tool on a donor puts a new zinc there (`dative`), held by an arrow from the donor, which keeps its hydrogens: the zinc
+ * stands where the donor's lone pair points. What a zinc may hold is asked of the zinc rules, of the drawing after it.
  */
-import { nativeDrawingStyleFromObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
+import { isMetalSymbol, nativeDrawingStyleFromObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
+import { nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
 import { assertDrawnHydrogenCounts, atomPullStandIns, drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { bounded, DeadlinePassed } from "../../atomPull/engineLink";
 import {
   createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, previewNativeMoleculeBondGrowth, type NativeMoleculeDeleteTarget, type PagePoint
 } from "../../documentWorkflow";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
+import { hasZinc, MODELED_METALS } from "../zinc";
 import { drawingChange, NEW_SIDE_UNSEEN } from "./drawingStereo";
-import { drawnElement } from "./editDrawing";
+import { drawnDative, drawnElement } from "./editDrawing";
 import { newAxis, openingEngine } from "./editInput";
-import { checkedEdit } from "./declaredChange";
+import { checkedEdit, type DeclaredChange } from "./declaredChange";
 import { equalGroupsExchanged } from "./exchange";
 import {
-  budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, refused, split, stereoChange, whole, workerHydrogens,
+  budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, messageOf, refused, split, stereoChange, whole, workerHydrogens,
   type Budget, type EditShape, type EditTools, type EngineMolecule, type Refusal
 } from "./editEngine";
 import {
-  add, at, bondLength, bondsAway, bondsAwayWithin, bondThroughRing, cross, dihedral, dist, hydrogenLength, ringThrough, soundShape, sub, turnableBonds, turnSearch,
+  add, at, bondsAway, bondsAwayWithin, bondThroughRing, cross, dihedral, dist, editBondLength, hydrogenLength, ringThrough, soundShape, sub, turnableBonds, turnSearch,
   unit, VDW, withoutDativeToZinc, type EditGraph, type TurnableBond, type Vec3
 } from "./geometry";
-import { withNewPartIds } from "./newPartIds";
-import { zincAtomRefusal, zincChange } from "./zincEdit";
+import { newPartIds, withNewPartIds } from "./newPartIds";
+import { modelElementRefusal } from "./typedAtom";
+import { lonePairDirection, NO_LONE_PAIR, zincChange, zincEditProblem, zincPlace } from "./zincEdit";
 
 /** Milliseconds: the flat place, the 3D place with hydrogens, the start's checks, the engine's acceptance, the settle and its checks. */
 export interface EditTimes { flat?: number; shape?: number; checks?: number; engineOpen?: number; settle?: number; settledChecks?: number }
@@ -38,6 +45,10 @@ export interface GrowCarbonInput {
   atomId: string;
   /** The new atom's element, as an element key names it; a carbon when left out. */
   element?: string;
+  /** The new atom's charge (a typed "O-"); none when left out, but for the zinc of `dative`: 2. */
+  charge?: number;
+  /** The new atom is `element`, a metal the model holds, held by a dative bond from the clicked atom; no hydrogen goes. */
+  dative?: true;
   /** The open place: one of the atom's added hydrogens, by its index in `shape`; `defaultGrowPlace` by default. */
   place?: number;
   tools: EditTools;
@@ -76,26 +87,77 @@ export type GrowCarbonResult =
     settled?: EditShape;
     /** The drawing grown from, when not the input's: two equal groups exchanged in their flat places (`exchange.ts`). */
     from?: MoleculeObject;
+    /** What changed, for the final check (`declaredChange`), against `from` or the input's drawing. */
+    declared: DeclaredChange;
   }
   | Refusal;
 
+/** A label typed in the flat drawing that is more than one element, with or without a charge ("NH3", "OMe"). */
+export const typedLabel = (atom: MoleculeObject["atoms"][number]) => atom.labelAsGroup === true ||
+  (atom.labelLiteral === true && nativeElementFromAtomLabel(atom.element.trim()) !== atom.element.trim());
+
 /**
  * Why an atom can't be edited in this try-out, or undefined. Full stereo, charges and labels come later. `keepsCharge`: the
- * edit is an element key's, which leaves a charge as it is, so that a charge is no reason.
+ * edit leaves a charge as it is (an element key's, a zinc's new partner, a dative bond), so that a charge is no reason;
+ * `dative`: the edit is a dative bond to the zinc, so that a stated mark on the double bond of an imine is no reason.
  */
-export function editedAtomRefusal(molecule: MoleculeObject, engine: EngineMolecule, index: number, keepsCharge = false): string | undefined {
+export function editedAtomRefusal(molecule: MoleculeObject, engine: EngineMolecule, index: number, keepsCharge = false, dative = false): string | undefined {
   const atom = molecule.atoms[index]!;
   const name = `${atom.element}${index + 1}`;
   if (molecule.rotation) return "a tilted drawing can't be edited in 3D yet";
-  const zinc = zincAtomRefusal(molecule, atom.id);
-  if (zinc) return zinc;
-  if (engine.standIns.includes(index) || atom.labelLiteral || atom.labelAsGroup) return `${name} is a typed label`;
+  if (engine.standIns.includes(index) || typedLabel(atom)) return `${name} is a typed label`;
   if (atom.formalCharge && !keepsCharge) return `${name} has a charge`;
   if (atom.hydrogenCount !== undefined) return `${name} has a stated hydrogen count`;
   const own = molecule.bonds.filter(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
   if (own.some(bond => ["wedge", "hashed", "wavy"].includes(bond.display?.bondStyle ?? ""))) return `${name} carries a wedge or hashed bond`;
-  if (own.some(bond => bond.stereo)) return `${name} carries a stated stereo mark`;
+  // A dative bond to the zinc leaves the drawing its stereo is read from (`withoutZincDativeBonds`) as it was.
+  if (!dative && own.some(bond => bond.stereo)) return `${name} carries a stated stereo mark`;
   return undefined;
+}
+
+/**
+ * The drawing with one new atom of `element` on `atomId`, at its place, without asking the flat drawing where: enough for
+ * the checks of what the change means. `dative`: held by an arrow from `atomId`.
+ */
+export function sketchGrowth(molecule: MoleculeObject, atomId: string, element: string, charge = 0, dative = false): { molecule: MoleculeObject; newAtomId: string } {
+  const [[id], [bond]] = [newPartIds(molecule, "atom", 1), newPartIds(molecule, "bond", 1)];
+  const from = molecule.atoms.find(atom => atom.id === atomId)!;
+  return {
+    newAtomId: id!,
+    molecule: {
+      ...molecule, atoms: [...molecule.atoms, { id: id!, element, x: from.x, y: from.y, formalCharge: charge }],
+      bonds: [...molecule.bonds, { id: bond!, fromAtomId: from.id, toAtomId: id!, order: "single", ...(dative ? { display: { bondStyle: "dashed", dativeArrow: true } } : {}) }]
+    }
+  };
+}
+
+/** What a growth declares: the new atom, its bond, and what of the new atom is not a plain carbon on an ordinary bond. */
+export function grownDeclared(atomId: string, newAtomId: string, element = "C", charge = 0, dative = false): DeclaredChange {
+  return {
+    addedCarbons: [newAtomId], addedBonds: [[atomId, newAtomId]], ...(element === "C" ? {} : { addedElement: element }),
+    ...(charge ? { addedCharge: charge } : {}), ...(dative ? { addedDative: true as const } : {})
+  };
+}
+
+/**
+ * Why the atom can't hold a new zinc by a dative bond, or undefined: from the drawing alone, so that a hover can ask it.
+ * A carbon has no lone pair, a metal gives none, and the rest is the zinc rules' to say, of the drawing with the zinc.
+ */
+export function dativeGrowthRefusal(molecule: MoleculeObject, shape: EditShape, atomId: string): string | undefined {
+  try {
+    const engine = openingEngine(molecule, shape, true);
+    const index = molecule.atoms.findIndex(atom => atom.id === atomId);
+    if (index < 0) return "the atom is not in this molecule";
+    const element = engine.graph.elements[index]!;
+    if (element === "C") return NO_LONE_PAIR;
+    if (isMetalSymbol(element)) return `${molecule.atoms[index]!.element}${index + 1} is a metal: it takes dative bonds and gives none`;
+    const limit = editedAtomRefusal(molecule, engine, index, true, true);
+    if (limit) return limit;
+    const { molecule: grown, newAtomId } = sketchGrowth(molecule, atomId, MODELED_METALS[0]!, 2, true);
+    return zincEditProblem(molecule, grown) ?? checkedEdit(molecule, grown, grownDeclared(atomId, newAtomId, MODELED_METALS[0], 2, true));
+  } catch (error) {
+    return messageOf(error);
+  }
 }
 
 /**
@@ -143,7 +205,7 @@ export const NO_ROOM_ON_PAGE = "the page has no room left for the drawing";
  * shorter place that lies on a bond is still tried.
  * The wait for a moved-back place counts only the search's own time, not the caller's between two places.
  */
-export function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page, element = "C"): Generator<FlatGrowth, { reason: string }> {
+export function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Page, element = "C", kind: { charge?: number; dative?: boolean } = {}): Generator<FlatGrowth, { reason: string }> {
   // A new atom never makes a drawing smaller, nor brings it back onto the page: nothing to look for, or nothing to wait for.
   if (page && (molecule.width > page.width || molecule.height > page.height)) return { reason: NO_ROOM_ON_PAGE };
   const past = page !== undefined && pastPage(molecule, page);
@@ -170,8 +232,11 @@ export function* flatChoices(molecule: MoleculeObject, atomId: string, page?: Pa
     const added = carbon?.atoms.filter(a => !molecule.atoms.some(old => old.id === a.id)) ?? [];
     if (done.refusal || !carbon || added.length !== 1) return undefined;
     const newAtomId = added[0]!.id;
-    const grown = element === "C" ? carbon : drawnElement(carbon, newAtomId, element);
-    return grown && { molecule: grown, newAtomId };
+    const plain = element === "C" && kind.charge === undefined ? carbon : drawnElement(carbon, newAtomId, element, kind.charge === undefined ? {} : { charge: kind.charge });
+    // The Dative tool's arrow, drawn on the new bond from the clicked atom.
+    const bondId = carbon.bonds.find(bond => !molecule.bonds.some(old => old.id === bond.id))?.id;
+    const grown = plain && kind.dative ? bondId && drawnDative(plain, bondId, atomId) : plain;
+    return grown ? { molecule: grown, newAtomId } : undefined;
   };
   // The same direction from the drawing's own list and from the round one is one direction.
   const key = (d: PagePoint) => Math.round(Math.atan2(d.y, d.x) * 1e4);
@@ -336,20 +401,32 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
     const index = molecule.atoms.findIndex(atom => atom.id === atomId);
     if (index < 0) return refused("the atom is not in this molecule");
     const original = await drawingCheck(tools, molecule, time, shape);
-    const limit = editedAtomRefusal(molecule, before, index, input.element !== undefined);
+    const dative = input.dative === true;
+    const onZinc = before.graph.elements[index] === "Zn";
+    const charge = input.charge ?? (dative ? 2 : undefined);
+    const limit = dative ? (MODELED_METALS.includes(element) ? dativeGrowthRefusal(molecule, shape, atomId) : "only a metal can take a dative bond")
+      : modelElementRefusal(element) ?? editedAtomRefusal(molecule, before, index, input.element !== undefined || onZinc) ??
+      // What a zinc may hold, of the drawing after: asked only where there is or comes a zinc.
+      (hasZinc(molecule) || element === "Zn" ? zincEditProblem(molecule, sketchGrowth(molecule, atomId, element, charge).molecule) : undefined);
     if (limit) return refused(limit);
     const name = `${molecule.atoms[index]!.element}${index + 1}`;
-    const place = input.place ?? defaultGrowPlace(molecule, shape, atomId);
-    if (place === undefined) return refused(`${name} already has all its bonds`);
-    if (shape.hydrogenParents[place] !== index) return refused(`the hydrogen clicked is not on ${name}`);
+    // A zinc gives no hydrogen for a partner, nor a donor for a dative bond.
+    const free = dative || onZinc;
+    const place = free ? undefined : input.place ?? defaultGrowPlace(molecule, shape, atomId);
+    if (!free && place === undefined) return refused(`${name} already has all its bonds`);
+    if (place !== undefined && shape.hydrogenParents[place] !== index) return refused(`the hydrogen clicked is not on ${name}`);
     const n = molecule.atoms.length;
     const from = at(shape.drawn, index);
-    const length = bondLength(before.graph.elements[index]!, element, "single");
+    const length = editBondLength(before.graph.elements[index]!, element, "single");
     if (length === undefined) return refused(`${name} has no normal bond length to ${element === "C" ? "carbon" : element}`);
-    // The new atom goes where the hydrogen clicked points: on a CH2 the two hydrogens are two stereoisomers.
+    // The new atom goes where the hydrogen clicked points: on a CH2 the two hydrogens are two stereoisomers. A zinc's new
+    // partner goes to its freest place, a donor's zinc where its lone pair points.
+    const opened = whole(shape);
+    const direction = place !== undefined ? unit(sub(at(shape.hydrogens, place), from))
+      : dative ? lonePairDirection(opened, index, before.graph.neighbors[index]!) : zincPlace(opened, index, before.graph.neighbors[index]!);
     const drawn = new Float64Array(3 * n + 3);
     drawn.set(shape.drawn);
-    drawn.set(add(from, unit(sub(at(shape.hydrogens, place), from)), length), 3 * n);
+    drawn.set(add(from, direction, length), 3 * n);
     let reason: string | undefined;
     // A place the model did not match: a truer reason than a new double bond's side the drawing would not show.
     let mismatch: string | undefined;
@@ -370,7 +447,7 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
       return !lone(a) && !lone(b) && (ring === 0 || ring >= 8);
     });
     let grownDoubles: { could: ReadonlySet<string>; can: ReadonlySet<string> } | undefined;
-    const choices = flatChoices(molecule, atomId, input.page, element);
+    const choices = flatChoices(molecule, atomId, input.page, element, { ...(charge === undefined ? {} : { charge }), dative });
     let next = choices.next();
     // Every place the drawing offers, until one keeps the drawing's meaning and matches the model.
     while (!choice) {
@@ -381,9 +458,7 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
         return { ...refused(why), ...(exchanged ? { exchanged } : {}) };
       }
       const { molecule: grown, newAtomId } = next.value;
-      const wrong = checkedEdit(molecule, grown, {
-        addedCarbons: [newAtomId], addedBonds: [[atomId, newAtomId]], ...(element === "C" ? {} : { addedElement: element })
-      }) ??
+      const wrong = checkedEdit(molecule, grown, grownDeclared(atomId, newAtomId, element, charge, dative)) ??
         (grown.atoms[n]?.id !== newAtomId ? "the drawing reordered its atoms" : undefined);
       if (wrong) {
         reason = wrong;
@@ -443,7 +518,7 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
       ...full.slice(0, 3 * n),
       ...shape.hydrogenParents.flatMap((_, h) => h === place ? at(full, n) : at(full, n + 1 + kept.indexOf(h)))
     ]);
-    const opening = whole(shape);
+    const opening = opened;
     const plain = whole(start);
     const sides = (full: Float64Array) => stereoChange(before, opening, asBefore(full));
     const startProblem = sides(plain);
@@ -452,7 +527,7 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
 
     // The gate is passed: the bond is taken. Chemistry is checked on every shape kept; room and strain are not.
     taken = true;
-    const zinc = (full: Float64Array) => zincChange(after.graph, full, opening, n);
+    const zinc = (full: Float64Array) => zincChange(after.graph, full, opening, n, before.graph);
     const right = (full: Float64Array) => usableShape(after.graph, full) &&
       !(strict(full.slice(0, drawn.length)) ?? sides(full) ?? zinc(full) ?? bondThroughRing(after.graph, full));
     const methylAtoms = new Set([n, ...parents.flatMap((parent, h) => parent === n ? [n + 1 + h] : [])]);
@@ -469,7 +544,7 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
     if (changed) return refused(changed);
     return {
       status: "grown", molecule: grown, shape: split(kept3.shown ?? plain, n + 1, parents), newAtomId, resting: kept3.resting,
-      settleOn: kept3.clean && !kept3.resting, times,
+      settleOn: kept3.clean && !kept3.resting, times, declared: grownDeclared(atomId, newAtomId, element, charge, dative),
       ...(kept3.note ? { note: kept3.note } : {}), ...(input.settle ? { settled: split(kept3.keep, n + 1, parents) } : {})
     };
   } catch (error) {

@@ -1,29 +1,33 @@
-import { isDativeBond, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { isDativeBond, isMetalSymbol, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { doubleBondRuns } from "./ledger";
 import { bondSided, classedGraph, surelyCenter } from "./setBondOrderGroups";
 
 /** What an edit means to change, and nothing else. */
 export interface DeclaredChange {
-  /** New atoms: plain, neutral carbons, or atoms of `addedElement`. */
+  /** New atoms: plain, neutral carbons, or atoms of `addedElement` with `addedCharge`. */
   addedCarbons: readonly string[];
   addedElement?: string;
+  addedCharge?: number;
   /** New plain single bonds, by atom id, either way round. */
   addedBonds: readonly (readonly [string, string])[];
+  /** The new bonds are dative arrows instead, each from the first atom of its pair (the donor) to the second (the metal). */
+  addedDative?: true;
   /**
    * One bond's new order (`setBondOrder`): `either` when its side is stated as unknown, and the other bonds whose wedge,
    * hashed or wavy mark goes: at its ends, or (wedge and hashed only) on an atom that was not surely a center, where
    * RDKit found it says other than the model shows (`orderDrawing`). `opened`: other double bonds, without a side
    * until now, that are stated as unknown too, because the model shows none for them: only a bond whose side can be there
-   * only since the change, which is read from the two molecules here.
+   * only since the change, which is read from the two molecules here. `dative`: an ordinary single bond becomes an arrow
+   * from its donor to its metal, as the flat drawing's Dative tool draws it; "single" makes a dative bond ordinary again.
    */
-  changedBond?: { id: string; order: "single" | "double" | "triple"; either: boolean; marksGone: readonly string[]; opened?: readonly string[] };
+  changedBond?: { id: string; order: "single" | "double" | "triple" | "dative"; either: boolean; marksGone: readonly string[]; opened?: readonly string[] };
   /**
-   * One atom's new element (`changeElement`), its charge kept: its hydrogens are the new element's. `marksGone`: the wedge and
-   * hashed bonds whose mark goes, each on an atom that has become a center, where it says other than the model shows. `opened`:
-   * as for a changed bond.
+   * One atom's new element (`changeElement`), its charge kept, or `charge` where one was typed: its hydrogens are the new
+   * element's. The same element with another charge is a change too. `marksGone`: the wedge and hashed bonds whose mark goes,
+   * each on an atom that has become a center, where it says other than the model shows. `opened`: as for a changed bond.
    */
-  changedElement?: { id: string; element: string; marksGone: readonly string[]; opened?: readonly string[] };
+  changedElement?: { id: string; element: string; charge?: number; marksGone: readonly string[]; opened?: readonly string[] };
 }
 
 /** Fields the app derives again with every edit: bounds, the stored chemical text and its summary. */
@@ -37,13 +41,17 @@ export const stable = (value: unknown): string => Array.isArray(value) ? `[${val
 const same = (a: unknown, b: unknown) => stable(a) === stable(b);
 
 const LINES: Record<string, number> = { single: 1, double: 2, triple: 3 };
+/** The lines a bond counts for its ends' hydrogens: none for a dative one. */
+const linesOf = (bond: Pick<MoleculeBond, "order" | "display">) => isDativeBond(bond as MoleculeBond) ? 0 : LINES[bond.order]!;
+const DATIVE_DISPLAY = { bondStyle: "dashed", dativeArrow: true };
 const MARKS = ["wedge", "hashed", "wavy"];
 
 /**
  * Why `after` differs from `before` by more than `declared`, or undefined. Every field of every old atom and bond must
  * be as it was (element, charge, isotope, radicals, stated hydrogens, wedges, place on the page...), and the
- * hydrogens each atom has must drop by exactly one per new bond at it, and by one per line a changed bond gains there;
- * only an atom that becomes another element has its own number of them, as the app counts it.
+ * hydrogens each atom has must drop by exactly one per new ordinary bond at it, and by one per line a changed bond gains
+ * there (a dative bond has none: its donor gets one back); only an atom that becomes another element has its own number
+ * of them, as the app counts it, and a metal has none, whatever its bonds.
  */
 export function declaredChange(before: MoleculeObject, after: MoleculeObject, declared: DeclaredChange): string | undefined {
   for (const molecule of [before, after]) {
@@ -60,12 +68,12 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
     const now = afterAtoms.get(atom.id);
     if (!now) return `${atom.element} ${atom.id} is gone`;
     const element = declared.changedElement;
-    const problem = element?.id === atom.id ? elementChange(atom, now, element.element) : same(atom, now) ? undefined : "";
+    const problem = element?.id === atom.id ? elementChange(atom, now, element.element, element.charge) : same(atom, now) ? undefined : "";
     if (problem !== undefined) return `${atom.element} ${atom.id} changed${problem && `: ${problem}`}`;
   }
   const added = after.atoms.filter(atom => !before.atoms.some(old => old.id === atom.id));
   if (added.length !== declared.addedCarbons.length || added.some(atom => !declared.addedCarbons.includes(atom.id))) return "other atoms were added";
-  if (added.some(({ id, x, y, ...rest }) => !same(rest, { element: declared.addedElement ?? "C", formalCharge: 0 }) || !Number.isFinite(x + y) || !id)) {
+  if (added.some(({ id, x, y, ...rest }) => !same(rest, { element: declared.addedElement ?? "C", formalCharge: declared.addedCharge ?? 0 }) || !Number.isFinite(x + y) || !id)) {
     return `a new atom is not a plain ${declared.addedElement ?? "carbon"}`;
   }
   const afterBonds = new Map(after.bonds.map(bond => [bond.id, bond]));
@@ -89,12 +97,18 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
   const newBonds = after.bonds.filter(bond => !before.bonds.some(old => old.id === bond.id));
   const declaredKeys = declared.addedBonds.map(ends => [...ends].sort().join("|")).sort();
   if (newBonds.map(bond => [bond.fromAtomId, bond.toAtomId].sort().join("|")).sort().join() !== declaredKeys.join()) return "other bonds were added";
-  if (newBonds.some(({ id, fromAtomId, toAtomId, ...rest }) => !same(rest, { order: "single" }) || !id || !fromAtomId || !toAtomId)) return "a new bond is not a plain single bond";
-  const gained = old ? LINES[changed!.order]! - LINES[old.order]! : 0;
+  if (declared.addedDative) {
+    const arrow = (bond: MoleculeBond) => declared.addedBonds.some(([donor, metal]) => bond.fromAtomId === donor && bond.toAtomId === metal);
+    if (newBonds.some(({ id, fromAtomId, toAtomId, ...rest }) => !same(rest, { order: "single", display: DATIVE_DISPLAY }) || !id || !arrow({ id, fromAtomId, toAtomId, ...rest }))) {
+      return "a new bond is not a dative arrow from its donor to its metal";
+    }
+  } else if (newBonds.some(({ id, fromAtomId, toAtomId, ...rest }) => !same(rest, { order: "single" }) || !id || !fromAtomId || !toAtomId)) return "a new bond is not a plain single bond";
+  const gained = old ? (changed!.order === "dative" ? 0 : LINES[changed!.order]!) - linesOf(old) : 0;
   const [was, now] = [drawnHydrogenCounts(before), drawnHydrogenCounts(after)];
   for (const [i, atom] of before.atoms.entries()) {
     const count = now[after.atoms.findIndex(a => a.id === atom.id)];
-    const lost = declared.addedBonds.flat().filter(id => id === atom.id).length + (ends.includes(atom.id) ? gained : 0);
+    const metal = isMetalSymbol(atom.element) && atom.id !== declared.changedElement?.id;
+    const lost = metal ? 0 : (declared.addedDative ? 0 : declared.addedBonds.flat().filter(id => id === atom.id).length) + (ends.includes(atom.id) ? gained : 0);
     if (was[i] === undefined || (atom.id === declared.changedElement?.id ? count === undefined : count !== was[i]! - lost)) return `the hydrogens on ${atom.element} ${atom.id} changed`;
   }
   return undefined;
@@ -107,13 +121,14 @@ export function checkedEdit(before: MoleculeObject, after: MoleculeObject, decla
 }
 
 /**
- * Why `now` is not the atom `old` as `element`, or undefined: every other field stays, but for what the app's element keys
- * set with it (a carbon's letter shows) or end (a dismissed warning about the old element).
+ * Why `now` is not the atom `old` as `element` with `charge` (its own when left out), or undefined: every other field
+ * stays, but for what the app's element keys set with it (a carbon's letter shows) or end (a dismissed warning about the
+ * old element, a typed label's mark).
  */
-function elementChange(old: MoleculeAtom, now: MoleculeAtom, element: string): string | undefined {
-  if (now.element !== element || old.element === element) return `it is ${now.element}, not a new ${element}`;
-  const { labelVisible: _letter, warningSuppressed: _dismissed, ...rest } = old;
-  return same({ ...rest, element, ...(element === "C" ? { labelVisible: true } : {}) }, now) ? undefined : "more than its element changed";
+function elementChange(old: MoleculeAtom, now: MoleculeAtom, element: string, charge = old.formalCharge): string | undefined {
+  if (now.element !== element || (old.element === element && old.formalCharge === charge)) return `it is ${now.element}, not a new ${element}`;
+  const { labelVisible: _letter, warningSuppressed: _dismissed, labelLiteral: _typed, ...rest } = old;
+  return same({ ...rest, element, formalCharge: charge, ...(element === "C" ? { labelVisible: true } : {}) }, now) ? undefined : "more than its element changed";
 }
 
 /**
@@ -123,7 +138,8 @@ function elementChange(old: MoleculeAtom, now: MoleculeAtom, element: string): s
  */
 function orderChange(old: MoleculeBond, now: MoleculeBond | undefined, declared: NonNullable<DeclaredChange["changedBond"]>): string | undefined {
   if (!now) return "it is gone";
-  if (!LINES[old.order] || isDativeBond(old)) return "it has no order that can change";
+  if (declared.order === "dative" || isDativeBond(old)) return dativeChange(old, now, declared.order);
+  if (!LINES[old.order]) return "it has no order that can change";
   if (now.order !== declared.order || now.order === old.order) return `its order is ${now.order}, not ${declared.order}`;
   if ((now.stereo === "either") !== declared.either) return declared.either ? "its side is not stated as unknown" : "its side is stated as unknown";
   const { display: was = {}, stereo: _was, order: _from, ...rest } = old;
@@ -137,6 +153,25 @@ function orderChange(old: MoleculeBond, now: MoleculeBond | undefined, declared:
     if (!allowed) return `its ${key} changed`;
   }
   return undefined;
+}
+
+/**
+ * Why `now` is not `old` made a dative arrow (`order` "dative") or a dative bond made an ordinary single one, or undefined:
+ * the same ends, either way round, and fields; of its look only the dashes and the arrow, and the side a stereo mark gave.
+ */
+function dativeChange(old: MoleculeBond, now: MoleculeBond, order: string): string | undefined {
+  const toDative = order === "dative";
+  if (old.order !== "single" || isDativeBond(old) === toDative || (!toDative && order !== "single")) return "it can't become that";
+  if (now.order !== "single" || isDativeBond(now) !== toDative || (toDative && now.display?.bondStyle !== "dashed")) return toDative ? "it is no dative arrow" : "it is still dative";
+  if ([old.fromAtomId, old.toAtomId].sort().join() !== [now.fromAtomId, now.toAtomId].sort().join()) return "its ends changed";
+  const look = ({ display }: MoleculeBond) => {
+    const { bondStyle: _style, dativeArrow: _arrow, ...rest } = display ?? {};
+    return rest;
+  };
+  const { fromAtomId: _a, toAtomId: _b, display: _d, stereo: _s, ...rest } = old;
+  const { fromAtomId: _c, toAtomId: _e, display: _f, stereo: _t, ...restNow } = now;
+  if (!same(rest, restNow) || now.stereo || (toDative && now.display?.dativeArrow !== true)) return "its fields changed";
+  return same(look(old), look(now)) ? undefined : "its look changed";
 }
 
 /**

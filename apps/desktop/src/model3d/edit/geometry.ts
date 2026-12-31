@@ -3,7 +3,7 @@
  * added hydrogens), normal bond lengths, the soundness check of a shape, and turning single bonds.
  * Angstrom throughout; no engine, RDKit or page here.
  */
-import { zincBondRange } from "./zincEdit";
+import { zincBondLength, zincBondRange } from "./zincEdit";
 
 export type Vec3 = [number, number, number];
 
@@ -66,6 +66,10 @@ export function bondLength(a: string, b: string, order: string): number | undefi
   const double = bondLength(a, b, "double");
   return double === undefined ? undefined : (ra + rb + double) / 2;
 }
+
+/** `bondLength`, or where a single bond to zinc starts, which has none (`zincBondLength`). */
+export const editBondLength = (a: string, b: string, order: string): number | undefined =>
+  bondLength(a, b, order) ?? (order === "single" ? zincBondLength(a, b) : undefined);
 
 /** How far from an atom of `element` a new hydrogen starts: the engine settles it. */
 export const hydrogenLength = (element: string) => element === "C" ? 1.09 : bondLength(element, "H", "single") ?? 1.09;

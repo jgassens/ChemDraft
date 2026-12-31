@@ -63,7 +63,7 @@ export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
     const n = molecule.atoms.length;
     const rest = farHalf(bondsAway(graph, index).slice(0, n));
     const judged = (settled: Float64Array): Omit<MoveCandidate, "name" | "ms"> => {
-      const refusal = strict(settled.slice(0, 3 * n)) ?? soundShape(graph, settled) ?? zincChange(graph, settled, full, n) ??
+      const refusal = strict(settled.slice(0, 3 * n)) ?? soundShape(graph, settled) ?? zincChange(graph, settled, full, n, graph) ??
         stereoChange(engine, full, settled);
       if (refusal) return { refusal };
       const restMoved = Math.max(...rest.map(i => norm(sub(at(settled, i), at(full, i)))));

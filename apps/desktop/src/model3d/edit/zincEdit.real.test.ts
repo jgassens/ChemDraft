@@ -258,7 +258,7 @@ describe("a shape that breaks the zinc", () => {
     expect(turnedClear.note).toBe("engine");
     expect(readZinc(turnedClear.molecule, turnedClear.settled!)[0]!.near).toEqual(readZinc(free.molecule, free.shape)[0]!.partners);
     const [, given, start] = asked.mock.calls[0]!;
-    expect(zincEdit.zincChange(given.graph, start, whole(free.shape), free.molecule.atoms.length)).toBeUndefined();
+    expect(zincEdit.zincChange(given.graph, start, whole(free.shape), free.molecule.atoms.length, engineMolecule(free.molecule, free.shape.hydrogenParents).graph)).toBeUndefined();
     // A carbon of the chelate ring can't.
     expect(await growCarbon({ ...leaning(models.diamine, 2), tools, settle: true, timeLimitMs: SLOW })).toEqual({ status: "refused", reason: ZINC_CHANGED });
   });

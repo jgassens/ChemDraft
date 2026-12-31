@@ -7,6 +7,9 @@
  * either way round; a dative arrow must start at the donor. The engine has measured bond lengths for O, N, Cl, S and
  * I on zinc, each at the partner counts listed in `PARTNER_COUNTS`; a partner's label must be the element's own
  * spelling ("Cl", not "cl"), which is what the molfile writer sends as that element.
+ *
+ * A zinc with fewer than four partners is one being built: it is modeled by plain UFF, may hold a carbon by an
+ * ordinary bond, and only noted (`zincShapeNote`). A charge that does not fit the bonds is noted too, never refused.
  */
 import { chemicalBonds, isDativeBond, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { expandNativeMoleculeLabelGroups } from "@chemdraft/document-workflow-core";
@@ -15,10 +18,15 @@ import {
   atomDrawnHydrogenCount, dativeDeprotonationCount, nativeElementFromAtomLabel, nativeSingleHeavyElementLabelValence
 } from "@chemdraft/layout-engine";
 
+/** The metals the 3D model can hold; every other one is refused by its name. */
+export const MODELED_METALS: readonly string[] = ["Zn"];
+
 /** How many partners a zinc may have with a partner of each kind; any other kind is refused. */
 const PARTNER_COUNTS: Readonly<Record<string, readonly number[]>> = {
   O: [4, 5, 6], N: [4, 5, 6], Cl: [4, 5], S: [4], I: [4]
 };
+/** Below this many partners a zinc is unfinished: plain UFF shapes it, and only a note says so. */
+const FINISHED = 4;
 /** An N with a triple bond, or a double bond to its only other neighbor. */
 const LINEAR_N_COUNTS: readonly number[] = [4, 5];
 
@@ -64,7 +72,7 @@ function isZincDativeBond(bond: MoleculeObject["bonds"][number], zinc: ReadonlyS
  * the rules of `zincComplexIssue` refuse gets that reason.
  */
 export function model3dMetalRefusal(molecule: MoleculeObject, metals: readonly string[]): string | undefined {
-  const others = metals.filter(metal => metal !== "Zn");
+  const others = metals.filter(metal => !MODELED_METALS.includes(metal));
   if (others.length) {
     return `3D Workshop can't model ${elementList(others)}: UFF has no usable parameters for coordination geometry`;
   }
@@ -98,12 +106,7 @@ export function zincComplexIssue(molecule: MoleculeObject): string | undefined {
       return `the dative arrow between ${name(zincIndex)} and ${name(donor)} starts at ${name(zincIndex)}, but it must start at ` +
         `the donor ${name(donor)}`;
     }
-    const ordinary = own.filter(bond => !isDativeBond(bond)).length;
-    if (zinc.formalCharge + ordinary !== 2) {
-      return `${name(zincIndex)} has charge ${signed(zinc.formalCharge)} and ${plural(ordinary, "ordinary bond")}, ` +
-        "which together must make 2 for zinc(II); draw the bonds from neutral donors as dative bonds";
-    }
-    if (partners.length < 4 || partners.length > 6) {
+    if (partners.length > 6) {
       return `${name(zincIndex)} has ${plural(partners.length, "partner")}; zinc is modeled with 4 to 6`;
     }
     const partnerIds = new Set(partners.map(index => atoms[index]!.id));
@@ -121,22 +124,25 @@ export function zincComplexIssue(molecule: MoleculeObject): string | undefined {
     engineAtoms ??= engineAtomKinds(molecule);
     for (const partner of partners) {
       const kind = engineAtoms[partner];
+      const bond = own.find(candidate => candidate.fromAtomId === atoms[partner]!.id || candidate.toAtomId === atoms[partner]!.id)!;
+      const unfinished = partners.length < FINISHED;
+      // An unfinished zinc may hold a carbon by an ordinary bond: plain UFF has its length.
+      const carbon = unfinished && kind === "C" && !isDativeBond(bond);
       const counts = kind === undefined ? undefined : kind === "N" && linearNitrogen(molecule, partner, zinc.id)
         ? LINEAR_N_COUNTS : PARTNER_COUNTS[kind];
-      if (!kind || !counts) {
+      if (!carbon && (!kind || !counts)) {
         const label = atoms[partner]!.element.trim();
         return `zinc bound to ${kind === label ? kind : `"${label}"`} isn't supported yet`;
       }
-      if (!counts.includes(partners.length)) {
+      if (!unfinished && !counts!.includes(partners.length)) {
         return `${name(zincIndex)} has ${partners.length} partners, and zinc bound to ${name(partner)} is modeled only with ` +
-          `${counts.join(" or ")}`;
+          `${counts!.join(" or ")}`;
       }
       // The molfile writer sends a label with more bonds than its hydrogens allow as a placeholder, not as its element.
       overfilled ??= overfilledSpelledLabels(withoutZincDativeBonds(molecule));
       if (overfilled.has(atoms[partner]!.id)) {
         return `${name(partner)} has more bonds than its hydrogens allow beside its bond to ${name(zincIndex)}; draw that bond as a dative bond`;
       }
-      const bond = own.find(candidate => candidate.fromAtomId === atoms[partner]!.id || candidate.toAtomId === atoms[partner]!.id)!;
       if (isDativeBond(bond) && dativeDeprotonationCount(atoms[partner]!, molecule.bonds, atoms) > 0) {
         return `${name(partner)} is drawn without the hydrogen its dative bond to zinc takes away; ` +
           "draw it with charge -1 instead";
@@ -147,8 +153,9 @@ export function zincComplexIssue(molecule: MoleculeObject): string | undefined {
 }
 
 /**
- * Whether the 3D shape around zinc is the force field's assumption rather than a measured one: a zinc with six
- * partners, or two atoms that bridge the same two zincs. A short sentence, else undefined.
+ * What to know of a zinc as it is modeled, in sentences, else undefined: one with fewer than four partners, whose shape
+ * is plain UFF's; one whose charge does not fit its ordinary bonds (and the label that would); and a shape that is the
+ * force field's assumption rather than a measured one: a zinc with six partners, or two atoms that bridge the same two zincs.
  */
 export function zincShapeNote(molecule: MoleculeObject): string | undefined {
   if (!hasZinc(molecule)) return undefined;
@@ -158,6 +165,16 @@ export function zincShapeNote(molecule: MoleculeObject): string | undefined {
     bond.fromAtomId === zinc.id ? [bond.toAtomId] : bond.toAtomId === zinc.id ? [bond.fromAtomId] : []))]));
   const indexById = new Map(molecule.atoms.map((atom, index) => [atom.id, index]));
   const name = (atom: MoleculeAtom) => atomName(atom, indexById.get(atom.id)!);
+  const notes: string[] = [];
+  for (const zinc of zincs) {
+    const who = zincs.length === 1 ? "The zinc" : name(zinc);
+    const count = partnersOf.get(zinc.id)!.size;
+    if (count < FINISHED) notes.push(`${who} has ${plural(count, "partner")}. Its shape is only a rough guide until it has ${FINISHED}.`);
+    const fits = 2 - bonds.filter(bond => (bond.fromAtomId === zinc.id || bond.toAtomId === zinc.id) && !isDativeBond(bond)).length;
+    if (zinc.formalCharge !== fits) {
+      notes.push(`${zincs.length === 1 ? "The zinc's" : `${name(zinc)}'s`} charge doesn't fit its bonds: type Zn${chargeText(fits)} on it.`);
+    }
+  }
   const reasons = zincs.filter(zinc => partnersOf.get(zinc.id)!.size === 6).map(zinc => `${name(zinc)} has six partners`);
   for (const [i, a] of zincs.entries()) {
     for (const b of zincs.slice(i + 1)) {
@@ -165,7 +182,13 @@ export function zincShapeNote(molecule: MoleculeObject): string | undefined {
       if (shared.length >= 2) reasons.push(`two atoms bridge ${name(a)} and ${name(b)}`);
     }
   }
-  return reasons.length ? `The shape around zinc is an estimate: ${reasons.join(", and ")}.` : undefined;
+  if (reasons.length) notes.push(`The shape around zinc is an estimate: ${reasons.join(", and ")}.`);
+  return notes.length ? notes.join(" ") : undefined;
+}
+
+/** A charge as a typed label writes it after the symbol: "", "+", "2+", "-". */
+export function chargeText(charge: number): string {
+  return charge === 0 ? "" : `${Math.abs(charge) === 1 ? "" : Math.abs(charge)}${charge > 0 ? "+" : "-"}`;
 }
 
 /**
@@ -204,10 +227,6 @@ function linearNitrogen(molecule: MoleculeObject, index: number, zincId: string)
 function atomName(atom: MoleculeAtom, index: number): string {
   const label = atom.element.trim();
   return nativeElementFromAtomLabel(label) === label ? `${label}${index + 1}` : `"${label}"`;
-}
-
-function signed(value: number): string {
-  return value > 0 ? `+${value}` : String(value);
 }
 
 function plural(count: number, one: string): string {

@@ -3,19 +3,25 @@
  * on each end. One start shape is not enough (most close hexane as a boat), so several are settled, each in a
  * session of its own and with the same two hydrogens giving way, and the lowest UFF energy among the sound ones
  * wins. The flat drawing keeps its long bond in this try-out: it is not laid out again.
+ *
+ * Onto a zinc, or the zinc onto a donor: a zinc gives no hydrogen, and with the Dative Bond tool (`dative`) neither does
+ * the donor, whichever of the two was dragged: the bond is an arrow from the donor to the zinc. A chelate ring is judged
+ * by the zinc's own angles (`angleFloor`), and what a zinc may hold is asked of the zinc rules, of the drawing after it.
  */
-import type { MoleculeObject } from "@chemdraft/chem-core";
+import { isMetalSymbol, type MoleculeObject } from "@chemdraft/chem-core";
 import { createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, type NativeMoleculeDeleteTarget } from "../../documentWorkflow";
+import { hasZinc, MODELED_METALS } from "../zinc";
 import {
   budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, messageOf, refused, split, stereoChange, whole, type EditShape, type EditTools, type Refusal
 } from "./editEngine";
 import { drawingChange } from "./drawingStereo";
+import { drawnDative } from "./editDrawing";
 import { newAxis, openingEngine, transRing } from "./editInput";
-import { add, at, bondLength, bondsAway, dihedral, dist, editGraph, orderOf, ringThrough, sideOf, soundShape, sub, turnableBonds, turned, turnSearch, unit } from "./geometry";
-import { checkedEdit } from "./declaredChange";
+import { add, at, bondsAway, dihedral, dist, editBondLength, editGraph, orderOf, ringThrough, sideOf, soundShape, sub, turnableBonds, turned, turnSearch, unit } from "./geometry";
+import { checkedEdit, type DeclaredChange } from "./declaredChange";
 import { editedAtomRefusal } from "./growCarbon";
-import { withNewPartIds } from "./newPartIds";
-import { zincChange } from "./zincEdit";
+import { newPartIds, withNewPartIds } from "./newPartIds";
+import { NO_LONE_PAIR, zincChange, zincEditProblem } from "./zincEdit";
 
 export interface CloseRingInput {
   molecule: MoleculeObject;
@@ -23,15 +29,24 @@ export interface CloseRingInput {
   /** The atom held, and the one it was dropped on. */
   fromAtomId: string;
   toAtomId: string;
-  /** The two added hydrogens that give way, one on each, as shown at release. */
-  hydrogens: readonly [number, number];
+  /**
+   * The added hydrogens that give way, one on each atom that gives one, as shown at release: two for an ordinary ring, the
+   * donor's for an ordinary bond to the zinc, none for a dative one (`givingHydrogens`).
+   */
+  hydrogens: readonly number[];
+  /** The new bond is dative, from the donor to the metal, whichever of the two was dragged. */
+  dative?: true;
   tools: EditTools;
   signal?: AbortSignal;
   timeLimitMs?: number;
 }
 
 export type CloseRingResult =
-  | { status: "closed"; molecule: MoleculeObject; shape: EditShape; energy: number; resting: boolean; tried: number; sound: number; ringSize: number }
+  | {
+    status: "closed"; molecule: MoleculeObject; shape: EditShape; energy: number; resting: boolean; tried: number; sound: number; ringSize: number;
+    /** What changed, for the final check (`declaredChange`), and the added hydrogens of the input's shape that gave way. */
+    declared?: DeclaredChange; gone?: readonly number[];
+  }
   | Refusal;
 
 const MAX_STARTS = 16;
@@ -45,8 +60,29 @@ export function nearestHydrogens(shape: EditShape, a: number, b: number): [numbe
     .sort((p, q) => dist(shape.hydrogens, ...p) - dist(shape.hydrogens, ...q))[0];
 }
 
-/** Why `fromAtomId` can't be bonded to `toAtomId` in this try-out, or undefined; the snap asks it once per atom at the press. */
-export function ringPartnerRefusal(molecule: MoleculeObject, shape: EditShape, fromAtomId: string, toAtomId: string): string | undefined {
+/** Of the drawn atoms `a` and `b`, those that give a hydrogen for a new bond between them: never a metal, and neither for a dative bond. */
+const giversOf = (molecule: MoleculeObject, a: number, b: number, dative: boolean) =>
+  dative ? [] : [a, b].filter(i => !isMetalSymbol(molecule.atoms[i]!.element));
+
+/**
+ * The hydrogens that give way for a new bond between the drawn atoms `a` and `b`, in the picture at release: the two
+ * nearest each other for an ordinary ring, the donor's nearest the zinc for an ordinary bond to it, none for a dative
+ * one. Undefined where an atom that has to give one has none.
+ */
+export function givingHydrogens(molecule: MoleculeObject, shape: EditShape, a: number, b: number, dative = false): readonly number[] | undefined {
+  const giving = giversOf(molecule, a, b, dative);
+  if (giving.length !== 1) return giving.length ? nearestHydrogens(shape, a, b) : [];
+  const [donor, metal] = giving[0] === a ? [a, b] : [b, a];
+  const own = shape.hydrogenParents.flatMap((parent, h) => parent === donor ? [h] : []);
+  const near = (h: number) => Math.hypot(...sub(at(shape.hydrogens, h), at(shape.drawn, metal)));
+  return own.length ? [own.reduce((best, h) => near(h) < near(best) ? h : best)] : undefined;
+}
+
+/**
+ * Why `fromAtomId` can't be bonded to `toAtomId` in this try-out, or undefined; the snap asks it once per atom at the
+ * press. `dative`: by the Dative Bond tool, from the donor to the zinc.
+ */
+export function ringPartnerRefusal(molecule: MoleculeObject, shape: EditShape, fromAtomId: string, toAtomId: string, dative = false): string | undefined {
   let engine;
   try { engine = openingEngine(molecule, shape, true); } catch (error) { return messageOf(error); }
   const [a, b] = [fromAtomId, toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id));
@@ -55,15 +91,31 @@ export function ringPartnerRefusal(molecule: MoleculeObject, shape: EditShape, f
   if (molecule.bonds.some(bond => [bond.fromAtomId, bond.toAtomId].sort().join() === [fromAtomId, toAtomId].sort().join())) {
     return "the two atoms are bonded already";
   }
+  const zincs = [a!, b!].filter(i => MODELED_METALS.includes(engine.graph.elements[i]!));
+  if (dative && zincs.length !== 1) return zincs.length ? "a dative bond can't join two metals" : "a dative bond goes to a metal, and neither atom is one";
   for (const i of [a!, b!]) {
     const name = `${molecule.atoms[i]!.element}${i + 1}`;
-    const limit = editedAtomRefusal(molecule, engine, i);
+    // A bond to the zinc leaves both atoms' charges as they are.
+    const limit = editedAtomRefusal(molecule, engine, i, zincs.length > 0, dative);
     if (limit) return limit;
+    if (zincs.includes(i)) continue;
+    if (zincs.length) {
+      // The donor: a bond to the zinc makes no other atom of it, so its own bonds are no reason.
+      if (dative && engine.graph.elements[i] === "C") return NO_LONE_PAIR;
+      if (!dative && !shape.hydrogenParents.includes(i)) return `${name} has no hydrogen to give for an ordinary bond to the zinc; the Dative Bond tool bonds it as it is`;
+      continue;
+    }
     if (!shape.hydrogenParents.includes(i)) return `${name} has no free place for a bond`;
     const orders = engine.graph.bonds.filter(bond => bond.a === i || bond.b === i).map(bond => bond.order);
     if (orders.includes("triple") || orders.filter(order => order === "double").length > 1) return `${name} is not an sp3 or sp2 atom`;
   }
-  return undefined;
+  if (!hasZinc(molecule)) return undefined;
+  // What a zinc may hold, of the drawing with the bond.
+  const donor = zincs.length && zincs[0] === a ? toAtomId : fromAtomId;
+  const metal = donor === fromAtomId ? toAtomId : fromAtomId;
+  const [id] = newPartIds(molecule, "bond", 1);
+  return zincEditProblem(molecule, { ...molecule, bonds: [...molecule.bonds, { id: id!, fromAtomId: donor, toAtomId: metal, order: "single",
+    ...(dative ? { display: { bondStyle: "dashed", dativeArrow: true } } : {}) }] });
 }
 
 export async function closeRing(input: CloseRingInput): Promise<CloseRingResult> {
@@ -71,15 +123,23 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
   const time = budget(input.timeLimitMs, input.signal);
   try {
     checkTime(time);
-    const limit = ringPartnerRefusal(molecule, shape, fromAtomId, toAtomId);
+    const dative = input.dative === true;
+    const limit = ringPartnerRefusal(molecule, shape, fromAtomId, toAtomId, dative);
     if (limit) return refused(limit);
     const [a, b] = [fromAtomId, toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
     const original = await drawingCheck(tools, molecule, time, shape);
     const n = molecule.atoms.length;
     const full = whole(shape);
-    const [x, y] = input.hydrogens;
-    if (shape.hydrogenParents[x] !== a || shape.hydrogenParents[y] !== b) return refused("those hydrogens are not on the two atoms");
-    const ha = n + x, hb = n + y;
+    const giving = giversOf(molecule, a, b, dative);
+    const given = input.hydrogens;
+    if (given.length !== giving.length || given.some((h, k) => shape.hydrogenParents[h] !== giving[k])) {
+      return refused("those hydrogens are not on the atoms that give one");
+    }
+    // Each end that gives a hydrogen, with that hydrogen's engine index.
+    const lost = new Map(giving.map((end, k) => [end, n + given[k]!]));
+    const other = (end: number) => end === a ? b : a;
+    const metal = isMetalSymbol(molecule.atoms[a]!.element) ? fromAtomId : isMetalSymbol(molecule.atoms[b]!.element) ? toAtomId : undefined;
+    const donor = metal === fromAtomId ? toAtomId : fromAtomId;
 
     const document = createPhase4Document();
     const [from, to] = [molecule.atoms[a]!, molecule.atoms[b]!];
@@ -89,9 +149,15 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
       { newAtomPoint: { x: to.x, y: to.y }, targetAtomId: toAtomId, direction: { x: (to.x - from.x) / length, y: (to.y - from.y) / length } });
     const made = done.document.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject | undefined;
     if (done.refusal || !made) return refused(`the flat drawing refused the bond${done.refusal ? ` (${done.refusal})` : ""}`);
-    const closed = withNewPartIds(molecule, made);
-    const declared = checkedEdit(molecule, closed, { addedCarbons: [], addedBonds: [[fromAtomId, toAtomId]] });
-    if (declared) return refused(declared);
+    const bonded = withNewPartIds(molecule, made);
+    const newBond = bonded.bonds.find(bond => !molecule.bonds.some(old => old.id === bond.id));
+    const closed = dative && newBond ? drawnDative(bonded, newBond.id, donor) : bonded;
+    if (!closed) return refused("the flat drawing refused the dative bond");
+    const declared: DeclaredChange = dative
+      ? { addedCarbons: [], addedBonds: [[donor, metal!]], addedDative: true }
+      : { addedCarbons: [], addedBonds: [[fromAtomId, toAtomId]] };
+    const problem = checkedEdit(molecule, closed, declared);
+    if (problem) return refused(problem);
 
     const reading = await drawingCheck(tools, closed, time);
     // A wedge elsewhere that states a side only now must state the model's: no start could turn that atom over.
@@ -100,7 +166,8 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
       (stated?.startsWith("the stereocenter") ? `the model doesn't match the new drawing: ${stated}` : undefined);
     if (change) return refused(change);
     const before = engineMolecule(molecule, shape.hydrogenParents);
-    const keptHydrogens = shape.hydrogenParents.flatMap((_, h) => n + h === ha || n + h === hb ? [] : [h]);
+    const gone = new Set(lost.values());
+    const keptHydrogens = shape.hydrogenParents.flatMap((_, h) => gone.has(n + h) ? [] : [h]);
     const parents = keptHydrogens.map(h => shape.hydrogenParents[h]!);
     const after = engineMolecule(closed, parents);
     const axis = newAxis(before.graph, after.graph);
@@ -111,8 +178,7 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
       const out = full.slice();
       out.set(s.slice(0, 3 * n));
       keptHydrogens.forEach((h, k) => out.set(at(s, n + k), 3 * (n + h)));
-      out.set(add(at(s, a), unit(sub(at(s, b), at(s, a))), 1.09), 3 * ha);
-      out.set(add(at(s, b), unit(sub(at(s, a), at(s, b))), 1.09), 3 * hb);
+      for (const [end, h] of lost) out.set(add(at(s, end), unit(sub(at(s, other(end)), at(s, end))), 1.09), 3 * h);
       return out;
     };
 
@@ -120,9 +186,9 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     const onPath = (i: number) => away[i]! + awayB[i]! === away[b];
     const pathBonds = turnableBonds(before.graph).filter(bond => onPath(bond.axis[0]) && onPath(bond.axis[1]));
     const ringed = editGraph(before.graph.elements, [...before.graph.bonds, { a, b, order: "single" }]);
-    const reach = bondLength(before.graph.elements[a]!, before.graph.elements[b]!, "single");
+    const reach = editBondLength(before.graph.elements[a]!, before.graph.elements[b]!, "single");
     if (!reach) return refused("the new bond has no known length");
-    const toward = turnSearch(ringed, full, pathBonds, s => Math.max(reach, dist(s, a, b)), new Set([ha, hb]), performance.now() + time.left() / 4);
+    const toward = turnSearch(ringed, full, pathBonds, s => Math.max(reach, dist(s, a, b)), gone, performance.now() + time.left() / 4);
 
     // Point the selected hydrogen at the partner by rotating its end about the last chain bond.
     const face = (s: Float64Array, end: number, h: number, partner: number) => {
@@ -132,14 +198,15 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
       const moving = sideOf(before.graph, end, next);
       return turned(s, { axis: [next, end], moving }, dihedral(s, h, next, end, partner));
     };
-    const aim = (s: Float64Array) => face(face(s, a, ha, b), b, hb, a);
+    const aim = (s: Float64Array) => [...lost].reduce((shape, [end, h]) => face(shape, end, h, other(end)), s);
     let first = aim(toward);
     // Aim an unturnable end on the current shape.
-    for (const [end, partner, lost] of [[a, b, ha], [b, a, hb]] as const) {
+    for (const [end, gave] of lost) {
+      const partner = other(end);
       const next = before.graph.neighbors[end]!.find(onPath)!;
       if (orderOf(before.graph, end, next) === "single" && !ringThrough(before.graph, end, next).length &&
           before.graph.neighbors[end]!.length === 4) continue;
-      const near = before.graph.neighbors[end]!.filter(i => i !== lost);
+      const near = before.graph.neighbors[end]!.filter(i => i !== gave);
       const hydrogens = near.filter(i => i >= n);
       if (hydrogens.length !== 1 || near.length !== 3) continue;
       const h = hydrogens[0]!;
@@ -173,7 +240,7 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
       try {
         const settled = await engineShape(tools, after, withoutPair(start), limit, true);
         const problem = reading.check(settled.shape.slice(0, n * 3)) ?? soundShape(after.graph, settled.shape) ??
-          zincChange(after.graph, settled.shape, full, n) ??
+          zincChange(after.graph, settled.shape, full, n, before.graph) ??
           transRing(after.graph, settled.shape) ??
           stereoChange(before, full, asBefore(settled.shape));
         if (problem) { lastProblem = problem; continue; }
@@ -190,9 +257,12 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     if (time.canceled) return refused("the edit was canceled");
     if (!tried) return refused("no ring was found in time");
     const winner = best ?? fallback;
-    if (!winner) return refused(`no sound ring came out; bring the two ends closer first${lastProblem ? ` (${lastProblem})` : ""}`);
+    const because = lastProblem ? ` (${lastProblem})` : "";
+    if (!winner && metal) return refused(`no sound shape came out for the zinc with this partner; bring the two closer first${because}`);
+    if (!winner) return refused(`no sound ring came out; bring the two ends closer first${because}`);
     return {
-      status: "closed", molecule: closed, shape: split(winner.shape, n, parents), resting: !!best, energy: winner.energy, tried, sound, ringSize: away[b]! + 1
+      status: "closed", molecule: closed, shape: split(winner.shape, n, parents), resting: !!best, energy: winner.energy, tried, sound, ringSize: away[b]! + 1,
+      declared, gone: given
     };
   } catch (error) {
     return refused(failure(time, error));

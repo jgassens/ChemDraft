@@ -41,7 +41,7 @@ const star = (middle: string, around: string[], orders: number[] = [], stereo: n
 const charge = (atom: number, value: number) => `M  CHG  1${String(atom).padStart(4)}${String(value).padStart(4)}`;
 const benzene = [2, 1, 2, 1, 2, 1], C6 = Array<string>(6).fill("C");
 
-const H = "hydrogens follow their atom on a model", LI = "the 3D model can't hold Li";
+const H = "hydrogens follow their atom on a model", LI = "The 3D model can hold zinc, but not lithium yet.";
 /** What each key does: "changes", "adds", "same", or why not. Every key is in it once; H and Li are refused everywhere. */
 type Row = [name: string, parts: [Atoms, Bonds, string?], atom: number, keys: Record<string, string>];
 const TABLE: Row[] = [
@@ -118,7 +118,7 @@ describe("elementPlan", () => {
     expect(asked(middle({ isotope: 13 }), "N")).toBe("C2 is an isotope");
     expect(asked(middle({ element: "CH2", labelLiteral: true }), "N")).toMatch(/is a typed label$/);
     expect(asked(each => ({ ...each, rotation: 20 }), "N")).toBe("a tilted drawing can't be edited in 3D yet");
-    expect(asked(second({ display: { bondStyle: "dashed" } }), "N", 1)).toBe("C2 has a dative bond");
+    expect(asked(second({ display: { bondStyle: "dashed" } }), "N", 1)).toBe("C2 would hold a dative bond without a metal at its end");
     for (const key of ["H", "D"]) for (const onHydrogen of [false, true]) expect(asked(each => each, key, 1, onHydrogen)).toBe(H);
     // On another atom none of it matters.
     expect(asked(middle({ isotope: 13 }), "N", 0)).toBe("changes");
