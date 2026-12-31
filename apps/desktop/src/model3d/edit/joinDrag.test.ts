@@ -1,0 +1,115 @@
+// The other models a held atom may be dropped on: only the model in front under the pointer counts, the snap keeps the model
+// it is on within its off distance, a molecule shown in 2D only is no target, and a model that can't be joined says why.
+import { model3dDrawingCenter, withModel3d, type DocumentObject, type MoleculeObject } from "@chemdraft/chem-core";
+import { normalizeNativeMoleculeGeometry } from "@chemdraft/document-workflow-core";
+import { describe, expect, it } from "vitest";
+import { createPhase4Document } from "../../documentWorkflow";
+import { buildModel3dRecordFromSession } from "../record";
+import { model3dDrawingView } from "../view";
+import { coneShape, drawn } from "./editTestKit";
+import { JoinTargets } from "./joinDrag";
+import { MODEL_OUT_OF_DATE, type ModelSide } from "./joinModels";
+import { SNAP_ON_PX } from "./snap";
+
+const paper = { color: "#ffffff", dark: false };
+const flatTurn = { w: 1, x: 0, y: 0, z: 0 };
+
+/** A model of the drawing, a little out of the page's plane, at 20 page units per Å. */
+async function side(molecule: MoleculeObject, offset = { x: 0, y: 0 }): Promise<ModelSide> {
+  const middle = model3dDrawingCenter(molecule);
+  const coords = molecule.atoms.flatMap((atom, i) => [(atom.x - middle.x) / 20, (middle.y - atom.y) / 20, i % 2 ? 0.3 : -0.3]);
+  return { molecule, shape: await coneShape(molecule, coords), place: { rotation: flatTurn, unitsPerAngstrom: 20, offset } };
+}
+
+async function stored(molecule: MoleculeObject, show: "3d" | "both" | "2d" = "3d"): Promise<MoleculeObject> {
+  const model = await side(molecule);
+  return withModel3d(molecule, { ...buildModel3dRecordFromSession({
+    molecule, session: { standInAtoms: [], standInHydrogens: [] }, state: model.shape, view: model3dDrawingView(model.place)
+  }), show });
+}
+
+/** `molecule` slid so that its first atom is at (x, y), under `id`. */
+function placed(molecule: MoleculeObject, id: string, x: number, y: number): MoleculeObject {
+  const [dx, dy] = [x - molecule.atoms[0]!.x, y - molecule.atoms[0]!.y];
+  return normalizeNativeMoleculeGeometry({ ...molecule, id, atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x + dx, y: atom.y + dy })) });
+}
+
+/** A propane drawing with its first atom at (x, y). */
+const propane = (id: string, x: number, y: number) => placed(drawn([["C", 0, 0], ["C", 26, 15], ["C", 52, 0]], [[1, 2], [2, 3]]), id, x, y);
+
+const pageWith = (objects: DocumentObject[]) => ({ ...createPhase4Document().pages[0]!, objects });
+
+async function targets(objects: DocumentObject[]) {
+  const held = await side(propane("held", 40, 40));
+  return { held, found: new JoinTargets(pageWith([held.molecule, ...objects]), held, paper, held.molecule.atoms.length) };
+}
+
+describe("JoinTargets", () => {
+  it("counts the atoms of the model in front only where two models lie over each other, numbered after the held model's", async () => {
+    // The back one first in the page's order, the front one over it, 4 units along.
+    const back = await stored(propane("back", 300, 200));
+    const front = await stored(propane("front", 304, 200));
+    const { found } = await targets([back, front]);
+    const atoms = found.atomsAt({ x: 304, y: 200 }, 1);
+    expect(new Set(atoms.map(atom => atom.model.molecule.id))).toEqual(new Set(["front"]));
+    // Each by its own index, its snap index past the held model's three atoms and both models' atoms in turn.
+    expect(atoms.map(atom => atom.id)).toEqual(expect.arrayContaining(front.atoms.map(atom => atom.id)));
+    for (const atom of atoms) {
+      expect(found.atom(atom.snap)?.id).toBe(atom.id);
+      expect(atom.snap).toBeGreaterThanOrEqual(3);
+    }
+    // Where only the back one has an atom under the pointer, it counts.
+    expect(found.atomsAt({ x: 300 - SNAP_ON_PX + 2, y: 200 }, 1).every(atom => atom.model.molecule.id === "back")).toBe(true);
+  });
+
+  it("finds on a page of three models the one under the pointer, none in between, and keeps the one snapped to a little longer", async () => {
+    const models = await Promise.all([propane("a", 300, 60), propane("b", 300, 260), propane("c", 60, 300)].map(each => stored(each)));
+    const { found } = await targets(models);
+    expect(found.atomsAt({ x: 300, y: 60 }, 1).every(atom => atom.model.molecule.id === "a")).toBe(true);
+    expect(found.atomsAt({ x: 352, y: 260 }, 1).every(atom => atom.model.molecule.id === "b")).toBe(true);
+    expect(found.atomsAt({ x: 60, y: 300 }, 1).every(atom => atom.model.molecule.id === "c")).toBe(true);
+    expect(found.atomsAt({ x: 300, y: 160 }, 1)).toEqual([]);
+    // Off the snap's own reach but within its off distance, the model snapped to still counts, and only that one.
+    const first = found.atomsAt({ x: 300, y: 60 }, 1).find(atom => atom.index === 0)!;
+    const shown = { x: first.x - SNAP_ON_PX * 1.3, y: first.y };
+    const nearest = Math.min(...found.atomsAt({ x: 300, y: 60 }, 1).map(atom => Math.hypot(atom.x - shown.x, atom.y - shown.y)));
+    expect(nearest).toBeGreaterThan(SNAP_ON_PX);
+    expect(found.atomsAt(shown, 1)).toEqual([]);
+    expect(found.atomsAt(shown, 1, first.snap).length).toBeGreaterThan(0);
+    // The zoom: at twice the zoom, half as many page units are the snap's reach.
+    expect(found.atomsAt({ x: first.x - SNAP_ON_PX * 0.8, y: first.y }, 0.5)).toEqual([]);
+  });
+
+  it("is no target in 2D: a molecule with no model or shown in 2D is found under the pointer by id, and has no atoms to snap to", async () => {
+    const flat = propane("flat", 300, 60);
+    const shownFlat = await stored(propane("shown2d", 300, 260), "2d");
+    const { found } = await targets([flat, shownFlat]);
+    expect(found.empty).toBe(false);
+    expect(found.atomsAt({ x: 300, y: 60 }, 1)).toEqual([]);
+    expect(found.flatAt({ x: 302, y: 61 }, 1)).toBe("flat");
+    expect(found.flatAt({ x: 326, y: 275 }, 1)).toBe("shown2d");
+    expect(found.flatAt({ x: 200, y: 160 }, 1)).toBeUndefined();
+    expect((await targets([])).found.empty).toBe(true);
+  });
+
+  it("says why a model can't be joined in its own sentence, and asks the pair once for each model", async () => {
+    const outdated = await stored(propane("old", 300, 60));
+    // The drawing changed since its model was made: out of date.
+    const changed = { ...outdated, atoms: outdated.atoms.map((atom, i) => i === 2 ? { ...atom, element: "O" } : atom) };
+    const fine = await stored(propane("fine", 300, 260));
+    const { held, found } = await targets([changed, fine]);
+    const old = found.atomsAt({ x: 300, y: 60 }, 1)[0]!;
+    expect(found.refusal(old, held.molecule.atoms[0]!.id, false)).toBe(MODEL_OUT_OF_DATE);
+    const atom = found.atomsAt({ x: 300, y: 260 }, 1)[0]!;
+    expect(found.refusal(atom, held.molecule.atoms[0]!.id, false)).toBeUndefined();
+    const pair = found.pair(atom.model);
+    expect(typeof pair).not.toBe("string");
+    expect(found.pair(atom.model)).toBe(pair);
+    // A full carbon of the other molecule is named by its own number.
+    const full = await stored(placed(drawn([["C", 0, 0], ["C", 26, 15], ["C", 52, 0], ["C", 26, 45], ["C", 0, 30]],
+      [[1, 2], [2, 3], [2, 4], [2, 5]]), "full", 300, 400));
+    const more = await targets([full]);
+    const middle = more.found.atomsAt({ x: 326, y: 415 }, 1).find(each => each.index === 1)!;
+    expect(more.found.refusal(middle, more.held.molecule.atoms[0]!.id, false)).toBe("C2 of the other molecule has no free place for a bond");
+  });
+});

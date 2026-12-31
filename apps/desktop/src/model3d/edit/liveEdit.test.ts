@@ -356,7 +356,7 @@ class FakeWindow {
     this.putOff = undefined;
     for (const { record, label } of waiting) this.store(record, label);
   }
-  commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, _edited: string | undefined,
+  commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, _edited: string | readonly string[] | undefined,
     check: (final: ChemDraftDocument) => void): boolean {
     if (this.throwWith) throw new Error(this.throwWith);
     if (this.refuse) return false;

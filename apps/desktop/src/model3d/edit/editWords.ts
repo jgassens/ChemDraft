@@ -8,12 +8,15 @@ import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import type { GrowNote } from "./growCarbon";
 import type { NextBondOrder } from "./setBondOrder";
 
-/** `back`: a let-go atom that went back to where it was. `order`: a click or key on a bond. `element`: an element key. */
-export type EditWordsKind = "grow" | "move" | "back" | "close" | "order" | "element";
+/**
+ * `back`: a let-go atom that went back to where it was. `order`: a click or key on a bond. `element`: an element key. `join`: an
+ * atom dropped on an atom of another model.
+ */
+export type EditWordsKind = "grow" | "move" | "back" | "close" | "order" | "element" | "join";
 
 const LEAD: Record<EditWordsKind, string> = {
   grow: "Can't add a carbon", move: "Can't move the atom", back: "The atom went back", close: "Can't close the ring",
-  order: "Can't raise this bond", element: "Can't change this atom"
+  order: "Can't raise this bond", element: "Can't change this atom", join: "Can't join the molecules"
 };
 /** What to try when the shape the engine came to is not sound; nothing for a new carbon or order, which is taken always. */
 const UNSOUND_HINT: Partial<Record<EditWordsKind, string>> = {
@@ -101,6 +104,33 @@ export function bondRefusal(reason: string, donor: string): string | undefined {
 
 /** Said on a bond to the zinc that is ordinary, for the Bond tool: it neither raises it nor makes it dative. */
 export const ZINC_BOND_WORDS = "The bond to the zinc can be ordinary or dative. Use the Dative Bond tool to make it dative.";
+
+/**
+ * Said for a drop on an atom of another model that can't join the two: `reason` as the functions word it, or a sentence of
+ * its own about that model ("Its 3D model is out of date. ..."). `names`: the held atom's, and the other's ("C2 of the other
+ * molecule"). The Bond tool over a zinc of the other is told of the other tool, as within one model.
+ */
+export function joinRefusal(reason: string, names: { atom: string; other: string }, donor?: string): string {
+  const told = donor === undefined ? undefined : bondRefusal(reason, donor);
+  if (told) return told;
+  if (/^Its? /.test(reason)) return `Can't join to that molecule: ${reason[0]!.toLowerCase()}${reason.slice(1).replace(/[.\s]*$/, ".")}`;
+  return editStatus("join", reason, names);
+}
+
+/** Said once a drop joined two molecules: `atom` the held one's name, `other` the atom dropped on ("C2 of the other molecule"). */
+export const joinedWords = (atom: string, other: string) => `Joined ${atom} to ${other}.`;
+/** Said once a donor and a zinc of two molecules were joined by the Dative Bond tool. */
+export const joinedDativeWords = (donor: string) => `${donor} is bonded to the zinc now, by a dative bond.`;
+
+/** Said over an atom of a molecule shown in 2D only, while an atom is held: only models join. */
+export const FLAT_TARGET = "Show that molecule in 3D too, then join them.";
+
+/** Said when a join was dropped before it was stored: Esc, or the document changed meanwhile. */
+export const JOIN_DROPPED = "The molecules were not joined.";
+export const JOIN_DROPPED_CHANGED = "The molecules were not joined: the document changed meanwhile.";
+
+/** Said when a drawing tool presses another molecule's model while the try-out is on: the press selects it. */
+export const MODEL_SELECTED = "Selected. Now click or drag one of its atoms.";
 
 /** What an order key says of the bond it was pressed on (`C2-C3`). */
 export const orderWords = (bond: string, order: string) => ({

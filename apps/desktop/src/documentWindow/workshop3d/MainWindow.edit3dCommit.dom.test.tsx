@@ -36,7 +36,7 @@ const host = vi.hoisted(() => ({
   pictures: [] as LiveModel3dPicture[],
   tools: undefined as EditTools | undefined,
   /** What each commit of an edit was given as the molecule it edits (undefined for a move). */
-  edited: [] as (string | undefined)[],
+  edited: [] as (string | readonly string[] | undefined)[],
   /** Changes what an edit commits or checks, for the tests that need a result the editor itself would never make. */
   tamper: undefined as undefined | {
     update?: (document: ChemDraftDocument) => ChemDraftDocument;
