@@ -9,13 +9,18 @@ import { nativeBondOrderResolution, nativeElementFromAtomLabel, nativeSingleHeav
 import type { RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { stereoGraph } from "../chemistry3d/stereo";
 import { Spin3dStereoReference, placeholderIdentity } from "../interaction/spin3dStereo";
+import { withReadableValences } from "./fullAtoms";
 import { withoutZincDativeBonds } from "./zinc";
 
-/** Spin 3D's stereo reference for `molecule`; for a zinc complex, of the molecule without its dative bonds to zinc. */
+/**
+ * Spin 3D's stereo reference for `molecule`; for a zinc complex, of the molecule without its dative bonds to zinc. An
+ * overfull atom is read as its stand-in (`withReadableValences`), and named as drawn.
+ */
 export function model3dStereoReference(rdkit: RdkitMinimalModule, molecule: MoleculeObject): Spin3dStereoReference {
-  const bare = withoutZincDativeBonds(molecule);
-  if (bare !== molecule) assertZincBondsHoldNoStereo(rdkit, molecule, bare);
-  return new Spin3dStereoReference(rdkit, bare);
+  const readable = withReadableValences(molecule);
+  const bare = withoutZincDativeBonds(readable);
+  if (bare !== readable) assertZincBondsHoldNoStereo(rdkit, readable, bare, molecule);
+  return new Spin3dStereoReference(rdkit, bare, molecule);
 }
 
 /**
@@ -25,7 +30,7 @@ export function model3dStereoReference(rdkit: RdkitMinimalModule, molecule: Mole
  * each different placeholder label ("R", "X", a charged "R") as its own R-group, as Spin 3D's reading does, so that two
  * different ones are never the same ligand. Stereo only `bare` has is allowed: the reference then holds more than it must, never less.
  */
-function assertZincBondsHoldNoStereo(rdkit: RdkitMinimalModule, molecule: MoleculeObject, bare: MoleculeObject): void {
+function assertZincBondsHoldNoStereo(rdkit: RdkitMinimalModule, molecule: MoleculeObject, bare: MoleculeObject, named: MoleculeObject): void {
   const expanded = expandNativeMoleculeLabelGroups(molecule);
   const { placeholderAtoms } = expanded;
   // A placeholder is any atom the writer sends as a dummy: a group it can't write out ("Ar") or a label it can't spell ("R", "X").
@@ -49,7 +54,7 @@ function assertZincBondsHoldNoStereo(rdkit: RdkitMinimalModule, molecule: Molecu
   };
   const withBonds = specifiedStereo(rdkit, moleculeToMolfileV3000(whole, options).contents, whole);
   const withoutBonds = specifiedStereo(rdkit, moleculeToMolfileV3000(without, options).contents, whole);
-  const name = (index: number) => `${molecule.atoms[index]?.element ?? whole.atoms[index]!.element}${index + 1}`;
+  const name = (index: number) => `${named.atoms[index]?.element ?? whole.atoms[index]!.element}${index + 1}`;
   const dependent = "depends on the dative bonds to zinc, which 3D Workshop can't verify yet";
   for (const center of withBonds.centers) {
     if (!withoutBonds.centers.has(center)) throw new Error(`the stereocenter at ${name(center)} ${dependent}`);

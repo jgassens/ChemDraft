@@ -3,6 +3,7 @@ import type { RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { atomPullStandIns } from "../../atomPull/engineInput";
 import { stereoGraph, unspecifiedDoubleBondIndices } from "../../chemistry3d/stereo";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
+import { overfullChange, withReadableValences } from "../fullAtoms";
 import { withoutZincDativeBonds } from "../zinc";
 import { model3dStereoReference } from "../zincStereo";
 
@@ -18,7 +19,7 @@ export interface DrawingStereo {
 
 export function drawingStereo(rdkit: RdkitMinimalModule, drawn: MoleculeObject): DrawingStereo {
   const reference = model3dStereoReference(rdkit, drawn);
-  // A zinc complex as the reference reads it, everywhere below: without its dative bonds to zinc.
+  // A zinc complex as the reference reads it, everywhere below: without its dative bonds to zinc; an overfull atom as its stand-in.
   const molecule = reference.source;
   // Removing wedges reveals which ones actually stated a side.
   const bonds = molecule.bonds.map(bond => ["wedge", "hashed"].includes(bond.display?.bondStyle ?? "")
@@ -33,11 +34,12 @@ export function drawingStereo(rdkit: RdkitMinimalModule, drawn: MoleculeObject):
   return {
     check: drawn => reference.checkGeometry(drawn, true), centers, doubles: reference.specifiedDoubleBondIds,
     possibleDoubles: () => possible ??= new Set([...reference.specifiedDoubleBondIds, ...openDoubles(rdkit, molecule)]),
-    differs: other => reference.compare(withoutZincDativeBonds(other))[0]?.message
+    differs: other => overfullChange(drawn, other) ?? reference.compare(withoutZincDativeBonds(withReadableValences(other)))[0]?.message
   };
 }
 
-/** The ids of the double bonds RDKit finds could carry E/Z but the drawing does not state. */
+/** The ids of the double bonds RDKit finds could carry E/Z but the drawing does not state. `molecule` is the reference's
+ * reading: an overfull atom is its stand-in already. */
 function openDoubles(rdkit: RdkitMinimalModule, molecule: MoleculeObject): string[] {
   const mol = rdkit.get_mol(atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, [])).molfile, JSON.stringify({ removeHs: false }));
   if (!mol) throw new Error("RDKit couldn't read the drawing's double bonds");
