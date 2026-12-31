@@ -28307,7 +28307,7 @@ function neighborAnglesForAtom(molecule: MoleculeObject, atomId: string): number
  * a re-minted atom is new to the host's diff (`clearChangedAtomHydrogenHints`) and keeps the count
  * it carries, and the joining bond, added afterward, drops only the counts of the atoms it reaches.
  */
-function mergeNativeMoleculeObjects(
+export function mergeNativeMoleculeObjects(
   host: MoleculeObject,
   absorbed: MoleculeObject
 ): { molecule: MoleculeObject; atomIdMap: ReadonlyMap<string, string>; bondIdMap: ReadonlyMap<string, string> } | undefined {
@@ -28544,7 +28544,7 @@ function mergeIdKeyedMoleculeStyle(
 }
 
 /** Anchor-carrying objects re-pointed from an absorbed molecule onto its merged host. */
-function remapAnchorsAfterMoleculeMerge(
+export function remapAnchorsAfterMoleculeMerge(
   page: DocumentPage,
   absorbedObjectId: string,
   hostObjectId: string,
