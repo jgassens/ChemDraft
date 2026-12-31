@@ -896,7 +896,12 @@ describe("the floating panels in the demo window", () => {
     expect(panel("core.main")).not.toBeNull();
   });
 
-  it("does not start a drag of the panel, which the rest of the title bar still does", async () => {
+  it.each([true, false])("does not start a drag of the panel in demo=%s, which the rest of the title bar still does", async isDemo => {
+    demo.on = isDemo;
+    if (!isDemo) {
+      window.history.replaceState(null, "", "/");
+      localStorage.removeItem("chemdraft.agentBridge");
+    }
     await mount(createPhase4Document(), "macos", "floating");
     await toggle(molecularInspectorToolsetId);
     const start = place(molecularInspectorToolsetId);
@@ -976,19 +981,43 @@ describe("the floating panels in the demo window", () => {
     expect(place(molecularInspectorToolsetId)[0]).toBe("232px");
   });
 
-  it("is not there in the ordinary build, whose title bar holds only the name", async () => {
+  it("closes ordinary floating toolbars and restores them from the menu", async () => {
     demo.on = false;
     // Without the demo nothing closes the automation bridge, so the address and the stored flag must not open it.
     window.history.replaceState(null, "", "/");
     localStorage.removeItem("chemdraft.agentBridge");
     await mount(createPhase4Document(), "macos", "floating");
-    await toggle(molecularInspectorToolsetId);
-    await toggle("core.structure");
-    expect(panels().map(shown => shown.dataset.toolsetId)).toEqual(expect.arrayContaining(["core.main", molecularInspectorToolsetId, "core.structure"]));
+    async function menuItem(id: string, open = false) {
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-menu-section="view"]')!.click());
+      const submenu = [...container.querySelectorAll<HTMLButtonElement>(".menu-has-submenu > button")].find(button => button.textContent?.includes("Toolbars"))!;
+      await act(async () => submenu.click());
+      const item = submenu.closest("li")!.querySelector<HTMLButtonElement>(`[role="menu"] [role="menuitemcheckbox"][data-command-id="${createToolsetToggleCommandId(id)}"]`)!;
+      if (open) {
+        expect(item.getAttribute("aria-checked"), id).toBe("false");
+        await act(async () => item.click());
+      }
+      return item;
+    }
+    for (const id of others) {
+      await menuItem(id, true);
+      const checked = await menuItem(id);
+      expect(checked.getAttribute("aria-checked"), id).toBe("true");
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-menu-section="view"]')!.click());
+    }
+    expect(panels().map(p => p.dataset.toolsetId).sort()).toEqual(["core.main", ...others].sort());
+    for (const id of ["core.main", ...others]) {
+      expect([...titleBar(id).children].map(child => child.className), id).toEqual(id === "core.main"
+        ? ["palette-title-label"] : ["palette-title-label", "web-palette-close"]);
+    }
     expect(container.querySelector(".web-demo-palette-close")).toBeNull();
-    for (const shown of panels()) {
-      const bar = shown.querySelector(".palette-title")!;
-      expect([...bar.children].map(child => child.className), shown.dataset.toolsetId).toEqual(["palette-title-label"]);
+    for (const id of others) {
+      await act(async () => closeButton(id)!.click());
+      expect(panels().map(p => p.dataset.toolsetId).sort()).toEqual(["core.main", ...others.filter(other => other !== id)].sort());
+      await menuItem(id, true);
+      const checked = await menuItem(id);
+      expect(checked.getAttribute("aria-checked"), id).toBe("true");
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-menu-section="view"]')!.click());
+      expect(panels().map(p => p.dataset.toolsetId).sort()).toEqual(["core.main", ...others].sort());
     }
   });
 });

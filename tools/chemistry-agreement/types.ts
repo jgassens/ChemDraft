@@ -21,7 +21,13 @@ export interface DrawingRow {
   readonly warnings?: Notices;
   /** The expected canonical SMILES, for a drawing with stereochemistry. */
   readonly stereo?: string;
+  /** Which writer Copy As SMILES must use; RDKit unless the row says otherwise. */
+  readonly smilesRoute?: SmilesRoute;
+  /** Bonds expected in CDXML and CDX, written by hand in exported atom-position notation. */
+  readonly fileBonds?: readonly string[];
 }
+
+export type SmilesRoute = "RDKit" | "native" | "stored" | "arrow";
 
 export interface AtomState {
   readonly element: string;
@@ -43,6 +49,10 @@ export interface ChemicalAnswer {
   readonly radicals: number | null;
   readonly atoms: readonly AtomState[];
   readonly stereo?: string;
+  /** CDXML and CDX: ends, order, dative direction and wedge kind read from the file. */
+  readonly bonds?: readonly string[];
+  /** Copy As SMILES: the writer that made the text. */
+  readonly route?: SmilesRoute;
   /** Analysis: the app shows no values, although the engine gave this answer. */
   readonly valuesHidden?: boolean;
   readonly notices: readonly string[];
@@ -53,6 +63,7 @@ export interface NoAnswer {
   readonly kind: "refused" | "unreadable";
   readonly reason: string;
   readonly notices: readonly string[];
+  readonly route?: SmilesRoute;
 }
 
 /** The numbers stored with the molecule, which name no atom. A number the record lacks stays absent. */
@@ -83,11 +94,30 @@ export interface RowAnswers {
   readonly answers: Readonly<Record<ReaderId, ReaderAnswer>>;
 }
 
+export interface MeasurementGap {
+  readonly why: string;
+  readonly date: string;
+  readonly counts: readonly string[];
+  readonly radicals: readonly string[];
+  readonly charges: readonly string[];
+}
+
 export interface KnownGap {
   readonly row: string;
   readonly reader: ReaderId;
   /** The whole answer today, as `answerText` spells it. */
   readonly answer: string;
+  readonly why: string;
+  readonly date: string;
+}
+
+export type PresentationKind = "badges" | "unreadable" | "labels";
+
+export interface PresentationGap {
+  readonly row: string;
+  readonly kind: PresentationKind;
+  /** The whole list today, in the order the harness reports it. */
+  readonly answer: readonly string[];
   readonly why: string;
   readonly date: string;
 }

@@ -1,8 +1,9 @@
 import { chemicalBonds, isDativeBond, molfileWritableBonds, tetrahedralParity, v3000DativeBondEnds, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import {
   expandNativeMoleculeLabelGroups, moleculeBeforeTilt, moleculeSmiles, nativeElementFromAtomLabel, nativeMoleculeUnspellableLabels,
-  nativeSingleBondGraphMetadata, nativeSingleHeavyElementLabelValence, type ComputeStructureIdentifiers
+  nativeSingleBondGraphMetadata, nativeSingleHeavyElementLabelValence, smilesStereoElementCounts, type ComputeStructureIdentifiers
 } from "@chemdraft/document-workflow-core";
+import { readMolfilePasteTable } from "@chemdraft/clipboard-adapter";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
 import { errorStatusText, isTransientEngineFailure, withoutRawEngineWording } from "./engineFailureStatus";
 
@@ -316,6 +317,85 @@ export interface CleanUpStereoVerdict {
   detail: string;
 }
 
+/** Imported molfiles can retain atom parity or enhanced stereo in their stored source. */
+function molfileSourceMayCarryStereo(molecule: MoleculeObject): boolean {
+  if (molecule.structureFormat === "molfile-v2000") {
+    const lines = molecule.structure.split(/\r?\n/);
+    const count = Number(lines[3]?.slice(0, 3));
+    if (lines.slice(4, 4 + count).some(line => /[1-9]/.test(line.slice(39, 42)))) return true;
+  }
+  return molecule.structureFormat === "molfile-v3000" && (
+    /\bMDLV30\/STE(?:ABS|REL\d*|RAC\d*)\b/i.test(molecule.structure) ||
+    /\bCFG=[1-9]/.test(molecule.structure.split(/BEGIN ATOM|END ATOM/)[1] ?? "")
+  );
+}
+
+/** The largest ring whose double bond cannot be trans: a ring of up to 7 atoms holds only the cis form. */
+const largestRingWithoutEZ = 7;
+
+/** Whether the bond between atoms `from` and `to` lies in a ring of 3 to 7 atoms: a path between its ends, not through it, of at most 6 bonds. */
+function inSmallRing(adjacent: ReadonlyMap<number, readonly number[]>, from: number, to: number): boolean {
+  let frontier = [from];
+  const seen = new Set(frontier);
+  for (let length = 1; length < largestRingWithoutEZ && frontier.length > 0; length++) {
+    const next: number[] = [];
+    for (const atom of frontier) for (const other of adjacent.get(atom) ?? []) {
+      // The bond itself is no way round: the first step off `from` may not be straight to `to`.
+      if (atom === from && other === to && length === 1) continue;
+      if (other === to) return true;
+      if (!seen.has(other)) { seen.add(other); next.push(other); }
+    }
+    frontier = next;
+  }
+  return false;
+}
+
+/**
+ * Whether the molfile stored with a molecule says anything of bond stereo: a V2000 bond stereo code (wedge, hash, either) or a
+ * V3000 bond CFG, or an acyclic double bond with a neighbor other than a hydrogen at each end, whose E/Z a molfile gives by its
+ * coordinates alone (every code 0). A double bond in a ring of 3 to 7 atoms, or with only hydrogens at an end, has no E/Z to lose.
+ * Read with the clipboard adapter's molfile reader, which exposes these; nothing here parses a molfile.
+ */
+function molfileBondStereo(molecule: MoleculeObject): boolean {
+  if (molecule.structureFormat !== "molfile-v2000" && molecule.structureFormat !== "molfile-v3000") return false;
+  try {
+    const { atoms, bonds, unreadStructure, countMismatch } = readMolfilePasteTable(molecule.structure, molecule.structureFormat);
+    // An atom or bond record that failed to read (or a count mismatch) could hold stereo. Property lines and skipped blocks
+    // (M lines, S-group and R-group sections) cannot, so app-written molfiles with abbreviations or charges stay quiet.
+    if (unreadStructure || countMismatch) return true;
+    if (bonds.some(bond => bond.stereoCode !== 0)) return true;
+    const hydrogens = new Set(atoms.filter(atom => atom.element === "H" && !atom.isotope).map(atom => atom.number));
+    const adjacent = new Map<number, number[]>();
+    for (const bond of bonds) {
+      // Only covalent bonds close a ring: a dative (9) or hydrogen (10) bond does not.
+      if (bond.orderCode === 9 || bond.orderCode === 10) continue;
+      adjacent.set(bond.fromIndex, [...adjacent.get(bond.fromIndex) ?? [], bond.toIndex]);
+      adjacent.set(bond.toIndex, [...adjacent.get(bond.toIndex) ?? [], bond.fromIndex]);
+    }
+    // An end carries E/Z only with another neighbor that is not a hydrogen; two hydrogens (or none) at an end leave nothing to tell apart.
+    const hasSubstituent = (end: number, partner: number) =>
+      (adjacent.get(end) ?? []).some(other => other !== partner && !hydrogens.has(other));
+    return bonds.some(bond => bond.orderCode === 2 && hasSubstituent(bond.fromIndex, bond.toIndex) &&
+      hasSubstituent(bond.toIndex, bond.fromIndex) && !inSmallRing(adjacent, bond.fromIndex, bond.toIndex));
+  } catch {
+    // A source that cannot be read cannot be shown to hold no stereo.
+    return true;
+  }
+}
+
+/**
+ * Whether the source stored with a molecule (its SMILES or molfile, whatever the format) says anything of stereo: a
+ * tetrahedral tag or a directed double bond in a SMILES, atom parity, enhanced stereo or bond stereo in a molfile. Only the stored
+ * source is read: neither the drawing nor the file records kept beside it (`compatibility.unknown`).
+ */
+export function storedSourceMayCarryStereo(molecule: MoleculeObject): boolean {
+  if (molecule.structureFormat === "smiles") {
+    const counts = smilesStereoElementCounts(molecule.structure);
+    return counts.tetrahedral + counts.doubleBonds > 0;
+  }
+  return molfileSourceMayCarryStereo(molecule) || molfileBondStereo(molecule);
+}
+
 /** Stereo evidence in the drawn model, including annotations retained from imports. */
 export function cleanUpDrawingMayCarryStereo(molecule: MoleculeObject): boolean {
   if (molecule.chemistry?.stereochemistry.length) return true;
@@ -327,16 +407,7 @@ export function cleanUpDrawingMayCarryStereo(molecule: MoleculeObject): boolean 
       return entries && typeof entries === "object" && Object.keys(entries).length > 0;
     })) return true;
 
-  // Imported molfiles can retain atom parity or enhanced stereo in their stored source.
-  if (molecule.structureFormat === "molfile-v2000") {
-    const lines = molecule.structure.split(/\r?\n/);
-    const count = Number(lines[3]?.slice(0, 3));
-    if (lines.slice(4, 4 + count).some(line => /[1-9]/.test(line.slice(39, 42)))) return true;
-  }
-  if (molecule.structureFormat === "molfile-v3000" && (
-    /\bMDLV30\/STE(?:ABS|REL\d*|RAC\d*)\b/i.test(molecule.structure) ||
-    /\bCFG=[1-9]/.test(molecule.structure.split(/BEGIN ATOM|END ATOM/)[1] ?? "")
-  )) return true;
+  if (molfileSourceMayCarryStereo(molecule)) return true;
 
   if (molecule.bonds.some(bond => {
     const style = bond.display?.bondStyle;

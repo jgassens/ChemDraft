@@ -20,6 +20,7 @@ import * as oclAdapter from "@chemdraft/ocl-adapter";
 import type { ChemDraftDocument, MoleculeObject, Point } from "@chemdraft/chem-core";
 import { STORED_MODEL_HIT_SCREEN_PX } from "@chemdraft/document-workflow-core";
 import { hitToleranceForScale, nativeMoleculeCanvasHoverTarget } from "./interaction/hitTest";
+import { pointerPart, resolvePointer } from "./interaction/pointerResolver";
 import { MainWindow } from "./MainWindow";
 import * as workflow from "./documentWorkflow";
 import { createPhase4Document, insertSmilesMolecule, normalizeCommittedDocument, selectDocumentObjects } from "./documentWorkflow";
@@ -310,9 +311,13 @@ describe("a key leaves the atom it acted on the target of the next key", () => {
         stays("after Backspace, before the pointer moves");
         const moved = { x: point.x + 1 / scale, y: point.y };
         await hover(moved);
-        const hit = nativeMoleculeCanvasHoverTarget(current(), moved, elementAt(moved), tolerance);
-        // The drawing tools take an atom by its letters, or by its charge sign, before a bond.
-        const target = (tool === "tool.bond" ? workflow.nativeLabelPressTarget(current().pages[0], moved, hit, STORED_MODEL_HIT_SCREEN_PX) : undefined) ?? hit;
+        const surface = elementAt(moved);
+        const hit = nativeMoleculeCanvasHoverTarget(current(), moved, surface, tolerance);
+        // The drawing tools take an atom by its letters, or by its charge sign, before a bond; the Select tool takes what the
+        // pointer resolver names at the point, on the surface the event reached and at the zoom shown.
+        const target = tool === "tool.bond"
+          ? workflow.nativeLabelPressTarget(current().pages[0], moved, hit, STORED_MODEL_HIT_SCREEN_PX) ?? hit
+          : pointerPart(resolvePointer({ document: current(), point: moved, scale, tool: "select", surface }));
         expect(highlight(), `${name}: lit after a move of one pixel`).toEqual(litBy(target));
         await key(target?.kind === "bond" ? "b" : "s");
         const keyed = molecules(current());

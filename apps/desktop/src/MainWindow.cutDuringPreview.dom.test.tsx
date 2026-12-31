@@ -27,19 +27,16 @@ import { sessionDriver, type SessionHost, type SessionPlatform } from "./testSup
 import { keyWitnessed, withSessionHost } from "./testSupport/sessionAssertions";
 import { PALETTE_COMMAND_PREVIEW_EVENT } from "./window-manager";
 
-// Arms a chemistry refusal of the Cut's delete commit (CHEMISTRY_EDIT), as the commit funnel would report one.
+// Arms a chemistry refusal of the Cut's delete commit, which is checked under the delete's own scope
+// (`deleteCommitChemistry("cut", ...)`, operation "cut"), as the commit guard would report one.
 const refuseChemistryEdit = vi.hoisted(() => ({ armed: false, message: "Test refusal: the delete would change chemistry" }));
 vi.mock("./commitChemistryGuard", async original => {
   const actual = await original<typeof import("./commitChemistryGuard")>();
-  const CHEMISTRY_EDIT = {
-    get kind() { return refuseChemistryEdit.armed ? "preserve" as const : actual.CHEMISTRY_EDIT.kind; },
-    reason: "chemistry edit"
-  } as unknown as typeof actual.CHEMISTRY_EDIT;
   return {
     ...actual,
-    CHEMISTRY_EDIT,
     policyChemistryRefusals: (...args: Parameters<typeof actual.policyChemistryRefusals>) =>
-      refuseChemistryEdit.armed && args[0] === CHEMISTRY_EDIT ? [refuseChemistryEdit.message] : actual.policyChemistryRefusals(...args)
+      refuseChemistryEdit.armed && args[0].kind === "preserve" && args[0].operation === "cut"
+        ? [refuseChemistryEdit.message] : actual.policyChemistryRefusals(...args)
   };
 });
 const native = vi.hoisted(() => ({

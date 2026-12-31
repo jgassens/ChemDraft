@@ -1,7 +1,7 @@
 import { applyPatches, type ChemDraftDocument, type DocumentObject } from "@chemdraft/chem-core";
 import { phase4Timestamp } from "@chemdraft/document-workflow-core";
 import {
-  type ChemDraftSelectionClipboardPayload, committedNormalForm, deleteClipboardSelection
+  committedNormalForm, deleteDocumentSelection, type DocumentSelectionDeleteResult, type DocumentSelectionDeleteTargets
 } from "../../documentWorkflow";
 
 /**
@@ -80,11 +80,11 @@ function deleteEffect(before: ChemDraftDocument, after: ChemDraftDocument): Dele
 }
 
 function deleteEffectOf(
-  document: ChemDraftDocument, payload: ChemDraftSelectionClipboardPayload, wholeObjectIds: readonly string[]
-): { next: ChemDraftDocument; effect: DeleteEffect } {
-  const next = deleteClipboardSelection(document, payload, wholeObjectIds);
-  if (next === document) return { next, effect: { removed: new Map(), changed: new Map(), addedByPage: new Map(), outsideObjects: [] } };
-  return { next, effect: deleteEffect(committedNormalForm(document), committedNormalForm(next)) };
+  document: ChemDraftDocument, targets: DocumentSelectionDeleteTargets
+): { next: DocumentSelectionDeleteResult; effect: DeleteEffect } {
+  const next = deleteDocumentSelection(document, targets);
+  if (next.document === document) return { next, effect: { removed: new Map(), changed: new Map(), addedByPage: new Map(), outsideObjects: [] } };
+  return { next, effect: deleteEffect(committedNormalForm(document), committedNormalForm(next.document)) };
 }
 
 /** The page a delete resolves its targets on: the selection's page, or the first page without one. */
@@ -101,30 +101,30 @@ function sameEntries(copied: Map<string, DocumentObject>, live: Map<string, Docu
 }
 
 /**
- * The delete half of a Cut, judged against the drawing its clipboard write copied (`copied`). The delete
- * expands its targets (an arrow's attached labels, groups, electron marks; commit normalization's own
- * removals and changes) on `live`, the drawing it would commit to; it may go ahead only when that expansion
- * removes and changes exactly the objects, each exactly as it was copied, that the same delete would remove
- * and change on `copied`. A dependent attached or detached during the write, or a group or mark the delete
- * would dissolve or change that is not as it was copied, refuses it (`undefined`): nothing is deleted that
- * was never copied. Otherwise returns the document to commit (`live` itself when the delete changes nothing).
- * The delete on `live` resolves its targets on the page the copy was taken from (`copied`'s selection page),
- * whichever page `live`'s selection has moved to since, and keeps `live`'s selection; a page that is gone refuses.
+ * The delete half of a Cut, judged against the drawing its clipboard write copied (`copied`). The delete is the selection
+ * delete (`deleteDocumentSelection`) of the targets the Cut captured when it copied (`targets`), so Cut changes the page
+ * exactly as Delete does for the same selection; what was copied never decides what is removed. The delete expands its
+ * targets (an arrow's attached labels, groups, the electron marks of removed atoms; commit normalization's own removals and
+ * changes) on `live`, the drawing it would commit to; it may go ahead only when that expansion removes and changes exactly
+ * the objects, each exactly as it was copied, that the same delete would remove and change on `copied`. A dependent attached
+ * or detached during the write, or a group or mark the delete would dissolve or change that is not as it was copied, refuses
+ * it (`undefined`). Otherwise returns the delete's result on `live` (`live` itself, kind `"none"`, when it changes nothing).
+ * The delete on `live` resolves its targets on the page the copy was taken from (`copied`'s selection page), whichever page
+ * `live`'s selection has moved to since, and keeps `live`'s selection; a page that is gone refuses.
  */
 export function cutDeleteFromCopiedDrawing(
   copied: ChemDraftDocument,
   live: ChemDraftDocument,
-  payload: ChemDraftSelectionClipboardPayload,
-  wholeObjectIds: readonly string[]
-): ChemDraftDocument | undefined {
-  if (copied === live) return deleteEffectOf(live, payload, wholeObjectIds).next;
+  targets: DocumentSelectionDeleteTargets
+): DocumentSelectionDeleteResult | undefined {
+  if (copied === live) return deleteDocumentSelection(live, targets);
   const copiedPageId = selectionPageId(copied);
   if (copiedPageId === undefined || !live.pages.some(page => page.id === copiedPageId)) return undefined;
   const livePageId = selectionPageId(live);
   const onCopiedPage = livePageId === copiedPageId ? live
     : applyPatches(live, [{ op: "setSelection", pageId: copiedPageId, objectIds: [] }], { now: phase4Timestamp });
-  const liveDelete = deleteEffectOf(onCopiedPage, payload, wholeObjectIds);
-  const copiedEffect = deleteEffectOf(copied, payload, wholeObjectIds).effect;
+  const liveDelete = deleteEffectOf(onCopiedPage, targets);
+  const copiedEffect = deleteEffectOf(copied, targets).effect;
   const liveEffect = liveDelete.effect;
   if (!sameEntries(copiedEffect.removed, liveEffect.removed) || !sameEntries(copiedEffect.changed, liveEffect.changed)) return undefined;
   if (copiedEffect.addedByPage.size !== liveEffect.addedByPage.size) return undefined;
@@ -133,12 +133,12 @@ export function cutDeleteFromCopiedDrawing(
   }
   if (copiedEffect.outsideObjects.length !== liveEffect.outsideObjects.length
     || copiedEffect.outsideObjects.some((entry, index) => entry !== liveEffect.outsideObjects[index])) return undefined;
-  if (liveDelete.next === onCopiedPage) return live;
+  if (liveDelete.next.document === onCopiedPage) return { ...liveDelete.next, document: live };
   if (onCopiedPage === live) return liveDelete.next;
   // Put back the selection the user moved to: its objects, on its page, that the delete left in place.
-  const selectedPage = liveDelete.next.pages.find(page => page.id === livePageId);
+  const selectedPage = liveDelete.next.document.pages.find(page => page.id === livePageId);
   const surviving = new Set(selectedPage?.objects.map(object => object.id));
-  return applyPatches(liveDelete.next, [{
+  return { ...liveDelete.next, document: applyPatches(liveDelete.next.document, [{
     op: "setSelection", pageId: livePageId, objectIds: live.selection.objectIds.filter(id => surviving.has(id))
-  }], { now: phase4Timestamp });
+  }], { now: phase4Timestamp }) };
 }

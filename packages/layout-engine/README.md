@@ -85,8 +85,14 @@ it takes the nearest clear direction of the same gap, turned in 5 degree steps; 
 searched the same way, then every direction, and only then does the pair stand as far out as the label needs. A direction is
 clear of the molecule's own ink, of every other molecule's, and of the marks already there, as for the other mark tools. The
 limit applies only to a label that draws an H. (4) A press of the bond tool on the drawn H of such a giver reaches the atom: the
-"middle of a bond between two labels stays the bond's" rule (`nativeBondKeepsMiddleAt`) is for a bond whose middle can be
-seen, so for a hydrogen bond the letter wins and the bond stays clickable on its dashes.
+"middle of a bond between two labels stays the bond's" rule is for a bond whose middle can be seen, so for a hydrogen bond
+the letter wins and the bond stays clickable on its dashes. That rule has two forms. The drawing tools use
+`nativeBondKeepsMiddleAt`: a 3 px zone at the bond's middle (within the bond's hit radius of its line) stays the bond's even
+under a label's box, because otherwise a bond between two close labels (NH3-BH3) could not be clicked at all; the label keeps
+everything outside that zone. The four selection tools (Select, Lasso, Direct Edit, Eraser) use `nativeBondKeepsBareMiddleAt`,
+which narrows it: the 3 px zone is the bond's under a box, and on blank paper a bond claims a point only within its normal hit
+distance and only where the nearest part of its own line is not under a label's box. Blank paper beside a covered part of the
+line takes nothing, since nothing of the bond shows there.
 
 Known limit: where an atom has three ordinary bonds (a trimethylammonium N-H+) no place is free, so at some angles one bond
 still ends a little nearer the H than the element, because the places that keep every bond away from the H do not exist; the

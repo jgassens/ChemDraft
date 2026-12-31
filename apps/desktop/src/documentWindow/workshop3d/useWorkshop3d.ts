@@ -22,6 +22,8 @@ import {
   LiveModel3d, createSvgLiveModel3dSurface, model3dSessionSeed,
   type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dState, type LiveRect
 } from "../../model3d";
+import { LiveEdit3d } from "../../model3d/edit/liveEdit";
+import { pageEditTools } from "../../model3d/edit/pageTools";
 import { canvasPointCoveredAbove, hitToleranceForScale } from "../../interaction/hitTest";
 import { structureDrawModel3dViewCommandId, type CommandSpec } from "../../commands";
 import { isNativeMoleculeGraph } from "../documentLookup";
@@ -97,9 +99,22 @@ export interface Workshop3dSync {
   page: DocumentPage;
   nativePartObjectId?: string;
   selectToolActive: boolean;
+  /**
+   * The 3D editing try-out is switched on and its tool (Bond) is chosen: the model stays live and takes presses on
+   * its atoms as edits. Always false with the switch off.
+   */
+  editToolActive?: boolean;
   paper: Model3dPaper;
   pxPerUnit: number;
   commit(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string): boolean;
+  /**
+   * The tab's document as the window holds it now, which a commit or an Undo changes at once (`document` is the one
+   * last drawn). For the 3D editing try-out.
+   */
+  currentDocument?(): ChemDraftDocument;
+  /** An edit in 3D: the window's guarded commit, with a flat click's chemistry policy for a structure change. */
+  commitEdit?(update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, structure: boolean,
+    check: (final: ChemDraftDocument) => void): boolean;
   setStatus(message: string): void;
   /** Takes `text` off this tab's status line if the line still says just that. */
   clearStatus?(text: string): void;
@@ -198,6 +213,8 @@ export class Workshop3dController {
   readonly snapshot = (): number => this.revision;
   /** Changes when a live view hides or gives back a drawing the record does not: picks are asked again. */
   readonly standInKey = (): string => this.standInIds;
+  /** The exact models whose layer rules hide their drawing's transform frame. */
+  readonly hiddenDrawingKey = (): string => this.layerModels().flatMap(model => model.hidesDrawing ? [model.id] : []).join(" ");
   /** Whether the live model of `id` is not at rest, so that its record is not yet what is on show. */
   readonly unsettled = (id: string): boolean => this.entries.get(id)?.live?.unsettled() === true;
   /** Changes when a live model starts or stops moving: the window asks its menus again. */
@@ -226,7 +243,7 @@ export class Workshop3dController {
     this.syncState = next;
     this.blocked = blocked;
     const wasEnabled = this.enabled;
-    this.enabled = next.selectToolActive && !blocked;
+    this.enabled = (next.selectToolActive || next.editToolActive === true) && !blocked;
     const selected = selectedMolecule(next);
     const selectedChanged = selected?.id !== this.selectedId;
     const selectedObjectChanged = selectedChanged || selected !== this.selectedObject &&
@@ -252,6 +269,8 @@ export class Workshop3dController {
       const redrawn = entry.molecule !== molecule;
       entry.molecule = molecule;
       this.muted = fresh;
+      // Before the molecule: an editor tells its own commit from any other change by the document (none without one).
+      entry.live?.documentChanged();
       entry.live?.update(molecule);
       this.muted = false;
       if (entry.fold && redrawn) this.foldIntoNewDrawing(entry);
@@ -275,6 +294,9 @@ export class Workshop3dController {
         if (next.gestureHeld?.()) this.postponed = true;
         else this.ensure(selected);
       }
+    }
+    if (next.editToolActive !== previous?.editToolActive) {
+      for (const entry of this.entries.values()) entry.live?.setEditor(this.editorFor());
     }
     if (unfinished !== undefined) this.sayNotFinished(next, unfinished, true);
     // Said after the edit's own words: not while a label is typed or a drag previews the edit.
@@ -656,6 +678,7 @@ export class Workshop3dController {
           const sync = this.syncState;
           if (sync && !this.muted) this.say(sync, message, id);
         },
+        statusSerial: () => this.syncState?.statusSerial?.() ?? 0,
         changed: () => {
           this.used(entry);
           this.bump();
@@ -687,8 +710,28 @@ export class Workshop3dController {
       surroundings: () => this.surroundings(id)
     });
     entry.live.setSelected(true);
+    entry.live.setEditor(this.editorFor());
     this.carryOut(entry);
     this.bump();
+  }
+
+  /**
+   * The window drew again: a commit undone in the same render leaves the drawn document as it was, so no sync comes,
+   * and an editor waiting for its record must still hear of it. Only while the try-out's tool is chosen.
+   */
+  documentSeen(): void {
+    for (const entry of this.entries.values()) entry.live?.documentChanged();
+  }
+
+  /** The try-out's editor for a model while its tool is chosen; none otherwise. */
+  private editorFor(): Parameters<LiveModel3d["setEditor"]>[0] {
+    if (!this.syncState?.editToolActive) return undefined;
+    return host => new LiveEdit3d(host, {
+      tools: pageEditTools(),
+      document: () => this.syncState!.currentDocument?.() ?? this.syncState!.document,
+      // A throw (the edit's final check) is the editor's to put in words.
+      commit: (update, label, structure, check) => this.syncState?.commitEdit?.(update, label, structure, check) === true
+    });
   }
 
   private request(id: string, what: Ask | "open"): void {
@@ -737,7 +780,8 @@ export class Workshop3dController {
       }
       ask = what;
     }
-    if (!sync.selectToolActive && !sync.selectTool()) return;
+    // The try-out's Bond tool keeps the model live: it is kept, not swapped for the Select tool.
+    if (!sync.selectToolActive && sync.editToolActive !== true && !sync.selectTool()) return;
     sync.cancelSpin3d();
     this.ended = this.paused = false;
     // Said only for a choice that changes what is shown and is kept: a refusal stored at once is what shows.
@@ -1119,6 +1163,8 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
   workshop: Workshop3dController;
   /** Changes when a live view hides or shows a drawing the record does not: the window filters its picks again. */
   standInKey: string;
+  /** Changes when the layer starts or stops hiding a drawing's transform frame. */
+  hiddenDrawingKey: string;
   /** `Workshop3dController.unsettledKey`: what is enabled for a model at rest is asked again when it changes. */
   unsettledKey: string;
   /** A held gesture ended: what waited for it goes on. */
@@ -1128,6 +1174,7 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
   latest.current = options;
   const controller = useMemo(() => new Workshop3dController(latest.current.createLive), [options.tabId]);
   const standInKey = useSyncExternalStore(controller.subscribe, controller.standInKey, controller.standInKey);
+  const hiddenDrawingKey = useSyncExternalStore(controller.subscribe, controller.hiddenDrawingKey, controller.hiddenDrawingKey);
   const unsettledKey = useSyncExternalStore(controller.subscribe, controller.unsettledKey, controller.unsettledKey);
   const [gesturesEnded, setGesturesEnded] = useState(0);
   const waiting = useRef(controller);
@@ -1152,14 +1199,18 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
     };
   }, [gestureEnded]);
   useLayoutEffect(() => {
-    const { document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
+    const { document, page, nativePartObjectId, selectToolActive, editToolActive, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
     // A controller is made for each tab: what it says goes to its own tab, also once another is shown, so that words
     // about a shape made here never land on the tab shown next.
     const tab = latest.current.tabId;
     controller.sync({
       document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds,
+      ...(editToolActive ? { editToolActive } : {}),
       // Never into another tab's document.
       commit: (update, label) => latest.current.tabId === tab && latest.current.commit(update, label),
+      commitEdit: (update, label, structure, check) =>
+        latest.current.tabId === tab && latest.current.commitEdit?.(update, label, structure, check) === true,
+      currentDocument: () => latest.current.tabId === tab ? latest.current.currentDocument?.() ?? latest.current.document : document,
       setStatus: message => {
         const { setTabStatus, setStatus } = latest.current;
         if (setTabStatus) setTabStatus(tab, message);
@@ -1174,12 +1225,16 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
       selectTool: () => latest.current.selectTool(),
       modalDialogOpen: () => latest.current.modalDialogOpen()
     });
-  }, [controller, options.document, options.page, options.nativePartObjectId, options.selectToolActive, options.paper,
+  }, [controller, options.document, options.page, options.nativePartObjectId, options.selectToolActive, options.editToolActive, options.paper,
     options.pxPerUnit, options.drawingHeld, options.movingIds, gesturesEnded]);
+  // Every render, after the sync: see `documentSeen`. Nothing runs with the try-out's tool not chosen.
+  useLayoutEffect(() => {
+    if (latest.current.editToolActive) controller.documentSeen();
+  });
   useEffect(() => subscribeToModalDialogChanges(controller.dialogsChanged), [controller]);
   useEffect(() => controller.release, [controller]);
   const layer = useMemo(
     () => createElement(Workshop3dLayer, { controller, pageElement: options.pageElement, pxPerUnit: options.pxPerUnit }),
     [controller, options.pageElement, options.pxPerUnit]);
-  return { layer, workshop: controller, standInKey, unsettledKey, gestureEnded };
+  return { layer, workshop: controller, standInKey, hiddenDrawingKey, unsettledKey, gestureEnded };
 }

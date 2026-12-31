@@ -22,7 +22,7 @@ import { cloneDocument, toIsoTimestamp } from "./document";
 import { engineDocuments } from "./engineDocuments";
 import { pageMarginFromLayout } from "./page-layout";
 import { clearChangedAtomHydrogenHints, dropOrphanedHydrogenHints } from "./hydrogenHints";
-import { withoutDeletedPartRecords, withoutRemovedPartRecords } from "./deletedPartRecords";
+import { withoutDeletedPartRecords, type OwnEmptyStructure, type RetiredPartRecord } from "./deletedPartRecords";
 import { nativeDrawingStyleFromObjectStyle, nativeTextStyleFromObjectStyle,
   type NativeDrawingStyle, type NativeTextStyle } from "./styles";
 import { bracketPairUsage } from "./bracketSemantics";
@@ -30,7 +30,7 @@ import { bracketPairs, retainBracketIdentity, sameBracketIdentity,
   withoutBracketPairMetadata, withBracketChemistryWarnings } from "./brackets";
 import { planImportedRepeatUnitDeletion, resolveRepeatUnitAtomMembership, type RepeatUnitMembershipOptions } from "./repeatUnitMembership";
 import { rotatePointAboutCenter } from "./pointRotation";
-import { nativeExtensionObjectScope, retainNativeExtension } from "./nativeCompatibilityState";
+import { nativeExtensionObjectScope, remapNativeExtension, retainNativeExtension, type NativeArrayEdit } from "./nativeCompatibilityState";
 import { holdObjectIdentities, retainObjectIdentity } from "./objectIdentity";
 
 export type ObjectReorderPlacement = "front" | "back" | "forward" | "backward";
@@ -81,6 +81,18 @@ export interface ApplyPatchOptions {
    * refuse the batch. The draft and targets are borrowed for inspection only.
    */
   beforeObjectTargets?: (document: ChemDraftDocument, patch: DocumentPatch, targets: readonly PatchObjectTarget[]) => void;
+  /**
+   * Says whether a group's hidden structure that an edit removes with its atoms is certainly ChemDraft's own empty output,
+   * so that it goes without a warning (`PartRecordCleaning.isOwnEmptyStructure`). The app hands in the CDXML writer's
+   * (chem-core cannot import it). Absent: nothing is certainly empty.
+   */
+  isOwnEmptyStructure?: OwnEmptyStructure;
+  /**
+   * Collects what the batch removed from the molecules it touched (`PartRecordCleaning.retired`); an entry with `chemistry`
+   * is a group's hidden structure that may have held chemistry, for the caller to say (`retiredChemistryMessage`). Nothing
+   * is stored in the document: the warning is the caller's.
+   */
+  retired?: RetiredPartRecord[];
 }
 
 /** An object a patch operation is about to act on, and the page it is on (`beforeObjectTargets`). */
@@ -183,14 +195,7 @@ export function applyPatches(
     }
     index += 1;
   }
-  // File records of deleted atoms are dropped from the molecules the batch added or changed, once it is all in: a
-  // colour may come in an earlier patch than its atom. In place, so each keeps the identity it was given.
-  const untouched = new Set(base.pages.flatMap(page => page.objects));
-  for (const page of draft.pages) {
-    for (const object of page.objects) {
-      if (object.type === "molecule" && !untouched.has(object)) Object.assign(object, withoutDeletedPartRecords(object));
-    }
-  }
+  retireDeletedPartRecords(base, draft, options);
   const removesObjects = patches.some(patch => patch.op === "removeObject" || patch.op === "removeAnnotation");
   let orphaned: OrphanedRepeatUnit[] = [];
   if (!options.preserveRepeatUnitBrackets && (removesObjects ||
@@ -655,6 +660,103 @@ function pruneGroupReferences(page: DocumentPage, removed: Set<string>, removeEm
   } while (removed.size !== sizeBefore);
 }
 
+/**
+ * What a batch did to each molecule it touched, per working document and then per page and object id (nested maps: an id
+ * may hold any character), for `retireDeletedPartRecords`. `from` is the molecule as it stood before the batch touched it,
+ * kept when the batch first meets it (`rememberMolecule`, by the patch that first changes it); for a molecule the batch
+ * adds, as it was added: what later patches of the batch remove from it is measured from there, whatever a molecule
+ * removed earlier under its id held. `atoms` and `bonds` are what the patches of the batch removed (`noteRemovedParts`).
+ */
+interface BatchRemovals { from: MoleculeObject; atoms: Set<string>; bonds: Set<string> }
+const batchRemovals = new WeakMap<ChemDraftDocument, Map<string, Map<string, BatchRemovals>>>();
+
+function removalsOf(document: ChemDraftDocument) {
+  let removals = batchRemovals.get(document);
+  if (!removals) batchRemovals.set(document, removals = new Map());
+  return removals;
+}
+
+function removalsOfObject(document: ChemDraftDocument, pageId: string, objectId: string): BatchRemovals | undefined {
+  return batchRemovals.get(document)?.get(pageId)?.get(objectId);
+}
+
+function setRemovalsOfObject(document: ChemDraftDocument, pageId: string, objectId: string, entry: BatchRemovals): void {
+  const removals = removalsOf(document);
+  let page = removals.get(pageId);
+  if (!page) removals.set(pageId, page = new Map());
+  page.set(objectId, entry);
+}
+
+/** The molecule as it is when the batch first touches it: its state before the batch, since nothing has changed it yet. */
+function rememberMolecule(document: ChemDraftDocument, pageId: string, molecule: MoleculeObject): BatchRemovals {
+  let entry = removalsOfObject(document, pageId, molecule.id);
+  if (!entry) setRemovalsOfObject(document, pageId, molecule.id, entry = { from: molecule, atoms: new Set(), bonds: new Set() });
+  return entry;
+}
+
+function noteRemovedParts(document: ChemDraftDocument, pageId: string, before: MoleculeObject, after: MoleculeObject): void {
+  const entry = rememberMolecule(document, pageId, before);
+  for (const [old, now, removed] of [[before.atoms, after.atoms, entry.atoms], [before.bonds, after.bonds, entry.bonds]] as const) {
+    if (old === now) continue;
+    const kept = new Set(now.map(({ id }) => id));
+    for (const { id } of old) if (!kept.has(id)) removed.add(id);
+  }
+}
+
+/**
+ * Retires the records of atoms and bonds the molecules a batch added or changed no longer have, once the whole batch is
+ * in (deletedPartRecords.ts), so the order of its patches never decides what is kept: a colour may come before or after
+ * the patch that adds its atom. A record from before the batch whose atom or bond a patch of the batch removed goes,
+ * also when a later patch gave the number out again; a record the batch wrote for that number stays. For a molecule the
+ * batch added, "before the batch" is the molecule as it was added. In place, so each molecule keeps the identity it was
+ * given. What the document keeps for the elements of an array the cleaning rewrote (a field of a newer version on one
+ * end of a label, on the group after a group that went) follows them (`remapNativeExtension`), instead of being lost at
+ * save as the edit of an array by any other means is.
+ */
+function retireDeletedPartRecords(base: ChemDraftDocument, draft: ChemDraftDocument, options: ApplyPatchOptions): void {
+  const removals = batchRemovals.get(draft);
+  batchRemovals.delete(draft);
+  const untouched = new Set(base.pages.flatMap(page => page.objects));
+  for (const page of draft.pages) {
+    for (const object of page.objects) {
+      if (object.type !== "molecule" || untouched.has(object)) continue;
+      const removed = removals?.get(page.id)?.get(object.id);
+      const batch = removed && (removed.atoms.size || removed.bonds.size)
+        ? { before: removed.from, removedAtoms: removed.atoms, removedBonds: removed.bonds } : undefined;
+      const edits = new Map<readonly unknown[], NativeArrayEdit>();
+      const retired: RetiredPartRecord[] = [];
+      const cleaned = withoutDeletedPartRecords(object, { edits, ...(batch ? { batch } : {}),
+        ...(options.isOwnEmptyStructure ? { isOwnEmptyStructure: options.isOwnEmptyStructure } : {}),
+        ...(options.retired && batch ? { retired } : {}) });
+      // A loop, not push(...list): a large deletion retires more records than a call can take as arguments.
+      if (options.retired) for (const entry of retired) options.retired.push({ ...entry, moleculeId: object.id });
+      if (cleaned === object) continue;
+      const was = { ...object };
+      Object.assign(object, cleaned);
+      if (edits.size) remapObjectNativeExtensions(draft, page.id, was, object, edits);
+    }
+  }
+}
+
+/** Moves the extensions of one molecule to where the cleaning left the elements they belong to. */
+function remapObjectNativeExtensions(document: ChemDraftDocument, pageId: string, before: MoleculeObject, after: MoleculeObject,
+  edits: ReadonlyMap<readonly unknown[], NativeArrayEdit>): void {
+  const extensions = document.compatibility.nativeExtensions;
+  if (!extensions?.length) return;
+  const next = extensions.flatMap(extension => {
+    const scope = nativeExtensionObjectScope(extension);
+    if (!scope || scope.pageId !== pageId || scope.objectId !== before.id) return [extension];
+    const moved = remapNativeExtension(extension, 4, before, after, edits);
+    return moved ? [moved] : [];
+  });
+  if (next.length === extensions.length && next.every((extension, index) => extension === extensions[index])) return;
+  // Replace the container: previous undo snapshots still own the complete original state.
+  const compatibility = { ...document.compatibility };
+  if (next.length) compatibility.nativeExtensions = next;
+  else delete compatibility.nativeExtensions;
+  document.compatibility = compatibility;
+}
+
 function applyPatchInPlace(next: ChemDraftDocument, patch: DocumentPatch, beforeObjectWrite: ApplyPatchOptions["beforeObjectWrite"]): void {
   switch (patch.op) {
     case "batch":
@@ -735,6 +837,9 @@ function addObject(document: ChemDraftDocument, pageId: string, object: Document
   //   each part that way too, or a cut atom keeps a count stated for its old bonds.
   if (parsed.type === "molecule") {
     parsed.atoms = dropOrphanedHydrogenHints(parsed.atoms, parsed.bonds);
+    // A molecule the batch adds holds no record from before the batch, whatever was removed under its id earlier: what
+    // later patches remove from it is measured from it as added (`retireDeletedPartRecords`).
+    setRemovalsOfObject(document, pageId, parsed.id, { from: parsed, atoms: new Set(), bonds: new Set() });
   }
   page.objects.push(parsed);
   recordAppendedObject(document, pageIndex, parsed.id);
@@ -1001,10 +1106,12 @@ function updateObject(
   // Only atoms or bonds can edit the structure. A color, metadata or position change must not drop a
   // stated count, not even one on an aromatic bond outside a ring, as an opened file can hold it.
   const { atoms, bonds } = changes as Partial<MoleculeObject>;
+  // The first patch of a batch to change a molecule finds it as it was before the batch; later patches find the entry.
+  if (location.object.type === "molecule") rememberMolecule(document, location.page.id, location.object);
   if ((atoms !== undefined || bonds !== undefined) && location.object.type === "molecule" && updated.type === "molecule") {
     updated.atoms = clearChangedAtomHydrogenHints(location.object, updated.atoms, updated.bonds);
-    // In place, so `updated` keeps the identity it was just given. Undo restores the molecule with its records.
-    Object.assign(updated, withoutRemovedPartRecords(location.object, updated));
+    // Records are retired once, at the end of the batch (`retireDeletedPartRecords`); here only what this patch removed is noted.
+    noteRemovedParts(document, location.page.id, location.object, updated);
   }
   location.page.objects[location.objectIndex] = updated;
   pruneObjectNativeExtensions(document, location.page.id, new Set([objectId]), true);

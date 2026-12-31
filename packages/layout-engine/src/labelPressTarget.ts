@@ -7,6 +7,12 @@ export interface AtomLabelPressBox {
   atomId: string;
   /** The atom's center, which decides between two labels that overlap. */
   atom: LayoutPoint;
+  /**
+   * The label's depth weight (0 far, 1 near; undefined is the middle, 0.5), which orders the paint: a nearer label is drawn
+   * over a farther one, so it is the one a press reads where both hold the point. Of two with the same weight the nearer
+   * center decides, then the later in `labels` (the order they are painted in).
+   */
+  depth?: number;
   /** The box of each drawn run, the charge sign's among them, down to the bottom of its capitals. */
   letters: readonly LayoutBounds[];
   /** Of each line that has one, from its first run to its last at the height of its letters: what lies between two runs is the label's too. */
@@ -40,6 +46,9 @@ export interface AtomLabelHit {
   drawn: boolean;
 }
 
+/** The weight a label without one is painted at (`orderedAtomLabels` in index.ts sorts by it). */
+const NEUTRAL_LABEL_DEPTH = 0.5;
+
 export function atomLabelPressBoxes(labels: readonly AtomLabelPressBox[]): AtomLabelPressBoxes {
   if (labels.length === 0) return { labels };
   let left = Number.POSITIVE_INFINITY;
@@ -59,8 +68,9 @@ export function atomLabelPressBoxes(labels: readonly AtomLabelPressBox[]): AtomL
 }
 
 /**
- * The atom whose drawn label holds `point`. Of two labels there, the one `isBetterAtomLabelHit` prefers. An atom that
- * `takesPart` refuses, by its center, is left out before that.
+ * The atom whose drawn label holds `point`. Of two labels there, a drawn letter before a space, then the nearer label (the
+ * one painted over the other where the depth cue stacks them), then `isBetterAtomLabelHit`'s. An atom that `takesPart`
+ * refuses, by its center, is left out before that.
  */
 export function atomLabelAtPoint(
   { bounds, labels }: AtomLabelPressBoxes,
@@ -69,12 +79,15 @@ export function atomLabelAtPoint(
 ): AtomLabelHit | undefined {
   if (!bounds || !boxHolds(bounds, point)) return undefined;
   let best: AtomLabelHit | undefined;
-  for (const { atomId, atom, letters, space, gap, hanging } of labels) {
+  let bestDepth = NEUTRAL_LABEL_DEPTH;
+  for (const { atomId, atom, depth = NEUTRAL_LABEL_DEPTH, letters, space, gap, hanging } of labels) {
     const drawn = letters.some((box) => boxHolds(box, point));
     const held = drawn || space?.some((box) => boxHolds(box, point)) || gap && boxHolds(gap, point) || hanging?.some((box) => boxHolds(box, point));
     if (!held || takesPart && !takesPart(atom)) continue;
     const hit = { atomId, distance: Math.hypot(point.x - atom.x, point.y - atom.y), drawn };
-    if (!best || isBetterAtomLabelHit(hit, best)) best = hit;
+    // A label painted over another is what shows there, wherever the two centers are.
+    const beats = !best || (hit.drawn === best.drawn && depth !== bestDepth ? depth > bestDepth : isBetterAtomLabelHit(hit, best));
+    if (beats) [best, bestDepth] = [hit, depth];
   }
   return best;
 }

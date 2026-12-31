@@ -254,6 +254,12 @@ describe("a preserving commit refuses every AGENTS.md section 7 invariant change
     expect(funnel(before, flipped, flipChemistry())).toEqual([]);
     expect(funnel(before, flipped, selectionTransformChemistry())).toHaveLength(1);
     expect(funnel(before, flipped)).toHaveLength(1);
+    // The exemption is for a molecule flipped whole. A molecule whose part alone was mirrored (the command names the
+    // molecules it flipped whole) is read back even when every atom happens to land exactly where the whole mirror puts it,
+    // and a Flip that names no molecule as whole checks them all.
+    expect(funnel(before, flipped, flipChemistry(undefined, undefined, new Set([M])))).toEqual([]);
+    expect(funnel(before, flipped, flipChemistry(undefined, undefined, new Set()))).toHaveLength(1);
+    expect(funnel(before, flipped, flipChemistry(undefined, undefined, new Set(["some other molecule"])))).toHaveLength(1);
   });
 
   it("without the engine, refuses until it can read the stereo back (no skip, no guess from wedges)", () => {

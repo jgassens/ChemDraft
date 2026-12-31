@@ -682,3 +682,58 @@ describe("a tilted source drawing", () => {
     result.verify(result.document);
   });
 });
+
+/**
+ * F–C(Cl)=C=C(Br)–C, the F on a wedge (it marks the allene's axis), and the last carbon at the head of a chain of
+ * `links` carbons each bearing a typed Ts. With 85 links: 177 drawn atoms, 942 atoms and 1,026 bonds written out.
+ */
+function alleneOnTsylChain(links: number): MoleculeObject {
+  const atom = (id: string, element: string, x: number, y: number, extra: object = {}) => ({ id, element, x, y, formalCharge: 0, ...extra });
+  const atoms: MoleculeObject["atoms"] = [atom("c1", "C", 100, 200), atom("f", "F", 83, 170), atom("cl", "Cl", 83, 230),
+    atom("c2", "C", 134, 200), atom("c3", "C", 168, 200), atom("br", "Br", 185, 170)];
+  const bonds: MoleculeObject["bonds"] = [{ id: "c1-f", fromAtomId: "c1", toAtomId: "f", order: "single", display: { bondStyle: "wedge" } },
+    { id: "c1-cl", fromAtomId: "c1", toAtomId: "cl", order: "single" }, { id: "c1-c2", fromAtomId: "c1", toAtomId: "c2", order: "double" },
+    { id: "c2-c3", fromAtomId: "c2", toAtomId: "c3", order: "double" }, { id: "c3-br", fromAtomId: "c3", toAtomId: "br", order: "single" }];
+  for (let link = 0; link <= links; link += 1) {
+    const x = 185 + 30 * link, y = link % 2 ? 200 : 230;
+    atoms.push(atom(`k${link}`, "C", x, y));
+    bonds.push({ id: `k${link}-before`, fromAtomId: link ? `k${link - 1}` : "c3", toAtomId: `k${link}`, order: "single" });
+    if (link === 0) continue;
+    atoms.push(atom(`t${link}`, "Ts", x, y + (link % 2 ? -34 : 34), { labelLiteral: true }));
+    bonds.push({ id: `k${link}-t`, fromAtomId: `k${link}`, toAtomId: `t${link}`, order: "single" });
+  }
+  return { id: "chain", type: "molecule", x: 80, y: 160, width: 30 * links + 120, height: 110, rotation: 0, style: {},
+    structureFormat: "smiles", structure: "", superatoms: [], rGroups: [], atoms, bonds };
+}
+
+/** A record of the drawing lying flat: enough for the checks that come before any shape is read. */
+function flatShape(molecule: MoleculeObject): StoredShape {
+  return {
+    coords: Float64Array.from(molecule.atoms.flatMap(({ x, y }) => [x / 22, -y / 22, 0])), hydrogens: new Float64Array(0),
+    hydrogenParents: [], standInAtoms: molecule.atoms.flatMap((atom, index) => atom.element === "Ts" ? [index] : []),
+    rotation: { x: 0, y: 0, z: 0, w: 1 }, unitsPerAngstrom: 22
+  };
+}
+
+describe("a drawing whose groups written out are past what the axis check can read", () => {
+  it("is the specified allene axis it looks like while it is small", LIMIT, async () => {
+    const molecule = alleneOnTsylChain(1);
+    expect(prepareSpin3dFlatten(molecule, OCL).unrepresentableStereoKinds).toEqual(["allene"]);
+  });
+
+  it("says its axes could not be checked, never that it has none", () => {
+    const molecule = alleneOnTsylChain(85);
+    expect(molecule.atoms).toHaveLength(177);
+    const kinds = prepareSpin3dFlatten(molecule, OCL).unrepresentableStereoKinds;
+    expect(kinds).toEqual(["unchecked"]);
+    expect(unrepresentableStereoNote(kinds)).toContain("could not be checked");
+  });
+
+  it("is not drawn from a 3D view while a wedge may specify an axis, and says why", LIMIT, async () => {
+    const molecule = alleneOnTsylChain(85);
+    const stored = storedDocument(molecule, flatShape(molecule));
+    const result = await draw(stored.document, molecule.id);
+    expect(result.status).toBe("refused");
+    expect(result.status === "refused" && result.reason).toContain("allene or biaryl axis");
+  });
+});

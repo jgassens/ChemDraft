@@ -99,6 +99,9 @@ export function readNativeDocument(
       renumbered.map(describeRenumberedId).join("; "));
     warnings.push({ code: "NATIVE_DUPLICATE_OBJECT_IDS_RENUMBERED", path: ["pages"], originalValue: renumbered, message });
   }
+  // Records that name atoms or bonds a molecule does not have are read and kept like any other: opening removes nothing.
+  // The numbers they name stay reserved (reservedPartIds.ts), and only the user's own edit tidies them
+  // (deletedPartRecords.ts).
 
   const preserve = (
     path: (string | number)[],
@@ -138,9 +141,11 @@ export function readNativeDocument(
         delete extension.fallbackValue;
       }
     }
-    if (extensions.length) document.compatibility.nativeExtensions = extensions.map((extension) => ({
-      ...extension, path: stableExtensionPath(document, extension.path as (string | number)[])
-    }));
+    if (extensions.length) {
+      document.compatibility.nativeExtensions = extensions.map((extension) => ({
+        ...extension, path: stableExtensionPath(document, extension.path as (string | number)[])
+      }));
+    }
     return { document, warnings, formatVersion, minAppVersion };
   };
   while (true) {
