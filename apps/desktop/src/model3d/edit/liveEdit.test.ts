@@ -16,15 +16,16 @@ import { withoutZincDativeBonds } from "../zinc";
 import type { ChangeElementResult, ElementPlan } from "./changeElement";
 import type { closeRing as CloseRing } from "./closeRing";
 import type { AtomChange, ChangeElementInput, elementPlan as ElementPlanOf } from "./changeElement";
-import type { TypedAtom } from "./typedAtom";
-import type { DeclaredChange } from "./declaredChange";
+import { withoutMark, type DeclaredChange } from "./declaredChange";
 import type { EditShape } from "./editEngine";
 import type { growCarbon as GrowCarbon } from "./growCarbon";
 import type { BondOrderValue, NextBondOrder, SetBondOrderInput, SetBondOrderResult } from "./setBondOrder";
 import { changedNote } from "./editWords";
 import { fakeEngineTransport, relabel, sameSide } from "../../atomPull/atomPullTestKit";
+import { drawnDative } from "./editDrawing";
 import { coneShape, fakeTools } from "./editTestKit";
-import { defaultGrowPlace } from "./growCarbon";
+import { add, at } from "./geometry";
+import { defaultGrowPlace, grownDeclared, sketchGrowth } from "./growCarbon";
 import { GROWN_NOTE, MARK_GONE, NOT_ON_MODEL, SHAPE_NOTE } from "./editWords";
 import { atomElementCommandId } from "../../commands";
 import { defaultHoverShortcuts } from "../../keybindingScheme";
@@ -48,31 +49,7 @@ const stub = vi.hoisted(() => ({
   nextCalls: [] as string[],
   mirrorCalls: [] as [MoleculeObject, { molecule: MoleculeObject; over: readonly string[] }][],
   declaredSeen: [] as DeclaredChange[],
-  /** The other half's typedAtom, as a table: a name and what it means. */
-  typedAtom(text: string): TypedAtom {
-    const table: Record<string, TypedAtom> = {
-      N: { status: "atom", element: "N" }, O: { status: "atom", element: "O" }, "O-": { status: "atom", element: "O", charge: -1 },
-      Zn: { status: "atom", element: "Zn" }, "Zn2+": { status: "atom", element: "Zn", charge: 2 },
-      Fe: { status: "refused", reason: "The 3D model can hold zinc, but not iron yet." },
-      "Cu2+": { status: "refused", reason: "The 3D model can hold zinc, but not copper yet." }
-    };
-    return table[text.trim()] ?? (text.trim() ? { status: "refused", reason: `Nothing in the 3D model reads "${text.trim()}".` } : { status: "blank" });
-  },
-  /** The other half's dativeGrowthRefusal: carbon has no lone pair; the dative bond tool names its atom. */
-  dativeRefusal(molecule: MoleculeObject, _shape: EditShape, atomId: string): string | undefined {
-    const atom = molecule.atoms.find(each => each.id === atomId)!;
-    return atom.element === "C" ? `${atom.element}${molecule.atoms.indexOf(atom) + 1} has no lone pair to give` : undefined;
-  },
   dativeCalls: [] as string[],
-  /** The other half's dativePlan: the bond of a zinc and its donor; dative already when dashed. */
-  dativePlan(molecule: MoleculeObject, _shape: EditShape, bondId: string): ReturnType<typeof import("./setBondOrder").dativePlan> {
-    const bond = molecule.bonds.find(each => each.id === bondId)!;
-    const [a, b] = [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.find(atom => atom.id === id)!);
-    const metal = [a!, b!].find(atom => atom.element === "Zn");
-    if (!metal) return { status: "refused", reason: "neither atom of the bond is a metal" };
-    if (bond.display?.bondStyle === "dashed") return { status: "same" };
-    return { status: "dative", donorAtomId: (metal === a ? b : a)!.id, metalAtomId: metal.id };
-  },
   /** In place of ringPartnerRefusal, which is asked with the Dative Bond tool's flag. */
   partner: undefined as undefined | ((from: string, to: string, dative: boolean | undefined) => string | undefined),
   partnerCalls: [] as { from: string; to: string; dative: boolean | undefined }[],
@@ -108,7 +85,14 @@ const stub = vi.hoisted(() => ({
     const charge = change.typed ? change.charge ?? 0 : undefined;
     const molecule = {
       ...input.molecule,
-      atoms: input.molecule.atoms.map((atom, i) => i === index ? { ...atom, element: change.element, ...(charge === undefined ? {} : { formalCharge: charge }) } : atom)
+      // As the flat drawing relabels: a carbon shows its letter, and the atom's own label fields go.
+      atoms: input.molecule.atoms.map((atom, i) => {
+        if (i !== index) return atom;
+        const { labelVisible: _letter, warningSuppressed: _dismissed, labelLiteral: _typed, ...rest } = atom;
+        return { ...rest, element: change.element, ...(charge === undefined ? {} : { formalCharge: charge }), ...(change.element === "C" ? { labelVisible: true } : {}) };
+      }),
+      // The marks that go, as the declared change says.
+      bonds: input.molecule.bonds.map(bond => options.marksGone?.includes(bond.id) ? withoutMark(bond) : bond)
     };
     const { drawn, hydrogens, hydrogenParents } = input.shape;
     const want = valence(molecule, index);
@@ -142,20 +126,23 @@ const stub = vi.hoisted(() => ({
     const bond = input.molecule.bonds.find(each => each.id === input.bondId)!;
     const dative = (input.order as string | undefined) === "dative";
     const order: BondOrderValue = dative ? "single" : input.order as BondOrderValue ?? NEXT[bond.order as BondOrderValue];
-    const molecule = {
+    // A dative bond is drawn as the flat drawing's Dative tool draws it: an arrow from the donor, the end that is no metal.
+    const donor = [bond.fromAtomId, bond.toAtomId].find(id => input.molecule.atoms.find(atom => atom.id === id)!.element !== "Zn")!;
+    const molecule = dative ? drawnDative(input.molecule, bond.id, donor)! : {
       ...input.molecule,
-      bonds: input.molecule.bonds.map(each => each.id !== bond.id ? each
-        : { ...each, order, ...(dative ? { display: { ...each.display, bondStyle: "dashed" as const } } : {}) })
+      bonds: input.molecule.bonds.map(each => each.id !== bond.id ? each : { ...each, order })
     };
     const ends = [bond.fromAtomId, bond.toAtomId].map(id => input.molecule.atoms.findIndex(atom => atom.id === id));
     const { drawn, hydrogens, hydrogenParents } = input.shape;
     const LINES: Record<string, number> = { single: 1, double: 2, triple: 3 };
     const more = LINES[order]! - LINES[bond.order]!;
-    const gone = ends.flatMap(end => hydrogenParents.flatMap((parent, h) => parent === end ? [h] : []).slice(more > 0 ? -more : Infinity));
+    const donorEnd = ends[[bond.fromAtomId, bond.toAtomId].indexOf(donor)]!;
+    // A dative bond has no lines: its donor gets back the hydrogen the ordinary bond took, the metal has none.
+    const gone = dative ? [] : ends.flatMap(end => hydrogenParents.flatMap((parent, h) => parent === end ? [h] : []).slice(more > 0 ? -more : Infinity));
     const kept = hydrogenParents.flatMap((_, h) => gone.includes(h) ? [] : [h]);
     const by = (parent: number, axis: number) => options.moved?.includes(parent) ? options.by![axis]! : 0;
     const shifted = drawn.map((value, i) => value + by(Math.floor(i / 3), i % 3));
-    const added = ends.flatMap(end => Array<number>(Math.max(0, -more)).fill(end));
+    const added = dative ? [donorEnd] : ends.flatMap(end => Array<number>(Math.max(0, -more)).fill(end));
     const parents = [...kept.map(h => hydrogenParents[h]!), ...added];
     const places = [
       ...kept.map(h => [0, 1, 2].map(axis => hydrogens[3 * h + axis]! + by(hydrogenParents[h]!, axis))),
@@ -180,24 +167,16 @@ function valence(molecule: MoleculeObject, index: number): number {
   return Math.max(0, ({ C: 4, N: 3, O: 2, S: 2, F: 1, Cl: 1, Br: 1, Zn: 0 } as Record<string, number>)[element]! - used);
 }
 
-/** growCarbon's carbon made the key's element, as the other half's growCarbon makes it: its own hydrogens, the last ones. */
-function asElement(molecule: MoleculeObject, shape: EditShape, newAtomId: string, element: string, charge?: number, dative?: true) {
-  const index = molecule.atoms.findIndex(atom => atom.id === newAtomId);
-  const made = {
-    ...molecule, atoms: molecule.atoms.map((atom, i) => i === index ? { ...atom, element, ...(charge ? { formalCharge: charge } : {}) } : atom),
-    // A dative bond is a dashed single one.
-    bonds: dative ? molecule.bonds.map(bond => bond.fromAtomId === newAtomId || bond.toAtomId === newAtomId
-      ? { ...bond, display: { ...bond.display, bondStyle: "dashed" as const } } : bond) : molecule.bonds
-  };
-  let left = valence(made, index);
-  const kept = shape.hydrogenParents.flatMap((parent, h) => parent !== index || left-- > 0 ? [h] : []);
-  return {
-    molecule: made,
-    shape: {
-      drawn: shape.drawn, hydrogens: Float64Array.from(kept.flatMap(h => [...shape.hydrogens.slice(3 * h, 3 * h + 3)])),
-      hydrogenParents: kept.map(h => shape.hydrogenParents[h]!)
-    }
-  };
+/**
+ * What the real growth of a dative zinc makes (its drawing, its declared change), with the engine's part by hand: the new
+ * atom 2 Å above the donor. The fake engine can't settle a zinc; the real one does (`zincBuild.real.test.ts`).
+ */
+async function grownZinc(input: Parameters<typeof GrowCarbon>[0]): ReturnType<typeof GrowCarbon> {
+  const { molecule, newAtomId } = sketchGrowth(input.molecule, input.atomId, "Zn", 2, true);
+  const donor = input.molecule.atoms.findIndex(each => each.id === input.atomId);
+  const shape: EditShape = { ...input.shape, drawn: Float64Array.from([...input.shape.drawn, ...add(at(input.shape.drawn, donor), [0, 0, 1], 2)]) };
+  input.onStart?.({ molecule, shape, newAtomId });
+  return { status: "grown", molecule, newAtomId, resting: true, times: {}, settleOn: false, shape, declared: grownDeclared(input.atomId, newAtomId, "Zn", 2, true) };
 }
 
 /**
@@ -236,25 +215,12 @@ vi.mock("./closeRing", async original => {
     return stub.partner ? stub.partner(from, to, dative) : (actual.ringPartnerRefusal as (...args: unknown[]) => string | undefined)(molecule, shape, from, to);
   } };
 });
-vi.mock("./typedAtom", async original => ({ ...await original<typeof import("./typedAtom")>(), typedAtom: (text: string) => stub.typedAtom(text) }));
 vi.mock("./growCarbon", async original => {
   const actual = await original<typeof import("./growCarbon")>();
   return { ...actual, growCarbon: (input: Parameters<typeof actual.growCarbon>[0]) => {
     stub.growCalls.push(input);
-    const { element, charge, dative, ...carbon } = input as typeof input & { element?: string; charge?: number; dative?: true };
-    const grow = () => stub.growCarbon ? stub.growCarbon(carbon, actual.growCarbon) : actual.growCarbon(carbon);
-    if (element === undefined || (element === "C" && !charge)) return grow();
-    // The other half's options: here a carbon is grown and then made the element, charged, held by a dative bond.
-    const { onStart } = carbon;
-    const made = (molecule: MoleculeObject, shape: EditShape, newAtomId: string) => asElement(molecule, shape, newAtomId, element, charge, dative);
-    carbon.onStart = onStart && (start => onStart({ ...start, ...made(start.molecule, start.shape, start.newAtomId) }));
-    return grow().then(result => {
-      if (result.status !== "grown") return result;
-      const start = made(result.molecule, result.shape, result.newAtomId);
-      const declared: DeclaredChange = { ...result.declared, addedElement: element, ...(charge ? { addedCharge: charge } : {}), ...(dative ? { addedDative: true } : {}) };
-      return { ...result, ...start, declared, ...(result.settled ? { settled: made(result.molecule, result.settled, result.newAtomId).shape } : {}) };
-    });
-  }, dativeGrowthRefusal: (molecule: MoleculeObject, shape: EditShape, atomId: string) => stub.dativeRefusal(molecule, shape, atomId) };
+    return stub.growCarbon ? stub.growCarbon(input, actual.growCarbon) : actual.growCarbon(input);
+  } };
 });
 vi.mock("./changeElement", () => ({
   elementPlan: (...args: Parameters<typeof ElementPlanOf>): ElementPlan => {
@@ -267,7 +233,9 @@ vi.mock("./changeElement", () => ({
     return stub.changeElement ? stub.changeElement(input) : stub.change(input);
   }
 }));
-vi.mock("./setBondOrder", () => ({
+vi.mock("./setBondOrder", async original => {
+  const actualOrder = await original<typeof import("./setBondOrder")>();
+  return {
   setBondOrder: async (input: SetBondOrderInput) => {
     stub.orderCalls.push(input);
     return stub.setBondOrder ? stub.setBondOrder(input) : stub.raise(input);
@@ -282,11 +250,13 @@ vi.mock("./setBondOrder", () => ({
     stub.mirrorCalls.push([before, mirrored]);
     return stub.mirrorProblem?.();
   },
+  // The real plan, counted.
   dativePlan: (molecule: MoleculeObject, shape: EditShape, bondId: string) => {
     stub.dativeCalls.push(bondId);
-    return stub.dativePlan(molecule, shape, bondId);
+    return actualOrder.dativePlan(molecule, shape, bondId);
   }
-}));
+  };
+});
 // The other half widens the declared change for an order; here a declared `testOrders` is applied to the drawing
 // before, and the real check runs on what is left.
 vi.mock("./declaredChange", async original => {
@@ -561,7 +531,10 @@ async function standInClose(input: Parameters<typeof CloseRing>[0]): ReturnType<
   const done = nativeSingleBondHotkeyAtAtomTarget({ ...base, pages: [{ ...base.pages[0]!, objects: [input.molecule] }] },
     { kind: "atom", atomId: from!.id, distanceToPointer: 0, objectId: input.molecule.id } as NativeMoleculeDeleteTarget,
     { newAtomPoint: { x: to!.x, y: to!.y }, targetAtomId: to!.id, direction: { x: 1, y: 0 } });
-  const molecule = done.document.pages[0]!.objects.find(candidate => candidate.id === input.molecule.id) as MoleculeObject;
+  const single = done.document.pages[0]!.objects.find(candidate => candidate.id === input.molecule.id) as MoleculeObject;
+  // A dative bond is an arrow from the donor, as the Dative tool draws it.
+  const added = single.bonds.find(bond => !input.molecule.bonds.some(old => old.id === bond.id))!;
+  const molecule = input.dative ? drawnDative(single, added.id, from!.element === "Zn" ? to!.id : from!.id)! : single;
   const kept = input.shape.hydrogenParents.flatMap((_, h) => input.hydrogens.includes(h) ? [] : [h]);
   return {
     status: "closed", molecule, energy: 0, resting: true, tried: 1, sound: 1, ringSize: 4, gone: input.hydrogens,
@@ -757,7 +730,7 @@ describe("the 3D editing try-out's editor", () => {
     const u = await setup({ molecule: chain(3, 4), others: [other] });
     u.w.tweak = final => replaced(final, { ...other, style: { color: "#ff0000" } } as MoleculeObject);
     click(u, 0);
-    await until(u, () => u.statuses.some(status => status.includes("change n")));
+    await until(u, () => u.statuses.some(status => status.includes("change another object")));
     expect(adds(u)).toBe(0);
     expect(u.w.object("n")).toBe(other);
   }, 60_000);
@@ -3055,40 +3028,41 @@ describe("a click on a bond of the model raises its order", () => {
     expect(t.statuses.at(-1)).toBe("");
   }, 60_000);
 
-  it("says on the hover that no carbon goes on the zinc or an atom that holds it, with no arrow; the words go with the pointer", async () => {
-    // Zn with four waters, one of them a methanol: O2 holds the zinc and has a hydrogen, C6 is free.
-    const at = [[200, 100], [230, 100], [170, 100], [200, 130], [200, 70], [256, 85]] as const;
+  it("says on the hover what a click does on the zinc: the rule's own words, with no arrow, the click says the same; a free atom is lit with its arrow", async () => {
+    // Zn with six waters (a zinc with six partners takes no more) and a carbon on the first: C8 is free.
+    const angle = (i: number) => (Math.PI / 3) * i;
+    const at = [[200, 100], ...Array.from({ length: 6 }, (_, i) => [200 + 36 * Math.cos(angle(i)), 100 + 36 * Math.sin(angle(i))]), [250, 60]] as const;
     const molecule: MoleculeObject = {
-      ...chain(1), x: 170, y: 70, width: 86, height: 60,
-      atoms: at.map(([x, y], i) => ({ id: "zabcde"[i]!, element: ["Zn", "O", "O", "O", "O", "C"][i]!, x, y, formalCharge: i ? 0 : 2 })),
+      ...chain(1), x: 164, y: 60, width: 122, height: 76,
+      atoms: at.map(([x, y], i) => ({ id: "zabcdefg"[i]!, element: ["Zn", "O", "O", "O", "O", "O", "O", "C"][i]!, x: x!, y: y!, formalCharge: i === 0 ? 2 : 0 })),
       bonds: [
-        ...["a", "b", "c", "d"].map(id => ({ id: `${id}z`, fromAtomId: id, toAtomId: "z", order: "single" as const, display: { bondStyle: "dashed" as const } })),
-        { id: "ae", fromAtomId: "a", toAtomId: "e", order: "single" }
+        ...["a", "b", "c", "d", "e", "f"].map(id => ({ id: `${id}z`, fromAtomId: id, toAtomId: "z", order: "single" as const, display: { bondStyle: "dashed" as const, dativeArrow: true as const } })),
+        { id: "ag", fromAtomId: "a", toAtomId: "g", order: "single" }
       ]
     };
-    // The cones know no coordination bond.
     const t = await setup({ molecule, firstShape: asked => coneFirstShape({ molecule: withoutZincDativeBonds(asked.molecule) }) });
     const hover = async (spot: { x: number; y: number }) => {
       t.live.hoverAt(pointer(spot.x, spot.y));
       t.time.frame();
       await settle();
     };
-    await hover(atom(t, 1));
-    expect(t.statuses.at(-1)).toBe("Can't add a carbon: this atom holds the zinc.");
-    expect(t.drawing.last()!.edit?.arrow).toBeUndefined();
-    const said = t.statuses.length;
-    await hover({ x: atom(t, 1).x + 0.5, y: atom(t, 1).y });
-    expect(t.statuses).toHaveLength(said);
     await hover(atom(t, 0));
-    expect(t.statuses.at(-1)).toBe("Can't add a carbon: this atom is the zinc.");
+    const said = t.statuses.at(-1)!;
+    expect(said).toMatch(/^Can't add a carbon: .+\.$/);
+    // Not a sentence of the page's own: the rule's (what the click will say).
+    expect(said).not.toMatch(/this atom is the zinc|holds the zinc/);
+    expect(t.drawing.last()!.edit?.arrow).toBeUndefined();
+    const count = t.statuses.length;
+    await hover({ x: atom(t, 0).x + 0.5, y: atom(t, 0).y });
+    expect(t.statuses).toHaveLength(count);
     // A free atom: the words go, and its arrow shows where the carbon would come.
-    await hover(atom(t, 5));
+    await hover(atom(t, 7));
     expect(t.statuses.at(-1)).toBe("");
     expect(t.drawing.last()!.edit?.arrow).toBeDefined();
-    // The click says the same, and nothing is made.
-    click(t, 1);
+    // The click says the same as the hover did, and nothing is made.
+    click(t, 0);
     await idle(t);
-    expect(t.statuses.at(-1)).toBe("Can't add a carbon: this atom holds the zinc.");
+    expect(t.statuses.at(-1)).toBe(said);
     expect(adds(t)).toBe(0);
   }, 60_000);
 
@@ -3785,7 +3759,8 @@ describe("element and number keys on the model", () => {
   }, 60_000);
 
   it("says what a mark that went and a shape that lacks something mean, after what it did", async () => {
-    const t = await setup();
+    const marked = chain(3);
+    const t = await setup({ molecule: { ...marked, bonds: marked.bonds.map(bond => bond.id === "ab" ? { ...bond, display: { bondStyle: "hashed" as const } } : bond) } });
     stub.changeElement = async input => stub.change(input, { marksGone: ["ab"], note: "tight" });
     key(t, 0, element("O"));
     await stored(t, 1);
@@ -4281,19 +4256,21 @@ describe("the Select arrow's keys on the model", () => {
     const at = atom(t, 1);
     t.live.hoverAt(pointer(at.x, at.y));
     expect(t.live.press(pointer(at.x, at.y))).toBe("held");
-    expect(t.live.editTarget()).toBeUndefined();
+    // Held: no key reaches an atom, and none goes on to the page.
+    expect(t.live.editTarget()).toEqual({ kind: "held" });
     t.live.release(1, false, pointer(at.x, at.y));
     expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "b" });
   }, 60_000);
 });
 
-/** `chain(count)` with some atoms another element (and charge), and some bonds dashed, as a dative bond is drawn. */
+/** `chain(count)` with some atoms another element (and charge), and some bonds dative arrows (`dashed`), as the Dative tool draws them. */
 function complex(count: number, atoms: Record<string, { element: string; formalCharge?: number }>, dashed: string[] = []): MoleculeObject {
   const base = chain(count);
   return {
     ...base,
     atoms: base.atoms.map(each => atoms[each.id] ? { ...each, ...atoms[each.id] } : each),
-    bonds: base.bonds.map(bond => dashed.includes(bond.id) ? { ...bond, display: { bondStyle: "dashed" as const } } : bond)
+    // A dative bond as the Dative tool draws it: an arrow from the donor to the metal.
+    bonds: base.bonds.map(bond => dashed.includes(bond.id) ? { ...bond, display: { bondStyle: "dashed" as const, dativeArrow: true } } : bond)
   };
 }
 
@@ -4576,6 +4553,7 @@ describe("the Dative Bond tool on the model", () => {
   it("adds a zinc on the donor with a dative bond in one Undo step, in the place the donor has, and says so", async () => {
     const t = await setup({ tool: "dative", molecule: complex(3, { c: { element: "N" } }) });
     const before = t.w.doc;
+    stub.growCarbon = input => grownZinc(input);
     click(t, 2);
     await until(t, () => steps(t).length === 1);
     t.w.sync();
@@ -4619,7 +4597,9 @@ describe("the Dative Bond tool on the model", () => {
   }, 60_000);
 
   it("says a dative bond is one already, a bond with no metal can't be, and stores nothing for either", async () => {
-    const dashed = await setup({ tool: "dative", molecule: complex(3, { b: { element: "N" }, c: { element: "Zn", formalCharge: 2 } }, ["bc"]) });
+    // The cones know no coordination bond.
+    const dashed = await setup({ tool: "dative", molecule: complex(3, { b: { element: "N" }, c: { element: "Zn", formalCharge: 2 } }, ["bc"]),
+      firstShape: asked => coneFirstShape({ molecule: withoutZincDativeBonds(asked.molecule) }) });
     const at = bondMiddle(dashed, 1, 2);
     clickAt(dashed, at);
     await idle(dashed, 10);
@@ -4629,7 +4609,7 @@ describe("the Dative Bond tool on the model", () => {
     const middle = bondMiddle(carbon, 0, 1);
     clickAt(carbon, middle);
     await idle(carbon, 10);
-    expect(carbon.statuses.at(-1)).toContain("neither atom of the bond is a metal");
+    expect(carbon.statuses.at(-1)).toContain("neither atom of this one is");
     expect(steps(carbon)).toEqual([]);
     expect(stub.orderCalls).toHaveLength(0);
   }, 60_000);
@@ -4693,11 +4673,326 @@ describe("the Dative Bond tool on the model", () => {
       t.live.move(pointer(target.x, target.y + 10));
       t.time.frame();
       t.time.frame(200);
-      expect(t.statuses.at(-1)).toBe("Can't bond N1 to the zinc: it has no hydrogen to give up. Use the Dative Bond tool.");
+      expect(t.statuses.at(-1)).toBe("Use the Dative Bond tool to join N1 to the zinc.");
       t.live.release(1, false, pointer(target.x, target.y + 10));
       await idle(t, 10);
       expect(stub.closeCalls).toHaveLength(0);
       expect(stub.partnerCalls.every(call => call.dative === undefined)).toBe(true);
     }, 60_000);
   });
+});
+
+describe("a key after the model is turned", () => {
+  const element = (symbol: string) => atomElementCommandId(symbol as "N");
+  /** The Undo steps of edits: the turn is a step of the model's own. */
+  const steps = (t: T) => t.w.labels.slice(1).filter(label => label !== "Turn 3D model");
+  /** Where each kind of turn begins on chain(5): the middle of a bond, empty space inside the model's box, an atom with Alt held. */
+  function start(t: T, kind: "bond" | "space" | "alt") {
+    const [a, b, c] = [atom(t, 0), atom(t, 1), atom(t, 2)];
+    if (kind === "bond") return pointer((b.x + c.x) / 2, (b.y + c.y) / 2);
+    if (kind === "space") return pointer((a.x + c.x) / 2, (a.y + c.y) / 2 + 8);
+    return { ...pointer(c.x, c.y), altKey: true };
+  }
+  /** The turn: pressed where `kind` says, dragged far, and the pointer still held; the frame drawn. */
+  function turning(t: T, kind: "bond" | "space" | "alt") {
+    const from = start(t, kind);
+    t.live.hoverAt(from);
+    expect(t.live.press(from)).toBe("held");
+    t.live.move(pointer(from.x + 12, from.y + 10));
+    t.live.move(pointer(from.x + 30, from.y + 22));
+    t.time.frame();
+    return from;
+  }
+  const KINDS = ["bond", "space", "alt"] as const;
+
+  // With the Select arrow a drag on a bond is the model's own pull of an atom, not a turn.
+  const COMBOS = (["bond", "keys"] as const).flatMap(tool => KINDS.map(kind => [tool, kind] as const)).filter(([tool, kind]) => tool === "bond" || kind !== "bond");
+
+  it.each(COMBOS)("acts on what is under the pointer where the turn is let go: %s tool, a turn from a %s", async (tool, kind) => {
+    const t = await setup({ molecule: chain(5), tool });
+    const from = turning(t, kind);
+    // While the model turns, no key goes to a part or on to the page.
+    expect(t.live.editTarget()).toEqual({ kind: "held" });
+    // Let go on a drawn atom of the turned model: the key is that atom's.
+    const there = atom(t, 3);
+    // The place the turn began is not that atom: a key through the old place would reach another part.
+    expect(Math.hypot(there.x - from.x, there.y - from.y)).toBeGreaterThan(20);
+    t.live.release(1, false, pointer(there.x, there.y));
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "d" });
+    // The page stores the turn's record and draws it, then the key is taken.
+    t.w.sync();
+    t.live.editCommand(element("O"));
+    await until(t, () => steps(t).length === 1);
+    t.w.sync();
+    expect(stub.planCalls.map(call => call.atomId)).toEqual(["d"]);
+    expect(t.w.molecule().atoms.map(each => each.element).join("")).toBe("CCCOC");
+  }, 60_000);
+
+  it.each(COMBOS)("acts on nothing where the turn is let go in empty space: %s tool, a turn from a %s", async (tool, kind) => {
+    const t = await setup({ molecule: chain(5), tool });
+    // The pointer rested on a part before the turn: that place is old once the model turns.
+    turning(t, kind);
+    t.live.release(1, false, pointer(400, 300));
+    expect(t.live.editTarget()).toBeUndefined();
+    t.w.sync();
+    t.live.editCommand(element("O"));
+    await idle(t, 10);
+    expect(stub.planCalls).toHaveLength(0);
+    expect(steps(t)).toEqual([]);
+    expect(t.statuses.includes(NOT_ON_MODEL)).toBe(false);
+  }, 60_000);
+
+  it("takes no place from a turn that was lost, and none before the pointer moves again", async () => {
+    const t = await setup({ molecule: chain(5) });
+    turning(t, "space");
+    // Lost, not let go (a cancel, a lost capture): where the pointer is is not known.
+    t.live.release(1, true);
+    expect(t.live.editTarget()).toBeUndefined();
+    const there = atom(t, 3);
+    t.live.hoverAt(pointer(there.x, there.y));
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "d" });
+  }, 60_000);
+
+  it("holds every key while a dragged atom eases back, then lets the pointer's atom take them", async () => {
+    const t = await setup({ molecule: chain(5) });
+    stub.moveAtom = goesBack;
+    const a = atom(t, 0);
+    expect(t.live.press(pointer(a.x, a.y))).toBe("held");
+    t.live.move(pointer(a.x - 40, a.y));
+    t.time.frame();
+    t.live.release(1, false, pointer(a.x - 40, a.y));
+    for (let round = 0; round < 20; round += 1) await settle();
+    expect(stub.moveCalls).toHaveLength(1);
+    t.time.frame(20);
+    // The atom is on its way back: nothing reaches a part, and a command is not taken.
+    expect(t.live.editTarget()).toEqual({ kind: "held" });
+    t.live.hoverAt(pointer(a.x, a.y));
+    expect(t.live.editTarget()).toEqual({ kind: "held" });
+    t.live.editCommand(element("O"));
+    expect(stub.planCalls).toHaveLength(0);
+    t.time.frame(300);
+    await idle(t, 5);
+    t.live.hoverAt(pointer(a.x, a.y));
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "a" });
+  }, 60_000);
+});
+
+describe("the words of what was done", () => {
+  const element = (symbol: string) => atomElementCommandId(symbol as "N");
+  const orderKey = (order: BondOrderValue) => `bond.setHoveredBondOrder.${order}`;
+  const steps = (t: T) => t.w.labels.slice(1);
+  const hoverAt = async (t: T, spot: { x: number; y: number }) => {
+    t.live.hoverAt(pointer(spot.x, spot.y));
+    t.time.frame();
+    await settle();
+  };
+  const middle = (t: T, a: number, b: number) => ({ x: (atom(t, a).x + atom(t, b).x) / 2, y: (atom(t, a).y + atom(t, b).y) / 2 });
+  /** What the page does after an edit: it draws the new document, and frames follow. */
+  async function afterwards(t: T) {
+    t.w.sync();
+    for (let round = 0; round < 6; round += 1) {
+      await settle();
+      t.time.frame(50);
+    }
+  }
+  const cones = (asked: { molecule: MoleculeObject }) => coneFirstShape({ molecule: withoutZincDativeBonds(asked.molecule) });
+
+  it("keeps 'holds the zinc' after a dative click on a bond, until the pointer goes to another part and back", async () => {
+    const t = await setup({ tool: "dative", molecule: complex(3, { b: { element: "N" }, c: { element: "Zn", formalCharge: 2 } }), firstShape: cones });
+    const spot = middle(t, 1, 2);
+    await hoverAt(t, spot);
+    expect(t.statuses.at(-1)).toBe("Click to make this a dative bond.");
+    clickAt(t, spot);
+    await until(t, () => steps(t).length === 1);
+    expect(t.statuses.at(-1)).toBe("N2 holds the zinc with a dative bond now.");
+    await afterwards(t);
+    // The pointer rests on the same bond: the editor does not ask again what a second click would do.
+    expect(t.statuses.at(-1)).toBe("N2 holds the zinc with a dative bond now.");
+    expect(t.statuses.some(status => status.includes("already"))).toBe(false);
+    // Within a click's wander: still the same.
+    await hoverAt(t, { x: spot.x + 1, y: spot.y });
+    expect(t.statuses.at(-1)).toBe("N2 holds the zinc with a dative bond now.");
+    // Another part: its words are due, and off it and back, the bond's own.
+    await hoverAt(t, atom(t, 0));
+    await hoverAt(t, spot);
+    expect(t.statuses.at(-1)).toBe("N2-Zn3 is a dative bond already.");
+  }, 60_000);
+
+  it("keeps the words of a zinc put on a nitrogen, and says what a second one would do only once the pointer moves", async () => {
+    const t = await setup({ tool: "dative", molecule: complex(3, { c: { element: "N" } }), firstShape: cones });
+    stub.growCarbon = input => grownZinc(input);
+    const spot = atom(t, 2);
+    await hoverAt(t, spot);
+    clickAt(t, spot);
+    await until(t, () => steps(t).length === 1);
+    await afterwards(t);
+    expect(t.statuses.at(-1)).toBe("Zinc added to N3 with a dative bond.");
+    expect(t.statuses.filter(status => status.startsWith("Can't put a zinc"))).toEqual([]);
+    // Off the model and back: the next thing is said.
+    t.live.hoverAt(undefined);
+    await hoverAt(t, spot);
+    expect(t.statuses.at(-1)).toMatch(/^Can't put a zinc on N3: /);
+  }, 60_000);
+
+  it("says nothing of what a second carbon would do on a zinc a click has just made full, until the pointer moves", async () => {
+    // Zn with five waters: a sixth partner is the last it takes.
+    const angle = (i: number) => (Math.PI * 2 * i) / 5;
+    const places = [[200, 100], ...Array.from({ length: 5 }, (_, i) => [200 + 36 * Math.cos(angle(i)), 100 + 36 * Math.sin(angle(i))])] as const;
+    const molecule: MoleculeObject = {
+      ...chain(1), x: 164, y: 64, width: 72, height: 72,
+      atoms: places.map(([x, y], i) => ({ id: "zabcde"[i]!, element: i ? "O" : "Zn", x: x!, y: y!, formalCharge: i === 0 ? 2 : 0 })),
+      bonds: ["a", "b", "c", "d", "e"].map(id => ({ id: `${id}z`, fromAtomId: id, toAtomId: "z", order: "single" as const, display: { bondStyle: "dashed" as const, dativeArrow: true as const } }))
+    };
+    const t = await setup({ molecule, firstShape: cones });
+    // The real drawing and declared change of a carbon, the shape by hand (the fake engine settles no zinc).
+    stub.growCarbon = async input => {
+      const { molecule: grown, newAtomId } = sketchGrowth(input.molecule, input.atomId, "C");
+      const shape = { ...input.shape, drawn: Float64Array.from([...input.shape.drawn, ...add(at(input.shape.drawn, 0), [1, 0, 0], 2.1)]) };
+      input.onStart?.({ molecule: grown, shape, newAtomId });
+      return { status: "grown", molecule: grown, newAtomId, resting: true, times: {}, settleOn: false, shape, declared: grownDeclared(input.atomId, newAtomId) };
+    };
+    const spot = atom(t, 0);
+    clickAt(t, spot);
+    await until(t, () => steps(t).length === 1);
+    const said = t.statuses.length;
+    await afterwards(t);
+    // Six partners now: what a seventh would meet is not said of the click just made.
+    expect(t.statuses).toHaveLength(said);
+    expect(t.statuses.some(status => status.includes("is the zinc"))).toBe(false);
+    // Off the model and back: what a click does now is said, in the rule's own words.
+    t.live.hoverAt(undefined);
+    await hoverAt(t, spot);
+    expect(t.statuses.at(-1)).toMatch(/^Can't add a carbon: /);
+    expect(t.statuses.at(-1)).not.toMatch(/this atom is the zinc|holds the zinc/);
+  }, 60_000);
+
+  it("says its own sentence for each finished edit: n, then 2 on a bond, with the Select arrow", async () => {
+    const t = await setup({ tool: "keys" });
+    const [first, second] = [atom(t, 2), middle(t, 0, 1)];
+    t.live.hoverAt(pointer(first.x, first.y));
+    t.live.editCommand(element("N"));
+    await until(t, () => steps(t).length === 1);
+    await afterwards(t);
+    expect(t.statuses.at(-1)).toBe("C3 is nitrogen now");
+    await hoverAt(t, second);
+    t.live.editCommand(orderKey("double"));
+    await until(t, () => steps(t).length === 2);
+    await afterwards(t);
+    expect(t.statuses.at(-1)).toBe("C1-C2 is a double bond now");
+    // A refusal says its own too.
+    stub.setBondOrder = async () => ({ status: "refused", reason: "C1 has a charge" });
+    t.live.editCommand(orderKey("triple"));
+    await idle(t, 10);
+    expect(t.statuses.at(-1)).toBe("Can't make C1-C2 a triple bond: an atom has a charge.");
+  }, 60_000);
+
+  it("takes the words off the line when the next edit has none of its own", async () => {
+    const t = await setup({ tool: "bond" });
+    const spot = atom(t, 2);
+    t.live.hoverAt(pointer(spot.x, spot.y));
+    t.live.editCommand(element("N"));
+    await until(t, () => steps(t).length === 1);
+    await afterwards(t);
+    expect(t.statuses.at(-1)).toBe("C3 is nitrogen now");
+    // A click's carbon: it has nothing to say, and the earlier sentence is not true of it.
+    click(t, 0);
+    await until(t, () => steps(t).length === 2);
+    await afterwards(t);
+    expect(t.statuses.at(-1)).toBe("");
+  }, 60_000);
+});
+
+describe("an ordinary bond to the zinc, with the Bond tool", () => {
+  const WORDS = "The bond to the zinc can be ordinary or dative. Use the Dative Bond tool to make it dative.";
+  const cones = (asked: { molecule: MoleculeObject }) => coneFirstShape({ molecule: withoutZincDativeBonds(asked.molecule) });
+
+  it("says on the hover and at the click that it can be ordinary or dative, and changes nothing", async () => {
+    // N2 holds the zinc C3... by an ordinary bond.
+    const t = await setup({ molecule: complex(3, { b: { element: "N" }, c: { element: "Zn", formalCharge: 2 } }), firstShape: cones });
+    const spot = { x: (atom(t, 1).x + atom(t, 2).x) / 2, y: (atom(t, 1).y + atom(t, 2).y) / 2 };
+    t.live.hoverAt(pointer(spot.x, spot.y));
+    t.time.frame();
+    await settle();
+    expect(t.statuses.at(-1)).toBe(WORDS);
+    const before = t.w.doc;
+    clickAt(t, spot);
+    await idle(t, 10);
+    expect(t.statuses.at(-1)).toBe(WORDS);
+    expect(t.w.doc).toBe(before);
+    expect(stub.orderCalls).toHaveLength(0);
+    // An ordinary bond elsewhere is the order's own.
+    t.live.hoverAt(pointer(atom(t, 0).x, atom(t, 0).y));
+    const other = { x: (atom(t, 0).x + atom(t, 1).x) / 2, y: (atom(t, 0).y + atom(t, 1).y) / 2 };
+    t.live.hoverAt(pointer(other.x, other.y));
+    t.time.frame();
+    await settle();
+    expect(t.statuses.at(-1)).toBe("Click for a double bond.");
+  }, 60_000);
+});
+
+describe("a drop that can't make an ordinary bond to the zinc", () => {
+  const JOIN = "Use the Dative Bond tool to join N1 to the zinc.";
+  const NO_HYDROGEN = "N1 has no hydrogen to give for an ordinary bond to the zinc; the Dative Bond tool bonds it as it is";
+  const two = () => complex(5, { a: { element: "N" }, d: { element: "Zn", formalCharge: 2 } });
+
+  it.each([[0, 3], [3, 0]] as const)("names the other tool before the release and at it, whichever atom is held (%i onto %i)", async (from, to) => {
+    const t = await setup({ tool: "bond", molecule: two() });
+    stub.partner = (held, target, dative) => dative ? undefined : (held === "a" || target === "a" ? NO_HYDROGEN : undefined);
+    const [held, target] = [atom(t, from), atom(t, to)];
+    expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+    t.live.move(pointer(target.x, target.y + 10));
+    t.time.frame();
+    t.time.frame(200);
+    expect(t.statuses.at(-1)).toBe(JOIN);
+    t.live.release(1, false, pointer(target.x, target.y + 10));
+    await idle(t, 10);
+    expect(stub.closeCalls).toHaveLength(0);
+    // Where the function itself refuses at the drop: the same words.
+    const u = await setup({ tool: "bond", molecule: two() });
+    stub.partner = () => undefined;
+    stub.closeRing = async () => ({ status: "refused", reason: NO_HYDROGEN });
+    const [pressed, over] = [atom(u, from), atom(u, to)];
+    expect(u.live.press(pointer(pressed.x, pressed.y))).toBe("held");
+    u.live.move(pointer(over.x, over.y + 40));
+    u.time.frame();
+    u.live.move(pointer(over.x, over.y + 10));
+    u.time.frame();
+    u.time.frame(200);
+    u.live.release(1, false, pointer(over.x, over.y + 10));
+    await until(u, () => stub.closeCalls.length === 1);
+    await idle(u, 5);
+    expect(u.statuses.at(-1)).toBe(JOIN);
+  }, 60_000);
+});
+
+describe("the ring closed in a model of several pieces", () => {
+  /** Drags atom `from` onto atom `to`, and gives what the editor told the live model to land. */
+  async function closed(molecule: MoleculeObject, from: number, to: number) {
+    const t = await setup({ molecule });
+    const lands: NonNullable<Parameters<LiveModel3dEditHost["land"]>[0]>[] = [];
+    const land = t.host.land.bind(t.host);
+    t.host.land = landing => { if (landing) lands.push(landing); land(landing); };
+    // Not at rest: the ring asks for a settle that goes on.
+    stub.closeRing = async input => ({ ...await standInClose(input), resting: false });
+    stub.partner = () => undefined;
+    const [held, target] = [atom(t, from), atom(t, to)];
+    expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+    t.live.move(pointer(target.x, target.y + 40));
+    t.time.frame();
+    const at = { x: target.x, y: target.y + 10 };
+    t.live.move(pointer(at.x, at.y));
+    t.time.frame();
+    t.time.frame(200);
+    t.live.release(1, false, pointer(at.x, at.y));
+    await until(t, () => lands.length === 1);
+    return lands[0]!;
+  }
+
+  it("asks the page to settle on for one piece, and not for a model of two", async () => {
+    expect((await closed(chain(5), 0, 3)).settleOn).toBe(true);
+    // The bond between the third and fourth carbon is gone: the ring closes in the first piece, the second stays apart.
+    const salt = chain(5);
+    const apart = { ...salt, bonds: salt.bonds.filter(bond => bond.id !== "cd") };
+    expect((await closed(apart, 0, 2)).settleOn).toBe(false);
+  }, 60_000);
 });

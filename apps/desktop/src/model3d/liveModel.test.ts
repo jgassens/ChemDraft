@@ -2408,6 +2408,41 @@ describe("an editor and the bonds of the model", () => {
     expect(t.owner.records.slice(before).map(each => each.label)).toEqual(["Turn 3D model"]);
   });
 
+  it("hands the editor the pointer's place where a turn ends, holds its keys meanwhile, and knows no place for a lost one", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const hovers: (LiveModel3dPointer | undefined)[] = [];
+    t.live.setEditor(() => ({
+      press: () => false, move: () => {}, release: () => {}, cancel: () => false, documentChanged: () => {},
+      hover: asked => { hovers.push(asked); }, moleculeChanged: () => {}, dispose: () => {}, frame: () => undefined, marks: () => undefined,
+      keyTarget: () => ({ kind: "atom", atomId: "a" })
+    }));
+    t.time.frame();
+    const from = emptySpot(t);
+    t.live.hoverAt(pointer(from.x, from.y));
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "a" });
+    expect(t.live.press(pointer(from.x, from.y))).toBe("held");
+    const end = pointer(from.x + 30, from.y + 20);
+    t.live.move(end);
+    // The place the turn began is old, and no key goes to a part or on to the page while the model turns.
+    expect(t.live.editTarget()).toEqual({ kind: "held" });
+    t.live.release(1, false, end);
+    expect(hovers.at(-1)).toEqual(end);
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "a" });
+    // A turn that was lost, not let go: where the pointer is is not known. (The model turned: a place of it is found again.)
+    const again = emptySpot(t);
+    expect(t.live.press(pointer(again.x, again.y))).toBe("held");
+    t.live.move(pointer(again.x + 30, again.y + 20));
+    t.live.release(1, true);
+    expect(hovers.at(-1)).toBeUndefined();
+    // A finger has no hover.
+    const finger = emptySpot(t);
+    expect(t.live.press(pointer(finger.x, finger.y))).toBe("held");
+    t.live.move(pointer(finger.x + 30, finger.y + 20));
+    t.live.release(1, false, { ...end, pointerType: "touch" });
+    expect(hovers.at(-1)).toBeUndefined();
+  });
+
   const gates = [
     ["pulling was refused", (live: LiveModel3d) => { (live as unknown as { pullRefused: string }).pullRefused = "not this molecule"; }],
     ["this build has no engine", (live: LiveModel3d) => { (live as unknown as { engineMissing: boolean }).engineMissing = true; }]

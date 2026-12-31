@@ -30,19 +30,20 @@ import { declaredChange, type DeclaredChange } from "./declaredChange";
 import { engineMolecule, messageOf, whole, type EditShape, type EditTools } from "./editEngine";
 import { onlyExchanged, referredIn } from "./exchange";
 import { add, at, bondLength, dot, norm, sub, unit, type Vec3 } from "./geometry";
-import { dativeGrowthRefusal, defaultGrowPlace, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
+import { dativeGrowthRefusal, defaultGrowPlace, growCarbon, NO_ROOM_ON_PAGE, pastPage, sketchGrowth } from "./growCarbon";
 import { cameraProjection, frozenLayout, holdCamera, type EditCamera } from "./liveEditView";
 import { bondAt } from "./editPick";
 import {
   asStatusSentence, bondClickWords, bondRefusal, changedNote, dativeClickWords, dativeWords, editStatus, elementName, elementWords, GROWN_NOTE,
-  MARK_GONE, noZincReason, NOT_ON_MODEL, orderWords, SHAPE_NOTE, type EditWordsKind
+  MARK_GONE, noZincReason, NOT_ON_MODEL, orderWords, SHAPE_NOTE, ZINC_BOND_WORDS, type EditWordsKind
 } from "./editWords";
 import { labelBoxText } from "./labelBox";
 import { moveAtom } from "./moveAtom";
+import { piecesOf } from "./pieces";
 import { dativePlan, mirrorProblem, nextBondOrder, setBondOrder, type BondOrderValue } from "./setBondOrder";
 import { typedAtom } from "./typedAtom";
 import { snap, SNAP_ON_PX, type SnapState } from "./snap";
-import { zincAtomRefusal, zincKept } from "./zincEdit";
+import { zincEditProblem, zincKept } from "./zincEdit";
 
 /** Screen pixels a press may wander and still be a click, as in the flat drawing. */
 export const EDIT_CLICK_PX = 6;
@@ -204,8 +205,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
   /** A changed bond's note, said at its commit: the words for the next click follow it while it stands. */
   private noted?: { note: string; serial: number | undefined };
   /**
-   * The status line's count of writes (`statusSerial`) right after this editor said a refusal: an edit that lands with
-   * nothing to say clears it, if nothing was written since.
+   * The status line's count of writes (`statusSerial`) right after this editor said a refusal or what an edit did: an edit
+   * that lands with nothing to say clears it, if nothing was written since.
    */
   private told?: { serial: number | undefined };
   /**
@@ -213,10 +214,17 @@ export class LiveEdit3d implements LiveModel3dEditor {
    * when the refusal was of something else: they stay only until it moves on.
    */
   private refused?: { lit: string | undefined; at?: LivePoint };
+  /**
+   * The words of an edit that just finished stand until the pointer goes to another atom or bond, or off the model and back
+   * (`hover`): `spot`, the bond or atom under the pointer then, `at`, where it was. Nothing else is said meanwhile.
+   */
+  private finished?: { at: LivePoint; spot: string | undefined };
 
   /** The label box open on an atom, until its name is taken or given up. */
   private box?: OpenBox;
   private boxes = 0;
+  /** What the zinc rules said of a carbon on an atom, once for each molecule. */
+  private carbonAsked?: { atomId: string; molecule: MoleculeObject; refusal: string | undefined };
   /** What `dativeGrowthRefusal` said of an atom, once for each molecule and shape. */
   private dativeAsked?: { atomId: string; molecule: MoleculeObject; shape: LiveShape; refusal: string | undefined };
   private disposed = false;
@@ -287,7 +295,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
   keyTarget(): LiveModel3dKeyTarget | undefined {
     // Every key is the box's while it is open.
     if (this.box) return undefined;
-    if (this.held) return { kind: "held" };
+    // A drag's atom easing back moves under the pointer as a held press does.
+    if (this.held || this.picture?.back) return { kind: "held" };
     const hit = this.hovered && this.host.hit(this.hovered);
     if (!hit) return undefined;
     return hit.bondId !== undefined ? { kind: "bond", bondId: hit.bondId } : { kind: "atom", atomId: hit.atomId };
@@ -295,7 +304,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   /** A key's command on that part: an element or order edit waits its turn as a click does; anything else is only told. */
   command(commandId: string): void {
-    if (this.box) return;
+    if (this.box || this.picture?.back) return;
     const pointer = this.hovered;
     const hit = pointer && !this.held ? this.host.hit(pointer) : undefined;
     if (!pointer || !hit) return;
@@ -458,11 +467,24 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   hover(pointer: LiveModel3dPointer | undefined): void {
     this.hovered = pointer;
+    if (this.finished && !(pointer && this.stillOn(pointer, this.finished))) this.finished = undefined;
     // The bond a click took stays the target until the pointer moves on; a finger has no hover to say so.
     if (pointer) this.targetAt(pointer);
     else if (!this.target?.touch) this.target = undefined;
     // Pointing at the model may bring back a spare gone after a minute without an edit.
     if (pointer) this.wantSpare();
+  }
+
+  /** The pointer is where an edit finished: within a click of it, or on the same atom or bond. */
+  private stillOn(pointer: LiveModel3dPointer, { at, spot }: { at: LivePoint; spot: string | undefined }): boolean {
+    if (Math.hypot(pointer.x - at.x, pointer.y - at.y) / this.host.px() <= EDIT_CLICK_PX) return true;
+    return spot !== undefined && this.spotAt(pointer) === spot;
+  }
+
+  /** The bond or atom under the pointer, by id. */
+  private spotAt(pointer: LiveModel3dPointer): string | undefined {
+    const hit = this.host.hit(pointer);
+    return hit?.bondId ?? hit?.atomId;
   }
 
   moleculeChanged(landed: boolean, own = false): void {
@@ -482,7 +504,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     } else {
       this.cancel();
       // An Undo or another change: the lit bond's words may be said of it anew.
-      this.refused = undefined;
+      this.refused = this.finished = undefined;
     }
     this.wantSpare();
   }
@@ -490,6 +512,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   dispose(): void {
     // Another tool or tab: the words of a lit bond go with its light, if still the line's own.
     this.lit = undefined;
+    this.finished = undefined;
     this.speak();
     this.target = undefined;
     this.disposed = true;
@@ -605,16 +628,30 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   /**
-   * Under the hover, an atom the click can't be made on, as `ZINC_ATOM` (the zinc or an atom that holds it: no carbon can be
-   * added) or `DATIVE_ATOM` (the Dative Bond tool: it has no lone pair to give) and its id: the words say why.
+   * Under the hover, an atom the click can't be made on, as `ZINC_ATOM` (the Bond tool: the zinc rules refuse the carbon) or
+   * `DATIVE_ATOM` (the Dative Bond tool: it has no lone pair to give) and its id: the words say why.
    */
   private hoveredZinc(): string | undefined {
-    const molecule = this.host.molecule();
     if (this.held || !this.hovered) return undefined;
     const atomId = this.host.hit(this.hovered)?.atomId;
     if (atomId === undefined) return undefined;
     if (this.tool === "dative") return this.dativeRefusal(atomId) ? DATIVE_ATOM + atomId : undefined;
-    return hasZinc(molecule) && zincAtomRefusal(molecule, atomId) ? ZINC_ATOM + atomId : undefined;
+    return this.carbonRefusal(this.host.molecule(), atomId) ? ZINC_ATOM + atomId : undefined;
+  }
+
+  /** Why the zinc rules refuse a carbon on the atom: asked as the growth asks them, of the drawing with the carbon, once for each molecule. */
+  private carbonRefusal(molecule: MoleculeObject, atomId: string): string | undefined {
+    if (!hasZinc(molecule)) return undefined;
+    const asked = this.carbonAsked;
+    if (asked?.atomId === atomId && asked.molecule === molecule) return asked.refusal;
+    let refusal: string | undefined;
+    try {
+      refusal = zincEditProblem(molecule, sketchGrowth(molecule, atomId, "C").molecule);
+    } catch {
+      // Not told from the drawing: the click says.
+    }
+    this.carbonAsked = { atomId, molecule, refusal };
+    return refusal;
   }
 
   /** Why the Dative Bond tool can't put a zinc on the atom, asked once for each molecule and shape. */
@@ -629,12 +666,19 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   /** What the status line says of the atom lit by `hoveredZinc`. */
   private atomWords(rest: LiveModel3dAtRest, spoken: string): string | undefined {
-    if (!spoken.startsWith(DATIVE_ATOM)) return zincWords(rest.molecule, spoken);
+    if (!spoken.startsWith(DATIVE_ATOM)) return this.carbonWords(rest.molecule, spoken);
     const atomId = spoken.slice(DATIVE_ATOM.length);
     const refusal = this.dativeRefusal(atomId, rest);
     const index = rest.molecule.atoms.findIndex(atom => atom.id === atomId);
     return refusal && index >= 0 ? noZincSentence(dativeWords(nameOf(rest.molecule, index), "").cantPut, nameOf(rest.molecule, index),
       rest.molecule.atoms[index]!.element, refusal) : undefined;
+  }
+
+  /** What the status line says of the atom a `hoveredZinc` lit for the Bond tool; undefined for a bond, or an atom the rules now take. */
+  private carbonWords(molecule: MoleculeObject, spoken: string): string | undefined {
+    const atomId = spoken.startsWith(ZINC_ATOM) ? spoken.slice(ZINC_ATOM.length) : undefined;
+    const reason = atomId === undefined ? undefined : this.carbonRefusal(molecule, atomId);
+    return reason && editStatus("grow", reason, { atom: nameOf(molecule, molecule.atoms.findIndex(atom => atom.id === atomId)) });
   }
 
   /** The whole bond lit, and no atom ring or growth arrow: a click takes the bond. */
@@ -652,6 +696,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
    * nobody wrote since.
    */
   private speak(): void {
+    // What an edit just said stands: the next thing is said once the pointer moves on.
+    if (this.finished) return;
     const bondId = this.lit;
     if (this.refused) {
       const { lit, at } = this.refused;
@@ -681,6 +727,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const asked = this.asked;
     let words: string;
     if (zinc) words = zinc;
+    else if (this.tool === "bond" && ordinaryToZinc(rest.molecule, bondId)) words = ZINC_BOND_WORDS;
     else if (asked?.bondId === bondId && asked.molecule === rest.molecule && asked.shape === rest.shape) {
       words = asked.words;
     } else {
@@ -948,6 +995,12 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const words = click.order && !dative ? orderWords(name, click.order) : undefined;
     const dativeSaid = dativeWords("", name);
     const lead = dative ? dativeSaid.cantMake : words?.cant;
+    // The Bond tool leaves an ordinary bond to the zinc as it is: it names the Dative Bond tool.
+    if (!dative && click.order === undefined && ordinaryToZinc(this.host.molecule(), click.bondId)) {
+      this.say(ZINC_BOND_WORDS, click.bondId);
+      this.wantSpare();
+      return this.next();
+    }
     const begun = this.begin("order");
     if (typeof begun === "string") {
       if (begun === STILL_MOVING) return void this.queue.unshift(click);
@@ -994,7 +1047,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
         shape: live(result.settled ?? result.shape),
         from: live(result.shape), anchors: unmoved(rest.shape, result.shape), settleOn: result.settleOn, gone: result.gone,
         declared: result.declared, ...(result.mirrored ? { mirrored: result.mirrored } : {}),
-        ...(holds ? { done: holds } : {}), ...(note ? { note } : {})
+        ...(holds ? { done: holds } : words ? { done: words.done } : {}), ...(note ? { note } : {})
       });
     }).catch(error => this.failed(job, "order", error));
   }
@@ -1237,8 +1290,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
       const donor = nameOf(rest.molecule, rest.molecule.atoms.findIndex(atom => atom.id === donorId));
       this.land(job, rest, {
         label: dative ? "Add dative bond in 3D" : "Close ring in 3D", structure: true, molecule: result.molecule, shape: live(result.shape), from,
-        anchors: rest.molecule.atoms.flatMap((_, i) => i === drag.index ? [] : [i]), settleOn: !result.resting, gone: result.gone,
-        declared: result.declared,
+        // A settle on the page takes every piece along: with more than one left it does not go on, as the other edits don't.
+        anchors: rest.molecule.atoms.flatMap((_, i) => i === drag.index ? [] : [i]), settleOn: !result.resting && piecesOf(result.molecule).length === 1,
+        gone: result.gone, declared: result.declared,
         ...(dative ? { done: dativeWords(donor, "").holds } : {})
       });
     }).catch(error => this.failed(job, "close", error));
@@ -1343,6 +1397,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   /** A refusal, or why nothing could be done; `clicked`: the bond it was about. */
   private tell(message: string, clicked?: string): void {
+    this.finished = undefined;
     this.host.status(message);
     this.told = { serial: this.host.statusSerial?.() };
     this.keepWords(clicked);
@@ -1474,7 +1529,18 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const words = change.done && change.note ? `${change.done.replace(/\.$/, "")}. ${change.note}` : change.done ?? change.note;
     if (words || (this.told && this.told.serial === this.host.statusSerial?.())) this.host.status(words ?? "");
     this.noted = job.kind === "order" && change.note ? { note: change.note, serial: this.host.statusSerial?.() } : undefined;
-    this.told = this.refused = undefined;
+    // An edit's words replace the last one's, and go on the line when the next edit has none; the pointer keeps them
+    // from being written over by what a second click would do.
+    this.told = words ? { serial: this.host.statusSerial?.() } : undefined;
+    this.refused = undefined;
+    this.finished = undefined;
+    // What an edit said stands, and so does silence over an atom: a zinc just made full would say at once what a click
+    // would do now, as if this one had failed. A bond's words follow to its next order.
+    const hit = this.hovered && this.host.hit(this.hovered);
+    if (this.hovered && hit && (change.done || hit.atomId !== undefined)) {
+      this.said = undefined;
+      this.finished = { at: { x: this.hovered.x, y: this.hovered.y }, spot: hit.bondId ?? hit.atomId };
+    }
     this.wantSpare();
   }
 
@@ -1594,11 +1660,11 @@ function openWay(view: View, index: number): Vec3 {
   for (const h of own(view.shape, index)) sum = add(sum, unit(sub(at(view.shape.hydrogens, h), from)));
   return norm(sum) > 1e-3 ? unit(sub([0, 0, 0], sum)) : [1, 0, 0];
 }
-/** What the status line says of a `hoveredZinc`; undefined for a bond, or an atom that no longer holds the zinc. */
-function zincWords(molecule: MoleculeObject, spoken: string): string | undefined {
-  const atomId = spoken.startsWith(ZINC_ATOM) ? spoken.slice(ZINC_ATOM.length) : undefined;
-  const reason = atomId === undefined ? undefined : zincAtomRefusal(molecule, atomId);
-  return reason && editStatus("grow", reason, { atom: nameOf(molecule, molecule.atoms.findIndex(atom => atom.id === atomId)) });
+/** An ordinary (not dative) bond that has the zinc at one end. */
+function ordinaryToZinc(molecule: MoleculeObject, bondId: string): boolean {
+  const bond = molecule.bonds.find(each => each.id === bondId);
+  return bond !== undefined && !isDativeBond(bond) &&
+    [bond.fromAtomId, bond.toAtomId].some(id => molecule.atoms.find(atom => atom.id === id)?.element === "Zn");
 }
 
 const drawnAt = (layout: Model3DLayout, index: number) => layout.atoms.find(candidate => Number(candidate.id) === index);
@@ -1608,19 +1674,22 @@ const nameOf = (molecule: MoleculeObject, index: number) => `${molecule.atoms[in
 
 /** A reason as the user reads it: the ids of the document's objects, atoms and bonds are names inside the program. */
 function withoutIds(text: string, document: ChemDraftDocument, molecule: MoleculeObject): string {
-  const names: [string, string][] = [
-    ...molecule.atoms.flatMap((atom, i) => [[`${atom.element} ${atom.id}`, nameOf(molecule, i)], [atom.id, nameOf(molecule, i)]] as [string, string][]),
+  const names = new Map<string, string>([
+    ...document.pages.flatMap(page => page.objects.map(object => [object.id, object.id === molecule.id ? "the drawing" : "another object"] as [string, string])),
     ...molecule.bonds.map(bond => [bond.id, "a bond"] as [string, string]),
-    ...document.pages.flatMap(page => page.objects.map(object => [object.id, object.id === molecule.id ? "the drawing" : "another object"] as [string, string]))
-  ];
-  // The longest first: an id may stand inside another.
-  return names.sort((a, b) => b[0].length - a[0].length).reduce((result, [id, name]) => result.split(id).join(name), text);
+    ...molecule.atoms.flatMap((atom, i) => [[`${atom.element} ${atom.id}`, nameOf(molecule, i)], [atom.id, nameOf(molecule, i)]] as [string, string][])
+  ]);
+  // Each id once, where it stands as a word of its own (an id may be one letter), longest first; what is put in is not read again.
+  const alone = [...names.keys()].sort((a, b) => b.length - a.length).map(id => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return alone.length ? text.replace(new RegExp(`(?<![\\w])(?:${alone.join("|")})(?![\\w])`, "g"), found => names.get(found)!) : text;
 }
 
 /** What the status line says of a drop that can't bond the held atom to another: the Bond tool is told of the other tool. */
 function closeStatus(molecule: MoleculeObject, held: number, other: number, reason: string): string {
-  const names = { atom: nameOf(molecule, held), other: nameOf(molecule, other) };
-  return bondRefusal(reason, names.atom, names.other, molecule.atoms[other]!.element === "Zn") ?? editStatus("close", reason, names);
+  const zincs = [held, other].filter(i => molecule.atoms[i]!.element === "Zn");
+  // The donor is the end that is not the zinc, whichever of the two was dragged.
+  const told = zincs.length === 1 ? bondRefusal(reason, nameOf(molecule, zincs[0] === held ? other : held)) : undefined;
+  return told ?? editStatus("close", reason, { atom: nameOf(molecule, held), other: nameOf(molecule, other) });
 }
 
 /** A bond's name by its atoms', the lower number first ("C2-C3"). */
