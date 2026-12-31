@@ -247,7 +247,7 @@ describe("closeRing and moveAtom on a fake engine", () => {
     const full = await coneShape(neopentane, [0, 0, 0, 1.54, 0, 0, -1.54, 0, 0, 0, 1.54, 0, 0, -1.54, 0]);
     expect(ringPartnerRefusal(neopentane, full, ids(neopentane)[0]!, ids(neopentane)[1]!)).toMatch(/bonded already|no free place/);
     const pieces = drawn([["C", 0, 0], ["C", 20, 0], ["C", 60, 0]], [[1, 2]]);
-    expect(ringPartnerRefusal(pieces, await coneShape(pieces, [0, 0, 0, 1.54, 0, 0, 5, 0, 0]), ids(pieces)[0]!, ids(pieces)[2]!)).toMatch(/several pieces/);
+    expect(ringPartnerRefusal(pieces, await coneShape(pieces, [0, 0, 0, 1.54, 0, 0, 5, 0, 0]), ids(pieces)[0]!, ids(pieces)[2]!)).toBeUndefined();
     void c;
     // The fake engine settles without moving the ends together: every shape keeps a long bond, so none is taken.
     const { tools, fakes } = fakeTools();
@@ -319,14 +319,13 @@ it("keeps a new flat carbon away from the middle of an existing bond", () => {
   expect(Math.hypot(point.x - last.x, point.y - last.y)).toBeGreaterThan(5);
 });
 
-it("refuses a missing hydrogen, disconnected pieces, duplicate ids and unresolved aromatic bonds at every door", async () => {
+it("refuses a missing hydrogen, duplicate ids and unresolved aromatic bonds at every door", async () => {
   const base = butane();
   const model = await coneShape(base, zigzag(4));
   const [a, , , d] = ids(base);
   const { tools, fakes } = fakeTools();
   for (const [molecule, shape, pattern] of [
     [base, { ...model, hydrogens: model.hydrogens.slice(3), hydrogenParents: model.hydrogenParents.slice(1) }, /hydrogen/],
-    [{ ...base, bonds: base.bonds.map((b, i) => i === 1 ? { ...b, order: "hydrogen" } : b) }, model, /several pieces/],
     [{ ...base, atoms: [...base.atoms, base.atoms[0]!] }, model, /duplicate/],
     [{ ...base, bonds: base.bonds.map(b => ({ ...b, order: "aromatic" })) }, model, /Kekulé/]
   ] as [MoleculeObject, typeof model, RegExp][]) {

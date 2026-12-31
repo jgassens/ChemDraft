@@ -33,6 +33,7 @@ import {
   unit, VDW, withoutDativeToZinc, type EditGraph, type TurnableBond, type Vec3
 } from "./geometry";
 import { newPartIds, withNewPartIds } from "./newPartIds";
+import { piecesOf } from "./pieces";
 import { modelElementRefusal } from "./typedAtom";
 import { lonePairDirection, NO_LONE_PAIR, zincChange, zincEditProblem, zincPlace } from "./zincEdit";
 
@@ -319,7 +320,7 @@ export function pastPage(molecule: MoleculeObject, page: Page): boolean {
 }
 
 /** Nothing within half a bond of the new atom, nor within a third of one of the new bond, and no bond crossed. */
-function flatFree(molecule: MoleculeObject, source: PagePoint & { id: string }, point: PagePoint, length: number): boolean {
+export function flatFree(molecule: MoleculeObject, source: PagePoint & { id: string }, point: PagePoint, length: number): boolean {
   const others = molecule.atoms.filter(a => a.id !== source.id);
   if (others.some(a => Math.hypot(a.x - point.x, a.y - point.y) < length / 2 || segmentDistance(a, source, point) < length / 3)) return false;
   const byId = new Map(molecule.atoms.map(a => [a.id, a]));
@@ -328,7 +329,7 @@ function flatFree(molecule: MoleculeObject, source: PagePoint & { id: string }, 
 }
 
 /** The new atom on another bond, or another atom on the new bond: it would look bonded to what it is not. */
-function lies(molecule: MoleculeObject, source: PagePoint & { id: string }, point: PagePoint, length: number): boolean {
+export function lies(molecule: MoleculeObject, source: PagePoint & { id: string }, point: PagePoint, length: number): boolean {
   const byId = new Map(molecule.atoms.map(a => [a.id, a]));
   return molecule.atoms.some(a => a.id !== source.id && segmentDistance(a, source, point) < length / 4) ||
     molecule.bonds.some(bond => bond.fromAtomId !== source.id && bond.toAtomId !== source.id &&
@@ -339,7 +340,7 @@ function lies(molecule: MoleculeObject, source: PagePoint & { id: string }, poin
  * How much the new atom and bond would crowd the drawing: atoms nearer than a bond, atoms near the new bond and the
  * new atom near other bonds (as much as an atom beside it when on one), and bonds crossed (half that).
  */
-function crowding(molecule: MoleculeObject, source: PagePoint & { id: string }, point: PagePoint, length: number): number {
+export function crowding(molecule: MoleculeObject, source: PagePoint & { id: string }, point: PagePoint, length: number): number {
   const byId = new Map(molecule.atoms.map(a => [a.id, a]));
   let crowd = 0;
   for (const a of molecule.atoms) {
@@ -536,7 +537,8 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
       tools, after, plain, time, settle: input.settle === true, timer, right,
       onStart: begin => input.onStart?.({ molecule: grown, shape: split(begin, n + 1, parents), newAtomId }),
       threaded: full => (zinc(full) ?? bondThroughRing(after.graph, full, new Set([index, ...methylAtoms]))) !== undefined,
-      relief: () => relieved ??= relievedStart(after.graph, plain, index, n, methylAtoms, performance.now() + Math.min(100, time.left() / 4))
+      relief: () => relieved ??= relievedStart(after.graph, plain, index, n, methylAtoms, performance.now() + Math.min(100, time.left() / 4)),
+      piece: index
     });
     if (!kept3) return refused("the edit was canceled");
     // Never stored, not even as the start that is kept when the engine fails: an atom as near the zinc as a partner.
@@ -544,7 +546,7 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
     if (changed) return refused(changed);
     return {
       status: "grown", molecule: grown, shape: split(kept3.shown ?? plain, n + 1, parents), newAtomId, resting: kept3.resting,
-      settleOn: kept3.clean && !kept3.resting, times, declared: grownDeclared(atomId, newAtomId, element, charge, dative),
+      settleOn: kept3.clean && !kept3.resting && piecesOf(grown).length === 1, times, declared: grownDeclared(atomId, newAtomId, element, charge, dative),
       ...(kept3.note ? { note: kept3.note } : {}), ...(input.settle ? { settled: split(kept3.keep, n + 1, parents) } : {})
     };
   } catch (error) {
@@ -589,6 +591,8 @@ export interface KeepInput {
   relief?: () => Float64Array;
   /** The kept shape is strained in a way `soundShape` can't see: it is noted as tight. */
   strained?: (full: Float64Array) => boolean;
+  /** The drawn atom whose piece alone settles when the model holds several. */
+  piece?: number;
 }
 
 export interface Kept {
@@ -636,7 +640,7 @@ export async function settleAndKeep(input: KeepInput): Promise<Kept | undefined>
         }
       }, frame => {
         if (frames.push(frame) > LAST_FRAMES) frames.shift();
-      });
+      }, input.piece);
     } catch (error) {
       // Only the engine's own failures and the clock are kept from: a cancel or a defect goes on.
       if (defect) throw defect.error;

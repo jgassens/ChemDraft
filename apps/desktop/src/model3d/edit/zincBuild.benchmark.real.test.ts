@@ -125,7 +125,7 @@ function stepOn({ molecule, shape }: Model, pick: () => number): Step | undefine
           if (!hydrogens) return { refused: "no hydrogen to give" };
           onStart();
           const result = await closeRing({ molecule, shape, fromAtomId: molecule.atoms[from]!.id, toAtomId: molecule.atoms[to]!.id, hydrogens, ...(dative ? { dative } : {}), tools });
-          return result.status === "closed" ? { model: { molecule: result.molecule, shape: result.shape } } : { refused: result.reason };
+          return result.status === "refused" ? { refused: result.reason } : { model: { molecule: result.molecule, shape: result.shape } };
         }
       };
     }

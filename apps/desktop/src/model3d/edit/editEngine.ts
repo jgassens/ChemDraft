@@ -15,7 +15,8 @@ import { createDefaultEngine3dTransport, engine3dCoordsInAtomOrder, serializeEng
 import { zincDativeBonds } from "../zinc";
 import type { DrawingStereo } from "./drawingStereo";
 import { ledgerChange, sides } from "./ledger";
-import { editGraph, type EditGraph } from "./geometry";
+import { at, editGraph, type EditGraph } from "./geometry";
+import { graphPieces, pieceApart } from "./pieces";
 
 /** A model's shape as the live model and the stored record have it: drawn atoms in molecule order, then added hydrogens. */
 export interface EditShape {
@@ -95,6 +96,8 @@ export interface EngineMolecule {
   atomIds: readonly string[];
   graph: EditGraph;
   standIns: readonly number[];
+  molecule: MoleculeObject;
+  hydrogenParents: readonly number[];
 }
 
 /** Throws, with the reason, for a molecule the engine can't take (a metal among them). */
@@ -113,7 +116,7 @@ export function engineMolecule(molecule: MoleculeObject, hydrogenParents: readon
     ...hydrogenParents.map((parent, h) => ({ a: parent, b: molecule.atoms.length + h, order: "single" }))
   ];
   const elements = [...molfileAtomSymbols(standIn.molfile), ...hydrogenParents.map(() => "H")];
-  return { input, atomIds, graph: editGraph(elements, bonds), standIns: standIn.atoms };
+  return { input, atomIds, graph: editGraph(elements, bonds), standIns: standIn.atoms, molecule, hydrogenParents };
 }
 
 export const whole = (shape: EditShape) => Float64Array.from([...shape.drawn, ...shape.hydrogens]);
@@ -134,6 +137,39 @@ export interface Settled {
  * settled frame, for a caller that may keep an earlier one.
  */
 export async function engineShape(
+  tools: EditTools, molecule: EngineMolecule, shape: Float64Array, time: Budget, settle: boolean, accepted?: () => void,
+  frame?: (shape: Float64Array) => void, piece = 0
+): Promise<Settled> {
+  const pieces = graphPieces(molecule.graph);
+  // The ordinary path is byte-for-byte the old one: one session on the one whole molecule.
+  if (pieces.length === 1) return engineSession(tools, molecule, shape, time, settle, accepted, frame);
+  const selected = pieces.find(each => each.includes(piece)) ?? pieces[0]!;
+  const n = molecule.molecule.atoms.length;
+  const drawn = selected.filter(i => i < n);
+  const hydrogens = selected.filter(i => i >= n);
+  const oldToNew = new Map(drawn.map((old, i) => [old, i]));
+  const own = new Set(drawn);
+  const part: MoleculeObject = {
+    ...molecule.molecule,
+    atoms: drawn.map(i => molecule.molecule.atoms[i]!),
+    bonds: molecule.molecule.bonds.filter(bond => own.has(molecule.molecule.atoms.findIndex(atom => atom.id === bond.fromAtomId)) &&
+      own.has(molecule.molecule.atoms.findIndex(atom => atom.id === bond.toAtomId)))
+  };
+  const parents = hydrogens.map(i => oldToNew.get(molecule.hydrogenParents[i - n]!)!);
+  const one = engineMolecule(part, parents);
+  const order = [...drawn, ...hydrogens];
+  const opening = Float64Array.from(order.flatMap(i => at(shape, i)));
+  const combine = (current: Float64Array) => {
+    const out = shape.slice();
+    order.forEach((old, i) => out.set(at(current, i), 3 * old));
+    return out;
+  };
+  const settled = await engineSession(tools, one, opening, time, settle, accepted, current => frame?.(combine(current)));
+  const combined = combine(settled.shape);
+  return { ...settled, shape: pieceApart(molecule.graph, combined, selected) };
+}
+
+async function engineSession(
   tools: EditTools, molecule: EngineMolecule, shape: Float64Array, time: Budget, settle: boolean, accepted?: () => void,
   frame?: (shape: Float64Array) => void
 ): Promise<Settled> {

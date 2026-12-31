@@ -15,6 +15,7 @@ import { axisProblem, transRing } from "./editInput";
 import { at, bondThroughRing, onOnePoint, type EditGraph, type Vec3 } from "./geometry";
 import { editTimer, settleAndKeep, usableShape, type EditTimes, type GrowNote } from "./growCarbon";
 import { doubleBondRuns, ledgerChange, runRow, sides } from "./ledger";
+import { piecesOf } from "./pieces";
 import { handedRuns } from "./setBondOrderGroups";
 import { hydrogensApart, squaredRuns, type OrderStart } from "./setBondOrderShape";
 import { zincChange } from "./zincEdit";
@@ -104,6 +105,8 @@ export interface ShapeEdit {
   /** A better start than `start`, where that one can't be settled (`threaded`: it runs a bond through a ring). */
   relief?: (threaded: boolean) => Float64Array | undefined;
   onStart?: (start: { molecule: MoleculeObject; shape: EditShape }) => void;
+  /** The drawn atom whose piece alone settles when the model holds several. */
+  piece: number;
 }
 
 export interface EditedShape {
@@ -165,7 +168,8 @@ export async function editedShape(run: TimedEdit, input: ShapeEdit): Promise<Edi
     onStart: begin => input.onStart?.({ molecule: changed, shape: split(begin, n, parents) }),
     // A side moved can run through a ring.
     threaded, relief: () => input.relief?.(threaded(plain)) ?? plain,
-    strained: full => input.strained?.(full, after.graph) === true
+    strained: full => input.strained?.(full, after.graph) === true,
+    piece: input.piece
   });
   if (!shown) return refused("the edit was canceled");
   // As with a new carbon: never stored with an atom as near the zinc as a partner.
@@ -173,6 +177,7 @@ export async function editedShape(run: TimedEdit, input: ShapeEdit): Promise<Edi
   if (zincProblem) return refused(zincProblem);
   return {
     shape: split(shown.shown ?? plain, n, parents), ...(input.settle ? { settled: split(shown.keep, n, parents) } : {}),
-    resting: shown.resting, settleOn: shown.clean && !shown.resting, ...(shown.note ? { note: shown.note } : {}), times: timer.times, gone
+    resting: shown.resting, settleOn: shown.clean && !shown.resting && piecesOf(changed).length === 1,
+    ...(shown.note ? { note: shown.note } : {}), times: timer.times, gone
   };
 }

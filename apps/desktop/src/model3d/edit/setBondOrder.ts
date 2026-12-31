@@ -104,11 +104,11 @@ function endRefusal(molecule: MoleculeObject, engine: EngineMolecule, i: number)
 
 /** The bond to change, or why this molecule or bond can't be edited, whatever the order. Throws for what `openingEngine` refuses. */
 function openBond(molecule: MoleculeObject, shape: EditShape, bondId: string): Bond | Refusal {
-  const engine = openingEngine(molecule, shape, true);
   const bond = molecule.bonds.find(each => each.id === bondId);
   if (!bond) return refused("the bond is not in this molecule");
-  if (molecule.rotation) return refused("a tilted drawing can't be edited in 3D yet");
   if (bond.order === "hydrogen") return refused("a hydrogen bond has no order to change");
+  const engine = openingEngine(molecule, shape, true);
+  if (molecule.rotation) return refused("a tilted drawing can't be edited in 3D yet");
   // A dative bond to zinc becomes an ordinary single bond again; no other.
   const dative = isDativeBond(bond);
   if (dative && !zincDativeBonds(molecule).some(({ donorAtomId, zincAtomId }) => sameEnds(bond, donorAtomId, zincAtomId))) {
@@ -291,7 +291,7 @@ async function dativeBond(input: SetBondOrderInput): Promise<SetBondOrderResult>
       : [...own.map(h => at(full, h)), ...openPlaces(full, donor, graph.neighbors[donor]!, back, flat)];
     const start = filledShape({ graph, drawnCount: n, ends: [donor] }, full, [places]);
     const kept = await editedShape(run, {
-      tools, settle: input.settle === true, molecule, shape, before, changed, reading, start, onStart: input.onStart,
+      tools, settle: input.settle === true, molecule, shape, before, changed, reading, start, onStart: input.onStart, piece: donor,
       ended: after => rowsEndedAt(graph, after, donor, n), cisRings: false
     });
     if ("status" in kept) return kept;
@@ -341,7 +341,7 @@ export async function setBondOrder(input: SetBondOrderInput): Promise<SetBondOrd
       : lines > 0 ? raisedShape(shaped, lines, side) : await lowered(shaped, changed, -lines, run, tools);
     let unturned: Float64Array | undefined;
     const kept = await editedShape(run, {
-      tools, settle: input.settle === true, molecule, shape, before, changed, reading, start, onStart: input.onStart,
+      tools, settle: input.settle === true, molecule, shape, before, changed, reading, start, onStart: input.onStart, piece: a,
       ended: after => rowsEnded(before.graph, after, a, b, start.gone.map(h => molecule.atoms.length + h)),
       cisRings: order === "double",
       // A new double bond in a ring is kept cis or not at all: its start, which stands, may be bent, and says so (the note).

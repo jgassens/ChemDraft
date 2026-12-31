@@ -221,7 +221,7 @@ export async function changeElement(input: ChangeElementInput): Promise<ChangeEl
     const more = count > shape.hydrogenParents.filter(parent => parent === index).length;
     const given = more ? await givenHydrogens(run, tools, changed, shaped.graph, full, n, [index]) : [];
     const kept = await editedShape(run, {
-      tools, settle: input.settle === true, molecule, shape, before, changed, reading, onStart: input.onStart,
+      tools, settle: input.settle === true, molecule, shape, before, changed, reading, onStart: input.onStart, piece: index,
       start: elementStart(shaped, full, given.map(({ place }) => place)),
       ended: after => rowsEndedAt(graph, after, index, n), cisRings: true
     });

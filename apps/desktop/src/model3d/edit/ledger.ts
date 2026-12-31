@@ -71,7 +71,7 @@ function flatEnds(whole: EditGraph, run: readonly number[]): boolean {
 export function sides(graph: EditGraph, shape: ArrayLike<number>, index = (i: number) => i, elements?: readonly string[]): Ledger {
   const result = new Map<string, Side>();
   const name = (i: number) => (elements?.[index(i)] ?? graph.elements[i]) + String(index(i) + 1);
-  const sorted = (of: EditGraph) => of.neighbors.map(list => [...list].sort((a, b) => a - b));
+  const sorted = (of: EditGraph) => of.neighbors.map(list => [...list].sort((a, b) => index(a) - index(b)));
   const near = sorted(graph);
   // A double bond's, an axis's and an amide's substituents are the ligand's: a bond to zinc gives them no side.
   const ligand = withoutDativeToZinc(graph);

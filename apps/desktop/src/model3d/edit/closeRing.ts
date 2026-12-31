@@ -12,7 +12,8 @@ import { isMetalSymbol, type MoleculeObject } from "@chemdraft/chem-core";
 import { createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, type NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { hasZinc, MODELED_METALS } from "../zinc";
 import {
-  budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, messageOf, refused, split, stereoChange, whole, type EditShape, type EditTools, type Refusal
+  budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, messageOf, refused, split, stereoChange, whole,
+  type EditShape, type EditTools, type Refusal
 } from "./editEngine";
 import { drawingChange } from "./drawingStereo";
 import { drawnDative } from "./editDrawing";
@@ -21,6 +22,8 @@ import { add, at, bondsAway, dihedral, dist, editBondLength, editGraph, orderOf,
 import { checkedEdit, type DeclaredChange } from "./declaredChange";
 import { editedAtomRefusal } from "./growCarbon";
 import { newPartIds, withNewPartIds } from "./newPartIds";
+import { joinPieces } from "./joinPieces";
+import { piecesOf } from "./pieces";
 import { NO_LONE_PAIR, zincChange, zincEditProblem } from "./zincEdit";
 
 export interface CloseRingInput {
@@ -47,6 +50,7 @@ export type CloseRingResult =
     /** What changed, for the final check (`declaredChange`), and the added hydrogens of the input's shape that gave way. */
     declared: DeclaredChange; gone: readonly number[];
   }
+  | { status: "joined"; molecule: MoleculeObject; shape: EditShape; resting: boolean; declared: DeclaredChange; gone: readonly number[]; reason?: undefined }
   | Refusal;
 
 const MAX_STARTS = 16;
@@ -127,6 +131,10 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     const limit = ringPartnerRefusal(molecule, shape, fromAtomId, toAtomId, dative);
     if (limit) return refused(limit);
     const [a, b] = [fromAtomId, toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
+    const pieces = piecesOf(molecule);
+    if (pieces.length > 1 && pieces.findIndex(piece => piece.has(fromAtomId)) !== pieces.findIndex(piece => piece.has(toAtomId))) {
+      return await joinPieces(input, a, b, time);
+    }
     const original = await drawingCheck(tools, molecule, time, shape);
     const n = molecule.atoms.length;
     const full = whole(shape);
