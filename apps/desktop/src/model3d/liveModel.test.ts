@@ -2443,6 +2443,42 @@ describe("an editor and the bonds of the model", () => {
     expect(hovers.at(-1)).toBeUndefined();
   });
 
+  it("lets an editor that has accepted work finish it when another one is set, the last one set taking its place, and ends it at no editor", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const log: string[] = [];
+    let busy = true;
+    /** An editor that has accepted work while `busy`; the first tells its host when it has finished. */
+    const editor = (name: string) => (given: LiveModel3dEditHost) => {
+      log.push(`${name} made`);
+      return {
+        press: () => false, move: () => {}, release: () => {}, cancel: () => false, documentChanged: () => {}, hover: () => {},
+        moleculeChanged: () => {}, frame: () => undefined, marks: () => undefined,
+        dispose: () => { log.push(`${name} disposed`); },
+        retire: () => { if (!busy) return false; log.push(`${name} retiring`); return true; },
+        // What the host is told by the editor, once it has finished.
+        ...(name === "first" ? { finish: () => given.retired() } : {})
+      };
+    };
+    let first!: ReturnType<ReturnType<typeof editor>>;
+    t.live.setEditor(given => first = editor("first")(given));
+    // Another tool while it works: it stays, and the last tool chosen waits.
+    t.live.setEditor(editor("second"));
+    t.live.setEditor(editor("third"));
+    expect(log).toEqual(["first made", "first retiring", "first retiring"]);
+    busy = false;
+    (first as unknown as { finish(): void }).finish();
+    await settle();
+    expect(log.slice(3)).toEqual(["first disposed", "third made"]);
+    // No tool: ended at once, work or not, and nothing waits behind it.
+    busy = true;
+    t.live.setEditor(editor("fourth"));
+    t.live.setEditor(undefined);
+    expect(log.slice(5)).toEqual(["third retiring", "third disposed"]);
+    t.live.setEditor(editor("fifth"));
+    expect(log.at(-1)).toBe("fifth made");
+  });
+
   const gates = [
     ["pulling was refused", (live: LiveModel3d) => { (live as unknown as { pullRefused: string }).pullRefused = "not this molecule"; }],
     ["this build has no engine", (live: LiveModel3d) => { (live as unknown as { engineMissing: boolean }).engineMissing = true; }]

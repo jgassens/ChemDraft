@@ -6,9 +6,10 @@
  * clicks. Until one guarded commit
  * stores structure, drawing and 3D record as one Undo step, all of it is picture, drawn through the camera held at the
  * press so that what the edit does not move stays put on the screen. An edit belongs to the document as it was at its
- * press: Esc, Undo, another tool or any other change of the document but the edit's own commit drops what is held,
- * running or queued (`ticket`, `documentChanged`). The model storing its own record (a settled pull, a turn) is no such
- * change to a press or a queued click.
+ * press: Esc, Undo or any other change of the document but the edit's own commit drops what is held, running or queued
+ * (`ticket`, `documentChanged`). The model storing its own record (a settled pull, a turn) is no such change to a press
+ * or a queued click. Another tool lets go of what is not accepted (a press, a light) and finishes what is (a typed name, a
+ * click or key, running or queued) with this editor's tool first (`retire`).
  */
 import {
   applyPatches, attachModel3d, isDativeBond, model3dDrawingCenter, moleculeBeforeTilt, nativeDrawingStyleFromObjectStyle, readModel3d, reservedPartIdsInDocument,
@@ -42,7 +43,7 @@ import { bondAt } from "./editPick";
 import {
   asStatusSentence, bondClickWords, bondRefusal, changedNote, dativeClickWords, dativeWords, editStatus, elementName, elementWords, FLAT_TARGET,
   GROWN_NOTE, JOIN_DROPPED, JOIN_DROPPED_CHANGED, joinedDativeWords, joinedWords, joinRefusal, MARK_GONE, noZincReason, NOT_ON_MODEL, orderWords,
-  SHAPE_NOTE, ZINC_BOND_WORDS, type EditWordsKind
+  SHAPE_NOTE, zincBondWords, type EditWordsKind
 } from "./editWords";
 import { JoinTargets, type FarAtom } from "./joinDrag";
 import { documentWithModelsJoined, joinModels, modelsJoinedProblem, type JoinModelsResult, type ModelSide, type OtherModel } from "./joinModels";
@@ -182,9 +183,9 @@ interface Drag {
 interface Held { press: LiveModel3dPointer; atom?: { atomId: string; hydrogen: boolean }; click: Queued; dragged: boolean; drag?: Drag | string }
 /**
  * The label box on an atom: `click` names it as a press did (an added hydrogen by `onHydrogen`); `text` is what it opened
- * showing and `draft` what stands in it now, `typed` once a key changed it; `document` is the one it opened in.
+ * showing and `draft` what stands in it now, `typed` once a key changed it.
  */
-interface OpenBox { click: Click; serial: number; text: string; draft: string; typed: boolean; at: LivePoint; document: ChemDraftDocument }
+interface OpenBox { click: Click; serial: number; text: string; draft: string; typed: boolean; at: LivePoint }
 /**
  * A commit waiting for its record to come back in the molecule; `document`: the window's right after the commit; `join`: of
  * a join of two models, which stays drawn above the others until then.
@@ -254,9 +255,15 @@ export class LiveEdit3d implements LiveModel3dEditor {
   /** What `dativeGrowthRefusal` said of an atom, once for each molecule and shape. */
   private dativeAsked?: { atomId: string; molecule: MoleculeObject; shape: LiveShape; refusal: string | undefined };
   private disposed = false;
+  /**
+   * Another tool was chosen while this editor had accepted work: it finishes that, takes nothing more and then hands the
+   * model over (`retire`, `handOver`).
+   */
+  private retiring = false;
   /** What `raised` said last, told to the owner when it changes. */
   private wasRaised = false;
-  readonly keysOnly: boolean;
+  /** Not the Select arrow's any more once retiring: a press on an atom is told to wait, not turned into the model's pull. */
+  keysOnly: boolean;
   /** Bond and Dative Bond tools say what a click will do and show where a new atom goes. */
   private readonly speaks: boolean;
   private readonly tool: EditToolKind;
@@ -273,6 +280,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   press(pointer: LiveModel3dPointer, hit: LiveModel3dHit): boolean {
+    // Never done with this editor's tool, which is not the chosen one: it is told to wait, and taken all the same.
+    if (this.retiring) {
+      this.say(FINISHING);
+      return true;
+    }
     // The Select arrow's presses are the model's own.
     if (this.keysOnly) return false;
     // A click on another atom takes the name in the first box, which goes before it in the line, and opens the next.
@@ -332,6 +344,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   /** A key's command on that part: an element or order edit waits its turn as a click does; anything else is only told. */
   command(commandId: string): void {
+    if (this.retiring) return this.say(FINISHING);
     if (this.box || this.picture?.back) return;
     const pointer = this.hovered;
     const hit = pointer && !this.held ? this.host.hit(pointer) : undefined;
@@ -452,6 +465,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     this.wantSpare();
     if (joining && joinWords && !this.disposed) this.say(joinWords);
     this.noteRaised();
+    this.handOver();
     return had;
   }
 
@@ -487,7 +501,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
     // With nothing held or queued nothing is compared: the next press takes `base` anew.
     if (document === this.base || (!this.held && !this.busy() && !this.box)) return;
     if (!this.job && this.onlySaved(document)) {
-      if (this.box) this.box.document = document;
       // A press and queued clicks go on from what was stored. A drag's picture is of the shape before: the drag goes.
       if (this.held?.dragged) {
         this.held = undefined;
@@ -611,6 +624,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   marks(frame: LiveModel3dHit["frame"]): LiveModel3dEditMarks | undefined {
+    // No light for a tool that is no longer the chosen one.
+    if (this.retiring) return undefined;
     const { layout } = frame;
     const drag = this.held?.drag;
     const lit = typeof drag === "object" ? undefined : this.litBond();
@@ -778,7 +793,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const asked = this.asked;
     let words: string;
     if (zinc) words = zinc;
-    else if (this.tool === "bond" && ordinaryToZinc(rest.molecule, bondId)) words = ZINC_BOND_WORDS;
+    else if (this.tool === "bond" && ordinaryToZinc(rest.molecule, bondId)) words = this.zincWords(rest, bondId);
     else if (asked?.bondId === bondId && asked.molecule === rest.molecule && asked.shape === rest.shape) {
       words = asked.words;
     } else {
@@ -797,6 +812,16 @@ export class LiveEdit3d implements LiveModel3dEditor {
     // A changed bond's note still standing stays in front.
     this.host.status(noted && noted.serial === serial ? `${noted.note} ${words}` : words);
     this.said = { bondId, words, serial: this.host.statusSerial?.() };
+  }
+
+  /** What the Bond tool says of an ordinary bond to the zinc: the Dative Bond tool's own question decides what helps. */
+  private zincWords(rest: LiveModel3dAtRest, bondId: string): string {
+    const { molecule } = rest;
+    const plan = dativePlan(molecule, edit(rest.shape), bondId);
+    const bond = molecule.bonds.find(each => each.id === bondId)!;
+    const ends = [bond.fromAtomId, bond.toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id));
+    const partner = ends.find(i => molecule.atoms[i]!.element !== "Zn") ?? ends[0]!;
+    return zincBondWords(plan.status === "refused" ? plan.reason : undefined, nameOf(molecule, partner), molecule.atoms[partner]!.element);
   }
 
   /**
@@ -831,12 +856,41 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   private next(): void {
     // An edit is made from the molecule, so it waits for that record; with a box open, nothing goes on until it ends.
-    if (this.job || this.waiting || this.box || this.comingBack()) return;
-    const click = this.queue.shift();
-    if (click && onBond(click)) this.order(click);
-    else if (click?.label) this.openBox(click);
-    else if (click?.element !== undefined) this.element({ ...click, element: click.element });
-    else if (click) this.grow(click);
+    if (!(this.job || this.waiting || this.box || this.comingBack())) {
+      const click = this.queue.shift();
+      if (click && onBond(click)) this.order(click);
+      else if (click?.label) this.openBox(click);
+      else if (click?.element !== undefined) this.element({ ...click, element: click.element });
+      else if (click) this.grow(click);
+    }
+    this.handOver();
+  }
+
+  // ── Another tool chosen ──────────────────────────────────────────────────
+
+  /**
+   * Another tool was chosen (`LiveModel3dEditor.retire`). A box still open takes its name, as leaving it does; what is
+   * accepted (a name, a click or key, running or queued) is finished first with this editor's own tool. What is not
+   * (a press held, the light and its words) ends now. Nothing here takes a click or key meanwhile: it is told to wait.
+   */
+  retire(): boolean {
+    if (this.disposed) return false;
+    this.finishLabel(true);
+    if (!this.busy()) return false;
+    if (!this.retiring) {
+      this.retiring = true;
+      this.keysOnly = false;
+      this.release(true);
+      this.lit = this.finished = this.target = undefined;
+      this.speak();
+      this.host.redraw();
+    }
+    return true;
+  }
+
+  /** A retiring editor with nothing left to finish gives the model to the next tool's editor. */
+  private handOver(): void {
+    if (this.retiring && !this.disposed && !this.busy()) this.host.retired();
   }
 
   // ── The label box ────────────────────────────────────────────────────────
@@ -861,7 +915,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const text = click.onHydrogen ? "" : labelBoxText(rest.molecule, atom);
     this.base = this.options.document();
     this.boxes += 1;
-    this.box = { click, serial: this.boxes, text, draft: text, typed: false, at, document: this.base };
+    this.box = { click, serial: this.boxes, text, draft: text, typed: false, at };
     this.host.changed();
   }
 
@@ -1046,12 +1100,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const words = click.order && !dative ? orderWords(name, click.order) : undefined;
     const dativeSaid = dativeWords("", name);
     const lead = dative ? dativeSaid.cantMake : words?.cant;
-    // The Bond tool leaves an ordinary bond to the zinc as it is: it names the Dative Bond tool.
-    if (!dative && click.order === undefined && ordinaryToZinc(this.host.molecule(), click.bondId)) {
-      this.say(ZINC_BOND_WORDS, click.bondId);
-      this.wantSpare();
-      return this.next();
-    }
     const begun = this.begin("order");
     if (typeof begun === "string") {
       if (begun === STILL_MOVING) return void this.queue.unshift(click);
@@ -1059,6 +1107,13 @@ export class LiveEdit3d implements LiveModel3dEditor {
       return this.next();
     }
     const { job, rest, camera } = begun;
+    // The Bond tool leaves an ordinary bond to the zinc as it is: it says what the Dative Bond tool would make of it.
+    if (!dative && click.order === undefined && ordinaryToZinc(rest.molecule, click.bondId)) {
+      this.job = undefined;
+      this.say(this.zincWords(rest, click.bondId), click.bondId);
+      this.wantSpare();
+      return this.next();
+    }
     job.bondId = click.bondId;
     job.lead = lead;
     const bond = rest.molecule.bonds.find(each => each.id === click.bondId);
@@ -2089,6 +2144,8 @@ function withObject(document: ChemDraftDocument, molecule: MoleculeObject): Chem
 }
 
 const STILL_MOVING = "the 3D model is still moving: try again when it is still";
+/** Said for a click or key made while the last tool's edit is still being finished: it is not done with either tool. */
+const FINISHING = "The last edit is still being finished. Try again in a moment.";
 const SAME_ID = "another object in the document has the same id as this molecule";
 const OTHER_PARENT = "the stored model disagrees about which atom a hydrogen is bonded to";
 const OTHER_ORDER = "a 3D model stored with its atoms in another order can't be edited in 3D yet";

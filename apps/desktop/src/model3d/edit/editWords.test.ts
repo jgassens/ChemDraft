@@ -2,10 +2,11 @@
 import { describe, expect, it } from "vitest";
 import {
   asStatusSentence, bondClickWords, bondRefusal, CHANGED_NOTE, changedNote, DATIVE_CLICK, dativeClickWords, dativeWords, editStatus, elementWords,
-  GROWN_NOTE, noZincReason, orderWords, ZINC_BOND_WORDS
+  GROWN_NOTE, noZincReason, orderWords, ZINC_BOND_WORDS, zincBondWords
 } from "./editWords";
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import { NO_ROOM_ON_PAGE } from "./growCarbon";
+import { NO_LONE_PAIR } from "./zincEdit";
 
 describe("edit status words", () => {
   it("names the clicked atom 'this atom' and the other one 'that atom'", () => {
@@ -110,5 +111,15 @@ describe("edit status words", () => {
     expect(orderWords("C2-C3", "double").done).toBe("C2-C3 is a double bond now");
     expect(orderWords("C2-C3", "double").already).toBe("C2-C3 is a double bond already");
     expect(ZINC_BOND_WORDS).toBe("The bond to the zinc can be ordinary or dative. Use the Dative Bond tool to make it dative.");
+  });
+
+  it("names the Dative Bond tool for a bond to the zinc only where that tool takes it, and says what helps where it can't", () => {
+    expect(zincBondWords(undefined, "N2", "N")).toBe(ZINC_BOND_WORDS);
+    // The reason is the Dative Bond tool's own; carbon is told what to change first, with no tool to name.
+    const carbon = zincBondWords(NO_LONE_PAIR, "C2", "C");
+    expect(carbon).toBe("The bond from the zinc to carbon stays as it is. Change the carbon to N or O first, then it can be dative.");
+    expect(carbon).not.toContain("Dative Bond tool");
+    // Any other reason is said as the tool says it, with no atom number.
+    expect(zincBondWords("N2 has a charge (formalCharge 1)", "N2", "N")).toBe("The bond from the zinc to nitrogen stays as it is: this atom has a charge.");
   });
 });

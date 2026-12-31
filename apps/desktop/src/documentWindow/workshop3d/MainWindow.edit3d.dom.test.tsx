@@ -572,7 +572,7 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     expect(bonds.map(bond => [bond.fromAtomId, bond.toAtomId].sort().join())).toEqual([["b", added].sort().join()]);
   });
 
-  it("drops an edit under way at Undo and at another tool, and stores nothing", async () => {
+  it("drops an edit under way at Undo and stores nothing; at another tool it finishes it, once, with the tool it was made with", async () => {
     await mount();
     await openWorkshop();
     // A turn first, so that Undo has something to take back.
@@ -601,6 +601,11 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     await act(async () => { await settle(); });
     await menuCommand("tool.select");
     await act(async () => { open(); await settle(); frames(); await settle(); });
+    // The click was accepted before the tool changed: its carbon is stored (the other tool's own tests are in
+    // MainWindow.edit3dToolChange.dom.test.tsx), as one Undo step.
+    await until(() => object().atoms.length === 4);
+    expect(digits()).not.toBe(turned);
+    expect(await undoLabel()).toContain("Add atom in 3D");
     expect(digits()).toBe(turned);
   });
 
