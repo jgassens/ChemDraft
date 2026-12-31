@@ -23,7 +23,7 @@ import { drawingChange, NEW_SIDE_UNSEEN } from "./drawingStereo";
 import { drawnDative, drawnElement } from "./editDrawing";
 import { newAxis, openingEngine } from "./editInput";
 import { checkedEdit, type DeclaredChange } from "./declaredChange";
-import { equalGroupsExchanged } from "./exchange";
+import { exchangedFor, type Referred } from "./exchange";
 import {
   budget, checkTime, drawingCheck, engineMolecule, engineShape, failure, messageOf, refused, split, stereoChange, whole, workerHydrogens,
   type Budget, type EditShape, type EditTools, type EngineMolecule, type Refusal
@@ -62,7 +62,7 @@ export interface GrowCarbonInput {
   /** The page: flat places whose drawing stays on it come first, then those that fit it once moved back whole. */
   page?: { width: number; height: number };
   /** Something else in the document refers to one of these atoms or bonds: two equal groups are not exchanged there. */
-  referred?: (atoms: ReadonlySet<string>, bonds: ReadonlySet<string>) => boolean;
+  referred?: Referred;
   /** Ids the document still names beyond the molecule's own (`reservedPartIdsInDocument`): the new atom and bond never take one. */
   reserved?: ReservedPartIds;
 }
@@ -725,19 +725,6 @@ export async function settleAndKeep(input: KeepInput): Promise<Kept | undefined>
   const note: GrowNote | undefined = bondThroughRing(after.graph, keep) ? "threaded" : !clean ? "engine"
     : soundShape(after.graph, keep) || input.strained?.(keep) ? "tight" : undefined;
   return { shown, keep, resting: kept3?.resting ?? false, clean, ...(note ? { note } : {}) };
-}
-
-/**
- * The drawing that serves a growth refused for `why`, the model's side at a double bond that can be E/Z only through
- * the new carbon: the bond it names, with two equal groups at the end that holds the clicked atom exchanged.
- */
-function exchangedFor(molecule: MoleculeObject, atomId: string, why: string, doubles: { could: ReadonlySet<string>; can: ReadonlySet<string> },
-  referred?: GrowCarbonInput["referred"]): MoleculeObject | undefined {
-  const named = /the (\S+)=(\S+) double bond would change/.exec(why);
-  const name = (id: string) => { const i = molecule.atoms.findIndex(atom => atom.id === id); return `${molecule.atoms[i]!.element}${i + 1}`; };
-  const bond = named && molecule.bonds.find(each => each.order === "double" && doubles.can.has(each.id) && !doubles.could.has(each.id) &&
-    [name(each.fromAtomId), name(each.toAtomId)].sort().join() === [named[1], named[2]].sort().join());
-  return bond ? equalGroupsExchanged(molecule, bond.id, atomId, referred) : undefined;
 }
 
 /** Three hydrogens on the new atom `c`, staggered against a neighbor of the atom `x` it is bonded to. */

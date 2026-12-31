@@ -35,7 +35,7 @@ import { changeElement, elementPlan, type AtomChange, type ElementPlan } from ".
 import { closeRing, givingHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
 import { engineMolecule, messageOf, whole, type EditShape, type EditTools } from "./editEngine";
-import { onlyExchanged, referredIn } from "./exchange";
+import { bracketsHold, exchangedAtoms, onlyExchanged, referredIn } from "./exchange";
 import { add, at, bondLength, dot, norm, sub, unit, type Vec3 } from "./geometry";
 import { dativeGrowthRefusal, defaultGrowPlace, growCarbon, NO_ROOM_ON_PAGE, pastPage, sketchGrowth } from "./growCarbon";
 import { cameraProjection, frozenLayout, holdCamera, type EditCamera } from "./liveEditView";
@@ -52,7 +52,7 @@ import { moveAtom } from "./moveAtom";
 import { movedPieceMarks, piecesOf } from "./pieces";
 import { dativePlan, mirrorProblem, nextBondOrder, setBondOrder, type BondOrderValue } from "./setBondOrder";
 import { typedAtom } from "./typedAtom";
-import { snap, SNAP_ON_PX, type SnapState } from "./snap";
+import { snap, SNAP_ON_PX, type SnapAtom, type SnapState } from "./snap";
 import { zincEditProblem, zincKept } from "./zincEdit";
 
 /** Screen pixels a press may wander and still be a click, as in the flat drawing. */
@@ -1269,12 +1269,14 @@ export class LiveEdit3d implements LiveModel3dEditor {
     drag.follow = sub([to.x, to.y, to.z], drag.from);
     const px = this.host.px();
     const near = (x: number, y: number) => Math.hypot(x - pointer.x, y - pointer.y) / px <= 3 * SNAP_ON_PX;
-    const atoms = drag.others.map(other => ({ index: other.index, x: other.x / px, y: other.y / px,
+    const atoms: SnapAtom[] = drag.others.map(other => ({ index: other.index, x: other.x / px, y: other.y / px,
       possible: near(other.x, other.y) && this.possible(drag, other.index) }));
     // Atoms of the model in front under the pointer, where none of the held model's own is.
     const far = this.farAtoms(drag, pointer);
+    // One that can't take the bond is still the atom meant where it is nearest the pointer: no snap to a neighbor then (`snap`).
     for (const atom of far) {
-      atoms.push({ index: atom.snap, x: atom.x / px, y: atom.y / px, possible: near(atom.x, atom.y) && this.farRefusal(drag, atom) === undefined });
+      const cannot = near(atom.x, atom.y) && this.farRefusal(drag, atom) !== undefined;
+      atoms.push({ index: atom.snap, x: atom.x / px, y: atom.y / px, possible: near(atom.x, atom.y) && !cannot, blocking: cannot });
     }
     const next = snap(drag.snap, { x: pointer.x / px, y: pointer.y / px }, atoms);
     if (next.reason && next.reason !== drag.snap.reason) this.tell(asStatusSentence(next.reason));
@@ -1487,7 +1489,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const donorId = rest.molecule.atoms[drag.index]!.element === "Zn" ? toAtomId : fromAtomId;
     void closeRing({
       molecule: rest.molecule, shape: edit(rest.shape), fromAtomId, toAtomId, hydrogens: pair, ...(dative ? { dative: true as const } : {}),
-      tools: this.options.tools, signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs, reserved: reservedFor(job, rest.molecule)
+      tools: this.options.tools, signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs, reserved: reservedFor(job, rest.molecule),
+      // Two pieces of one drawing: the held piece moves, so no repeat-unit bracket may hold its atoms; equal groups may be exchanged.
+      bracketed: atoms => job.document.pages.some(candidate => bracketsHold(candidate, rest.molecule.id, atoms, true)),
+      referred: referredIn(job.document, rest.molecule.id)
     }).then(result => {
       if (!this.current(job)) return;
       if (result.status === "refused") return this.refuse(job, closeStatus(rest.molecule, drag.index, target, result.reason), true);
@@ -1499,11 +1504,15 @@ export class LiveEdit3d implements LiveModel3dEditor {
       const donor = nameOf(rest.molecule, rest.molecule.atoms.findIndex(atom => atom.id === donorId));
       // Two pieces of one drawing joined: the held one's piece of the flat drawing moved, and its marks go with it.
       const piece = result.status === "joined" ? piecesOf(rest.molecule).find(each => each.has(fromAtomId)) : undefined;
+      // An exchanged atom has no mark (`referred`), and its place is no part of the piece's move.
+      const swapped = result.status === "joined" && result.from ? exchangedAtoms(rest.molecule, result.from) : new Set<string>();
       this.land(job, rest, {
         label: dative ? "Add dative bond in 3D" : "Close ring in 3D", structure: true, molecule: result.molecule, shape: live(result.shape), from,
         // A settle on the page takes every piece along: with more than one left it does not go on, as the other edits don't.
         anchors: rest.molecule.atoms.flatMap((_, i) => i === drag.index ? [] : [i]), settleOn: !result.resting && piecesOf(result.molecule).length === 1,
-        gone: result.gone, declared: result.declared, ...(piece ? { movedPiece: [...piece] } : {}),
+        gone: result.gone, declared: result.declared,
+        ...(result.status === "joined" && result.from ? { grownFrom: result.from } : {}),
+        ...(piece ? { movedPiece: [...piece].filter(atom => !swapped.has(atom)) } : {}),
         ...(dative ? { done: dativeWords(donor, "").holds } : {})
       });
     }).catch(error => this.failed(job, "close", error));
@@ -1581,7 +1590,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       const read = readModel3d(joined);
       if (read.status !== "current") throw new Error(`the 3D model would read back as ${read.status}`);
       record = read.model as Model3dRecordV1;
-      stored = documentWithModelsJoined(document, held, other.molecule, joined, result.pair);
+      stored = documentWithModelsJoined(document, held, other.molecule, joined, result.pair, result.from);
       // The new molecule is selected.
       stored = { ...stored, selection: { ...stored.selection, pageId: page.id, objectIds: [id] } };
     } catch (error) {

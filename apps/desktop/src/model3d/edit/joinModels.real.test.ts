@@ -15,9 +15,9 @@ import { serializeEngine3dMolfile } from "../../engine3dSidecar";
 import { buildModel3dRecordFromSession } from "../record";
 import { model3dDrawingView } from "../view";
 import { ZincDrawing } from "../zincTestKit";
-import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
-import { declaredChange } from "./declaredChange";
-import { drawn, realTools, workshopModel } from "./editTestKit";
+import { budget, drawingCheck, engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
+import { realTools, workshopModel } from "./editTestKit";
+import { equalGroupsExchanged } from "./exchange";
 import { soundShape } from "./geometry";
 import {
   documentWithModelsJoined, joinModels, modelJoinRefusal, modelPair, modelsJoinedProblem, otherModels,
@@ -43,9 +43,10 @@ const SMILES = {
   alanineEster: "COC(=O)[C@@H](C)N", butene: "C/C=C/C", halo: "CC[C@@](F)(Cl)Br", biaryl: "Cc1cccc(C)c1-c1c(C)cccc1",
   ammonium: "C[NH3+]", acetate: "CC(=O)[O-]", radical: "C[CH2]",
   chain: "C=CC=CC=CC=CN", ring: "NC1CCCC1",
-  quaternary: "CC(C)(C)C", pyridine: "c1ccncc1", fluoro: "CF"
+  quaternary: "CC(C)(C)C", pyridine: "c1ccncc1", fluoro: "CF",
+  methylbutene: "CC=C(C)C", cyclohexylidene: "CC=C1CCCCC1"
 } as const;
-type Name = keyof typeof SMILES | "zinc" | "joined";
+type Name = keyof typeof SMILES | "zinc" | "joined" | "methylbuteneSwapped" | "cyclohexylideneSwapped";
 
 /** Zn(2+) with two waters on it. */
 function zincWithWaters(): MoleculeObject {
@@ -54,20 +55,6 @@ function zincWithWaters(): MoleculeObject {
   for (const [x, y] of [[70, 100], [100, 70]]) d.dative(d.atom({ element: "O", x: x!, y: y! }), zinc);
   return d.molecule("zinc");
 }
-
-/**
- * Whether the edit check takes a flat piece turned a quarter. Until another worker's fix lands, `rigidPiece` in
- * declaredChange.ts calls every turn but a half one "mirrored or stretched", and the joins that turn the held piece skip.
- */
-function turnsTaken(): boolean {
-  const before = drawn([["C", 0, 0], ["C", 30, 0], ["C", 15, 26], ["C", 200, 0]], [[1, 2], [2, 3]]);
-  const [x, y] = [before.atoms[0]!.x, before.atoms[0]!.y];
-  const after = { ...before, atoms: before.atoms.map((atom, i) => i < 3 ? { ...atom, x: x - (atom.y - y), y: y + (atom.x - x) } : atom) };
-  const why = declaredChange(before, after, { addedCarbons: [], addedBonds: [], movedPiece: { atoms: before.atoms.slice(0, 3).map(atom => atom.id) } });
-  return !why?.includes("mirrored or stretched");
-}
-const TURNS = turnsTaken();
-const turning = (name: string) => TURNS ? name : `${name} (skipped: rigidPiece in declaredChange.ts refuses a turned piece)`;
 
 let tools: EditTools;
 let rdkit: RdkitMinimalModule;
@@ -79,6 +66,13 @@ beforeAll(async () => {
     models[name] = await workshopModel(tools, rdkit, smiles).catch(error => { throw new Error(`${name}: ${error instanceof Error ? error.message : error}`); });
   }
   models.zinc = await zincModel(tools, zincWithWaters());
+  // The same drawings with their two equal groups at the double bond drawn the other way round from the model, which holds them as it did.
+  for (const [name, atom] of [["methylbutene", 3], ["cyclohexylidene", 3]] as const) {
+    const { molecule, shape } = models[name];
+    const exchanged = equalGroupsExchanged(molecule, molecule.bonds.find(bond => bond.order === "double")!.id, molecule.atoms[atom]!.id);
+    if (!exchanged) throw new Error(`${name}: no equal groups to exchange`);
+    models[`${name}Swapped`] = { molecule: exchanged, shape };
+  }
 }, 120_000);
 afterAll(() => resetRdkitForTesting());
 
@@ -118,10 +112,10 @@ function twoModels(heldName: Name, otherName: Name, options: { frame?: number; h
 async function join(heldName: Name, otherName: Name, from: number, to: number, options: Parameters<typeof twoModels>[2] & { timeLimitMs?: number; dative?: true } = {}) {
   const { held, other, before } = twoModels(heldName, otherName, options);
   const result = await joinModels({ held, other, fromAtomId: held.molecule.atoms[from]!.id, toAtomId: other.molecule.atoms[to]!.id, tools,
-    timeLimitMs: options.timeLimitMs ?? SETTLE_MS, ...(options.dative ? { dative: true } : {}) });
+    timeLimitMs: options.timeLimitMs ?? SETTLE_MS, ...(options.dative ? { dative: true } : {}), document: before });
   if (result.status !== "joined") throw new Error(result.reason);
   const joined = withModel3d(result.molecule, recordOf(result));
-  const after = documentWithModelsJoined(before, held.molecule, other.molecule, joined, result.pair);
+  const after = documentWithModelsJoined(before, held.molecule, other.molecule, joined, result.pair, result.from);
   expect(modelsJoinedProblem(before, after, held.molecule, other.molecule, result)).toBeUndefined();
   expect(soundShape(engineMolecule(result.molecule, result.shape.hydrogenParents).graph, whole(result.shape))).toBeUndefined();
   expectBent(result, held, other, from, to);
@@ -170,7 +164,7 @@ function sidesKept(heldName: Name, otherName: Name, from: number, to: number, re
 }
 
 describe("joining two models: the product", () => {
-  it.skipIf(!TURNS)(turning("bonds the end carbon of ethanol to benzene, and the same dropped the other way round"), LIMIT, async () => {
+  it("bonds the end carbon of ethanol to benzene, and the same dropped the other way round", LIMIT, async () => {
     const one = await join("ethanol", "benzene", 0, 0);
     expect(smilesOf(one.result.molecule)).toBe(product("C%90CO", "c%901ccccc1"));
     const two = await join("benzene", "ethanol", 0, 0);
@@ -186,7 +180,7 @@ describe("joining two models: the product", () => {
     }
   });
 
-  it.skipIf(!TURNS)(turning("bonds propane's end carbon to benzene both ways round, and a second propane twice onto the end of the new chain: every joined chain atom at 120 degrees"), LIMIT, async () => {
+  it("bonds propane's end carbon to benzene both ways round, and a second propane twice onto the end of the new chain: every joined chain atom at 120 degrees", LIMIT, async () => {
     for (const [heldName, otherName] of [["propane", "benzene"], ["benzene", "propane"]] as const) {
       // The join checks the stored drawing at both joined atoms (`expectBent`); then a propane from its own model on the chain's end.
       let { result } = await join(heldName, otherName, 0, 0);
@@ -201,13 +195,13 @@ describe("joining two models: the product", () => {
     }
   });
 
-  it.skipIf(!TURNS)(turning("joins two copies of one molecule, the same atom ids in both"), LIMIT, async () => {
+  it("joins two copies of one molecule, the same atom ids in both", LIMIT, async () => {
     const { result } = await join("ethanol", "ethanol", 0, 2);
     expect(new Set(result.molecule.atoms.map(atom => atom.id)).size).toBe(6);
     expect(smilesOf(result.molecule)).toBe(product("C%90CO", "CCO%90"));
   });
 
-  it.skipIf(!TURNS)(turning("keeps a center, a double bond's side and a biaryl axis beside the new bond, in the drawing and in the model"), LIMIT, async () => {
+  it("keeps a center, a double bond's side and a biaryl axis beside the new bond, in the drawing and in the model", LIMIT, async () => {
     const ester = await join("alanineEster", "butene", 0, 0);
     expect(smilesOf(ester.result.molecule)).toBe(product("C%90OC(=O)[C@@H](C)N", "C%90/C=C/C"));
     sidesKept("alanineEster", "butene", 0, 0, ester.result);
@@ -217,7 +211,7 @@ describe("joining two models: the product", () => {
     expect([...rows(models.biaryl).keys()].some(key => key.startsWith("axis "))).toBe(true);
   });
 
-  it.skipIf(!TURNS)(turning("joins cholesterol's OH, the wide end of C3's wedge, to ethanol's carbon: an ether, the center kept in drawing and model; the narrow end stays refused"), LIMIT, async () => {
+  it("joins cholesterol's OH, the wide end of C3's wedge, to ethanol's carbon: an ether, the center kept in drawing and model; the narrow end stays refused", LIMIT, async () => {
     const { molecule } = models.cholesterol;
     const oxygen = molecule.atoms.findIndex(atom => atom.element === "O");
     const marked = molecule.bonds.find(bond => bond.toAtomId === molecule.atoms[oxygen]!.id);
@@ -246,12 +240,71 @@ describe("joining two models: the product", () => {
     expect(read).toBe(canonical(shown === "trans" ? "CC/C=C/C" : "CC/C=C\\C"));
   });
 
+  // A join at a methyl of (CH3)2C=C makes the double bond E or Z. The two methyls are equal, so the model may hold them the other way
+  // round from the drawing: the drawing then exchanges them in their flat places (the atoms keep their ids) rather than refuse.
+  const PRODUCT = { methylbutene: "CC=C(C)CCC", cyclohexylidene: "CC=C1CCCCC1CC" } as const;
+  describe.each([
+    ["2-methylbut-2-ene", "methylbutene", [3, 4]], ["ethylidenecyclohexane", "cyclohexylidene", [3, 7]]
+  ] as const)("a join at an equal group of %s", (_label, name, groups) => {
+    const doubleOf = (molecule: MoleculeObject) => molecule.bonds.find(bond => bond.order === "double")!;
+
+    /** `from` of the held model onto `to` of the other, then the drawing and the model asked again whether they show the same side. */
+    async function agreeing(heldName: Name, otherName: Name, from: number, to: number) {
+      const done = await join(heldName, otherName, from, to);
+      const reading = await drawingCheck(tools, done.result.molecule, budget(60_000));
+      expect(reading.check(done.result.shape.drawn)).toBeUndefined();
+      // The drawing states the side, and RDKit reads it from the file.
+      expect(reading.doubles.has(doubleOf(done.result.molecule).id)).toBe(true);
+      expect(smilesOf(done.result.molecule)).toMatch(/[/\\]/);
+      return done;
+    }
+
+    it.each(["the group's atom dragged onto ethane", "ethane's carbon dragged onto the group's atom"] as const)(
+      "joins every way round, in either orientation of the drawing: %s", LIMIT, async described => {
+        const direction = described.startsWith("the group") ? "held" : "other";
+        let exchanges = 0;
+        for (const variant of [name, `${name}Swapped`] as const) {
+          for (const group of groups) {
+            const { result } = direction === "held" ? await agreeing(variant, "ethane", group, 0) : await agreeing("ethane", variant, 0, group);
+            // The same product whichever group takes the bond.
+            expect(canonical(smilesOf(result.molecule).replace(/[/\\]/g, ""))).toBe(canonical(PRODUCT[name]));
+            if (result.from) exchanges += 1;
+          }
+        }
+        // Of the four (two groups, two orientations) the model shows two the other way round from the drawing.
+        expect(exchanges).toBe(2);
+      });
+
+    it("accepts the exchange in the guard and nothing else of the kind", LIMIT, async () => {
+      for (const variant of [name, `${name}Swapped`] as const) {
+        for (const group of groups) {
+          const done = await join(variant, "ethane", group, 0);
+          const from = done.result.from;
+          if (!from) continue;
+          const { held, other, before, joined, result } = done;
+          const after = documentWithModelsJoined(before, held.molecule, other.molecule, joined, result.pair, from);
+          expect(modelsJoinedProblem(before, after, held.molecule, other.molecule, result)).toBeUndefined();
+          // Not told of the exchange, the guard sees atoms standing where they never stood.
+          const unsaid = { ...result, from: undefined };
+          expect(modelsJoinedProblem(before, documentWithModelsJoined(before, held.molecule, other.molecule, joined, result.pair), held.molecule, other.molecule, unsaid))
+            .toMatch(/differs from the two/);
+          // Told of an exchange of two atoms that are not equal groups: refused.
+          const [p, q] = from.atoms.slice(0, 2);
+          const wrong = { ...result, from: { ...from, atoms: from.atoms.map((atom, i) => i === 0 ? { ...atom, x: q!.x, y: q!.y } : i === 1 ? { ...atom, x: p!.x, y: p!.y } : atom) } };
+          expect(modelsJoinedProblem(before, after, held.molecule, other.molecule, wrong)).toMatch(/more than by two equal groups exchanged|differs from the two|not the one the join made/);
+          return;
+        }
+      }
+      throw new Error("no join needed an exchange");
+    });
+  });
+
   it("takes the bond on a clock too short to settle: ethane on water", LIMIT, async () => {
     const { result } = await join("ethane", "water", 0, 0, { timeLimitMs: 1 });
     expect(smilesOf(result.molecule)).toBe(canonical("CCO"));
   });
 
-  it.skipIf(!TURNS)(turning("puts a long conjugated chain's enamine end, and its far end, on a five-ring's amine"), LIMIT, async () => {
+  it("puts a long conjugated chain's enamine end, and its far end, on a five-ring's amine", LIMIT, async () => {
     // The chain's drawing gives each double bond a side, which RDKit reads: the graph is compared without them, the sides by the model.
     const plain = (smiles: string) => smiles.replace(/[/\\]/g, "");
     const nitrogen = await join("chain", "ring", 8, 0);
@@ -262,7 +315,7 @@ describe("joining two models: the product", () => {
     expect(smilesOf(far.result.molecule).match(/[/\\]/g)?.length).toBeGreaterThanOrEqual(smilesOf(models.chain.molecule).match(/[/\\]/g)?.length ?? 0);
   });
 
-  it.skipIf(!TURNS)(turning("puts a separate pyridine on a zinc model by a dative bond, and the zinc model on the pyridine"), LIMIT, async () => {
+  it("puts a separate pyridine on a zinc model by a dative bond, and the zinc model on the pyridine", LIMIT, async () => {
     const nitrogen = 3;
     expect(models.pyridine.molecule.atoms[nitrogen]!.element).toBe("N");
     for (const { result, zinc, donor } of [
@@ -308,7 +361,7 @@ describe("joining two models: where it stands", () => {
     return new Map(frozenLayout(pair.molecule, record, otherCamera(other, pair), paper).atoms.map(atom => [Number(atom.id), atom]));
   };
 
-  it.skipIf(!TURNS)(turning("keeps the other model where the page drew it and starts the held one where it was shown: turned frames, sizes 2.5 apart"), LIMIT, async () => {
+  it("keeps the other model where the page drew it and starts the held one where it was shown: turned frames, sizes 2.5 apart", LIMIT, async () => {
     const { held, other, result } = await join("ibuprofen", "benzene", 0, 0, { frame: 25, heldFrame: -40 });
     const pair = result.pair;
     const [nh, no, hh] = [held.molecule.atoms.length, other.molecule.atoms.length, held.shape.hydrogenParents.length];
@@ -364,7 +417,7 @@ describe("joining two models: marks and timings", () => {
     expect(center(now.get("minus")!)).toEqual(center(was.get("minus")!));
   });
 
-  it.skipIf(!TURNS)(turning("keeps a radical and its mark, and a lone pair on the held molecule whose drawing was turned"), LIMIT, async () => {
+  it("keeps a radical and its mark, and a lone pair on the held molecule whose drawing was turned", LIMIT, async () => {
     const radical = await join("radical", "benzene", 0, 0, { marks: h => [mark("radical-dot")(h, 1, "dot")] });
     expect(smilesOf(radical.result.molecule)).toBe(product("C%90[CH2]", "c%901ccccc1"));
     const turned = await join("ethanol", "benzene", 0, 0, { heldFrame: 35, marks: h => [mark("lone-pair")(h, 2, "pair")] });
@@ -375,7 +428,7 @@ describe("joining two models: marks and timings", () => {
     expect(reach(now, turned.after.pages[0]!.objects[0] as MoleculeObject, oxygen)).toBeCloseTo(reach(was, turned.held.molecule, oxygen), 6);
   });
 
-  it.skipIf(!TURNS)(turning("reports how long each step takes for a small and a large pair"), LIMIT, async () => {
+  it("reports how long each step takes for a small and a large pair", LIMIT, async () => {
     const lines: string[] = [];
     // On cholesterol, the end of its side chain: its OH carries the wedge of C3, and an atom with a wedge is not edited in 3D yet.
     for (const [heldName, otherName, from, to, expected] of [

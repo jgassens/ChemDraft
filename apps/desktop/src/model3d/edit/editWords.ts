@@ -182,11 +182,19 @@ export function dativeClickWords(plan: { status: "dative" } | { status: "same" }
 const ATOM_NAME = /\b[A-Z][a-z]?\d+\b/g;
 
 /**
+ * A join that would move atoms a repeat-unit bracket holds: refused in these words, which are sentences already. Brackets are
+ * read as chemistry (the unit's members), and turning them along is not worth it.
+ */
+export const HELD_BRACKETED = "This molecule has repeat-unit brackets around it. Drag from the other molecule to this one instead.";
+export const BOTH_BRACKETED = "Both molecules have repeat-unit brackets around them. They can be joined in 2D.";
+
+/**
  * `reason` as a status line for `kind`: the reason as one clause, then what to try as a sentence of its own. `names`
  * are the atom names the reason may begin with: the edited atom ("this atom") and, for a ring, the other ("that atom").
  * `lead`: what a key meant to do, said in place of the kind's own words.
  */
 export function editStatus(kind: EditWordsKind, reason: string, names: { atom?: string; other?: string } = {}, lead = LEAD[kind]): string {
+  if (reason === HELD_BRACKETED || reason === BOTH_BRACKETED) return reason;
   const { text, hint } = plainReason(kind, reason, names);
   return `${lead}: ${text}.${hint ? ` ${hint}.` : ""}`;
 }

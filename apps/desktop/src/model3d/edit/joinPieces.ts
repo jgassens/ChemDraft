@@ -14,6 +14,8 @@ import { drawingChange, NEW_SIDE_UNSEEN } from "./drawingStereo";
 import { drawnDative, flatShape, neighborsOf } from "./editDrawing";
 import { budget, drawingCheck, engineMolecule, messageOf, refused, split, stereoChange, whole, type Budget, type Refusal } from "./editEngine";
 import { newAxis, transRing } from "./editInput";
+import { BOTH_BRACKETED, HELD_BRACKETED } from "./editWords";
+import { exchangedFor } from "./exchange";
 import { READING_LIMIT_MS } from "./editShape";
 import { add, at, cross, dot, editBondLength, norm, rotated, sub, unit, type Vec3 } from "./geometry";
 import { crosses, crowding, editTimer, flatFree, segmentDistance, settleAndKeep, usableShape } from "./growCarbon";
@@ -230,7 +232,18 @@ export function flatJoin(molecule: MoleculeObject, a: number, b: number, heldIds
  * hydrogen that gives way, a zinc's freest place, a donor's lone pair) at the bond's usual length, then the growth rule keeps
  * a sound-enough shape. `time`: the caller's, for its gate; the settle here has a clock of its own.
  */
-export async function joinPieces(input: CloseRingInput, a: number, b: number, _time: Budget): Promise<CloseRingResult> {
+export async function joinPieces(input: CloseRingInput, a: number, b: number, time: Budget): Promise<CloseRingResult> {
+  const first = await joinOnce(input, a, b, time, true);
+  if (first.status !== "refused" || !first.exchanged) return first;
+  // The model's side at a double bond the join makes E/Z, where two equal groups are drawn the other way round: once more from
+  // the drawing with the two exchanged in their flat places, every check again.
+  const second = await joinOnce({ ...input, molecule: first.exchanged }, a, b, time, false);
+  return second.status === "joined" ? { ...second, from: first.exchanged } : refused(first.reason);
+}
+
+type Joining = Exclude<CloseRingResult, Refusal> | Refusal & { exchanged?: MoleculeObject };
+
+async function joinOnce(input: CloseRingInput, a: number, b: number, _time: Budget, mayExchange: boolean): Promise<Joining> {
   const { molecule, shape, tools } = input;
   const n = molecule.atoms.length;
   const full = whole(shape);
@@ -243,6 +256,8 @@ export async function joinPieces(input: CloseRingInput, a: number, b: number, _t
   const ids = molecule.atoms.map(atom => atom.id);
   const heldIds = new Set(input.moving ?? piecesOf(molecule).find(piece => piece.has(ids[a]!))!);
   if (!heldIds.has(ids[a]!) || heldIds.has(ids[b]!)) return refused("the held atom does not come over, or the one it was dropped on does");
+  // Only the held piece moves, and a repeat-unit bracket stays where it was: so a bracketed piece is not the one to move.
+  if (input.bracketed?.(heldIds)) return refused(input.bracketed(piecesOf(molecule).find(piece => piece.has(ids[b]!))!) ? BOTH_BRACKETED : HELD_BRACKETED);
   const zinc = metal(a) ? a : metal(b) ? b : undefined;
   const donor = zinc === a ? b : a;
   const reads = budget(READING_LIMIT_MS, input.signal);
@@ -321,8 +336,15 @@ export async function joinPieces(input: CloseRingInput, a: number, b: number, _t
     const sides = wants(made.molecule, can);
     const flat = flatShape(made.molecule);
     if (sides.some(want => shownSide(flat, want.c, want.d, want.left, want.right) !== want.side)) {
-      made = flatJoin(molecule, a, b, heldIds, { ...options, sides });
-      if ("status" in made) return made;
+      // What the model shows names the double bond, for two equal groups at its end that the drawing may show the other way round.
+      const mismatch = reading.check(plain.slice(0, 3 * n));
+      const sided = flatJoin(molecule, a, b, heldIds, { ...options, sides });
+      if ("status" in sided) {
+        const exchanged = mayExchange && mismatch
+          ? [ids[a]!, ids[b]!].flatMap(id => exchangedFor(molecule, id, mismatch, { could, can }, input.referred) ?? [])[0] : undefined;
+        return exchanged ? { ...sided, exchanged } : sided;
+      }
+      made = sided;
       reading = await drawingCheck(tools, made.molecule, reads);
       can = reading.possibleDoubles?.() ?? reading.doubles;
     }

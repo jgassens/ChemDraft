@@ -288,6 +288,48 @@ describe("joining two molecules shown as 3D models, in the window (try-out)", ()
     expect(pages()).toBe(before);
   });
 
+  /** A mark of `kind` round atom `index` of `molecule`, `degrees` from it (page angle, y down) and 14 page units away, owned by it. */
+  function markAt(molecule: MoleculeObject, index: number, kind: ElectronMarkObject["markKind"], id: string, degrees: number): ElectronMarkObject {
+    const at = molecule.atoms[index]!;
+    const [width, height] = kind === "lone-pair" ? [8, 4] : [4, 4];
+    const angle = degrees * Math.PI / 180;
+    return { id, type: "electron-mark", markKind: kind, x: at.x + 14 * Math.cos(angle) - width / 2, y: at.y + 14 * Math.sin(angle) - height / 2,
+      width, height, rotation: 0, style: {}, anchor: { kind: "atom", objectId: molecule.id, atomId: at.id }, atomAssociation: "explicit" };
+  }
+
+  // The new bond leaves the held atom (the chain's last) up and to the left and the other's first atom down and to the right, so a mark is put where it comes.
+  // Radical dots and charge marks are the atom's own radical and charge, which the stored 3D record (and the engine fake here) can't be made to agree with in a
+  // window test; joinModels.test.ts takes those two kinds through the guard instead.
+  it.each([
+    ["lone-pair", 12], ["lone-pair", 0]
+  ] as const)("joins with a %s mark in the way of the new bond (%i marks round each atom): the window moves it clear, which is no change of anything else", async (kind, ring) => {
+    const held = chain(A, 100, 85);
+    const other = await modeled(chain(B, 230, 85));
+    const marksOf = (molecule: MoleculeObject, index: number, prefix: string) => ring === 12
+      ? Array.from({ length: 12 }, (_, k) => markAt(molecule, index, kind, `${prefix}_${k}`, k * 30))
+      : [markAt(molecule, index, kind, `${prefix}_0`, prefix === "held" ? 150 : -30)];
+    const heldMarks = marksOf(held, 2, "held");
+    const otherMarks = marksOf(other, 0, "other");
+    await mount(drawing([held, other, ...heldMarks, ...otherMarks]));
+    await openWorkshop(A, "tool.bond");
+    await dragOnto(A, 2, storedAtom(A, B, 0), -1);
+    await until(() => molecule(B) === undefined);
+    expect(status()).toBe("Joined C3 to C1 of the other molecule.");
+    const joined = molecule(A)!;
+    expect(joined.atoms).toHaveLength(6);
+    // Every mark is still there, of its kind, on its own atom: the held ones on the held atom, the other's on that atom under its new id.
+    const marks = snapshot().pages[0]!.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark");
+    expect(marks).toHaveLength(heldMarks.length + otherMarks.length);
+    expect(new Set(marks.map(mark => mark.markKind))).toEqual(new Set([kind]));
+    const owners = committedElectronMarkAssignments(snapshot().pages[0]!).anchorByMarkId;
+    expect(marks.filter(mark => mark.id.startsWith("held")).map(mark => owners.get(mark.id))).toEqual(heldMarks.map(() => ({ objectId: A, atomId: joined.atoms[2]!.id })));
+    expect(new Set(marks.filter(mark => mark.id.startsWith("other")).map(mark => owners.get(mark.id)?.objectId))).toEqual(new Set([A]));
+    expect(joined.atoms.find(atom => atom.id === owners.get("other_0")?.atomId)?.element).toBe("C");
+    // The window did move a mark: one that stood in the way of the new bond is no longer where it was.
+    const stayed = (mark: ElectronMarkObject) => [...heldMarks, ...otherMarks].some(was => was.id === mark.id && was.x === mark.x && was.y === mark.y);
+    expect(marks.filter(mark => !stayed(mark)).length).toBeGreaterThan(0);
+  });
+
   it("selects the other molecule's model at a press of the Bond tool, and a drag from it joins it onto the first", async () => {
     await mount(drawing([chain(A, 100, 85), await modeled(chain(B, 230, 85))]));
     await openWorkshop(A, "tool.bond");

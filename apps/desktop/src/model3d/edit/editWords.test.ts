@@ -1,14 +1,23 @@
 // The status line's words for the 3D editing try-out: short, no atom numbers, and what to do where something can be done.
 import { describe, expect, it } from "vitest";
 import {
-  asStatusSentence, bondClickWords, bondRefusal, CHANGED_NOTE, changedNote, DATIVE_CLICK, dativeClickWords, dativeWords, editStatus, elementWords,
-  GROWN_NOTE, noZincReason, orderWords, ZINC_BOND_WORDS, zincBondWords
+  asStatusSentence, BOTH_BRACKETED, bondClickWords, bondRefusal, CHANGED_NOTE, changedNote, DATIVE_CLICK, dativeClickWords, dativeWords, editStatus, elementWords,
+  GROWN_NOTE, HELD_BRACKETED, joinRefusal, noZincReason, orderWords, ZINC_BOND_WORDS, zincBondWords
 } from "./editWords";
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import { NO_ROOM_ON_PAGE } from "./growCarbon";
 import { NO_LONE_PAIR } from "./zincEdit";
 
 describe("edit status words", () => {
+  it("says a refusal for a bracketed piece in its own sentences, for a join of two models and of two pieces", () => {
+    for (const reason of [HELD_BRACKETED, BOTH_BRACKETED]) {
+      expect(joinRefusal(reason, { atom: "C3", other: "C1 of the other molecule" })).toBe(reason);
+      expect(editStatus("close", reason, { atom: "C3", other: "C1" })).toBe(reason);
+    }
+    expect(HELD_BRACKETED).toBe("This molecule has repeat-unit brackets around it. Drag from the other molecule to this one instead.");
+    expect(BOTH_BRACKETED).toMatch(/can be joined in 2D\.$/);
+  });
+
   it("names the clicked atom 'this atom' and the other one 'that atom'", () => {
     expect(editStatus("grow", "C1 has a charge", { atom: "C1" })).toBe("Can't add a carbon: this atom has a charge.");
     expect(editStatus("grow", "N4 carries a wedge or hashed bond", { atom: "N4" })).toBe("Can't add a carbon: this atom has a wedge or hashed bond.");
