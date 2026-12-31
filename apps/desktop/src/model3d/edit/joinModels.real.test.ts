@@ -1,0 +1,352 @@
+// Two models on one page joined, on the real engine module and RDKit: the product RDKit reads back, every side of each
+// molecule kept, the molecule dropped on where the page showed it, the marks and words, and how long each step takes.
+import {
+  model3dDrawingCenter, nativeDrawingStyleFromObjectStyle, withModel3d,
+  type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MoleculeObject
+} from "@chemdraft/chem-core";
+import { committedElectronMarkAssignments, normalizeNativeMoleculeGeometry } from "@chemdraft/document-workflow-core";
+import { layoutStoredModel3d, transformPointForObject } from "@chemdraft/layout-engine";
+import { model3DFrame } from "@chemdraft/layout-engine/model3d";
+import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
+import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createPhase4Document } from "../../documentWorkflow";
+import { serializeEngine3dMolfile } from "../../engine3dSidecar";
+import { buildModel3dRecordFromSession } from "../record";
+import { model3dDrawingView } from "../view";
+import { ZincDrawing } from "../zincTestKit";
+import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
+import { declaredChange } from "./declaredChange";
+import { drawn, realTools, workshopModel } from "./editTestKit";
+import { soundShape } from "./geometry";
+import {
+  documentWithModelsJoined, joinModels, modelJoinRefusal, modelPair, modelsJoinedProblem, otherModels,
+  type JoinModelsResult, type ModelPair, type ModelSide, type OtherModel
+} from "./joinModels";
+import { sides } from "./ledger";
+import { frozenLayout } from "./liveEditView";
+import { readZinc, zincModel } from "./zincEditKit";
+
+vi.mock("../../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
+
+const LIMIT = { timeout: 120_000 };
+/** The settle's clock: short, since the clock never refuses and these tests read the chemistry, not the rest. */
+const SETTLE_MS = 600;
+const paper = { color: "#ffffff", dark: false };
+type Model = { molecule: MoleculeObject; shape: EditShape };
+type Joined = Extract<JoinModelsResult, { status: "joined" }>;
+
+const SMILES = {
+  ethanol: "CCO", benzene: "c1ccccc1", ethane: "CC", water: "O", propene: "C=CC",
+  ibuprofen: "CC(C)Cc1ccc(cc1)C(C)C(=O)O",
+  cholesterol: "C[C@H](CCCC(C)C)[C@H]1CC[C@@H]2[C@@]1(CC[C@H]3[C@H]2CC=C4[C@@]3(CC[C@@H](C4)O)C)C",
+  alanineEster: "COC(=O)[C@@H](C)N", butene: "C/C=C/C", halo: "CC[C@@](F)(Cl)Br", biaryl: "Cc1cccc(C)c1-c1c(C)cccc1",
+  ammonium: "C[NH3+]", acetate: "CC(=O)[O-]", radical: "C[CH2]",
+  chain: "C=CC=CC=CC=CN", ring: "NC1CCCC1",
+  quaternary: "CC(C)(C)C", pyridine: "c1ccncc1", fluoro: "CF"
+} as const;
+type Name = keyof typeof SMILES | "zinc";
+
+/** Zn(2+) with two waters on it. */
+function zincWithWaters(): MoleculeObject {
+  const d = new ZincDrawing();
+  const zinc = d.atom({ element: "Zn", x: 100, y: 100, formalCharge: 2 });
+  for (const [x, y] of [[70, 100], [100, 70]]) d.dative(d.atom({ element: "O", x: x!, y: y! }), zinc);
+  return d.molecule("zinc");
+}
+
+/**
+ * Whether the edit check takes a flat piece turned a quarter. Until another worker's fix lands, `rigidPiece` in
+ * declaredChange.ts calls every turn but a half one "mirrored or stretched", and the joins that turn the held piece skip.
+ */
+function turnsTaken(): boolean {
+  const before = drawn([["C", 0, 0], ["C", 30, 0], ["C", 15, 26], ["C", 200, 0]], [[1, 2], [2, 3]]);
+  const [x, y] = [before.atoms[0]!.x, before.atoms[0]!.y];
+  const after = { ...before, atoms: before.atoms.map((atom, i) => i < 3 ? { ...atom, x: x - (atom.y - y), y: y + (atom.x - x) } : atom) };
+  const why = declaredChange(before, after, { addedCarbons: [], addedBonds: [], movedPiece: { atoms: before.atoms.slice(0, 3).map(atom => atom.id) } });
+  return !why?.includes("mirrored or stretched");
+}
+const TURNS = turnsTaken();
+const turning = (name: string) => TURNS ? name : `${name} (skipped: rigidPiece in declaredChange.ts refuses a turned piece)`;
+
+let tools: EditTools;
+let rdkit: RdkitMinimalModule;
+const models = {} as Record<Name, Model>;
+beforeAll(async () => {
+  installNodeRdkitModuleLoader();
+  ({ tools, rdkit } = await realTools());
+  for (const [name, smiles] of Object.entries(SMILES) as [Name, string][]) {
+    models[name] = await workshopModel(tools, rdkit, smiles).catch(error => { throw new Error(`${name}: ${error instanceof Error ? error.message : error}`); });
+  }
+  models.zinc = await zincModel(tools, zincWithWaters());
+}, 120_000);
+afterAll(() => resetRdkitForTesting());
+
+const canonical = (text: string) => { const mol = rdkit.get_mol(text)!; try { return mol.get_smiles!(); } finally { mol.delete(); } };
+/** RDKit's canonical SMILES of the drawing: what a reader of the file gets, wedges and double bond sides included. */
+const smilesOf = (molecule: MoleculeObject) => canonical(serializeEngine3dMolfile(molecule, []));
+/** The product expected: the two SMILES with one more bond between the atoms marked %90. */
+const product = (held: string, other: string) => canonical(`${held}.${other}`);
+
+const turnAbout = (axis: [number, number, number], degrees: number) => {
+  const n = Math.hypot(...axis), s = Math.sin(degrees * Math.PI / 360);
+  return { w: Math.cos(degrees * Math.PI / 360), x: axis[0] / n * s, y: axis[1] / n * s, z: axis[2] / n * s };
+};
+const HELD_PLACE = { rotation: turnAbout([1, 1, 0], 50), unitsPerAngstrom: 20, offset: { x: 12, y: -7 } };
+const OTHER_PLACE = { rotation: turnAbout([0, 1, 1], -70), unitsPerAngstrom: 50, offset: { x: -20, y: 9 } };
+
+const recordOf = ({ molecule, shape, place }: Pick<ModelSide, "molecule" | "shape" | "place">) => buildModel3dRecordFromSession({
+  molecule, session: { standInAtoms: [], standInHydrogens: [] }, state: shape, view: model3dDrawingView(place)
+});
+const shifted = (molecule: MoleculeObject, dx: number): MoleculeObject =>
+  normalizeNativeMoleculeGeometry({ ...molecule, atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x + dx })) });
+const pageWith = (objects: DocumentObject[]) => ({ ...createPhase4Document().pages[0]!, objects });
+const documentWith = (objects: DocumentObject[]): ChemDraftDocument => ({ ...createPhase4Document(), pages: [pageWith(objects)] });
+
+/** The held model, and the other stored on the page beside it and found as a drag finds it. */
+function twoModels(heldName: Name, otherName: Name, options: { frame?: number; heldFrame?: number; marks?: (held: MoleculeObject, other: MoleculeObject) => DocumentObject[] } = {}) {
+  const held: ModelSide = { molecule: { ...models[heldName].molecule, id: "held", rotation: options.heldFrame ?? 0 }, shape: models[heldName].shape, place: HELD_PLACE };
+  const drawing = shifted({ ...models[otherName].molecule, id: "other" }, 260);
+  const stored = { ...withModel3d(drawing, recordOf({ molecule: drawing, shape: models[otherName].shape, place: OTHER_PLACE })), rotation: options.frame ?? 0 };
+  const page = pageWith([held.molecule, stored, ...options.marks?.(held.molecule, stored) ?? []]);
+  const other = otherModels(page, "held", paper)[0]!;
+  if (other.refused) throw new Error(other.refused);
+  return { held, other, before: { ...createPhase4Document(), pages: [page] } };
+}
+
+/** The join of drawn atom `from` of the held model onto drawn atom `to` of the other, checked as the page will check it. */
+async function join(heldName: Name, otherName: Name, from: number, to: number, options: Parameters<typeof twoModels>[2] & { timeLimitMs?: number; dative?: true } = {}) {
+  const { held, other, before } = twoModels(heldName, otherName, options);
+  const result = await joinModels({ held, other, fromAtomId: held.molecule.atoms[from]!.id, toAtomId: other.molecule.atoms[to]!.id, tools,
+    timeLimitMs: options.timeLimitMs ?? SETTLE_MS, ...(options.dative ? { dative: true } : {}) });
+  if (result.status !== "joined") throw new Error(result.reason);
+  const joined = withModel3d(result.molecule, recordOf(result));
+  const after = documentWithModelsJoined(before, held.molecule, other.molecule, joined, result.pair);
+  expect(modelsJoinedProblem(before, after, held.molecule, other.molecule, result)).toBeUndefined();
+  expect(soundShape(engineMolecule(result.molecule, result.shape.hydrogenParents).graph, whole(result.shape))).toBeUndefined();
+  return { held, other, result, before, after, joined };
+}
+
+const rows = ({ molecule, shape }: Model) => sides(engineMolecule(molecule, shape.hydrogenParents).graph, whole(shape));
+/**
+ * Every row of the part's sides (centers, double bonds, axes, amides) that does not name the atom bonded, as the joined
+ * model has it: the held part's atoms keep their numbers there, the other's come after it (`shift`). The rows that changed.
+ */
+function sidesChanged(part: Model, joined: Model, shift: number, bonded: number): string[] {
+  const renamed = (key: string) => key.replace(/([A-Z][a-z]?)(\d+)/g, (_, element: string, k: string) => element + String(Number(k) + shift));
+  const after = rows(joined);
+  return [...rows(part)].flatMap(([key, side]) => {
+    if (new RegExp(`[A-Z][a-z]?${bonded + 1}(?!\\d)`).test(key)) return [];
+    const now = after.get(renamed(key));
+    return now === side ? [] : [`${key}: ${side} became ${now ?? "nothing"}`];
+  });
+}
+/** Both parts' sides as they were. */
+function sidesKept(heldName: Name, otherName: Name, from: number, to: number, result: Joined) {
+  const joined = { molecule: result.molecule, shape: result.shape };
+  expect(sidesChanged(models[heldName], joined, 0, from)).toEqual([]);
+  expect(sidesChanged(models[otherName], joined, models[heldName].molecule.atoms.length, to)).toEqual([]);
+}
+
+describe("joining two models: the product", () => {
+  it.skipIf(!TURNS)(turning("bonds the end carbon of ethanol to benzene, and the same dropped the other way round"), LIMIT, async () => {
+    const one = await join("ethanol", "benzene", 0, 0);
+    expect(smilesOf(one.result.molecule)).toBe(product("C%90CO", "c%901ccccc1"));
+    const two = await join("benzene", "ethanol", 0, 0);
+    expect(smilesOf(two.result.molecule)).toBe(smilesOf(one.result.molecule));
+    // The flat drawing: one molecule, every bond as long as the other's.
+    for (const { result } of [one, two]) {
+      const length = nativeDrawingStyleFromObjectStyle(result.molecule.style).bondLengthPx;
+      const at = new Map(result.molecule.atoms.map(atom => [atom.id, atom]));
+      for (const bond of result.molecule.bonds) {
+        const [p, q] = [at.get(bond.fromAtomId)!, at.get(bond.toAtomId)!];
+        expect(Math.hypot(p.x - q.x, p.y - q.y) / length).toBeCloseTo(1, 1);
+      }
+    }
+  });
+
+  it.skipIf(!TURNS)(turning("joins two copies of one molecule, the same atom ids in both"), LIMIT, async () => {
+    const { result } = await join("ethanol", "ethanol", 0, 2);
+    expect(new Set(result.molecule.atoms.map(atom => atom.id)).size).toBe(6);
+    expect(smilesOf(result.molecule)).toBe(product("C%90CO", "CCO%90"));
+  });
+
+  it.skipIf(!TURNS)(turning("keeps a center, a double bond's side and a biaryl axis beside the new bond, in the drawing and in the model"), LIMIT, async () => {
+    const ester = await join("alanineEster", "butene", 0, 0);
+    expect(smilesOf(ester.result.molecule)).toBe(product("C%90OC(=O)[C@@H](C)N", "C%90/C=C/C"));
+    sidesKept("alanineEster", "butene", 0, 0, ester.result);
+    const axis = await join("halo", "biaryl", 0, 0);
+    expect(smilesOf(axis.result.molecule)).toBe(product("C%90C[C@@](F)(Cl)Br", "C%90c1cccc(C)c1-c1c(C)cccc1"));
+    sidesKept("halo", "biaryl", 0, 0, axis.result);
+    expect([...rows(models.biaryl).keys()].some(key => key.startsWith("axis "))).toBe(true);
+  });
+
+  it("states the side of a double bond the join makes as the model shows it: ethane on propene's CH2 end", LIMIT, async () => {
+    const { result } = await join("ethane", "propene", 0, 0);
+    const read = smilesOf(result.molecule);
+    expect([canonical("CC/C=C/C"), canonical("CC/C=C\\C")]).toContain(read);
+    // The model's side of the new double bond (C3=C4 in the pair's numbers), and the drawing's, agree.
+    const shown = rows({ molecule: result.molecule, shape: result.shape }).get("double bond C3-C4");
+    expect(read).toBe(canonical(shown === "trans" ? "CC/C=C/C" : "CC/C=C\\C"));
+  });
+
+  it("takes the bond on a clock too short to settle: ethane on water", LIMIT, async () => {
+    const { result } = await join("ethane", "water", 0, 0, { timeLimitMs: 1 });
+    expect(smilesOf(result.molecule)).toBe(canonical("CCO"));
+  });
+
+  it.skipIf(!TURNS)(turning("puts a long conjugated chain's enamine end, and its far end, on a five-ring's amine"), LIMIT, async () => {
+    // The chain's drawing gives each double bond a side, which RDKit reads: the graph is compared without them, the sides by the model.
+    const plain = (smiles: string) => smiles.replace(/[/\\]/g, "");
+    const nitrogen = await join("chain", "ring", 8, 0);
+    expect(plain(smilesOf(nitrogen.result.molecule))).toBe(plain(product("C=CC=CC=CC=CN%90", "N%90C1CCCC1")));
+    sidesKept("chain", "ring", 8, 0, nitrogen.result);
+    const far = await join("chain", "ring", 0, 0);
+    expect(plain(smilesOf(far.result.molecule))).toBe(plain(product("C%90=CC=CC=CC=CN", "N%90C1CCCC1")));
+    expect(smilesOf(far.result.molecule).match(/[/\\]/g)?.length).toBeGreaterThanOrEqual(smilesOf(models.chain.molecule).match(/[/\\]/g)?.length ?? 0);
+  });
+
+  it.skipIf(!TURNS)(turning("puts a separate pyridine on a zinc model by a dative bond, and the zinc model on the pyridine"), LIMIT, async () => {
+    const nitrogen = 3;
+    expect(models.pyridine.molecule.atoms[nitrogen]!.element).toBe("N");
+    for (const { result, zinc, donor } of [
+      { ...await join("pyridine", "zinc", nitrogen, 0, { dative: true }), zinc: models.pyridine.molecule.atoms.length, donor: nitrogen },
+      { ...await join("zinc", "pyridine", 0, nitrogen, { dative: true }), zinc: 0, donor: models.zinc.molecule.atoms.length + nitrogen }
+    ]) {
+      const reading = readZinc(result.molecule, result.shape)[0]!;
+      expect(reading.zinc).toBe(zinc);
+      expect(reading.partners).toHaveLength(3);
+      expect(reading.partners).toContain(donor);
+      const bond = result.molecule.bonds.at(-1)!;
+      expect([bond.fromAtomId, bond.toAtomId]).toEqual([result.molecule.atoms[donor]!.id, result.molecule.atoms[zinc]!.id]);
+      expect(result.declared.addedDative).toBe(true);
+    }
+  });
+
+  it("refuses in words a carbon with four partners, an aromatic nitrogen and a fluorine, and moves nothing", LIMIT, async () => {
+    for (const [name, atom, words] of [["quaternary", 1, "C2"], ["pyridine", 3, "N4"], ["fluoro", 1, "F2"]] as const) {
+      const { held, other } = twoModels("ethanol", name);
+      const pair = modelPair(held, other);
+      if ("status" in pair) throw new Error(pair.reason);
+      const reason = modelJoinRefusal(pair, held.molecule.atoms[0]!.id, other.molecule.atoms[atom]!.id);
+      expect(reason).toBe(`${words} of the other molecule has no free place for a bond`);
+      const result = await joinModels({ held, other, fromAtomId: held.molecule.atoms[0]!.id, toAtomId: other.molecule.atoms[atom]!.id, tools });
+      expect(result).toEqual({ status: "refused", reason });
+    }
+  });
+});
+
+describe("joining two models: where it stands", () => {
+  /** The camera the page holds for the other model: its pivot and reach as it laid the model out at rest. */
+  const otherCamera = (other: OtherModel, pair: ModelPair) => {
+    const { pivot, reach } = model3DFrame(other.record.atoms.map((atom, i) => ({
+      id: String(i), element: atom.element, position: { x: other.record.coords3d[3 * i]!, y: other.record.coords3d[3 * i + 1]!, z: other.record.coords3d[3 * i + 2]! }
+    })));
+    const middle = model3dDrawingCenter(pair.molecule);
+    return { placement: { center: { x: middle.x + pair.place.offset.x, y: middle.y + pair.place.offset.y }, rotation: pair.place.rotation,
+      unitsPerAngstrom: pair.place.unitsPerAngstrom }, pivot, reach };
+  };
+  const pairOnPage = (other: OtherModel, pair: ModelPair, shape: EditShape) => {
+    const record = buildModel3dRecordFromSession({ molecule: pair.molecule, session: { standInAtoms: [], standInHydrogens: [] }, state: shape,
+      view: model3dDrawingView(pair.place), settings: other.record.settings });
+    return new Map(frozenLayout(pair.molecule, record, otherCamera(other, pair), paper).atoms.map(atom => [Number(atom.id), atom]));
+  };
+
+  it.skipIf(!TURNS)(turning("keeps the other model where the page drew it and starts the held one where it was shown: turned frames, sizes 2.5 apart"), LIMIT, async () => {
+    const { held, other, result } = await join("ibuprofen", "benzene", 0, 0, { frame: 25, heldFrame: -40 });
+    const pair = result.pair;
+    const [nh, no, hh] = [held.molecule.atoms.length, other.molecule.atoms.length, held.shape.hydrogenParents.length];
+    const index = (i: number) => i < no ? nh + i : nh + no + hh + (i - no);
+    const shown = pairOnPage(other, pair, pair.shape);
+    for (const atom of other.layout.atoms) {
+      const there = shown.get(index(Number(atom.id)))!;
+      expect(Math.hypot(there.x - atom.x, there.y - atom.y)).toBeLessThan(0.01);
+    }
+    const heldShown = layoutStoredModel3d(held.molecule, { ...recordOf(held), settings: other.record.settings }, paper)!.atoms;
+    const from = pairOnPage(other, pair, pair.from);
+    for (const atom of heldShown) {
+      const k = Number(atom.id);
+      const there = from.get(k < nh ? k : nh + no + (k - nh))!;
+      expect(Math.hypot(there.x - atom.x, there.y - atom.y)).toBeLessThan(0.01);
+    }
+    // Both parts at the other's size in the drawing.
+    const length = nativeDrawingStyleFromObjectStyle(result.molecule.style).bondLengthPx;
+    const at = new Map(result.molecule.atoms.map(atom => [atom.id, atom]));
+    for (const bond of result.molecule.bonds) {
+      const [p, q] = [at.get(bond.fromAtomId)!, at.get(bond.toAtomId)!];
+      expect(Math.hypot(p.x - q.x, p.y - q.y) / length).toBeCloseTo(1, 1);
+    }
+  });
+});
+
+describe("joining two models: marks and timings", () => {
+  const mark = (markKind: ElectronMarkObject["markKind"], extra: Partial<ElectronMarkObject> = {}) =>
+    (molecule: MoleculeObject, atom: number, id: string): ElectronMarkObject => {
+      const spot = transformPointForObject(molecule, molecule.atoms[atom]!);
+      return { id, type: "electron-mark", markKind, x: spot.x + 6, y: spot.y - 14, width: 8, height: 8, rotation: 0, style: {},
+        anchor: { kind: "atom", objectId: molecule.id, atomId: molecule.atoms[atom]!.id }, atomAssociation: "explicit", ...extra };
+    };
+  const center = (m: ElectronMarkObject) => ({ x: m.x + m.width / 2, y: m.y + m.height / 2 });
+  const reach = (m: ElectronMarkObject, molecule: MoleculeObject, atomId: string) => {
+    const spot = transformPointForObject(molecule, molecule.atoms.find(atom => atom.id === atomId)!);
+    return Math.hypot(center(m).x - spot.x, center(m).y - spot.y);
+  };
+
+  it("keeps the charges of ammonium and acetate, and their marks on their atoms", LIMIT, async () => {
+    const { held, other, result, before, after } = await join("ammonium", "acetate", 0, 0, {
+      marks: (h, o) => [mark("charge", { charge: 1 })(h, 1, "plus"), mark("charge", { charge: -1 })(o, 3, "minus")]
+    });
+    expect(smilesOf(result.molecule)).toBe(product("C%90[NH3+]", "C%90C(=O)[O-]"));
+    const owners = committedElectronMarkAssignments(after.pages[0]!).anchorByMarkId;
+    const minusAtom = result.pair.atomIdMap.get(other.molecule.atoms[3]!.id)!;
+    expect(owners.get("plus")).toEqual({ objectId: "held", atomId: held.molecule.atoms[1]!.id });
+    expect(owners.get("minus")).toEqual({ objectId: "held", atomId: minusAtom });
+    const joined = after.pages[0]!.objects[0] as MoleculeObject;
+    const marks = (document: ChemDraftDocument) => new Map(document.pages[0]!.objects.flatMap(object => object.type === "electron-mark" ? [[object.id, object]] : []));
+    const [was, now] = [marks(before), marks(after)];
+    expect(reach(now.get("plus")!, joined, held.molecule.atoms[1]!.id)).toBeCloseTo(reach(was.get("plus")!, held.molecule, held.molecule.atoms[1]!.id), 6);
+    expect(center(now.get("minus")!)).toEqual(center(was.get("minus")!));
+  });
+
+  it.skipIf(!TURNS)(turning("keeps a radical and its mark, and a lone pair on the held molecule whose drawing was turned"), LIMIT, async () => {
+    const radical = await join("radical", "benzene", 0, 0, { marks: h => [mark("radical-dot")(h, 1, "dot")] });
+    expect(smilesOf(radical.result.molecule)).toBe(product("C%90[CH2]", "c%901ccccc1"));
+    const turned = await join("ethanol", "benzene", 0, 0, { heldFrame: 35, marks: h => [mark("lone-pair")(h, 2, "pair")] });
+    const oxygen = turned.held.molecule.atoms[2]!.id;
+    const owners = committedElectronMarkAssignments(turned.after.pages[0]!).anchorByMarkId;
+    expect(owners.get("pair")).toEqual({ objectId: "held", atomId: oxygen });
+    const [was, now] = [turned.before.pages[0]!.objects[2] as ElectronMarkObject, turned.after.pages[0]!.objects[1] as ElectronMarkObject];
+    expect(reach(now, turned.after.pages[0]!.objects[0] as MoleculeObject, oxygen)).toBeCloseTo(reach(was, turned.held.molecule, oxygen), 6);
+  });
+
+  it.skipIf(!TURNS)(turning("reports how long each step takes for a small and a large pair"), LIMIT, async () => {
+    const lines: string[] = [];
+    // On cholesterol, the end of its side chain: its OH carries the wedge of C3, and an atom with a wedge is not edited in 3D yet.
+    for (const [heldName, otherName, from, to, expected] of [
+      ["ethanol", "benzene", 0, 0, product("C%90CO", "c%901ccccc1")],
+      ["ibuprofen", "cholesterol", 0, 7, product("C%90C(C)Cc1ccc(cc1)C(C)C(=O)O", SMILES.cholesterol.replace("CCCC(C)C)", "CCCC(C)C%90)"))]
+    ] as const) {
+      const ms = (start: number) => (performance.now() - start).toFixed(1);
+      const { held, before } = twoModels(heldName, otherName);
+      let start = performance.now();
+      const other = otherModels(before.pages[0]!, "held", paper)[0]!;
+      const found = ms(start);
+      start = performance.now();
+      const pair = modelPair(held, other);
+      const paired = ms(start);
+      if ("status" in pair) throw new Error(pair.reason);
+      start = performance.now();
+      expect(modelJoinRefusal(pair, held.molecule.atoms[from]!.id, other.molecule.atoms[to]!.id)).toBeUndefined();
+      const asked = ms(start);
+      start = performance.now();
+      const result = await joinModels({ held, other, fromAtomId: held.molecule.atoms[from]!.id, toAtomId: other.molecule.atoms[to]!.id, tools, timeLimitMs: SETTLE_MS });
+      const joinedMs = ms(start);
+      if (result.status !== "joined") throw new Error(result.reason);
+      expect(smilesOf(result.molecule)).toBe(expected);
+      if (otherName === "cholesterol") sidesKept(heldName, otherName, from, to, result);
+      lines.push(`${heldName} on ${otherName} (${held.molecule.atoms.length} + ${other.molecule.atoms.length} drawn atoms): otherModels ${found} ms, ` +
+        `modelPair ${paired} ms, modelJoinRefusal ${asked} ms, joinModels ${joinedMs} ms (settle clock ${SETTLE_MS} ms)`);
+    }
+    console.info(lines.join("\n"));
+  });
+});

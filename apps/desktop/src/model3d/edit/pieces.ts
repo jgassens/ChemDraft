@@ -1,5 +1,7 @@
 /** The connected molecules one drawing and model can hold, and rigid moves that keep those pieces apart. */
-import { chemicalBonds, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, type DocumentPage, type DocumentPatch, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
+import { committedElectronMarkAssignments, nativeChargeMarkCenter } from "@chemdraft/document-workflow-core";
+import { transformPointForObject } from "@chemdraft/layout-engine";
 import type { EditShape } from "./editEngine";
 import { add, at, contactLimit, dist, editGraph, norm, sub, unit, type EditGraph, type Vec3 } from "./geometry";
 
@@ -119,4 +121,53 @@ export const CUT_CLEARANCE = 1.5;
 export function awayDirection(from: Vec3, to: Vec3): Vec3 {
   const ray = sub(to, from);
   return norm(ray) > 1e-9 ? unit(ray) : [1, 0, 0];
+}
+
+/**
+ * The electron marks (charges, radicals, lone pairs) that atoms of `atomIds` own (`committedElectronMarkAssignments`), carried
+ * with a flat piece moved rigidly from `before` to `after`, both as the page draws them: each stays as far from its atom as it
+ * was, and it and that offset turn as the piece turned, never mirrored. `owner`: the molecule that holds the atoms after, and
+ * their ids there (a merge's new ones); `after` and the same ids by default. Each mark moved names its atom from then on.
+ * For the join of two pieces of one drawing, and of two models.
+ */
+export function movedPieceMarks(page: DocumentPage, before: MoleculeObject, after: MoleculeObject, atomIds: readonly string[],
+  owner: { objectId: string; atomIds?: ReadonlyMap<string, string> } = { objectId: after.id }): DocumentPatch[] {
+  const newId = (id: string) => owner.atomIds?.get(id) ?? id;
+  const now = new Map(after.atoms.map(atom => [atom.id, atom]));
+  const pairs = atomIds.flatMap(id => {
+    const was = before.atoms.find(atom => atom.id === id), is = now.get(newId(id));
+    return was && is ? [{ id, from: transformPointForObject(before, was), to: transformPointForObject(after, is) }] : [];
+  });
+  const marks = page.objects.filter((object): object is ElectronMarkObject => object.type === "electron-mark");
+  if (!pairs.length || !marks.length) return [];
+  const turn = pieceTurn(pairs);
+  const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+  const owners = committedElectronMarkAssignments(page).anchorByMarkId;
+  const byId = new Map(pairs.map(pair => [pair.id, pair]));
+  return marks.flatMap((mark): DocumentPatch[] => {
+    const atom = owners.get(mark.id);
+    const pair = atom?.objectId === before.id ? byId.get(atom.atomId) : undefined;
+    if (!pair) return [];
+    const center = nativeChargeMarkCenter(mark);
+    const [dx, dy] = [center.x - pair.from.x, center.y - pair.from.y];
+    const x = pair.to.x + cos * dx - sin * dy, y = pair.to.y + sin * dx + cos * dy;
+    const degrees = turn * 180 / Math.PI;
+    return [{ op: "updateObject", objectId: mark.id, changes: {
+      x: x - mark.width / 2, y: y - mark.height / 2, anchor: { kind: "atom", objectId: owner.objectId, atomId: newId(pair.id) },
+      atomAssociation: "explicit", ...(Math.abs(degrees) >= 0.05 ? { rotation: ((mark.rotation + degrees) % 360 + 360) % 360 } : {})
+    } }];
+  });
+}
+
+/** The turn, in radians on the page, that best takes the points `from` to `to` about their middles; none for one point. */
+function pieceTurn(pairs: readonly { from: { x: number; y: number }; to: { x: number; y: number } }[]): number {
+  const mean = (key: "from" | "to") => pairs.reduce((sum, pair) => ({ x: sum.x + pair[key].x / pairs.length, y: sum.y + pair[key].y / pairs.length }), { x: 0, y: 0 });
+  const [m, n] = [mean("from"), mean("to")];
+  let dot = 0, cross = 0;
+  for (const { from, to } of pairs) {
+    const [px, py, qx, qy] = [from.x - m.x, from.y - m.y, to.x - n.x, to.y - n.y];
+    dot += px * qx + py * qy;
+    cross += px * qy - py * qx;
+  }
+  return Math.hypot(dot, cross) > 1e-9 ? Math.atan2(cross, dot) : 0;
 }
