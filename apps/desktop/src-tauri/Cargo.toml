@@ -39,7 +39,7 @@ hyper-util = { version = "=0.1.20", features = ["tokio"] }
 http = "=1.4.1"
 http-body-util = "=0.1.3"
 bytes = "=1.11.1"
-tokio = { version = "=1.52.3", features = ["net", "io-util", "sync", "time", "macros"] }
+tokio = { version = "=1.52.3", features = ["net", "io-util", "sync", "time", "macros", "rt"] }
 getrandom = "=0.3.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -59,15 +59,28 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-http = "2.5.9"
+# Plugin web access sign-ins, in the computer's password store (macOS Keychain, Windows Credential
+# Manager, Linux Secret Service over zbus). Only plugin_web/key_store.rs uses it.
+keyring = "=4.2.0"
+# Wipes a sign-in's text on drop (plugin_web/secret.rs). Already locked through Tauri's dependencies.
+zeroize = "=1.9.0"
 
 # Keep the existing Windows/Linux handoff. macOS uses macos_single_instance's advisory lock:
 # the pinned plugin 2.4.5 binds asynchronously and fails open on listener errors/racing launches.
 [target.'cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))'.dependencies]
 tauri-plugin-single-instance = "2"
 
+# Linux Secret Service error type, to tell "no default collection" from a refusal by type
+# (plugin_web/key_store.rs). Already locked through keyring's store; adds no lock entry.
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+secret-service = { version = "=5.2.0", default-features = false }
+
 # Already in the graph through tauri/tao; used directly for window z-order checks, the clipboard, and
 # the OCSR engine seam (free-disk query, CREATE_NO_WINDOW and junction relocation).
 [target.'cfg(windows)'.dependencies]
+# Entry modifiers (persistence on this computer only) for plugin web sign-ins. Already locked
+# through keyring; adds no lock entry.
+keyring-core = "=1.1.1"
 # Match Tauri's locked COM bindings for the cancellable system file dialog (and the RECT/HWND types
 # the WebView2 bounds refresh after a palette content fit passes to the controller).
 windows = { version = "0.61.3", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }

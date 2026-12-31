@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plugin-web-sign-out"
+description = "Enables the plugin_web_sign_out command without any pre-configured scope."
+commands.allow = ["plugin_web_sign_out"]
+
+[[permission]]
+identifier = "deny-plugin-web-sign-out"
+description = "Denies the plugin_web_sign_out command without any pre-configured scope."
+commands.deny = ["plugin_web_sign_out"]

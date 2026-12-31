@@ -48,7 +48,7 @@ For each repository the main-window HTTP capability allows the latest-release AP
 `https://release-assets.githubusercontent.com/github-production-release-asset/*`
 (`apps/desktop/src-tauri/capabilities/plugin-updates.json:10–80`). No other HTTP URL allowlist was
 found in the capabilities. `app-updates.json:6–7` separately grants Windows `updater:default`;
-`external-tools.json:9–22`, `naming-engine.json:7–12`, `ocsr-engine.json:7–12` grant narrow native
+`external-tools.json:9–22`, `plugin-web.json`, `naming-engine.json:7–12`, `ocsr-engine.json:7–12` grant narrow native
 commands; they are not generic HTTP allowlists. All these filenames are under that same capabilities directory.
 
 User-initiated install/update preparation fetches metadata, checksum and ZIP through GETs, sending
@@ -117,6 +117,25 @@ every vendor honors it. Status probes invoke vendor version/auth-status commands
 traffic was not determined. Do not promise all tool traffic requires a fresh Send/consent dialog.
 Stored consent is reused and revocable. Proxy/certificate settings can be inherited
 (`external_tools/env.rs:89–105`).
+
+## Plugin web access
+
+Native code lives in `apps/desktop/src-tauri/src/plugin_web/`. The commands are for the main window only
+(`capabilities/plugin-web.json`, which lists commands, not hosts). A plugin reaches only the hosts its installed
+manifest names in `webAccess`, after the user allowed that plugin, install and host. The native side reads the hosts
+from the installed manifest itself and checks the allowance again when each request starts. Every request goes
+through `plugin_web/http.rs`: redirects are never followed, nothing is retried, the user agent is
+`ChemDraft/<version>` and names nothing else, no `Referer` is sent, the system's proxy settings apply, and a reply
+is read only up to the size the plugin states.
+
+| Recipient / connection | What is sent | Trigger and evidence |
+| --- | --- | --- |
+| A service a plugin's manifest names (an `https://` host name, no port, never an IP address or a local name) | The method, path and JSON body the plugin chose, which can include what is on the page and files the user added. With `useSignIn`, the saved sign-in as `Authorization: Bearer`, in that header only. | A plugin request after the user allowed it (`plugin_web/ops.rs`, `request`; allowances in `plugin_web/allowances.rs`). Taking the allowance back in Plugin Manager, or uninstalling, stops running requests and deletes the saved sign-in. |
+| A page on a host the manifest lists in `pages`, opened in the user's web browser | Nothing from ChemDraft: the browser makes the request. | `openPage`, only while the plugin's first service is allowed (`plugin_web/address.rs`, `page`). |
+| A practice address on this computer (`CHEMDRAFT_PLUGIN_WEB_PRACTICE`: `http://localhost`, `http://127.0.0.1` or `http://[::1]` with a port) | The same requests as for the service it replaces, with its own allowance and sign-in. | Debug builds only; stable and release builds ignore the variable (`plugin_web/mod.rs`, `practice_config`). |
+
+Saved sign-ins are kept in the computer's password store (`plugin_web/key_store.rs`), never in a file, and are sent
+only to the host they came from. A reply that contains the sign-in is not passed on to the plugin.
 
 ## Other traffic and exclusions
 
