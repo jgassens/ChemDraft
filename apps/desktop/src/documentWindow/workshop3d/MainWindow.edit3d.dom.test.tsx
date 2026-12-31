@@ -790,20 +790,9 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
         expect(otherSame).toBe(false);
         expect(objectOf("n").atoms).toHaveLength(3);
         expect(objects).toHaveLength(2);
-      } else if (show === "3d") {
-        // Within the other molecule's reach but on the page itself (off its stroke): the live model gives the press up
-        // to what is drawn over it, the page's Bond tool finds no atom it may use, and its fallback grows the SELECTED
-        // molecule, which is the model's, whose drawing is hidden in 3D (MainWindow.tsx applySingleBondDocumentAtPoint
-        // -> documentWorkflow.ts nativeSingleBondToolAtPoint -> getSelectedMolecule -> extendNativeCarbonChain; no
-        // moleculeDrawingHidden check on that path). The hidden drawing gains a carbon and its 3D record goes out of
-        // date. Left as it is in the try-out, and said so in the handoff.
-        expect(otherSame).toBe(true);
-        expect(object().atoms).toHaveLength(4);
-        expect(readModel3d(object()).status).toBe("outdated");
-        expect(objects).toHaveLength(2);
       } else {
-        // In Both the selected molecule's drawing is not at the press, so the same fallback inserts a new bond there:
-        // neither molecule changes.
+        // Off the other molecule's stroke, in Both or in 3D alone: the press adds a new bond on the page. The selected
+        // molecule (hidden in 3D) and its model stay exactly as they were, and so does the other molecule.
         expect(modelSame).toBe(true);
         expect(otherSame).toBe(true);
         expect(objects).toHaveLength(3);

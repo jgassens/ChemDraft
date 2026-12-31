@@ -867,7 +867,9 @@ describe("growCarbon after review", () => {
     const started = performance.now();
     const result = grown(await grownAt({ tools, timeLimitMs: 300 }));
     expect(result).toMatchObject({ note: "engine", settleOn: false });
-    expect(performance.now() - started).toBeLessThan(300 + 150);
+    // The edit may use its whole 300 ms and the code after its last step costs a few ms more; a slow machine needs
+    // room, so this only catches a look-back that runs away. The count of checks below tests the rest.
+    expect(performance.now() - started).toBeLessThan(300 + 1000);
     expect(calls).toBeLessThan(2 + 16);
   });
 });

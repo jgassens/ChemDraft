@@ -201,10 +201,12 @@ const answers = (overrides: Partial<Answers>): Answers =>
 describe("what a press did, and what counts as a disagreement", () => {
   it("names targets by their owners and classes the outcomes", () => {
     expect(targets("sign m1:a1,label-run m1:a1 0,new graphic")).toEqual(["atom m1:a1"]);
-    expect(targets("new electron-mark [associated atom m1:a1]")).toEqual([]);
+    expect(targets("new electron-mark")).toEqual([]);
+    expect(targets("atom m1:a1,new electron-mark")).toEqual(["atom m1:a1"]);
     expect(outcomeOf("atom m1:a1", "")).toBe("target");
     expect(outcomeOf("new molecule", "")).toBe("new");
-    expect(outcomeOf("new electron-mark [associated atom m1:a1]", "")).toBe("new");
+    expect(outcomeOf("new electron-mark", "")).toBe("new");
+    expect(outcomeOf("atom m1:a1,new electron-mark", "")).toBe("target");
     expect(outcomeOf("none", "object t1")).toBe("none");
     expect(outcomeOf("object t1", "object t1")).toBe("foreground");
     expect(outcomeOf("object t1", "")).toBe("target");
@@ -221,12 +223,12 @@ describe("what a press did, and what counts as a disagreement", () => {
     const refused: Array<[string, Partial<Answers>, string]> = [
       ["tool.art.line", bondLit, "new graphic"],
       ["tool.atom", bondLit, "none"],
-      ["tool.plus", bondLit, "new electron-mark [associated atom m1:a1]"],
+      ["tool.plus", bondLit, "new electron-mark"],
       ["tool.wavyBond", bondLit, "none"],
       ["tool.select", bondLit, "none"],
       ["tool.eraser", atomLit, "none"],
       ["tool.bond", bondLit, "new molecule"],
-      ["tool.plus", atomLit, "new electron-mark [associated atom m1:a1]"],
+      ["tool.plus", atomLit, "new electron-mark"],
       ["tool.benzene", bondLit, "new molecule"]
     ];
     for (const [tool, lit, press] of refused) {
@@ -376,8 +378,11 @@ describe("what a press acted on", () => {
       markKind: "charge" as const, charge: 1, anchor: { kind: "atom" as const, objectId: "m1", atomId: "b" }
     });
     const charged = { ...before, atoms: before.atoms.map(atom => atom.id === "b" ? { ...atom, formalCharge: 1, markCharge: 1 } : atom) };
+    // The mark is new, and the charge the document gives its atom is a change to that atom, not hidden behind the mark.
     expect(documentChange([before], [charged, mark(30, 4)], { pressedAt: { x: 30, y: 4 } }))
-      .toEqual(["new electron-mark [associated atom m1:b]"]);
+      .toEqual(["atom m1:b", "new electron-mark"]);
+    const floating = { ...mark(30, 4), anchor: { kind: "point" as const, point: { x: 30, y: 4 } } };
+    expect(documentChange([before], [before, floating], { pressedAt: { x: 30, y: 4 } })).toEqual(["new electron-mark"]);
     expect(documentChange([before], [charged, mark(20, -22)], { pressedAt: { x: 20, y: 0 } })).toEqual(["atom m1:b"]);
   });
 });

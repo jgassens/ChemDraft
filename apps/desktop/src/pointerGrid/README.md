@@ -56,7 +56,10 @@ picture. The points of interest are found on independent copies of the before an
 so nothing they ask layout-engine for is kept under an id the mounted window uses too.
 
 A point of a case may be marked `takesNothing`: blank paper on the edited picture, where Select and the Eraser must light and act on
-nothing (the edit and its redo; the undo shows the old picture). The recorder fails when they do, so that rewriting the baseline
+nothing (the edit and its redo; the undo shows the old picture), and the Bond, Benzene, Atom and Electron-pushing Arrow tools must
+light nothing and act on no part in a press (it may make something new there, as on any blank paper; their hover is asked again after an
+edit, as the selection tools' is). The Plus tool, which joins a dropped mark to the nearest atom within reach and lights that atom, lights
+and acts on no bond there, and on the atom it lights or on none. The recorder fails when they do not, so that rewriting the baseline
 cannot bless a part taken where nothing of it shows. Two cases carry it: "lengthen label to cover a bond" on `exposed-bond`
 ("covered bond, now blank": a relabel makes a label cover most of a bond, and the blank paper beside what shows of it takes
 nothing), and "shrink a large label on a short bond" on `large-label-stub` ("blank off the stub"). The same drawing, `large-label-stub`
@@ -67,14 +70,20 @@ stub of a bond between a bare corner and the large label is the bond's for the f
 zoomed with the app's own zoom commands, the page's bounding box following the camera about a page point (`MountedWindow.mount(...,
 { zoom, zoomAbout })`), every event carries the client point of the page point, the bond catchers are `1 / zoom` as wide in page units
 (they are non-scaling 20 px strokes), and FRESH asks the resolver at the camera's scale. Only molecules are modelled at a zoom, so a zoomed
-case leaves out the tools whose press adds an electron mark or an electron-pushing arrow (`tool.plus`, `tool.mechanismArrow`). Two cases
-are zoomed, both at 300 %: "relabel a short bond's end to OH at 300%" (the drawing `short-label-bond`, which only the after-change run
-edits: a bare C-C-C zigzag whose last carbon becomes a normal-size OH) and "shrink a large label on a short bond at 300%" (the
-`large-label-stub` case again).
+case leaves out the tools whose press adds an electron mark or an electron-pushing arrow (`tool.plus`, `tool.mechanismArrow`). Three cases
+are zoomed, all at 300 %: "relabel a short bond's end to OH at 300%" (the drawing `short-label-bond`, which only the after-change run
+edits: a bare C-C-C zigzag whose last carbon becomes a normal-size OH), "relabel a short bond's end to a large OH on a background at
+300%" (the same, the OH at font size 20 on a background: the clearance between the painted stub's end and the label's box is the
+bond's, never the corner's again) and "shrink a large label on a short bond at 300%" (the `large-label-stub` case again).
 
 ## How the answers are judged
 
 `outcomes.ts` holds the rules; each is a pure function of one record.
+
+**What a press is read as.** A charge, radical or mark the document gives an atom is a change to that atom (`atom m1:a3`), also where
+a mark placed at the pressed point comes with it (`atom m1:a3,new electron-mark`); a mark that joins no atom is `new electron-mark`.
+The charge tools light the atom a dropped mark joins (`nativeElectronMarkDropAtomAt`), so a press that charges an atom nothing lit
+shows as a press on it.
 
 **Outcome of a press:** `target` (it acted on a part), `foreground` (on the text, arrow or mark that owns the pointer),
 `new` (it made something new, such as a ring or an arrow), `none` (nothing), `unresolved` (the document does not say

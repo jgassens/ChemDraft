@@ -1,7 +1,7 @@
 // Which drawn bond a press on the model takes: its middle part, in screen pixels at any zoom, the nearer of two, never
 // one covered by another atom's ball in front of it, never one pointing at the viewer, never a bond to an added hydrogen.
 import type { Model3dAtom } from "@chemdraft/chem-core";
-import type { ProjectedModel3DAtom } from "@chemdraft/layout-engine/model3d";
+import { layoutModel3D, type Model3DAtom, type ProjectedModel3DAtom } from "@chemdraft/layout-engine/model3d";
 import { describe, expect, it } from "vitest";
 import { bondAt, type PickBond } from "./editPick";
 
@@ -14,6 +14,21 @@ const bond = (id: string, fromAtomId: string, toAtomId: string): PickBond => ({ 
 /** a at (0, 0), b at (30, 0): a bond 30 units long, drawn flat. */
 const flat = { atoms: [ball(0, 0, 0), ball(1, 30, 0)] };
 const ab = [bond("ab", "a", "b")];
+
+/**
+ * The real layout of a flat bond a-b (along x, at depth `flat`) crossing a sloping bond c-d (along y, from 2 Å behind to
+ * 2 Å in front) at the middle of both, with `perspective`. The screen is 20 page units to the ångström, the pivot is fixed
+ * at the origin so that the flat bond's depth moves nothing else.
+ */
+function crossing(flat: number, perspective: number) {
+  const position = (x: number, y: number, z: number) => ({ x, y, z });
+  const atoms: Model3DAtom[] = [position(-1.5, 0, flat), position(1.5, 0, flat), position(0, -1.5, -2), position(0, 1.5, 2)]
+    .map((at, index) => ({ id: String(index), element: "C", position: at }));
+  const layout = layoutModel3D({ atoms, bonds: [{ a: "0", b: "1", order: "single" }, { a: "2", b: "3", order: "single" }],
+    settings: { perspective }, idPrefix: "t", view: { pivot: position(0, 0, 0), reach: 4, center: { x: 100, y: 100 },
+      rotation: { w: 1, x: 0, y: 0, z: 0 }, unitsPerAngstrom: 20, dark: false, paper: "#ffffff" } });
+  return { layout, pointer: { x: 100, y: 100 } };
+}
 
 describe("pointing at a bond of the model", () => {
   it("takes the middle part, from 30 to 70 percent of the way, within 8 screen pixels of the line", () => {
@@ -67,6 +82,30 @@ describe("pointing at a bond of the model", () => {
     const sloped = { atoms: [ball(0, 0, 0, -2), ball(1, 30, 0, 2), ball(2, 15, -15, 0.5), ball(3, 15, 15, 0.5)] };
     expect(bondAt(sloped, drawn("a", "b", "c", "d"), bonds, { x: 20, y: 0 }, 1)).toBe("ab");
     expect(bondAt(sloped, drawn("a", "b", "c", "d"), bonds, { x: 10, y: 0 }, 1)).toBe("cd");
+  });
+
+  it("of two crossing bonds in perspective takes the nearer one by its true depth, not the depth along the screen line", () => {
+    const records: Model3dAtom[] = drawn("a", "b", "c", "d");
+    const bonds = [bond("ab", "a", "b"), bond("cd", "c", "d")];
+    const { layout, pointer } = crossing(-0.2, 1);
+    const [c, d] = ["2", "3"].map(id => layout.atoms.find(atom => atom.id === id)!) as [ProjectedModel3DAtom, ProjectedModel3DAtom];
+    // The near half of c-d is drawn longer: the crossing, half way along it in space, is under 40 percent along it on the screen.
+    const t = ((pointer.x - c.x) * (d.x - c.x) + (pointer.y - c.y) * (d.y - c.y)) / ((d.x - c.x) ** 2 + (d.y - c.y) ** 2);
+    expect(t).toBeLessThan(0.4);
+    // Along the screen line c-d is behind the flat bond (-0.2 Å) there, in space (0 Å) in front of it.
+    expect(c.depth + t * (d.depth - c.depth)).toBeLessThan(-0.2);
+    expect(bondAt(layout, records, bonds, pointer, 1)).toBe("cd");
+    // The flat bond in front of the middle of c-d: it is taken.
+    expect(bondAt(crossing(0.2, 1).layout, records, bonds, pointer, 1)).toBe("ab");
+  });
+
+  it("without perspective is as before: the depth along the screen line is the depth in space", () => {
+    const records: Model3dAtom[] = drawn("a", "b", "c", "d");
+    const bonds = [bond("ab", "a", "b"), bond("cd", "c", "d")];
+    const { layout, pointer } = crossing(-0.2, 0);
+    expect(layout.atoms.map(atom => atom.scale)).toEqual([20, 20, 20, 20]);
+    expect(bondAt(layout, records, bonds, pointer, 1)).toBe("cd");
+    expect(bondAt(crossing(0.2, 0).layout, records, bonds, pointer, 1)).toBe("ab");
   });
 
   it("gives way to another atom whose ball covers the pointer in front of the bond, never to its own ends", () => {
