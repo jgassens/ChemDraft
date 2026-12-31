@@ -2,7 +2,7 @@ import type {
   Model3dEngine, Model3dReadonly, Model3dRecordV1, Model3dSettings, Model3dShow, MoleculeObject
 } from "@chemdraft/chem-core";
 import type { ConformerInput, Generate3DConformerResult } from "@chemdraft/chemistry-adapter";
-import { moleculeBeforeTilt, readModel3d } from "@chemdraft/chem-core";
+import { chemicalBonds, moleculeBeforeTilt, readModel3d } from "@chemdraft/chem-core";
 import type { ConformerWorkOptions } from "../conformerWorkerShared";
 import { getConformerWorkerClient, type ConformerWorkerClient } from "../conformerClient";
 import { SPIN3D_EMBED_CANDIDATES } from "../chemistry3d/settings";
@@ -103,7 +103,7 @@ export async function firstModel3dShape(options: FirstModel3dShapeOptions): Prom
     const clock = options.clock ?? (() => performance.now());
     const began = clock();
     const zinc = hasZinc(molecule);
-    const start = (seed?: number) => embeddedShape(options, molecule, molfile, signal, storedNotUsed, seed, zinc);
+    const start = (seed?: number) => embeddedShape(options, molecule, zinc ? embedMolfile(molecule) : molfile, signal, storedNotUsed, seed, zinc);
     const first = await start();
     if (!zinc || first.status === "ready") return first;
     // RDKit fails on some starts of a zinc complex and not on others; seeds the earlier candidates did not use.
@@ -115,6 +115,44 @@ export async function firstModel3dShape(options: FirstModel3dShapeOptions): Prom
   } catch (error) {
     return { status: "unavailable", reason: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/**
+ * The molfile RDKit embeds a zinc complex from. RDKit takes the geometry of zinc from its charge, and Zn(2+) with four
+ * dative bonds comes out linear, which no start can satisfy; written as charge -2, as if every bond were ordinary,
+ * it is tetrahedral and embeds at once. A chelated zinc keeps its drawn charge: at -2 RDKit starts its bonds about
+ * 0.2 A short, and the engine that settles the shape then refuses its first steps on a tight chelate. The force field
+ * ignores the charge, so only this molfile carries it: the drawing, the stored record and the engine's own molfile
+ * keep the drawn charge, and with no zinc changed this is the drawn molfile.
+ */
+function embedMolfile(molecule: MoleculeObject): string {
+  const bonds = chemicalBonds(molecule.bonds);
+  const zincs = new Set(molecule.atoms.filter(atom => atom.element === "Zn").map(atom => atom.id));
+  // Neighbors by atom, leaving out every bond to a zinc: a ligand's own bonds are the only paths that count.
+  const next = new Map<string, string[]>();
+  const partners = new Map<string, string[]>();
+  for (const bond of bonds) {
+    for (const [a, b] of [[bond.fromAtomId, bond.toAtomId], [bond.toAtomId, bond.fromAtomId]] as const) {
+      const into = zincs.has(a) ? (zincs.has(b) ? undefined : partners) : zincs.has(b) ? undefined : next;
+      if (into) into.set(a, [...(into.get(a) ?? []), b]);
+    }
+  }
+  const chelated = (zinc: string): boolean => {
+    const held = new Set(partners.get(zinc) ?? []);
+    for (const start of held) {
+      const seen = new Set([start]);
+      for (const id of seen) {
+        for (const other of next.get(id) ?? []) seen.add(other);
+      }
+      if ([...held].some(id => id !== start && seen.has(id))) return true;
+    }
+    return false;
+  };
+  const flat = [...zincs].filter(id => !chelated(id));
+  if (flat.length === 0) return serializeEngine3dMolfile(molecule, []);
+  return serializeEngine3dMolfile({
+    ...molecule, atoms: molecule.atoms.map(atom => flat.includes(atom.id) ? { ...atom, formalCharge: -2 } : atom)
+  }, []);
 }
 
 /** One embed, placed on the drawing and checked against it. */
