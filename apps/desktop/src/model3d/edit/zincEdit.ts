@@ -159,6 +159,25 @@ export function lonePairs(element: Parameters<typeof nativeAtomValenceForCharge>
  * four partners, then of those opposite each partner, a fifth and a sixth place. Freest: farthest from every other atom.
  */
 export function zincPlace(full: Float64Array, zinc: number, partners: readonly number[]): Vec3 {
+  const places = placesAround(full, zinc, partners);
+  return places.reduce((best, place) => room(full, zinc, place) > room(full, zinc, best) + 1e-9 ? place : best);
+}
+
+/** Every place `zincPlace` chooses from, the freest first: a dropped donor may not reach the freest. */
+export function zincPlaces(full: Float64Array, zinc: number, partners: readonly number[]): Vec3[] {
+  const places = placesAround(full, zinc, partners).map(place => ({ place, room: room(full, zinc, place) }));
+  return places.sort((p, q) => q.room - p.room).map(({ place }) => place);
+}
+
+/** How far the nearest other atom is from a point 2 Angstrom from the zinc along `direction`. */
+function room(full: Float64Array, zinc: number, direction: Vec3): number {
+  const point = add(at(full, zinc), direction, 2);
+  let least = Infinity;
+  for (let i = 0; i < full.length / 3; i++) if (i !== zinc) least = Math.min(least, norm(sub(at(full, i), point)));
+  return least;
+}
+
+function placesAround(full: Float64Array, zinc: number, partners: readonly number[]): Vec3[] {
   const from = at(full, zinc);
   const rays = partners.map(i => unit(sub(at(full, i), from)));
   const out = unit(rays.reduce<Vec3>((sum, ray) => sub(sum, ray), [0, 0, 0]));
@@ -179,13 +198,7 @@ export function zincPlace(full: Float64Array, zinc: number, partners: readonly n
     places = [0, 1, 2].map(k => unit(add(add(add([0, 0, 0], out, Math.cos(spread)), side, Math.sin(spread) * Math.cos((2 * Math.PI * k) / 3)),
       other, Math.sin(spread) * Math.sin((2 * Math.PI * k) / 3))));
   }
-  const room = (direction: Vec3) => {
-    const point = add(from, direction, 2);
-    let least = Infinity;
-    for (let i = 0; i < full.length / 3; i++) if (i !== zinc) least = Math.min(least, norm(sub(at(full, i), point)));
-    return least;
-  };
-  return places.reduce((best, place) => room(place) > room(best) + 1e-9 ? place : best);
+  return places;
 }
 
 /** The way a donor's lone pair points: away from all its bonds, hydrogens included; across two in line, or any way for none. */

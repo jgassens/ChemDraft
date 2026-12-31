@@ -100,7 +100,7 @@ export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
       half.end();
     }
     candidates.push(await run("pulled", time, async () => ({
-      shape: await pulled(input, index, time, strict), resting: true
+      shape: await pulled(input, index, release, time, strict), resting: true
     })));
     if (input.signal?.aborted) return back("the edit was canceled", candidates);
     const winner = chooseMove(candidates, startDistance, input.restLimit);
@@ -127,9 +127,13 @@ export function chooseMove(candidates: readonly MoveCandidate[], startDistance: 
   return [...(still.length ? still : nearer)].sort((a, b) => a.distance! - b.distance!)[0];
 }
 
-/** Today's pull, in steps that each wait for the engine's answer; the session is closed on every path. */
-async function pulled({ molecule, shape, release, tools }: MoveAtomInput, index: number, time: Budget,
-  checkStereo: (drawn: Float64Array) => string | undefined): Promise<Float64Array> {
+/**
+ * Today's pull of the atom `index` to `release`, in steps that each wait for the engine's answer; the session is closed
+ * on every path. The shape it ends on, in the order of `shape`'s atoms. `held`: the last shape with the atom still held,
+ * not let go: the start of a donor dropped on a zinc, which the settle of a release would take back from it.
+ */
+export async function pulled({ molecule, shape, tools }: Pick<MoveAtomInput, "molecule" | "shape" | "tools">, index: number, release: Vec3,
+  time: Budget, checkStereo: (drawn: Float64Array) => string | undefined, held = false): Promise<Float64Array> {
   const left = time.left();
   const opening = await openAtomPull({
     ...tools.pull, molecule, coords: shape.drawn, checkStereo, signal: time.signal,
@@ -152,8 +156,8 @@ async function pulled({ molecule, shape, release, tools }: MoveAtomInput, index:
       session.aim([from[0] + (release[0] - from[0]) * t, from[1] + (release[1] - from[1]) * t, from[2] + (release[2] - from[2]) * t]);
       await session.whenQuiet();
     }
-    session.release();
-    const state = await session.whenIdle();
+    if (!held) session.release();
+    const state = held ? session.state : await session.whenIdle();
     if (state.phase === "closed") throw new Error(state.closedReason ?? "the 3D engine stopped");
     if (state.putBack) throw new Error(state.putBack);
     checkTime(time);
