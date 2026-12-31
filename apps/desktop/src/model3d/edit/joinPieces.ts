@@ -1,23 +1,24 @@
 /**
  * Two pieces of one drawing and model bonded by a drop: the held one comes over whole, in space and on the paper. What
- * `closeRing` takes, this takes: an ordinary bond with a hydrogen from each atom that gives one (none from a zinc), or a
- * dative bond from the donor to the zinc (`dative`), whichever of the two is held. Only chemistry refuses: the flat place,
- * the readings and the settle each have a clock of their own, and none of them decides whether the bond is taken.
+ * `closeRing` takes, this takes: an ordinary bond with a hydrogen from each atom that gives one and has one (none from a
+ * zinc; an end with none takes one bond more than its element can have), or a dative bond from the donor to the zinc
+ * (`dative`), whichever of the two is held. The bond is always made, but for the rules for zinc: the flat place, the
+ * readings and the settle each have a clock of their own, and none of them decides whether the bond is taken. A held piece
+ * a repeat-unit bracket holds stays where it is in the flat drawing, and the bond is drawn as long as it is.
  */
 import { isMetalSymbol, nativeDrawingStyleFromObjectStyle, type MoleculeObject, type ReservedPartIds } from "@chemdraft/chem-core";
 import { bondGrowthAngleDegrees } from "@chemdraft/layout-engine";
 import { createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, type NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { MODELED_METALS } from "../zinc";
-import type { CloseRingInput, CloseRingResult } from "./closeRing";
+import { CANCELED, dropDrawing, dropNote, flatBond, givingEnds, newlyOverfull, type CloseRingInput, type CloseRingResult } from "./closeRing";
 import { checkedEdit, type DeclaredChange } from "./declaredChange";
-import { drawingChange, NEW_SIDE_UNSEEN } from "./drawingStereo";
-import { drawnDative, flatShape, neighborsOf } from "./editDrawing";
-import { budget, drawingCheck, engineMolecule, messageOf, refused, split, stereoChange, whole, type Budget, type Refusal } from "./editEngine";
-import { newAxis, transRing } from "./editInput";
-import { BOTH_BRACKETED, HELD_BRACKETED } from "./editWords";
+import { NEW_SIDE_UNSEEN } from "./drawingStereo";
+import { dropMarks, drawnDative, flatShape, neighborsOf } from "./editDrawing";
+import { budget, drawingCheck, engineMolecule, messageOf, refused, split, stereoChange, whole, type Budget, type EditShape, type Refusal } from "./editEngine";
+import { transRing } from "./editInput";
 import { exchangedFor } from "./exchange";
 import { READING_LIMIT_MS } from "./editShape";
-import { add, at, cross, dot, editBondLength, norm, rotated, sub, unit, type Vec3 } from "./geometry";
+import { add, at, cross, dot, fullAtomPlaces, newBondLength, norm, rotated, sub, unit, type Vec3 } from "./geometry";
 import { crosses, crowding, editTimer, flatFree, segmentDistance, settleAndKeep, usableShape } from "./growCarbon";
 import { newPartIds, withNewPartIds } from "./newPartIds";
 import { pieceCrowding, piecesOf, translatedPiece } from "./pieces";
@@ -107,7 +108,9 @@ function contactGrid(points: readonly Point[], bonds: readonly [number, number][
  * `sides`: each new double bond's side the model shows, which the place must draw.
  */
 export function flatJoin(molecule: MoleculeObject, a: number, b: number, heldIds: ReadonlySet<string>,
-  options: { dative?: { donor: string; metal: string }; page?: { width: number; height: number }; sides?: readonly SideWant[]; reserved?: ReservedPartIds }): JoinDrawing | Refusal {
+  options: { dative?: { donor: string; metal: string }; page?: { width: number; height: number }; sides?: readonly SideWant[]; reserved?: ReservedPartIds;
+    /** The ends that give no hydrogen (`DeclaredChange.dropped.full`), for the flat drawing's own guard. */
+    fullEnds?: readonly string[] }): JoinDrawing | Refusal {
   const fromAtomId = molecule.atoms[a]!.id, toAtomId = molecule.atoms[b]!.id;
   const index = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
   const held = molecule.atoms.flatMap((atom, i) => heldIds.has(atom.id) ? [i] : []);
@@ -222,15 +225,16 @@ export function flatJoin(molecule: MoleculeObject, a: number, b: number, heldIds
   const movedPiece = { atoms: held.map(i => molecule.atoms[i]!.id) };
   const declared: DeclaredChange = options.dative
     ? { addedCarbons: [], addedBonds: [[options.dative.donor, options.dative.metal]], addedDative: true, movedPiece }
-    : { addedCarbons: [], addedBonds: [[fromAtomId, toAtomId]], movedPiece };
+    : { addedCarbons: [], addedBonds: [[fromAtomId, toAtomId]], movedPiece, ...(options.fullEnds?.length ? { dropped: { full: options.fullEnds } } : {}) };
   const problem = checkedEdit(molecule, joined, declared);
   return problem ? refused(problem) : { molecule: joined, declared };
 }
 
 /**
  * Joining is not ring closing: one rigid start at the least crowded twist, the held end at the fixed one's open place (the
- * hydrogen that gives way, a zinc's freest place, a donor's lone pair) at the bond's usual length, then the growth rule keeps
- * a sound-enough shape. `time`: the caller's, for its gate; the settle here has a clock of its own.
+ * hydrogen that gives way, where a full end takes the bond, a zinc's freest place, a donor's lone pair) at the bond's usual
+ * length, then the growth rule keeps a sound-enough shape. `time`: the caller's, for its gate; the settle here has a clock
+ * of its own.
  */
 export async function joinPieces(input: CloseRingInput, a: number, b: number, time: Budget): Promise<CloseRingResult> {
   const first = await joinOnce(input, a, b, time, true);
@@ -238,10 +242,23 @@ export async function joinPieces(input: CloseRingInput, a: number, b: number, ti
   // The model's side at a double bond the join makes E/Z, where two equal groups are drawn the other way round: once more from
   // the drawing with the two exchanged in their flat places, every check again.
   const second = await joinOnce({ ...input, molecule: first.exchanged }, a, b, time, false);
-  return second.status === "joined" ? { ...second, from: first.exchanged } : refused(first.reason);
+  if (second.status === "joined") return { ...second, from: first.exchanged };
+  // Neither drawing can show the model's side: the bond is made all the same, that side drawn as open.
+  return await joinOnce(input, a, b, time, false);
 }
 
 type Joining = Exclude<CloseRingResult, Refusal> | Refusal & { exchanged?: MoleculeObject };
+
+/** The freest of `places` at `end`: the one whose point a bond away has the most room to the nearest other atom. */
+function freestPlace(full: Float64Array, end: number, places: readonly Vec3[]): Vec3 {
+  const room = (place: Vec3) => {
+    const point = add(at(full, end), place, 1.5);
+    let least = Infinity;
+    for (let i = 0; i < full.length / 3; i++) if (i !== end) least = Math.min(least, norm(sub(at(full, i), point)));
+    return least;
+  };
+  return places.reduce((best, place) => room(place) > room(best) + 1e-9 ? place : best);
+}
 
 async function joinOnce(input: CloseRingInput, a: number, b: number, _time: Budget, mayExchange: boolean): Promise<Joining> {
   const { molecule, shape, tools } = input;
@@ -251,21 +268,23 @@ async function joinOnce(input: CloseRingInput, a: number, b: number, _time: Budg
   const metal = (i: number) => isMetalSymbol(molecule.atoms[i]!.element);
   // The atoms that give a hydrogen, in the order `givingHydrogens` names theirs: never a metal, and neither for a dative bond.
   const giving = dative ? [] : [a, b].filter(i => !metal(i));
-  const given = input.hydrogens;
-  if (given.length !== giving.length || given.some((h, k) => shape.hydrogenParents[h] !== giving[k])) return refused("those hydrogens are not on the atoms that give one");
+  const ends = givingEnds(shape, giving, input.hydrogens);
+  if (typeof ends === "string") return refused(ends);
+  const given = [...ends.lost.values()];
   const ids = molecule.atoms.map(atom => atom.id);
   const heldIds = new Set(input.moving ?? piecesOf(molecule).find(piece => piece.has(ids[a]!))!);
   if (!heldIds.has(ids[a]!) || heldIds.has(ids[b]!)) return refused("the held atom does not come over, or the one it was dropped on does");
-  // Only the held piece moves, and a repeat-unit bracket stays where it was: so a bracketed piece is not the one to move.
-  if (input.bracketed?.(heldIds)) return refused(input.bracketed(piecesOf(molecule).find(piece => piece.has(ids[b]!))!) ? BOTH_BRACKETED : HELD_BRACKETED);
+  // A repeat-unit bracket stays where it is: a piece it holds is not moved in the flat drawing.
+  const stays = input.bracketed?.(heldIds) === true;
   const zinc = metal(a) ? a : metal(b) ? b : undefined;
   const donor = zinc === a ? b : a;
   const reads = budget(READING_LIMIT_MS, input.signal);
+  const read = (drawing: MoleculeObject, opening?: EditShape) => drawingCheck(tools, drawing, reads, opening);
   let settleTime: Budget | undefined;
   try {
-    const original = await drawingCheck(tools, molecule, reads, shape);
+    const original = await read(molecule, shape);
     const before = engineMolecule(molecule, shape.hydrogenParents);
-    const lost = new Map(giving.map((end, k) => [end, n + given[k]!]));
+    const lost = new Map([...ends.lost].map(([end, h]) => [end, n + h]));
     const gone = new Set(lost.values());
     const keptHydrogens = shape.hydrogenParents.flatMap((_, h) => gone.has(n + h) ? [] : [h]);
     const parents = keptHydrogens.map(h => shape.hydrogenParents[h]!);
@@ -274,8 +293,6 @@ async function joinOnce(input: CloseRingInput, a: number, b: number, _time: Budg
     const sketch = { ...molecule, bonds: [...molecule.bonds, { id: bondId!, fromAtomId: ids[dative ? donor : a]!, toAtomId: ids[dative ? zinc! : b]!, order: "single" as const,
       ...(dative ? { display: { bondStyle: "dashed" as const, dativeArrow: true as const } } : {}) }] };
     const sketched = engineMolecule(sketch, parents);
-    const axis = newAxis(before.graph, sketched.graph);
-    if (axis) return refused(axis);
     const withoutPair = (s: Float64Array) => Float64Array.from([...s.slice(0, 3 * n), ...keptHydrogens.flatMap(h => at(s, n + h))]);
     const other = (end: number) => end === a ? b : a;
     // A settled shape in the old structure's atoms: each hydrogen that gave way stands toward the other end.
@@ -290,14 +307,14 @@ async function joinOnce(input: CloseRingInput, a: number, b: number, _time: Budg
     // The held piece, hydrogens with their atoms, comes over rigidly.
     const moving = before.graph.elements.flatMap((_, i) => heldIds.has(ids[i < n ? i : shape.hydrogenParents[i - n]!]!) ? [i] : []);
     const staying = before.graph.elements.flatMap((_, i) => moving.includes(i) ? [] : [i]);
-    const length = editBondLength(before.graph.elements[a]!, before.graph.elements[b]!, "single");
-    if (!length) return refused("the new bond has no known length");
-    // Each end's way out, with the other piece out of its way.
+    const length = newBondLength(before.graph.elements[a]!, before.graph.elements[b]!);
+    // Each end's way out, with the other piece out of its way: where its hydrogen was, or where a full end takes the bond.
     const outOf = (end: number, apart: Float64Array): Vec3 => {
       const h = lost.get(end);
       if (h !== undefined) return unit(sub(at(full, h), at(full, end)));
       const near = before.graph.neighbors[end]!;
-      return MODELED_METALS.includes(before.graph.elements[end]!) ? zincPlace(apart, end, near) : lonePairDirection(apart, end, near);
+      if (MODELED_METALS.includes(before.graph.elements[end]!)) return zincPlace(apart, end, near);
+      return ends.full.includes(end) ? freestPlace(apart, end, fullAtomPlaces(apart, end, near)) : lonePairDirection(apart, end, near);
     };
     const fixedOut = outOf(b, translatedPiece(full, moving, FAR));
     const heldOut = outOf(a, translatedPiece(full, staying, FAR));
@@ -318,11 +335,21 @@ async function joinOnce(input: CloseRingInput, a: number, b: number, _time: Budg
     }
     const plain = withoutPair(best);
 
-    const ends = dative ? { donor: ids[donor]!, metal: ids[zinc!]! } : undefined;
-    const options = { ...(ends ? { dative: ends } : {}), ...(input.page ? { page: input.page } : {}), ...(input.reserved ? { reserved: input.reserved } : {}) };
-    let made = flatJoin(molecule, a, b, heldIds, options);
+    const fullIds = ends.full.map(i => ids[i]!);
+    const dativeEnds = dative ? { donor: ids[donor]!, metal: ids[zinc!]! } : undefined;
+    const options = { ...(dativeEnds ? { dative: dativeEnds } : {}), ...(input.page ? { page: input.page } : {}), ...(input.reserved ? { reserved: input.reserved } : {}) };
+    const inPlace = (): JoinDrawing | Refusal => {
+      const bonded = flatBond(molecule, a, b, input.reserved, dativeEnds);
+      if ("status" in bonded) return bonded;
+      return { molecule: bonded, declared: dativeEnds ? { addedCarbons: [], addedBonds: [[dativeEnds.donor, dativeEnds.metal]], addedDative: true }
+        : { addedCarbons: [], addedBonds: [[ids[a]!, ids[b]!]] } };
+    };
+    // The flat drawing's own guard knows nothing of the ends that give no hydrogen: told here.
+    const withFull = (drawing: JoinDrawing | Refusal): JoinDrawing | Refusal => "status" in drawing || !fullIds.length ? drawing
+      : { ...drawing, declared: { ...drawing.declared, dropped: { full: fullIds } } };
+    let made = withFull(stays ? inPlace() : flatJoin(molecule, a, b, heldIds, { ...options, fullEnds: fullIds }));
     if ("status" in made) return made;
-    let reading = await drawingCheck(tools, made.molecule, reads);
+    let reading = await read(made.molecule);
     const could = original.possibleDoubles?.() ?? original.doubles;
     // A double bond that can be E or Z only now is drawn as the model shows it: the held piece is placed so.
     const wants = (drawing: MoleculeObject, can: ReadonlySet<string>): SideWant[] => drawing.bonds.flatMap(bond => {
@@ -332,25 +359,41 @@ async function joinOnce(input: CloseRingInput, a: number, b: number, _time: Budg
       const side = shownSide(plain, c, d, left, right);
       return side ? [{ c, d, left, right, side }] : [];
     });
-    let can = reading.possibleDoubles?.() ?? reading.doubles;
-    const sides = wants(made.molecule, can);
+    const can = reading.possibleDoubles?.() ?? reading.doubles;
+    const sides = stays ? [] : wants(made.molecule, can);
     const flat = flatShape(made.molecule);
     if (sides.some(want => shownSide(flat, want.c, want.d, want.left, want.right) !== want.side)) {
       // What the model shows names the double bond, for two equal groups at its end that the drawing may show the other way round.
       const mismatch = reading.check(plain.slice(0, 3 * n));
-      const sided = flatJoin(molecule, a, b, heldIds, { ...options, sides });
+      const sided = withFull(flatJoin(molecule, a, b, heldIds, { ...options, sides, fullEnds: fullIds }));
       if ("status" in sided) {
         const exchanged = mayExchange && mismatch
           ? [ids[a]!, ids[b]!].flatMap(id => exchangedFor(molecule, id, mismatch, { could, can }, input.referred) ?? [])[0] : undefined;
-        return exchanged ? { ...sided, exchanged } : sided;
+        if (exchanged) return { ...sided, exchanged };
+        // No place shows the model's side: the place stays, and that side is drawn as open (`dropDrawing`).
+      } else {
+        made = sided;
+        reading = await read(made.molecule);
       }
-      made = sided;
-      reading = await drawingCheck(tools, made.molecule, reads);
-      can = reading.possibleDoubles?.() ?? reading.doubles;
     }
-    const change = drawingChange(original, reading, { could, can });
-    if (change) return refused(change);
-    const after = engineMolecule(made.molecule, parents);
+    // Sides and marks: what the drawing can't show is drawn open, and a mark that says other than the start goes or turns over.
+    const drawing = await dropDrawing(original, made.molecule, plain, sketched.graph, [a, b], drawn => read(drawn));
+    if ("status" in drawing) return drawing;
+    let final = drawing.molecule;
+    let marks = { gone: [] as string[], turned: [] as string[] };
+    if (drawing.candidates.length) {
+      const marked = await dropMarks(drawing.molecule, drawing.candidates, plain.slice(0, 3 * n), drawn => read(drawn));
+      if (marked.problem) return refused(`the model doesn't match the new drawing: ${marked.problem}`);
+      final = marked.molecule;
+      marks = { gone: marked.gone, turned: marked.turned };
+    }
+    reading = drawing.candidates.length || drawing.opened.length ? await read(final) : reading;
+    const dropped = Object.fromEntries(Object.entries({ full: fullIds, marksGone: marks.gone, marksTurned: marks.turned, opened: drawing.opened })
+      .filter(([, list]) => list.length));
+    const declared: DeclaredChange = { ...made.declared, ...(Object.keys(dropped).length ? { dropped } : {}) };
+    const fault = checkedEdit(molecule, final, declared);
+    if (fault) return refused(fault);
+    const after = engineMolecule(final, parents);
     // The gate is chemistry alone: the drawing's stereo and every side kept. Room and strain only choose the shape kept.
     const chemistry = (coords: Float64Array) => reading.check(coords.slice(0, 3 * n)) ?? stereoChange(before, full, asBefore(coords));
     const problem = chemistry(plain);
@@ -362,13 +405,19 @@ async function joinOnce(input: CloseRingInput, a: number, b: number, _time: Budg
       tools, after, plain, time: settleTime, settle: true, timer: editTimer(), onStart: () => undefined, piece: a,
       right: coords => usableShape(after.graph, coords) && !(chemistry(coords) ?? transRing(after.graph, coords) ?? aroundZinc(coords)), threaded
     });
-    if (!kept) return refused("the edit was canceled");
+    if (!kept) return refused(CANCELED);
     // As every edit: an atom as near the zinc as a partner is never stored, not even as the start kept when nothing settled.
     const changed = aroundZinc(kept.keep);
     if (changed) return refused(changed);
-    return { status: "joined", molecule: made.molecule, shape: split(kept.keep, n, parents), resting: kept.resting, declared: made.declared, gone: given };
+    // The engine that did not end well kept a start or a frame it gave on the way; a bond through a ring or a tight shape stands strained.
+    const shapeNote = !kept.clean ? "unsettled" as const : kept.note ? "strained" as const : undefined;
+    const note = dropNote({ shape: shapeNote, overfull: newlyOverfull(molecule, final), opened: drawing.opened, marks: [...marks.gone, ...marks.turned] });
+    return {
+      status: "joined", molecule: final, shape: split(kept.keep, n, parents), resting: kept.resting, declared, gone: given,
+      settleOn: kept.clean && !kept.resting && piecesOf(final).length === 1, ...(note ? { note } : {})
+    };
   } catch (error) {
-    return refused(input.signal?.aborted ? "the edit was canceled" : messageOf(error));
+    return refused(input.signal?.aborted ? CANCELED : messageOf(error));
   } finally {
     reads.end();
     settleTime?.end();

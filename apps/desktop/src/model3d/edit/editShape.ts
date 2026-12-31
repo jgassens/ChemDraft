@@ -15,7 +15,7 @@ import { axisProblem, transRing } from "./editInput";
 import { at, bondThroughRing, onOnePoint, type EditGraph, type Vec3 } from "./geometry";
 import { editTimer, settleAndKeep, usableShape, type EditTimes, type GrowNote } from "./growCarbon";
 import { doubleBondRuns, ledgerChange, runRow, sides } from "./ledger";
-import { piecesOf } from "./pieces";
+import { graphPieces, piecesOf } from "./pieces";
 import { handedRuns } from "./setBondOrderGroups";
 import { hydrogensApart, squaredRuns, type OrderStart } from "./setBondOrderShape";
 import { zincChange } from "./zincEdit";
@@ -143,7 +143,9 @@ export async function editedShape(run: TimedEdit, input: ShapeEdit): Promise<Edi
   // And no settled shape may leave one so that the start has on a side.
   const starting = read(plain);
   const clear = doubleBondRuns(after.graph).filter(atoms => (starting.get(row(atoms)) ?? "unreadable") !== "unreadable");
-  const long = clear.filter(atoms => atoms.length > 2);
+  // Only the edited atom's piece settles: a run in another piece keeps its shape exactly as it is.
+  const own = new Set(graphPieces(after.graph).find(piece => piece.includes(input.piece)) ?? []);
+  const long = clear.filter(atoms => atoms.length > 2 && atoms.every(i => own.has(i)));
   const wrong = (full: Float64Array) => {
     const problem = reading.check(full.slice(0, 3 * n));
     const now = read(full);

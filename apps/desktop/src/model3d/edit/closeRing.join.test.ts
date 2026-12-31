@@ -4,7 +4,6 @@ import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
 import { closeRing, nearestHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange } from "./declaredChange";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
-import { BOTH_BRACKETED, HELD_BRACKETED } from "./editWords";
 import { bracketsHold } from "./exchange";
 import { piecesOf } from "./pieces";
 
@@ -53,7 +52,7 @@ describe("closing a ring in one of two pieces", () => {
     });
   });
 
-  it("without a zinc, never goes on from a start the engine stopped short in", async () => {
+  it("without a zinc, never goes on from a start the engine stopped short in: the bond stays, unsettled, the nearest start kept", async () => {
     const { molecule, shape, ends } = await ethaneAndHexane();
     const sessions = async (refuses: boolean) => {
       const { tools, fakes } = fakeTools();
@@ -75,7 +74,10 @@ describe("closing a ring in one of two pieces", () => {
     };
     const [settling, refused] = [await sessions(false), await sessions(true)];
     expect(settling.result.status).toBe("closed");
-    expect(refused.result).toMatchObject({ status: "refused", reason: expect.stringMatching(/refused: Rejected UFF step/) });
+    expect(refused.result).toMatchObject({ status: "closed", resting: false, settleOn: false, note: { shape: "unsettled" } });
+    if (refused.result.status !== "closed") throw new Error("not closed");
+    expect(refused.result.energy).toBeNaN();
+    expect(declaredChange(molecule, refused.result.molecule, refused.result.declared)).toBeUndefined();
     // Each start had its one session, as when every start settles.
     expect(refused.count).toBe(settling.count);
   });
@@ -99,17 +101,16 @@ describe("the wide end of a wedge or hashed bond in a join", () => {
     expect(ringPartnerRefusal(molecule, shape, ids[3]!, ids[2]!)).toBeUndefined();
   });
 
-  it("still refuses the narrow end, a wavy bond at either end, and the wide end where the bond closes a ring in one piece", async () => {
+  it("takes the narrow end, a wavy bond at either end, and the wide end where the bond closes a ring in one piece", async () => {
     const { molecule, shape, ids } = await marked(1);
-    expect(ringPartnerRefusal(molecule, shape, ids[1]!, ids[3]!)).toMatch(/C2 carries a wedge or hashed bond/);
-    expect(ringPartnerRefusal(molecule, shape, ids[3]!, ids[1]!)).toMatch(/C2 carries a wedge or hashed bond/);
+    expect(ringPartnerRefusal(molecule, shape, ids[1]!, ids[3]!)).toBeUndefined();
+    expect(ringPartnerRefusal(molecule, shape, ids[3]!, ids[1]!)).toBeUndefined();
     const wavy = await marked(4);
     expect(wavy.molecule.bonds[1]!.display?.bondStyle).toBe("wavy");
-    for (const end of [1, 2]) expect(ringPartnerRefusal(wavy.molecule, wavy.shape, wavy.ids[end]!, wavy.ids[3]!)).toMatch(/carries a wedge or hashed bond/);
-    // Within one piece the wide end is as refused as ever: a ring closure.
+    for (const end of [1, 2]) expect(ringPartnerRefusal(wavy.molecule, wavy.shape, wavy.ids[end]!, wavy.ids[3]!)).toBeUndefined();
     const chain = drawn([["C", 0, 0], ["C", 17, -10], ["C", 34, 0], ["O", 51, -10]], [[1, 2], [2, 3], [3, 4, 1, 1]]);
     const ring = await coneShape(chain, [0, 0, 0, 1.5, 0, 0, 1.5, 1.5, 0, 0, 1.5, 0]);
-    expect(ringPartnerRefusal(chain, ring, chain.atoms[3]!.id, chain.atoms[0]!.id)).toMatch(/O4 carries a wedge or hashed bond/);
+    expect(ringPartnerRefusal(chain, ring, chain.atoms[3]!.id, chain.atoms[0]!.id)).toBeUndefined();
   });
 });
 
@@ -140,12 +141,17 @@ describe("joining two pieces where a repeat-unit bracket holds one", () => {
     return { result, molecule };
   }
 
-  it("refuses to move a bracketed piece, whole or in part, saying to drag from the other one", async () => {
-    for (const around of [[[0, 1]], [[1]], [[0]]]) expect((await join(around)).result).toEqual({ status: "refused", reason: HELD_BRACKETED });
-  });
-
-  it("says they can be joined in 2D where the piece it would join is bracketed too", async () => {
-    expect((await join([[0, 1], [2, 3]])).result).toEqual({ status: "refused", reason: BOTH_BRACKETED });
+  it("moves nothing in the flat drawing where the held piece is bracketed, whole or in part, or both are: the bond is drawn as long as it is", async () => {
+    for (const around of [[[0, 1]], [[1]], [[0]], [[0, 1], [2, 3]]]) {
+      const { result, molecule } = await join(around);
+      if (result.status !== "joined") throw new Error(result.status === "refused" ? result.reason : "closed a ring instead");
+      expect(result.declared.movedPiece).toBeUndefined();
+      expect(result.molecule.atoms.map(atom => [atom.id, atom.x, atom.y])).toEqual(molecule.atoms.map(atom => [atom.id, atom.x, atom.y]));
+      expect(result.molecule.bonds.at(-1)).toMatchObject({ fromAtomId: molecule.atoms[1]!.id, toAtomId: molecule.atoms[2]!.id, order: "single" });
+      expect(declaredChange(molecule, result.molecule, result.declared)).toBeUndefined();
+      // The 3D model is joined as always: the two hydrogens gave way.
+      expect(result.shape.hydrogenParents).toHaveLength(10);
+    }
   });
 
   it("joins as before where only the piece that stays is bracketed, or none is", async () => {

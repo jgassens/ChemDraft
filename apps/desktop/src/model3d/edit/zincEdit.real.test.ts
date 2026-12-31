@@ -228,7 +228,12 @@ describe("a shape that breaks the zinc", () => {
     const ring = () => closeRing({ ...chain, fromAtomId: chain.molecule.atoms[12]!.id, toAtomId: chain.molecule.atoms[6]!.id, hydrogens: nearestHydrogens(chain.shape, 12, 6)!, tools, timeLimitMs: SLOW });
     expect((await ring()).status).toBe("closed");
     swapping(1, 2);
-    expect((await ring()).status).toBe("refused");
+    // Every settled shape is another zinc: none is kept. The bond stays, with the nearest start, which holds the zinc as it was.
+    const unsettled = await ring();
+    if (unsettled.status !== "closed") throw new Error(unsettled.status === "refused" ? unsettled.reason : "joined");
+    expect(unsettled.note?.shape).toBe("unsettled");
+    expect(unsettled.sound).toBe(0);
+    kept(chain, { molecule: unsettled.molecule, shape: unsettled.shape });
   });
 
   it("is never stored by an order whose start has it too", LIMIT, async () => {

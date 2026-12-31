@@ -1,4 +1,4 @@
-import { isDativeBond, isMetalSymbol, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { chemicalBonds, isDativeBond, isMetalSymbol, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { doubleBondRuns } from "./ledger";
 import { bondSided, classedGraph, surelyCenter } from "./setBondOrderGroups";
@@ -42,6 +42,14 @@ export interface DeclaredChange {
   };
   /** Joining pieces: the held piece's atoms moved in the flat drawing as one rigid body, never mirrored. */
   movedPiece?: { atoms: readonly string[] };
+  /**
+   * What came with a drop's bond (`closeRing`, `joinPieces`), beside it. `full`: ends of the new bond that had no hydrogen
+   * to give: their count stays none, and they hold one bond more than their element can have. `marksGone`: wedge, hashed
+   * or wavy bonds whose mark went, and nothing else of them; `marksTurned`: wedge and hashed bonds turned over, one for the
+   * other, and nothing else. `opened`: double bonds without a side until now, whose side can be there only since the bond,
+   * or with an end at an end of the new bond (whose side the drawing may no longer show), stated as unknown, and nothing else. The flat drawing's own join also drops a stated hydrogen count at the two ends.
+   */
+  dropped?: { full?: readonly string[]; marksGone?: readonly string[]; marksTurned?: readonly string[]; opened?: readonly string[] };
 }
 
 /** Whether a bond of `molecule` starts at the atom with one of `marks`: the mark that states it as a center. */
@@ -81,10 +89,14 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
   const oldOrder = before.atoms.filter(atom => afterAtoms.has(atom.id)).map(atom => atom.id);
   if (after.atoms.filter(atom => oldIds.has(atom.id)).some((atom, i) => atom.id !== oldOrder[i])) return "the old atoms changed order";
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
-    if (!DERIVED.has(key) && !same(before[key as keyof MoleculeObject], after[key as keyof MoleculeObject])) return `the molecule's ${key} changed`;
+    if (DERIVED.has(key) || same(before[key as keyof MoleculeObject], after[key as keyof MoleculeObject])) continue;
+    // The flat drawing's delete prunes the ring styles of the rings it broke (`moleculeWithPrunedRingStyles`), and nothing else of the style.
+    if (key === "style" && declared.erased && prunedRingStyles(before.style, after.style)) continue;
+    return `the molecule's ${key} changed`;
   }
   const erased = declared.erased;
   const moving = new Set(declared.movedPiece?.atoms ?? []);
+  const hintCleared = erased ? atomsWithHintsCleared(before, after, erased.bonds, erased.atoms) : new Set<string>();
   for (const atom of before.atoms) {
     const now = afterAtoms.get(atom.id);
     if (!now) {
@@ -92,8 +104,13 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
       continue;
     }
     const element = declared.changedElement;
-    const placed = moving.has(atom.id) && same({ ...atom, x: 0, y: 0 }, { ...now, x: 0, y: 0 });
-    const problem = element?.id === atom.id ? elementChange(atom, now, element.element, element.charge) : same(atom, now) || placed ? undefined : "";
+    // What the flat drawing's own edit ends at an atom by itself: a stated hydrogen count at an end of a new bond, or (an
+    // erase) at an atom that lost a bond or whose aromatic ring was cut (`clearChangedAtomHydrogenHints`).
+    const hinted = atom.hydrogenCount !== undefined && now.hydrogenCount === undefined &&
+      (declared.addedBonds.some(ends => ends.includes(atom.id)) || (erased !== undefined && hintCleared.has(atom.id)));
+    const was = hinted ? withoutHint(atom) : atom;
+    const placed = moving.has(atom.id) && same({ ...was, x: 0, y: 0 }, { ...now, x: 0, y: 0 });
+    const problem = element?.id === atom.id ? elementChange(atom, now, element.element, element.charge) : same(was, now) || placed ? undefined : "";
     if (problem !== undefined) return `${atom.element} ${atom.id} changed${problem && `: ${problem}`}`;
   }
   if (erased?.atoms.some(id => !oldIds.has(id) || afterAtoms.has(id))) return "an atom said to be erased was not, or is still there";
@@ -110,15 +127,22 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
   if (changed && !old) return "the changed bond is not in the molecule";
   if (declared.changedElement && (old || !oldIds.has(declared.changedElement.id))) return "the changed atom is not in the molecule, or a bond changed with it";
   const ends = old ? [old.fromAtomId, old.toAtomId] : [];
-  const { marksGone = [], opened: nowOpen = [] } = erased ?? changed ?? declared.changedElement ?? {};
+  const dropped = declared.dropped;
+  const { marksGone = [], opened: nowOpen = [] } = erased ?? changed ?? declared.changedElement ?? dropped ?? {};
+  const marksTurned = dropped?.marksTurned ?? [];
+  // A drop may also state as unknown a side the drawing stated at an end of its new bond: drawn where it is, the new bond
+  // can leave the drawing unable to show the side the model keeps.
+  const newEnds = new Set(dropped ? declared.addedBonds.flat() : []);
+  const atNewEnd = (bond: MoleculeBond) => newEnds.has(bond.fromAtomId) || newEnds.has(bond.toAtomId);
   for (const bond of before.bonds) {
     const now = afterBonds.get(bond.id);
     if (!now && erased?.bonds.includes(bond.id)) continue;
     const problem = bond === old ? orderChange(bond, now, changed!)
       : erased?.marked?.includes(bond.id) ? erasedMarkAdded(bond, now)
       : erased?.staleSides?.includes(bond.id) ? same({ ...bond, stereo: undefined }, now) ? undefined : "more than its stale side changed"
-      : marksGone.includes(bond.id) ? erased ? erasedMarkGone(bond, now) : markGone(bond, now, ends, before)
-      : nowOpen.includes(bond.id) ? opened(bond, now, old, before, after)
+      : marksGone.includes(bond.id) ? erased || dropped ? erasedMarkGone(bond, now) : markGone(bond, now, ends, before)
+      : marksTurned.includes(bond.id) ? markTurned(bond, now)
+      : nowOpen.includes(bond.id) ? erased || (dropped && atNewEnd(bond)) ? openedOnly(bond, now) : opened(bond, now, old, before, after)
       : same(bond, now) ? undefined : "";
     if (problem !== undefined) return `the bond ${bond.id} changed${problem && `: ${problem}`}`;
   }
@@ -126,9 +150,12 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
   if (erased?.unstated?.some(id => !ownMark(before, id, ["wedge", "hashed"]) || !afterAtoms.has(id) || ownMark(after, id))) {
     return "an atom said to be unstated was not a stated center, is gone, or has a mark of its own";
   }
-  if ([...marksGone, ...nowOpen].some(id => id === old?.id || !before.bonds.some(bond => bond.id === id))) {
+  if ([...marksGone, ...marksTurned, ...nowOpen].some(id => id === old?.id || !before.bonds.some(bond => bond.id === id))) {
     return "a mark or side said to go is not on another bond";
   }
+  if (marksTurned.some(id => marksGone.includes(id))) return "a mark is said both to go and to turn over";
+  const full = dropped?.full ?? [];
+  if (full.some(id => !declared.addedBonds.some(ends => ends.includes(id)))) return "an end said to give no hydrogen is no end of a new bond";
   const newBonds = after.bonds.filter(bond => !before.bonds.some(old => old.id === bond.id));
   const declaredKeys = declared.addedBonds.map(ends => [...ends].sort().join("|")).sort();
   if (newBonds.map(bond => [bond.fromAtomId, bond.toAtomId].sort().join("|")).sort().join() !== declaredKeys.join()) return "other bonds were added";
@@ -145,8 +172,10 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
     const count = now[after.atoms.findIndex(a => a.id === atom.id)];
     const touched = erased && before.bonds.some(bond => erased.bonds.includes(bond.id) && [bond.fromAtomId, bond.toAtomId].includes(atom.id));
     const metal = isMetalSymbol(atom.element) && atom.id !== declared.changedElement?.id;
-    const lost = metal ? 0 : (declared.addedDative ? 0 : declared.addedBonds.flat().filter(id => id === atom.id).length) + (ends.includes(atom.id) ? gained : 0);
-    const wrong = touched ? count === undefined : was[i] === undefined ||
+    const lost = metal || full.includes(atom.id) ? 0
+      : (declared.addedDative ? 0 : declared.addedBonds.flat().filter(id => id === atom.id).length) + (ends.includes(atom.id) ? gained : 0);
+    // An end that gives none has none to give.
+    const wrong = touched ? count === undefined : was[i] === undefined || (full.includes(atom.id) && was[i] !== 0) ||
       (atom.id === declared.changedElement?.id ? count === undefined : count !== was[i]! - lost);
     if (wrong) return `the hydrogens on ${atom.element} ${atom.id} changed`;
   }
@@ -240,6 +269,62 @@ function opened(old: MoleculeBond, now: MoleculeBond | undefined, changed: Molec
   // A run of double bonds that the change broke: it held both bonds.
   const broken = doubleBondRuns(was.graph).some(run => run.length > 2 && both?.every(i => run.includes(i)));
   return broken || (!bondSided(before, was, a, b) && bondSided(after, is, a, b)) ? undefined : "its side was there before the change, or is not there now";
+}
+
+/**
+ * Why `now` is not `old`, a double bond that stays, with its side stated as unknown and nothing else, or undefined: what an
+ * erase may do to any double bond that stays, also one whose side the drawing stated until now.
+ */
+function openedOnly(old: MoleculeBond, now: MoleculeBond | undefined): string | undefined {
+  return old.order === "double" && same({ ...old, stereo: "either" }, now) ? undefined : "more than its side stated as unknown";
+}
+
+/** Why `now` is not `old`, a wedge or hashed bond, turned over (the one for the other) and nothing else, or undefined. */
+function markTurned(old: MoleculeBond, now: MoleculeBond | undefined): string | undefined {
+  const style = old.display?.bondStyle;
+  if (style !== "wedge" && style !== "hashed") return "it had no wedge or hashed mark to turn over";
+  return same({ ...old, display: { ...old.display, bondStyle: style === "wedge" ? "hashed" : "wedge" } }, now) ? undefined : "more than its mark turned over";
+}
+
+const withoutHint = (atom: MoleculeAtom): MoleculeAtom => {
+  const { hydrogenCount: _count, ...rest } = atom;
+  return rest;
+};
+
+/**
+ * The atoms whose stated hydrogen count the flat drawing's delete may drop (`clearChangedAtomHydrogenHints`): those that
+ * lost a bond, and those left with an aromatic bond that is in no ring any more.
+ */
+function atomsWithHintsCleared(before: MoleculeObject, after: MoleculeObject, bonds: readonly string[], atoms: readonly string[]): Set<string> {
+  const gone = new Set(atoms);
+  const cleared = new Set(before.bonds.flatMap(bond => bonds.includes(bond.id) || gone.has(bond.fromAtomId) || gone.has(bond.toAtomId)
+    ? [bond.fromAtomId, bond.toAtomId] : []));
+  const aromatic = after.bonds.filter(bond => bond.order === "aromatic");
+  // A bond is in a ring when its ends are still joined without it.
+  const joinedWithout = (bond: MoleculeBond) => {
+    const seen = new Set([bond.fromAtomId]);
+    const queue = [bond.fromAtomId];
+    for (let k = 0; k < queue.length; k++) {
+      for (const each of chemicalBonds(after.bonds)) {
+        if (each === bond || (each.fromAtomId !== queue[k] && each.toAtomId !== queue[k])) continue;
+        const next = each.fromAtomId === queue[k] ? each.toAtomId : each.fromAtomId;
+        if (!seen.has(next)) { seen.add(next); queue.push(next); }
+      }
+    }
+    return seen.has(bond.toAtomId);
+  };
+  const inRing = new Set(aromatic.filter(joinedWithout).flatMap(bond => [bond.fromAtomId, bond.toAtomId]));
+  for (const bond of aromatic) for (const id of [bond.fromAtomId, bond.toAtomId]) if (!inRing.has(id)) cleared.add(id);
+  return cleared;
+}
+
+/** Whether `after` is `before` with some of its ring styles gone and nothing else. */
+function prunedRingStyles(before: MoleculeObject["style"], after: MoleculeObject["style"]): boolean {
+  const { ringStyles: was, ...rest } = before as Record<string, unknown>;
+  const { ringStyles: is, ...restNow } = after as Record<string, unknown>;
+  if (!same(rest, restNow) || !was || typeof was !== "object") return false;
+  const kept = (is ?? {}) as Record<string, unknown>;
+  return Object.entries(kept).every(([key, value]) => same((was as Record<string, unknown>)[key], value));
 }
 
 function erasedMarkGone(old: MoleculeBond, now: MoleculeBond | undefined): string | undefined {
