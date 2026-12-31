@@ -219,7 +219,9 @@ describe("what is refused at the zinc, and said beforehand", () => {
       return out;
     };
     expect(await said(zincDiamine())).toEqual({
-      "Click for a double bond (cis, as the model shows it).": ["b1", "b2", "b3"],
+      "Click for a double bond (cis, as the model shows it).": ["b2"],
+      // The nitrogen's only other group is the dative bond to zinc, which gives a double bond no side.
+      "Click for a double bond.": ["b1", "b3"],
       "Click for a single bond.": ["b4", "b5", "b6", "b7"]
     });
     const chloride = await said(zincChlorideWithPyridines());
