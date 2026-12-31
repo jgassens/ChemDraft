@@ -1113,7 +1113,7 @@ import {
   quatToViewMatrix,
   type Quaternion
 } from "./interaction/rotation3d";
-import { bondDepthWeights, drawingFittedViewQuaternion, projectSpin, orientedOverlayScale, overlayScale, spinJoinedBondFragments, spinOverlayRotateBox, type ScreenPlacement } from "./interaction/spinOverlay";
+import { bondDepthWeights, drawingFittedViewQuaternion, projectSpin, orientedOverlayScale, overlayScale, spinDrawingStyle, spinJoinedBondFragments, spinOverlayRotateBox, type ScreenPlacement } from "./interaction/spinOverlay";
 import { applySpinFragmentArrangement, computeSpinFragmentArrangement, spinBondPairs, type SpinFragmentArrangement } from "./interaction/spinFragmentPlacement";
 import { getConformerWorkerClient } from "./conformerClient";
 import { buildSpin3dFlattenStereoOptions } from "./spin3dFlattenStereoPolicy";
@@ -27586,7 +27586,7 @@ export function MainWindow({
                   const spinObject = activePage.objects.find((object) => object.id === activeSpin3dState.objectId);
                   // The overlay renders with the molecule's OWN drawing style so the
                   // spinning structure is visually the same structure as the drawing.
-                  const spinStyle = nativeDrawingStyleFromObjectStyle(
+                  const spinStyle = spinDrawingStyle(
                     spinObject?.type === "molecule" ? spinObject.style : {}
                   );
                   return (

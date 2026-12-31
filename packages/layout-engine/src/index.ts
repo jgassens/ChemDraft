@@ -5824,7 +5824,8 @@ class MoleculeInkObstacles {
     if (this.labelPlacements.has(atomId)) return this.labelPlacements.get(atomId);
     const atom = this.atomById.get(atomId);
     const placement = atom && atomDisplayLabelPlacement(atom, this.object.bonds,
-      nativeMoleculeAtomLabelStyle(this.object, atomId, this.style), this.object.atoms, this.bondOrderResolution());
+      nativeMoleculeAtomLabelStyle(this.object, atomId, this.style), this.object.atoms, this.bondOrderResolution(),
+      true, undefined, { molecule: this.object });
     this.labelPlacements.set(atomId, placement);
     return placement;
   }
@@ -9668,7 +9669,7 @@ function atomLabelSetBondClearancePx(object: MoleculeObject, atomId: string): nu
  * Arial or Helvetica: a bond runs on toward its letters, which lie over it (`labelEndpointClearance`,
  * `options.centredUnread`). Not in bold or italic or another typeface: the letter shapes read here do not fit them.
  */
-function isCentredUnreadLabel(
+export function isCentredUnreadLabel(
   atom: MoleculeAtom,
   object: MoleculeObject,
   labelStyle: NativeDrawingStyle,
@@ -10751,7 +10752,7 @@ export function bandReachIntoEllipse(
 }
 
 export function atomLabelAnchorOffset(
-  atom: MoleculeAtom,
+  atom: Pick<MoleculeAtom, "id" | "labelOffset">,
   label: string,
   drawingStyle: NativeDrawingStyle = DefaultNativeDrawingStyle,
   layout = atomLabelLayout(label, drawingStyle)
@@ -10829,16 +10830,30 @@ export function planMoleculeAtomLabels(
   /** Plan only these atoms' labels; omitted, every atom's. */
   atomIds?: ReadonlySet<string>,
   /** The molecule's drawing style, where the caller has it already. */
-  drawingStyle: NativeDrawingStyle = nativeDrawingStyleFromObjectStyle(object.style)
+  drawingStyle: NativeDrawingStyle = nativeDrawingStyleFromObjectStyle(object.style),
+  /** Resolved per-atom styles the caller already holds (Spin 3D); other atoms read the molecule's style maps. */
+  atomLabelStyles?: ReadonlyMap<string, NativeDrawingStyle>
 ): AtomLabelPlan[] {
-  // Derived once per molecule, on the first moved sign: one pass over the bonds, not one per sign.
-  let depthWeights: ReadonlyMap<string, number | undefined> | undefined;
-  const depthWeightOf = (atomId: string) =>
-    (depthWeights ??= moleculeLabelDepthWeights(object, object.atoms.map((candidate) => candidate.id))).get(atomId);
-  // The graph lookups a terminal ammonium's bond strokes read, built on the first one and shared by every
-  // other: not one atom map, bond scan and ring-side pass per label.
-  let strokeGraph: TerminalAmmoniumGraph | undefined;
-  const strokeGraphOf = () => (strokeGraph ??= terminalAmmoniumGraph(object));
+  // Within one plan the molecule cannot change, so an atom's bonds as the hydrogens' rule reads them (`hydrogenSideBonds`)
+  // are worked out once, though its label is read again as a neighbor's foreign ink (`hydrogenSideLabelShapes`).
+  const outer = hydrogenSideBondsInPlan;
+  hydrogenSideBondsInPlan ??= new WeakMap();
+  try {
+    return planMoleculeAtomLabelsOnce(object, resolution, atomIds, drawingStyle, atomLabelStyles);
+  } finally {
+    hydrogenSideBondsInPlan = outer;
+  }
+}
+
+function planMoleculeAtomLabelsOnce(
+  object: MoleculeObject,
+  resolution: NativeBondOrderResolution,
+  atomIds: ReadonlySet<string> | undefined,
+  drawingStyle: NativeDrawingStyle,
+  atomLabelStyles: ReadonlyMap<string, NativeDrawingStyle> | undefined
+): AtomLabelPlan[] {
+  // The bond floor's choice (`HydrogenSideFloor`) is made of these same labels, each planned once.
+  const floor = new HydrogenSideFloor(resolution, drawingStyle, object, atomLabelStyles);
   const { atoms } = object;
   // Each atom's label, planned at most once (null: the atom draws none), by the atom's index.
   const planned: (AtomLabelPlan | null | undefined)[] = new Array(atoms.length);
@@ -10848,8 +10863,9 @@ export function planMoleculeAtomLabels(
   const planAt = (index: number): AtomLabelPlan | undefined => {
     let plan = planned[index];
     if (plan === undefined) {
-      plan = planOneMoleculeAtomLabel(object, atoms[index]!, drawingStyle, resolution, depthWeightOf, strokeGraphOf,
-        (bondDirections) => { signBonds[index] = bondDirections; }) ?? null;
+      const read = floor.label(atoms[index]!);
+      signBonds[index] = read?.bondDirections;
+      plan = read?.plan ?? null;
       planned[index] = plan;
       plannedIndices.push(index);
     }
@@ -10930,10 +10946,10 @@ function planOneMoleculeAtomLabel(
   resolution: NativeBondOrderResolution,
   depthWeightOf: (atomId: string) => number | undefined,
   strokeGraphOf: () => TerminalAmmoniumGraph,
-  /** Receives the bonds a charged label's sign was placed clear of. */
-  onSignBonds?: (bondDirections: readonly AtomLabelBondDirection[]) => void
-): AtomLabelPlan | undefined {
-  const atomLabelStyle = nativeMoleculeAtomLabelStyle(object, atom.id, drawingStyle);
+  floor: HydrogenSideFloorHooks,
+  atomLabelStyles?: ReadonlyMap<string, NativeDrawingStyle>
+): { plan: AtomLabelPlan; bondDirections?: readonly AtomLabelBondDirection[] } | undefined {
+  const atomLabelStyle = atomLabelStyles?.get(atom.id) ?? nativeMoleculeAtomLabelStyle(object, atom.id, drawingStyle);
   const withSignBonds = planAtomLabelWithSignBonds(
     atom,
     object.bonds,
@@ -10941,11 +10957,11 @@ function planOneMoleculeAtomLabel(
     atomLabelStyle.atomLabelColor,
     object.atoms,
     resolution,
-    object
+    object,
+    floor
   );
   if (!withSignBonds) return undefined;
-  const { plan } = withSignBonds;
-  if (withSignBonds.bondDirections) onSignBonds?.(withSignBonds.bondDirections);
+  const { plan, bondDirections } = withSignBonds;
   const clearOf = plan.labelAnchor?.chargeClearOfBond;
   const strokes = clearOf ? terminalAmmoniumBondStrokes(object, atom, drawingStyle, strokeGraphOf()) : undefined;
   // A terminal ammonium's sign clears every stroke its bond draws. `labelAnchor` stays what
@@ -10953,7 +10969,8 @@ function planOneMoleculeAtomLabel(
   const planned = strokes?.length
     ? { ...plan, layout: atomLabelLayout(plan.label, plan.drawingStyle, { ...plan.labelAnchor!, chargeClearOfBond: { ...clearOf!, strokes } }, undefined, undefined, plan.charge) }
     : plan;
-  return withDepthCuedChargeBounds(planned, depthWeightOf);
+  const cued = withDepthCuedChargeBounds(planned, depthWeightOf);
+  return bondDirections ? { plan: cued, bondDirections } : { plan: cued };
 }
 
 /**
@@ -12735,9 +12752,11 @@ function planAtomLabelWithSignBonds(
   resolution?: NativeBondOrderResolution,
   /** In a molecule's plan, the molecule: its bonds' styles and stored clearance, and the other bonds near the
    * label, which the sign also keeps clear of (`AtomLabelBondDirectionOptions.molecule`). */
-  molecule?: MoleculeObject
+  molecule?: MoleculeObject,
+  /** What the bond floor's own planning passes through to `atomDisplayLabelPlacement`; left out, the floor's choice is drawn. */
+  floor?: HydrogenSideFloorHooks
 ): { plan: AtomLabelPlan; bondDirections?: readonly AtomLabelBondDirection[] } | undefined {
-  const placement = atomDisplayLabelPlacement(atom, bonds, drawingStyle, atoms, resolution);
+  const placement = atomDisplayLabelPlacement(atom, bonds, drawingStyle, atoms, resolution, true, undefined, floor);
   if (!placement) {
     return undefined;
   }
@@ -14642,7 +14661,9 @@ export function atomDisplayLabelPlacement(
   foreignInk = true,
   /** Internal: the letters of a label typed as one heavy element with its own hydrogens (`typedHydrideLabel`), which the
    * rest of this function then lays out as the element label with those letters; set only by the call below. */
-  typed?: TypedHydrideLabel
+  typed?: TypedHydrideLabel,
+  /** Internal: what the bond floor (`hydrogenSideFloorPlacement`) is given by its caller (`HydrogenSideFloorHooks`). */
+  floor?: HydrogenSideFloorHooks
 ): AtomDisplayLabelPlacement | undefined {
   // The mark-contributed part of the charge is drawn by the floating charge mark itself, so the
   // label must not repeat it as a superscript — but hydrogen count always follows the FULL
@@ -14662,7 +14683,7 @@ export function atomDisplayLabelPlacement(
     const letters = placement.anchor || atom.labelOffset !== undefined || drawnLabelNeighbors(atom.id, neighbors, bonds, resolution).length < 2
       || drawingStyle.atomLabelAlignment !== "automatic" || drawingStyle.atomLabelPlacement !== "automatic" ? undefined : typedHydrideLabel(atom);
     // The typed letters are the whole label: a stored mass number, which they do not show, takes no part.
-    return letters ? atomDisplayLabelPlacement({ ...atom, isotope: undefined }, bonds, drawingStyle, atoms, resolution, foreignInk, letters) : placement;
+    return letters ? atomDisplayLabelPlacement({ ...atom, isotope: undefined }, bonds, drawingStyle, atoms, resolution, foreignInk, letters, floor) : placement;
   }
   const formalCharge = atom.formalCharge;
   // A literal label (typed with the text tool) means exactly what it says — no auto-drawn
@@ -14676,14 +14697,16 @@ export function atomDisplayLabelPlacement(
   // datively stated with 3 reads "CH3", exactly like the typed labels. A hydrogen atom carries no
   // hydrogen of its own (`atomDerivedHydrogenCount`): a lone H, D or T is one atom, a radical (owner
   // decision 2026-11-23), and reads "H", "D" or "T"; its radical is drawn as a radical dot.
-  const incidentBonds = resolution.bondsByAtom.get(atom.id) ?? [];
+  // Read once: a label plan reads them for every atom of a molecule.
+  const atomId = atom.id, isotope = atom.isotope;
+  const incidentBonds = resolution.bondsByAtom.get(atomId) ?? [];
   const drawnHydrogens = atomDrawnHydrogenCount(atom, bonds, atoms, resolution);
   const implicitHydrogens = typed ? typed.hydrogens : drawingStyle.atomLabelHideImplicitHydrogens || atom.labelLiteral === true
     ? ""
     : implicitHydrogenLabel(drawnHydrogens ?? 0);
 
-  if (element === "C" && formalCharge === 0 && atom.isotope === undefined) {
-    const terminalCarbon = atoms.length > 0 && heavyAtomNeighborCount(atom.id, resolution) === 1;
+  if (element === "C" && formalCharge === 0 && isotope === undefined) {
+    const terminalCarbon = atoms.length > 0 && heavyAtomNeighborCount(atomId, resolution) === 1;
     // "Naked" means no bond at all, not zero covalent valence: a dashed (dative) bond
     // contributes no valence, so testing valenceUsed here labeled the carbon at the end of
     // every dashed bond as CH4 instead of drawing a plain stick.
@@ -14703,23 +14726,24 @@ export function atomDisplayLabelPlacement(
     }
   }
 
+  const labelOffset = atom.labelOffset;
   // HO, H2N, H3C, not OH, NH2, CH3, when the bond comes from the right: chem-core's side test, the
   // same one that records a cyano label's bond side, so the drawing and the chemistry agree on "right".
   // A hydrogen bond is drawn there too, so the hydrogens are written clear of it as of any drawn bond.
-  const chemicalNeighbors = heavyAtomNeighbors(atom.id, resolution);
-  const sideNeighbors = implicitHydrogens === "" ? [] : drawnLabelNeighbors(atom.id, chemicalNeighbors, bonds, resolution);
+  const chemicalNeighbors = heavyAtomNeighbors(atomId, resolution);
+  const sideNeighbors = implicitHydrogens === "" ? [] : drawnLabelNeighbors(atomId, chemicalNeighbors, bonds, resolution);
   const partners = sideNeighbors.length > chemicalNeighbors.length ? sideNeighbors.filter((neighbor) => !chemicalNeighbors.includes(neighbor)) : [];
   // At a file's text position (`labelOffset`) an H moves only where it also gets a click area (`atomLabelHydrogensHitBoxes`): on
   // a label with no mass number and an ordinary bond, its letter on its atom. Any other keeps the file's text, order and place.
-  const hydrogensMayMove = atom.labelOffset === undefined
-    || atom.isotope === undefined && chemicalNeighbors.length > 0 && atomPointInElementInk(atom, symbol, drawingStyle);
+  const hydrogensMayMove = labelOffset === undefined
+    || isotope === undefined && chemicalNeighbors.length > 0 && atomPointInElementInk(atom, symbol, drawingStyle);
   // A water or an ammonium, with no bonded heavy atom, gives its hydrogens to an acceptor as an N-H does: the H turns to it
   // (`hydrogenBondSideAnchor`), not away from it as from a bond. Where it has none to give to, it keeps the layout it had.
   const donatesToAcceptor = hydrogensMayMove && chemicalNeighbors.length === 0 && partners.length > 0 && hydrogenCountElement(atom) !== "H"
     && drawingStyle.atomLabelAlignment === "automatic" && drawingStyle.atomLabelPlacement === "automatic"
     && partners.some((partner) => !hydrogenBondEndGives(partner, drawingStyle, atoms, resolution));
   const bondedFromRight =
-    atom.isotope === undefined &&
+    isotope === undefined &&
     implicitHydrogens !== "" &&
     hydrogenCountElement(atom) !== "H" &&
     sideNeighbors.length === 1 &&
@@ -14728,23 +14752,41 @@ export function atomDisplayLabelPlacement(
   // A label drawn at a file's text position (`labelOffset`, CDXML import: where the file draws the atom's own
   // symbol) puts that symbol on its origin, so "NH" or "OH" draws its N or O where the file does rather than
   // centring the whole run there. Display only; every other label keeps its centred layout.
-  const symbolOnOrigin = atom.labelOffset !== undefined && !hydrogenBeforeElement && atom.isotope === undefined && implicitHydrogens !== "";
+  const symbolOnOrigin = labelOffset !== undefined && !hydrogenBeforeElement && isotope === undefined && implicitHydrogens !== "";
   const originAnchor = symbolOnOrigin ? { side: "start" as const, length: symbol.length } : undefined;
   // Among two or more bonds, the hydrogens go where no bond ends at them. A hydrogen bond from an atom that has an
   // ordinary bond too is read by its own rule (`hydrogenBondSideAnchor`): the H points to the atom it is bonded to.
   const foreignAtoms = foreignInk ? atoms : undefined;
   const sign = typed ? typed.charge : chargeLabelSuffix(labelCharge);
-  const anchor: AtomLabelAnchor | undefined = !hydrogensMayMove ? originAnchor : partners.length > 0 && (chemicalNeighbors.length > 0 || donatesToAcceptor)
+  const sideAnchor: AtomLabelAnchor | undefined = !hydrogensMayMove ? originAnchor : partners.length > 0 && (chemicalNeighbors.length > 0 || donatesToAcceptor)
     ? hydrogenBondSideAnchor(atom, symbol, implicitHydrogens, chemicalNeighbors, partners, originAnchor, drawingStyle, atoms, resolution, foreignAtoms, sign)
     : sideNeighbors.length > 1
       ? hydrogenSideAnchor(atom, symbol, implicitHydrogens, sideNeighbors, originAnchor, drawingStyle, resolution, foreignAtoms, undefined, sign)
       : originAnchor;
+  const sideLabel = hydrogenBeforeElement
+    ? `${implicitHydrogens}${symbol}${sign}`
+    : `${isotope ?? ""}${symbol}${implicitHydrogens}${sign}`;
+  // The bond floor (`HydrogenSideFloor`) places only what this module already reads as one element with its hydrogens: an
+  // element atom, or a label typed as one heavy element with its own hydrogens ("NH", "NH2+": `typed`, drawn as the element
+  // label with the same letters), not a group, a D or T, or an H; under automatic alignment and placement, at no file's text
+  // position, with a bond that is not a hydrogen bond (one to a drawn H atom is such a bond) and with no hydrogen bond to a
+  // partner. It is not read for a label read as another atom's ink (`foreignInk` false), which is how it reads the far end
+  // of each bond in turn. Nor for an atom whose charge or radical a separate mark draws (`markCharge`, `markRadicals`): the
+  // mark was placed beside the letters the rules before the floor draw, and this plan cannot see where it is, so letters
+  // moved by the floor could land on it, and a mark gives way to a letter (owner, 2026-12-23): it would jump, in a tilt's
+  // preview as on a commit, rather than ride with its atom.
+  const floorRead = foreignInk && (element !== undefined && element !== "H" || typed !== undefined) && implicitHydrogens !== ""
+    && labelOffset === undefined && partners.length === 0 && !atom.markCharge && !atom.markRadicals
+    && drawingStyle.atomLabelAlignment === "automatic" && drawingStyle.atomLabelPlacement === "automatic"
+    && incidentBonds.some((bond) => bond.order !== "hydrogen" && bond.fromAtomId !== bond.toAtomId);
+  const { label: drawnLabel, anchor } = floorRead
+    ? hydrogenSideFloorPlacement({ atom, symbol, hydrogens: implicitHydrogens, sign, sideNeighbors,
+      drawn: { label: sideLabel, anchor: sideAnchor } }, drawingStyle, resolution, floor)
+    : { label: sideLabel, anchor: sideAnchor };
   const hydrogensMoved = anchor ? typed !== undefined && !anchor.hydrogens
     : typed ? !atom.element.trim().startsWith(symbol) : bondedFromRight && donatesToAcceptor;
   return {
-    label: hydrogenBeforeElement
-      ? `${implicitHydrogens}${symbol}${sign}`
-      : `${atom.isotope ?? ""}${symbol}${implicitHydrogens}${sign}`,
+    label: drawnLabel,
     ...(labelCharge !== 0 ? { charge: sign } : {}),
     ...(anchor ? { anchor } : {}),
     ...(hydrogensMoved ? { hydrogensMoved } : {})
@@ -15314,10 +15356,11 @@ function hydrogenBondEndGives(
  * The places an element's implicit hydrogens may take besides the label as it is drawn otherwise: after the element, before
  * it (not with a mass number), and on a line of their own below or above it.
  */
-function hydrogenSidePlaces(atom: MoleculeAtom, symbol: string) {
+function hydrogenSidePlaces(atom: Pick<MoleculeAtom, "isotope">, symbol: string) {
   // The mass number of an isotope's label stands before the element on its atom, which its anchor says.
-  const after: AtomLabelAnchor = { side: "start", length: symbol.length, ...(atom.isotope === undefined ? {} : { massNumber: true as const }) };
-  const before: AtomLabelAnchor | undefined = atom.isotope === undefined ? { side: "start", length: symbol.length, hydrogens: "left" } : undefined;
+  const plain = atom.isotope === undefined;
+  const after: AtomLabelAnchor = { side: "start", length: symbol.length, ...(plain ? {} : { massNumber: true as const }) };
+  const before: AtomLabelAnchor | undefined = plain ? { side: "start", length: symbol.length, hydrogens: "left" } : undefined;
   const below: AtomLabelAnchor = { side: "start", length: symbol.length, hydrogens: "below" };
   const above: AtomLabelAnchor = { side: "start", length: symbol.length, hydrogens: "above" };
   return { after, before, below, above };
@@ -15329,9 +15372,1039 @@ function hydrogenSidePlaceExists(places: readonly (AtomLabelAnchor | undefined)[
 }
 
 /**
+ * One bond of an atom whose label the bond floor places (`HydrogenSideFloor`): how much of its primary line stays visible
+ * past both its labels' glyph ink (`visiblePx`, document units), and the least it must keep (`floorPx`:
+ * `atomLabelBondMinimumDrawnLength`, the greater of 3 pt and a fifth of the bond, never more than the bond).
+ */
+export interface HydrogenSideFloorBond {
+  bondId: string;
+  visiblePx: number;
+  floorPx: number;
+}
+
+/**
+ * An element label with hydrogens left with a bond below its floor in the molecule's plan: no place for it, alone or together
+ * with a neighbor's, keeps every bond, so it is drawn where the rules before the floor put it, and is listed here
+ * (`hydrogenSideFloorUnkeptCases`), with its bonds as the plan draws them.
+ */
+export interface HydrogenSideFloorUnkept {
+  atomId: string;
+  label: string;
+  bonds: readonly HydrogenSideFloorBond[];
+}
+
+/** A label's text and the anchor it is laid out by, one of the places the bond floor reads. */
+interface HydrogenSideFloorCandidate {
+  label: string;
+  anchor: AtomLabelAnchor | undefined;
+}
+
+/** A label the floor may move, as `atomDisplayLabelPlacement` reads it: the parts of its text, and `drawn`, where the rules
+ * before the floor put it. */
+interface HydrogenSideFloorLabel {
+  atom: MoleculeAtom;
+  symbol: string;
+  hydrogens: string;
+  /** The text of the label's sign ("+", "2-"), "" where it has none. */
+  sign: string;
+  sideNeighbors: readonly MoleculeAtom[];
+  drawn: HydrogenSideFloorCandidate;
+}
+
+/** What a caller of `atomDisplayLabelPlacement` gives the bond floor. */
+interface HydrogenSideFloorHooks {
+  /** The molecule the atom is drawn in, where the caller has it: its per-atom and per-bond styles decide the choice. */
+  molecule?: MoleculeObject;
+  /** Set by the floor's own planning alone (`HydrogenSideFloor`): it is told of the label and takes no choice from it. */
+  onFloorLabel?: (label: HydrogenSideFloorLabel) => void;
+  /** With `onFloorLabel`: the place to lay the label out at instead. */
+  place?: HydrogenSideFloorCandidate;
+}
+
+/** A label as the molecule's plan draws it before the neighbor pass, with the bonds its sign keeps clear of, and, where the
+ * floor may move it, what it may move. */
+interface HydrogenSideFloorRead {
+  plan: AtomLabelPlan;
+  bondDirections?: readonly AtomLabelBondDirection[];
+  floorLabel?: HydrogenSideFloorLabel;
+}
+
+/** Atom ids by the place each is moved to (`HYDROGEN_SIDE_PLACE_NAMES`' index). */
+type HydrogenSideFloorMoves = Pick<ReadonlyMap<string, number>, "get">;
+
+/** A label's single move (`HydrogenSideFloor.singleMove`): the place it takes, and that place's rank. */
+interface HydrogenSideFloorSingle {
+  atomId: string;
+  chosen: number;
+  rank: number;
+}
+
+/** The labels before a move (`HydrogenSideFloor.before`): their plans, and what a moved label printed over in them. */
+interface HydrogenSideFloorBefore {
+  plans: (atomId: string) => AtomLabelPlan | undefined;
+  prints: (atomId: string) => { lines: number; labels: number };
+}
+
+/** A bond's id, ends and order, as `HydrogenSideFloor` reads them once. */
+interface HydrogenSideFloorBondEnds {
+  id: string;
+  from: string;
+  to: string;
+  order: CoreMoleculeBond["order"];
+}
+
+/** A floor label's places (`HYDROGEN_SIDE_PLACE_NAMES`): the anchor of each, and the text and anchor laid out there. */
+interface HydrogenSideFloorPlaces {
+  anchors: (AtomLabelAnchor | undefined)[];
+  candidates: HydrogenSideFloorCandidate[];
+}
+
+/** The key `HydrogenSideFloor.readBond` keeps a bond's reading under for an end that draws no label. */
+const NO_FLOOR_PLAN = {};
+
+/** How far from an atom moved by the floor the labels are read whose signs its move can shift, in em of the label font:
+ * twice the radius a sign reads other labels within (`neighbourLabelReadRadius`). */
+const HYDROGEN_SIDE_FLOOR_SIGN_REACH_EM = 6;
+/** The most bonds near an atom among which the floor reads its label and its neighbors (`HydrogenSideFloor.crowded`,
+ * `atomsNear`). */
+const HYDROGEN_SIDE_FLOOR_CROWD = 96;
+
+/**
+ * The bond floor (P1 of 1.2.7: a readable bond never disappears under its own labels), for one molecule's labels.
+ *
+ * Every place is judged by what the molecule's plan would draw: each label planned as the page plans it (`plan.layout` at the
+ * atom's own resolved style, the sign placed against the letters read, the neighbor pass moving signs off other labels'
+ * ink), and each bond cut by the function that draws it (`bondLineSegments`) at the bond's own resolved style and ring side,
+ * less the glyph ink of both labels. A bond keeps its floor where that leaves at least `atomLabelBondMinimumDrawnLength`.
+ *
+ * - A label none of whose bonds is below its floor is never moved.
+ * - A bond below its floor is first mended by moving the label at one of its ends; where neither alone does it and both may
+ *   move, the two are placed together. A move is taken only where every bond of each label moved keeps its floor, no other
+ *   bond that kept its floor loses it, and the moved letters and sign print over no more of the rest than before.
+ * - A label of which nothing can be moved so stays exactly as the rules before put it, and its bond stays below; so does
+ *   one in a heap of bonds (`crowded`), which has no readable place.
+ *
+ * Display only: the text changes at most from "H2N" to "NH2" (the same atoms, hydrogens and charge); no count moves.
+ */
+class HydrogenSideFloor {
+  private readonly reads = new Map<string, HydrogenSideFloorRead | null>();
+  private readonly placed = new Map<string, HydrogenSideFloorRead>();
+  private readonly moves = new Map<string, number>();
+  private readonly solved = new Set<string>();
+  private readonly failures = new Map<string, CoreMoleculeBond[]>();
+  // Memos of what one floor reads again and again; each holds a value of this molecule's fixed atoms, bonds and reads.
+  private readonly ownBondsOf = new Map<string, readonly CoreMoleculeBond[]>();
+  private readonly floors = new Map<string, number>();
+  private readonly bondStyles = new Map<string, NativeDrawingStyle>();
+  private readonly ranks = new Map<string, number>();
+  private readonly lettersAt = new Map<string, LayoutBounds[]>();
+  private readonly near = new Map<string, readonly string[]>();
+  private readonly locals = new Map<string, readonly string[]>();
+  private readonly bondReads = new WeakMap<AtomLabelPlan | typeof NO_FLOOR_PLAN, WeakMap<AtomLabelPlan | typeof NO_FLOOR_PLAN,
+    Map<string, HydrogenSideFloorBond>>>();
+  // Each bond's id, ends and order, and each atom's point, read from the molecule once: the floor goes back to them for
+  // every place it tries, and reads the molecule no more than once for each.
+  private readonly bondEnds = new WeakMap<CoreMoleculeBond, HydrogenSideFloorBondEnds>();
+  private readonly points = new Map<string, LayoutPoint>();
+  private readonly sites = new Map<string, Pick<MoleculeAtom, "id" | "labelOffset">>();
+  private readonly drawnBonds = new WeakMap<CoreMoleculeBond, CoreMoleculeBond>();
+  private readonly placesByLabel = new WeakMap<HydrogenSideFloorLabel, HydrogenSideFloorPlaces>();
+  private readonly sideReads = new Map<string, { measure: ReturnType<typeof hydrogenSideMeasure>; bonds: HydrogenSideBond[] }>();
+  private graph?: {
+    molecule: MoleculeObject;
+    atomIndex: ReadonlyMap<string, number>;
+    bondsByAtom: ReadonlyMap<string, readonly CoreMoleculeBond[]>;
+  };
+  private ringSides?: ReadonlyMap<string, DoubleBondSide>;
+  private depthWeights?: ReadonlyMap<string, number | undefined>;
+  private strokeGraph?: TerminalAmmoniumGraph;
+  private signs?: boolean;
+
+  constructor(
+    private readonly resolution: NativeBondOrderResolution,
+    private readonly drawingStyle: NativeDrawingStyle,
+    private readonly molecule?: MoleculeObject,
+    private readonly atomLabelStyles?: ReadonlyMap<string, NativeDrawingStyle>
+  ) {}
+
+  /** The bond's id, ends and order, as read the first time. */
+  private ends(bond: CoreMoleculeBond): HydrogenSideFloorBondEnds {
+    let ends = this.bondEnds.get(bond);
+    if (!ends) {
+      ends = { id: bond.id, from: bond.fromAtomId, to: bond.toAtomId, order: bond.order };
+      this.bondEnds.set(bond, ends);
+    }
+    return ends;
+  }
+
+  /** The atom at the other end of the bond from `atomId`. */
+  private other(bond: CoreMoleculeBond, atomId: string): string {
+    const { from, to } = this.ends(bond);
+    return from === atomId ? to : from;
+  }
+
+  /** What `atomLabelAnchorOffset` reads of the resolution's atom of this id, as read the first time. */
+  private site(atomId: string): Pick<MoleculeAtom, "id" | "labelOffset"> {
+    let site = this.sites.get(atomId);
+    if (!site) {
+      // A label the floor reads has no file's text position (`atomDisplayLabelPlacement`): nothing to read.
+      const labelOffset = this.read(atomId)?.floorLabel ? undefined : this.resolution.atomById.get(atomId)!.labelOffset;
+      site = labelOffset ? { id: atomId, labelOffset } : { id: atomId };
+      this.sites.set(atomId, site);
+    }
+    return site;
+  }
+
+  /** Where the resolution's atom of this id stands, as read the first time. */
+  private point(atomId: string): LayoutPoint {
+    let point = this.points.get(atomId);
+    if (!point) {
+      // The points the hydrogens' rule took of this resolution's atoms (`hydrogenSideField`), where it has: the same atoms,
+      // read once for the molecule. Never built here, which would choose the cell of its grid.
+      const taken = hydrogenSideFields.get(this.resolution)?.points.get(atomId);
+      if (taken) {
+        point = taken;
+      } else {
+        const atom = this.resolution.atomById.get(atomId)!;
+        point = { x: atom.x, y: atom.y };
+      }
+      this.points.set(atomId, point);
+    }
+    return point;
+  }
+
+  /** The atom's label as the molecule's plan draws it (before the neighbor pass), at the place the floor gives it. */
+  label(atom: MoleculeAtom): HydrogenSideFloorRead | undefined {
+    const atomId = atom.id;
+    // An atom whose id a later atom shares is not the one the lookups hold: it is planned as itself, and stays.
+    if (this.resolution.atomById.get(atomId) !== atom) return this.plan(atom);
+    const read = this.read(atomId);
+    if (!read?.floorLabel) return read;
+    this.solve(atomId);
+    const index = this.moves.get(atomId);
+    return index === undefined ? read : this.at(atomId, index);
+  }
+
+  /** Where the floor puts the label `drawn` of the atom; `drawn` itself where it stays. */
+  placement(atomId: string, drawn: HydrogenSideFloorCandidate): HydrogenSideFloorCandidate {
+    const label = this.read(atomId)?.floorLabel;
+    // A caller's atom that is not the one this molecule holds (another charge, say) keeps what it was given.
+    if (!label || !sameHydrogenSideCandidate(label.drawn, drawn)) return drawn;
+    this.solve(atomId);
+    const index = this.moves.get(atomId);
+    return index === undefined ? drawn : this.candidate(label, index);
+  }
+
+  /** The bonds of the atom as `plans` draws them. */
+  bondsOf(atomId: string, plans: (atomId: string) => AtomLabelPlan | undefined): HydrogenSideFloorBond[] {
+    return this.ownBonds(atomId).map((bond) => this.readBond(bond, plans));
+  }
+
+  /** Whether the floor reads the atom's label (`HydrogenSideFloorLabel`). */
+  readsLabel(atomId: string): boolean {
+    return this.read(atomId)?.floorLabel !== undefined;
+  }
+
+  /** The atom's bonds with its label at each place the label has, every other label where the plan draws it. */
+  placeReadings(atomId: string): (readonly HydrogenSideFloorBond[] | undefined)[] | undefined {
+    const label = this.read(atomId)?.floorLabel;
+    if (!label) return undefined;
+    this.solve(atomId);
+    for (const bond of this.ownBonds(atomId)) this.solve(this.other(bond, atomId));
+    return HYDROGEN_SIDE_PLACE_NAMES.map((_, index) => {
+      if (!this.placeAnchors(label)[index] && index !== 0) return undefined;
+      const plans = this.finalPlans({ get: (id) => id === atomId ? index : this.moves.get(id) }, [atomId]);
+      return this.bondsOf(atomId, plans);
+    });
+  }
+
+  private context() {
+    if (this.graph) return this.graph;
+    const { resolution } = this;
+    // Without the molecule, its atoms and bonds as the resolution holds them: an aromatic bond the resolution turned to its
+    // Kekulé order is aromatic again, as it is drawn (one line).
+    const molecule = this.molecule ?? {
+      id: "", type: "molecule", x: 0, y: 0, width: 0, height: 0, rotation: 0, style: {}, structureFormat: "smiles", structure: "",
+      superatoms: [], rGroups: [], atoms: [...resolution.atomById.values()],
+      bonds: resolution.bonds.map((bond) => resolution.kekuleOrders.has(bond.id) ? { ...bond, order: "aromatic" as const } : bond)
+    } as unknown as MoleculeObject;
+    const bondsByAtom = new Map<string, CoreMoleculeBond[]>();
+    for (const bond of molecule.bonds) {
+      const { from, to } = this.ends(bond);
+      if (from === to || !this.resolution.atomById.has(from) || !this.resolution.atomById.has(to)) continue;
+      for (const id of [from, to]) {
+        const own = bondsByAtom.get(id);
+        if (own) own.push(bond);
+        else bondsByAtom.set(id, [bond]);
+      }
+    }
+    return this.graph = { molecule, bondsByAtom, atomIndex: new Map(molecule.atoms.map((atom, index) => [atom.id, index])) };
+  }
+
+  private labelStyle(atomId: string): NativeDrawingStyle {
+    return this.atomLabelStyles?.get(atomId)
+      ?? (this.molecule ? nativeMoleculeAtomLabelStyle(this.molecule, atomId, this.drawingStyle) : this.drawingStyle);
+  }
+
+  /** The label planned as the page plans it, at `place` where given. */
+  private plan(atom: MoleculeAtom, place?: HydrogenSideFloorCandidate): HydrogenSideFloorRead | undefined {
+    let floorLabel: HydrogenSideFloorLabel | undefined;
+    const hooks: HydrogenSideFloorHooks = { onFloorLabel: (label) => { floorLabel = label; }, ...(place ? { place } : {}) };
+    const { molecule, resolution } = this;
+    const planned = molecule
+      ? planOneMoleculeAtomLabel(molecule, atom, this.drawingStyle, resolution,
+        (atomId) => (this.depthWeights ??= moleculeLabelDepthWeights(molecule, molecule.atoms.map((each) => each.id))).get(atomId),
+        () => this.strokeGraph ??= terminalAmmoniumGraph(molecule), hooks, this.atomLabelStyles)
+      : planAtomLabelWithSignBonds(atom, this.context().molecule.bonds, this.drawingStyle, this.drawingStyle.atomLabelColor,
+        this.context().molecule.atoms, resolution, undefined, hooks);
+    return planned && (floorLabel ? { ...planned, floorLabel } : planned);
+  }
+
+  private read(atomId: string): HydrogenSideFloorRead | undefined {
+    let read = this.reads.get(atomId);
+    if (read === undefined) {
+      const atom = this.resolution.atomById.get(atomId);
+      read = (atom && this.plan(atom)) ?? null;
+      this.reads.set(atomId, read);
+    }
+    return read ?? undefined;
+  }
+
+  /** The label at place `index`; place 0 is the label centered, which may be where it is drawn. */
+  private at(atomId: string, index: number): HydrogenSideFloorRead {
+    const key = `${index}\u0001${atomId}`;
+    let read = this.placed.get(key);
+    if (!read) {
+      const { floorLabel } = this.read(atomId)!;
+      read = this.plan(this.resolution.atomById.get(atomId)!, this.candidate(floorLabel!, index))!;
+      this.placed.set(key, read);
+    }
+    return read;
+  }
+
+  /** The places of `HYDROGEN_SIDE_PLACE_NAMES`: centered (no anchor), right, left, below, above; "left" is missing with a
+   * mass number. */
+  private placeAnchors(label: HydrogenSideFloorLabel): (AtomLabelAnchor | undefined)[] {
+    return this.placesFor(label).anchors;
+  }
+
+  private candidate(label: HydrogenSideFloorLabel, index: number): HydrogenSideFloorCandidate {
+    return this.placesFor(label).candidates[index]!;
+  }
+
+  /** A floor label's places and candidates, worked out once (the floor reads one `HydrogenSideFloorLabel` per atom). */
+  private placesFor(label: HydrogenSideFloorLabel): HydrogenSideFloorPlaces {
+    // Every caller passes the one label `read` holds for its atom.
+    let places = this.placesByLabel.get(label);
+    if (!places) {
+      const isotope = label.atom.isotope;
+      const { after, before, below, above } = hydrogenSidePlaces({ isotope }, label.symbol);
+      const anchors = [undefined, after, before, below, above];
+      const text = `${isotope ?? ""}${label.symbol}${label.hydrogens}${label.sign}`;
+      places = { anchors, candidates: anchors.map((anchor) => ({ label: text, anchor })) };
+      this.placesByLabel.set(label, places);
+    }
+    return places;
+  }
+
+  private ownBonds(atomId: string): readonly CoreMoleculeBond[] {
+    let own = this.ownBondsOf.get(atomId);
+    if (!own) {
+      const atom = this.point(atomId);
+      own = (this.context().bondsByAtom.get(atomId) ?? []).filter((bond) => {
+        const otherId = this.other(bond, atomId);
+        if (this.ends(bond).order === "hydrogen" || !this.resolution.atomById.has(otherId)) return false;
+        const other = this.point(otherId);
+        return Math.hypot(other.x - atom.x, other.y - atom.y) > 0;
+      });
+      this.ownBondsOf.set(atomId, own);
+    }
+    return own;
+  }
+
+  private floorOf(bond: CoreMoleculeBond): number {
+    const ends = this.ends(bond);
+    let floor = this.floors.get(ends.id);
+    if (floor === undefined) {
+      const from = this.point(ends.from), to = this.point(ends.to);
+      floor = atomLabelBondMinimumDrawnLength(Math.hypot(to.x - from.x, to.y - from.y));
+      this.floors.set(ends.id, floor);
+    }
+    return floor;
+  }
+
+  private bondStyle(bond: CoreMoleculeBond): NativeDrawingStyle {
+    const { id } = this.ends(bond);
+    let style = this.bondStyles.get(id);
+    if (!style) {
+      style = this.molecule ? nativeMoleculeBondDrawingStyle(this.molecule, id, this.drawingStyle) : this.drawingStyle;
+      this.bondStyles.set(id, style);
+    }
+    return style;
+  }
+
+  private segments(bond: CoreMoleculeBond, plans: (atomId: string) => AtomLabelPlan | undefined): PageMoleculeBondSegmentGroup {
+    const { molecule } = this.context();
+    const ends = this.ends(bond);
+    const from = this.resolution.atomById.get(ends.from)!, to = this.resolution.atomById.get(ends.to)!;
+    const fromPlan = plans(ends.from), toPlan = plans(ends.to);
+    const style = this.bondStyle(bond);
+    // The ring's side is read by a double bond, and by a bold line for the side it is bold on (`bondLinesAtClearance`);
+    // any other bond draws the same without it, so the molecule's rings are found only for those two.
+    const side = ends.order === "double" || nativeBondDisplayStyle(this.drawnBond(bond)) === "bold"
+      ? (this.ringSides ??= ringInteriorBondSides(molecule)).get(ends.id) : undefined;
+    const uncued = this.drawnBond(bond);
+    return {
+      bond: uncued,
+      drawingStyle: style,
+      segments: bondLineSegments(from, to, molecule, uncued, style, fromPlan?.label, toPlan?.label, fromPlan?.drawingStyle,
+        toPlan?.drawingStyle, side, fromPlan?.layout, toPlan?.layout)
+        .map((segment, index) => ({ ...segment, bond: uncued, key: `${ends.id}-${index}` }))
+    };
+  }
+
+  /**
+   * The bond as the floor draws it: a copy read once, which the drawing (`bondLineSegments`, which knows a bond by its id
+   * and fields, never by the object) reads at every place tried. Release bakes a depth weight onto the bond; live Spin
+   * plans before that. Both judge the plain line, so release cannot undo the place the overlay chose merely by adding its
+   * paint cue.
+   */
+  private drawnBond(bond: CoreMoleculeBond): CoreMoleculeBond {
+    let drawn = this.drawnBonds.get(bond);
+    if (!drawn) {
+      const copy = { ...bond };
+      drawn = copy.display?.depthWeight === undefined ? copy : { ...copy, display: { ...copy.display, depthWeight: undefined } };
+      this.drawnBonds.set(bond, drawn);
+    }
+    return drawn;
+  }
+
+  /** How much of a bond stays visible as `plans` draws it, past both its labels' glyph ink. */
+  private readBond(bond: CoreMoleculeBond, plans: (atomId: string) => AtomLabelPlan | undefined): HydrogenSideFloorBond {
+    // A bond read with the same two plan objects reads the same, unless it was joined to other bonds (below): those are
+    // read through `plans` too, and are not in the key.
+    const ends = this.ends(bond);
+    const fromKey = plans(ends.from) ?? NO_FLOOR_PLAN, toKey = plans(ends.to) ?? NO_FLOOR_PLAN;
+    let byTo = this.bondReads.get(fromKey);
+    if (!byTo) this.bondReads.set(fromKey, byTo = new WeakMap());
+    let byBond = byTo.get(toKey);
+    if (!byBond) byTo.set(toKey, byBond = new Map());
+    const known = byBond.get(ends.id);
+    if (known) return known;
+    const group = this.segments(bond, plans);
+    const unlabelled = [ends.from, ends.to].filter((id) => !plans(id));
+    let joined = false;
+    // A centered double bond is also joined to the bonds at its unlabelled end, as the page draws it.
+    if (unlabelled.length && group.segments.some((segment) => segment.doubleBondSide === "center")) {
+      joined = true;
+      const { bondsByAtom } = this.context();
+      const near = new Set(unlabelled.flatMap((id) => bondsByAtom.get(id) ?? []));
+      near.delete(bond);
+      joinCenteredDoubleBondSegments([group, ...[...near].map((each) => this.segments(each, plans))],
+        new Set([bond, ...near].flatMap((each) => [this.ends(each).from, this.ends(each).to]).filter((id) => plans(id))));
+    }
+    const ink = this.inkOf(bond, plans);
+    const visiblePx = group.segments.filter((segment) => segment.segment === "primary")
+      .reduce((sum, segment) => sum + lineVisibleOutside(segment, ink), 0);
+    const read = { bondId: ends.id, visiblePx, floorPx: this.floorOf(bond) };
+    if (!joined) byBond.set(ends.id, read);
+    return read;
+  }
+
+  /** Both labels' glyph ink at the bond's ends, as `plans` draws them. */
+  private inkOf(bond: CoreMoleculeBond, plans: (atomId: string) => AtomLabelPlan | undefined): LayoutBounds[] {
+    const { from, to } = this.ends(bond);
+    return [from, to].flatMap((id) => {
+      const plan = plans(id);
+      return plan ? hydrogenSideFloorInk(plan) : [];
+    });
+  }
+
+  private kept(bond: CoreMoleculeBond, plans: (atomId: string) => AtomLabelPlan | undefined): boolean {
+    if (this.belowByAxis(bond, plans)) return false;
+    const { visiblePx, floorPx } = this.readBond(bond, plans);
+    return visiblePx + 1e-7 >= floorPx;
+  }
+
+  /**
+   * Whether a bond is below its floor by its line from atom to atom alone, less both labels' glyph ink, without drawing it:
+   * then it is below as drawn (`readBond`). A bond of any order but double draws its primary line on that line, from one
+   * end's clearance to the other's (`bondLinesAtClearance`), and a clearance is never less than none, so what of it shows
+   * past the same ink is no longer. A double bond's primary line may lie beside it (centered), and is always read whole.
+   * The margin (1e-6, against the floor's 1e-7) leaves a bond at its floor to the reading itself.
+   */
+  private belowByAxis(bond: CoreMoleculeBond, plans: (atomId: string) => AtomLabelPlan | undefined): boolean {
+    const ends = this.ends(bond);
+    if (ends.order === "double") return false;
+    const ink = this.inkOf(bond, plans);
+    if (!ink.length) return false;
+    const from = this.point(ends.from), to = this.point(ends.to);
+    return lineVisibleOutside({ x1: from.x, y1: from.y, x2: to.x, y2: to.y }, ink) + 1e-6 < this.floorOf(bond);
+  }
+
+  /**
+   * The labels as the plan draws them with `moves`, those near `around` passed through the neighbor pass with the rest of
+   * what it reads there (`atomLabelLayoutsClearOfNeighbourLabels`); any other label as it is planned on its own.
+   */
+  private finalPlans(moves: HydrogenSideFloorMoves, around: readonly string[]): (atomId: string) => AtomLabelPlan | undefined {
+    const readOf = (atomId: string) => {
+      const index = moves.get(atomId);
+      return index === undefined ? this.read(atomId) : this.at(atomId, index);
+    };
+    const plain = (atomId: string) => readOf(atomId)?.plan;
+    if (!atomLabelSignRelocationEnabled() || !this.mayDrawSigns()) return plain;
+    const read = this.localAtoms(around).flatMap((atomId) => {
+      const each = readOf(atomId);
+      return each ? [{ atomId, ...each }] : [];
+    });
+    if (!read.some(({ plan }) => movableChargeSignLabel(plan))) return plain;
+    const layouts = atomLabelLayoutsClearOfNeighbourLabels(read.map(({ plan, bondDirections }) => ({
+      anchor: plan.anchor, label: plan.label, drawingStyle: plan.drawingStyle, layout: plan.layout,
+      ...(plan.charge ? { charge: plan.charge } : {}), ...(plan.labelAnchor ? { labelAnchor: plan.labelAnchor } : {}),
+      ...(bondDirections && movableChargeSignLabel(plan) ? { bondDirections } : {})
+    })));
+    const moved = new Map(read.flatMap(({ atomId, plan }, position) =>
+      layouts[position] === plan.layout ? [] : [[atomId, { ...plan, layout: layouts[position]! }] as const]));
+    return (atomId) => moved.get(atomId) ?? plain(atomId);
+  }
+
+  /** The labels as `moves` places them, none passed through the neighbor pass. */
+  private plainPlans(moves: HydrogenSideFloorMoves): (atomId: string) => AtomLabelPlan | undefined {
+    return (atomId) => {
+      const index = moves.get(atomId);
+      return (index === undefined ? this.read(atomId) : this.at(atomId, index))?.plan;
+    };
+  }
+
+  /**
+   * Whether any label of the molecule can draw a charge sign: an atom with a charge, or one whose text has a sign in it
+   * (`splitDrawnAtomLabelCharge` reads only "+" and "-"). Where none can, the neighbor pass moves nothing
+   * (`movableChargeSignLabel`), and `finalPlans` is the labels as they are planned.
+   */
+  private mayDrawSigns(): boolean {
+    // Each atom read once: the molecule's atoms are mostly the resolution's own.
+    const seen = new Set<MoleculeAtom>();
+    const charged = (atom: MoleculeAtom) => {
+      if (seen.has(atom)) return false;
+      seen.add(atom);
+      const formalCharge = atom.formalCharge;
+      return formalCharge !== 0 || formalCharge - (atom.markCharge ?? 0) !== 0 || /[+-]/u.test(atom.element);
+    };
+    return this.signs ??= [...this.resolution.atomById.values()].some(charged) || this.context().molecule.atoms.some(charged);
+  }
+
+  /**
+   * The plans a bond is read with under `moves`: `finalPlans` around its ends, or, where that pass cannot change what the
+   * bond reads, the plans as they are. The pass changes only labels with a sign it may move (`movableChargeSignLabel`),
+   * and a bond reads only its two ends' labels, but for a centred double bond joined at an unlabelled end (`readBond`).
+   */
+  private bondPlans(moves: HydrogenSideFloorMoves, bond: CoreMoleculeBond, around: () => (atomId: string) => AtomLabelPlan | undefined) {
+    const plain = this.plainPlans(moves);
+    if (!atomLabelSignRelocationEnabled()) return plain;
+    const { from, to, order } = this.ends(bond);
+    const ends = [plain(from), plain(to)];
+    // Asked in this order, the molecule's atoms are read for a sign (`mayDrawSigns`) only where its ends could need the pass.
+    return (ends.some((plan) => plan && movableChargeSignLabel(plan)) || (order === "double" && ends.some((plan) => !plan)))
+      && this.mayDrawSigns() ? around() : plain;
+  }
+
+  /** The atoms `finalPlans` passes through the neighbor pass for `around`, in the molecule's order: those of `around`, the
+   * atoms bonded to them, and the bonded atoms within reach of a sign their labels could move. */
+  private localAtoms(around: readonly string[]): readonly string[] {
+    const key = around.join("\u0001");
+    let ids = this.locals.get(key);
+    if (!ids) {
+      const { atomIndex, bondsByAtom } = this.context();
+      const local = new Set<string>();
+      for (const atomId of around) {
+        local.add(atomId);
+        for (const bond of bondsByAtom.get(atomId) ?? []) local.add(this.other(bond, atomId));
+        const radius = this.labelStyle(atomId).atomLabelFontSizePx * HYDROGEN_SIDE_FLOOR_SIGN_REACH_EM;
+        for (const end of this.atomsNear(atomId, radius)) local.add(end);
+      }
+      ids = [...local].filter((atomId) => atomIndex.has(atomId))
+        .sort((left, right) => atomIndex.get(left)! - atomIndex.get(right)!);
+      this.locals.set(key, ids);
+    }
+    return ids;
+  }
+
+  /** The bonds of the atom below their floor where nothing is moved, or none where its label is not one the floor reads. */
+  private failing(atomId: string): CoreMoleculeBond[] {
+    let failing = this.failures.get(atomId);
+    if (!failing) {
+      // A label the floor does not read (no hydrogens to place, say) is not asked whether it is crowded.
+      const near = this.read(atomId)?.floorLabel && !this.crowded(atomId)
+        ? this.ownBonds(atomId).filter((bond) => !this.clearByReach(bond)) : [];
+      // Read around both ends of each bond: a charged neighbor's sign, moved off the labels near it, can take a bond below its
+      // floor as surely as this label can (an NH2 beside a crowded S2+, `hydrogenSideFloor.test.ts`).
+      let around: ((atomId: string) => AtomLabelPlan | undefined) | undefined;
+      const seeded = () => around ??= this.finalPlans(new Map(), [...new Set([atomId, ...near.map((bond) => this.other(bond, atomId))])]);
+      failing = near.filter((bond) => !this.kept(bond, this.bondPlans(new Map(), bond, seeded)));
+      this.failures.set(atomId, failing);
+    }
+    return failing;
+  }
+
+  /** Whether more bonds than `HYDROGEN_SIDE_FLOOR_CROWD` lie within 3 em of the atom: no place is readable in such a heap,
+   * and its label is left as it is (as the hydrogens' rule reads nothing of the rest there, `hydrogenSideForeign`). */
+  private crowded(atomId: string): boolean {
+    if (!this.resolution.atomById.has(atomId)) return false;
+    const font = this.drawingStyle.atomLabelFontSizePx;
+    return hydrogenSideField(this.resolution, font * 3).grid(this.point(atomId), font * 3, HYDROGEN_SIDE_FLOOR_CROWD)
+      .length > HYDROGEN_SIDE_FLOOR_CROWD;
+  }
+
+  /** Whether a bond is too long for either label's ink, as far as it reaches from its atom, to leave it below its floor. */
+  private clearByReach(bond: CoreMoleculeBond): boolean {
+    let used = 0;
+    const ends = this.ends(bond);
+    for (const id of [ends.from, ends.to]) {
+      const plan = this.read(id)?.plan;
+      if (!plan) continue;
+      const atom = this.point(id);
+      const reach = hydrogenSideFloorInk(plan).reduce((most, box) => Math.max(most, Math.hypot(
+        Math.max(Math.abs(box.x - atom.x), Math.abs(box.x + box.width - atom.x)),
+        Math.max(Math.abs(box.y - atom.y), Math.abs(box.y + box.height - atom.y)))), 0);
+      // The gap a bond ends short of ink, its cap and its width.
+      used += reach + ATOM_LABEL_BOND_MARGIN_MAX_EM * 2 * plan.drawingStyle.atomLabelFontSizePx
+        + 4 * Math.max(plan.drawingStyle.bondStrokeWidthPx, plan.drawingStyle.bondBoldWidthPx);
+    }
+    const from = this.point(ends.from), to = this.point(ends.to);
+    return !this.molecule?.style.bondStrokeWidths && !this.molecule?.style.bondBoldWidths
+      && Math.hypot(to.x - from.x, to.y - from.y) - used >= this.floorOf(bond);
+  }
+
+  /**
+   * Mends what it can of the bonds below their floor in the atom's cluster: the labels with such a bond that are bonded to it,
+   * one to the next. Each cluster is placed by itself, so a plan of some of a molecule's labels places them as the plan of all
+   * of them does; no bond joins two clusters' labels.
+   */
+  private solve(atomId: string): void {
+    if (this.solved.has(atomId) || !this.failing(atomId).length) return;
+    const cluster = new Set([atomId]);
+    const bonds = new Map<string, CoreMoleculeBond>();
+    for (const id of cluster) {
+      this.solved.add(id);
+      for (const bond of this.failing(id)) bonds.set(this.ends(bond).id, bond);
+      for (const bond of this.ownBonds(id)) {
+        const other = this.other(bond, id);
+        if (this.failing(other).length) cluster.add(other);
+      }
+    }
+    const { atomIndex } = this.context();
+    const ordered = [...bonds.values()].sort((left, right) => {
+      const a = this.ends(left).id, b = this.ends(right).id;
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    const moves = new Map<string, number>();
+    // What each label's single move is while `moves` stays as it is: it is read from `moves` alone.
+    const singles = new Map<string, HydrogenSideFloorSingle | null>();
+    // Each move mends a bond and breaks none, so the passes end.
+    for (let progressed = true; progressed;) {
+      progressed = false;
+      for (const bond of ordered) {
+        const { from, to } = this.ends(bond);
+        if (this.kept(bond, this.bondPlans(moves, bond, () => this.finalPlans(moves, [from, to])))) continue;
+        const ends = [from, to].filter((id) => this.read(id)?.floorLabel)
+          .sort((left, right) => atomIndex.get(left)! - atomIndex.get(right)!);
+        const move = this.singleMove(moves, ends, singles) ?? (ends.length === 2 ? this.pairMove(moves, ends[0]!, ends[1]!) : undefined);
+        if (!move) continue;
+        for (const [id, index] of move) moves.set(id, index);
+        singles.clear();
+        progressed = true;
+      }
+    }
+    for (const [id, index] of moves) this.moves.set(id, index);
+  }
+
+  /** The places the atom's label may move to from where it is drawn. */
+  private placesOf(moves: HydrogenSideFloorMoves, atomId: string): number[] {
+    const label = this.read(atomId)!.floorLabel!;
+    const anchors = this.placeAnchors(label);
+    const moved = moves.get(atomId);
+    const current = moved === undefined ? label.drawn : this.candidate(label, moved);
+    return HYDROGEN_SIDE_PLACE_NAMES.map((_, index) => index)
+      .filter((index) => (index === 0 || anchors[index] !== undefined) && !sameHydrogenSideCandidate(this.candidate(label, index), current));
+  }
+
+  /** The order places are preferred in: those where every bond ends at the element and none at an H
+   * (`HYDROGEN_SIDE_MARGIN_EM`) first, each group in the order of `HYDROGEN_SIDE_PLACE_NAMES`. */
+  private rank(atomId: string, index: number): number {
+    const key = `${index}\u0001${atomId}`;
+    let rank = this.ranks.get(key);
+    if (rank === undefined) {
+      const { measure, bonds } = this.sideRead(atomId);
+      const anchor = this.placeAnchors(this.read(atomId)!.floorLabel!)[index];
+      const clear = measure.marginOf(anchor, bonds) >= HYDROGEN_SIDE_MARGIN_EM;
+      rank = (clear ? 0 : HYDROGEN_SIDE_PLACE_NAMES.length) + index;
+      this.ranks.set(key, rank);
+    }
+    return rank;
+  }
+
+  /** The label's letters measured at its own style (`hydrogenSideMeasure`), and its bonds as the hydrogens' rule reads them
+   * (`hydrogenSideBonds`), read once for every place `rank` and `printsOver` judge. */
+  private sideRead(atomId: string): { measure: ReturnType<typeof hydrogenSideMeasure>; bonds: HydrogenSideBond[] } {
+    let read = this.sideReads.get(atomId);
+    if (!read) {
+      const { atom, symbol, hydrogens, sideNeighbors } = this.read(atomId)!.floorLabel!;
+      const style = this.labelStyle(atomId);
+      read = { measure: hydrogenSideMeasure(atom, symbol, hydrogens, style),
+        bonds: hydrogenSideBonds(atom, sideNeighbors, style, this.resolution) };
+      this.sideReads.set(atomId, read);
+    }
+    return read;
+  }
+
+  /** The one label of `ends` to move, and where: of the places that may be taken, among two or more bonds the one the rule of
+   * those bonds chooses (`hydrogenSideAnchor`, its tiers, margin and foreign ink unchanged), else the first by `rank`. */
+  private singleMove(
+    moves: HydrogenSideFloorMoves,
+    ends: readonly string[],
+    /** Each label's choice while `moves` stays the same (`solve` clears it on each move). */
+    singles: Map<string, HydrogenSideFloorSingle | null> = new Map()
+  ): [string, number][] | undefined {
+    const found = ends.flatMap((atomId) => {
+      let single = singles.get(atomId);
+      if (single === undefined) {
+        single = this.singleChoice(moves, atomId) ?? null;
+        singles.set(atomId, single);
+      }
+      return single ? [single] : [];
+    }).sort((left, right) => left.rank - right.rank);
+    return found[0] && [[found[0].atomId, found[0].chosen]];
+  }
+
+  /** `singleMove`'s choice for one label: the place it takes alone, if any is accepted. */
+  private singleChoice(moves: HydrogenSideFloorMoves, atomId: string): HydrogenSideFloorSingle | undefined {
+    // The plans with the label where it is, read once for all its places (`accepts`).
+    let before: HydrogenSideFloorBefore | undefined;
+    const accepted = (index: number) => this.accepts(moves, new Map([[atomId, index]]), () => before ??= this.before(moves, [atomId]));
+    const label = this.read(atomId)!.floorLabel!;
+    const { atom, symbol, hydrogens, sideNeighbors, sign } = label;
+    let chosen: number | undefined;
+    if (sideNeighbors.length > 1) {
+      const places = this.placesOf(moves, atomId).filter(accepted);
+      if (!places.length) return undefined;
+      chosen = places.reduce((best, index) => this.rank(atomId, index) < this.rank(atomId, best) ? index : best);
+      const anchor = hydrogenSideAnchor(atom, symbol, hydrogens, sideNeighbors, undefined, this.labelStyle(atomId), this.resolution,
+        this.context().molecule.atoms, (index) => places.includes(index), sign);
+      const index = this.placeAnchors(label).findIndex((place) => JSON.stringify(place) === JSON.stringify(anchor));
+      if (places.includes(index)) chosen = index;
+    } else {
+      // The accepted place of least rank: the first accepted, in order of rank (ranks differ, `rank`). A place whose letters
+      // alone leave a bond below its floor is never accepted (`lettersKeep`), so none is ranked.
+      chosen = this.placesOf(moves, atomId).filter((index) => this.lettersKeep(moves, new Map([[atomId, index]])))
+        .sort((left, right) => this.rank(atomId, left) - this.rank(atomId, right)).find(accepted);
+      if (chosen === undefined) return undefined;
+    }
+    return { atomId, chosen, rank: this.rank(atomId, chosen) };
+  }
+
+  /** Where neither label alone mends the bond: the two placed together, the pair of least summed `rank`. */
+  private pairMove(moves: HydrogenSideFloorMoves, first: string, second: string): [string, number][] | undefined {
+    // A pair whose letters alone leave a bond below its floor is never accepted (`lettersKeep`): it is dropped before the
+    // rest are ranked, which leaves their order (a stable sort) and so the pair taken as it was.
+    const pairs = this.placesOf(moves, first).flatMap((a) => this.placesOf(moves, second)
+      .filter((b) => this.lettersKeep(moves, new Map([[first, a], [second, b]]))).map((b) => {
+        const ranks = [this.rank(first, a), this.rank(second, b)] as const;
+        return { a, b, sum: ranks[0] + ranks[1], first: ranks[0] };
+      })).sort((left, right) => left.sum - right.sum || left.first - right.first);
+    const pair = pairs.find(({ a, b }) => this.accepts(moves, new Map([[first, a], [second, b]])));
+    return pair && [[first, pair.a], [second, pair.b]];
+  }
+
+  /**
+   * Whether `move` may be taken: every bond of each label it moves keeps its floor, every other bond whose labels it changes
+   * keeps what floor it had, and each moved label's letters and sign print over no more of the rest than where it was.
+   */
+  private accepts(
+    current: HydrogenSideFloorMoves,
+    move: ReadonlyMap<string, number>,
+    /** `before(current, [...move.keys()])`, where the caller has it; read only once the letters keep every bond. */
+    known?: () => HydrogenSideFloorBefore
+  ): boolean {
+    // First the letters alone, which no sign's place or bond's cut can improve on.
+    if (!this.lettersKeep(current, move)) return false;
+    const moves: HydrogenSideFloorMoves = { get: (atomId) => move.get(atomId) ?? current.get(atomId) };
+    const ids = [...move.keys()];
+    const { prints } = known ? known() : this.before(current, ids);
+    // Judge each bond in the same two-end sign area as failing() and solve(): a neighbor's relocated sign can change its
+    // visible length even when the moved atom's own area leaves that sign where it was.
+    const beforeBond = (bond: CoreMoleculeBond) => this.bondPlans(current, bond,
+      () => this.finalPlans(current, [this.ends(bond).from, this.ends(bond).to]));
+    const afterBond = (bond: CoreMoleculeBond) => this.bondPlans(moves, bond,
+      () => this.finalPlans(moves, [this.ends(bond).from, this.ends(bond).to]));
+    for (const atomId of ids) {
+      if (this.ownBonds(atomId).some((bond) => !this.kept(bond, afterBond(bond)))) return false;
+    }
+    const { bondsByAtom } = this.context();
+    const near = new Set(ids.flatMap((id) => [id, ...(bondsByAtom.get(id) ?? []).map((bond) => this.other(bond, id))]));
+    for (const atomId of near) {
+      if (this.ownBonds(atomId).some((bond) => !this.kept(bond, afterBond(bond)) && this.kept(bond, beforeBond(bond)))) return false;
+    }
+    const after = this.finalPlans(moves, ids);
+    return ids.every((atomId) => {
+      const [was, is] = [prints(atomId), this.printsOver(atomId, after)];
+      return is.lines <= was.lines && is.labels <= was.labels;
+    });
+  }
+
+  /** Whether each label `move` moves leaves every one of its bonds but a double at its floor by the letters alone (the
+   * first test of `accepts`): the line from atom to atom, less both ends' letters, the moved at their new places. */
+  private lettersKeep(current: HydrogenSideFloorMoves, move: ReadonlyMap<string, number>): boolean {
+    const placeOf = (atomId: string) => move.get(atomId) ?? current.get(atomId);
+    for (const atomId of move.keys()) {
+      for (const bond of this.ownBonds(atomId)) {
+        const ends = this.ends(bond);
+        if (ends.order === "double") continue;
+        const from = this.point(ends.from), to = this.point(ends.to);
+        const letters = [ends.from, ends.to].flatMap((id) => this.letters(id, placeOf(id)));
+        if (lineVisibleOutside({ x1: from.x, y1: from.y, x2: to.x, y2: to.y }, letters) + 1e-7 < this.floorOf(bond)) return false;
+      }
+    }
+    return true;
+  }
+
+  /** What `accepts` reads of the labels before a move of `ids`: the plans, and what each of `ids` prints over in them. */
+  private before(current: HydrogenSideFloorMoves, ids: readonly string[]): HydrogenSideFloorBefore {
+    const plans = this.finalPlans(current, ids);
+    const printed = new Map<string, { lines: number; labels: number }>();
+    return {
+      plans,
+      prints: (atomId) => {
+        let was = printed.get(atomId);
+        if (!was) printed.set(atomId, was = this.printsOver(atomId, plans));
+        return was;
+      }
+    };
+  }
+
+  /** The label's letters on the page, its sign left out. */
+  private letters(atomId: string, index: number | undefined): LayoutBounds[] {
+    const key = `${index ?? ""}\u0001${atomId}`;
+    let letters = this.lettersAt.get(key);
+    if (!letters) {
+      const read = this.read(atomId);
+      if (!read) return [];
+      const style = read.plan.drawingStyle;
+      const place = index === undefined ? { label: read.plan.label, anchor: read.plan.labelAnchor } : this.candidate(read.floorLabel!, index);
+      const { body } = splitDrawnAtomLabelCharge(place.label, read.plan.charge);
+      const layout = atomLabelLayout(body, style, place.anchor);
+      const atom = this.point(atomId);
+      const offset = atomLabelAnchorOffset(this.site(atomId), body, style, layout);
+      letters = hydrogenSideFloorInk({ layout, drawingStyle: style, anchor: { x: atom.x + offset.x, y: atom.y + offset.y } });
+      this.lettersAt.set(key, letters);
+    }
+    return letters;
+  }
+
+  /** What the label's ink prints over as `plans` draws it: how many other bonds' lines its hydrogens or sign meet, and how
+   * many other labels its ink meets. */
+  private printsOver(atomId: string, plans: (atomId: string) => AtomLabelPlan | undefined): { lines: number; labels: number } {
+    const plan = plans(atomId)!;
+    const atom = this.resolution.atomById.get(atomId)!;
+    const style = plan.drawingStyle;
+    const { molecule } = this.context();
+    const foreign = hydrogenSideForeign(atom, style, molecule.atoms, this.resolution, true);
+    const at = this.point(atomId);
+    const fromAtom = (box: LayoutBounds) => ({ ...box, x: box.x - at.x, y: box.y - at.y });
+    const ink = hydrogenSideFloorInk(plan);
+    // The measure `rank` reads, at the same style: a floor label's plan is laid out at its atom's label style.
+    const measure = style === this.labelStyle(atomId) ? this.sideRead(atomId).measure
+      : hydrogenSideMeasure(atom, this.read(atomId)!.floorLabel!.symbol, this.read(atomId)!.floorLabel!.hydrogens, style);
+    // The sign of a typed label is in its text alone.
+    const signText = plan.charge ?? splitDrawnAtomLabelCharge(plan.label).charge;
+    const sign = signText && plan.layout.runs.at(-1)?.text === signText ? [{ box: fromAtom(ink.at(-1)!), round: false }] : [];
+    const lines = hydrogenSideForeignMeets({ lines: foreign.lines, labels: [] },
+      [...measure.inkOf(plan.labelAnchor).hydrogens, ...sign], undefined, HYDROGEN_SIDE_FOREIGN_CLEARANCE_PX).lines;
+    const reach = style.atomLabelFontSizePx * HYDROGEN_SIDE_FLOOR_SIGN_REACH_EM;
+    const labels = this.atomsNear(atomId, reach).filter((id) => {
+      const other = id === atomId ? undefined : plans(id);
+      return other !== undefined && hydrogenSideFloorInk(other).some((box) => ink.some((own) => Math.hypot(
+        Math.max(own.x - box.x - box.width, 0, box.x - own.x - own.width),
+        Math.max(own.y - box.y - box.height, 0, box.y - own.y - own.height)) <= HYDROGEN_SIDE_FOREIGN_CLEARANCE_PX));
+    }).length;
+    return { lines, labels };
+  }
+
+  /**
+   * The bonded atoms within `radius` of the atom, found through the resolution's grid of bonds; none where more bonds than
+   * `HYDROGEN_SIDE_FLOOR_CROWD` crowd it, so that a heap of atoms is not read once for every label in it.
+   */
+  private atomsNear(atomId: string, radius: number): readonly string[] {
+    // Always one of the resolution's atoms, where it stands (never a moved point), so its id and the radius are the key.
+    const key = `${radius}\u0001${atomId}`;
+    let found = this.near.get(key);
+    if (!found) {
+      const atom = this.point(atomId);
+      const field = hydrogenSideField(this.resolution, this.drawingStyle.atomLabelFontSizePx * 3);
+      const indices = field.grid({ x: atom.x, y: atom.y }, radius, HYDROGEN_SIDE_FLOOR_CROWD);
+      if (indices.length > HYDROGEN_SIDE_FLOOR_CROWD) {
+        found = [];
+      } else {
+        const near = new Set<string>();
+        for (const index of indices) {
+          for (const end of field.ends[index]!) {
+            const point = field.points.get(end);
+            if (point && Math.hypot(point.x - atom.x, point.y - atom.y) <= radius) near.add(end);
+          }
+        }
+        found = [...near];
+      }
+      this.near.set(key, found);
+    }
+    return found;
+  }
+}
+
+function sameHydrogenSideCandidate(left: HydrogenSideFloorCandidate, right: HydrogenSideFloorCandidate): boolean {
+  return left.label === right.label && JSON.stringify(left.anchor) === JSON.stringify(right.anchor);
+}
+
+/** `hydrogenSideFloorInk`'s shapes by layout, at the style and rounded clipping they were read at. */
+const hydrogenSideFloorShapes = new WeakMap<AtomLabelLayout, {
+  drawingStyle: NativeDrawingStyle;
+  rounded: boolean;
+  shapes: readonly AtomLabelClipShape[];
+}>();
+
+/** A planned label's glyph ink on the page, as the bond-visibility harness reads it: each glyph's ink box
+ * (`atomLabelRunClipShapes`: letters, counts, mass number and sign), or the layout's box where the ink is not known. */
+function hydrogenSideFloorInk({ layout, drawingStyle, anchor }: Pick<AtomLabelPlan, "layout" | "drawingStyle" | "anchor">): LayoutBounds[] {
+  // A layout's shapes are read once for its style (and the switch of rounded clipping the shapes depend on).
+  const rounded = atomLabelOvalClippingEnabled();
+  let known = hydrogenSideFloorShapes.get(layout);
+  if (known?.drawingStyle !== drawingStyle || known.rounded !== rounded) {
+    known = { drawingStyle, rounded, shapes: atomLabelRunClipShapes(layout.runs, drawingStyle) ?? [{ box: layout.bounds, round: false }] };
+    hydrogenSideFloorShapes.set(layout, known);
+  }
+  return known.shapes.map(({ box }) => ({ ...box, x: box.x + anchor.x, y: box.y + anchor.y }));
+}
+
+/** How much of `[a, b]` lies inside `box`, as a span of its length; undefined where none does. */
+function lineBoxSpan(ax: number, ay: number, bx: number, by: number, box: LayoutBounds): [number, number] | undefined {
+  const total = Math.hypot(bx - ax, by - ay);
+  if (!(total > 1e-8)) return undefined;
+  const dx = (bx - ax) / total, dy = (by - ay) / total;
+  let low = 0, high = total;
+  for (const [origin, delta, min, max] of [[ax, dx, box.x, box.x + box.width], [ay, dy, box.y, box.y + box.height]] as const) {
+    if (Math.abs(delta) < 1e-8) {
+      if (origin < min || origin > max) return undefined;
+      continue;
+    }
+    const first = (min - origin) / delta, second = (max - origin) / delta;
+    low = Math.max(low, Math.min(first, second));
+    high = Math.min(high, Math.max(first, second));
+    if (high < low) return undefined;
+  }
+  return [low, high];
+}
+
+/** The length of a line left outside every box. */
+function lineVisibleOutside(line: { x1: number; y1: number; x2: number; y2: number }, boxes: readonly LayoutBounds[]): number {
+  const total = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
+  const spans: [number, number][] = [];
+  for (const box of boxes) {
+    const span = lineBoxSpan(line.x1, line.y1, line.x2, line.y2, box);
+    if (span) spans.push(span);
+  }
+  if (spans.length === 0) return total;
+  const sorted = spans.sort((left, right) => left[0] - right[0]);
+  let covered = 0, end = 0;
+  for (const [low, high] of sorted) {
+    const start = Math.max(end, low);
+    if (high > start) covered += high - start;
+    end = Math.max(end, high);
+  }
+  return Math.max(0, total - covered);
+}
+
+/** The floor for a molecule read atom by atom (`HydrogenSideFloorHooks.molecule`). */
+const hydrogenSideMoleculeFloors = new WeakMap<NativeBondOrderResolution, WeakMap<MoleculeObject, HydrogenSideFloor>>();
+
+/**
+ * The floor's step of `atomDisplayLabelPlacement`: the place it gives `label`. The molecule's plan (`planMoleculeAtomLabels`)
+ * reads its labels through one `HydrogenSideFloor` itself. A per-atom call with the molecule gets the same choice from one
+ * kept by its resolution; without the molecule's resolved atom and bond styles, the label stays where the earlier rules drew it.
+ */
+function hydrogenSideFloorPlacement(
+  label: HydrogenSideFloorLabel,
+  drawingStyle: NativeDrawingStyle,
+  resolution: NativeBondOrderResolution,
+  hooks: HydrogenSideFloorHooks = {}
+): HydrogenSideFloorCandidate {
+  if (hooks.onFloorLabel) {
+    hooks.onFloorLabel(label);
+    return hooks.place ?? label.drawn;
+  }
+  const { molecule } = hooks;
+  if (!molecule) return label.drawn;
+  let byMolecule = hydrogenSideMoleculeFloors.get(resolution);
+  if (!byMolecule) hydrogenSideMoleculeFloors.set(resolution, byMolecule = new WeakMap());
+  let floor = byMolecule.get(molecule);
+  if (!floor) byMolecule.set(molecule, floor = new HydrogenSideFloor(resolution, nativeDrawingStyleFromObjectStyle(molecule.style), molecule));
+  return floor.placement(label.atom.id, label.drawn);
+}
+
+/** The places the bond floor reads, by name: the label centered, its hydrogens after the element ("right"), before it
+ * ("left"), below and above it. */
+export const HYDROGEN_SIDE_PLACE_NAMES = ["centered", "right", "left", "below", "above"] as const;
+export type HydrogenSidePlaceName = typeof HYDROGEN_SIDE_PLACE_NAMES[number];
+
+/**
+ * Each place of an atom's element label with hydrogens, with its atom's bonds as the molecule's plan would draw them with the
+ * label there (`HydrogenSideFloor`), for tests that ask which places keep the floor. Undefined where the floor does not read
+ * the label (no hydrogens, a typed group, an explicit alignment, a file's text position, a hydrogen bond). A place the label
+ * does not have ("left" with a mass number) is left out.
+ */
+export function hydrogenSideFloorPlaceReadings(
+  object: MoleculeObject,
+  atomId: string
+): Partial<Record<HydrogenSidePlaceName, readonly HydrogenSideFloorBond[]>> | undefined {
+  const floor = new HydrogenSideFloor(nativeBondOrderResolution(object.atoms, object.bonds),
+    nativeDrawingStyleFromObjectStyle(object.style), object);
+  const readings = floor.placeReadings(atomId);
+  return readings && Object.fromEntries(HYDROGEN_SIDE_PLACE_NAMES.flatMap((name, index) => readings[index] ? [[name, readings[index]]] : []));
+}
+
+/** Whether every bond read at a place keeps its floor (`HydrogenSideFloorBond`). */
+export function hydrogenSideFloorKept(bonds: readonly HydrogenSideFloorBond[]): boolean {
+  return bonds.every(({ visiblePx, floorPx }) => visiblePx + 1e-7 >= floorPx);
+}
+
+/**
+ * Every element label with hydrogens in `object` that its plan (`planMoleculeAtomLabels`) draws with a bond below its floor,
+ * read from that finished plan: each with its bonds as drawn. The list the bond floor's tests check.
+ */
+export function hydrogenSideFloorUnkeptCases(object: MoleculeObject): HydrogenSideFloorUnkept[] {
+  const resolution = nativeBondOrderResolution(object.atoms, object.bonds);
+  const floor = new HydrogenSideFloor(resolution, nativeDrawingStyleFromObjectStyle(object.style), object);
+  const plans = new Map(planMoleculeAtomLabels(object, resolution).map((plan) => [plan.atom.id, plan]));
+  return object.atoms.flatMap((atom) => {
+    if (!floor.readsLabel(atom.id)) return [];
+    const bonds = floor.bondsOf(atom.id, (id) => plans.get(id));
+    return hydrogenSideFloorKept(bonds) ? [] : [{ atomId: atom.id, label: plans.get(atom.id)!.label, bonds }];
+  });
+}
+
+/**
  * Each bond at the atom with the lines it draws: its bonded neighbors `sideNeighbors`, and a bond to a drawn H atom,
  * which is a bond here too.
  */
+/**
+ * `hydrogenSideBonds` already worked out in the molecule plan running now (`planMoleculeAtomLabels`), by the atom object; unset
+ * outside one. Each entry holds what the result is made of besides the atom: the resolution, the gap between the lines of a
+ * multiple bond (all it reads of the style), and the neighbor atoms, compared as objects.
+ */
+let hydrogenSideBondsInPlan: WeakMap<MoleculeAtom, {
+  resolution: NativeBondOrderResolution;
+  multipleGap: number;
+  sideNeighbors: readonly MoleculeAtom[];
+  bonds: HydrogenSideBond[];
+}[]> | undefined;
+
 function hydrogenSideBonds(
   atom: MoleculeAtom,
   sideNeighbors: readonly MoleculeAtom[],
@@ -15339,6 +16412,27 @@ function hydrogenSideBonds(
   resolution: NativeBondOrderResolution
 ): HydrogenSideBond[] {
   const multipleGap = nativeMultipleBondGapPx(drawingStyle);
+  const memo = hydrogenSideBondsInPlan;
+  const known = memo?.get(atom);
+  const same = known?.find((entry) => entry.resolution === resolution && entry.multipleGap === multipleGap
+    && entry.sideNeighbors.length === sideNeighbors.length && entry.sideNeighbors.every((neighbor, index) => neighbor === sideNeighbors[index]));
+  // A copy, as each call gave a new array: a caller may keep or change it.
+  if (same) return same.bonds.slice();
+  const bonds = hydrogenSideBondsRead(atom, sideNeighbors, multipleGap, resolution);
+  if (memo) {
+    const entry = { resolution, multipleGap, sideNeighbors: [...sideNeighbors], bonds: bonds.slice() };
+    if (known) known.push(entry);
+    else memo.set(atom, [entry]);
+  }
+  return bonds;
+}
+
+function hydrogenSideBondsRead(
+  atom: MoleculeAtom,
+  sideNeighbors: readonly MoleculeAtom[],
+  multipleGap: number,
+  resolution: NativeBondOrderResolution
+): HydrogenSideBond[] {
   // Each property of the atom and its bonds is read once: a label plan reads them for every atom of a molecule.
   const atomId = atom.id, atomX = atom.x, atomY = atom.y;
   const ownBonds = (resolution.bondsByAtom.get(atomId) ?? []).map((bond) => ({ bond, from: bond.fromAtomId, to: bond.toAtomId }));
@@ -15703,7 +16797,9 @@ function hydrogenSideForeign(
   atom: MoleculeAtom,
   drawingStyle: NativeDrawingStyle,
   atoms: readonly MoleculeAtom[],
-  resolution: NativeBondOrderResolution
+  resolution: NativeBondOrderResolution,
+  /** Only the lines are read: the labels near are not looked for (`labels` is empty). */
+  linesOnly = false
 ): HydrogenSideForeign {
   const field = hydrogenSideField(resolution, drawingStyle.atomLabelFontSizePx * 3);
   const styleKey = hydrogenSideInkStyleKey(drawingStyle);
@@ -15714,9 +16810,17 @@ function hydrogenSideForeign(
   const offset = atom.labelOffset;
   // What this atom found also holds the labels it read (`hydrogenSideLabelShapes`), so it is kept by every setting those depend on.
   const placementKey = hydrogenSidePlacementStyleKey(drawingStyle);
-  const key = `${placementKey}\u0001${atomId}\u0001${here.x},${here.y}\u0001${offset ? `${offset.x},${offset.y}` : ""}`;
+  const keyBase = `${placementKey}\u0001${atomId}\u0001${here.x},${here.y}\u0001${offset ? `${offset.x},${offset.y}` : ""}`;
+  const key = `${keyBase}\u0001${linesOnly}`;
   const known = field.foreign.get(key);
   if (known) return known;
+  // The lines are found as they are with the labels: those read with them serve.
+  const complete = linesOnly ? field.foreign.get(`${keyBase}\u0001false`) : undefined;
+  if (complete) {
+    const found: HydrogenSideForeign = { lines: complete.lines, labels: [] };
+    field.foreign.set(key, found);
+    return found;
+  }
   const reach = drawingStyle.atomLabelFontSizePx * 3 + (offset ? Math.hypot(offset.x, offset.y) : 0);
   // The bonds near enough, nearest first by their paths.
   const indices = field.grid(here, reach, HYDROGEN_SIDE_FOREIGN_CROWD);
@@ -15760,6 +16864,11 @@ function hydrogenSideForeign(
       field.lines.set(lineKey, drawn = drawnLines);
     }
     for (const line of drawn) lines.push({ x1: line.x1 - here.x, y1: line.y1 - here.y, x2: line.x2 - here.x, y2: line.y2 - here.y, half: line.half });
+  }
+  if (linesOnly) {
+    const found: HydrogenSideForeign = { lines, labels: [] };
+    field.foreign.set(key, found);
+    return found;
   }
   for (const other of field.loose) if (other.id !== atomId) others.add(other.id);
   const labels: AtomLabelClipShape[] = [];
@@ -15819,8 +16928,13 @@ function hydrogenSideForeignMeets(
   clearance: number
 ): HydrogenSideMeets {
   const boxes = hydrogens.map(({ box: { x, y, width, height } }) => ({ x: x + (offset?.x ?? 0), y: y + (offset?.y ?? 0), width, height }));
-  const lines = foreign.lines.filter((line) => boxes.some((box) =>
-    segmentBoxDistance({ x: line.x1, y: line.y1 }, { x: line.x2, y: line.y2 }, box) - line.half <= clearance)).length;
+  const lines = foreign.lines.filter((line) => boxes.some((box) => {
+    // A line whose bounds lie farther from the box than its reach is farther than that from the box too.
+    const reach = clearance + line.half;
+    if (Math.max(line.x1, line.x2) < box.x - reach || Math.min(line.x1, line.x2) > box.x + box.width + reach
+      || Math.max(line.y1, line.y2) < box.y - reach || Math.min(line.y1, line.y2) > box.y + box.height + reach) return false;
+    return segmentBoxDistance({ x: line.x1, y: line.y1 }, { x: line.x2, y: line.y2 }, box) - line.half <= clearance;
+  })).length;
   const letters = foreign.labels.filter(({ box: other }) => boxes.some((box) => Math.hypot(
     Math.max(box.x - other.x - other.width, 0, other.x - box.x - box.width),
     Math.max(box.y - other.y - other.height, 0, other.y - box.y - box.height)) <= clearance)).length;
@@ -15846,7 +16960,7 @@ function hydrogenSideInkStyleKey(drawingStyle: NativeDrawingStyle): string {
     drawingStyle.atomLabelFontStyle, atomLabelOvalClippingEnabled()].join("\u0001");
 }
 
-const hydrogenSidePlacementStyleKeys = new WeakMap<NativeDrawingStyle, string>();
+const hydrogenSidePlacementStyleKeys = new WeakMap<NativeDrawingStyle, { rounded: string; boxed: string }>();
 
 /**
  * The part of the key of what a label's placement keeps (`HydrogenSideField.shapes` and `.foreign`) that the style gives is every
@@ -15855,13 +16969,14 @@ const hydrogenSidePlacementStyleKeys = new WeakMap<NativeDrawingStyle, string>()
  * changed in place.
  */
 function hydrogenSidePlacementStyleKey(drawingStyle: NativeDrawingStyle): string {
-  let properties = hydrogenSidePlacementStyleKeys.get(drawingStyle);
-  if (properties === undefined) {
-    properties = JSON.stringify(drawingStyle);
-    hydrogenSidePlacementStyleKeys.set(drawingStyle, properties);
+  let keys = hydrogenSidePlacementStyleKeys.get(drawingStyle);
+  if (keys === undefined) {
+    const properties = JSON.stringify(drawingStyle);
+    keys = { rounded: `${properties}\u0001true`, boxed: `${properties}\u0001false` };
+    hydrogenSidePlacementStyleKeys.set(drawingStyle, keys);
   }
   // A switch of the module, not a property of the style, so it is read at each call.
-  return `${properties}\u0001${atomLabelOvalClippingEnabled()}`;
+  return atomLabelOvalClippingEnabled() ? keys.rounded : keys.boxed;
 }
 
 /** The run of an element and its H ("NH"), as the two letters of it, each at its own pen position. */

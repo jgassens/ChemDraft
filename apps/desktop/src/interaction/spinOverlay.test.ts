@@ -1,5 +1,19 @@
-import { SketchStylePreset, stylePresetToObjectStyle, type MoleculeObject } from "@chemdraft/chem-core";
-import { describe, expect, it } from "vitest";
+import {
+  ChemDraftSyntheticStylePreset, nativeDrawingStyleFromObjectStyle, SketchStylePreset, stylePresetToObjectStyle, type MoleculeObject
+} from "@chemdraft/chem-core";
+import { planMoleculeAtomLabels } from "@chemdraft/layout-engine";
+import { atomLabelPlanningWorkForTesting } from "@chemdraft/layout-engine/testing";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { type Spin3dState, SpinOverlay } from "../documentWindow/canvas/Spin3dOverlayView";
+import { spinFrameLabelPlans, spinOverlayLabelLayouts } from "./spinOverlayLabels";
+
+// The page planner, counted where the overlay calls it (the package's own calls go on uncounted).
+vi.mock("@chemdraft/layout-engine", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@chemdraft/layout-engine")>();
+  return { ...actual, planMoleculeAtomLabels: vi.fn(actual.planMoleculeAtomLabels) };
+});
 
 import { quatFromAxisAngle, quatIdentity, quatToViewMatrix, rotateVectorByQuat, type Quaternion, type Vec3 } from "./rotation3d";
 import {
@@ -15,6 +29,8 @@ import {
   orientedOverlayScale,
   overlayScale,
   projectSpin,
+  spinDrawingStyle,
+  spinFrameMolecule,
   spinJoinedBondFragments,
   spinOverlayRotateBox
 } from "./spinOverlay";
@@ -392,5 +408,86 @@ describe("hornFittedQuaternion (Horn step alone)", () => {
     });
     expectDiagonalised(source, target);
     expectSameRotation(hornFittedQuaternion(source, target), rotation);
+  });
+});
+
+describe("a Spin 3D frame's labels are planned once", () => {
+  // A charged chain, H3N+-CH2-C(=O)-NH-CH2-C(=O)O-, with its labels lifted off the page by a ripple so a turn changes them.
+  const chain = (): MoleculeObject => {
+    const points: [string, number, number, number][] = [["N", 0, 0, 1], ["C", 19.05, -11, 0], ["C", 38.1, 0, 0], ["O", 38.1, 22, 0],
+      ["N", 57.15, -11, 0], ["C", 76.2, 0, 0], ["C", 95.25, -11, 0], ["O", 95.25, -33, 0], ["O", 114.3, 0, -1]];
+    const bonds: [number, number, "single" | "double"][] = [[0, 1, "single"], [1, 2, "single"], [2, 3, "double"], [2, 4, "single"],
+      [4, 5, "single"], [5, 6, "single"], [6, 7, "double"], [6, 8, "single"]];
+    return {
+      id: "chain", type: "molecule", x: 200, y: 260, width: 120, height: 60, rotation: 0, structureFormat: "smiles", structure: "",
+      superatoms: [], rGroups: [], style: stylePresetToObjectStyle(ChemDraftSyntheticStylePreset),
+      atoms: points.map(([element, x, y, formalCharge], index) => ({ id: `a${index}`, element, x: 200 + x, y: 300 + y, formalCharge })),
+      bonds: bonds.map(([from, to, order], index) => ({ id: `b${index}`, fromAtomId: `a${from}`, toAtomId: `a${to}`, order }))
+    };
+  };
+  /** The overlay's session for the molecule, as `spinPlacementFor` opens one. */
+  const session = (molecule: MoleculeObject, quat: Quaternion): Spin3dState => {
+    const bondPairs = molecule.bonds.map((bond): [number, number] => [
+      molecule.atoms.findIndex(({ id }) => id === bond.fromAtomId), molecule.atoms.findIndex(({ id }) => id === bond.toAtomId)]);
+    const coords3d = new Float64Array(molecule.atoms.flatMap((atom, index) => [atom.x / 20, -atom.y / 20, Math.sin(index * 0.7) * 0.8]));
+    const plans = new Map(planMoleculeAtomLabels(molecule).map((plan) => [plan.atom.id, plan]));
+    const points = molecule.atoms.map(({ x, y }) => ({ x, y }));
+    return {
+      sourceMolecule: molecule, objectId: molecule.id, quat, coords3d, bondPairs,
+      atomLabels: molecule.atoms.map((atom) => plans.get(atom.id)?.label),
+      atomLabelStyles: molecule.atoms.map((atom) => plans.get(atom.id)?.drawingStyle),
+      atoms: molecule.atoms,
+      placement: { centerX: 260, centerY: 300, scale: overlayScale(points, coords3d, bondPairs) },
+      selectionBox: { x: 180, y: 240, width: 160, height: 100 }, dragging: false
+    };
+  };
+  const turns = [quatFromAxisAngle([0.3, 1, 0.2], 0.4), quatFromAxisAngle([1, 0, 0], 2.2), quatFromAxisAngle([0, 0.6, 1], 3.9)];
+  const render = (state: Spin3dState) => renderToStaticMarkup(createElement(SpinOverlay, {
+    state, pageWidth: 600, pageHeight: 600, drawingStyle: spinDrawingStyle(state.sourceMolecule.style),
+    onPointerDown: () => undefined, onPointerMove: () => undefined, onPointerUp: () => undefined, onPointerCancel: () => undefined
+  }));
+
+  it("plans each rendered frame once, its labels and its bond cuts reading the same plans", () => {
+    const molecule = chain();
+    for (const quat of turns) {
+      const state = session(molecule, quat);
+      const planned = vi.mocked(planMoleculeAtomLabels).mock.calls.length;
+      const work = atomLabelPlanningWorkForTesting();
+      const markup = render(state);
+      expect(vi.mocked(planMoleculeAtomLabels).mock.calls.length - planned).toBe(1);
+      const rendered = atomLabelPlanningWorkForTesting().signPlacements - work.signPlacements;
+      // No plan inside the package either: the signs placed are one plan's, as many as the page planner places for the frame.
+      const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+      const once = atomLabelPlanningWorkForTesting().signPlacements;
+      planMoleculeAtomLabels(spinFrameMolecule(molecule, projection));
+      expect(rendered).toBe(atomLabelPlanningWorkForTesting().signPlacements - once);
+      expect(rendered).toBeGreaterThan(0);
+      expect(markup).toMatch(/data-atom-label="(?:NH3\+|H3N\+)"/u);
+      expect(markup).toContain('data-atom-label="O-"');
+    }
+  });
+
+  it("plans as the page planner plans the frame, and cuts the bonds as for the page's own plan", () => {
+    const molecule = chain();
+    for (const quat of turns) {
+      const state = session(molecule, quat);
+      const projection = projectSpin(state.coords3d, state.bondPairs, quat, state.placement);
+      const style = spinDrawingStyle(molecule.style);
+      const plans = spinFrameLabelPlans(state, projection, style);
+      expect(plans).toEqual(planMoleculeAtomLabels(spinFrameMolecule(molecule, projection)));
+      expect(spinOverlayLabelLayouts(state, projection, style, plans)).toEqual(spinOverlayLabelLayouts(state, projection, style));
+      const weights = bondDepthWeights(state.coords3d, state.bondPairs, quatToViewMatrix(quat));
+      expect(spinJoinedBondFragments(molecule, projection, weights, plans)).toEqual(spinJoinedBondFragments(molecule, projection, weights));
+    }
+  });
+
+  it("keeps one drawing style for a molecule's style object, read afresh for another", () => {
+    const molecule = chain();
+    const style = spinDrawingStyle(molecule.style);
+    expect(spinDrawingStyle(molecule.style)).toBe(style);
+    expect(style).toEqual(nativeDrawingStyleFromObjectStyle(molecule.style));
+    const changed = { ...molecule.style, atomLabelFontSizePx: 18 };
+    expect(spinDrawingStyle(changed)).not.toBe(style);
+    expect(spinDrawingStyle(changed).atomLabelFontSizePx).toBe(18);
   });
 });
