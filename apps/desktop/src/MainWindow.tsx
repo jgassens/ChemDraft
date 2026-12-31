@@ -2881,7 +2881,12 @@ export function MainWindow({
       : undefined;
   }, [document, hoveredNativeDeleteTarget]);
   // The status line gets the short reason; the long form, with the atom id, goes to the log.
-  const hoveredNativeWarning = hoveredNativeInvalidState?.invalidReason;
+  // Not while the pointer rests on an atom a drawing tool lit again after its own edit (`hoverWarningQuiet`): the words
+  // saying what the edit did stay on the status line until the pointer moves.
+  const [hoverWarningQuiet, setHoverWarningQuiet] = useState(false);
+  // The drawing the hover was last looked up again on, by a key, Undo or Redo (`rederiveNativeCanvasHoverFromLastPointer`).
+  const hoverRelitForRef = useRef<ChemDraftDocument | undefined>(undefined);
+  const hoveredNativeWarning = hoverWarningQuiet ? undefined : hoveredNativeInvalidState?.invalidReason;
   const hoveredNativeWarningDetail = hoveredNativeInvalidState?.invalidDetail;
   useEffect(() => {
     if (hoveredNativeWarningDetail) console.info(hoveredNativeWarningDetail);
@@ -19375,6 +19380,8 @@ export function MainWindow({
     aimed?: LitNativeHover
   ) => {
     hoverPagePointRef.current = point;
+    // Whatever asks for a hover shows the lit atom's warning again; the re-look after an edit hushes it once more (below).
+    setHoverWarningQuiet(false);
     // A key's aim lasts until something other than the re-resolve after that key's own edit asks again.
     hoverAimRef.current = aimed ? { aimed, document: sourceDocument } : undefined;
     if (!point) {
@@ -19539,6 +19546,7 @@ export function MainWindow({
     // or put a bond under it, and the pointer has not moved: that atom stays the target of the next key, and stays lit,
     // until the pointer moves, the tool changes or the atom is gone, whatever the pointer hits now (`updateNativeCanvasHover`
     // decides). If the atom is gone, nothing is the target and nothing is lit.
+    hoverRelitForRef.current = sourceDocument;
     updateNativeCanvasHover(sourceDocument, clientPoint ? pagePointFromClientPoint(clientPoint) : undefined, eventTarget, aimed);
   }, [isSnapshotSessionActive, pagePointFromClientPoint, updateNativeCanvasHover]);
   rederiveNativeCanvasHoverRef.current = rederiveNativeCanvasHoverFromLastPointer;
@@ -19565,7 +19573,11 @@ export function MainWindow({
     // The tools that edit drawings ask again after an edit too (`toolEditsDrawingsActive`): what they lit was resolved on the
     // drawing as it was, and a click acts on what is under the pointer now.
     if (!pointerToolFamily(tool) && !toolEditsDrawingsActive && !toolChanged && !cameraChanged && !replaced) return;
+    // A key, Undo or Redo already looked again on this drawing (their status may be the warning itself, so it stands).
+    const relitByAction = hoverRelitForRef.current === documentRef.current;
     rederiveNativeCanvasHoverRef.current(documentRef.current, aimed);
+    // That look is not a pointer move: the atom it lights keeps its warning off the status line, which holds what the edit did.
+    if (!pointerToolFamily(tool) && !toolChanged && !cameraChanged && !replaced && !relitByAction) setHoverWarningQuiet(true);
   }, [hoveredPageObjects, documentHistory.past, activeToolState.activeCommandId, viewport.scale, viewport.translateX, viewport.translateY]);
 
   // Scrolling moves the page under a resting pointer as a zoom does: the canvas region's ref callback (`attachCanvasRegion`)

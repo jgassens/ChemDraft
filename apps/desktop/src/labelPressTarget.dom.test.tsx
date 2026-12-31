@@ -737,14 +737,6 @@ describe("a press on a label's letters", () => {
       return { shown, after, said, changed };
     }
 
-    /** The result without its status line where the line is the lit atom's warning (`hoveredNativeWarning`): a triple bond to the N
-     * takes its H away (the label becomes N, valence 4), so the pointer that let go on that H now rests on blank paper, lights
-     * nothing, and says what the bond said ("Placed freeform carbon bond"), not the warning of an atom it no longer lights. */
-    const withoutHoverWarning = <T extends { said: string }>(result: T, onAtom: { said: string }) => {
-      const warned = result.said !== onAtom.said && onAtom.said.includes("expected") && result.said.startsWith("Placed ");
-      return { ...result, said: warned ? onAtom.said : result.said };
-    };
-
     it("the example: from a carbon of another molecule onto the H, 8.9 px from the N", async () => {
       const document = amineBeside({ x: 330.9, y: 300 });
       const { label, left, right } = labelOf(molecules(document)[0]!);
@@ -774,8 +766,7 @@ describe("a press on a label's letters", () => {
         expect(onAtom.after.map((molecule) => molecule.atoms.length)).toEqual([4]);
         // Every third point: each is a window of its own.
         for (const point of points.filter((_, index) => index % 3 === 0)) {
-          const onLetters = await letGo(tool, document, { x: 330.9, y: 300 }, [point], { altKey });
-          expect(withoutHoverWarning(onLetters, onAtom), `${altKey} at ${point.x}, ${point.y}`).toEqual(withoutHoverWarning(onAtom, onAtom));
+          expect(await letGo(tool, document, { x: 330.9, y: 300 }, [point], { altKey }), `${altKey} at ${point.x}, ${point.y}`).toEqual(onAtom);
         }
       }
     });
@@ -788,7 +779,7 @@ describe("a press on a label's letters", () => {
         expect(onAtom.after.map((molecule) => molecule.atoms.length)).toEqual([3]);
         for (const point of [H!, { x: 314, y: 302 }]) {
           const onLetters = await letGo(tool, document, from, [{ x: 325, y: 305 }, point], { altKey });
-          expect(withoutHoverWarning(onLetters, onAtom), `${altKey} at ${point.x}`).toEqual(withoutHoverWarning(onAtom, onAtom));
+          expect(onLetters, `${altKey} at ${point.x}`).toEqual(onAtom);
           expect(onLetters.shown.page).toEqual(onLetters.after);
         }
       }
