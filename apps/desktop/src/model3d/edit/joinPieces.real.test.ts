@@ -8,8 +8,9 @@ import { serializeEngine3dMolfile } from "../../engine3dSidecar";
 import { ZincDrawing } from "../zincTestKit";
 import { closeRing, givingHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange } from "./declaredChange";
-import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
-import { drawn, realTools, workshopModel } from "./editTestKit";
+import { budget, drawingCheck, engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
+import { realTools, workshopModel } from "./editTestKit";
+import { equalGroupsExchanged, onlyExchanged } from "./exchange";
 import { soundShape } from "./geometry";
 import { piecesOf } from "./pieces";
 import { readZinc, zincModel } from "./zincEditKit";
@@ -44,23 +45,9 @@ const LIGANDS = {
 } as const;
 type Ligand = keyof typeof LIGANDS;
 
-/**
- * Whether the edit check takes a flat piece turned a quarter. Until another worker's fix lands, `rigidPiece` in
- * declaredChange.ts calls every turn but a half one "mirrored or stretched", and the joins that turn the held piece skip.
- */
-function turnsTaken(): boolean {
-  const before = drawn([["C", 0, 0], ["C", 30, 0], ["C", 15, 26], ["C", 200, 0]], [[1, 2], [2, 3]]);
-  const [x, y] = [before.atoms[0]!.x, before.atoms[0]!.y];
-  const after = { ...before, atoms: before.atoms.map((atom, i) => i < 3 ? { ...atom, x: x - (atom.y - y), y: y + (atom.x - x) } : atom) };
-  const why = declaredChange(before, after, { addedCarbons: [], addedBonds: [], movedPiece: { atoms: before.atoms.slice(0, 3).map(atom => atom.id) } });
-  return !why?.includes("mirrored or stretched");
-}
-const TURNS = turnsTaken();
-const turning = (name: string) => TURNS ? name : `${name} (skipped: rigidPiece in declaredChange.ts refuses a turned piece)`;
-
 let tools: EditTools;
 let rdkit: RdkitMinimalModule;
-const models = {} as Record<Ligand | "pieces", Model>;
+const models = {} as Record<Ligand | "pieces" | "methylbutene" | "cyclohexylidene" | "methylbuteneSwapped" | "cyclohexylideneSwapped", Model>;
 beforeAll(async () => {
   installNodeRdkitModuleLoader();
   ({ tools, rdkit } = await realTools());
@@ -68,6 +55,15 @@ beforeAll(async () => {
     models[name] = await zincModel(tools, drawing()).catch(error => { throw new Error(`${name}: ${error instanceof Error ? error.message : error}`); });
   }
   models.pieces = await workshopModel(tools, rdkit, "CCO.c1ccccc1");
+  models.methylbutene = await workshopModel(tools, rdkit, "CC=C(C)C.CC");
+  models.cyclohexylidene = await workshopModel(tools, rdkit, "CC=C1CCCCC1.CC");
+  // The same drawings with the two equal groups at the double bond drawn the other way round from the model.
+  for (const name of ["methylbutene", "cyclohexylidene"] as const) {
+    const { molecule, shape } = models[name];
+    const exchanged = equalGroupsExchanged(molecule, molecule.bonds.find(bond => bond.order === "double")!.id, molecule.atoms[3]!.id);
+    if (!exchanged) throw new Error(`${name}: no equal groups to exchange`);
+    models[`${name}Swapped`] = { molecule: exchanged, shape };
+  }
 }, 120_000);
 afterAll(() => resetRdkitForTesting());
 
@@ -81,12 +77,14 @@ async function joined({ molecule, shape }: Model, from: number, to: number, dati
   const result = await closeRing({ molecule, shape, fromAtomId, toAtomId, hydrogens, ...(dative ? { dative } : {}), tools, timeLimitMs: SETTLE_MS });
   if (result.status !== "joined") throw new Error(result.status === "refused" ? result.reason : "closed a ring instead");
   expect(piecesOf(result.molecule)).toHaveLength(1);
-  expect(declaredChange(molecule, result.molecule, result.declared)).toBeUndefined();
+  // Where two equal groups were exchanged, the drawing is judged from the exchanged one (`result.from`).
+  const base = result.from ?? molecule;
+  expect(declaredChange(base, result.molecule, result.declared)).toBeUndefined();
   expect(soundShape(engineMolecule(result.molecule, result.shape.hydrogenParents).graph, whole(result.shape))).toBeUndefined();
   // The piece dropped on is where it was in the drawing; the held one moved as one.
   const held = piecesOf(molecule).find(piece => piece.has(fromAtomId))!;
   expect(result.declared.movedPiece?.atoms).toEqual(molecule.atoms.flatMap(atom => held.has(atom.id) ? [atom.id] : []));
-  molecule.atoms.forEach((atom, i) => {
+  base.atoms.forEach((atom, i) => {
     if (!held.has(atom.id)) expect(result.molecule.atoms[i]).toMatchObject({ x: atom.x, y: atom.y });
   });
   return { result, hydrogens };
@@ -95,11 +93,40 @@ const zincOf = ({ molecule, shape }: Model) => readZinc(molecule, shape)[0]!;
 const atomOf = (molecule: MoleculeObject, element: string, from = 0) => molecule.atoms.findIndex((atom, i) => i >= from && atom.element === element);
 
 describe("joining two pieces of one drawing", () => {
-  it.skipIf(!TURNS)(turning("bonds ethanol's end carbon to benzene with one ordinary bond"), LIMIT, async () => {
+  it("bonds ethanol's end carbon to benzene with one ordinary bond", LIMIT, async () => {
     const { molecule } = models.pieces;
     const { result } = await joined(models.pieces, 0, atomOf(molecule, "C", 3));
     expect(canonical(serializeEngine3dMolfile(result.molecule, []))).toBe(canonical("OCCc1ccccc1"));
     expect(result.molecule.bonds.at(-1)).toMatchObject({ order: "single" });
+  });
+});
+
+describe("a join that makes a double bond E or Z, where two equal groups are drawn the other way round from the model", () => {
+  // The group's atoms (of the piece with the double bond), and ethane's carbon.
+  const CASES = [["methylbutene", [3, 4], 5, "CC=C(C)CCC"], ["cyclohexylidene", [3, 7], 8, "CC=C1CCCCC1CC"]] as const;
+
+  it.each(CASES)("%s: joins at either group in either orientation of the drawing, with the side stated as the model shows it, in either direction", LIMIT, async (name, groups, ethane, expected) => {
+    for (const direction of ["group dragged", "ethane dragged"] as const) {
+      let exchanges = 0;
+      for (const variant of [name, `${name}Swapped`] as const) {
+        for (const group of groups) {
+          const { result } = direction === "group dragged" ? await joined(models[variant], group, ethane) : await joined(models[variant], ethane, group);
+          const reading = await drawingCheck(tools, result.molecule, budget(60_000));
+          // The drawing and the model show the same side, and the drawing states it.
+          expect(reading.check(result.shape.drawn)).toBeUndefined();
+          expect(reading.doubles.has(result.molecule.bonds.find(bond => bond.order === "double")!.id)).toBe(true);
+          expect(canonical(canonical(serializeEngine3dMolfile(result.molecule, [])).replace(/[/\\]/g, ""))).toBe(canonical(expected));
+          // No atom changed its id, element or bonds; only two groups' places were exchanged.
+          expect(result.molecule.atoms.map(atom => [atom.id, atom.element])).toEqual(models[variant].molecule.atoms.map(atom => [atom.id, atom.element]));
+          if (result.from) {
+            exchanges += 1;
+            expect(onlyExchanged(models[variant].molecule, result.from)).toBeUndefined();
+          }
+        }
+      }
+      // Of the four (two groups, two orientations) the model shows two the other way round from the drawing.
+      expect(exchanges, direction).toBe(2);
+    }
   });
 });
 
@@ -117,7 +144,7 @@ describe("a separate ligand put on a zinc", () => {
     expect(after.molecule.atoms[now.zinc]!.formalCharge).toBe(2);
   }
 
-  it.skipIf(!TURNS)(turning("puts pyridine's nitrogen on the zinc by a dative bond, and the zinc's piece on pyridine's nitrogen"), LIMIT, async () => {
+  it("puts pyridine's nitrogen on the zinc by a dative bond, and the zinc's piece on pyridine's nitrogen", LIMIT, async () => {
     const model = models.pyridine;
     const nitrogen = atomOf(model.molecule, "N");
     const ligand = await joined(model, nitrogen, zinc(model), true);

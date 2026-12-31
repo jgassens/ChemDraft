@@ -1,8 +1,11 @@
+import { createEmptyDocument, type DocumentObject } from "@chemdraft/chem-core";
 import { describe, expect, it } from "vitest";
 import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
 import { closeRing, nearestHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange } from "./declaredChange";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
+import { BOTH_BRACKETED, HELD_BRACKETED } from "./editWords";
+import { bracketsHold } from "./exchange";
 import { piecesOf } from "./pieces";
 
 describe("joining two pieces", () => {
@@ -107,5 +110,49 @@ describe("the wide end of a wedge or hashed bond in a join", () => {
     const chain = drawn([["C", 0, 0], ["C", 17, -10], ["C", 34, 0], ["O", 51, -10]], [[1, 2], [2, 3], [3, 4, 1, 1]]);
     const ring = await coneShape(chain, [0, 0, 0, 1.5, 0, 0, 1.5, 1.5, 0, 0, 1.5, 0]);
     expect(ringPartnerRefusal(chain, ring, chain.atoms[3]!.id, chain.atoms[0]!.id)).toMatch(/O4 carries a wedge or hashed bond/);
+  });
+});
+
+describe("joining two pieces where a repeat-unit bracket holds one", () => {
+  /** A round bracket pair `pairId` around `atoms` (a third of a bond beyond them), as a repeat unit is drawn. */
+  const bracketsAround = (atoms: readonly { x: number; y: number }[], pairId: string): DocumentObject[] => {
+    const [left, right] = [Math.min(...atoms.map(atom => atom.x)) - 8, Math.max(...atoms.map(atom => atom.x)) + 8];
+    const [top, bottom] = [Math.min(...atoms.map(atom => atom.y)) - 8, Math.max(...atoms.map(atom => atom.y)) + 8];
+    const glyph = (side: "open" | "close", x: number) => ({
+      id: `${pairId}_${side}`, type: "bracket", bracketKind: "round", side, pairId, x, y: top, width: 1, height: bottom - top, rotation: 0, style: {},
+      containedObjectIds: []
+    }) as unknown as DocumentObject;
+    return [glyph("open", left), glyph("close", right - 1)];
+  };
+
+  /** Two pieces, C1-C2 (the held one: its second atom is dragged) and C3-C4; `around`: the atoms (0 to 3) each bracket pair surrounds. */
+  async function join(around: number[][]) {
+    const molecule = drawn([["C", 0, 0], ["C", 30, 0], ["C", 200, 0], ["C", 230, 0]], [[1, 2], [3, 4]]);
+    const shape = await coneShape(molecule, [0, 0, 0, 1.5, 0, 0, 8, 0, 0, 9.5, 0, 0]);
+    const empty = createEmptyDocument();
+    const objects = around.flatMap((atoms, k) => bracketsAround(atoms.map(i => molecule.atoms[i]!), `p${k}`));
+    const document = { ...empty, pages: [{ ...empty.pages[0]!, objects: [molecule, ...objects] }] };
+    const fromAtomId = molecule.atoms[1]!.id, toAtomId = molecule.atoms[2]!.id;
+    const result = await closeRing({
+      molecule, shape, fromAtomId, toAtomId, hydrogens: nearestHydrogens(shape, 1, 2)!, tools: fakeTools().tools, timeLimitMs: 5000,
+      bracketed: atoms => document.pages.some(page => bracketsHold(page, molecule.id, atoms, true))
+    });
+    return { result, molecule };
+  }
+
+  it("refuses to move a bracketed piece, whole or in part, saying to drag from the other one", async () => {
+    for (const around of [[[0, 1]], [[1]], [[0]]]) expect((await join(around)).result).toEqual({ status: "refused", reason: HELD_BRACKETED });
+  });
+
+  it("says they can be joined in 2D where the piece it would join is bracketed too", async () => {
+    expect((await join([[0, 1], [2, 3]])).result).toEqual({ status: "refused", reason: BOTH_BRACKETED });
+  });
+
+  it("joins as before where only the piece that stays is bracketed, or none is", async () => {
+    for (const around of [[[2, 3]], []]) {
+      const { result, molecule } = await join(around);
+      if (result.status !== "joined") throw new Error(result.status === "refused" ? result.reason : "closed a ring instead");
+      expect(result.declared.movedPiece?.atoms).toEqual([molecule.atoms[0]!.id, molecule.atoms[1]!.id]);
+    }
   });
 });

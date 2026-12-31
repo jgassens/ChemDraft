@@ -520,6 +520,51 @@ describe("letting go on an atom of another model that can't take the bond", () =
     expect(t.live.state().raised).toBeUndefined();
   }, 60_000);
 
+  /** A fluorine (`a`) and a carbon (`b`) `gap` page units apart, level; seen from the front they are as far apart on the screen. */
+  const fluoromethane = (gap: number): MoleculeObject => {
+    const base = chain(2, 230, "o");
+    return { ...base, width: gap, height: 0, atoms: [{ ...base.atoms[0]!, element: "F", x: 230, y: 100 }, { ...base.atoms[1]!, x: 230 + gap, y: 100 }] };
+  };
+
+  it.each([8, 11])("keeps the atom meant under the pointer, though it can't take the bond: a fluorine %i px from a carbon", async gap => {
+    const t = await setup({ others: [await modeled(fluoromethane(gap))] });
+    const stored = t.w.labels.length;
+    const [fluorine, carbon] = [farAtom(t, "o", 0), farAtom(t, "o", 1)];
+    const apart = Math.hypot(fluorine.x - carbon.x, fluorine.y - carbon.y);
+    expect(apart).toBeGreaterThan(gap * 0.7);
+    expect(apart).toBeLessThan(gap * 1.3);
+    // Dropped on the fluorine, a little to the carbon's side, with the carbon within the snap: nothing snaps to the carbon.
+    const held = atom(t, 2);
+    expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+    t.live.move(pointer(fluorine.x - 40, fluorine.y));
+    t.time.frame();
+    const at = { x: fluorine.x + 2, y: fluorine.y };
+    t.live.move(pointer(at.x, at.y));
+    t.time.frame();
+    t.time.frame(200);
+    expect(heldRings(t)).toHaveLength(1);
+    t.live.release(1, false, pointer(at.x, at.y));
+    await idle(t);
+    expect(t.statuses.at(-1)).toMatch(/already has all its bonds/);
+    expect(stub.joinCalls).toHaveLength(0);
+    expect(t.w.labels).toHaveLength(stored);
+    expect(t.live.state().raised).toBeUndefined();
+  }, 60_000);
+
+  it("still snaps to the carbon where it is nearer the pointer than the fluorine", async () => {
+    const t = await setup({ others: [await modeled(fluoromethane(11))] });
+    const carbon = farAtom(t, "o", 1);
+    const held = atom(t, 2);
+    expect(t.live.press(pointer(held.x, held.y))).toBe("held");
+    t.live.move(pointer(carbon.x + 40, carbon.y));
+    t.time.frame();
+    t.live.move(pointer(carbon.x + 2, carbon.y));
+    t.time.frame();
+    t.time.frame(200);
+    expect(heldRings(t)).toHaveLength(2);
+    expect(heldRings(t)[1]).toMatchObject({ x: carbon.x, y: carbon.y });
+  }, 60_000);
+
   it("still pulls the atom when it is let go beside the other model, over empty paper", async () => {
     const t = await setup({ others: [await modeled(ending("Cl"))] });
     const chlorine = farAtom(t, "o", 2);

@@ -189,6 +189,7 @@ import {
   textStyleToObjectStyle,
   type Anchor,
   type ArrowObject,
+  type BondRef,
   type BracketObject,
   type ChemDraftDocument,
   type NativeDocumentWarningCode,
@@ -28625,7 +28626,22 @@ export function remapAnchorsAfterMoleculeMerge(
       : anchor
   );
 
-  return page.objects.flatMap((object): DocumentPatch[] => {
+  const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+  /** `ids` with the absorbed molecule named as the host, each id once; the same list when it doesn't name it. */
+  const remapIds = (ids: readonly string[]): string[] => [...new Set(ids.map(id => id === absorbedObjectId ? hostObjectId : id))];
+  const remapRef = (ref: BondRef): BondRef => ref.objectId === absorbedObjectId
+    ? { objectId: hostObjectId, bondId: bondIdMap.get(ref.bondId) ?? ref.bondId } : ref;
+  const remapPoints = (points: readonly Anchor[]) => points.some(point => point.objectId === absorbedObjectId) ? points.map(remapAnchor) : undefined;
+
+  // A crossing override on a bond of the absorbed molecule goes on, on the bond's new id (`removeObject` would drop it).
+  const crossings: DocumentPatch[] = page.crossings.flatMap((crossing): DocumentPatch[] => {
+    if (!crossing.bonds.some(ref => ref.objectId === absorbedObjectId)) return [];
+    const [left, right] = crossing.bonds.map(remapRef) as [BondRef, BondRef];
+    const front = crossing.front.objectId === crossing.bonds[0].objectId && crossing.front.bondId === crossing.bonds[0].bondId ? left : right;
+    return [{ op: "setCrossingOverride", pageId: page.id, crossing: { ...crossing, bonds: [left, right], front } }];
+  });
+
+  const objects = page.objects.flatMap((object): DocumentPatch[] => {
     if (object.type === "electron-mark" && object.anchor.objectId === absorbedObjectId) {
       return [{ op: "updateObject", objectId: object.id, changes: { anchor: remapAnchor(object.anchor) } }];
     }
@@ -28649,6 +28665,36 @@ export function remapAnchorsAfterMoleculeMerge(
       const childObjectIds = [...new Set(object.childObjectIds.map((id) => id === absorbedObjectId ? hostObjectId : id))];
       return [{ op: "updateObject", objectId: object.id, changes: { childObjectIds } }];
     }
+    if (object.type === "annotation" && object.targetObjectIds.includes(absorbedObjectId)) {
+      return [{ op: "updateObject", objectId: object.id, changes: { targetObjectIds: remapIds(object.targetObjectIds) } }];
+    }
+    // A reaction keeps the molecule in its role (the host once per role, in another role too), and so does the file's
+    // step list, which `removeObject` would empty of it.
+    if (object.type === "reaction") {
+      const steps = object.compatibility?.unknown.cdxmlStepReferences;
+      const named = object.components.some(component => component.objectId === absorbedObjectId) ||
+        (isRecord(steps) && Object.values(steps).some(list => Array.isArray(list) && list.includes(absorbedObjectId)));
+      if (!named) return [];
+      const seen = new Set<string>();
+      const components = object.components.flatMap(component => {
+        const next = component.objectId === absorbedObjectId ? { ...component, objectId: hostObjectId } : component;
+        const key = `${next.role} ${next.objectId}`;
+        return seen.has(key) ? [] : (seen.add(key), [next]);
+      });
+      const compatibility = object.compatibility && isRecord(steps) ? { ...object.compatibility, unknown: { ...object.compatibility.unknown,
+        cdxmlStepReferences: Object.fromEntries(Object.entries(steps).map(([key, list]) => [key, Array.isArray(list) && list.includes(absorbedObjectId)
+          ? [...new Set(list.map(id => id === absorbedObjectId ? hostObjectId : id))] : list])) } } : object.compatibility;
+      return [{ op: "updateObject", objectId: object.id, changes: { components, ...(compatibility ? { compatibility } : {}) } }];
+    }
+    // A superatom or R-group label whose attachment points are atoms of the absorbed molecule.
+    if (object.type === "superatom") {
+      const attachmentPoints = remapPoints(object.metadata.attachmentPoints);
+      return attachmentPoints ? [{ op: "updateObject", objectId: object.id, changes: { metadata: { ...object.metadata, attachmentPoints } } }] : [];
+    }
+    if (object.type === "r-group-label") {
+      const attachmentPoints = remapPoints(object.display.attachmentPoints);
+      return attachmentPoints ? [{ op: "updateObject", objectId: object.id, changes: { display: { ...object.display, attachmentPoints } } }] : [];
+    }
     if (object.type === "bracket") {
       const compatibility = remapImportedRepeatUnitAfterMoleculeMerge(object, absorbedObjectId, hostObjectId, atomIdMap, bondIdMap);
       const nativeRefsChanged = object.containedObjectIds.includes(absorbedObjectId) ||
@@ -28661,6 +28707,7 @@ export function remapAnchorsAfterMoleculeMerge(
     }
     return [];
   });
+  return [...objects, ...crossings];
 }
 
 function connectNativeCarbonAtoms(

@@ -24,6 +24,7 @@ import {
 } from "./geometry";
 import { checkedEdit, type DeclaredChange } from "./declaredChange";
 import { editedAtomRefusal } from "./growCarbon";
+import type { Referred } from "./exchange";
 import { newPartIds, withNewPartIds } from "./newPartIds";
 import { joinPieces } from "./joinPieces";
 import { piecesOf } from "./pieces";
@@ -53,6 +54,10 @@ export interface CloseRingInput {
   page?: { width: number; height: number };
   /** For a join only. The drawn atoms that come over with the held one: its piece by default, a whole model of several pieces for a model. */
   moving?: readonly string[];
+  /** For a join only. Whether a repeat-unit bracket holds any of these atoms, which would be left behind where they were (`bracketsHold`). */
+  bracketed?: (atoms: ReadonlySet<string>) => boolean;
+  /** For a join only. Something else in the document refers to one of these atoms or bonds: two equal groups are not exchanged there. */
+  referred?: Referred;
 }
 
 export type CloseRingResult =
@@ -61,7 +66,11 @@ export type CloseRingResult =
     /** What changed, for the final check (`declaredChange`), and the added hydrogens of the input's shape that gave way. */
     declared: DeclaredChange; gone: readonly number[];
   }
-  | { status: "joined"; molecule: MoleculeObject; shape: EditShape; resting: boolean; declared: DeclaredChange; gone: readonly number[]; reason?: undefined }
+  | {
+    status: "joined"; molecule: MoleculeObject; shape: EditShape; resting: boolean; declared: DeclaredChange; gone: readonly number[]; reason?: undefined;
+    /** The drawing joined from, when not the input's: two equal groups exchanged in their flat places (`exchange.ts`). */
+    from?: MoleculeObject;
+  }
   | Refusal;
 
 const MAX_STARTS = 16;

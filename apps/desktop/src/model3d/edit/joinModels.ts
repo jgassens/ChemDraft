@@ -6,8 +6,9 @@
  * page; the held one comes over whole, takes them, and stands at an open place of the atom it was dropped on.
  */
 import {
-  applyPatches, defaultModel3dSettings, MODEL3D_KEY, model3dDrawingCenter, moleculeBeforeTilt, nativeDrawingStyleFromObjectStyle, readModel3d,
-  reservedPartIdsInDocument, type ChemDraftDocument, type DocumentObject, type DocumentPage, type Model3dSettings, type MoleculeObject, type ReservedPartIds
+  applyPatches, bracketPairs, defaultModel3dSettings, MODEL3D_KEY, model3dDrawingCenter, moleculeBeforeTilt, nativeDrawingStyleFromObjectStyle, readModel3d,
+  reservedPartIdsInDocument, resolveRepeatUnitAtomMembership, type ChemDraftDocument, type DocumentObject, type DocumentPage, type Model3dSettings, type MoleculeObject,
+  type ReservedPartIds
 } from "@chemdraft/chem-core";
 import { committedElectronMarkAssignments, normalizeNativeMoleculeGeometry, phase4Timestamp } from "@chemdraft/document-workflow-core";
 import { layoutStoredModel3d, shownStoredModel3d, transformPointForObject, type Model3dPaper, type StoredModel3dRecord } from "@chemdraft/layout-engine";
@@ -19,8 +20,10 @@ import { model3dSessionSeed } from "../record";
 import { storedModel3dView } from "../view";
 import { closeRing, givingHydrogens, ringPartnerRefusal, type CloseRingInput } from "./closeRing";
 import { declaredChange, stable, type DeclaredChange } from "./declaredChange";
+import { BOTH_BRACKETED, HELD_BRACKETED } from "./editWords";
 import { engineMolecule, messageOf, refused, whole, type EditShape, type EditTools, type Refusal } from "./editEngine";
 import { openingEngine } from "./editInput";
+import { bracketsHold, exchangedAtoms, onlyExchanged, referredIn, type Referred } from "./exchange";
 import { at, type Vec3 } from "./geometry";
 import { typedLabel } from "./growCarbon";
 import { movedPieceMarks } from "./pieces";
@@ -56,8 +59,11 @@ export interface JoinModelsInput {
   document?: ChemDraftDocument;
 }
 export type JoinModelsResult =
-  /** `gone`: the added hydrogens of `pair.shape` that gave way. `declared`: from `pair.molecule` to `molecule`. */
-  | { status: "joined"; pair: ModelPair; molecule: MoleculeObject; shape: EditShape; place: LivePlace; resting: boolean; declared: DeclaredChange; gone: readonly number[] }
+  /**
+   * `gone`: the added hydrogens of `pair.shape` that gave way. `declared`: from `pair.molecule` to `molecule`, or from `from`
+   * where there is one: the pair's drawing with two equal groups exchanged in their flat places (`exchange.ts`).
+   */
+  | { status: "joined"; pair: ModelPair; molecule: MoleculeObject; shape: EditShape; place: LivePlace; resting: boolean; declared: DeclaredChange; gone: readonly number[]; from?: MoleculeObject }
   | Refusal;
 
 export const MODEL_OUT_OF_DATE = "Its 3D model is out of date. Make it new first: right-click it and choose Make a new 3D model.";
@@ -178,6 +184,10 @@ export function modelPair(held: ModelSide, other: ModelSide, document?: ChemDraf
   const heldWhy = sideRefusal(held.molecule, held.shape, false), otherWhy = sideRefusal(other.molecule, other.shape, true);
   if (heldWhy) return refused(`the held molecule ${heldWhy}`);
   if (otherWhy) return refused(`the other molecule ${otherWhy}`);
+  // The held drawing moves whole: no repeat-unit bracket may hold any of its atoms (they stay where they were, and read as chemistry).
+  const bracketed = (molecule: MoleculeObject) => document?.pages.some(page =>
+    bracketsHold(page, molecule.id, new Set(molecule.atoms.map(atom => atom.id)), true)) === true;
+  if (bracketed(held.molecule)) return refused(bracketed(other.molecule) ? BOTH_BRACKETED : HELD_BRACKETED);
   const merged = mergeNativeMoleculeObjects(held.molecule, other.molecule, document);
   if (!merged) return refused("the two drawings can't be put into one");
   const nh = held.molecule.atoms.length, no = other.molecule.atoms.length;
@@ -257,6 +267,19 @@ function reservedForJoin(document: ChemDraftDocument, held: MoleculeObject, othe
   return { atoms: new Set([...a.atoms, ...b.atoms]), bonds: new Set([...a.bonds, ...b.bonds]) };
 }
 
+/** What the document refers to, for the pair's atoms (`referredIn`): the held ones by their own ids, the other's by the ids they had on the page. */
+function pairReferred(document: ChemDraftDocument, held: MoleculeObject, other: MoleculeObject, pair: ModelPair): Referred {
+  const [heldAtoms, heldBonds] = [new Set(held.atoms.map(atom => atom.id)), new Set(held.bonds.map(bond => bond.id))];
+  const [atomBack, bondBack] = [pair.atomIdMap, pair.bondIdMap].map(map => new Map([...map].map(([was, now]) => [now, was]))) as [Map<string, string>, Map<string, string>];
+  const [ofHeld, ofOther] = [referredIn(document, held.id), referredIn(document, other.id)];
+  return (atoms, bonds) => {
+    const mine = [[...atoms].filter(id => heldAtoms.has(id)), [...bonds].filter(id => heldBonds.has(id))] as const;
+    const theirs = [[...atoms].flatMap(id => atomBack.get(id) ?? []), [...bonds].flatMap(id => bondBack.get(id) ?? [])] as const;
+    return (mine[0].length + mine[1].length > 0 && ofHeld(new Set(mine[0]), new Set(mine[1]))) ||
+      (theirs[0].length + theirs[1].length > 0 && ofOther(new Set(theirs[0]), new Set(theirs[1])));
+  };
+}
+
 export async function joinModels(input: JoinModelsInput): Promise<JoinModelsResult> {
   const pair = modelPair(input.held, input.other, input.document);
   if ("status" in pair) return pair;
@@ -271,7 +294,8 @@ export async function joinModels(input: JoinModelsInput): Promise<JoinModelsResu
     molecule: pair.molecule, shape: pair.shape, fromAtomId: input.fromAtomId, toAtomId, hydrogens, ...(dative ? { dative: true as const } : {}),
     tools: input.tools, ...(input.signal ? { signal: input.signal } : {}), ...(input.timeLimitMs === undefined ? {} : { timeLimitMs: input.timeLimitMs }),
     ...(input.page ? { page: input.page } : {}), moving: input.held.molecule.atoms.map(atom => atom.id),
-    ...(input.document ? { reserved: reservedForJoin(input.document, input.held.molecule, input.other.molecule) } : {})
+    ...(input.document ? { reserved: reservedForJoin(input.document, input.held.molecule, input.other.molecule),
+      referred: pairReferred(input.document, input.held.molecule, input.other.molecule, pair) } : {})
   };
   const result = await closeRing(close);
   if (result.status === "refused") return refused(named(pair, result.reason));
@@ -279,20 +303,27 @@ export async function joinModels(input: JoinModelsInput): Promise<JoinModelsResu
   // The page keeps the model's middle where the other's was: the drawing's own middle moved with the held piece.
   const was = model3dDrawingCenter(pair.molecule), now = model3dDrawingCenter(result.molecule);
   const place = { ...pair.place, offset: { x: pair.place.offset.x + was.x - now.x, y: pair.place.offset.y + was.y - now.y } };
-  return { status: "joined", pair, molecule: result.molecule, shape: result.shape, place, resting: result.resting, declared: result.declared, gone: result.gone };
+  return { status: "joined", pair, molecule: result.molecule, shape: result.shape, place, resting: result.resting, declared: result.declared, gone: result.gone,
+    ...(result.from ? { from: result.from } : {}) };
 }
 
 const pageOf = (document: ChemDraftDocument, molecule: MoleculeObject) =>
   document.pages.find(page => page.objects.includes(molecule)) ?? document.pages.find(page => page.objects.some(object => object.id === molecule.id));
 
-/** `document` with `joined` (its record in it) in place of the held object and without the other; whatever named the other molecule, its atoms or bonds names the new one. */
-export function documentWithModelsJoined(document: ChemDraftDocument, held: MoleculeObject, other: MoleculeObject, joined: MoleculeObject, pair: ModelPair): ChemDraftDocument {
+/**
+ * `document` with `joined` (its record in it) in place of the held object and without the other; whatever named the other molecule,
+ * its atoms or bonds names the new one. `from`: the pair's drawing with two equal groups exchanged, whose atoms moved without a turn.
+ */
+export function documentWithModelsJoined(document: ChemDraftDocument, held: MoleculeObject, other: MoleculeObject, joined: MoleculeObject, pair: ModelPair,
+  from?: MoleculeObject): ChemDraftDocument {
   const page = pageOf(document, held);
   if (!page || !page.objects.some(object => object.id === other.id)) throw new Error("the two molecules are not on one page");
-  // Each mark goes with its atom: the held one's turned with the piece, the other's where they are, on their new ids.
+  // Each mark goes with its atom: the held one's turned with the piece, the other's where they are, on their new ids. An exchanged atom has no mark.
+  const swapped = from ? exchangedAtoms(pair.molecule, from) : new Set<string>();
   const marks = [
-    ...movedPieceMarks(page, held, joined, held.atoms.map(atom => atom.id)),
-    ...movedPieceMarks(page, other, joined, other.atoms.map(atom => atom.id), { objectId: joined.id, atomIds: pair.atomIdMap })
+    ...movedPieceMarks(page, held, joined, held.atoms.map(atom => atom.id).filter(id => !swapped.has(id))),
+    ...movedPieceMarks(page, other, joined, other.atoms.map(atom => atom.id).filter(id => !swapped.has(pair.atomIdMap.get(id)!)),
+      { objectId: joined.id, atomIds: pair.atomIdMap })
   ];
   return applyPatches(document, [
     { op: "updateObject", objectId: held.id, changes: joined },
@@ -302,7 +333,29 @@ export function documentWithModelsJoined(document: ChemDraftDocument, held: Mole
   ], { now: phase4Timestamp, preserveRepeatUnitBrackets: true });
 }
 
-/** Why `final` is not `before` with just that done, or undefined: every other object as it was, both molecules whole in the pair, the pair changed by `declared` alone. */
+/** Whether anything in `value` is the string `id`: where a document still names an object by its id. */
+const names = (value: unknown, id: string): boolean => typeof value === "string" ? value === id
+  : value !== null && typeof value === "object" && Object.values(value).some(each => names(each, id));
+
+/** Where `value` names `id`, as a path without list positions, and a reaction's role at each (the same molecule may stand in two): "components//objectId@product". */
+function namedAt(value: unknown, id: string, path = ""): string[] {
+  if (typeof value === "string") return value === id ? [path] : [];
+  if (value === null || typeof value !== "object") return [];
+  const role = !Array.isArray(value) && typeof (value as { role?: unknown }).role === "string" ? `@${(value as { role: string }).role}` : "";
+  return Object.entries(value).flatMap(([key, each]) => namedAt(each, id, `${path}/${Array.isArray(value) ? "" : key}${role}`));
+}
+
+/** Each bracket pair of `page` by its id, with the atoms it holds as `object atom`; `was`: the other molecule's atoms by their new ids, in the held one. */
+function bracketMembers(page: DocumentPage, was?: { held: string; other: string; atoms: ReadonlyMap<string, string> }): Map<string, string[]> {
+  return new Map([...bracketPairs(page.objects)].map(([id, pair]) => [id, resolveRepeatUnitAtomMembership(pair, page.objects).members
+    .flatMap(({ molecule, atomIds }) => atomIds.map(atom => was && molecule.id === was.other ? `${was.held} ${was.atoms.get(atom)}` : `${molecule.id} ${atom}`)).sort()]));
+}
+
+/**
+ * Why `final` is not `before` with just that done, or undefined: every other object as it was, both molecules whole in the pair, the pair changed
+ * by `declared` alone. Besides the expected document, an independent look: nothing names the other molecule any more, what named it names the
+ * joined one, and every repeat unit holds the same atoms.
+ */
 export function modelsJoinedProblem(before: ChemDraftDocument, final: ChemDraftDocument, held: MoleculeObject, other: MoleculeObject,
   result: Extract<JoinModelsResult, { status: "joined" }>): string | undefined {
   const page = pageOf(before, held);
@@ -320,23 +373,49 @@ export function modelsJoinedProblem(before: ChemDraftDocument, final: ChemDraftD
     const made = result.molecule.atoms[i];
     return !made || Math.abs(atom.x - made.x) > 1e-6 || Math.abs(atom.y - made.y) > 1e-6;
   })) return "the joined drawing is not the one the join made";
-  const change = declaredChange(result.pair.molecule, unmoved, result.declared);
+  // Two equal groups exchanged in their flat places are the one change of the pair that is no move of the held piece.
+  const base = result.from ?? result.pair.molecule;
+  const exchange = result.from && onlyExchanged(result.pair.molecule, result.from);
+  if (exchange) return `the pair's drawing changed more than by two equal groups exchanged: ${exchange}`;
+  const change = declaredChange(base, unmoved, result.declared);
   if (change) return `the joined molecule differs from the two: ${change}`;
+  // Nothing names the other molecule any more, and what did names the joined one: every reaction, group, note, bracket and mark.
+  if (names(final.pages.map(each => ({ ...each, objects: each.objects.filter(object => object !== joined) })), other.id)) return "something still names the other molecule";
+  for (const object of page.objects) {
+    if (object.id === held.id || object.id === other.id) continue;
+    const now = new Set(namedAt(after.objects.find(each => each.id === object.id), held.id));
+    if (namedAt(object, other.id).some(place => !now.has(place))) return `a ${object.type} that named the other molecule does not name the joined one`;
+  }
+  const crossing = (bonds: readonly { objectId: string; bondId: string }[]) => bonds.map(ref => `${ref.objectId} ${ref.bondId}`).sort().join("|");
+  const crossed = new Set(after.crossings.map(each => crossing(each.bonds)));
+  for (const each of page.crossings) {
+    if (!each.bonds.some(ref => ref.objectId === other.id)) continue;
+    if (!crossed.has(crossing(each.bonds.map(ref => ref.objectId === other.id ? { objectId: held.id, bondId: result.pair.bondIdMap.get(ref.bondId) ?? "?" } : ref)))) {
+      return "a bond crossing of the other molecule was lost";
+    }
+  }
+  // Every repeat unit holds the same atoms, the other's under their new ids.
+  const [was, is] = [bracketMembers(page, { held: held.id, other: other.id, atoms: result.pair.atomIdMap }), bracketMembers(after)];
+  for (const [id, members] of was) if (stable(members) !== stable(is.get(id))) return "a repeat-unit bracket would hold other atoms than before";
   // Every other object as the join leaves it, and every mark with its own atom.
-  const expected = documentWithModelsJoined(before, held, other, joined, result.pair);
+  const expected = documentWithModelsJoined(before, held, other, joined, result.pair, result.from);
   if (final.pages.length !== expected.pages.length) return "pages were added or removed";
+  const wanted = committedElectronMarkAssignments(expected.pages.find(each => each.id === page.id)!).anchorByMarkId;
   for (const each of final.pages) {
     const want = expected.pages.find(candidate => candidate.id === each.id);
     if (!want || want.objects.length !== each.objects.length) return "objects were added or removed";
     const byId = new Map(want.objects.map(object => [object.id, object]));
-    const changed = each.objects.find((object: DocumentObject) => object.id !== joined.id && stable(object) !== stable(byId.get(object.id)));
+    // The window clears the new bond of the marks of its atoms (`clearElectronMarksOfNewBondsForCommit`): such a mark may stand elsewhere, turned.
+    const unplaced = (object: DocumentObject | undefined) => object?.type === "electron-mark" && wanted.get(object.id)?.objectId === joined.id
+      ? stable({ ...object, x: 0, y: 0, rotation: 0 }) : stable(object);
+    const changed = each.objects.find((object: DocumentObject) => object.id !== joined.id && unplaced(object) !== unplaced(byId.get(object.id)));
     if (changed) return `another object changed (${changed.type})`;
   }
-  const [was, is] = [committedElectronMarkAssignments(page).anchorByMarkId, committedElectronMarkAssignments(after).anchorByMarkId];
-  for (const [markId, owner] of was) {
+  const [marksWere, marksAre] = [committedElectronMarkAssignments(page).anchorByMarkId, committedElectronMarkAssignments(after).anchorByMarkId];
+  for (const [markId, owner] of marksWere) {
     if (owner?.objectId !== held.id && owner?.objectId !== other.id) continue;
     const atomId = owner.objectId === held.id ? owner.atomId : result.pair.atomIdMap.get(owner.atomId);
-    const now = is.get(markId);
+    const now = marksAre.get(markId);
     if (now?.objectId !== joined.id || now.atomId !== atomId) return "a charge, radical or lone pair mark lost its atom";
   }
   return undefined;

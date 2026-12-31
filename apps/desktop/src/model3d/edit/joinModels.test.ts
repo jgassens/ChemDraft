@@ -2,7 +2,8 @@
 // finds, and the document step with its marks, arrows and groups. The real chemistry is in joinModels.real.test.ts.
 import {
   MODEL3D_KEY, model3dDrawingCenter, nativeDrawingStyleFromObjectStyle, withModel3d,
-  type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MechanismArrowObject, type MoleculeObject
+  type AnnotationObject, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MechanismArrowObject, type MoleculeObject,
+  type ReactionObject
 } from "@chemdraft/chem-core";
 import { committedElectronMarkAssignments, normalizeNativeMoleculeGeometry } from "@chemdraft/document-workflow-core";
 import { layoutStoredModel3d, transformPointForObject } from "@chemdraft/layout-engine";
@@ -13,6 +14,7 @@ import { buildModel3dRecordFromSession } from "../record";
 import { model3dDrawingView } from "../view";
 import { whole, type EditShape } from "./editEngine";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
+import { BOTH_BRACKETED, HELD_BRACKETED } from "./editWords";
 import { dist } from "./geometry";
 import {
   documentWithModelsJoined, joinModels, MODEL_OUT_OF_DATE, modelJoinRefusal, modelPair, modelsJoinedProblem, otherModels,
@@ -234,6 +236,30 @@ describe("documentWithModelsJoined and modelsJoinedProblem", () => {
     expect(modelsJoinedProblem(before, after, held.molecule, other.molecule, result)).toBeUndefined();
   });
 
+  it.each(["lone-pair", "radical-dot", "charge"] as const)("lets a %s mark of a joined atom differ in place and turn (the window's clearing of the new bond), but not in kind, content or atom", async kind => {
+    const markOf = (molecule: MoleculeObject, atom: number, id: string): ElectronMarkObject => {
+      const at = molecule.atoms[atom]!;
+      return { id, type: "electron-mark", markKind: kind, ...(kind === "charge" ? { charge: 1 } : {}), x: at.x + 6, y: at.y - 14, width: 6, height: 6, rotation: 0, style: {},
+        anchor: { kind: "atom", objectId: molecule.id, atomId: at.id }, atomAssociation: "explicit" } as ElectronMarkObject;
+    };
+    const { held, other, result, before } = await pair(markOf)();
+    const joined = withModel3d(result.molecule, recordOf({ molecule: result.molecule, shape: result.shape, place: result.place }));
+    const after = documentWithModelsJoined(before, held.molecule, other.molecule, joined, result.pair);
+    const problem = (change: (mark: ElectronMarkObject) => ElectronMarkObject, ids = ["heldMark", "otherMark"]) => modelsJoinedProblem(before,
+      { ...after, pages: [{ ...after.pages[0]!, objects: after.pages[0]!.objects.map(object => ids.includes(object.id) ? change(object as ElectronMarkObject) : object) }] },
+      held.molecule, other.molecule, result);
+    expect(problem(mark => mark)).toBeUndefined();
+    // Either atom's mark, or both: moved and turned somewhere clear of the new bond.
+    for (const ids of [["heldMark"], ["otherMark"], ["heldMark", "otherMark"]]) {
+      expect(problem(mark => ({ ...mark, x: mark.x - 9, y: mark.y + 11, rotation: 40 }), ids)).toBeUndefined();
+    }
+    // Not in kind, not in content, not in atom.
+    expect(problem(mark => ({ ...mark, markKind: kind === "lone-pair" ? "radical-dot" : "lone-pair" }))).toMatch(/changed/);
+    expect(problem(mark => ({ ...mark, width: mark.width + 2 }))).toMatch(/changed/);
+    if (kind === "charge") expect(problem(mark => ({ ...mark, charge: -1 }))).toMatch(/changed/);
+    expect(problem(mark => ({ ...mark, anchor: { kind: "atom", objectId: "held", atomId: held.molecule.atoms[0]!.id } }), ["otherMark"])).toBeDefined();
+  });
+
   it("finds another object changed, a charge lost on either side, a turned-over piece, a mark that lost its atom, an extra bond", async () => {
     const { held, other, result, before } = await pair(lonePair)();
     const joined = withModel3d(result.molecule, recordOf({ molecule: result.molecule, shape: result.shape, place: result.place }));
@@ -258,5 +284,135 @@ describe("documentWithModelsJoined and modelsJoinedProblem", () => {
     const extra = (objects: DocumentObject[]) => withMolecule(objects, { ...molecule(objects), bonds: [...molecule(objects).bonds,
       { id: "bond_extra", fromAtomId: molecule(objects).atoms[1]!.id, toAtomId: molecule(objects).atoms[held.molecule.atoms.length + 1]!.id, order: "single" }] });
     expect(problem(extra)).toMatch(/other bonds were added/);
+  });
+});
+
+/** A round bracket pair `pairId` around `atoms` (a third of a bond beyond them), as a repeat unit is drawn. */
+function bracketsAround(atoms: readonly { x: number; y: number }[], pairId: string): DocumentObject[] {
+  const [left, right] = [Math.min(...atoms.map(atom => atom.x)) - 8, Math.max(...atoms.map(atom => atom.x)) + 8];
+  const [top, bottom] = [Math.min(...atoms.map(atom => atom.y)) - 8, Math.max(...atoms.map(atom => atom.y)) + 8];
+  const glyph = (side: "open" | "close", x: number) => ({
+    id: `${pairId}_${side}`, type: "bracket", bracketKind: "round", side, pairId, x, y: top, width: 1, height: bottom - top, rotation: 0, style: {},
+    containedObjectIds: []
+  }) as unknown as DocumentObject;
+  return [glyph("open", left), glyph("close", right - 1)];
+}
+
+describe("what named the other molecule", () => {
+  const chain = () => drawn([["C", 0, 0], ["C", 26, 15], ["O", 52, 0]], [[1, 2], [2, 3]]);
+  const base = { x: 0, y: 0, width: 1, height: 1, rotation: 0, style: {} };
+
+  /** Two models joined at their first atoms, a third molecule beside them, and a reaction, a note and a crossing that name the other. */
+  async function named(components: ReactionObject["components"] = [{ role: "reactant", objectId: "held" }, { role: "product", objectId: "other" }]) {
+    const { held, other } = await twoModels(chain(), chain());
+    const result = await joinModels({ held, other, fromAtomId: held.molecule.atoms[0]!.id, toAtomId: other.molecule.atoms[0]!.id, tools: fakeTools().tools, timeLimitMs: 2000 });
+    if (result.status !== "joined") throw new Error(result.reason);
+    const third = { ...chain(), id: "third" };
+    const reaction: ReactionObject = { ...base, id: "rxn", type: "reaction", components, conditionsTextObjectIds: [], mappingState: "unknown",
+      compatibility: { warnings: [], unknown: { cdxmlStepReferences: { ReactionStepProducts: ["other"], ReactionStepReactants: ["held"] } } } };
+    const note: AnnotationObject = { ...base, id: "note", type: "annotation", targetObjectIds: ["held", "other"], message: "check" };
+    const bond = (molecule: MoleculeObject) => ({ objectId: molecule.id, bondId: molecule.bonds[0]!.id });
+    const page = { ...pageWith([held.molecule, other.molecule, third, reaction, note]),
+      crossings: [{ bonds: [bond(other.molecule), bond(third)] as [ReturnType<typeof bond>, ReturnType<typeof bond>], front: bond(other.molecule) }] };
+    const before: ChemDraftDocument = { ...createPhase4Document(), pages: [page] };
+    const joined = withModel3d(result.molecule, recordOf({ molecule: result.molecule, shape: result.shape, place: result.place }));
+    const after = documentWithModelsJoined(before, held.molecule, other.molecule, joined, result.pair, result.from);
+    return { held, other, result, before, after, objects: after.pages[0]! };
+  }
+
+  it("keeps the other's role in a reaction, its step reference, a note's target and a crossing on its bond, under the joined molecule", async () => {
+    const { held, other, result, before, after, objects } = await named();
+    const reaction = objects.objects.find(object => object.id === "rxn") as ReactionObject;
+    // The joined molecule is the reactant it was and the product the other was: both roles stay.
+    expect(reaction.components).toEqual([{ role: "reactant", objectId: "held" }, { role: "product", objectId: "held" }]);
+    expect(reaction.compatibility?.unknown.cdxmlStepReferences).toEqual({ ReactionStepProducts: ["held"], ReactionStepReactants: ["held"] });
+    expect((objects.objects.find(object => object.id === "note") as AnnotationObject).targetObjectIds).toEqual(["held"]);
+    // The bond crossing the third molecule's is the other's first bond, under its new id.
+    const crossed = result.pair.bondIdMap.get(other.molecule.bonds[0]!.id)!;
+    expect(objects.crossings).toEqual([{ bonds: expect.arrayContaining([{ objectId: "held", bondId: crossed }, { objectId: "third", bondId: expect.any(String) }]),
+      front: { objectId: "held", bondId: crossed } }]);
+    expect(held.molecule.bonds.map(bond => bond.id)).not.toContain(crossed);
+    expect(modelsJoinedProblem(before, after, held.molecule, other.molecule, result)).toBeUndefined();
+  });
+
+  it("names the joined molecule once where it already stood in the role", async () => {
+    const { held, other, result, before, after, objects } = await named([{ role: "product", objectId: "held" }, { role: "product", objectId: "other" }]);
+    const reaction = objects.objects.find(object => object.id === "rxn") as ReactionObject;
+    expect(reaction.components).toEqual([{ role: "product", objectId: "held" }]);
+    expect(modelsJoinedProblem(before, after, held.molecule, other.molecule, result)).toBeUndefined();
+  });
+
+  it("finds a document that lost one of them, or still names the other molecule", async () => {
+    const { held, other, result, before, after } = await named();
+    const problem = (change: (object: DocumentObject) => DocumentObject | undefined, crossings = after.pages[0]!.crossings) => modelsJoinedProblem(before,
+      { ...after, pages: [{ ...after.pages[0]!, crossings, objects: after.pages[0]!.objects.flatMap(object => change(object) ?? []) }] },
+      held.molecule, other.molecule, result);
+    expect(problem(object => object)).toBeUndefined();
+    // The product gone from the reaction (removeObject pruned it), the step list emptied, the note without a target, the crossing gone.
+    const lost = (object: DocumentObject) => object.id === "rxn" ? { ...object, components: [{ role: "reactant", objectId: "held" }] } as DocumentObject : object;
+    expect(problem(lost)).toMatch(/reaction that named the other molecule does not name the joined one/);
+    const noSteps = (object: DocumentObject) => object.id === "rxn"
+      ? { ...object, compatibility: { warnings: [], unknown: { cdxmlStepReferences: { ReactionStepProducts: [], ReactionStepReactants: ["held"] } } } } as DocumentObject : object;
+    expect(problem(noSteps)).toMatch(/reaction that named the other molecule/);
+    expect(problem(object => object.id === "note" ? { ...object, targetObjectIds: [] } as DocumentObject : object)).toMatch(/annotation that named the other molecule/);
+    expect(problem(object => object, [])).toMatch(/crossing/);
+    // A note that still names the molecule that is gone.
+    expect(problem(object => object.id === "note" ? { ...object, targetObjectIds: ["held", "other"] } as DocumentObject : object)).toMatch(/still names the other molecule/);
+  });
+
+  it("does not count a reaction that never named the other molecule", async () => {
+    const { held, other, result, before, after } = await named([{ role: "reactant", objectId: "held" }, { role: "product", objectId: "third" }]);
+    const reaction = after.pages[0]!.objects.find(object => object.id === "rxn") as ReactionObject;
+    expect(reaction.components).toEqual([{ role: "reactant", objectId: "held" }, { role: "product", objectId: "third" }]);
+    expect(modelsJoinedProblem(before, after, held.molecule, other.molecule, result)).toBeUndefined();
+  });
+});
+
+const shiftedDrawing = (molecule: MoleculeObject, dx: number): MoleculeObject =>
+  normalizeNativeMoleculeGeometry({ ...molecule, atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x + dx })) });
+
+describe("repeat-unit brackets in a join of two models", () => {
+  const chain = () => drawn([["C", 0, 0], ["C", 26, 15], ["C", 52, 0], ["C", 78, 15]], [[1, 2], [2, 3], [3, 4]]);
+
+  /** The held and the other model, with brackets around atoms 1 and 2 (the middle two) of the molecules named. */
+  async function bracketed(around: ("held" | "other")[]) {
+    // The other beside the held one, not on it: a bracket round one holds the atoms of whatever is drawn there.
+    const { held, other } = await twoModels(chain(), shiftedDrawing(chain(), 300));
+    const objects = around.flatMap(id => bracketsAround((id === "held" ? held : other).molecule.atoms.slice(1, 3).map(atom => transformPointForObject(
+      (id === "held" ? held : other).molecule, atom)), `p_${id}`));
+    // The brackets are drawn around the atoms where the page shows them: the held molecule's own, the stored other's by its layout.
+    return { held, other, document: documentWith([held.molecule, other.molecule, ...objects]) };
+  }
+
+  it("refuses to move a bracketed held molecule, in words that say what to do, before anything moves", async () => {
+    const { held, other, document } = await bracketed(["held"]);
+    const pair = modelPair(held, other, document);
+    expect(pair).toEqual({ status: "refused", reason: HELD_BRACKETED });
+    const joined = await joinModels({ held, other, fromAtomId: held.molecule.atoms[0]!.id, toAtomId: other.molecule.atoms[0]!.id, tools: fakeTools().tools, document });
+    expect(joined).toEqual({ status: "refused", reason: HELD_BRACKETED });
+    // Without the document nothing is known of the brackets, as before.
+    expect("status" in modelPair(held, other)).toBe(false);
+  });
+
+  it("says they can be joined in 2D when both molecules have brackets", async () => {
+    const { held, other, document } = await bracketed(["held", "other"]);
+    expect(modelPair(held, other, document)).toEqual({ status: "refused", reason: BOTH_BRACKETED });
+  });
+
+  it("moves a held molecule whose partner is the bracketed one, and every repeat unit holds the same atoms after", async () => {
+    const { held, other, document } = await bracketed(["other"]);
+    const pair = modelPair(held, other, document);
+    expect("status" in pair).toBe(false);
+    const result = await joinModels({ held, other, fromAtomId: held.molecule.atoms[0]!.id, toAtomId: other.molecule.atoms[3]!.id, tools: fakeTools().tools, timeLimitMs: 2000, document });
+    if (result.status !== "joined") throw new Error(result.reason);
+    const joined = withModel3d(result.molecule, recordOf({ molecule: result.molecule, shape: result.shape, place: result.place }));
+    const after = documentWithModelsJoined(document, held.molecule, other.molecule, joined, result.pair, result.from);
+    const brackets = after.pages[0]!.objects.filter(object => object.type === "bracket");
+    expect(brackets).toHaveLength(2);
+    expect(modelsJoinedProblem(document, after, held.molecule, other.molecule, result)).toBeUndefined();
+    // A repeat unit that no longer holds them is found: the brackets drawn around nothing.
+    const moved = { ...after, pages: [{ ...after.pages[0]!, objects: after.pages[0]!.objects.map(object =>
+      object.type === "bracket" ? { ...object, x: object.x + 900 } : object) }] };
+    expect(modelsJoinedProblem(document, moved, held.molecule, other.molecule, result)).toMatch(/repeat-unit bracket would hold other atoms/);
   });
 });
