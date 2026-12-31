@@ -44,7 +44,8 @@ const SMILES = {
   ammonium: "C[NH3+]", acetate: "CC(=O)[O-]", radical: "C[CH2]",
   chain: "C=CC=CC=CC=CN", ring: "NC1CCCC1",
   quaternary: "CC(C)(C)C", pyridine: "c1ccncc1", fluoro: "CF",
-  methylbutene: "CC=C(C)C", cyclohexylidene: "CC=C1CCCCC1"
+  methylbutene: "CC=C(C)C", cyclohexylidene: "CC=C1CCCCC1",
+  acetone: "CC(C)=O", tetramethylammonium: "C[N+](C)(C)C", propyne: "CC#C"
 } as const;
 type Name = keyof typeof SMILES | "zinc" | "joined" | "methylbuteneSwapped" | "cyclohexylideneSwapped";
 
@@ -120,6 +121,24 @@ async function join(heldName: Name, otherName: Name, from: number, to: number, o
   expect(soundShape(engineMolecule(result.molecule, result.shape.hydrogenParents).graph, whole(result.shape))).toBeUndefined();
   expectBent(result, held, other, from, to);
   return { held, other, result, before, after, joined };
+}
+
+/**
+ * The join of drawn atom `from` onto drawn atom `to` whatever shape came out, as the page lands it: one bond more, the
+ * guard passing, the drawing read by RDKit as the model shows it, every charge where it was.
+ */
+async function joinedAnyway(heldName: Name, otherName: Name, from: number, to: number, timeLimitMs = SETTLE_MS) {
+  const { held, other, before } = twoModels(heldName, otherName);
+  const result = await joinModels({ held, other, fromAtomId: held.molecule.atoms[from]!.id, toAtomId: other.molecule.atoms[to]!.id, tools, timeLimitMs, document: before });
+  if (result.status !== "joined") throw new Error(`${heldName} atom ${from + 1} on ${otherName} atom ${to + 1}: ${result.reason}`);
+  const joined = withModel3d(result.molecule, recordOf(result));
+  const after = documentWithModelsJoined(before, held.molecule, other.molecule, joined, result.pair, result.from);
+  expect(modelsJoinedProblem(before, after, held.molecule, other.molecule, result)).toBeUndefined();
+  expect(result.molecule.bonds).toHaveLength(held.molecule.bonds.length + other.molecule.bonds.length + 1);
+  await drawingCheck(tools, result.molecule, budget(60_000), result.shape);
+  const charges = (molecule: MoleculeObject) => molecule.atoms.map(atom => atom.formalCharge ?? 0);
+  expect(charges(result.molecule)).toEqual(charges(result.pair.molecule));
+  return { held, other, result, toId: result.pair.atomIdMap.get(other.molecule.atoms[to]!.id)! };
 }
 
 /**
@@ -211,7 +230,7 @@ describe("joining two models: the product", () => {
     expect([...rows(models.biaryl).keys()].some(key => key.startsWith("axis "))).toBe(true);
   });
 
-  it("joins cholesterol's OH, the wide end of C3's wedge, to ethanol's carbon: an ether, the center kept in drawing and model; the narrow end stays refused", LIMIT, async () => {
+  it("joins cholesterol's OH, the wide end of C3's wedge, to ethanol's carbon: an ether, the center kept in drawing and model; and C3 itself, beside the wedge", LIMIT, async () => {
     const { molecule } = models.cholesterol;
     const oxygen = molecule.atoms.findIndex(atom => atom.element === "O");
     const marked = molecule.bonds.find(bond => bond.toAtomId === molecule.atoms[oxygen]!.id);
@@ -221,14 +240,22 @@ describe("joining two models: the product", () => {
     sidesKept("cholesterol", "ethanol", oxygen, 0, ether.result);
     // The mark is as it was, and every stereocenter of the drawing reads as before.
     expect(ether.result.molecule.bonds.find(bond => bond.id === marked!.id)).toEqual(marked);
-    // The narrow end is the center the mark states: C3 stays refused, to the same carbon.
+    // The narrow end, C3, gives its hydrogen and takes the bond: the model's arrangement stays, and a mark that then
+    // disagrees is turned over or taken away, and named.
     const center = molecule.atoms.findIndex(atom => atom.id === marked!.fromAtomId);
     const { held, other } = twoModels("cholesterol", "ethanol");
     const pair = modelPair(held, other);
     if ("status" in pair) throw new Error(pair.reason);
-    const reason = modelJoinRefusal(pair, held.molecule.atoms[center]!.id, other.molecule.atoms[0]!.id);
-    expect(reason).toBe(`C${center + 1} carries a wedge or hashed bond`);
-    expect(await joinModels({ held, other, fromAtomId: held.molecule.atoms[center]!.id, toAtomId: other.molecule.atoms[0]!.id, tools })).toEqual({ status: "refused", reason });
+    expect(modelJoinRefusal(pair, held.molecule.atoms[center]!.id, other.molecule.atoms[0]!.id)).toBeUndefined();
+    const { result } = await joinedAnyway("cholesterol", "ethanol", center, 0);
+    expect(result.gone).toHaveLength(2);
+    const dropped = result.declared.dropped;
+    expect([...dropped?.marksGone ?? [], ...dropped?.marksTurned ?? []]).toEqual(result.note?.marks ?? []);
+    for (const id of result.note?.marks ?? []) expect(id).toBe(marked!.id);
+    const now = result.molecule.bonds.find(bond => bond.id === marked!.id)!;
+    if (!result.note?.marks) expect(now).toEqual(marked);
+    // Every other center of cholesterol reads as before.
+    expect(sidesChanged(models.cholesterol, { molecule: result.molecule, shape: result.shape }, 0, center)).toEqual([]);
   });
 
   it("states the side of a double bond the join makes as the model shows it: ethane on propene's CH2 end", LIMIT, async () => {
@@ -332,15 +359,30 @@ describe("joining two models: the product", () => {
     }
   });
 
-  it("refuses in words a carbon with four partners, an aromatic nitrogen and a fluorine, and moves nothing", LIMIT, async () => {
-    for (const [name, atom, words] of [["quaternary", 1, "C2"], ["pyridine", 3, "N4"], ["fluoro", 1, "F2"]] as const) {
-      const { held, other } = twoModels("ethanol", name);
-      const pair = modelPair(held, other);
-      if ("status" in pair) throw new Error(pair.reason);
-      const reason = modelJoinRefusal(pair, held.molecule.atoms[0]!.id, other.molecule.atoms[atom]!.id);
-      expect(reason).toBe(`${words} of the other molecule has no free place for a bond`);
-      const result = await joinModels({ held, other, fromAtomId: held.molecule.atoms[0]!.id, toAtomId: other.molecule.atoms[atom]!.id, tools });
-      expect(result).toEqual({ status: "refused", reason });
+  it("bonds to an atom with no hydrogen to give, named overfull: a quaternary carbon, an aromatic nitrogen, a fluorine, a C=O's carbon and oxygen, N+ and O-", LIMIT, async () => {
+    for (const [name, atom] of [["quaternary", 1], ["pyridine", 3], ["fluoro", 1], ["acetone", 1], ["acetone", 3], ["tetramethylammonium", 1], ["acetate", 3]] as const) {
+      const { result, toId } = await joinedAnyway("ethanol", name, 0, atom);
+      // Ethanol's carbon gives one hydrogen; the full atom gives none and takes one bond more than its element can have.
+      expect(result.gone, `${name} ${atom + 1}`).toHaveLength(1);
+      expect(result.note?.overfull, `${name} ${atom + 1}`).toEqual([toId]);
+      expect(result.declared.dropped?.full).toEqual([toId]);
+    }
+    // And dropped the other way round: the full atom is the held one.
+    const { result, held } = await joinedAnyway("quaternary", "ethanol", 1, 0);
+    expect(result.note?.overfull).toEqual([held.molecule.atoms[1]!.id]);
+  });
+
+  it("takes a terminal alkyne's hydrogen like any other: ethane on propyne's CH", LIMIT, async () => {
+    const { result } = await joinedAnyway("ethane", "propyne", 0, 2);
+    expect(result.gone).toHaveLength(2);
+    expect(result.note?.overfull).toBeUndefined();
+    expect(smilesOf(result.molecule)).toBe(product("C%90C", "CC#C%90"));
+  });
+
+  it("makes the bond on a 1 ms clock, the full atom's too", LIMIT, async () => {
+    for (const [name, atom] of [["water", 0], ["quaternary", 1]] as const) {
+      const { result } = await joinedAnyway("ethane", name, 0, atom, 1);
+      expect(result.resting).toBe(false);
     }
   });
 });

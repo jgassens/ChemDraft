@@ -114,7 +114,7 @@ export interface EditedDrawing {
 }
 
 /** The drawing with the side of these double bonds stated as unknown, or undefined where it can't be. */
-function openedSides(molecule: MoleculeObject, ids: readonly string[]): MoleculeObject | undefined {
+export function openedSides(molecule: MoleculeObject, ids: readonly string[]): MoleculeObject | undefined {
   let now = molecule;
   for (const id of ids) {
     const made = drawnOrder(now, id, "double", true);
@@ -201,8 +201,8 @@ export async function editedDrawing(
     }
     // RDKit's check names, one at a time, an atom whose center the model shows otherwise.
     const fresh = newly();
-    const named = fresh.length ? /^the stereocenter at [A-Za-z*]+(\d+) would /.exec(reading.check(shape.drawn) ?? "") : null;
-    const wrong = named ? fresh.filter(each => each.fromAtomId === molecule.atoms[Number(named[1]) - 1]?.id).map(({ id }) => id) : [];
+    const named = fresh.length ? namedCenter(molecule, reading.check(shape.drawn)) : undefined;
+    const wrong = named ? fresh.filter(each => each.fromAtomId === named).map(({ id }) => id) : [];
     if (wrong.length) {
       marksGone.push(...wrong);
       markDropped = true;
@@ -227,4 +227,63 @@ export async function editedDrawing(
 function othersAsBefore(before: DrawingStereo, after: DrawingStereo, bondId: string | undefined, could: ReadonlySet<string>, can: ReadonlySet<string>) {
   const but = (ids: ReadonlySet<string>) => new Set([...ids].filter(id => id !== bondId));
   return drawingChange({ ...before, doubles: but(before.doubles) }, { ...after, doubles: but(after.doubles) }, { could: but(could), can: but(can) });
+}
+
+/** The id of the atom RDKit's strict check names as a center the model shows otherwise (`problem`), or undefined. */
+export function namedCenter(molecule: MoleculeObject, problem: string | undefined): string | undefined {
+  const named = /^the stereocenter at [A-Za-z*]+(\d+) would /.exec(problem ?? "");
+  return named ? molecule.atoms[Number(named[1]) - 1]?.id : undefined;
+}
+
+const MARKS = ["wedge", "hashed", "wavy"];
+const turnedOver = (bond: MoleculeBond): MoleculeBond =>
+  ({ ...bond, display: { ...bond.display, bondStyle: bond.display?.bondStyle === "wedge" ? "hashed" : "wedge" } });
+
+/**
+ * The marks a drop's bond may leave saying other than the model (`closeRing`, `joinPieces`): every wedge, hashed or wavy
+ * bond whose narrow end is an end of the new bond, and every wedge and hashed one whose atom states a side only since it
+ * (in `centers` of the drawing after it, not in `wereCenters` of the one before).
+ */
+export function dropMarkCandidates(molecule: MoleculeObject, ends: readonly string[], centers: ReadonlySet<string>, wereCenters: ReadonlySet<string>): string[] {
+  return molecule.bonds.filter(bond => {
+    const style = bond.display?.bondStyle ?? "";
+    if (!MARKS.includes(style)) return false;
+    return ends.includes(bond.fromAtomId) || (style !== "wavy" && centers.has(bond.fromAtomId) && !wereCenters.has(bond.fromAtomId));
+  }).map(({ id }) => id);
+}
+
+/** The drawing with the marks of `gone` taken away and those of `turned` turned over, and nothing else changed. */
+export const withMarks = (molecule: MoleculeObject, gone: ReadonlySet<string>, turned: ReadonlySet<string>): MoleculeObject => gone.size + turned.size
+  ? { ...molecule, bonds: molecule.bonds.map(bond => gone.has(bond.id) ? withoutMark(bond) : turned.has(bond.id) ? turnedOver(bond) : bond) } : molecule;
+
+/**
+ * A drop's drawing whose marks say what the model `drawn` shows, as every edit's drawing does (`editedDrawing` takes away
+ * a mark that comes to state another side than the model's): of `candidates` (`dropMarkCandidates`), the marks at each atom
+ * RDKit's strict check names are turned over first, a wedge for a hashed bond and back, and where that doesn't make it
+ * right, taken away (a wavy one at once). The drawing without any of them must agree with the model; `problem`: what the
+ * check still says when even that does not.
+ */
+export async function dropMarks(molecule: MoleculeObject, candidates: readonly string[], drawn: Float64Array,
+  read: (drawing: MoleculeObject) => Promise<DrawingStereo>): Promise<{ molecule: MoleculeObject; reading: DrawingStereo; gone: string[]; turned: string[]; problem?: string }> {
+  const gone = new Set<string>(), turned = new Set<string>();
+  for (;;) {
+    const now = withMarks(molecule, gone, turned);
+    const reading = await read(now);
+    const problem = reading.check(drawn);
+    const named = namedCenter(molecule, problem);
+    const own = named ? candidates.filter(id => !gone.has(id) && molecule.bonds.find(bond => bond.id === id)!.fromAtomId === named) : [];
+    if (!problem || !own.length) return { molecule: now, reading, gone: [...gone], turned: [...turned], ...(problem ? { problem } : {}) };
+    const style = (id: string) => molecule.bonds.find(bond => bond.id === id)!.display?.bondStyle;
+    if (own.some(id => style(id) !== "wavy" && !turned.has(id))) {
+      for (const id of own) {
+        if (style(id) === "wavy") gone.add(id);
+        else turned.add(id);
+      }
+    } else {
+      for (const id of own) {
+        turned.delete(id);
+        gone.add(id);
+      }
+    }
+  }
 }

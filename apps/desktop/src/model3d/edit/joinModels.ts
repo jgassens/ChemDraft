@@ -20,7 +20,7 @@ import { model3dSessionSeed } from "../record";
 import { storedModel3dView } from "../view";
 import { closeRing, givingHydrogens, ringPartnerRefusal, type CloseRingInput } from "./closeRing";
 import { declaredChange, stable, type DeclaredChange } from "./declaredChange";
-import { BOTH_BRACKETED, HELD_BRACKETED } from "./editWords";
+import type { DropNote } from "./dropNote";
 import { engineMolecule, messageOf, refused, whole, type EditShape, type EditTools, type Refusal } from "./editEngine";
 import { openingEngine } from "./editInput";
 import { bracketsHold, exchangedAtoms, onlyExchanged, referredIn, type Referred } from "./exchange";
@@ -63,7 +63,14 @@ export type JoinModelsResult =
    * `gone`: the added hydrogens of `pair.shape` that gave way. `declared`: from `pair.molecule` to `molecule`, or from `from`
    * where there is one: the pair's drawing with two equal groups exchanged in their flat places (`exchange.ts`).
    */
-  | { status: "joined"; pair: ModelPair; molecule: MoleculeObject; shape: EditShape; place: LivePlace; resting: boolean; declared: DeclaredChange; gone: readonly number[]; from?: MoleculeObject }
+  | {
+    status: "joined"; pair: ModelPair; molecule: MoleculeObject; shape: EditShape; place: LivePlace; resting: boolean; declared: DeclaredChange; gone: readonly number[];
+    from?: MoleculeObject;
+    /** As `closeRing`'s: the page may settle on only from a shape the engine settled; optional only for the page's older fakes. */
+    settleOn?: boolean;
+    /** What the status line tells besides the bond (`DropNote`). */
+    note?: DropNote;
+  }
   | Refusal;
 
 export const MODEL_OUT_OF_DATE = "Its 3D model is out of date. Make it new first: right-click it and choose Make a new 3D model.";
@@ -179,21 +186,27 @@ function otherLook(merged: MoleculeObject["style"], other: MoleculeObject, ids: 
   return style as MoleculeObject["style"];
 }
 
+/**
+ * Whether a repeat-unit bracket of `document` holds atoms of the held molecule: then nothing of its flat drawing moves in a
+ * join (the bracket would be left holding other atoms), and the joining bond is drawn as long as it is, as the flat
+ * drawing's own join draws it.
+ */
+export function heldBracketed(document: ChemDraftDocument, molecule: MoleculeObject): boolean {
+  return document.pages.some(page => bracketsHold(page, molecule.id, new Set(molecule.atoms.map(atom => atom.id)), true));
+}
+
 /** `document`: the one both are in, as in `JoinModelsInput`. */
 export function modelPair(held: ModelSide, other: ModelSide, document?: ChemDraftDocument): ModelPair | Refusal {
   const heldWhy = sideRefusal(held.molecule, held.shape, false), otherWhy = sideRefusal(other.molecule, other.shape, true);
   if (heldWhy) return refused(`the held molecule ${heldWhy}`);
   if (otherWhy) return refused(`the other molecule ${otherWhy}`);
-  // The held drawing moves whole: no repeat-unit bracket may hold any of its atoms (they stay where they were, and read as chemistry).
-  const bracketed = (molecule: MoleculeObject) => document?.pages.some(page =>
-    bracketsHold(page, molecule.id, new Set(molecule.atoms.map(atom => atom.id)), true)) === true;
-  if (bracketed(held.molecule)) return refused(bracketed(other.molecule) ? BOTH_BRACKETED : HELD_BRACKETED);
   const merged = mergeNativeMoleculeObjects(held.molecule, other.molecule, document);
   if (!merged) return refused("the two drawings can't be put into one");
   const nh = held.molecule.atoms.length, no = other.molecule.atoms.length;
-  // Drawn at the other's bond length, about its own middle on the page.
+  // Drawn at the other's bond length, about its own middle on the page; a drawing a repeat-unit bracket holds stays where it
+  // is, at its own size, as the brackets do (`heldBracketed`).
   const [heldLength, otherLength] = [held, other].map(side => nativeDrawingStyleFromObjectStyle(side.molecule.style).bondLengthPx) as [number, number];
-  const k = otherLength / heldLength;
+  const k = document && heldBracketed(document, held.molecule) ? 1 : otherLength / heldLength;
   const heldAtoms = merged.molecule.atoms.slice(0, nh);
   const mid = heldAtoms.reduce((sum, atom) => ({ x: sum.x + atom.x / nh, y: sum.y + atom.y / nh }), { x: 0, y: 0 });
   const ids = new Set([...merged.molecule.atoms.map(atom => atom.id), ...merged.molecule.bonds.map(bond => bond.id)]);
@@ -289,11 +302,11 @@ export async function joinModels(input: JoinModelsInput): Promise<JoinModelsResu
   const toAtomId = pair.atomIdMap.get(input.toAtomId)!;
   const [a, b] = [input.fromAtomId, toAtomId].map(id => pair.molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
   const hydrogens = givingHydrogens(pair.molecule, pair.shape, a, b, dative);
-  if (!hydrogens) return refused(named(pair, `${pair.molecule.atoms[a]!.element}${a + 1} has no hydrogen to give`));
+  const stays = input.document !== undefined && heldBracketed(input.document, input.held.molecule);
   const close: CloseRingInput = {
     molecule: pair.molecule, shape: pair.shape, fromAtomId: input.fromAtomId, toAtomId, hydrogens, ...(dative ? { dative: true as const } : {}),
     tools: input.tools, ...(input.signal ? { signal: input.signal } : {}), ...(input.timeLimitMs === undefined ? {} : { timeLimitMs: input.timeLimitMs }),
-    ...(input.page ? { page: input.page } : {}), moving: input.held.molecule.atoms.map(atom => atom.id),
+    ...(input.page ? { page: input.page } : {}), moving: input.held.molecule.atoms.map(atom => atom.id), ...(stays ? { bracketed: () => true } : {}),
     ...(input.document ? { reserved: reservedForJoin(input.document, input.held.molecule, input.other.molecule),
       referred: pairReferred(input.document, input.held.molecule, input.other.molecule, pair) } : {})
   };
@@ -304,7 +317,7 @@ export async function joinModels(input: JoinModelsInput): Promise<JoinModelsResu
   const was = model3dDrawingCenter(pair.molecule), now = model3dDrawingCenter(result.molecule);
   const place = { ...pair.place, offset: { x: pair.place.offset.x + was.x - now.x, y: pair.place.offset.y + was.y - now.y } };
   return { status: "joined", pair, molecule: result.molecule, shape: result.shape, place, resting: result.resting, declared: result.declared, gone: result.gone,
-    ...(result.from ? { from: result.from } : {}) };
+    ...(result.from ? { from: result.from } : {}), settleOn: result.settleOn ?? !result.resting, ...(result.note ? { note: result.note } : {}) };
 }
 
 const pageOf = (document: ChemDraftDocument, molecule: MoleculeObject) =>

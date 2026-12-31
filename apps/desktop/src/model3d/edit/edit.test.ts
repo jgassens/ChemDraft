@@ -237,7 +237,7 @@ describe("closeRing and moveAtom on a fake engine", () => {
     }
   });
 
-  it("refuses what it can't bond, and never a stretched bond the engine calls settled", async () => {
+  it("refuses what it can't bond, and calls a stretched bond the engine calls settled strained", async () => {
     const molecule = butane();
     const shape = await coneShape(molecule, zigzag(4));
     const [a, b, c, d] = ids(molecule);
@@ -249,11 +249,14 @@ describe("closeRing and moveAtom on a fake engine", () => {
     const pieces = drawn([["C", 0, 0], ["C", 20, 0], ["C", 60, 0]], [[1, 2]]);
     expect(ringPartnerRefusal(pieces, await coneShape(pieces, [0, 0, 0, 1.54, 0, 0, 5, 0, 0]), ids(pieces)[0]!, ids(pieces)[2]!)).toBeUndefined();
     void c;
-    // The fake engine settles without moving the ends together: every shape keeps a long bond, so none is taken.
+    // The fake engine settles without moving the ends together: every shape keeps a long bond, so none is sound. The bond
+    // stays all the same, with the settled shape, which keeps the chemistry: strained.
     const { tools, fakes } = fakeTools();
     const result = await closeRing({ molecule, shape, hydrogens: nearestHydrogens(shape, 0, 3)!, fromAtomId: a!, toAtomId: d!, tools });
-    expect(result.status).toBe("refused");
-    expect(result.status === "refused" && result.reason).toMatch(/no sound ring came out.*Å long/);
+    expect(result).toMatchObject({ status: "closed", note: { shape: "strained" } });
+    if (result.status !== "closed") throw new Error("not closed");
+    expect(result.sound).toBe(0);
+    expect(result.molecule.bonds).toHaveLength(molecule.bonds.length + 1);
     expect(fakes.length).toBeGreaterThan(1);
     expect(fakes.every(fake => fake.stopped)).toBe(true);
   });

@@ -80,6 +80,40 @@ export function bondLength(a: string, b: string, order: string): number | undefi
 export const editBondLength = (a: string, b: string, order: string): number | undefined =>
   bondLength(a, b, order) ?? (order === "single" ? zincBondLength(a, b) : undefined);
 
+/** Single-bond covalent radii (Pyykkö) of elements `RADII` lacks, in Angstrom, for a bond whose length is known by no rule here. */
+const MORE_RADII: Record<string, number> = {
+  Li: 1.33, Be: 1.02, Na: 1.55, Mg: 1.39, Al: 1.26, K: 1.96, Ca: 1.71, Ti: 1.36, V: 1.34, Cr: 1.22, Mn: 1.19, Fe: 1.16, Co: 1.11,
+  Ni: 1.10, Cu: 1.12, Zn: 1.18, Ga: 1.24, Rb: 2.10, Sr: 1.85, Ru: 1.25, Rh: 1.25, Pd: 1.20, Ag: 1.28, Cd: 1.36, In: 1.42, Sn: 1.40,
+  Cs: 2.32, Ba: 1.96, Pt: 1.23, Au: 1.24, Hg: 1.33, Tl: 1.44, Pb: 1.44, Bi: 1.51
+};
+/** A radius for an element no table here holds: about a heavier main-group atom's. */
+const SOME_RADIUS = 1.3;
+
+/**
+ * The length a new single bond starts at: `editBondLength`, or where no rule here knows one, the sum of the two atoms' single
+ * covalent radii. A new bond is never refused for its length.
+ */
+export const newBondLength = (a: string, b: string): number => editBondLength(a, b, "single") ??
+  [a, b].reduce((sum, e) => sum + (RADII[e]?.[0] ?? MORE_RADII[e] ?? SOME_RADIUS), 0);
+
+/**
+ * Where a new bond leaves an atom that has no hydrogen to give for it, each as a direction from the atom: at a flat atom of
+ * three bonds, straight above and below its plane; at one of four or more, opposite each of its bonds, so that the five make
+ * a trigonal bipyramid; at one of one or two bonds, or a pyramid of three, where its lone pair points.
+ */
+export function fullAtomPlaces(shape: ArrayLike<number>, atom: number, neighbors: readonly number[]): Vec3[] {
+  const from = at(shape, atom);
+  const rays = neighbors.map(i => unit(sub(at(shape, i), from)));
+  if (rays.length >= 4) return rays.map(ray => [-ray[0], -ray[1], -ray[2]]);
+  const sum = rays.reduce<Vec3>((total, ray) => add(total, ray), [0, 0, 0]);
+  if (rays.length === 3 && norm(sum) < 0.5) {
+    const up = unit(cross(sub(rays[1]!, rays[0]!), sub(rays[2]!, rays[0]!)));
+    return [up, [-up[0], -up[1], -up[2]]];
+  }
+  if (norm(sum) >= 0.1) return [unit([-sum[0], -sum[1], -sum[2]])];
+  return rays.length ? [unit(cross(rays[0]!, Math.abs(rays[0]![0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]))] : [[1, 0, 0]];
+}
+
 /** How far from an atom of `element` a new hydrogen starts: the engine settles it. */
 export const hydrogenLength = (element: string) => element === "C" ? 1.09 : bondLength(element, "H", "single") ?? 1.09;
 

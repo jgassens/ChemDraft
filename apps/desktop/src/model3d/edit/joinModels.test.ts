@@ -14,7 +14,6 @@ import { buildModel3dRecordFromSession } from "../record";
 import { model3dDrawingView } from "../view";
 import { whole, type EditShape } from "./editEngine";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
-import { BOTH_BRACKETED, HELD_BRACKETED } from "./editWords";
 import { dist } from "./geometry";
 import {
   documentWithModelsJoined, joinModels, MODEL_OUT_OF_DATE, modelJoinRefusal, modelPair, modelsJoinedProblem, otherModels,
@@ -136,25 +135,28 @@ describe("modelPair", () => {
     expect(pair.from.drawn.slice(3 * nh)).toEqual(other.shape.drawn);
   });
 
-  it("names the other molecule's atoms by their own number in its refusals: a full carbon, an aromatic nitrogen, a fluorine", async () => {
+  it("bonds to a full carbon, a tertiary amine's nitrogen or a fluorine of the other molecule, and names it overfull on the joined molecule", async () => {
     const ethane = drawn([["C", 0, 0], ["C", 26, 15]], [[1, 2]]);
-    const cases: [MoleculeObject, number, string][] = [
-      [drawn([["C", 0, 0], ["C", 26, 15], ["C", 52, 0], ["C", 26, 45], ["C", 0, 30]], [[1, 2], [2, 3], [2, 4], [2, 5]]), 1, "C2 of the other molecule has no free place for a bond"],
-      [drawn([["N", 0, 0], ["C", 26, 15], ["C", 26, 45], ["C", 0, 60], ["C", -26, 45], ["C", -26, 15]], [[1, 2, 2], [2, 3], [3, 4, 2], [4, 5], [5, 6, 2], [6, 1]]), 0, "N1 of the other molecule has no free place for a bond"],
-      [drawn([["C", 0, 0], ["F", 26, 15]], [[1, 2]]), 1, "F2 of the other molecule has no free place for a bond"]
+    const cases: [MoleculeObject, number][] = [
+      [drawn([["C", 0, 0], ["C", 26, 15], ["C", 52, 0], ["C", 26, 45], ["C", 0, 30]], [[1, 2], [2, 3], [2, 4], [2, 5]]), 1],
+      // (Pyridine's nitrogen is in joinModels.real.test.ts: the fake engine's puckered ring has no readable side.)
+      [drawn([["N", 0, 0], ["C", 26, 15], ["C", -26, 15], ["C", 0, -30]], [[1, 2], [1, 3], [1, 4]]), 0],
+      [drawn([["C", 0, 0], ["F", 26, 15]], [[1, 2]]), 1]
     ];
-    for (const [target, atom, words] of cases) {
+    for (const [target, atom] of cases) {
       const { held, other } = await twoModels(ethane, target);
       const pair = modelPair(held, other);
       if ("status" in pair) throw new Error(pair.reason);
-      expect(modelJoinRefusal(pair, held.molecule.atoms[1]!.id, other.molecule.atoms[atom]!.id)).toBe(words);
-      // And the join, at once: nothing moves.
-      const result = await joinModels({ held, other, fromAtomId: held.molecule.atoms[1]!.id, toAtomId: other.molecule.atoms[atom]!.id, tools: fakeTools().tools });
-      expect(result).toEqual({ status: "refused", reason: words });
+      const toAtomId = other.molecule.atoms[atom]!.id;
+      expect(modelJoinRefusal(pair, held.molecule.atoms[1]!.id, toAtomId)).toBeUndefined();
+      const result = await joinModels({ held, other, fromAtomId: held.molecule.atoms[1]!.id, toAtomId, tools: fakeTools().tools, timeLimitMs: 2000 });
+      if (result.status !== "joined") throw new Error(result.reason);
+      expect(result.molecule.bonds).toHaveLength(held.molecule.bonds.length + target.bonds.length + 1);
+      // The held carbon gives one hydrogen; the full atom gives none and is named.
+      expect(result.gone).toHaveLength(1);
+      expect(result.note?.overfull).toEqual([pair.atomIdMap.get(toAtomId)]);
+      expect(result.declared.dropped?.full).toEqual([pair.atomIdMap.get(toAtomId)]);
     }
-    const { held, other } = await twoModels(ethane, ethane);
-    const pair = modelPair(held, other) as ModelPair;
-    expect(modelJoinRefusal(pair, held.molecule.atoms[1]!.id, other.molecule.atoms[0]!.id)).toBeUndefined();
   });
 });
 
@@ -384,19 +386,26 @@ describe("repeat-unit brackets in a join of two models", () => {
     return { held, other, document: documentWith([held.molecule, other.molecule, ...objects]) };
   }
 
-  it("refuses to move a bracketed held molecule, in words that say what to do, before anything moves", async () => {
-    const { held, other, document } = await bracketed(["held"]);
-    const pair = modelPair(held, other, document);
-    expect(pair).toEqual({ status: "refused", reason: HELD_BRACKETED });
-    const joined = await joinModels({ held, other, fromAtomId: held.molecule.atoms[0]!.id, toAtomId: other.molecule.atoms[0]!.id, tools: fakeTools().tools, document });
-    expect(joined).toEqual({ status: "refused", reason: HELD_BRACKETED });
-    // Without the document nothing is known of the brackets, as before.
-    expect("status" in modelPair(held, other)).toBe(false);
-  });
-
-  it("says they can be joined in 2D when both molecules have brackets", async () => {
-    const { held, other, document } = await bracketed(["held", "other"]);
-    expect(modelPair(held, other, document)).toEqual({ status: "refused", reason: BOTH_BRACKETED });
+  it("joins a bracketed held molecule without moving its flat drawing, and the brackets hold the same atoms after", async () => {
+    for (const around of [["held"], ["held", "other"]] as ("held" | "other")[][]) {
+      const { held, other, document } = await bracketed(around);
+      const pair = modelPair(held, other, document);
+      if ("status" in pair) throw new Error(pair.reason);
+      // Held at its own size where it is: the brackets drawn round it still hold its atoms.
+      expect(pair.molecule.atoms.slice(0, held.molecule.atoms.length).map(atom => [atom.x, atom.y]))
+        .toEqual(held.molecule.atoms.map(atom => [atom.x, atom.y]));
+      const result = await joinModels({ held, other, fromAtomId: held.molecule.atoms[0]!.id, toAtomId: other.molecule.atoms[0]!.id, tools: fakeTools().tools,
+        timeLimitMs: 2000, document });
+      if (result.status !== "joined") throw new Error(result.reason);
+      for (const atom of pair.molecule.atoms) {
+        const now = result.molecule.atoms.find(a => a.id === atom.id)!;
+        expect([now.x, now.y]).toEqual([atom.x, atom.y]);
+      }
+      const joined = withModel3d(result.molecule, recordOf({ molecule: result.molecule, shape: result.shape, place: result.place }));
+      const after = documentWithModelsJoined(document, held.molecule, other.molecule, joined, result.pair, result.from);
+      expect(after.pages[0]!.objects.filter(object => object.type === "bracket")).toHaveLength(2 * around.length);
+      expect(modelsJoinedProblem(document, after, held.molecule, other.molecule, result)).toBeUndefined();
+    }
   });
 
   it("moves a held molecule whose partner is the bracketed one, and every repeat unit holds the same atoms after", async () => {
