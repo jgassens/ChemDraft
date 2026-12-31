@@ -18,16 +18,21 @@ const expected = [
   ...RING_DRAWINGS.flatMap(name => Array.from({ length: GRID_PARTS }, (_, part) => `rings-${name}-${part + 1}of${GRID_PARTS}`))
 ].map(name => `${name}.jsonl`).sort(compareKeys);
 
+/** Select, Lasso, Direct Edit and Eraser: the tools that act on the part the pointer lights. */
+const SELECTING_TOOLS = ["tool.select", "tool.lasso", "tool.art.directEdit", "tool.eraser"];
+
 // An updating run writes the files while this one would read them: it is checked by the next plain run.
 it.skipIf(UPDATE_BASELINE)("the baseline files are all there, each adds up, and so do the totals", () => {
   const files = readdirSync(BASELINE_DIR).sort(compareKeys);
   expect(files).toEqual(expected);
   const sections: Record<string, { records: BaselineRecord[]; unobservable: Set<string> }> = {};
+  const everyRecord: BaselineRecord[] = [];
   for (const file of files) {
     const { summary, records, unobservable } = parseBaselineText(readFileSync(join(BASELINE_DIR, file), "utf8"));
     expect(summary, file).toEqual(summarize(records, unobservable.length));
     const section = sections[records[0]!.section] ??= { records: [], unobservable: new Set() };
     section.records.push(...records);
+    everyRecord.push(...records);
     // The shards of a drawing list the same points.
     for (const point of unobservable) section.unobservable.add(`${records[0]!.drawing} ${point.point}`);
   }
@@ -37,6 +42,17 @@ it.skipIf(UPDATE_BASELINE)("the baseline files are all there, each adds up, and 
   })));
   if (process.env.POINTER_GRID_TOTALS === "1") process.stdout.write(`${JSON.stringify(totals, null, 1)}\n`);
   expect(Object.keys(totals)).toEqual(["after-change", "grid", "rings", "selection"]);
+
+  // The tools whose press acts on the lit atom or bond must act on exactly what lights: no disagreement between what they hover,
+  // re-resolve and press, nothing lit that the press refuses, and no press that cannot say which bond it used, in any section.
+  // Asserted here by name, so that rewriting a baseline (`POINTER_GRID_UPDATE=1`) can never bless a regression for them.
+  for (const tool of SELECTING_TOOLS) {
+    const own = summarize(everyRecord.filter(record => record.tool === tool));
+    expect(own.pointRecords, `${tool} has records`).toBeGreaterThan(0);
+    expect(own.disagreements, `${tool} disagreements`).toEqual({});
+    expect(own.litButRefused, `${tool} lit but refused`).toBe(0);
+    expect(own.unresolved, `${tool} unresolved`).toBe(0);
+  }
 });
 
 it("every drawing the fast case names exists", () => {

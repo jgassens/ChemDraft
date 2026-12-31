@@ -3460,7 +3460,11 @@ describe("ChemDraft desktop shell", () => {
   });
 
   it("keeps selected molecule fragments highlighted while projected-plane 3D rotate drags", () => {
-    expect(mainWindowSource.match(/setSelectedNativeMoleculePart\(projectedPlaneTiltDrag\.target\)/g) ?? []).toHaveLength(4);
+    // A handle press never rewrites the selection (decided in round 7: the tilt target is kept apart, in the drag state).
+    // So the drag no longer writes its target back as the selection on press, drag, Escape or pointer cancel, and the
+    // selection stays lit as it was; it also never clears it (the check below).
+    expect(mainWindowSource.match(/setSelectedNativeMoleculePart\(projectedPlaneTiltDrag\.target\)/g) ?? []).toHaveLength(0);
+    expect(mainWindowSource.match(/setSelectedNativeMoleculePart\([^)]*\b(?:projectedPlaneTiltDrag|drag)\.target\b/g) ?? []).toHaveLength(0);
     expect(mainWindowSource).not.toContain("projectedPlaneTiltDrag.dragging = true;\n        setActiveEditorObjectId(undefined);\n        setActiveTextEditObjectId(undefined);\n        setActiveAtomLabelEdit(undefined);\n        setHoveredNativeAtom(undefined);\n        setSelectedNativeMoleculePart(undefined);");
   });
 
@@ -6010,12 +6014,13 @@ describe("ChemDraft desktop shell", () => {
 
   it("routes Delete through EVERY selected native molecule part before whole-object deletion", () => {
     // Phase 7: Delete removes all selected parts across molecules, not just the primary slot, in one
-    // builder call over every selected target (which marks go is decided once, on the starting page).
-    expect(mainWindowSource).toContain("applyNativeMoleculePartDeleteTargets(currentDocument, selectedDeleteTargets)");
+    // call of the one selection delete over every selected target, which Cut runs too (which marks go is
+    // decided once, on the starting page).
+    expect(mainWindowSource).toContain("deleteDocumentSelection(currentDocument, deleteTargets)");
     // A lasso fragment or a genuine multi-molecule selection takes precedence over a hovered
     // atom/bond (and over an atom lit by its letters); a lone atom/bond part still defers to the hovered target.
     expect(mainWindowSource.indexOf("const selectionTakesPrecedence = selectedDeleteTargets.length > 1"))
-      .toBeLessThan(mainWindowSource.indexOf("const target = selectionTakesPrecedence ? undefined : hoveredNativeKeyTarget()"));
+      .toBeLessThan(mainWindowSource.indexOf("const hovered = selectionTakesPrecedence ? undefined : hoveredNativeKeyTarget()"));
     expect(mainWindowSource).toContain("Deleted selected molecule fragment");
   });
 

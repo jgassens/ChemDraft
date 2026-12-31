@@ -1,6 +1,6 @@
 /**
  * The points a drawing is probed at: targeted points named for what they aim at (atom centres, bond midpoints and
- * visible bond pieces, every label run, digit and sign, just inside and just outside each label box and each bond
+ * visible bond pieces, the middle stroke of a hashed bond, every label run, digit and sign, just inside and just outside each label box and each bond
  * catcher, half way between bonds of two molecules that lie close (a tie the app breaks by layer), ring interiors, the
  * grab area of a mark, the head and catcher of an arrow, text centres, blank paper), then a regular grid over the
  * drawing's bounds plus a margin. Coordinates are rounded to 0.01 px and the order is stable, so the recording is
@@ -57,6 +57,28 @@ export function bondHitSegments(document: ChemDraftDocument): Array<{ objectId: 
   return segments;
 }
 
+/** The middle of the middle hash stroke of each hashed bond. The strokes leave gaps, so no point aimed along the bond's
+ * catcher need land on one. A hashed bond is drawn as a group: the group names the bond, its children are the strokes. */
+function hashStrokeMiddles(document: ChemDraftDocument): Array<{ objectId: string; bondId: string; at: Point }> {
+  const middles: Array<{ objectId: string; bondId: string; at: Point }> = [];
+  const visit = (fragment: PageSvgFragment, objectId: string) => {
+    if (fragment.kind !== "element") return;
+    const strokes = fragment.children.filter((child): child is PageSvgElementFragment =>
+      child.kind === "element" && child.tag === "line" && child.attrs.class === "native-bond-hash");
+    const stroke = strokes[Math.floor(strokes.length / 2)];
+    if (stroke) {
+      middles.push({ objectId, bondId: String(fragment.attrs["data-bond-id"]),
+        at: { x: (Number(stroke.attrs.x1) + Number(stroke.attrs.x2)) / 2, y: (Number(stroke.attrs.y1) + Number(stroke.attrs.y2)) / 2 } });
+    }
+    fragment.children.forEach(child => visit(child, objectId));
+  };
+  for (const fragment of planPageSvgRender(document.pages[0]!).fragments) {
+    const objectId = fragment.attrs["data-object-id"];
+    if (typeof objectId === "string") visit(fragment, objectId);
+  }
+  return middles;
+}
+
 /** The interior of each ring of the drawing: its ring catcher's polygon. */
 function ringOutlines(document: ChemDraftDocument): Array<{ objectId: string; corners: Point[] }> {
   const rings: Array<{ objectId: string; corners: Point[] }> = [];
@@ -103,12 +125,16 @@ export function targetedPoints(drawn: ChemDraftDocument): NamedPoint[] {
   const add = (name: string, x: number, y: number) => points.push({ name: copy.original(name), x: r2(x), y: r2(y), tier: "targeted" });
   const molecules = document.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
   const segments = bondHitSegments(document);
+  const hashes = hashStrokeMiddles(document);
   for (const molecule of molecules) {
     const atoms = new Map(molecule.atoms.map(atom => [atom.id, atom]));
     for (const atom of molecule.atoms) add(`atom-centre ${molecule.id}:${atom.id}`, atom.x, atom.y);
     for (const bond of molecule.bonds) {
       const from = atoms.get(bond.fromAtomId)!, to = atoms.get(bond.toAtomId)!;
       add(`bond-mid ${molecule.id}:${bond.id}`, (from.x + to.x) / 2, (from.y + to.y) / 2);
+      for (const hash of hashes.filter(candidate => candidate.objectId === molecule.id && candidate.bondId === bond.id)) {
+        add(`bond-hash ${molecule.id}:${bond.id}`, hash.at.x, hash.at.y);
+      }
       const pieces = segments.filter(segment => segment.objectId === molecule.id && segment.bondId === bond.id);
       // The longest drawn piece of the bond: its middle, and points just inside and just outside its catcher.
       const piece = pieces.sort((left, right) => Math.hypot(right.b.x - right.a.x, right.b.y - right.a.y) - Math.hypot(left.b.x - left.a.x, left.b.y - left.a.y))[0];

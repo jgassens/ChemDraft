@@ -223,6 +223,9 @@ export default defineConfig({
       "@chemdraft/engine3d-api": workspacePackage("../../packages/engine3d-api/src/index.ts"),
       "@chemdraft/export-engine/pdf": workspacePackage("../../packages/export-engine/src/pdf.ts"),
       "@chemdraft/export-engine": workspacePackage("../../packages/export-engine/src/index.ts"),
+      // A subpath before its package: a string alias also matches `<key>/…`, so the package's own entry would
+      // swallow it and resolve `…/src/index.ts/model3d`, which is nothing (viteAliases.test.ts).
+      "@chemdraft/layout-engine/model3d": workspacePackage("../../packages/layout-engine/src/model3d/index.ts"),
       "@chemdraft/layout-engine": workspacePackage("../../packages/layout-engine/src/index.ts"),
       "@chemdraft/document-workflow-core": workspacePackage("../../packages/document-workflow-core/src/index.ts"),
       // plugin-api/plugin-host now publish `exports` pointing at `dist` (ADR-0031). These aliases keep

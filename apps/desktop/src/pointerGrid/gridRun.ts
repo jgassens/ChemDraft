@@ -29,21 +29,24 @@ export async function recordGrid(drawing: PointerGridDrawing, tools: readonly Gr
   options: { ringInspector?: boolean; spacing?: number } = {}): Promise<Recording> {
   const window = new MountedWindow();
   const document = drawing.build();
-  await window.mount(document, "tool.select", { ringInspector: options.ringInspector });
   const section = options.ringInspector ? "rings" : "grid";
-  const model = window.planModel();
-  const notes = new Set<string>(model.approximations);
+  const notes = new Set<string>();
   const unobservable: UnobservablePoint[] = [];
-  const measured = drawingPoints(document, options.spacing ?? GRID_SPACING_PX)
-    .filter(point => !options.ringInspector || point.tier === "targeted")
-    .filter(point => {
-      const reason = model.uncertain(point);
-      if (reason) unobservable.push({ point: point.name, x: point.x, y: point.y, reason });
-      return reason === undefined;
-    });
   const points = new Map<string, GridPointInfo>();
   const records: PointRecord[] = [];
+  let measured: ReturnType<typeof drawingPoints>;
+  // Setting up is inside the `try` too: a window that fails to mount, or a drawing the namer refuses, is still unmounted.
   try {
+    await window.mount(document, "tool.select", { ringInspector: options.ringInspector });
+    const model = window.planModel();
+    for (const note of model.approximations) notes.add(note);
+    measured = drawingPoints(document, options.spacing ?? GRID_SPACING_PX)
+      .filter(point => !options.ringInspector || point.tier === "targeted")
+      .filter(point => {
+        const reason = model.uncertain(point);
+        if (reason) unobservable.push({ point: point.name, x: point.x, y: point.y, reason });
+        return reason === undefined;
+      });
     for (const [toolIndex, tool] of tools.entries()) {
       if (toolIndex > 0 && toolIndex % TOOLS_PER_WINDOW === 0) await window.renew();
       await window.useTool(tool.commandId);
@@ -76,6 +79,7 @@ export async function recordGrid(drawing: PointerGridDrawing, tools: readonly Gr
         });
         if (pressed?.refusal && (record.outcome === "new" || record.outcome === "none")) record.refusal = pressed.refusal;
         if (pressed?.restore === "remount") record.restoreFailed = true;
+        if (pressed?.pictureUnmodelled) record.pictureUnmodelled = pressed.pictureUnmodelled;
         if (window.remounts > remounted) record.remounts = window.remounts - remounted;
         records.push(record);
       }

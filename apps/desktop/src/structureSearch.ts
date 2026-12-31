@@ -6,6 +6,7 @@ import { transformPointForObject } from "@chemdraft/layout-engine";
 import { repeatUnitExportWarnings, repeatUnits } from "@chemdraft/export-engine";
 import type { CommandSpec } from "./commands";
 import { copyAsScopeMolecules, copyAsSmiles, createSelectionClipboardPayload, type NativeMoleculeFragmentSelection } from "./documentWorkflow";
+import { implicitlySelectedObjectIds } from "./documentWindow/selection/nativeSelectionParts";
 import type { NativePromptOptions } from "./nativePrompt";
 
 export type StructureSearchSite = "pubchem" | "reaxys";
@@ -42,10 +43,11 @@ export function structureSearchCommands(enabled: boolean, searchable: boolean): 
 export function structureSearchDocument(
   document: ChemDraftDocument, fragments: readonly NativeMoleculeFragmentSelection[] = []
 ): ChemDraftDocument | undefined {
-  // A click also highlights the host object; explicit fragments take precedence for search.
-  const fragmentHostIds = new Set(fragments.map(fragment => fragment.objectId));
+  // A click also highlights the host object and its enclosing groups; explicit fragments take precedence for search, so
+  // neither widens a part to its molecule or group.
+  const implicit = implicitlySelectedObjectIds(document, new Set(fragments.map(fragment => fragment.objectId)));
   const payload = createSelectionClipboardPayload({ ...document, selection: {
-    ...document.selection, objectIds: document.selection.objectIds.filter(id => !fragmentHostIds.has(id))
+    ...document.selection, objectIds: document.selection.objectIds.filter(id => !implicit.has(id))
   } }, fragments);
   const molecules = payload?.objects.filter(object => object.type === "molecule");
   if (!molecules?.length) return undefined;

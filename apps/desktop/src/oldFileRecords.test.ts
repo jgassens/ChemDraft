@@ -9,7 +9,7 @@ import {
   applyColorToNativeMoleculePart, applyEditorSaveResultWithLabelWarnings, applyFreeformSingleBondToolAtPoint, applyNativeAtomLabelDraft,
   applyNativeAtomLabelClearTarget, applyNativeMoleculePartsDelete, cleanUpNativeMolecules2d, commitNativeAtomLabelTarget, editorSaveLabelWarningsStatus,
   storedSourceNoticeStatus, atomLabelDeletedStatus,
-  createNativeSavePayload, createSelectionClipboardPayload, deleteClipboardSelection, duplicateSelectedDocumentObjects, moveDocumentObject,
+  createNativeSavePayload, createSelectionClipboardPayload, deleteDocumentSelection, duplicateSelectedDocumentObjects, moveDocumentObject,
   nativeSingleBondHotkeyAtAtomTarget, normalizeCommittedDocument, openNativeDocument, parseSelectionClipboardPayload, pasteSelectionClipboardPayload,
   selectDocumentObject, serializeSelectionClipboardPayload, tiltNativeMoleculeProjectedPlane
 } from "./documentWorkflow";
@@ -243,7 +243,8 @@ describe("the records of atoms that stay are kept", () => {
     expect(records(moleculesOf(pasted(document, createSelectionClipboardPayload(select(document))!))[1]!)).toEqual(before);
     const group = atom(document, "CONH"), chlorine = atom(document, "Cl");
     const payload = createSelectionClipboardPayload(document, [{ objectId: moleculeOf(document).id, atomIds: [group.id, chlorine.id] } as never])!;
-    const cut = commit(deleteClipboardSelection(document, payload, []));
+    const cut = commit(deleteDocumentSelection(document, { wholeObjectIds: [],
+      partTargets: [{ objectId: moleculeOf(document).id, kind: "parts", atomIds: [group.id, chlorine.id], bondIds: [] }] }).document);
     expect(cdxml(cut).contents).not.toContain("CONH");
     const both = opened(createNativeSavePayload(pasted(cut, payload)).contents);
     const [rest, part] = moleculesOf(both);

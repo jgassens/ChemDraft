@@ -9,7 +9,7 @@
 //
 // Stage 4 handoff (no production signature changes now): copy-whole and copy-parts register at
 // createSelectionClipboardPayload, paste at pasteSelectionClipboardPayload, duplicate at
-// duplicateSelectedDocumentObjects, cut at deleteClipboardSelection, and mol-import and cdxml-import
+// duplicateSelectedDocumentObjects, cut at deleteDocumentSelection, and mol-import and cdxml-import
 // at admission (STAGE_4_REGISTRATION below names each point; the row tests name it in their titles).
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -41,6 +41,7 @@ import {
   structureEditorChemistry,
   type CommitChemistryPolicy
 } from "./commitChemistryGuard";
+import { deleteCommitChemistry } from "./electronMarkDeleteScope";
 import * as workflow from "./documentWorkflow";
 import { applyEraserSweep, eraserSweepInSelectionRect, eraserSweepMoleculePart, type EraserSweep } from "./documentWindow/selection/regionSelection";
 import {
@@ -114,7 +115,7 @@ const STAGE_4_REGISTRATION = {
   "copy-parts": "createSelectionClipboardPayload",
   paste: "pasteSelectionClipboardPayload",
   duplicate: "duplicateSelectedDocumentObjects",
-  cut: "deleteClipboardSelection",
+  cut: "deleteDocumentSelection",
   "mol-import": "admission of applyClipboardPastePayload's document (the paste commit)",
   "cdxml-import": "admission of the CDXML reader's document (normalizeCommittedDocument(admitParsedDocument(...)))"
 } as const satisfies Readonly<Partial<Record<ElectronMarkPayloadProducerId, string>>>;
@@ -451,8 +452,9 @@ const PAYLOAD_CALLBACKS: { readonly [Id in ElectronMarkPayloadProducerId]: Elect
   },
   cut: async ({ angle, fixture }) => {
     const payload = copyWhole("cut", angle, fixture);
-    const next = workflow.deleteClipboardSelection(fixture, payload, ["A"]);
-    return commitModelEdit(`Cut ${workflow.serializeSelectionClipboardPayload(payload)}`, fixture, next, CHEMISTRY_EDIT);
+    const next = workflow.deleteDocumentSelection(fixture, { wholeObjectIds: ["A"], partTargets: [] }).document;
+    // The policy production commits a Cut under (`deleteCommitChemistry("cut")`), not the generic chemistry edit.
+    return commitModelEdit(`Cut ${workflow.serializeSelectionClipboardPayload(payload)}`, fixture, next, deleteCommitChemistry("cut", fixture, next));
   },
   delete: async ({ fixture }) => commitModelEdit("delete the selected Na", fixture, workflow.deleteSelectedDocumentObjects(fixture), CHEMISTRY_EDIT),
   erase: async ({ fixture }) => commitModelEdit("eraser click on T/n", fixture,
@@ -1198,7 +1200,7 @@ describe("cut", () => {
       expect(cut.objects.map(object => object.id)).toStrictEqual(["A", "m", "lp"]);
     });
 
-    committedRowTests({ id: "cut", name: "cut", angle, policy: CHEMISTRY_EDIT, lonePairs: [],
+    committedRowTests({ id: "cut", name: "cut", angle, policy: structureEditChemistry("cut", []), lonePairs: [],
       expectation: () => ({ objectIds: ["B", "free"], smiles: { B: "CC" }, owners: new Map([[markKey(PAGE, "free"), UNOWNED]]) }) });
   }
 });

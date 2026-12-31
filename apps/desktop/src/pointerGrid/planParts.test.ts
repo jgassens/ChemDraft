@@ -13,6 +13,7 @@ import { independentCopy } from "./independent";
 import { disagreements, EITHER, litButRefused, outcomeOf, routing, targets, unresolvedLit, type Answers } from "./outcomes";
 import { buildPlanModel, labelRunPart, parseStraightPath, partOwner } from "./planParts";
 import { drawingByName } from "./drawings";
+import { targetedPoints } from "./points";
 import { documentChange, refusalReason } from "./harness";
 import { freshView } from "./afterChange";
 
@@ -110,6 +111,30 @@ describe("plan-part namer on a synthetic plan", () => {
     expect(model.ink({ x: 20, y: 1.5 })).toBe("blank");
   });
 
+  it("draws the hash strokes of a hashed bond, a group, as that bond's ink", () => {
+    const hashed = drawingByName("stereo-bonds").build();
+    const plan = planPageSvgRender(hashed.pages[0]!);
+    const model = buildPlanModel(hashed, plan);
+    const strokes: PageSvgElementFragment[] = [];
+    const collect = (fragment: PageSvgElementFragment) => {
+      if (fragment.attrs.class === "native-bond-hash" && fragment.tag === "line") strokes.push(fragment);
+      fragment.children.forEach(child => { if (child.kind === "element") collect(child); });
+    };
+    plan.fragments.forEach(fragment => { if (fragment.kind === "element") collect(fragment); });
+    expect(strokes.length).toBeGreaterThan(2);
+    for (const stroke of strokes) {
+      const middle = { x: (Number(stroke.attrs.x1) + Number(stroke.attrs.x2)) / 2, y: (Number(stroke.attrs.y1) + Number(stroke.attrs.y2)) / 2 };
+      // A stroke under its atoms' labels or junctions is named by what is drawn over it.
+      expect(model.ink(middle)).toMatch(/^(bond m1:b6|atom m1:a[37]|label-run m1:a[37] \d+|digit m1:a[37] \d+)$/);
+    }
+    expect(strokes.map(stroke => model.ink({ x: (Number(stroke.attrs.x1) + Number(stroke.attrs.x2)) / 2, y: (Number(stroke.attrs.y1) + Number(stroke.attrs.y2)) / 2 })))
+      .toContain("bond m1:b6");
+    expect(model.approximations.join()).not.toContain("<g>");
+    const aimed = targetedPoints(hashed).filter(point => point.name.startsWith("bond-hash "));
+    expect(aimed.map(point => point.name)).toEqual(["bond-hash m1:b6"]);
+    expect(model.ink(aimed[0]!)).toBe("bond m1:b6");
+  });
+
   it("refuses geometry it does not model", () => {
     const rotated = syntheticDocument([{ ...molecule("m1"), rotation: 30 }]);
     expect(() => buildPlanModel(rotated, syntheticPlan())).toThrow(/rotated/);
@@ -176,10 +201,12 @@ const answers = (overrides: Partial<Answers>): Answers =>
 describe("what a press did, and what counts as a disagreement", () => {
   it("names targets by their owners and classes the outcomes", () => {
     expect(targets("sign m1:a1,label-run m1:a1 0,new graphic")).toEqual(["atom m1:a1"]);
-    expect(targets("new electron-mark [associated atom m1:a1]")).toEqual([]);
+    expect(targets("new electron-mark")).toEqual([]);
+    expect(targets("atom m1:a1,new electron-mark")).toEqual(["atom m1:a1"]);
     expect(outcomeOf("atom m1:a1", "")).toBe("target");
     expect(outcomeOf("new molecule", "")).toBe("new");
-    expect(outcomeOf("new electron-mark [associated atom m1:a1]", "")).toBe("new");
+    expect(outcomeOf("new electron-mark", "")).toBe("new");
+    expect(outcomeOf("atom m1:a1,new electron-mark", "")).toBe("target");
     expect(outcomeOf("none", "object t1")).toBe("none");
     expect(outcomeOf("object t1", "object t1")).toBe("foreground");
     expect(outcomeOf("object t1", "")).toBe("target");
@@ -196,12 +223,12 @@ describe("what a press did, and what counts as a disagreement", () => {
     const refused: Array<[string, Partial<Answers>, string]> = [
       ["tool.art.line", bondLit, "new graphic"],
       ["tool.atom", bondLit, "none"],
-      ["tool.plus", bondLit, "new electron-mark [associated atom m1:a1]"],
+      ["tool.plus", bondLit, "new electron-mark"],
       ["tool.wavyBond", bondLit, "none"],
       ["tool.select", bondLit, "none"],
       ["tool.eraser", atomLit, "none"],
       ["tool.bond", bondLit, "new molecule"],
-      ["tool.plus", atomLit, "new electron-mark [associated atom m1:a1]"],
+      ["tool.plus", atomLit, "new electron-mark"],
       ["tool.benzene", bondLit, "new molecule"]
     ];
     for (const [tool, lit, press] of refused) {
@@ -351,8 +378,11 @@ describe("what a press acted on", () => {
       markKind: "charge" as const, charge: 1, anchor: { kind: "atom" as const, objectId: "m1", atomId: "b" }
     });
     const charged = { ...before, atoms: before.atoms.map(atom => atom.id === "b" ? { ...atom, formalCharge: 1, markCharge: 1 } : atom) };
+    // The mark is new, and the charge the document gives its atom is a change to that atom, not hidden behind the mark.
     expect(documentChange([before], [charged, mark(30, 4)], { pressedAt: { x: 30, y: 4 } }))
-      .toEqual(["new electron-mark [associated atom m1:b]"]);
+      .toEqual(["atom m1:b", "new electron-mark"]);
+    const floating = { ...mark(30, 4), anchor: { kind: "point" as const, point: { x: 30, y: 4 } } };
+    expect(documentChange([before], [before, floating], { pressedAt: { x: 30, y: 4 } })).toEqual(["new electron-mark"]);
     expect(documentChange([before], [charged, mark(20, -22)], { pressedAt: { x: 20, y: 0 } })).toEqual(["atom m1:b"]);
   });
 });
@@ -453,7 +483,8 @@ describe("the baseline comparison", () => {
     const records = [
       record({ ...p1 }), record({ ...p2, hover: "bond m1:b1", restoreFailed: true, remounts: 1 }),
       record({ ...p2, tool: "tool.bond", press: undefined }),
-      record({ ...p1, tool: "tool.benzene", hover: "bond m1:b1", fresh: "bond m1:b1", press: "new molecule", refusal: "that bond cannot accept a ring" })
+      record({ ...p1, tool: "tool.benzene", hover: "bond m1:b1", fresh: "bond m1:b1", press: "new molecule", refusal: "that bond cannot accept a ring" }),
+      record({ ...p2, tool: "tool.mechanismArrow", press: "atom m1:a1", pictureUnmodelled: "the new arrow is not modelled" })
     ];
     const unobservable = [{ point: "p3", x: 3, y: 3, reason: "not known here" }];
     const parsed = parseBaselineText(serializeCompact(records, { points, notes: ["note"], unobservable }));
@@ -466,6 +497,9 @@ describe("the baseline comparison", () => {
     expect(() => serializeCompact([{ ...records[0]!, catcher: "blank" }], { points })).toThrow(/another catcher/);
     expect(() => serializeCompact([{ ...records[0]!, surface: "bond-catcher" }], { points })).toThrow(/another surface/);
     // The refused one keeps its flag and the app's reason through the compact form.
-    expect(parsed.records.at(-1)).toMatchObject({ litButRefused: true, refusal: "that bond cannot accept a ring", outcome: "new" });
+    expect(parsed.records.at(-2)).toMatchObject({ litButRefused: true, refusal: "that bond cannot accept a ring", outcome: "new" });
+    // A press whose added object the plan model could not name says so, and nothing else on the record changes.
+    expect(parsed.records.at(-1)).toMatchObject({ pictureUnmodelled: "the new arrow is not modelled", press: "atom m1:a1" });
+    expect(parsed.records.at(-1)).not.toHaveProperty("refusal");
   });
 });

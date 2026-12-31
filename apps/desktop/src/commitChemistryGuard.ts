@@ -103,6 +103,8 @@ export type CommitChemistryPolicy =
     readonly independentlyMovedMarkIds?: ReadonlySet<string>;
     /** Flip Horizontal / Vertical only (`flipChemistry`): see `CommitChemistryCheck.mirrorIsTheOperation`. */
     readonly mirrorIsTheOperation?: boolean;
+    /** With `mirrorIsTheOperation`: only these molecules are mirrored as wholes; any other is checked as under no Flip. */
+    readonly mirrorMoleculeIds?: ReadonlySet<string>;
     /** A tilt out of the page only (`tiltChemistry`): see `CommitChemistryCheck.tilt`. */
     readonly tilt?: boolean;
   }
@@ -202,10 +204,16 @@ export function selectionTransformChemistry(operation?: string, independentlyMov
  * Flip Horizontal / Vertical: a selection transform (`selectionTransformChemistry`) whose whole
  * point is the mirror image, so an exact affine image of a molecule, mirror included, with its
  * wedges unchanged is not read back for stereo (`mirrorIsTheOperation`). Only the Flip command path
- * passes it; nothing infers it from geometry.
+ * passes it; nothing infers it from geometry. `mirrorMoleculeIds` names the molecules the command flipped
+ * whole (their stored stereo records are mirrored with them): a molecule whose part alone was mirrored is
+ * not one of them, however exactly the result happens to be a reflection of it, and is read back like any
+ * other change.
  */
-export function flipChemistry(operation?: string, independentlyMovedMarkIds?: IndependentMarkMoves): CommitChemistryPolicy {
-  return withIndependentlyMovedMarks({ kind: "preserve", operation, mirrorIsTheOperation: true }, independentlyMovedMarkIds);
+export function flipChemistry(
+  operation?: string, independentlyMovedMarkIds?: IndependentMarkMoves, mirrorMoleculeIds?: ReadonlySet<string>
+): CommitChemistryPolicy {
+  return withIndependentlyMovedMarks({ kind: "preserve", operation, mirrorIsTheOperation: true,
+    ...(mirrorMoleculeIds ? { mirrorMoleculeIds } : {}) }, independentlyMovedMarkIds);
 }
 
 /** A tilt out of the page under `policy`: the picture it makes is never a reason to refuse it. */
@@ -263,6 +271,8 @@ export interface PreexistingChemistryOptions {
   stereoEngine?: CommitStereoEngineOption;
   /** See `CommitChemistryCheck.mirrorIsTheOperation`. */
   mirrorIsTheOperation?: boolean;
+  /** See `CommitChemistryCheck.mirrorMoleculeIds`. */
+  mirrorMoleculeIds?: ReadonlySet<string>;
   /** See `CommitChemistryCheck.tilt`. */
   tilt?: boolean;
   /** See `CommitChemistryCheck.marksShown`. */
@@ -386,7 +396,8 @@ export function preexistingMoleculeChemistryChanges(
         if (options.exemptAtomKeys?.has(atomChemistryKey(page.id, molecule.id, change.atomId))) continue;
         changes.push({ pageId: page.id, moleculeId: molecule.id, ...change });
       }
-      for (const change of moleculeInvariantChanges(molecule, found, options.stereoEngine, options.mirrorIsTheOperation,
+      for (const change of moleculeInvariantChanges(molecule, found, options.stereoEngine,
+        options.mirrorIsTheOperation && (options.mirrorMoleculeIds?.has(molecule.id) ?? true),
         { tilt: options.tilt, marked: options.marksShown?.(molecule) })) {
         if (change.atomId !== undefined && options.exemptAtomKeys?.has(atomChemistryKey(page.id, molecule.id, change.atomId))) continue;
         changes.push({ pageId: page.id, moleculeId: molecule.id, ...change });
@@ -474,6 +485,8 @@ export interface CommitChemistryCheck {
    * Otherwise only an orientation-preserving one (move, align, rotate, scale) skips the read-back.
    */
   mirrorIsTheOperation?: boolean;
+  /** With `mirrorIsTheOperation`: the molecules the operation mirrored as wholes (`flipChemistry`); every molecule when absent. */
+  mirrorMoleculeIds?: ReadonlySet<string>;
   /**
    * The operation is a tilt out of the page (`tiltChemistry`): a tilted molecule's picture is not checked then. Any
    * other operation on one is checked on its flat drawing and on its picture (`tiltedPictureChanges`).
@@ -506,7 +519,8 @@ export function commitChemistryRefusals(check: CommitChemistryCheck): string[] {
   const baseline = check.normalize(check.before);
   let changes = [
     ...preexistingMoleculeChemistryChanges(baseline, check.after,
-      { stereoEngine: check.stereoEngine, mirrorIsTheOperation: check.mirrorIsTheOperation, tilt: check.tilt, marksShown: check.marksShown }),
+      { stereoEngine: check.stereoEngine, mirrorIsTheOperation: check.mirrorIsTheOperation, mirrorMoleculeIds: check.mirrorMoleculeIds,
+        tilt: check.tilt, marksShown: check.marksShown }),
     ...lonePairCountChanges(baseline, check.after,
       operationAccountedLonePairKeys(check.before, check.next, check.independentlyMovedMarkIds))
   ];
@@ -745,14 +759,14 @@ export function structurallyEditedMoleculeKeys(before: ChemDraftDocument, next: 
  */
 export function policyChemistryRefusals(
   policy: CommitChemistryPolicy,
-  check: Omit<CommitChemistryCheck, "operation" | "structureEdit" | "editedMoleculeIds" | "independentlyMovedMarkIds" | "mirrorIsTheOperation" | "tilt">,
+  check: Omit<CommitChemistryCheck, "operation" | "structureEdit" | "editedMoleculeIds" | "independentlyMovedMarkIds" | "mirrorIsTheOperation" | "mirrorMoleculeIds" | "tilt">,
   operation?: string
 ): string[] {
   if (policy.kind !== "preserve") return [];
   return commitChemistryRefusals({ ...check, operation: policy.operation ?? operation,
     structureEdit: policy.structureEdit, editedMoleculeIds: policy.editedMoleculeIds,
     independentlyMovedMarkIds: policy.independentlyMovedMarkIds, mirrorIsTheOperation: policy.mirrorIsTheOperation,
-    tilt: policy.tilt });
+    mirrorMoleculeIds: policy.mirrorMoleculeIds, tilt: policy.tilt });
 }
 
 /**

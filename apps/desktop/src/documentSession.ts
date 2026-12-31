@@ -40,7 +40,7 @@ import {
   type ChemDraftDocument
 } from "@chemdraft/chem-core";
 import { sha256Utf8Hex } from "@chemdraft/cdx-compat";
-import type { OpenWarningsReport } from "./openWarnings";
+import { withoutEditWarnings, type OpenWarningsReport } from "./openWarnings";
 import { runningAppVersion } from "./appVersion";
 
 export const DOCUMENT_SESSION_VERSION = 1;
@@ -151,8 +151,9 @@ function parseSessionWarnings(raw: unknown): OpenWarningsReport | undefined {
         (warning.sourceObjectId === undefined || typeof warning.sourceObjectId === "string") &&
         stringList(warning.atomIds) && stringList(warning.bondIds))) return undefined;
   // Every operation other than save denotes an open report in legacy sessions.
-  return { displayName: raw.displayName, sourceLabel: raw.sourceLabel, warnings: raw.warnings,
-    ...(raw.operation === "save" ? { operation: "save" } : {}) };
+  // An edit's notice belongs to the window it was made in: a session never brings it back as a warning of the file's open.
+  return withoutEditWarnings({ displayName: raw.displayName, sourceLabel: raw.sourceLabel, warnings: raw.warnings,
+    ...(raw.operation === "save" ? { operation: "save" } : {}) });
 }
 
 /**

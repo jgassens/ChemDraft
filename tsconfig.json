@@ -7,6 +7,7 @@
     "packages/*/src",
     "tools/plugin-extract",
     "tools/chemistry-agreement",
+    "tools/bond-visibility",
     "tools/agent-skill",
     "tools/architecture",
     "tools/plugin-package",

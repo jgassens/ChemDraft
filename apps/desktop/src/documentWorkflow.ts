@@ -6734,7 +6734,12 @@ function addedMoleculeNotes(before: ChemDraftDocument, after: ChemDraftDocument,
 
 /** `status`, and what the edit from `before` to `after` lost: a stored text it had to replace, or a group's hidden structure. */
 export function storedSourceNoticeStatus(before: ChemDraftDocument, after: ChemDraftDocument, status: string): string {
-  return [status, ...addedMoleculeNotes(before, after, [STORED_SOURCE_REWRITTEN_CODE]), ...addedRemovalNotes(before, after)].join(". ");
+  return [status, ...storedSourceNotices(before, after)].join(". ");
+}
+
+/** What the edit from `before` to `after` lost of what was stored, as sentences (`storedSourceNoticeStatus` without a status of its own): for an edit that puts its status together with other notes, as Cut does. */
+export function storedSourceNotices(before: ChemDraftDocument, after: ChemDraftDocument): string[] {
+  return [...addedMoleculeNotes(before, after, [STORED_SOURCE_REWRITTEN_CODE]), ...addedRemovalNotes(before, after)];
 }
 
 /**
@@ -6797,9 +6802,10 @@ function withoutAtomAttachments(attachments: unknown, atomId: string): Record<st
  * when the edit began. Done for a finished edit only, never for a draft keystroke.
  */
 function withRetypedClosedGroupRemoved(
-  document: ChemDraftDocument, objectId: string, before: MoleculeAtom
+  document: ChemDraftDocument, objectId: string, before: MoleculeAtom, pageId?: string
 ): { document: ChemDraftDocument; message?: string } {
-  const molecule = firstPage(document).objects.find((object): object is MoleculeObject => object.id === objectId && object.type === "molecule");
+  const page = (pageId === undefined ? undefined : document.pages.find(candidate => candidate.id === pageId)) ?? firstPage(document);
+  const molecule = page.objects.find((object): object is MoleculeObject => object.id === objectId && object.type === "molecule");
   const atom = molecule?.atoms.find((candidate) => candidate.id === before.id);
   const records = molecule?.compatibility?.unknown.cdxmlAbbreviations;
   if (!molecule || !atom || !Array.isArray(records) || atom.element === before.element) return { document };
@@ -9888,8 +9894,9 @@ function validateNativeMoleculeColorTarget(
 }
 
 /**
- * Delete the selection — or `selectedObjectIds` in its place, for a caller (Cut) that deletes what
- * it captured earlier rather than what is selected now. Passing the ids keeps `document` the engine
+ * Delete the selection — or `selectedObjectIds` in its place, for a caller that deletes what it
+ * captured earlier rather than what is selected now (`deleteDocumentSelection`, which selection
+ * Delete and Cut share, takes captured ids the same way). Passing the ids keeps `document` the engine
  * document it is: the alternative, a spread with a replaced selection, is unknown to the patch
  * engine, which then deep-copies and re-validates the whole page (385 ms against 2 ms on a
  * 5,000-molecule page) and leaves the undo snapshot sharing nothing with the one before it.
@@ -9970,25 +9977,76 @@ function selectedObjectRemovalPatches(
   return [...new Set([...selectedChildIds, ...affectedGroupIds])].map(objectId => ({ op: "removeObject", objectId }));
 }
 
-/** Cut whole objects and copied fragments together so a partly selected pair still has its
- * original membership when the patch engine checks for orphaned glyphs. */
-export function deleteClipboardSelection(
+/**
+ * A selected part as selection Delete and Cut remove it: a part target, where a lone selected bond the pointer is on may
+ * name the end that goes with it (`terminalAtomId`, as the hovered delete chooses), so the two commands choose alike.
+ */
+export type NativeSelectionDeletePartTarget =
+  | Exclude<NativeMoleculePartReorderTarget, { kind: "bond" }>
+  | { objectId: string; kind: "bond"; bondId: string; terminalAtomId?: string };
+
+/**
+ * What selection Delete and Cut remove, captured once from the selection: the objects selected whole (never a molecule
+ * a selected part is on: a part selection never widens to its molecule) and the selected parts, as Delete takes them.
+ */
+export interface DocumentSelectionDeleteTargets {
+  readonly wholeObjectIds: readonly string[];
+  readonly partTargets: readonly NativeSelectionDeletePartTarget[];
+}
+
+/** What `deleteDocumentSelection` did: nothing, cleared a lone atom's label, removed parts (and any whole objects with them), or removed whole objects only. */
+export type DocumentSelectionDeleteKind = "none" | "atom-label" | "parts" | "objects";
+
+export interface DocumentSelectionDeleteResult {
+  readonly document: ChemDraftDocument;
+  readonly kind: DocumentSelectionDeleteKind;
+  /** The objects selected whole (`targets.wholeObjectIds`) that the delete actually removed. */
+  readonly removedWholeObjectIds: readonly string[];
+  /** The part targets whose delete was applied, in order: not one the part delete refused, nor one on a molecule that went whole. */
+  readonly appliedPartTargets: readonly NativeSelectionDeletePartTarget[];
+}
+
+/**
+ * The one selection delete: what selection Delete removes, and what Cut removes after its clipboard write, so the two
+ * change the page alike for the same selection. Everything resolves on the selection's page (`selectionPage`).
+ *
+ * - A lone selected labelled atom (one atom part, nothing else selected) loses its label first and becomes a skeleton
+ *   carbon (`applyNativeAtomLabelClearTarget`); an atom with no bond to revert to goes as any other part.
+ * - Otherwise the selected parts and the objects selected whole go together, in one patch set, so a bracket pair partly
+ *   selected keeps its original membership while the patch engine looks for orphaned glyphs. Each part's patch is built
+ *   on the page the parts before it left, as successive deletes would; a part the part delete refuses is skipped, and a
+ *   part whose molecule goes whole (in a selected group) adds nothing.
+ * - An electron mark goes only with the atom that owns it, decided once against the starting page
+ *   (`withOwnedElectronMarksRemoved`): a mark owned by an atom that stays, stays.
+ *
+ * The targets are explicit, never read from `document.selection`: Cut passes what it captured when it copied. What the
+ * clipboard holds never decides what is removed.
+ */
+export function deleteDocumentSelection(
   document: ChemDraftDocument,
-  payload: ChemDraftSelectionClipboardPayload,
-  wholeObjectIds: readonly string[]
-): ChemDraftDocument {
-  const carriedMarkIds = payload.objects.filter(object => object.type === "electron-mark").map(object => object.id);
-  const wholeRemovals = selectedObjectRemovalPatches(document, [...wholeObjectIds, ...carriedMarkIds]);
-  const removedIds = new Set(wholeRemovals.map(patch => patch.objectId));
-  const patches: DocumentPatch[] = [...wholeRemovals];
-  for (const object of payload.objects) {
-    if (object.type !== "molecule" || removedIds.has(object.id)) continue;
-    const patch = nativeMoleculePartDeletePatch(document, {
-      kind: "parts", objectId: object.id, atomIds: object.atoms.map(atom => atom.id), bondIds: object.bonds.map(bond => bond.id)
-    });
-    if (patch) patches.push(patch);
+  targets: DocumentSelectionDeleteTargets
+): DocumentSelectionDeleteResult {
+  const pageId = selectionPage(document).id;
+  const { wholeObjectIds, partTargets } = targets;
+  const lone = wholeObjectIds.length === 0 && partTargets.length === 1 ? partTargets[0]! : undefined;
+  if (lone?.kind === "atom") {
+    const cleared = applyNativeAtomLabelClearTarget(document,
+      { objectId: lone.objectId, kind: "atom", atomId: lone.atomId, distanceToPointer: 0 }, pageId);
+    if (cleared !== document) return { document: cleared, kind: "atom-label", removedWholeObjectIds: [], appliedPartTargets: [] };
   }
-  return applyPatches(document, patches, { now: phase4Timestamp });
+  const wholeRemovals = selectedObjectRemovalPatches(document, wholeObjectIds);
+  const removedIds = new Set(wholeRemovals.map(patch => patch.objectId));
+  const parts = applyPartDeletePatches(document, partTargets, pageId, removedIds);
+  const partPatches = parts.patches, touched = parts.touchedObjectIds, partsApplied = parts.document;
+  if (!wholeRemovals.length && !partPatches.length) return { document, kind: "none", removedWholeObjectIds: [], appliedPartTargets: [] };
+  const after = !wholeRemovals.length ? partsApplied
+    : applyPatches(document, [...wholeRemovals, ...partPatches], { now: phase4Timestamp });
+  return {
+    document: withOwnedElectronMarksRemoved(document, after, [...removedIds, ...touched], pageId),
+    kind: partPatches.length ? "parts" : "objects",
+    removedWholeObjectIds: wholeObjectIds.filter(id => removedIds.has(id)),
+    appliedPartTargets: parts.appliedTargets
+  };
 }
 
 export function applySingleBondToolAtPoint(
@@ -10655,10 +10713,13 @@ export function nativeElectronMarkSpecFromCharge(charge: NativeChargeValue): Nat
 export function applyChargeToolAtPoint(
   document: ChemDraftDocument,
   spec: NativeElectronMarkSpec | NativeChargeValue,
-  point: PagePoint
+  point: PagePoint,
+  /** `floating`: the mark is kept where it is dropped and joins no atom (an explicit point anchor), however near one is, so that
+   * a press that lit no atom charges none. Without it a loose mark joins the nearest atom within reach when committed. */
+  { floating = false }: { floating?: boolean } = {}
 ): ChemDraftDocument {
   const page = firstPage(document);
-  return addChargeMarkAtPoint(document, page.id, normalizeElectronMarkSpec(spec), point);
+  return addChargeMarkAtPoint(document, page.id, normalizeElectronMarkSpec(spec), point, undefined, 0, floating);
 }
 
 function normalizeElectronMarkSpec(spec: NativeElectronMarkSpec | NativeChargeValue): NativeElectronMarkSpec {
@@ -11852,7 +11913,8 @@ function addChargeMarkAtPoint(
   spec: NativeElectronMarkSpec,
   point: PagePoint,
   anchorAtom?: { objectId: string; atomId: string; explicit?: boolean },
-  rotation = 0
+  rotation = 0,
+  floating = false
 ): ChemDraftDocument {
   const page = firstPage(document);
   // The one page clamp (layout-engine): the corner stored, and the centre commit reads back from it,
@@ -11888,7 +11950,8 @@ function addChargeMarkAtPoint(
       ? { kind: "atom" as const, objectId: anchorAtom.objectId, atomId: anchorAtom.atomId }
       : { kind: "point" as const, point: center },
     // Label clearance and rotated placement must retain the clicked atom explicitly.
-    ...(anchorAtom && (spec.kind === "lone-pair" || anchorAtom.explicit) ? { atomAssociation: "explicit" as const } : {}),
+    ...(anchorAtom && (spec.kind === "lone-pair" || anchorAtom.explicit) || (floating && !anchorAtom)
+      ? { atomAssociation: "explicit" as const } : {}),
     ...(spec.kind === "charge"
       ? {
           charge: spec.charge,
@@ -12546,13 +12609,48 @@ function nativePageBond(page: NativePageObjects, target: NativeMoleculeDeleteTar
  * caller asks only for a point on a drawn letter, which is then the letter's. Its dashes stay the bond's wherever no letter
  * is (`nativeLabelPressTarget`).
  */
-function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
+export function nativeBondKeepsMiddleAt(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
   const bond = nativePageBond(page, target);
   const molecule = page.objects.find((object) => object.id === target?.objectId);
   if (!bond || molecule?.type !== "molecule" || distance(point, bond.middle) > bondMiddleRadius) return false;
   if (molecule.bonds.some((candidate) => target?.kind === "bond" && candidate.id === target.bondId && candidate.order === "hydrogen")) return false;
   const { labels } = nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule));
   return [bond.from, bond.to].every(({ id }) => labels.some(({ atomId }) => atomId === id));
+}
+
+/**
+ * `nativeBondKeepsMiddleAt` for the selection tools, which take nothing that is not drawn. The middle (within
+ * `bondMiddleRadius` of it, and so within the bond's hit radius of its line) is the bond's in two places only: under a label's
+ * box, where a letter would take it and the bond keeps it as a short bond's one spot, and on bare paper where the nearest part
+ * of the bond's own line is bare, between the two labels. Blank paper beside a part of the line that a label's box covers
+ * (a relabel that made a label reach over the bond) is not: it takes nothing, whatever its distance from the middle. `point`
+ * is a page point; the line and the boxes are measured in the molecule's own frame.
+ */
+export function nativeBondKeepsBareMiddleAt(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
+  const bond = nativePageBond(page, target);
+  const molecule = page.objects.find((object) => object.id === target?.objectId);
+  if (!bond || molecule?.type !== "molecule") return false;
+  const local = inverseTransformPointForObject(molecule, point);
+  if (!nativeBondKeepsMiddleAt(page, target, local)) return false;
+  const boxes = nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule));
+  if (atomLabelAtPoint(boxes, local)) return true;
+  // On blank paper: the part of the line nearest the point.
+  return !nativeBondLineCoveredNearest(page, target, point);
+}
+
+/**
+ * Whether the part of the line of the bond `target` names (from atom to atom) that is nearest `point` lies under a label's
+ * box: blank paper there is beside a part of the bond that a label covers. False where `target` names no bond. `point` is a
+ * page point; the line and the boxes are measured in the molecule's own frame.
+ */
+export function nativeBondLineCoveredNearest(page: NativePageObjects, target: NativeMoleculeDeleteTarget | undefined, point: PagePoint): boolean {
+  const bond = nativePageBond(page, target);
+  const molecule = page.objects.find((object) => object.id === target?.objectId);
+  if (!bond || molecule?.type !== "molecule") return false;
+  const local = inverseTransformPointForObject(molecule, point);
+  const [dx, dy] = [bond.to.x - bond.from.x, bond.to.y - bond.from.y], squared = dx * dx + dy * dy;
+  const along = squared === 0 ? 0 : Math.min(Math.max(((local.x - bond.from.x) * dx + (local.y - bond.from.y) * dy) / squared, 0), 1);
+  return atomLabelAtPoint(nativeAtomLabelPressBoxes(nativeMoleculeAsPainted(molecule)), { x: bond.from.x + dx * along, y: bond.from.y + dy * along }) !== undefined;
 }
 
 /** The atom whose round target holds `point`, the nearest one in any molecule; at the same distance the one in front. */
@@ -12616,7 +12714,8 @@ function nativeAtomAtLabel(
  * found keeps the press where the point is only in a label's space, and where it is only in the blank of a charge sign's
  * box and nearer to the bond's line than to the sign (`nativeBondHasSignBlank`). A drawn letter comes before the bond,
  * except at the middle of its atom's bond to another labeled atom, or no click could change that bond's order any more
- * (`nativeBondKeepsMiddleAt`). Undefined off every label, where the press is whatever `target` says.
+ * (`nativeBondKeepsMiddleAt`; `bondKeepsMiddle` is that rule, which the selection tools narrow to bare paper,
+ * `nativeBondKeepsBareMiddleAt`). Undefined off every label, where the press is whatever `target` says.
  * Only the drawing tools read this, and the keys for an atom (an element, a label, Backspace) while one of them lights up the
  * atom it names: selection, the eraser, marks and text do not (a moved H and a sign have hit boxes of
  * their own in the shared lookup, `findNativeMoleculeDeleteHit`).
@@ -12625,7 +12724,8 @@ export function nativeLabelPressTarget(
   page: NativePageObjects,
   point: PagePoint,
   target: NativeMoleculeDeleteTarget | undefined,
-  modelSlack: number
+  modelSlack: number,
+  bondKeepsMiddle: typeof nativeBondKeepsMiddleAt = nativeBondKeepsMiddleAt
 ): NativeMoleculeDeleteTarget | undefined {
   // Beyond the circle, `target` can still be an atom by its charge sign or its moved hydrogens, which are part of the label.
   if (target?.kind === "atom" && target.distanceToPointer <= atomHitRadius) return undefined;
@@ -12641,7 +12741,7 @@ export function nativeLabelPressTarget(
   if (bonded?.type === "molecule" && labeled?.type === "molecule" && nativeBondHasSignBlank(
     bonded, target.bondId, inverseTransformPointForObject(bonded, point), labeled, atom.atomId, point)) return target;
   const onOwnBond = target.objectId === atom.objectId && (target.fromAtomId === atom.atomId || target.toAtomId === atom.atomId);
-  return onOwnBond && nativeBondKeepsMiddleAt(page, target, point) ? target : atom;
+  return onOwnBond && bondKeepsMiddle(page, target, point) ? target : atom;
 }
 
 /**
@@ -12749,7 +12849,7 @@ const nativeMoleculeCanvasFontFallbacks = new WeakMap<MoleculeObject, MoleculeOb
  * label in its sans fallback (`canvasFontFallback`) until the bundled face has loaded, and for good if it never
  * does, so a sign laid out in the stored face would sit somewhere other than the painted one.
  */
-function nativeMoleculeAsPainted(molecule: MoleculeObject): MoleculeObject {
+export function nativeMoleculeAsPainted(molecule: MoleculeObject): MoleculeObject {
   let fallback = nativeMoleculeCanvasFontFallbacks.get(molecule);
   if (!fallback) {
     fallback = nativeMoleculeCanvasFontFallback(molecule);
@@ -12940,22 +13040,47 @@ export function applyNativeMoleculePartDeleteTargets(
   document: ChemDraftDocument,
   targets: readonly NativeMoleculePartReorderTarget[]
 ): ChemDraftDocument {
-  let after = document;
-  const touched: string[] = [];
-  for (const target of targets) {
-    const patch = nativeMoleculePartDeletePatch(after, target);
-    if (!patch) continue;
-    after = applyPatch(after, patch, { now: phase4Timestamp });
-    touched.push(target.objectId);
-  }
-  return withOwnedElectronMarksRemoved(document, after, touched);
+  const applied = applyPartDeletePatches(document, targets);
+  return withOwnedElectronMarksRemoved(document, applied.document, applied.touchedObjectIds);
 }
 
+/**
+ * The one loop that applies part deletes: each target's patch is built on the page the targets before it left, as successive
+ * deletes would, and a target the part delete refuses (or one of `skipObjectIds`, a molecule that goes whole) adds nothing.
+ * Returns the document the parts left, their patches, and the molecules they touched. Both the legacy callers
+ * (`applyNativeMoleculePartDeleteTargets`) and the selection delete (`deleteDocumentSelection`) apply parts through it; which
+ * marks go is decided by neither here but by `withOwnedElectronMarksRemoved` on the starting page.
+ */
+function applyPartDeletePatches(
+  document: ChemDraftDocument,
+  targets: readonly NativeSelectionDeletePartTarget[],
+  pageId?: string,
+  skipObjectIds: ReadonlySet<string> = new Set()
+): { document: ChemDraftDocument; patches: DocumentPatch[]; touchedObjectIds: string[]; appliedTargets: NativeSelectionDeletePartTarget[] } {
+  let after = document;
+  const patches: DocumentPatch[] = [];
+  const touchedObjectIds: string[] = [];
+  const appliedTargets: NativeSelectionDeletePartTarget[] = [];
+  for (const target of targets) {
+    if (skipObjectIds.has(target.objectId)) continue;
+    const patch = nativeMoleculePartDeletePatch(after, target, pageId);
+    if (!patch) continue;
+    after = applyPatch(after, patch, { now: phase4Timestamp });
+    patches.push(patch);
+    touchedObjectIds.push(target.objectId);
+    appliedTargets.push(target);
+  }
+  return { document: after, patches, touchedObjectIds, appliedTargets };
+}
+
+/** The patch that deletes `target` from its molecule on page `pageId` (default: the first page), or undefined when it changes nothing. */
 export function nativeMoleculePartDeletePatch(
   document: ChemDraftDocument,
-  target: NativeMoleculePartReorderTarget
+  target: NativeSelectionDeletePartTarget,
+  pageId?: string
 ): DocumentPatch | undefined {
-  const molecule = firstPage(document).objects.find((object): object is MoleculeObject =>
+  const page = (pageId === undefined ? undefined : document.pages.find(candidate => candidate.id === pageId)) ?? firstPage(document);
+  const molecule = page.objects.find((object): object is MoleculeObject =>
     object.id === target.objectId && object.type === "molecule"
   );
   if (!molecule || !isEditableNativeMoleculeGraph(molecule)) return undefined;
@@ -13822,15 +13947,17 @@ export function clearSelectedAtomIsotopes(
   return patches.length === 0 ? document : applyPatches(document, patches, { now: phase4Timestamp });
 }
 
+/** Strip a bonded atom's label, leaving a skeleton carbon, on page `pageId` (default: the first page). */
 export function applyNativeAtomLabelClearTarget(
   document: ChemDraftDocument,
-  target: NativeMoleculeDeleteTarget
+  target: NativeMoleculeDeleteTarget,
+  pageId?: string
 ): ChemDraftDocument {
   if (target.kind !== "atom") {
     return document;
   }
 
-  const page = firstPage(document);
+  const page = (pageId === undefined ? undefined : document.pages.find(candidate => candidate.id === pageId)) ?? firstPage(document);
   const molecule = page.objects.find((object): object is MoleculeObject =>
     object.id === target.objectId && object.type === "molecule"
   );
@@ -13860,7 +13987,7 @@ export function applyNativeAtomLabelClearTarget(
     { op: "updateObject", objectId: molecule.id, changes: nextMolecule },
     { now: phase4Timestamp }
   );
-  return withRetypedClosedGroupRemoved(reverted, molecule.id, atom).document;
+  return withRetypedClosedGroupRemoved(reverted, molecule.id, atom, page.id).document;
 }
 
 export function applyNativeAtomElementTarget(
@@ -17377,12 +17504,13 @@ export function rotateNativeMoleculeParts(
 
   const center = nativeMoleculePartRotationPivot(molecule, target) ?? objectCenter(bounds);
   const angleRadians = angleDegrees * Math.PI / 180;
+  // The frame centre is the pivot a stored `rotation` turns the drawing about: keep it, or every unselected atom moves on screen.
   const rotated = refreshNativeCyclicDoubleBondSides(molecule, normalizeNativeMoleculeGeometry({
     ...molecule,
     atoms: molecule.atoms.map((atom) => targetAtomIds.has(atom.id)
       ? { ...atom, ...rotatePointAround(atom, center, angleRadians) }
       : atom)
-  }));
+  }, molecule.rotation !== 0));
 
   return applyPatch(
     document,
@@ -19390,16 +19518,22 @@ export function moveCanvasSelection(
   return moveCanvasSelectionWithPositions(document, fragments, delta).document;
 }
 
+/**
+ * `wholeObjectIds` are the objects that move whole (the selected objects by default). A caller whose selection also holds
+ * a part's molecule and its enclosing group by implication passes only what was selected on its own
+ * (`partScopedSelection`), so a part never moves its group.
+ */
 export function moveCanvasSelectionWithPositions(
   document: ChemDraftDocument,
   fragments: readonly NativeMoleculeFragmentSelection[],
-  delta: PagePoint
+  delta: PagePoint,
+  wholeObjectIds: readonly string[] = document.selection.objectIds
 ): { document: ChemDraftDocument; positions: ReadonlyMap<string, readonly number[]> } {
-  const selectedId = document.selection.objectIds[0];
+  const selectedId = wholeObjectIds[0];
   const page = selectedId ? pageContainingObject(document, selectedId) : undefined;
   // A molecule's part selection takes precedence over its object highlight, as in a part drag.
   const fragmentIds = new Set(fragments.map(fragment => fragment.objectId));
-  const ids = page ? resolveGroupedDocumentObjectIds(page.objects, document.selection.objectIds)
+  const ids = page ? resolveGroupedDocumentObjectIds(page.objects, wholeObjectIds)
     .filter(id => !fragmentIds.has(id)) : [];
   let moved = document;
   if (ids.length > 1) moved = moveDocumentObjects(moved, ids, delta.x, delta.y, { preserveCarriedMarkAnchors: true });
@@ -19418,12 +19552,13 @@ export function moveCanvasSelectionWithPositions(
 
 /** Read moved objects at their original positions; selection moves preserve page and object order. */
 export function canvasSelectionMovePairs(
-  before: ChemDraftDocument, after: ChemDraftDocument, fragments: readonly NativeMoleculeFragmentSelection[]
+  before: ChemDraftDocument, after: ChemDraftDocument, fragments: readonly NativeMoleculeFragmentSelection[],
+  wholeObjectIds: readonly string[] = before.selection.objectIds
 ): Array<[DocumentObject, DocumentObject]> {
-  const selectedId = before.selection.objectIds[0];
+  const selectedId = wholeObjectIds[0];
   const page = selectedId ? pageContainingObject(before, selectedId) : undefined;
   const ids = new Set([
-    ...(page ? resolveGroupedDocumentObjectIds(page.objects, before.selection.objectIds) : []),
+    ...(page ? resolveGroupedDocumentObjectIds(page.objects, wholeObjectIds) : []),
     ...fragments.map(fragment => fragment.objectId)
   ]);
   const located: Array<{ pageIndex: number; position: number; pair: [DocumentObject, DocumentObject] }> = [];
@@ -20708,9 +20843,17 @@ function remapCopiedReactionReferences(
   }
 }
 
-export function rotateSelectedDocumentObjects90(document: ChemDraftDocument): ChemDraftDocument {
+/**
+ * Rotate the selected objects by 90°, or, with `objectIds`, exactly those objects (groups resolved down to their members,
+ * never up): the selection is neither read nor changed, so a caller whose selection holds a part's molecule and group by
+ * implication turns only what it names.
+ */
+export function rotateSelectedDocumentObjects90(
+  document: ChemDraftDocument,
+  objectIds: readonly string[] = document.selection.objectIds
+): ChemDraftDocument {
   const page = firstPage(document);
-  const objectIds = selectedTransformObjectIds(document);
+  objectIds = resolveGroupedDocumentObjectIds(page.objects, objectIds);
   const bounds = selectionBounds(page.objects, objectIds);
   if (!bounds) {
     return document;
@@ -21035,12 +21178,14 @@ export function scaleDocumentObjectsAroundPoint(
 
 export type DocumentFlipAxis = "horizontal" | "vertical";
 
+/** Flip the selected objects, or, with `objectIds`, exactly those (groups resolved down to their members, never up; the selection is untouched). */
 export function flipSelectedDocumentObjects(
   document: ChemDraftDocument,
-  axis: DocumentFlipAxis
+  axis: DocumentFlipAxis,
+  objectIds: readonly string[] = document.selection.objectIds
 ): ChemDraftDocument {
   const page = firstPage(document);
-  const objectIds = selectedTransformObjectIds(document);
+  objectIds = resolveGroupedDocumentObjectIds(page.objects, objectIds);
   const bounds = selectionBounds(page.objects, objectIds);
   if (!bounds) {
     return document;
@@ -28844,14 +28989,14 @@ function deleteNativeCarbonBond(
 
 function nativeMoleculeAfterPartDelete(
   molecule: MoleculeObject,
-  target: NativeMoleculePartReorderTarget
+  target: NativeSelectionDeletePartTarget
 ): MoleculeObject | undefined {
   if (target.kind === "atom") {
     return deleteNativeCarbonAtom(molecule, target.atomId);
   }
 
   if (target.kind === "bond") {
-    return deleteNativeCarbonBond(molecule, target.bondId, undefined);
+    return deleteNativeCarbonBond(molecule, target.bondId, target.terminalAtomId);
   }
 
   const atomIdsToRemove = new Set(target.atomIds);
@@ -29120,7 +29265,7 @@ function editorSaveRepairWarning(
 ): EditorSaveLabelWarning | undefined {
   const lostRecords = (kind: "Atom" | "Bond", renumbered: ReadonlyArray<{ from: string; to: string }>) =>
     renumbered.filter(({ from }) => hasRecordUnderPartId(previous, from)).map(({ from, to }) =>
-      `${kind} ${to} lost its colour or notes, which stay with ${from}.`);
+      `${kind} ${to} lost its color or notes, which stay with ${from}.`);
   const listed = (ids: readonly string[]) =>
     ids.length === 1 ? `Atom ${ids[0]}` : `Atoms ${ids.slice(0, -1).join(", ")} and ${ids.at(-1)}`;
   const sentences = [

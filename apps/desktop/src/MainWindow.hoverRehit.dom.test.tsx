@@ -278,6 +278,14 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     expect(resolve).toHaveBeenCalled();
   });
 
+  it("re-hits at the resting pointer when the canvas scrolls (the listener is on the mounted canvas)", async () => {
+    await mount();
+    await hoverBond();
+    const resolve = vi.spyOn(hitTest, "nativeMoleculeCanvasHoverTarget");
+    await act(async () => { container.querySelector(".canvas-region")!.dispatchEvent(new Event("scroll")); });
+    expect(resolve).toHaveBeenCalled();
+  });
+
   it("does not re-hit the old canvas position after the pointer leaves the canvas", async () => {
     await mount();
     await hoverBond();
@@ -292,6 +300,23 @@ describe.each(["windows", "macos"] as const)("hover re-hit (%s shortcuts)", plat
     const before = molecule();
     await press("2");
     expect(molecule()).toEqual(before);
+  });
+
+  it("does not relight an atom the pointer left the canvas from when the tool changes, so Delete leaves it alone", async () => {
+    await mount();
+    const atom = molecule().atoms[0]!;
+    await pointer("pointermove", { x: atom.x, y: atom.y });
+    expect(snapshot().hoveredNativeTarget).toMatchObject({ kind: "atom", atomId: atom.id });
+    // The pointer goes to a toolbar or a floating palette: the page is left, then the window sees it outside the canvas.
+    await pointer("pointerout", { x: 900, y: 700 });
+    await pointer("pointermove", { x: 900, y: 700 }, document.body);
+    expect(snapshot().hoveredNativeTarget).toBeUndefined();
+    await command("tool.select");
+    expect(snapshot().hoveredNativeTarget).toBeUndefined();
+    const before = molecule();
+    await press("Delete");
+    expect(molecule()).toEqual(before);
+    expect(molecule().atoms.some(candidate => candidate.id === atom.id)).toBe(true);
   });
 
   it.each(["blur", "hidden"])("waits for pointer movement after %s", async reason => {

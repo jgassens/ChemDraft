@@ -275,16 +275,24 @@ describe("a molecule shown as its 3D model on the page", () => {
     const molecule = stored("caffeine", { show: "both", settings: { hydrogens: "none" } });
     // What a click on each of the drawing's atoms and bonds picks without any model.
     const atom = (id: string) => molecule.atoms.find(candidate => candidate.id === id)!;
-    const places = [...molecule.atoms, ...molecule.bonds.map(bond => ({
-      x: (atom(bond.fromAtomId).x + atom(bond.toAtomId).x) / 2, y: (atom(bond.fromAtomId).y + atom(bond.toAtomId).y) / 2
-    }))];
-    // The press goes to the molecule's own box, as the browser hands it over.
-    const press = (at: { x: number; y: number }) => act(async () => {
+    const places = [
+      ...molecule.atoms.map(({ id, x, y }) => ({ x, y, catcher: `.native-atom-hit-target[data-atom-id="${id}"]` })),
+      ...molecule.bonds.map(bond => ({
+        x: (atom(bond.fromAtomId).x + atom(bond.toAtomId).x) / 2, y: (atom(bond.fromAtomId).y + atom(bond.toAtomId).y) / 2,
+        catcher: `.native-bond-hit-target[data-bond-id="${bond.id}"]`
+      }))
+    ];
+    // The press goes to the catcher the drawing renders for the part, as the browser hands it over (a bond's catcher is cut
+    // short at a label, so a press at its middle on the molecule's box alone would be a press on bare paper); an atom drawn
+    // bare has none, and its press goes to the molecule's own box.
+    const press = (at: { x: number; y: number; catcher: string }) => act(async () => {
+      const wrapper = container.querySelector(`[data-object-id="${molecule.id}"]`)!;
+      const target = wrapper.querySelector(at.catcher) ?? wrapper;
       for (const type of ["pointerdown", "pointerup"]) {
         const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0,
           buttons: type === "pointerdown" ? 1 : 0, clientX: at.x, clientY: at.y });
         Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
-        container.querySelector(`[data-object-id="${molecule.id}"]`)!.dispatchEvent(event);
+        target.dispatchEvent(event);
       }
     });
     const picks = async () => {

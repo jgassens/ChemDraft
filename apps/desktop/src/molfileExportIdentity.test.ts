@@ -61,16 +61,18 @@ describe("desktop final MOL/SDF identity guard", () => {
     const start = source.indexOf(`case "clipboard.copyAs.${command}": {`);
     const end = source.indexOf("\n      case ", start + 1);
     const branch = source.slice(start, end).replace('case "clipboard.copyAs.' + command + '": ', "")
-      .replace("const warnings: string[] = [];", "const warnings = [];");
+      .replace("const warnings: string[] =", "const warnings =");
     expect(source).toContain("copyAsMolfileForExport as copyAsMolfile");
-    const runCommand = new Function("current", "copyAsMolfile", "writeText", "setStatus",
+    const runCommand = new Function("current", "copyAsMolfile", "writeText", "setStatus", "scope",
       `return (async () => ${branch})();`) as (
-        current: ChemDraftDocument, prepare: typeof copyAsMolfileForExport, write: typeof writeText, status: typeof setStatus
+        current: ChemDraftDocument, prepare: typeof copyAsMolfileForExport, write: typeof writeText, status: typeof setStatus,
+        scope: { warnings: readonly string[] }
       ) => Promise<void>;
+    // The branch seeds its warnings from the Copy As scope (`scope.warnings`); a whole-document copy has none.
     await runCommand(document, (current, format, warnings) => {
       warnings?.push("Existing export warning.");
       return copyAsMolfileForExport(current, format, warnings, engine);
-    }, writeText, setStatus);
+    }, writeText, setStatus, { warnings: [] });
     const label = flavor === "v2000" ? "Copy as MOL V2000" : "Copy as MOL";
     expect(setStatus).toHaveBeenCalledWith(`${label} refused: exported coordinates would change the structure (C[C@H](N)C(=O)O became C[C@@H](N)C(=O)O). — Existing export warning.`);
     expect(writeText).not.toHaveBeenCalled();

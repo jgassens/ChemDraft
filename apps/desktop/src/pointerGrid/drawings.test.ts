@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChemDraftDocument } from "@chemdraft/chem-core";
 import { planPageSvgRender, type PageSvgElementFragment, type PageSvgFragment } from "@chemdraft/layout-engine";
-import { pointerGridDrawings, type DrawingClaim } from "./drawings";
+import { afterChangeOnlyDrawings, pointerGridDrawings, type DrawingClaim } from "./drawings";
 import { buildPlanModel } from "./planParts";
 
 function elements(document: ChemDraftDocument, objectId?: string): PageSvgElementFragment[] {
@@ -137,7 +137,7 @@ function check(document: ChemDraftDocument, claim: DrawingClaim) {
 }
 
 describe("pointer-grid drawings render what they claim", () => {
-  it.each(pointerGridDrawings.map(drawing => [drawing.name, drawing] as const))("%s", (_name, drawing) => {
+  it.each([...pointerGridDrawings, ...afterChangeOnlyDrawings].map(drawing => [drawing.name, drawing] as const))("%s", (_name, drawing) => {
     const document = drawing.build();
     expect(drawing.claims.length).toBeGreaterThan(0);
     for (const claim of drawing.claims) check(document, claim);
@@ -146,7 +146,7 @@ describe("pointer-grid drawings render what they claim", () => {
   });
 
   it("names drawings uniquely", () => {
-    const names = pointerGridDrawings.map(drawing => drawing.name);
+    const names = [...pointerGridDrawings, ...afterChangeOnlyDrawings].map(drawing => drawing.name);
     expect(new Set(names).size).toBe(names.length);
   });
 });

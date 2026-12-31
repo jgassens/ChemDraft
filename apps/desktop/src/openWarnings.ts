@@ -27,6 +27,11 @@ export interface OpenWarning {
   sourceObjectId?: string;
   atomIds?: readonly string[];
   bondIds?: readonly string[];
+  /**
+   * An edit's notice (an edit removed chemistry the drawing hid), kept beside the report of the file's open: the list shows it under
+   * its own heading (`fileWarningReports`), and a session neither writes nor restores it (`withoutEditWarnings`).
+   */
+  edit?: true;
 }
 
 /**
@@ -35,8 +40,8 @@ export interface OpenWarning {
  * (New, another open) drops it; document ids cannot tell them apart, as most documents are doc_001.
  */
 export interface OpenWarningsReport {
-  /** Absent on older reports, which always describe a file open. */
-  operation?: "open" | "save";
+  /** Absent on older reports, which always describe a file open. "edit" is only made by `fileWarningReports`. */
+  operation?: "open" | "save" | "edit";
   displayName: string;
   sourceLabel: string;
   warnings: readonly OpenWarning[];
@@ -60,12 +65,19 @@ export function restoreSessionWarningReports(
   warnings?: OpenWarningsReport;
   saveWarnings?: OpenWarningsReport;
 } {
-  const open = session.openWarnings?.operation === "save" ? undefined : session.openWarnings;
+  const open = session.openWarnings?.operation === "save" ? undefined : withoutEditWarnings(session.openWarnings);
   const save = session.saveWarnings ?? (session.openWarnings?.operation === "save" ? session.openWarnings : undefined);
   return {
     warnings: open ? mergeOpenWarnings(open, reread?.warnings ?? []) : save ? readOnlyWarnings(reread) : reread,
     saveWarnings: save
   };
+}
+
+/** `report` without the edit notices, which belong to the running window and are not restored; nothing when only they were in it. */
+export function withoutEditWarnings(report: OpenWarningsReport | undefined): OpenWarningsReport | undefined {
+  if (!report?.warnings.some((warning) => warning.edit)) return report;
+  const warnings = report.warnings.filter((warning) => !warning.edit);
+  return warnings.length ? { ...report, warnings } : undefined;
 }
 
 /**
@@ -125,6 +137,9 @@ export function openWarningsHeading(report: OpenWarningsReport): string {
   if (report.operation === "save") {
     return `Saved ${report.displayName}: ${warningCountLabel(report.warnings.length)}`;
   }
+  if (report.operation === "edit") {
+    return `Edited ${report.displayName}: ${warningCountLabel(report.warnings.length)}`;
+  }
   return `Opened ${report.displayName} as ${report.sourceLabel}: ${warningCountLabel(report.warnings.length)}`;
 }
 
@@ -133,9 +148,13 @@ export function activeOpenWarnings(report: OpenWarningsReport | undefined): Open
   return report && report.warnings.length > 0 ? report : undefined;
 }
 
-/** Independent reports in display order, without changing either converter's warnings. */
+/** Independent reports in display order, without changing either converter's warnings. The edit notices of the open report are a report of their own, last. */
 export function fileWarningReports(open: OpenWarningsReport | undefined, save: OpenWarningsReport | undefined): OpenWarningsReport[] {
-  return [open, save].filter((report): report is OpenWarningsReport => activeOpenWarnings(report) !== undefined);
+  const edits = open?.warnings.filter((warning) => warning.edit) ?? [];
+  const opened = edits.length > 0 && open ? { ...open, warnings: open.warnings.filter((warning) => !warning.edit) } : open;
+  const edited: OpenWarningsReport | undefined = edits.length > 0 && open
+    ? { operation: "edit", displayName: open.displayName, sourceLabel: open.sourceLabel, warnings: edits } : undefined;
+  return [opened, save, edited].filter((report): report is OpenWarningsReport => activeOpenWarnings(report) !== undefined);
 }
 
 export function fileWarningsTooltip(reports: readonly OpenWarningsReport[]): string | undefined {
@@ -158,7 +177,7 @@ export function statusMessageTitle(displayed: string | undefined, warningsToolti
 
 export function describeOpenWarningTarget(document: ChemDraftDocument, warning: OpenWarning): OpenWarningTarget {
   if (!warning.sourceObjectId) {
-    return { label: "Whole file", missing: false };
+    return { label: warning.edit ? "Whole document" : "Whole file", missing: false };
   }
 
   const object = findPageObject(document, warning.sourceObjectId);

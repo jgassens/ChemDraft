@@ -16,7 +16,7 @@
  * HOVER, FRESH and PRESS (-1: not pressed) answers, the outcome (-1: not pressed), the disagreement bits (hover-press 1,
  * hover-fresh 2, press-fresh 4, hover-visible 8, lit-but-refused 16) and, when the app gave a reason for not acting or
  * the window had to be remounted or could not be restored, the index of that reason (-1: none), how often it was
- * remounted and a 1. Points where the plan cannot say what a browser hits are listed beside the points with the reason, and
+ * remounted and a 1, then, where what the press added could not be named by the plan model, the index of the reason for that. Points where the plan cannot say what a browser hits are listed beside the points with the reason, and
  * have no records. The comparison is exact and names drawing, tool, point and both answers for every difference, a
  * disagreement that disappears included. `POINTER_GRID_UPDATE=1` rewrites a file instead (atomically); no other path
  * writes one. No totals are checked in: `summary.test.ts` adds the files up when every one of them is in place.
@@ -48,6 +48,9 @@ export interface PointRecord extends Answers {
   remounts?: number;
   /** Set when a press could not be undone by Escape and Undo (the window was then remounted or left as noted). */
   restoreFailed?: true;
+  /** Set when what the press added could not be named by the plan model, so `elementFromPoint` answered the picture without it
+   * for the rest of that press: the reason, recorded so the point is not read as fully observed. */
+  pictureUnmodelled?: string;
 }
 
 /** Fills in what a record's answers say: its target disagreements and whether a lit target was refused. */
@@ -177,7 +180,7 @@ export function serializeCompact(records: readonly PointRecord[], extras: Compac
   const { points, notes = [], unobservable = [] } = extras;
   const strings = [...new Set([
     ...points.flatMap(point => [point.catcher, point.surface, point.visible, point.front, point.incident, point.inside]),
-    ...records.flatMap(record => [record.hover, record.fresh, record.press ?? "", record.refusal ?? ""])
+    ...records.flatMap(record => [record.hover, record.fresh, record.press ?? "", record.refusal ?? "", record.pictureUnmodelled ?? ""])
   ])].sort();
   const index = new Map(strings.map((value, position) => [value, position]));
   const positionOf = new Map(points.map((point, position) => [point.point, position]));
@@ -202,8 +205,9 @@ export function serializeCompact(records: readonly PointRecord[], extras: Compac
     const mask = record.disagree.reduce((sum, kind) => sum + bit(kind), 0) + (record.litButRefused ? REFUSED_BIT : 0);
     const cells = [index.get(record.hover)!, index.get(record.fresh)!,
       record.press === undefined ? -1 : index.get(record.press)!, record.outcome === undefined ? -1 : OUTCOMES.indexOf(record.outcome), mask];
-    tools.get(tool)![position] = record.refusal || record.remounts || record.restoreFailed
-      ? [...cells, record.refusal === undefined ? -1 : index.get(record.refusal)!, record.remounts ?? 0, record.restoreFailed ? 1 : 0] : cells;
+    const extra = [record.refusal === undefined ? -1 : index.get(record.refusal)!, record.remounts ?? 0, record.restoreFailed ? 1 : 0];
+    tools.get(tool)![position] = record.pictureUnmodelled !== undefined ? [...cells, ...extra, index.get(record.pictureUnmodelled)!]
+      : record.refusal || record.remounts || record.restoreFailed ? [...cells, ...extra] : cells;
   }
   const lines = [
     JSON.stringify(summarize(records, unobservable.length)),
@@ -224,7 +228,7 @@ function decodeCompact(header: { section: string; drawing: string; strings: stri
     return r.flatMap((cells, position) => {
       if (!cells) return [];
       const [name, x, y, catcher, surface, visible, front, incident, inside] = points[position]!;
-      const [hover, fresh, press, outcome, mask, refusal, remounts, failed] = cells;
+      const [hover, fresh, press, outcome, mask, refusal, remounts, failed, unmodelled] = cells;
       const record: PointRecord = {
         section: header.section, drawing: header.drawing, tool, point: name, x, y,
         catcher: text(catcher), surface: text(surface), visible: text(visible), front: text(front), incident: text(incident), inside: text(inside),
@@ -235,6 +239,7 @@ function decodeCompact(header: { section: string; drawing: string; strings: stri
       if (refusal !== undefined && refusal >= 0) record.refusal = text(refusal);
       if (remounts) record.remounts = remounts;
       if (failed === 1) record.restoreFailed = true;
+      if (unmodelled !== undefined) record.pictureUnmodelled = text(unmodelled);
       return [record];
     });
   });
