@@ -576,6 +576,14 @@ impl ToolRun {
         };
         #[cfg(not(test))]
         let timeout_armed = || true;
+        // A test may also hold the kill that follows an elapsed grace; the signal is still sent.
+        #[cfg(test)]
+        let grace_kill_armed = {
+            let cwd = test_cwd.clone();
+            move || !super::test_support::grace_kills_held(&cwd)
+        };
+        #[cfg(not(test))]
+        let grace_kill_armed = || true;
         let signal_group = signals_process_group(platform, sign_in);
         thread::spawn(move || {
             let pid = child.id();
@@ -605,7 +613,9 @@ impl ToolRun {
                 let grace = reason.map_or(INTERRUPT_GRACE, |reason| {
                     interrupt_grace(platform, sign_in, reason)
                 });
-                if kill_now || interrupt_at.is_some_and(|at| at.elapsed() >= grace) {
+                if kill_now
+                    || interrupt_at.is_some_and(|at| at.elapsed() >= grace) && grace_kill_armed()
+                {
                     // A Windows tree kill would also end the browser a sign-in opened.
                     if signal_group && (cfg!(unix) || !sign_in) {
                         platform::kill_process_tree(pid);

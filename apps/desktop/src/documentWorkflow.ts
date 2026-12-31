@@ -29247,7 +29247,7 @@ function editorSaveRepairWarning(
 ): EditorSaveLabelWarning | undefined {
   const lostRecords = (kind: "Atom" | "Bond", renumbered: ReadonlyArray<{ from: string; to: string }>) =>
     renumbered.filter(({ from }) => hasRecordUnderPartId(previous, from)).map(({ from, to }) =>
-      `${kind} ${to} lost its colour or notes, which stay with ${from}.`);
+      `${kind} ${to} lost its color or notes, which stay with ${from}.`);
   const listed = (ids: readonly string[]) =>
     ids.length === 1 ? `Atom ${ids[0]}` : `Atoms ${ids.slice(0, -1).join(", ")} and ${ids.at(-1)}`;
   const sentences = [
