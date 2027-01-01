@@ -894,6 +894,9 @@ export function PluginManagerDialog({
                 key={`unloadable:${entry.record.id}`}
                 entry={entry}
                 busyOperation={busyOperation}
+                webAllowances={webAllowances}
+                revokingWebAllowance={revokingWebAllowance}
+                onRevokeWebAllowance={revokeWebAllowance}
                 onUninstall={onUninstallPlugin ? () => void uninstall(entry.record.id) : undefined}
               />
             ))}
@@ -1478,10 +1481,16 @@ function installedRecordName(entry: InstalledPluginListEntry | undefined): strin
 function UnloadablePluginRow({
   entry,
   busyOperation,
+  webAllowances,
+  revokingWebAllowance,
+  onRevokeWebAllowance,
   onUninstall
 }: {
   entry: UnloadableInstalledPluginEntry;
   busyOperation: PluginManagerBusyOperation | undefined;
+  webAllowances: readonly PluginWebAllowance[];
+  revokingWebAllowance: string | undefined;
+  onRevokeWebAllowance: (pluginId: string, serviceId: string) => void;
   onUninstall: (() => void) | undefined;
 }) {
   const { record } = entry;
@@ -1497,6 +1506,12 @@ function UnloadablePluginRow({
         <p className="plugin-manager-load-error" data-load-error={record.id}>
           Could not load: {entry.loadError}
         </p>
+        <WebAllowanceRows
+          allowances={webAllowances}
+          pluginId={record.id}
+          revoking={revokingWebAllowance}
+          onRevoke={onRevokeWebAllowance}
+        />
       </div>
       <div className="plugin-manager-actions">
         {onUninstall ? (

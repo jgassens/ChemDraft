@@ -232,12 +232,15 @@ impl Allowances {
         .await
     }
 
-    /// Saves the answer to the question asked for `install_id` (as `describe` gave it).
+    /// Saves the answer to the question asked for `install_id` and `host` (as `describe` gave
+    /// them). An update can keep the install and change a service's origin, so a host that is not
+    /// the service's present one is refused like a changed install.
     pub async fn save(
         &self,
         plugin_id: String,
         service_id: String,
         install_id: String,
+        host: String,
         granted: bool,
     ) -> Result<(), WebError> {
         check_plugin(&plugin_id)?;
@@ -270,6 +273,9 @@ impl Allowances {
                 let service = installed
                     .service(&service_id)
                     .ok_or_else(|| WebError::invalid("The plugin does not name that service."))?;
+                if service.host != host {
+                    return Err(WebError::new(ErrorCode::NotAllowed, INSTALL_CHANGED));
+                }
                 let origin = service.origin.clone();
                 if !granted {
                     let origins = [origin.clone()];
@@ -495,8 +501,14 @@ mod tests {
         }
 
         async fn answer(&self, install: &str, granted: bool) -> Result<(), WebError> {
-            self.save(PLUGIN.into(), "main".into(), install.into(), granted)
-                .await
+            self.save(
+                PLUGIN.into(),
+                "main".into(),
+                install.into(),
+                "api.example.org".into(),
+                granted,
+            )
+            .await
         }
     }
 
@@ -595,6 +607,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_answer_for_a_host_the_service_no_longer_has_is_not_saved() {
+        let dir = temp_dir("allow-host");
+        install(&dir, "i-1", &manifest(main_service()));
+        let s = store(&dir);
+        let question = s.question().await;
+        // An update keeps the install and moves the service to another origin.
+        install(
+            &dir,
+            "i-1",
+            &manifest(
+                json!([{ "id": "main", "label": "Example service", "origin": "https://api2.example.org" }]),
+            ),
+        );
+        for granted in [true, false] {
+            let refused = s.answer(&question, granted).await.unwrap_err();
+            assert_eq!(refused.code, ErrorCode::NotAllowed);
+            assert_eq!(refused.message, INSTALL_CHANGED);
+        }
+        assert!(!dir.join("local").join(FILE).exists());
+        // A refused no withdraws nothing: the question is asked again about the new address.
+        assert_eq!(s.question().await, question);
+        let refused = s
+            .save(
+                PLUGIN.into(),
+                "main".into(),
+                question.clone(),
+                "api.example.org".into(),
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(refused.message, INSTALL_CHANGED);
+        s.save(
+            PLUGIN.into(),
+            "main".into(),
+            question,
+            "api2.example.org".into(),
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(s.granted().await);
+    }
+
+    #[tokio::test]
     async fn an_answer_after_a_withdrawal_or_release_during_the_question_is_refused() {
         let dir = temp_dir("allow-withdrawn");
         install(&dir, "i-1", &manifest(main_service()));
@@ -660,9 +717,15 @@ mod tests {
         );
         let s = store(&dir);
         s.answer(&s.question().await, true).await.unwrap();
-        s.save(PLUGIN.into(), "other".into(), s.question().await, true)
-            .await
-            .unwrap();
+        s.save(
+            PLUGIN.into(),
+            "other".into(),
+            s.question().await,
+            "other.example.org".into(),
+            true,
+        )
+        .await
+        .unwrap();
         assert_eq!(s.list().await.unwrap().len(), 2);
         // Uninstalled before the allowances are cleared: the rows still name the origins.
         fs::remove_file(dir.join("installed-plugins.json")).unwrap();

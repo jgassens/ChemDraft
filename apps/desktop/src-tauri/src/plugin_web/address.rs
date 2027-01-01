@@ -66,9 +66,9 @@ pub fn valid_service_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// A service's label: 1-60 characters as JavaScript counts them, none of them a control character.
+/// A service's label: 1-60 characters (Unicode scalar values), none of them a control character.
 pub fn valid_label(label: &str) -> bool {
-    (1..=60).contains(&label.encode_utf16().count()) && !label.chars().any(char::is_control)
+    (1..=60).contains(&label.chars().count()) && !label.chars().any(char::is_control)
 }
 
 /// The top-level reply field a sign-in is saved from.
@@ -289,8 +289,9 @@ pub(crate) mod tests {
         assert!(!valid_label(""));
         assert!(!valid_label("a\nb"));
         assert!(!valid_label("a\u{7f}"));
-        // One character outside the basic plane counts twice, as in JavaScript.
-        assert!(!valid_label(&"😀".repeat(31)));
+        // A character outside the basic plane counts once, as the TypeScript schema counts it.
+        assert!(valid_label(&"😀".repeat(60)));
+        assert!(!valid_label(&"😀".repeat(61)));
         for field in ["token", "a", "A_1", &format!("a{}", "b".repeat(63))] {
             assert!(valid_field(field), "{field}");
         }

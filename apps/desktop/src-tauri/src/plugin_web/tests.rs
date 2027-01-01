@@ -26,6 +26,8 @@ const OWNER: &str = "window-1";
 struct TestStore {
     keys: Mutex<HashMap<String, String>>,
     refuse_set: AtomicBool,
+    /// Deleting finds no password store to reach.
+    no_store: AtomicBool,
 }
 
 impl TestStore {
@@ -56,6 +58,9 @@ impl KeyStore for TestStore {
     }
 
     fn delete(&self, id: &str) -> Result<DeleteOutcome, KeyStoreError> {
+        if self.no_store.load(Ordering::SeqCst) {
+            return Ok(DeleteOutcome::StoreNotReached);
+        }
         Ok(match self.keys.lock().unwrap().remove(id) {
             Some(_) => DeleteOutcome::Removed,
             None => DeleteOutcome::NotFound,
@@ -123,7 +128,13 @@ impl Harness {
     async fn allow(&self) {
         let described = self.web.describe(PLUGIN.into()).await.unwrap();
         self.web
-            .allow(PLUGIN.into(), "main".into(), described.install_id, true)
+            .allow(
+                PLUGIN.into(),
+                "main".into(),
+                described.install_id,
+                described.services[0].host.clone(),
+                true,
+            )
             .await
             .unwrap();
     }
@@ -256,7 +267,13 @@ async fn nothing_is_sent_without_the_allowance_and_status_never_uses_the_network
     // A no is saved and still sends nothing.
     let described = h.web.describe(PLUGIN.into()).await.unwrap();
     h.web
-        .allow(PLUGIN.into(), "main".into(), described.install_id, false)
+        .allow(
+            PLUGIN.into(),
+            "main".into(),
+            described.install_id,
+            described.services[0].host.clone(),
+            false,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -512,6 +529,29 @@ async fn nothing_is_delivered_from_a_chunk_that_completes_the_sign_in() {
 }
 
 #[tokio::test]
+async fn a_reply_of_any_status_is_refused_that_holds_the_sign_in_as_json_writes_it() {
+    let h = harness("echo-json", |r| match r.path.as_str() {
+        "/signin" => Response::json(200, r#"{"token":"te\"st-key"}"#),
+        "/error" => Response::json(500, r#"{"error":"bad te\"st-key"}"#),
+        _ => Response::chunked(&[r#"{"error":"bad te\"s"#.into(), r#"t-key"}"#.into()]),
+    })
+    .await;
+    h.allow().await;
+    h.save_sign_in("s").await;
+    for (id, path) in [("whole", "/error"), ("split", "/split")] {
+        h.send(json!({ "requestId": id, "path": path, "useSignIn": true }))
+            .await
+            .unwrap();
+        let (text, status) = h.finish(id).await;
+        assert_eq!(status, failed(FailCode::BadReply), "{id}");
+        assert!(
+            !text.contains("te\\\"s") && !text.contains("te\"s"),
+            "{id}: {text}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_old_requests_sign_out_with_used_by_leaves_a_newer_sign_in() {
     let h = harness("used-by", service).await;
     h.allow().await;
@@ -571,6 +611,59 @@ async fn an_old_requests_sign_out_with_used_by_leaves_a_newer_sign_in() {
             .unwrap()
             .deleted
     );
+}
+
+/// Signing out, and taking the allowance back, with no password store to reach.
+#[tokio::test]
+async fn without_a_password_store_only_a_sign_in_kept_in_memory_is_known_to_be_gone() {
+    enum Leave {
+        SignOut,
+        TakeBack,
+    }
+    for leave in [Leave::SignOut, Leave::TakeBack] {
+        let h = harness("no-store", service).await;
+        h.allow().await;
+        let leave = |h: &Harness| {
+            let web = h.web.clone();
+            let take_back = matches!(leave, Leave::TakeBack);
+            async move {
+                if take_back {
+                    web.disallow(PLUGIN.into(), Some("main".into()))
+                        .await
+                        .map(|_| true)
+                } else {
+                    web.sign_out(PLUGIN, OWNER, "main", None)
+                        .await
+                        .map(|out| out.deleted)
+                }
+            }
+        };
+        // Saved in the password store, which then cannot be reached: a copy may be there.
+        h.save_sign_in("s").await;
+        h.store.no_store.store(true, Ordering::SeqCst);
+        let refused = leave(&h).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::PasswordStore);
+        assert!(refused.message.contains("could not remove"));
+        // The sign-in is forgotten in memory all the same.
+        assert!(h.web.sign_ins.get(&h.account()).await.unwrap().is_none());
+
+        // Kept in memory only, because the store refused the save: it is gone.
+        install(&h.dir, "i-1", &manifest(main_service()));
+        h.allow().await;
+        h.store.refuse_set.store(true, Ordering::SeqCst);
+        assert_eq!(
+            h.save_sign_in("m").await,
+            Status::Finished {
+                http_status: 200,
+                sign_in_saved: Some(Saved::UntilQuit)
+            }
+        );
+        assert!(leave(&h).await.unwrap());
+        assert!(h.web.sign_ins.get(&h.account()).await.unwrap().is_none());
+
+        // Signed in through the store in an earlier run, never read in this one: it may be there.
+        assert_eq!(leave(&h).await.unwrap_err().code, ErrorCode::PasswordStore);
+    }
 }
 
 #[tokio::test]
@@ -745,6 +838,56 @@ async fn four_requests_run_at_a_time_and_a_whole_request_times_out() {
     h.send(json!({ "requestId": "r5", "timeoutMs": 1000 }))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn small_replies_read_to_their_end_never_make_the_plugin_busy() {
+    let h = harness("many", service).await;
+    h.allow().await;
+    for i in 0..40 {
+        let id = format!("r{i}");
+        h.send(json!({ "requestId": id })).await.unwrap();
+        assert_eq!(h.finish(&id).await.1, finished(200), "{id}");
+    }
+    assert!(h.web.requests.record_count() <= 16);
+}
+
+#[tokio::test]
+async fn sixteen_replies_nobody_collected_are_busy_until_one_is_read_to_its_end() {
+    let h = harness("uncollected", service).await;
+    h.allow().await;
+    for batch in 0..4 {
+        for i in 0..4 {
+            h.send(json!({ "requestId": format!("r{}", batch * 4 + i) }))
+                .await
+                .unwrap();
+        }
+        for _ in 0..500 {
+            if h.web.requests.ended_count(PLUGIN) == (batch + 1) * 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(h.web.requests.ended_count(PLUGIN), (batch + 1) * 4);
+    }
+    assert_eq!(
+        h.send(json!({ "requestId": "r16" }))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Busy
+    );
+    assert_eq!(h.web.requests.record_count(), 16);
+    // Reading one to its end makes room: its record goes, the others stay readable.
+    assert_eq!(h.finish("r5").await.1, finished(200));
+    h.send(json!({ "requestId": "r16" })).await.unwrap();
+    assert_eq!(h.web.requests.record_count(), 16);
+    assert_eq!(
+        h.poll("r5", 0).await.unwrap_err().code,
+        ErrorCode::UnknownRequest
+    );
+    assert_eq!(h.finish("r0").await.1, finished(200));
+    assert_eq!(h.finish("r16").await.1, finished(200));
 }
 
 #[tokio::test]
@@ -1010,9 +1153,15 @@ async fn no_server_is_unreachable() {
         clients: Default::default(),
     });
     let described = web.describe(PLUGIN.into()).await.unwrap();
-    web.allow(PLUGIN.into(), "main".into(), described.install_id, true)
-        .await
-        .unwrap();
+    web.allow(
+        PLUGIN.into(),
+        "main".into(),
+        described.install_id,
+        described.services[0].host.clone(),
+        true,
+    )
+    .await
+    .unwrap();
     let request: SendRequest = serde_json::from_value(json!({
         "pluginId": PLUGIN, "ownerId": OWNER, "requestId": "d", "serviceId": "main",
         "method": "GET", "path": "/"

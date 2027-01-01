@@ -103,6 +103,8 @@ pub struct AllowRequest {
     plugin_id: String,
     service_id: String,
     install_id: String,
+    /// The host the question showed, as `plugin_web_describe` gave it.
+    host: String,
     granted: bool,
 }
 
@@ -180,8 +182,8 @@ pub async fn plugin_web_describe<R: Runtime>(
     web(&app).describe(request.plugin_id).await
 }
 
-/// Saves the answer to the question asked for `installId`; refused when the install changed or
-/// an allowance was taken back meanwhile.
+/// Saves the answer to the question asked for `installId` and `host`; refused when the install
+/// changed, the service's host is no longer `host`, or an allowance was taken back meanwhile.
 #[tauri::command]
 pub async fn plugin_web_allow<R: Runtime>(
     app: AppHandle<R>,
@@ -192,6 +194,7 @@ pub async fn plugin_web_allow<R: Runtime>(
             request.plugin_id,
             request.service_id,
             request.install_id,
+            request.host,
             request.granted,
         )
         .await

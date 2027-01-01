@@ -24,6 +24,9 @@ use super::sign_ins::SignIns;
 pub const LINGER: Duration = Duration::from_secs(60);
 /// Running requests per plugin.
 pub const MAX_RUNNING: usize = 4;
+/// Records a plugin has in all, running and ended; an ended one whose end was delivered to the
+/// plugin makes room for a new request.
+pub const MAX_RECORDS: usize = 16;
 /// Cancelled ids remembered per owner, for a cancel that arrives before its request.
 const MAX_EARLY_CANCELS: usize = 1000;
 
@@ -177,6 +180,13 @@ fn busy() -> WebError {
     )
 }
 
+fn too_many_replies() -> WebError {
+    WebError::new(
+        ErrorCode::Busy,
+        "The plugin has sixteen web requests whose replies it has not read to the end.",
+    )
+}
+
 impl Table {
     fn owner(&mut self, plugin: &str, owner: &str) -> Result<&mut Owner, WebError> {
         let entry = self.owners.entry(owner.into()).or_insert_with(|| Owner {
@@ -256,6 +266,21 @@ impl Requests {
             .count();
         if running >= MAX_RUNNING {
             return Err(busy());
+        }
+        let records = table
+            .entries
+            .values()
+            .filter(|e| e.plugin == target.plugin)
+            .count();
+        if records >= MAX_RECORDS {
+            let oldest = table
+                .entries
+                .iter()
+                .filter(|(_, e)| e.plugin == target.plugin && e.ended && e.end_delivered)
+                .min_by_key(|(_, e)| e.serial)
+                .map(|(id, _)| id.clone())
+                .ok_or_else(too_many_replies)?;
+            table.remove(&oldest);
         }
         table.next_serial += 1;
         let serial = table.next_serial;
@@ -479,6 +504,16 @@ impl Requests {
     #[cfg(test)]
     pub(crate) fn record_count(&self) -> usize {
         self.table().entries.len()
+    }
+
+    /// The records of `plugin` that have ended, collected or not.
+    #[cfg(test)]
+    pub(crate) fn ended_count(&self, plugin: &str) -> usize {
+        self.table()
+            .entries
+            .values()
+            .filter(|e| e.plugin == plugin && e.ended)
+            .count()
     }
 
     #[cfg(test)]

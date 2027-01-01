@@ -254,10 +254,11 @@ impl Web {
         plugin_id: String,
         service_id: String,
         install_id: String,
+        host: String,
         granted: bool,
     ) -> Result<(), WebError> {
         self.allowances
-            .save(plugin_id, service_id, install_id, granted)
+            .save(plugin_id, service_id, install_id, host, granted)
             .await
     }
 

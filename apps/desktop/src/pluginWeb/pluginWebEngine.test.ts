@@ -16,8 +16,8 @@ describe("TauriPluginWebEngine", () => {
     await expect(engine.describe("org.example.lab")).resolves.toEqual(description);
     expect(call).toHaveBeenLastCalledWith("plugin_web_describe", { request: { pluginId: "org.example.lab" } });
     call.mockResolvedValue(null);
-    await engine.allow("org.example.lab", "main", "installed:abc#0", true);
-    expect(call).toHaveBeenLastCalledWith("plugin_web_allow", { request: { pluginId: "org.example.lab", serviceId: "main", installId: "installed:abc#0", granted: true } });
+    await engine.allow("org.example.lab", "main", "installed:abc#0", "api.example.org", true);
+    expect(call).toHaveBeenLastCalledWith("plugin_web_allow", { request: { pluginId: "org.example.lab", serviceId: "main", installId: "installed:abc#0", host: "api.example.org", granted: true } });
     await engine.disallow("org.example.lab");
     expect(call).toHaveBeenLastCalledWith("plugin_web_disallow", { request: { pluginId: "org.example.lab" } });
     await engine.disallow("org.example.lab", "main");
@@ -56,9 +56,9 @@ describe("TauriPluginWebEngine", () => {
     await expect(engine.request({ ...owner, requestId: "r", serviceId: "main", method: "GET", path: "/" }))
       .rejects.toMatchObject({ code: "busy", message: "The plugin already has four web requests running." });
     call.mockRejectedValueOnce({ code: "notAllowed", message: INSTALL_CHANGED_MESSAGE });
-    await expect(engine.allow("org.example.lab", "main", "installed:abc#0", true)).rejects.toMatchObject({ code: INSTALL_CHANGED });
+    await expect(engine.allow("org.example.lab", "main", "installed:abc#0", "api.example.org", true)).rejects.toMatchObject({ code: INSTALL_CHANGED });
     call.mockRejectedValueOnce({ code: "cancelled", message: "Permission was taken back while the question was open." });
-    await expect(engine.allow("org.example.lab", "main", "installed:abc#0", true)).rejects.toMatchObject({ code: "cancelled" });
+    await expect(engine.allow("org.example.lab", "main", "installed:abc#0", "api.example.org", true)).rejects.toMatchObject({ code: "cancelled" });
   });
 
   it("turns anything it cannot read into one plain sentence that repeats none of it", async () => {
