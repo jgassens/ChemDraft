@@ -34,6 +34,7 @@ import {
   type PackagedPluginManifest,
   type PluginWorkerHandle
 } from "@chemdraft/plugin-api";
+import type { RegisterPluginOptions } from "@chemdraft/plugin-host";
 
 import { PluginWorkerBridge } from "./PluginWorkerBridge";
 import { pluginWorkerBootstrapUrl } from "./pluginWorkerBootstrap";
@@ -57,6 +58,8 @@ export interface LoadPackagedPluginOptions {
    * non-browser host (or a test) can supply an equivalent handle for the same entry URL.
    */
   createWorker?: (entryUrl: URL) => PluginWorkerHandle;
+  /** Called when the plugin's worker stops by itself, with the registration options the worker was made for. */
+  onWorkerEnded?: (registration: RegisterPluginOptions) => void;
 }
 
 export interface PackagedPluginDescriptor extends BundledPluginDescriptor {
@@ -150,13 +153,16 @@ export function loadPackagedPlugin(
   let active = false;
   descriptor.activate = () => {
     if (active) return;
+    let routed: RegisterPluginOptions | undefined;
     const bridge = new PluginWorkerBridge({
       pluginId: packaged.manifest.id,
       createWorker: () => createWorker(entryUrl),
-      hostApiVersion: options.hostApiVersion ?? PluginApiVersion
+      hostApiVersion: options.hostApiVersion ?? PluginApiVersion,
+      ...(options.onWorkerEnded ? { onWorkerEnded: () => { if (routed) options.onWorkerEnded?.(routed); } } : {})
     });
     descriptor.bridge = bridge;
-    descriptor.options = createWorkerRoutedOptions(packaged.manifest, bridge);
+    routed = createWorkerRoutedOptions(packaged.manifest, bridge);
+    descriptor.options = routed;
     active = true;
   };
   descriptor.deactivate = () => {

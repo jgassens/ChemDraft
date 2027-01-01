@@ -79,6 +79,8 @@ import { ExternalToolsController } from "../externalTools/ExternalToolsControlle
 import { OverlayAttachmentRegistry } from "../assistantFiles/overlayAttachmentRegistry";
 import type { PrepareAttachment } from "../assistantFiles/overlayAttachments";
 import { TauriExternalToolsEngine, UnsupportedExternalToolsEngine, type ExternalToolsEngine } from "../externalTools/externalToolsEngine";
+import { PluginWebController } from "../pluginWeb/PluginWebController";
+import { TauriPluginWebEngine, type PluginWebEngine } from "../pluginWeb/pluginWebEngine";
 import {
   computeIsotopeEnvelopeForPlugin,
   nameToStructureForPlugin,
@@ -236,6 +238,8 @@ export interface DesktopPluginRuntimeOptions {
   structureNamingEngine?: StructureNamingEngine;
   /** Native external-tools boundary; injectable so runtime tests do not require Tauri IPC. */
   externalToolsEngine?: ExternalToolsEngine;
+  /** Native web-access boundary; injectable so runtime tests do not require Tauri IPC. Without one, only a Tauri host has web access. */
+  pluginWebEngine?: PluginWebEngine;
   /** Reads one file added to an overlay request; the app's own readers by default. */
   prepareAttachment?: PrepareAttachment;
   assistantMcpEngine?: AssistantMcpEngine;
@@ -254,31 +258,29 @@ export interface DesktopPluginRuntimeOptions {
 }
 
 /**
- * Manifest permissions that exist in the SDK but do not yet have a safe desktop capability broker.
+ * Manifest permissions this desktop build cannot grant to this manifest.
  *
- * In particular, installed workers run under a CSP that blocks arbitrary external egress. Claiming
- * `network.fetch` in a manifest therefore cannot truthfully make that capability available yet. Keep
- * the permission name reserved for the future broker, but fail closed instead of reporting a grant the
- * worker cannot use.
+ * Installed workers run under a CSP that blocks external egress; `network.fetch` is served only as
+ * `context.web` (API 0.1.34), to the services the manifest names in `webAccess`. A manifest without
+ * `webAccess` (one built for an older API) cannot use it, so it fails closed instead of reporting a
+ * grant the worker cannot use.
  */
-export const unavailableDesktopPluginPermissions = ["network.fetch"] as const satisfies readonly PluginPermission[];
-
 export function getUnavailableDesktopPluginPermissions(
-  manifest: Pick<PluginManifest, "permissions">
+  manifest: Pick<PluginManifest, "permissions" | "webAccess">
 ): PluginPermission[] {
-  const unavailable = new Set<PluginPermission>(unavailableDesktopPluginPermissions);
-  return manifest.permissions.filter((permission) => unavailable.has(permission));
+  return manifest.webAccess ? [] : manifest.permissions.filter((permission) => permission === "network.fetch");
+}
+
+/** Why the desktop refuses the manifest, in one sentence, or undefined when it does not. */
+export function unavailableDesktopPermissionMessage(manifest: Pick<PluginManifest, "id" | "permissions" | "webAccess">): string | undefined {
+  if (getUnavailableDesktopPluginPermissions(manifest).length === 0) return undefined;
+  return `Plugin "${manifest.id}" declares network.fetch without webAccess: ChemDraft grants network.fetch only to a ` +
+    "plugin that needs plugin API 0.1.34 or later and names the services it contacts in webAccess.";
 }
 
 function assertDesktopPluginPermissionsAvailable(manifest: PluginManifest): void {
-  const unavailable = getUnavailableDesktopPluginPermissions(manifest);
-  if (unavailable.length > 0) {
-    throw new Error(
-      `Plugin "${manifest.id}" declares ${unavailable.join(", ")}, but ${
-        unavailable.length === 1 ? "that permission is" : "those permissions are"
-      } reserved and unavailable in this ChemDraft build.`
-    );
-  }
+  const message = unavailableDesktopPermissionMessage(manifest);
+  if (message) throw new Error(message);
 }
 
 /**
@@ -302,6 +304,8 @@ export interface DesktopPluginRuntime {
   recognition: StructureRecognitionController;
   naming: StructureNamingController;
   externalTools: ExternalToolsController;
+  /** Web access (API 0.1.34); absent in the web build, where plugins see neither `context.web` nor `readAttachment`. */
+  web?: PluginWebController;
   /** Files the user added to overlay requests. Held here only, and never handed to a plugin. */
   attachments: OverlayAttachmentRegistry;
   appHandoffConsents?: AppHandoffConsents;
@@ -420,6 +424,12 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
   const externalTools = new ExternalToolsController(options.externalToolsEngine ?? (isTauriHost() ? new TauriExternalToolsEngine() : new UnsupportedExternalToolsEngine()),
     undefined, (pluginId, ids) => attachments.resolve(pluginId, ids));
   const attachments: OverlayAttachmentRegistry = new OverlayAttachmentRegistry(() => host.listCanvasOverlays(), options.prepareAttachment);
+  const webEngine = options.pluginWebEngine ?? (isTauriHost() ? new TauriPluginWebEngine() : undefined);
+  // The user is asked in the programs' own dialog.
+  const web = webEngine && new PluginWebController(webEngine, {
+    presenter: () => externalTools.currentPresenter(),
+    reportFailure: message => controller?.reportDiagnostic("plugin-web-stop-failed", message)
+  });
   const createContext: AssistantToolsControllerOptions["createContext"] = options.assistantContext ?? (({ getDocument }) => ({
     getViewportRect: options.getAssistantViewportRect ?? (tabId => getAssistantHistoryPort().getViewportRect?.(tabId)),
     getCoveredRects: options.getAssistantCoveredRects ?? (async tabId => getAssistantHistoryPort().getCoveredRects?.(tabId)),
@@ -952,6 +962,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     requestImage: (plugin, request, signal) => images.requestImage(plugin, request, signal),
     recognizeStructure: (plugin, image, signal) => recognition.recognize(plugin, image, signal),
     externalTools,
+    ...(web ? { web, readAttachment: (plugin, request) => attachments.read(plugin.id, request.attachmentId) } : {}),
     assistant,
     computeProperties: computePropertiesForPlugin,
     ...(envelopeProvider ? { computeIsotopeEnvelope: envelopeProvider } : {}),
@@ -1049,6 +1060,7 @@ export function createPluginRuntime(options: DesktopPluginRuntimeOptions): Deskt
     recognition,
     naming,
     externalTools,
+    ...(web ? { web } : {}),
     attachments,
     appHandoffConsents: options.appHandoffConsents ?? (isTauriHost() ? nativeAppHandoffConsents : undefined),
     assistant,

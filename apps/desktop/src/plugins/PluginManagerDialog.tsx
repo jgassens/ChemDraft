@@ -5,14 +5,15 @@ import { createPortal } from "react-dom";
 
 import { OPEN_MODAL_DIALOG_SELECTOR } from "@chemdraft/shortcut-engine";
 
-import { dangerousPluginPermissions, type PluginPermission } from "@chemdraft/plugin-api";
+import { dangerousPluginPermissions, type PluginManifest } from "@chemdraft/plugin-api";
 
 import {
   getUnavailableDesktopPluginPermissions,
-  unavailableDesktopPluginPermissions,
+  unavailableDesktopPermissionMessage,
   type DesktopPluginRuntime
 } from "./createPluginRuntime";
 import type { ExternalToolConsent } from "../externalTools/externalToolsEngine";
+import type { PluginWebAllowance } from "../pluginWeb/pluginWebEngine";
 import { AppHandoffConsentSection } from "../appHandoff/AppHandoffConsentSection";
 import {
   type PluginInstallError,
@@ -191,6 +192,8 @@ export function PluginManagerDialog({
   const [busyOperation, setBusyOperation] = useState<PluginManagerBusyOperation | undefined>(undefined);
   const [externalToolConsents, setExternalToolConsents] = useState<readonly ExternalToolConsent[]>([]);
   const [revokingExternalToolConsent, setRevokingExternalToolConsent] = useState<string | undefined>(undefined);
+  const [webAllowances, setWebAllowances] = useState<readonly PluginWebAllowance[]>([]);
+  const [revokingWebAllowance, setRevokingWebAllowance] = useState<string | undefined>(undefined);
   /** Disk size of the recognition engine the user may also want gone, asked once after MolScribe's
    *  plugin is uninstalled. The engine is host-owned and outlives the plugin unless the user says so. */
   const [engineRemovalOfferBytes, setEngineRemovalOfferBytes] = useState<number | undefined>(undefined);
@@ -288,6 +291,14 @@ export function PluginManagerDialog({
     void runtime.externalTools.consentList().then(
       (consents) => { if (current) setExternalToolConsents(consents); },
       () => { if (current) setExternalToolConsents([]); }
+    );
+    return () => { current = false; };
+  }, [runtime, installedCatalogKey]);
+  useEffect(() => {
+    let current = true;
+    void runtime.web?.allowances().then(
+      (allowances) => { if (current) setWebAllowances(allowances); },
+      () => { if (current) setWebAllowances([]); }
     );
     return () => { current = false; };
   }, [runtime, installedCatalogKey]);
@@ -553,6 +564,19 @@ export function PluginManagerDialog({
       .finally(() => setRevokingExternalToolConsent(undefined));
   };
 
+  const revokeWebAllowance = (pluginId: string, serviceId: string): void => {
+    const web = runtime.web;
+    if (!web) return;
+    const key = `${pluginId}\0${serviceId}`;
+    setRevokingWebAllowance(key);
+    setError(undefined);
+    void web.disallow(pluginId, serviceId)
+      .then(() => web.allowances())
+      .then((allowances) => setWebAllowances(allowances))
+      .catch((cause: unknown) => setError(`Could not take back web access: ${messageOf(cause)}`))
+      .finally(() => setRevokingWebAllowance(undefined));
+  };
+
   const removeRecognitionEngineAfterUninstall = (): Promise<void> =>
     run({ kind: "removeRecognitionEngine" }, async () => {
       setEngineRemovalOfferBytes(undefined);
@@ -769,13 +793,21 @@ export function PluginManagerDialog({
                         {EXPERIMENTAL_PLUGIN_NOTICE}
                       </p>
                     ) : null}
-                    {installed ? <PermissionList permissions={manifest.permissions} /> : null}
+                    {installed ? <PermissionList manifest={manifest} /> : null}
                     {installed ? (
                       <ExternalToolConsentRows
                         consents={externalToolConsents}
                         pluginId={manifest.id}
                         revoking={revokingExternalToolConsent}
                         onRevoke={revokeExternalToolConsent}
+                      />
+                    ) : null}
+                    {installed ? (
+                      <WebAllowanceRows
+                        allowances={webAllowances}
+                        pluginId={manifest.id}
+                        revoking={revokingWebAllowance}
+                        onRevoke={revokeWebAllowance}
                       />
                     ) : null}
                     {!installed ? (
@@ -862,6 +894,9 @@ export function PluginManagerDialog({
                 key={`unloadable:${entry.record.id}`}
                 entry={entry}
                 busyOperation={busyOperation}
+                webAllowances={webAllowances}
+                revokingWebAllowance={revokingWebAllowance}
+                onRevokeWebAllowance={revokeWebAllowance}
                 onUninstall={onUninstallPlugin ? () => void uninstall(entry.record.id) : undefined}
               />
             ))}
@@ -1294,6 +1329,7 @@ function PackageReview({
 }) {
   const { manifest, provenance, unpackedBytes, sourceChecksum } = subject.inspection;
   const unavailablePermissions = getUnavailableDesktopPluginPermissions(manifest);
+  const unavailableMessage = unavailableDesktopPermissionMessage(manifest);
   const experimental = isOfficialPluginExperimental(manifest.id);
   return (
     <footer className="plugin-manager-review" data-testid="plugin-package-review">
@@ -1320,14 +1356,13 @@ function PackageReview({
           </p>
         ) : null}
 
-        <PermissionList permissions={manifest.permissions} />
+        <PermissionList manifest={manifest} />
 
         {engine?.kind === "structureNaming" ? <NamingEngineDisclosure status={engine.status} /> : engine ? <RecognitionEngineDisclosure status={engine.status} /> : null}
 
-        {unavailablePermissions.length > 0 ? (
+        {unavailableMessage ? (
           <p className="plugin-manager-unavailable" data-testid="plugin-package-unavailable" role="alert">
-            Cannot install this package: {unavailablePermissions.join(", ")} is reserved for a future
-            capability broker and is unavailable in this build.
+            Cannot install this package. {unavailableMessage}
           </p>
         ) : null}
 
@@ -1446,10 +1481,16 @@ function installedRecordName(entry: InstalledPluginListEntry | undefined): strin
 function UnloadablePluginRow({
   entry,
   busyOperation,
+  webAllowances,
+  revokingWebAllowance,
+  onRevokeWebAllowance,
   onUninstall
 }: {
   entry: UnloadableInstalledPluginEntry;
   busyOperation: PluginManagerBusyOperation | undefined;
+  webAllowances: readonly PluginWebAllowance[];
+  revokingWebAllowance: string | undefined;
+  onRevokeWebAllowance: (pluginId: string, serviceId: string) => void;
   onUninstall: (() => void) | undefined;
 }) {
   const { record } = entry;
@@ -1465,6 +1506,12 @@ function UnloadablePluginRow({
         <p className="plugin-manager-load-error" data-load-error={record.id}>
           Could not load: {entry.loadError}
         </p>
+        <WebAllowanceRows
+          allowances={webAllowances}
+          pluginId={record.id}
+          revoking={revokingWebAllowance}
+          onRevoke={onRevokeWebAllowance}
+        />
       </div>
       <div className="plugin-manager-actions">
         {onUninstall ? (
@@ -1560,8 +1607,12 @@ function withoutMapKey<K, V>(source: ReadonlyMap<K, V>, key: K): ReadonlyMap<K, 
   return next;
 }
 
-/** Declared permissions, displayed without implying that reserved capabilities are currently granted. */
-function PermissionList({ permissions }: { permissions: readonly PluginPermission[] }) {
+/**
+ * Declared permissions, displayed without implying that a permission this build cannot grant is granted. Beside
+ * `network.fetch` stand the hosts the manifest's `webAccess` names.
+ */
+function PermissionList({ manifest }: { manifest: Pick<PluginManifest, "permissions" | "webAccess"> }) {
+  const { permissions } = manifest;
   if (permissions.length === 0) {
     return (
       <p className="plugin-manager-permissions" data-testid="plugin-package-permissions">
@@ -1570,7 +1621,12 @@ function PermissionList({ permissions }: { permissions: readonly PluginPermissio
     );
   }
   const dangerous = new Set<string>(dangerousPluginPermissions);
-  const unavailable = new Set<string>(unavailableDesktopPluginPermissions);
+  const unavailable = new Set<string>(getUnavailableDesktopPluginPermissions(manifest));
+  const web = manifest.webAccess;
+  const hosts = web && [
+    `contacts ${web.services.map(service => service.origin.slice("https://".length)).join(", ")}`,
+    ...(web.pages.length > 0 ? [`opens pages on ${web.pages.join(", ")}`] : [])
+  ].join("; ");
   return (
     <div className="plugin-manager-permissions" data-testid="plugin-package-permissions">
       <span>Declared permissions:</span>
@@ -1587,6 +1643,7 @@ function PermissionList({ permissions }: { permissions: readonly PluginPermissio
             <li className={className} data-permission={permission} key={permission}>
               {permission}
               {unavailable.has(permission) ? " — unavailable in this build" : null}
+              {permission === "network.fetch" && hosts ? <span data-testid="plugin-web-hosts">{` — ${hosts}`}</span> : null}
             </li>
           );
         })}
@@ -1623,6 +1680,45 @@ function ExternalToolConsentRows({
               data-tool={consent.tool}
               disabled={revoking === key}
               onClick={() => onRevoke(consent.tool, pluginId)}
+              type="button"
+            >
+              {revoking === key ? "Revoking…" : "Revoke"}
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** One row per allowance: the service's label and host, and the way to take it back. */
+function WebAllowanceRows({
+  allowances,
+  pluginId,
+  revoking,
+  onRevoke
+}: {
+  allowances: readonly PluginWebAllowance[];
+  pluginId: string;
+  revoking: string | undefined;
+  onRevoke: (pluginId: string, serviceId: string) => void;
+}) {
+  const granted = allowances.filter((allowance) => allowance.pluginId === pluginId);
+  if (granted.length === 0) return null;
+  return (
+    <div className="plugin-manager-external-tool-access" data-testid="plugin-web-access">
+      {granted.map((allowance) => {
+        const key = `${pluginId}\0${allowance.serviceId}`;
+        return (
+          <div className="plugin-manager-package-actions" data-service={allowance.serviceId} key={allowance.serviceId}>
+            <p className="plugin-manager-update-status">Web access: {allowance.label} ({allowance.host}): allowed</p>
+            <button
+              className="plugin-manager-button"
+              data-action="revoke-web-access"
+              data-plugin-id={pluginId}
+              data-service={allowance.serviceId}
+              disabled={revoking === key}
+              onClick={() => onRevoke(pluginId, allowance.serviceId)}
               type="button"
             >
               {revoking === key ? "Revoking…" : "Revoke"}

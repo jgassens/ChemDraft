@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plugin-web-describe"
+description = "Enables the plugin_web_describe command without any pre-configured scope."
+commands.allow = ["plugin_web_describe"]
+
+[[permission]]
+identifier = "deny-plugin-web-describe"
+description = "Denies the plugin_web_describe command without any pre-configured scope."
+commands.deny = ["plugin_web_describe"]

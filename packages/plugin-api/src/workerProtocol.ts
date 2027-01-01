@@ -15,6 +15,7 @@
 
 import { PluginApiVersion, PluginCommandInputSchema, PluginHostIdentitySchema, type PluginCommandInput, type PluginHostIdentity } from "./index";
 import type { PluginAppsAPI } from "./index";
+import type { PluginWebAPI } from "./webAccess";
 import { pluginRequestMethods, type PluginActiveDocumentChanged, type PluginToolCall, type PluginToolCallResult } from "./requestCapabilities";
 import type { PluginRequestResult } from "./requestSchemas";
 import { pluginRefusalFields, type PluginRefusalDetails } from "./refusal";
@@ -50,6 +51,7 @@ export type PluginWorkerCapabilityNamespace =
   | "images"
   | "recognition"
   | "tools"
+  | "web"
   | "apps"
   | "requests"
   | "toolSessions"
@@ -81,7 +83,7 @@ export const PLUGIN_WORKER_CAPABILITY_METHODS = {
   storage: ["get", "set", "delete", "listKeys", "loadState"],
   documents: ["getActiveDocument", "proposePatch", "applyPatch", "insertTable", "addConnectionPoints", ...pluginRequestMethods("documents")],
   panels: ["showReport"],
-  overlays: ["setStatus", "setTranscript", "setContent", "open"],
+  overlays: ["setStatus", "setTranscript", "setContent", "open", "readAttachment"],
   chemistry: ["properties", "isotopeEnvelope", "nameToStructure", "structureFromSmiles", "structureToName", "embed3d", "minimize3d", "flatten3d",
     "handoffGraph", "suggestConnectionPoints",
     ...pluginRequestMethods("chemistry")],
@@ -89,6 +91,7 @@ export const PLUGIN_WORKER_CAPABILITY_METHODS = {
   images: ["requestImage"],
   recognition: ["recognizeStructure"],
   tools: ["status", "install", "signIn", "signInPoll", "signInCancel", "run", "poll", "cancel", "clearConversation"],
+  web: ["status", "request", "poll", "cancel", "signOut", "openPage"] satisfies readonly (keyof PluginWebAPI)[],
   apps: ["chooseApp", "status", "sendFile", "runCompanion", "openCompanionOutput"] satisfies readonly (keyof PluginAppsAPI)[],
   requests: pluginRequestMethods("requests"),
   toolSessions: pluginRequestMethods("toolSessions"),
@@ -136,6 +139,9 @@ export type WorkerToHostMessage =
       method: string;
       args: readonly unknown[];
     }
+  /** The worker received the id `web.request` answered with, so a command that ends now no longer owns a request
+   * the plugin never saw. */
+  | { kind: "webHandleReceived"; commandRequestId: number; requestId: number }
   | { kind: "commandSettled"; commandRequestId: number; ok: true; value: unknown }
   | { kind: "commandSettled"; commandRequestId: number; ok: false; error: PluginWorkerErrorPayload }
   | { kind: "toolCallSettled"; commandRequestId: number; result: PluginToolCallResult }
@@ -144,10 +150,10 @@ export type WorkerToHostMessage =
 /** host → worker messages. */
 export type HostToWorkerMessage =
   | { kind: "invokeSetup"; commandRequestId: number }
-  | { kind: "invokeAssistantTool"; commandRequestId: number; sessionId: string; name: string; input: unknown; host?: PluginHostIdentity; assistantHandoff?: true }
+  | { kind: "invokeAssistantTool"; commandRequestId: number; sessionId: string; name: string; input: unknown; host?: PluginHostIdentity; assistantHandoff?: true; web?: true }
   | { kind: "invokeTool"; commandRequestId: number; call: PluginToolCall; readOnly?: true; host?: PluginHostIdentity }
   | { kind: "activeDocumentChanged"; notificationId: number; event: PluginActiveDocumentChanged }
-  | { kind: "invokeCommand"; commandRequestId: number; commandId: string; input?: PluginCommandInput; host?: PluginHostIdentity; addConnectionPoints?: true }
+  | { kind: "invokeCommand"; commandRequestId: number; commandId: string; input?: PluginCommandInput; host?: PluginHostIdentity; addConnectionPoints?: true; web?: true }
   | { kind: "capabilityResult"; requestId: number; ok: true; value: unknown }
   | { kind: "capabilityResult"; requestId: number; ok: false; error: PluginWorkerErrorPayload }
   /** Reverse signal: a contributed panel closed (ADR-0012) so the plugin can cancel in-flight work. */
@@ -232,11 +238,13 @@ export function asHostToWorkerMessage(data: unknown): HostToWorkerMessage | unde
       return isCorrelationId(message.notificationId) ? message as unknown as HostToWorkerMessage : undefined;
     case "invokeAssistantTool":
       return isCorrelationId(message.commandRequestId) && typeof message.sessionId === "string" && typeof message.name === "string"
+        && (message.web === undefined || message.web === true)
         && (message.assistantHandoff === undefined || message.assistantHandoff === true)
         ? withHost() : undefined;
     case "invokeCommand":
       return isIndex(message.commandRequestId) && typeof message.commandId === "string"
         && (message.input === undefined || PluginCommandInputSchema.safeParse(message.input).success)
+        && (message.web === undefined || message.web === true)
         && (message.addConnectionPoints === undefined || message.addConnectionPoints === true)
         ? withHost()
         : undefined;
@@ -316,6 +324,11 @@ export function supportsPluginRequestTools(declaredRange: string): boolean {
  * a plugin whose declared range starts here. */
 export function supportsPluginRefusalFields(declaredRange: string): boolean {
   return declaresAtLeast(declaredRange, 27);
+}
+
+/** Web access (`context.web`, `overlays.readAttachment`, the manifest's `webAccess`) belongs to 0.1.34. */
+export function supportsPluginWeb(declaredRange: string): boolean {
+  return declaresAtLeast(declaredRange, 34);
 }
 
 /** Whether the declared API knows the browser sign-in result (`method: "browser"`, `signInId`). An older
