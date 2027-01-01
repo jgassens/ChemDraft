@@ -3819,11 +3819,20 @@ Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl
 
 ## Plugin web access (macOS, Windows and Linux, 1.2.7)
 
-Use a debug build, a test plugin that declares `network.fetch` and a `webAccess` service (id `main`, origin
-`https://api.example.org`), and a practice server on this computer. Point the service at the server with
-`CHEMDRAFT_PLUGIN_WEB_PRACTICE=<plugin id>/main=http://127.0.0.1:<port>` (see
-`docs/architecture/plugin-web-access.md`). The server answers `/login` with a JSON object holding a token
-field, and has a slow path that waits many seconds.
+Use a debug build that does not use the stable app identifier, a test plugin, and a practice server on this
+computer. The plugin declares `network.fetch` and a `webAccess` service (id `main`, origin
+`https://api.example.org`) with at least one host in `pages`. It has commands that send a plain request, send a
+request with `useSignIn: true`, sign in through `/login`, sign out, start the slow request, and open a page.
+For the files step it also declares `ui.canvas`, `assistant.run` and `native.execute`, and has a prompt overlay
+with attachments enabled. Its submit command reads each file with `overlays.readAttachment`.
+The server answers `/login` with a JSON object holding a token field, has a slow path that waits many
+seconds, and shows each request it gets.
+
+Point the service at the server with `CHEMDRAFT_PLUGIN_WEB_PRACTICE=<plugin id>/main=http://127.0.0.1:<port>`
+(see `docs/architecture/plugin-web-access.md`). It works only in a debug build that does not use the stable
+identifier, and only when it is set in the environment the app is started from. It works when the server sees
+the plugin's plain request. A plain request never carries the sign-in; only the command with `useSignIn: true`
+does. Each step that checks the sign-in uses that command.
 
 - Install the plugin. The review names the host beside Network access. Open Plugin Manager: no row yet for
   the service. Open the app and the plugin: no question appears on start or on opening the plugin.
@@ -3831,18 +3840,21 @@ field, and has a slow path that waits many seconds.
   is refused and nothing reaches the server. Run it again: the question returns.
 - Choose Allow: the request goes through and the server sees it. Run it again and with two requests at once:
   no second question.
-- Sign in through `/login` with the save-sign-in option. The plugin never shows the token. A later request
-  reaches the server with it in the Authorization header.
-- Quit and start the app again. Run the command: no new question, and the request still carries the sign-in.
+- Sign in through `/login` with the save-sign-in option. The plugin never shows the token. The command
+  with `useSignIn: true` reaches the server with the Authorization header.
+- Quit and start the app again. Run the plain command: no new question. Run the command with `useSignIn: true`: the server
+  still sees the Authorization header.
 - Start the slow request. In Plugin Manager choose Revoke on the row: the request stops, the row goes, and the
-  sign-in is gone (the next request has no Authorization header). The next request asks again.
-- Allow again, sign in again, then run sign out: the next request has no Authorization header.
-- Allow and sign in once more, then uninstall the plugin: its row and sign-in are gone. Install it again: it
-  asks again and is not signed in.
+  sign-in is gone. The next request asks again. Choose Allow: the command with `useSignIn: true` ends with
+  `signedOut` and nothing reaches the server.
+- Allow again, sign in again, then run sign out: the command with `useSignIn: true` ends with `signedOut`
+  and nothing reaches the server.
+- Allow and sign in once more, then uninstall the plugin: its row and sign-in are gone. Install it again: the
+  first request asks again. Choose Allow: the command with `useSignIn: true` ends with `signedOut`.
 - Run a command that opens a page on a host listed in `pages`: it opens in the default browser. A host that is
   not listed is refused.
-- Add a text file, a picture and a PDF to the plugin's prompt, and run a command that reads each: the
-  plugin receives their contents. A file that was not added is refused.
+- Open the plugin's prompt overlay. Add a text file, a picture and a PDF, and submit the prompt. The command
+  that the submission runs reads each file: the plugin receives their contents. A file that was not added is refused.
 
 Repeat on Windows and Linux: every step. The password store needs the most care: after the sign-in, check that
 the entry exists in Windows Credential Manager, or in the Linux keyring, under the service name
