@@ -11,7 +11,7 @@ import type { DrawingStereo } from "./drawingStereo";
 import {
   budget, checkTime, drawingCheck, engineMolecule, failure, refused, split, whole, workerHydrogens, type Budget, type EditShape, type EditTools, type EngineMolecule, type Refusal
 } from "./editEngine";
-import { axisProblem, transRing } from "./editInput";
+import { axisProblem, transRing, transRings } from "./editInput";
 import { at, bondThroughRing, onOnePoint, type EditGraph, type Vec3 } from "./geometry";
 import { editTimer, settleAndKeep, usableShape, type EditTimes, type GrowNote } from "./growCarbon";
 import { doubleBondRuns, ledgerChange, runRow, sides } from "./ledger";
@@ -97,7 +97,7 @@ export interface ShapeEdit {
   start: OrderStart;
   /** The rows of the ledger that the change itself ends (`after`: the model's graph after it). */
   ended: (after: EditGraph) => ReadonlySet<string>;
-  /** No small ring may turn a double bond trans: the opening has none, but may lack the double bond. */
+  /** No small ring may turn a double bond trans, but for those the opening holds already (`transRings`). */
   cisRings: boolean;
   /** What a kept shape must be besides right, and what is noted as tight though it stands. */
   fits?: (full: Float64Array, after: EditGraph) => boolean;
@@ -134,6 +134,8 @@ export async function editedShape(run: TimedEdit, input: ShapeEdit): Promise<Edi
   const read = (full: Float64Array) => sides(after.graph, full, number, before.graph.elements);
   const row = (atoms: readonly number[]) => runRow(before.graph, atoms);
   const was = sides(before.graph, opening);
+  // A ring the opening holds trans (an earlier edit made it) is no fault of a new shape.
+  const transBefore = transRings(before.graph, opening);
   const ended = new Set(input.ended(after.graph));
   // A double bond left between its sides, by an engine that failed, has none to keep; what the drawing states of it
   // the strict check holds, and a longer run has one only where its ends give it one.
@@ -152,7 +154,7 @@ export async function editedShape(run: TimedEdit, input: ShapeEdit): Promise<Edi
     return (problem && `the model doesn't match the new drawing: ${problem}`) ?? ledgerChange(was, now, ended) ??
       (clear.some(atoms => now.get(row(atoms)) === "unreadable") ? "a double bond is turned out of its plane" : undefined) ??
       // Where no later edit could take it.
-      (cisRings ? transRing(after.graph, full) : undefined);
+      (cisRings ? transRing(after.graph, full, transBefore) : undefined);
   };
   const startProblem = wrong(plain);
   if (startProblem) return refused(startProblem);

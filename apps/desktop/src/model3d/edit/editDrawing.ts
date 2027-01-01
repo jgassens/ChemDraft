@@ -261,11 +261,12 @@ export const withMarks = (molecule: MoleculeObject, gone: ReadonlySet<string>, t
  * a mark that comes to state another side than the model's): of `candidates` (`dropMarkCandidates`), the marks at each atom
  * RDKit's strict check names are turned over first, a wedge for a hashed bond and back, and where that doesn't make it
  * right, taken away (a wavy one at once). The drawing without any of them must agree with the model; `problem`: what the
- * check still says when even that does not.
+ * check still says when even that does not. `removed`: marks that go whatever the check says (a center no shape of the drop
+ * keeps: it can't state a side the model does not have).
  */
 export async function dropMarks(molecule: MoleculeObject, candidates: readonly string[], drawn: Float64Array,
-  read: (drawing: MoleculeObject) => Promise<DrawingStereo>): Promise<{ molecule: MoleculeObject; reading: DrawingStereo; gone: string[]; turned: string[]; problem?: string }> {
-  const gone = new Set<string>(), turned = new Set<string>();
+  read: (drawing: MoleculeObject) => Promise<DrawingStereo>, removed: readonly string[] = []): Promise<{ molecule: MoleculeObject; reading: DrawingStereo; gone: string[]; turned: string[]; problem?: string }> {
+  const gone = new Set<string>(removed), turned = new Set<string>();
   for (;;) {
     const now = withMarks(molecule, gone, turned);
     const reading = await read(now);

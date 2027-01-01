@@ -102,11 +102,12 @@ export const typedLabel = (atom: MoleculeObject["atoms"][number]) => atom.labelA
 /**
  * Why an atom can't be edited in this try-out, or undefined. Full stereo, charges and labels come later. `keepsCharge`: the
  * edit leaves a charge as it is (an element key's, a zinc's new partner, a dative bond), so that a charge is no reason;
- * `dative`: the edit is a dative bond to the zinc, so that a stated mark on the double bond of an imine is no reason.
+ * `dative`: the edit is a dative bond to the zinc (no reason of its own now: no bond stores a stated side today, `stereo` is
+ * only ever "either", a side stated as unknown, which is a reason at no atom).
  * `wideEnd`: the edit joins two pieces, so that the wide end of a wedge or hashed bond is no reason: it is not the center the
  * mark states, and nothing about that center changes. The narrow end and a wavy bond still are.
  */
-export function editedAtomRefusal(molecule: MoleculeObject, engine: EngineMolecule, index: number, keepsCharge = false, dative = false, wideEnd = false): string | undefined {
+export function editedAtomRefusal(molecule: MoleculeObject, engine: EngineMolecule, index: number, keepsCharge = false, _dative = false, wideEnd = false): string | undefined {
   const atom = molecule.atoms[index]!;
   const name = `${atom.element}${index + 1}`;
   if (molecule.rotation) return "a tilted drawing can't be edited in 3D yet";
@@ -116,8 +117,6 @@ export function editedAtomRefusal(molecule: MoleculeObject, engine: EngineMolecu
   const own = molecule.bonds.filter(bond => bond.fromAtomId === atom.id || bond.toAtomId === atom.id);
   const marked = own.filter(bond => ["wedge", "hashed", "wavy"].includes(bond.display?.bondStyle ?? ""));
   if (marked.some(bond => !wideEnd || bond.display?.bondStyle === "wavy" || bond.fromAtomId === atom.id)) return `${name} carries a wedge or hashed bond`;
-  // A dative bond to the zinc leaves the drawing its stereo is read from (`withoutZincDativeBonds`) as it was.
-  if (!dative && own.some(bond => bond.stereo)) return `${name} carries a stated stereo mark`;
   return undefined;
 }
 

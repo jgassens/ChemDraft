@@ -3,7 +3,7 @@ import { moleculeSourceHasAtomMaps } from "@chemdraft/document-workflow-core";
 import { nativeBondOrderResolution, nativeEnhancedStereoAtomIndicators } from "@chemdraft/layout-engine";
 import { assertDrawnHydrogenCounts } from "../../atomPull/engineInput";
 import { dihedral, orderOf, protectedAxis, ringThrough, withoutDativeToZinc, type EditGraph } from "./geometry";
-import { engineMolecule, whole, type EditShape } from "./editEngine";
+import { engineMolecule, type EditShape } from "./editEngine";
 
 function hasGroups(molecule: MoleculeObject): boolean {
   const cx = (value: unknown) => typeof value === "string" &&
@@ -31,14 +31,19 @@ export function openingEngine(molecule: MoleculeObject, shape: EditShape, change
   }
   const engine = engineMolecule(molecule, shape.hydrogenParents);
   assertDrawnHydrogenCounts(molecule, { coords: shape.hydrogens, parents: [...shape.hydrogenParents] }, engine.standIns);
-  const problem = transRing(engine.graph, whole(shape));
-  if (problem) throw new Error(problem);
+  // A model that exists can be edited: a trans double bond in a ring is no reason (an earlier edit may have made it, strained).
   return engine;
 }
 
-/** Test both ring ligands even when a shorter path around a fused ring exists. */
-export function transRing(whole: EditGraph, shape: Float64Array): string | undefined {
+export const TRANS_RING = "a trans double bond in a small ring can't be edited in 3D";
+
+/**
+ * The double bonds (as "a-b", the lower atom number first) that `shape` holds trans in a ring of eight atoms or more (up to
+ * twelve are looked for). Test both ring ligands even when a shorter path around a fused ring exists.
+ */
+export function transRings(whole: EditGraph, shape: Float64Array): ReadonlySet<string> {
   const graph = withoutDativeToZinc(whole);
+  const found = new Set<string>();
   for (const { a, b, order } of graph.bonds) {
     if (order !== "double") continue;
     const ring = ringThrough(graph, a, b);
@@ -51,12 +56,19 @@ export function transRing(whole: EditGraph, shape: Float64Array): string | undef
         for (const j of graph.neighbors[i]!) if (j !== a && j !== b && !away.has(j)) away.set(j, distance + 1);
       }
       for (const q of graph.neighbors[b]!) {
-        if (away.has(q) && Math.abs(dihedral(shape, p, a, b, q)) > Math.PI / 2) {
-          return "a trans double bond in a small ring can't be edited in 3D";
-        }
+        if (away.has(q) && Math.abs(dihedral(shape, p, a, b, q)) > Math.PI / 2) found.add(`${Math.min(a, b)}-${Math.max(a, b)}`);
       }
     }
   }
+  return found;
+}
+
+/**
+ * Why `shape` is no sound shape: a trans double bond in a small ring. `already`: those the shape before it held
+ * (`transRings`), which are no fault of the new shape.
+ */
+export function transRing(whole: EditGraph, shape: Float64Array, already?: ReadonlySet<string>): string | undefined {
+  for (const key of transRings(whole, shape)) if (!already?.has(key)) return TRANS_RING;
   return undefined;
 }
 
