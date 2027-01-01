@@ -203,6 +203,13 @@ export const JOIN_DROPPED_CHANGED = "The molecules were not joined: the document
 /** Said when a drawing tool presses another molecule's model while the try-out is on: the press selects it. */
 export const MODEL_SELECTED = "Selected. Now click or drag one of its atoms.";
 
+/**
+ * Said when a click or a key on a part of a model that was not selected waited for the model to go live, and the model then
+ * has another part (or none) where the pointer was: nothing was changed.
+ */
+export const PRESS_PART_NOT_LIT = "The click was not used: the 3D model no longer has that atom or bond where you clicked. Nothing was changed.";
+export const KEY_PART_NOT_LIT = "The key was not used: the 3D model no longer has that atom or bond where the pointer was. Nothing was changed.";
+
 /** What an order key says of the bond it was pressed on (`C2-C3`). */
 export const orderWords = (bond: string, order: string) => ({
   done: `${bond} is a ${order} bond now`,
