@@ -215,8 +215,11 @@ export interface LiveModel3dEditHost {
   unsaved(): Model3dReadonly<Model3dRecordV1> | undefined;
   /** `molecule` holds that record, on the atoms and bonds of `molecule()`. */
   savedIn(molecule: MoleculeObject): boolean;
-  /** Undefined while the model opens, closes, is held, pulled or settles on the screen. */
-  atRest(): LiveModel3dAtRest | undefined;
+  /**
+   * Undefined while the model opens, closes, is held, pulled or settles on the screen; `settling`: the shape on the screen
+   * while it settles is given (what a press would take once it stops the settle), for a light that promises it.
+   */
+  atRest(settling?: boolean): LiveModel3dAtRest | undefined;
   /** Ends a settle on the screen (and its ease) where it is, so that an edit starts from what is shown. */
   stopSettling(): void;
   /**
@@ -656,7 +659,7 @@ export class LiveModel3d {
       molecule: () => this.molecule,
       unsaved: () => this.pending.at(-1),
       savedIn: molecule => this.cameBack(molecule, this.pending.slice(-1)),
-      atRest: () => this.atRest(),
+      atRest: settling => this.atRest(settling),
       stopSettling: () => {
         // A settle asked of a session still opening ends here too: it would start under the press or the edit.
         this.settleWhenOpened = undefined;
@@ -704,9 +707,9 @@ export class LiveModel3d {
     };
   }
 
-  private atRest(): LiveModel3dAtRest | undefined {
+  private atRest(settling = false): LiveModel3dAtRest | undefined {
     const model = this.model;
-    if (this.disposed || this.phase !== "rest" || !model || this.morph || this.gesture || this.pull !== "none" || this.optimizing) return undefined;
+    if (this.disposed || this.phase !== "rest" || !model || this.morph || this.gesture || this.pull !== "none" || (this.optimizing && !settling)) return undefined;
     const settings = this.shownSettings(model);
     const show = this.shownMode();
     const record = liveFrameRecord(this.molecule, model.topology, { ...placeOf(model.place), coords: recordCoords(model.shape, model.topology) },

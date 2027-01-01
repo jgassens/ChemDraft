@@ -256,6 +256,9 @@ describe("Delete, Backspace and the Eraser on a live 3D model (try-out)", () => 
   async function key(name: "Delete" | "Backspace", repeat = false) {
     await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: name, repeat, bubbles: true, cancelable: true })); });
   }
+  async function keyUp(name: "Delete" | "Backspace") {
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keyup", { key: name, bubbles: true, cancelable: true })); });
+  }
   async function click(at: { x: number; y: number }) {
     await point(at);
     await act(async () => pointer("pointerdown", at));
@@ -407,6 +410,28 @@ describe("Delete, Backspace and the Eraser on a live 3D model (try-out)", () => 
     await idle();
     expect(object()).toBeUndefined();
   });
+
+  it.each([["Delete", "keyup"], ["Backspace", "keyup"], ["Delete", "blur"]] as const)(
+    "a %s pressed on the model is the model's until it is let go (%s), wherever the pointer goes: its repeats take nothing",
+    async (name, ending) => {
+      await mount(drawing(chain(3)));
+      await openWorkshop("tool.bond");
+      // Held over the chain's end atom, which goes; the pointer moves onto empty paper, and the key's repeats go on.
+      await point(atom(2));
+      await key(name);
+      await until(() => atomIds().length === 2);
+      await point({ x: 700, y: 700 });
+      for (let k = 0; k < 4; k += 1) await key(name, true);
+      await idle();
+      expect(atomIds()).toHaveLength(2);
+      expect(object()).toBeDefined();
+      // Let go: the next press with the pointer off the model is the window's own, and takes the selected object.
+      if (ending === "keyup") await keyUp(name);
+      else await act(async () => { window.dispatchEvent(new Event("blur")); });
+      await key(name);
+      await idle();
+      expect(object()).toBeUndefined();
+    });
 
   it("erases with the Eraser, an oxygen at once, the last atom with its object, and nothing for a dragged press", async () => {
     await mount(drawing(chain(["C", "O"])));
