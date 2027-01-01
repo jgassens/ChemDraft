@@ -259,23 +259,42 @@ export const withMarks = (molecule: MoleculeObject, gone: ReadonlySet<string>, t
 
 /**
  * A drop's drawing whose marks say what the model `drawn` shows, as every edit's drawing does (`editedDrawing` takes away
- * a mark that comes to state another side than the model's): of `candidates` (`dropMarkCandidates`), the marks at each atom
- * RDKit's strict check names are turned over first, a wedge for a hashed bond and back, and where that doesn't make it
- * right, taken away (a wavy one at once). The drawing without any of them must agree with the model; `problem`: what the
- * check still says when even that does not. `removed`: marks that go whatever the check says (a center no shape of the drop
+ * a mark that comes to state another side than the model's): of `candidates` (`dropMarkCandidates`), each atom's marks are
+ * first chosen by themselves, every other wedge and hashed bond off, so that no other center's mark says anything meanwhile (as
+ * they are, else turned over, else taken away; a wavy one is taken away at once), and all chosen are put on together. Where the check
+ * still names an atom of `candidates`, its marks are turned over, and where that does not make it right, taken away. `problem`: what
+ * the check still says when even that does not. `removed`: marks that go whatever the check says (a center no shape of the drop
  * keeps: it can't state a side the model does not have).
  */
 export async function dropMarks(molecule: MoleculeObject, candidates: readonly string[], drawn: Float64Array,
   read: (drawing: MoleculeObject) => Promise<DrawingStereo>, removed: readonly string[] = []): Promise<{ molecule: MoleculeObject; reading: DrawingStereo; gone: string[]; turned: string[]; problem?: string }> {
   const gone = new Set<string>(removed), turned = new Set<string>();
+  const bondOf = (id: string) => molecule.bonds.find(bond => bond.id === id)!;
+  const style = (id: string) => bondOf(id).display?.bondStyle;
+  const marks = molecule.bonds.flatMap(bond => ["wedge", "hashed"].includes(bond.display?.bondStyle ?? "") ? [bond.id] : []);
+  const ownOf = (center: string) => candidates.filter(id => !gone.has(id) && bondOf(id).fromAtomId === center);
+  for (const center of new Set(candidates.filter(id => !gone.has(id)).map(id => bondOf(id).fromAtomId))) {
+    const own = ownOf(center);
+    const wavy = own.filter(id => style(id) === "wavy");
+    // As they are; else turned over, a wavy one taken away; else all taken away.
+    const tries = [{ away: [] as string[], over: [] as string[] }, { away: wavy, over: own.filter(id => !wavy.includes(id)) }];
+    let right: typeof tries[number] | undefined;
+    for (const { away, over } of tries) {
+      const alone = withMarks(molecule, new Set([...marks.filter(id => !own.includes(id)), ...away]), new Set(over));
+      if (namedCenter(molecule, (await read(alone)).check(drawn)) === center) continue;
+      right = { away, over };
+      break;
+    }
+    for (const id of right?.away ?? own) gone.add(id);
+    for (const id of right?.over ?? []) turned.add(id);
+  }
   for (;;) {
     const now = withMarks(molecule, gone, turned);
     const reading = await read(now);
     const problem = reading.check(drawn);
     const named = namedCenter(molecule, problem);
-    const own = named ? candidates.filter(id => !gone.has(id) && molecule.bonds.find(bond => bond.id === id)!.fromAtomId === named) : [];
+    const own = named ? ownOf(named) : [];
     if (!problem || !own.length) return { molecule: now, reading, gone: [...gone], turned: [...turned], ...(problem ? { problem } : {}) };
-    const style = (id: string) => molecule.bonds.find(bond => bond.id === id)!.display?.bondStyle;
     if (own.some(id => style(id) !== "wavy" && !turned.has(id))) {
       for (const id of own) {
         if (style(id) === "wavy") gone.add(id);

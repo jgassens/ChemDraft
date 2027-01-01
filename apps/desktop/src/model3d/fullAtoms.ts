@@ -38,6 +38,10 @@ export function overfullAtoms(molecule: MoleculeObject): ReadonlyMap<string, num
 /** The first mass number a stand-in takes: none drawn is near it. */
 const FIRST_STAND_IN_MASS = 1000;
 
+/** The most lines RDKit reads at a P or S with no hydrogen; above it the stand-in is a transition metal, for which it has no limit (measured; zinc is left to its own rules). */
+const MOST_LINES_OF_SULFUR = 6;
+const UNLIMITED_STAND_IN = "Fe";
+
 /** What RDKit answered, by module and kind of atom (`probeKey`): each kind is asked once. */
 const answers = new WeakMap<RdkitMinimalModule, Map<string, boolean>>();
 
@@ -101,7 +105,8 @@ function refusedAtoms(rdkit: RdkitMinimalModule, molecule: MoleculeObject): Read
 /**
  * `molecule` for reading only, with each overfull atom that RDKit refuses as it stands (`refusedAtoms`) written as RDKit
  * takes it: P for an odd number of lines, S for an even one (each holds that many with no hydrogen; a stated count of
- * none says so to the reader), neutral and with no radical. An overfull atom RDKit reads is left as drawn, wedges too,
+ * none says so to the reader), neutral and with no radical; for more than six lines, where RDKit reads neither, an iron
+ * atom, which it puts no limit on and gives no hydrogen (no count stated). An overfull atom RDKit reads is left as drawn, wedges too,
  * also when another atom of the molecule is stood in for. A stand-in's mass number tells the kinds of overfull atom
  * apart (element, charge, isotope, radicals, as `placeholderIdentity` tells placeholders apart): one number for each
  * kind, above every mass drawn, so two different ones never read alike, and none reads like a drawn P or S. Its wedges
@@ -115,10 +120,11 @@ export function withReadableValences(rdkit: RdkitMinimalModule, molecule: Molecu
   const first = Math.max(FIRST_STAND_IN_MASS, ...molecule.atoms.map(atom => (atom.isotope ?? 0) + 1));
   const standIn = (atom: MoleculeAtom): MoleculeAtom => {
     const {
-      labelLiteral: _literal, labelAsGroup: _group, schemeAbbreviation: _scheme, markRadicals: _radicals, ...rest
+      labelLiteral: _literal, labelAsGroup: _group, schemeAbbreviation: _scheme, markRadicals: _radicals, hydrogenCount: _count, ...rest
     } = atom;
-    return { ...rest, element: full.get(atom.id)! % 2 ? "P" : "S", formalCharge: 0, hydrogenCount: 0,
-      isotope: first + kinds.indexOf(placeholderIdentity(atom)) };
+    const [lines, isotope] = [full.get(atom.id)!, first + kinds.indexOf(placeholderIdentity(atom))];
+    return lines > MOST_LINES_OF_SULFUR ? { ...rest, element: UNLIMITED_STAND_IN, formalCharge: 0, isotope }
+      : { ...rest, element: lines % 2 ? "P" : "S", formalCharge: 0, hydrogenCount: 0, isotope };
   };
   return {
     ...molecule,

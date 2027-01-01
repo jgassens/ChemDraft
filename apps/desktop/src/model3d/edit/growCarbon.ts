@@ -32,6 +32,7 @@ import {
   add, at, bondsAway, bondsAwayWithin, bondThroughRing, cross, dihedral, dist, editBondLength, hydrogenLength, ringThrough, soundShape, sub, turnableBonds, turnSearch,
   unit, VDW, withoutDativeToZinc, type EditGraph, type TurnableBond, type Vec3
 } from "./geometry";
+import { noCenterRows } from "./ledger";
 import { newPartIds, withNewPartIds } from "./newPartIds";
 import { piecesOf } from "./pieces";
 import { modelElementRefusal } from "./typedAtom";
@@ -538,13 +539,13 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
       if (fault) {
         reason = fault;
         next = choices.next();
-      } else choice = { ...next.value, strict: reading.check };
+      } else choice = { ...next.value, strict: reading.check, stated: reading.centers };
     }
     // A place is found: the 3D shape has its full time, whatever the search took, and the clock only shortens the
     // settle (a methyl of its own, the start kept).
     time.end();
     time = budget(input.timeLimitMs, input.signal);
-    const { molecule: grown, newAtomId, strict } = choice;
+    const { molecule: grown, newAtomId, strict, stated } = choice;
     lap("flat");
     const standIn = atomPullStandIns(grown, serializeEngine3dMolfile(grown, []));
     const outcome = await bounded((tools.placeHydrogens ?? workerHydrogens)(standIn.molfile, drawn.slice(), time.signal), time.signal, time.left())
@@ -572,7 +573,9 @@ async function growOnce(input: GrowCarbonInput, mayExchange: boolean): Promise<E
     ]);
     const opening = opened;
     const plain = whole(start);
-    const sides = (full: Float64Array) => stereoChange(before, opening, asBefore(full));
+    // The rows of atoms that surely are no center in the new drawing are not compared (`noCenterRows`).
+    const noCenters = noCenterRows(grown, after.graph, stated, before.graph.elements);
+    const sides = (full: Float64Array) => stereoChange(before, opening, asBefore(full), noCenters);
     const startProblem = sides(plain);
     if (startProblem) return refused(startProblem);
     lap("checks");

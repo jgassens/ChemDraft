@@ -9,6 +9,7 @@ import { openAtomPull } from "../../atomPull/atomPullController";
 import { openingEngine } from "./editInput";
 import { budget, checkTime, drawingCheck, engineShape, failure, split, stereoChange, whole, type Budget, type EditShape, type EditTools } from "./editEngine";
 import { at, bondsAway, norm, soundShape, sub, turnableBonds, turnSearch, type Vec3 } from "./geometry";
+import { noCenterRows } from "./ledger";
 import { movePiece, piecesOf } from "./pieces";
 import { zincChange } from "./zincEdit";
 
@@ -58,7 +59,7 @@ export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
     checkTime(time);
     if (index < 0) return back("the atom is not in this molecule");
     const engine = openingEngine(molecule, shape, false);
-    const { check: strict } = await drawingCheck(tools, molecule, time, shape);
+    const { check: strict, centers } = await drawingCheck(tools, molecule, time, shape);
     if (piecesOf(molecule).length > 1) {
       const moved = movePiece(molecule, shape, atomId, release);
       const distance = norm(sub(at(moved.shape.drawn, index), release));
@@ -67,11 +68,12 @@ export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
     }
     if (engine.standIns.includes(index) || molecule.atoms[index]!.labelLiteral) return back("a typed label can't be moved in 3D yet");
     const { graph } = engine;
+    const noCenters = noCenterRows(molecule, graph, centers);
     const n = molecule.atoms.length;
     const rest = farHalf(bondsAway(graph, index).slice(0, n));
     const judged = (settled: Float64Array): Omit<MoveCandidate, "name" | "ms"> => {
       const refusal = strict(settled.slice(0, 3 * n)) ?? soundShape(graph, settled) ?? zincChange(graph, settled, full, n, graph) ??
-        stereoChange(engine, full, settled);
+        stereoChange(engine, full, settled, noCenters);
       if (refusal) return { refusal };
       const restMoved = Math.max(...rest.map(i => norm(sub(at(settled, i), at(full, i)))));
       return { distance: norm(sub(at(settled, index), release)), restMoved, shape: split(settled, n, shape.hydrogenParents) };

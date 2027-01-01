@@ -15,11 +15,14 @@ import { whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, workshopModel } from "./editTestKit";
 import { at, cross, dot, sub } from "./geometry";
 
-/** The hand of a center in `shape`: the sign of the volume of three of its neighbors `near`, whatever stands at its fourth place. */
-const hand = (shape: ArrayLike<number>, center: number, near: readonly number[]) => {
-  const [u, v, w] = near.map(i => sub(at(shape, i), at(shape, center)));
+/** The hand of a center in `shape`: the sign of the volume of three of its neighbors `near`, seen from the fourth, `fourth`. */
+const hand = (shape: ArrayLike<number>, near: readonly number[], fourth: number) => {
+  const [u, v, w] = near.map(i => sub(at(shape, i), at(shape, fourth)));
   return Math.sign(dot(cross(u!, v!), w!));
 };
+
+/** The hand of a center seen from the center itself, by three of its neighbors: where no neighbor leaves or comes. */
+const handFrom = (shape: ArrayLike<number>, center: number, near: readonly number[]) => hand(shape, near, center);
 
 vi.mock("../../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
 
@@ -53,7 +56,10 @@ function torsion(shape: ArrayLike<number>, a: number, b: number, c: number, d: n
  * RDKit as the model shows it, every charge where it was, and each drawn atom with as many added hydrogens as the drawing gives it.
  */
 async function dropped(smiles: string, a: number, b: number, timeLimitMs?: number): Promise<{ model: Model; result: Made }> {
-  const model = await workshopModel(tools, rdkit, smiles);
+  return droppedOn(await workshopModel(tools, rdkit, smiles), smiles, a, b, timeLimitMs);
+}
+
+async function droppedOn(model: Model, smiles: string, a: number, b: number, timeLimitMs?: number): Promise<{ model: Model; result: Made }> {
   const { molecule, shape } = model;
   const result = await closeRing({ ...model, fromAtomId: molecule.atoms[a]!.id, toAtomId: molecule.atoms[b]!.id, hydrogens: givingHydrogens(molecule, shape, a, b),
     tools, ...(timeLimitMs === undefined ? {} : { timeLimitMs }) });
@@ -68,6 +74,19 @@ async function dropped(smiles: string, a: number, b: number, timeLimitMs?: numbe
   });
   expect(whole(result.shape).every(Number.isFinite)).toBe(true);
   return { model, result };
+}
+
+/**
+ * A second edit on a drop's result, as the page makes it: growth on atom `grow` (one that carries no wedge) and a drop of atom `from` onto
+ * atom `to`, neither refused; the result opens again.
+ */
+async function editedAgain(made: Model, grow: number, [from, to]: readonly [number, number]) {
+  const { molecule, shape } = made;
+  expect(() => openingEngine(molecule, shape, true)).not.toThrow();
+  const grown = await growCarbon({ molecule, shape, atomId: molecule.atoms[grow]!.id, tools, settle: true, timeLimitMs: 30_000 });
+  expect(grown.status, grown.status === "refused" ? `growth on atom ${grow + 1}: ${grown.reason}` : "").toBe("grown");
+  const again = await closeRing({ ...made, fromAtomId: molecule.atoms[from]!.id, toAtomId: molecule.atoms[to]!.id, hydrogens: givingHydrogens(molecule, shape, from, to), tools });
+  expect(again.status, again.status === "refused" ? `drop of atom ${from + 1} on ${to + 1}: ${again.reason}` : "").not.toBe("refused");
 }
 
 describe("a trans double bond in a new ring", () => {
@@ -131,21 +150,29 @@ describe("a stated center at an end of the new bond", () => {
   it("keeps its configuration: the new neighbor stands where the hydrogen was (F[C@@H]1CCCCC1C, C2 on C5)", LIMIT, async () => {
     // C2 has F, C3 and C7 (indices 0, 2, 6) and a hydrogen; the new bond takes the hydrogen's place. The drawn marks follow the model.
     const { model, result } = await dropped("F[C@@H]1CCCCC1C", 1, 4);
+    const [leaving] = givingHydrogens(model.molecule, model.shape, 1, 4);
     const near = [0, 2, 6];
-    expect(hand(whole(model.shape), 1, near)).not.toBe(0);
-    expect(hand(whole(result.shape), 1, near)).toBe(hand(whole(model.shape), 1, near));
+    // The neighbor that leaves (the hydrogen, in the model) and the one that comes (C5, in the result) stand on the same side of the other three.
+    const before = hand(whole(model.shape), near, model.molecule.atoms.length + leaving!);
+    expect(before).not.toBe(0);
+    expect(hand(whole(result.shape), near, 4)).toBe(before);
     // A mark the drawing has to turn to say so is named; a center that turned over is not what the note speaks of.
     expect(result.declared.dropped?.marksGone).toBeUndefined();
+    // The next edit: the CH2 between the ends (C4) is no center, and asks nothing of the growth on C8 or of the drop from it.
+    await editedAgain(result, 7, [7, 2]);
   });
 
-  it("keeps both ends' configurations, cis and trans: 1,4-dimethylcyclohexane, C2 on C5", LIMIT, async () => {
-    // Bridged across the ring (bicyclo[2.2.0]hexane), each end's new bond stands where its hydrogen was, in the isomer whose hydrogens
-    // face the same way, and in the other as well, its shape unsettled.
-    for (const smiles of ["C[C@H]1CC[C@H](C)CC1", "C[C@H]1CC[C@@H](C)CC1"]) {
+  it("keeps both ends' configurations where the hydrogens face the same way, and names the one that turns over where they don't: 1,4-dimethylcyclohexane, C2 on C5", LIMIT, async () => {
+    // Bridged across the ring (bicyclo[2.2.0]hexane): each end's new bond stands where its hydrogen was in the cis isomer; in the trans one
+    // the shape comes out unsettled with an end turned over, whose mark the note names (its neighbor that leaves and the one that comes are compared).
+    for (const [smiles, cis] of [["C[C@H]1CC[C@H](C)CC1", true], ["C[C@H]1CC[C@@H](C)CC1", false]] as const) {
       const { model, result } = await dropped(smiles, 1, 4);
-      for (const [center, near] of [[1, [0, 2, 7]], [4, [3, 5, 6]]] as const) {
-        expect(hand(whole(result.shape), center, near), `${smiles}: C${center + 1}`).toBe(hand(whole(model.shape), center, near));
-      }
+      const leaving = givingHydrogens(model.molecule, model.shape, 1, 4);
+      const turnedOver = ([[1, [0, 2, 7], leaving[0]!, 4], [4, [3, 5, 6], leaving[1]!, 1]] as const).filter(([, near, h, coming]) =>
+        hand(whole(result.shape), near, coming) !== hand(whole(model.shape), near, model.molecule.atoms.length + h));
+      expect(turnedOver.length === 0, smiles).toBe(cis);
+      const marked = (result.note?.marks ?? []).map(id => result.molecule.bonds.find(bond => bond.id === id)!.fromAtomId);
+      for (const [center] of turnedOver) expect(marked, `${smiles}: C${center + 1} turned over`).toContain(model.molecule.atoms[center]!.id);
       // What the drawing says of its marks is named and declared as it is.
       const { marksGone = [], marksTurned = [] } = result.declared.dropped ?? {};
       expect([...marksGone, ...marksTurned].sort(), smiles).toEqual([...(result.note?.marks ?? [])].sort());
@@ -167,7 +194,7 @@ describe("a stated center on the ring a bond closes, at neither end of it (or be
     const marks = result.note?.marks ?? [];
     for (const [center, near] of centers) {
       const id = model.molecule.atoms[center]!.id;
-      const kept = hand(whole(result.shape), center, near) === hand(whole(model.shape), center, near);
+      const kept = handFrom(whole(result.shape), center, near) === handFrom(whole(model.shape), center, near);
       const named = marks.some(mark => model.molecule.bonds.find(bond => bond.id === mark)?.fromAtomId === id);
       expect(kept || named, `${smiles}: the center at C${center + 1} turned over and the note does not say so`).toBe(true);
     }
@@ -252,5 +279,77 @@ describe("a clock of 1 ms", () => {
     const join = await dropped("CC.CC", 1, 2, 1);
     expect(join.result.status).toBe("joined");
     expect(smilesOf(join.result.molecule)).toBe(canonical("CCCC"));
+  });
+});
+
+describe("a stated center or side that ends is named", () => {
+  it("names the center that two equal groups leave without one: C[C@H](O)CC, its ends closed to cyclobutanol", LIMIT, async () => {
+    const { model, result } = await dropped("C[C@H](O)CC", 0, 4);
+    expect(result.note?.centersEnded).toEqual([model.molecule.atoms[1]!.id]);
+    // The wedge stays on the center that ended, as the eraser and the flat drawing leave it.
+    expect(result.molecule.bonds.filter(bond => bond.display?.bondStyle === "hashed" || bond.display?.bondStyle === "wedge")).toHaveLength(1);
+    await editedAgain(result, 2, [2, 4]);
+  });
+
+  it("names it when a join makes two equal groups, and the side that two equal groups leave open", LIMIT, async () => {
+    // Methane on the CH3 of (S)-butan-2-ol: C2 has two ethyls now. Methane on C2 of (E)-but-2-ene: C2 has two methyls, so the side is gone.
+    const center = await dropped("C.C[C@H](O)CC", 0, 1);
+    expect(center.result.note?.centersEnded).toEqual([center.model.molecule.atoms[2]!.id]);
+    await editedAgain(center.result, 4, [4, 3]);
+    const side = await dropped("C.C/C=C/C", 0, 2);
+    const double = side.model.molecule.bonds.find(bond => bond.order === "double")!;
+    expect(side.result.note?.sidesEnded).toEqual([double.id]);
+    expect(side.result.note?.opened).toBeUndefined();
+    await editedAgain(side.result, 4, [4, 1]);
+  });
+
+  it("is not told of a center whose own mark went: that is under the marks", LIMIT, async () => {
+    // Both ends of C[C@@H]1C[C@H](C)C[C@@H](C)C1, C4 on C7 and back, were refused: the far center C2 named a problem no mark of the ends could mend.
+    for (const [a, b] of [[3, 6], [6, 3]] as const) {
+      const { result } = await dropped("C[C@@H]1C[C@H](C)C[C@@H](C)C1", a, b);
+      const marks = result.note?.marks ?? [];
+      expect(marks.length).toBeGreaterThan(0);
+      const marked = marks.map(id => result.molecule.bonds.find(bond => bond.id === id)!.fromAtomId);
+      expect(result.note?.centersEnded?.filter(id => marked.includes(id)) ?? []).toEqual([]);
+      await editedAgain(result, 8, [8, 0]);
+    }
+  });
+});
+
+describe("the last resort, when no shape keeps the chemistry", () => {
+  it("loses the mark of a center that turned over and opens a side, in one drop: two stated sides and two stated centers, C3 on C8", LIMIT, async () => {
+    // Each alkene carbon at an end of the new bond states a side no shape can show with the other's; the bridge turns a ring center over.
+    const { model, result } = await dropped("C/C=C/[C@H]1CC[C@H](/C=C/C)CC1", 2, 7);
+    const { marksGone = [], marksTurned = [], opened = [] } = result.declared.dropped ?? {};
+    expect(result.note?.shape).toBe("unsettled");
+    expect(opened).toHaveLength(1);
+    const near = (center: number) => model.molecule.bonds.flatMap(bond => [bond.fromAtomId, bond.toAtomId].includes(model.molecule.atoms[center]!.id)
+      ? [model.molecule.atoms.findIndex(atom => atom.id === (bond.fromAtomId === model.molecule.atoms[center]!.id ? bond.toAtomId : bond.fromAtomId))] : []);
+    const turnedOver = [3, 6].filter(center => handFrom(whole(result.shape), center, near(center)) !== handFrom(whole(model.shape), center, near(center)));
+    expect(turnedOver.length).toBeGreaterThan(0);
+    // Its wedge goes, as it does when no side is opened: it is not left standing, nor turned to say the other hand.
+    for (const center of turnedOver) {
+      const mark = model.molecule.bonds.find(bond => bond.fromAtomId === model.molecule.atoms[center]!.id && bond.display?.bondStyle !== undefined && bond.display.bondStyle !== "single" as never)!;
+      expect(marksGone, `C${center + 1}`).toContain(mark.id);
+      expect(marksTurned).not.toContain(mark.id);
+    }
+    await editedAgain(result, 0, [0, 11]);
+  });
+});
+
+describe("a bond the drawing and the model must agree on", () => {
+  it("takes one more bond on a sulfone's S (CS(=O)(=O)CCC, S on C5): seven lines, read as an atom RDKit puts no limit on", LIMIT, async () => {
+    const { model, result } = await dropped("CS(=O)(=O)CCC", 1, 5);
+    expect(result.note?.overfull).toEqual([model.molecule.atoms[1]!.id]);
+    await editedAgain(result, 6, [6, 0]);
+  });
+
+  it("joins an end that states its hydrogens, as the flat drawing does (CCC.C, CH3 and CH2 stated): the drawing clears the count, the model gets no hydrogen more", LIMIT, async () => {
+    const model = await workshopModel(tools, rdkit, "CCC.C");
+    const stated = { ...model, molecule: { ...model.molecule, atoms: model.molecule.atoms.map((atom, i) => i < 2 ? { ...atom, hydrogenCount: i === 0 ? 3 : 2 } : atom) } };
+    const { result } = await droppedOn(stated, "CCC.C with stated counts", 0, 3);
+    expect(result.status).toBe("joined");
+    expect(result.note?.hydrogens).toBeUndefined();
+    await editedAgain(result, 2, [2, 0]);
   });
 });
