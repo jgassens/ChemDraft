@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 // A 3D model that is not selected, edited as the flat drawing is (try-out, `?edit3d=1`), through the real MainWindow with real
-// pointer moves and key events: what is under the pointer lights, and a Delete or an element key acts on it at the first
-// press, whatever is selected, in one Undo step. The live models run on the fake engine and a clock the test turns by hand.
+// pointer moves and key events: what is under the pointer lights (the page says where, the model's own picks say what), and a
+// Delete or an element key acts on exactly that at the first press, whatever is selected, in one Undo step. The live models
+// run on the fake engine and a clock the test turns by hand.
 import { invoke } from "@tauri-apps/api/core";
 import {
   createEmptyDocument, readModel3d, withModel3d, type ChemDraftDocument, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { layoutStoredModel3d, shownStoredModel3d } from "@chemdraft/layout-engine";
+import { selectDocumentObjects, groupSelectedDocumentObjects, commitNativeAtomLabelTarget, normalizeCommittedDocument } from "../../documentWorkflow";
 import { ensureRdkit, resetRdkitForTesting, setRdkitModuleLoader } from "@chemdraft/rdkit-adapter";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -18,6 +20,7 @@ import { FakeSession, fakeOpenPull, manualTime, settle } from "../../model3d/liv
 import type { EditTools } from "../../model3d/edit/editEngine";
 import { coneShape, fakeTools } from "../../model3d/edit/editTestKit";
 import { MODEL_SELECTED } from "../../model3d/edit/editWords";
+import { MODEL_ONLY_EDIT_STATUS } from "./useWorkshop3d";
 import { buildModel3dRecordFromSession } from "../../model3d/record";
 import { model3dDrawingView } from "../../model3d/view";
 import { installDomRdkitLoader } from "../../testSupport/rdkitIdentity";
@@ -117,6 +120,10 @@ function drawing(objects: ChemDraftDocument["pages"][number]["objects"], selecte
   return { ...empty, pages: [{ ...empty.pages[0]!, objects }], selection: { pageId: "p", objectIds: selected } };
 }
 
+/** A caption lying over `at`, a shape of the page in front of whatever is under it. */
+const caption = (id: string, at: { x: number; y: number }) =>
+  ({ id, type: "text", x: at.x - 60, y: at.y - 12, width: 120, height: 24, rotation: 0, style: {}, text: "caption", spans: [] }) as unknown as MoleculeObject;
+
 /** Where the page draws atom `index` of `molecule`'s stored model. */
 const ball = (molecule: MoleculeObject, index: number) => {
   const found = layoutStoredModel3d(molecule, shownStoredModel3d(molecule)!)!.atoms.find(atom => atom.id === String(index))!;
@@ -199,17 +206,21 @@ describe("a 3D model that is not selected, edited as the flat drawing is (try-ou
       initialRulersVisible: false, initialCrosshairsVisible: false, nativePalette: true, shortcutPlatform: "linux"
     })));
     const { width, height } = initial.pages[0]!;
-    page().getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, width, height, right: width, bottom: height, toJSON: () => ({}) });
+    const rect = () => ({ x: 0, y: 0, left: 0, top: 0, width, height, right: width, bottom: height, toJSON: () => ({}) });
+    page().getBoundingClientRect = rect;
+    // The workspace the pointer rests in: what looks again at the resting pointer (an Undo, a zoom) reads it.
+    container.querySelector(".canvas-region")!.getBoundingClientRect = rect;
     await act(async () => { await Promise.resolve(); });
   }
 
-  function pointer(type: string, at: { x: number; y: number }) {
+  function pointer(type: string, at: { x: number; y: number }, on: Element = page()) {
     const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "pointermove" || type === "pointerup" ? 0 : 1, clientX: at.x, clientY: at.y });
     Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: "mouse" }, isPrimary: { value: true } });
-    page().dispatchEvent(event);
-    if (type === "pointerup") page().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y }));
+    on.dispatchEvent(event);
+    if (type === "pointerup") on.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y }));
   }
-  const point = (at: { x: number; y: number }) => act(async () => { pointer("pointermove", at); frames(); });
+  /** The pointer at `at`, on `on`: the element the browser says is under it. */
+  const point = (at: { x: number; y: number }, on: Element = page()) => act(async () => { pointer("pointermove", at, on); frames(); });
   async function key(name: string, repeat = false) {
     await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: name, repeat, bubbles: true, cancelable: true })); });
   }
@@ -249,26 +260,31 @@ describe("a 3D model that is not selected, edited as the flat drawing is (try-ou
     expect(lit("[data-live-model3d-lit]")).toBe(0);
     await point(OFF);
     expect(anyLight()).toBe(0);
-    // A button going down, and the pointer leaving, turn it off; so does another tool.
+    // A button going down, and the pointer leaving, turn it off; another tool looks again where the pointer rests.
     await point(first);
     expect(anyLight()).toBe(1);
     await act(async () => pointer("pointerdown", OFF));
     expect(anyLight()).toBe(0);
     await act(async () => pointer("pointerup", OFF));
     await point(first);
-    await act(async () => { page().dispatchEvent(new MouseEvent("pointerleave")); });
+    // The pointer leaves the page: the browser's pointerout to nothing, which is what React's leave handler hears.
+    await act(async () => { page().dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: null })); });
     expect(anyLight()).toBe(0);
     await menuCommand("tool.bond");
     await point(first);
     expect(lit("[data-live-model3d-lit='hover']")).toBe(1);
     await menuCommand("tool.eraser");
-    expect(anyLight()).toBe(0);
+    // The resting pointer is looked at again for the new tool, as the flat drawing's hover is: the Eraser's light, at once.
+    expect(lit("[data-live-model3d-lit]")).toBe(0);
+    expect(lit("[data-live-model3d-erase='atom']")).toBe(1);
     await point(first);
     expect(lit("[data-live-model3d-erase='atom']")).toBe(1);
     await point(between(first, second));
     expect(lit("[data-live-model3d-erase='bond']")).toBe(1);
     await menuCommand("tool.select");
-    expect(anyLight()).toBe(0);
+    // The pointer rests on the bond: the Select arrow's light for it, in the live look.
+    expect(lit("[data-live-model3d-erase]")).toBe(0);
+    expect(lit("[data-live-model3d-bond='lit']")).toBe(1);
     await point(first);
     expect(lit("[data-live-model3d-lit='hover']")).toBe(1);
     // Nothing of it selected or live yet.
@@ -407,5 +423,188 @@ describe("a 3D model that is not selected, edited as the flat drawing is (try-ou
     expect(atomCount(B)).toBe(2);
     expect(status()).not.toBe(MODEL_SELECTED);
     await undoesTo(afterFirst);
+  });
+
+  it("keeps the light on a resting pointer through Select All, and Delete then takes that atom only", async () => {
+    const [a, b, c] = [await modeled(chain(A, 100, 85)), await modeled(chain(B, 230, 85)), await modeled(chain(C, 400, 85))];
+    await mount(drawing([a, b, c]), "tool.select");
+    await point(ball(b, 2));
+    expect(lit("[data-live-model3d-lit='hover']")).toBe(1);
+    // The selection changes to every object under the resting pointer: the atom is still under it, and still lit.
+    await command("edit.selectAll");
+    expect(snapshot().selection.objectIds).toHaveLength(3);
+    expect(lit("[data-live-model3d-lit='hover']")).toBe(1);
+    await key("Delete");
+    await until(() => atomCount(B) === 2);
+    expect(atomCount(A)).toBe(3);
+    expect(atomCount(C)).toBe(3);
+  });
+
+  it("keeps the light on a resting pointer through an Undo of something else, and Delete takes that atom only", async () => {
+    const [b, c] = [await modeled(chain(B, 230, 85)), await modeled(chain(C, 400, 85))];
+    await mount(drawing([b, c]), "tool.select");
+    await point(ball(c, 2));
+    await key("Delete");
+    await until(() => atomCount(C) === 2);
+    await idle();
+    // The pointer rests over the other model, which is not selected; the Undo changes the page under it.
+    await point(ball(b, 2));
+    expect(lit("[data-live-model3d-lit='hover']")).toBe(1);
+    await command("edit.undo");
+    expect(atomCount(C)).toBe(3);
+    expect(lit("[data-live-model3d-lit='hover']")).toBe(1);
+    await key("Delete");
+    await until(() => atomCount(B) === 2);
+    expect(atomCount(C)).toBe(3);
+  });
+
+  it("lights what is under a resting pointer after a zoom, not the atom that was", async () => {
+    const b = await modeled(chain(B, 230, 85));
+    await mount(drawing([b]), "tool.select");
+    await point(ball(b, 2));
+    expect(lit("[data-live-model3d-lit='hover']")).toBe(1);
+    await command("view.zoomIn");
+    await idle(2);
+    // The page has moved under the pointer: either nothing is lit or the light is on what is there now, never on the old atom.
+    await key("Delete");
+    await idle();
+    expect(atomCount(B)).toBe(3);
+  });
+
+  it("lights on the Eraser exactly what its click takes: a bond's end atom with it, and one click takes both", async () => {
+    const c = await modeled(chain(C, 400, 85, ["C", "C"]));
+    await mount(drawing([c]), "tool.eraser");
+    const [first, second] = [ball(c, 0), ball(c, 1)];
+    const before = pages();
+    await point(between(first, second));
+    expect(lit("[data-live-model3d-erase='bond']")).toBe(1);
+    expect(lit("[data-live-model3d-erase='atom']")).toBeGreaterThan(0);
+    await act(async () => pointer("pointerdown", between(first, second)));
+    await act(async () => pointer("pointerup", between(first, second)));
+    await until(() => atomCount(C) === 1);
+    expect(molecule(C)!.bonds).toHaveLength(0);
+    await undoesTo(before);
+  });
+
+  it("lights nothing for the Eraser on a hydrogen the model adds, and an element key there is not the model's", async () => {
+    // The hydrogen of an oxygen is drawn (the model shows the polar ones).
+    const c = await modeled(chain(C, 400, 85, ["C", "C", "O"]));
+    await mount(drawing([c]), "tool.eraser");
+    const atoms = shownStoredModel3d(c)!.atoms;
+    const index = atoms.findIndex(atom => atom.id === undefined && (atom as { parent: number }).parent === 2);
+    expect(index).toBeGreaterThan(-1);
+    const before = pages();
+    await point(ball(c, index));
+    expect(anyLight()).toBe(0);
+    await key("n");
+    await idle();
+    expect(pages()).toBe(before);
+    expect(live(C)).toBeNull();
+    expect(snapshot().selection.objectIds).toEqual([]);
+  });
+
+  it("leaves a flat label's letters beyond its atom's circle to the flat drawing: no light, and the key is the drawing's", async () => {
+    // A labelled atom lying in front of the model; the pointer is on its letters, away from the atom's own circle.
+    const typedLabel = (document: ChemDraftDocument, flat: MoleculeObject) => normalizeCommittedDocument(commitNativeAtomLabelTarget(document,
+      { objectId: flat.id, kind: "atom", atomId: flat.atoms[2]!.id, distanceToPointer: 0 }, "OCH3", { literal: true }).document);
+    const offset = ball(await modeled(chain(B, 300, 300)), 0);
+    const flat = chain(A, 100, 200);
+    const labelled = typedLabel(drawing([flat]), flat);
+    const { nativeLabelPressTarget } = await import("../../documentWorkflow");
+    const end = flat.atoms[2]!;
+    let letter: { x: number; y: number } | undefined;
+    for (let dx = 12; dx < 60 && !letter; dx += 2) {
+      const found = nativeLabelPressTarget(labelled.pages[0]!, { x: end.x + dx, y: end.y }, undefined, 0);
+      if (found?.kind === "atom" && found.distanceToPointer > 8) letter = { x: end.x + dx, y: end.y };
+    }
+    expect(letter, "the label's letters lie beyond the atom's circle").toBeDefined();
+    // The model's atom 0 is under those letters.
+    const b = await modeled(chain(B, 300 + letter!.x - offset.x, 300 + letter!.y - offset.y));
+    const objects = [b, ...labelled.pages[0]!.objects];
+    await mount({ ...labelled, pages: [{ ...labelled.pages[0]!, objects }] }, "tool.bond");
+    await point(ball(b, 0));
+    expect(anyLight()).toBe(0);
+    await key("Delete");
+    await idle();
+    expect(atomCount(B)).toBe(3);
+    expect(live(B)).toBeNull();
+    expect(snapshot().selection.objectIds).not.toContain(B);
+  });
+
+  it("leaves a text in front of the model to the text: no light, and a key never reaches the model behind", async () => {
+    const b = await modeled(chain(B, 230, 85));
+    const over = ball(b, 2);
+    await mount(drawing([b, caption("note", over)]), "tool.select");
+    const text = container.querySelector(`[data-object-id='note']`);
+    expect(text, "the caption is drawn").not.toBeNull();
+    await point(over, text!);
+    expect(anyLight()).toBe(0);
+    const before = pages();
+    await key("Delete");
+    await key("n");
+    await idle();
+    expect(pages()).toBe(before);
+    expect(live(B)).toBeNull();
+    // Off the caption, the atom is lit again.
+    await point({ x: over.x, y: over.y + 80 });
+    await point(ball(b, 0));
+    expect(lit("[data-live-model3d-lit='hover']")).toBe(1);
+  });
+
+  it("lights and edits a model whose last atom is left, like any other, and takes nothing of another molecule", async () => {
+    const [one, c] = [await modeled(chain(B, 230, 85, ["C"])), await modeled(chain(C, 400, 85))];
+    // The selected molecule is another one, which Delete must not take.
+    await mount(drawing([one, c], [C]), "tool.select");
+    await idle();
+    await point(ball(one, 0));
+    expect(lit("[data-live-model3d-lit='hover']")).toBe(1);
+    await key("n");
+    await until(() => elements(B) === "N");
+    expect(atomCount(C)).toBe(3);
+    expect(molecule(C)).toBeDefined();
+  });
+
+  it("goes the page's usual way for a model in a group: no light, and neither a key nor a click is kept", async () => {
+    const [flat, b] = [chain(A, 100, 200), await modeled(chain(B, 230, 85))];
+    const grouped = groupSelectedDocumentObjects(selectDocumentObjects(drawing([flat, b]), "p", [A, B]));
+    expect(grouped.pages[0]!.objects.some(object => object.type === "group")).toBe(true);
+    const ungrouped = { ...grouped, selection: { pageId: "p", objectIds: [] } };
+    await mount(ungrouped, "tool.bond");
+    const before = pages();
+    await point(ball(b, 2));
+    expect(anyLight()).toBe(0);
+    await key("Delete");
+    await key("n");
+    await idle();
+    expect(pages()).toBe(before);
+    // A click goes the page's way: the model is not selected for editing, and nothing waits for it.
+    await click(ball(b, 2));
+    await idle();
+    expect(status()).not.toBe(MODEL_SELECTED);
+    expect(live(B)).toBeNull();
+    await key("Delete");
+    await idle();
+    expect(atomCount(B)).toBe(3);
+    void MODEL_ONLY_EDIT_STATUS;
+  });
+
+  it("takes a key on one atom and at once one on another atom of the same model, each on its own atom", async () => {
+    const c = await modeled(chain(C, 400, 85, ["C", "C", "C", "C"]));
+    await mount(drawing([c]), "tool.select");
+    const before = pages();
+    await point(ball(c, 0));
+    await key("n");
+    // The pointer is on another atom before the model is live: that key is the second atom's, not the first's.
+    await point(ball(c, 3));
+    await key("o");
+    await until(() => elements(C) === "NCCO");
+    expect(atomCount(C)).toBe(4);
+    await idle();
+    // Two edits, one Undo step each.
+    await point(OFF);
+    await command("edit.undo");
+    expect(elements(C)).toBe("NCCC");
+    await command("edit.undo");
+    expect(pages()).toBe(before);
   });
 });

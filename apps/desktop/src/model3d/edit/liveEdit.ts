@@ -40,6 +40,7 @@ import { closeRing, givingHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
 import { engineMolecule, messageOf, whole, type EditShape, type EditTools } from "./editEngine";
 import { erase, erasePlan, type ErasePlan, type EraseTarget } from "./erase";
+import { eraseLight, erasedParts } from "./eraseLight";
 import { bracketsHold, exchangedAtoms, onlyExchanged, referredIn } from "./exchange";
 import { add, at, bondLength, dot, norm, sub, unit, type Vec3 } from "./geometry";
 import { dativeGrowthRefusal, defaultGrowPlace, growCarbon, NO_ROOM_ON_PAGE, pastPage, sketchGrowth } from "./growCarbon";
@@ -93,6 +94,9 @@ export function editToolFor(commandId: string): EditToolKind | undefined {
     default: return undefined;
   }
 }
+
+/** Whether a key target (`LiveEdit3d.keyTarget`) is a hydrogen the model adds to its atom, not the atom. */
+export const keyHydrogen = (target: { kind: string } | undefined): boolean => (target as { hydrogen?: true } | undefined)?.hydrogen === true;
 
 /** The tool a sync names; `editToolActive` alone is the Bond tool. */
 export const editToolOf = (sync?: { editTool?: EditToolKind; editToolActive?: boolean }): EditToolKind | undefined =>
@@ -382,7 +386,12 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (this.held || this.picture?.back) return { kind: "held" };
     const hit = this.hovered && this.host.hit(this.hovered);
     if (!hit) return undefined;
-    return hit.bondId !== undefined ? { kind: "bond", bondId: hit.bondId } : { kind: "atom", atomId: hit.atomId };
+    if (hit.bondId !== undefined) return { kind: "bond", bondId: hit.bondId };
+    // A hydrogen the model adds is named by its atom and told from it by a property that is not enumerable (`keyHydrogen`), so
+    // that the target still compares, and is spread, as its atom.
+    const target: LiveModel3dKeyTarget = { kind: "atom", atomId: hit.atomId };
+    if (hit.hydrogen !== undefined) Object.defineProperty(target, "hydrogen", { value: true });
+    return target;
   }
 
   /**
@@ -473,7 +482,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       plan = { status: "refused", reason: messageOf(error) };
     }
     if (plan.status === "refused") return { what: "refused", reason: plan.reason };
-    const [atoms, bonds] = plan.status === "empties" ? [molecule.atoms.map(atom => atom.id), molecule.bonds.map(bond => bond.id)] : [plan.atoms, plan.bonds];
+    const { atoms, bonds } = erasedParts(molecule, plan);
     return { what: "erase", atoms, bonds, plan };
   }
 
@@ -822,22 +831,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const { molecule, shape, topology } = view;
     const decision = this.decide(molecule, shape, hit.bondId !== undefined ? { bondId: hit.bondId, litAtomId: nearerEnd(hit, pointer) } : { atomId: hit.atomId }, false);
     if (decision.what !== "erase") return none;
-    const { atoms, bonds } = decision;
-    const px = this.host.px();
     const { layout } = frame;
-    const ring = (drawn: { x: number; y: number; radius: number } | undefined, by: number) => drawn ? [{ x: drawn.x, y: drawn.y, radius: drawn.radius + by * px }] : [];
-    const rings = atoms.flatMap(id => {
-      const index = molecule.atoms.findIndex(atom => atom.id === id);
-      const hydrogens = own(shape, index).flatMap(h =>
-        ring(layout.atoms.find(each => topology.engineAtom[Number(each.id)] === topology.drawnCount + h), 2));
-      return [...ring(drawnAt(layout, index), 3), ...hydrogens];
-    });
-    const lines = bonds.flatMap(id => {
-      const bond = molecule.bonds.find(each => each.id === id);
-      const [from, to] = bond ? [bond.fromAtomId, bond.toAtomId].map(end => drawnAt(layout, molecule.atoms.findIndex(atom => atom.id === end))) : [];
-      return from && to ? [{ from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y } }] : [];
-    });
-    return { rings: [], erase: { rings, bonds: lines } };
+    return eraseLight(molecule, decision, {
+      atom: index => drawnAt(layout, index),
+      hydrogens: index => own(shape, index).flatMap(h => layout.atoms.find(each => topology.engineAtom[Number(each.id)] === topology.drawnCount + h) ?? [])
+    }, this.host.px());
   }
 
   // ── Bonds: the target, its light and its words ───────────────────────────
