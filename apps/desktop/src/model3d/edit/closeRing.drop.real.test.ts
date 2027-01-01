@@ -8,10 +8,18 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
 import { closeRing, givingHydrogens, type CloseRingResult } from "./closeRing";
+import { growCarbon } from "./growCarbon";
+import { openingEngine } from "./editInput";
 import { drawingStereo } from "./drawingStereo";
 import { whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, workshopModel } from "./editTestKit";
 import { at, cross, dot, sub } from "./geometry";
+
+/** The hand of a center in `shape`: the sign of the volume of three of its neighbors `near`, whatever stands at its fourth place. */
+const hand = (shape: ArrayLike<number>, center: number, near: readonly number[]) => {
+  const [u, v, w] = near.map(i => sub(at(shape, i), at(shape, center)));
+  return Math.sign(dot(cross(u!, v!), w!));
+};
 
 vi.mock("../../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
 
@@ -116,6 +124,87 @@ describe("a stated side at an end of the new bond", () => {
     }
     // C1 stays trans to C4 in the model.
     expect(Math.abs(torsion(whole(result.shape), 0, 1, 2, 3))).toBeGreaterThan(Math.PI / 2);
+  });
+});
+
+describe("a stated center at an end of the new bond", () => {
+  it("keeps its configuration: the new neighbor stands where the hydrogen was (F[C@@H]1CCCCC1C, C2 on C5)", LIMIT, async () => {
+    // C2 has F, C3 and C7 (indices 0, 2, 6) and a hydrogen; the new bond takes the hydrogen's place. The drawn marks follow the model.
+    const { model, result } = await dropped("F[C@@H]1CCCCC1C", 1, 4);
+    const near = [0, 2, 6];
+    expect(hand(whole(model.shape), 1, near)).not.toBe(0);
+    expect(hand(whole(result.shape), 1, near)).toBe(hand(whole(model.shape), 1, near));
+    // A mark the drawing has to turn to say so is named; a center that turned over is not what the note speaks of.
+    expect(result.declared.dropped?.marksGone).toBeUndefined();
+  });
+
+  it("keeps both ends' configurations, cis and trans: 1,4-dimethylcyclohexane, C2 on C5", LIMIT, async () => {
+    // Bridged across the ring (bicyclo[2.2.0]hexane), each end's new bond stands where its hydrogen was, in the isomer whose hydrogens
+    // face the same way, and in the other as well, its shape unsettled.
+    for (const smiles of ["C[C@H]1CC[C@H](C)CC1", "C[C@H]1CC[C@@H](C)CC1"]) {
+      const { model, result } = await dropped(smiles, 1, 4);
+      for (const [center, near] of [[1, [0, 2, 7]], [4, [3, 5, 6]]] as const) {
+        expect(hand(whole(result.shape), center, near), `${smiles}: C${center + 1}`).toBe(hand(whole(model.shape), center, near));
+      }
+      // What the drawing says of its marks is named and declared as it is.
+      const { marksGone = [], marksTurned = [] } = result.declared.dropped ?? {};
+      expect([...marksGone, ...marksTurned].sort(), smiles).toEqual([...(result.note?.marks ?? [])].sort());
+    }
+  });
+});
+
+describe("a stated center on the ring a bond closes, at neither end of it (or beside one)", () => {
+  // Each row: the molecule, the two atoms, and each stated center with three of its neighbors (to read its hand).
+  it.each([
+    ["C[C@H]1CCCC[C@@H]1C", 0, 5, [[1, [0, 2, 6]], [6, [1, 5, 7]]], false],
+    ["C[C@H]1CCCC[C@H]1C", 0, 5, [[1, [0, 2, 6]], [6, [1, 5, 7]]], false],
+    // Two centers on a five-ring, neither at an end of the new bond: a drop the drop before 0c1b1caae refused.
+    ["C[C@@H](O)C[C@H](C)CC", 0, 6, [[1, [0, 2, 3]], [4, [3, 5, 6]]], false],
+    // Here no shape keeps the center on the ring (the drawing's mark is taken away and named, not turned to follow the model).
+    ["C[C@H]1CC[C@@H](C)CC1", 0, 4, [[1, [0, 2, 7]], [4, [3, 5, 6]]], true]
+  ] as const)("is never refused, and a center that turned over shows it in the note: %s, atom %i on %i", LIMIT, async (smiles, a, b, centers, takenAway) => {
+    const { model, result } = await dropped(smiles, a, b);
+    const marks = result.note?.marks ?? [];
+    for (const [center, near] of centers) {
+      const id = model.molecule.atoms[center]!.id;
+      const kept = hand(whole(result.shape), center, near) === hand(whole(model.shape), center, near);
+      const named = marks.some(mark => model.molecule.bonds.find(bond => bond.id === mark)?.fromAtomId === id);
+      expect(kept || named, `${smiles}: the center at C${center + 1} turned over and the note does not say so`).toBe(true);
+    }
+    // What the drop named as gone or turned is declared, and nothing else of a mark is.
+    const { marksGone = [], marksTurned = [] } = result.declared.dropped ?? {};
+    expect([...marksGone, ...marksTurned].sort()).toEqual([...marks].sort());
+    if (takenAway) {
+      expect(marksGone.length).toBeGreaterThan(0);
+      for (const id of marksGone) expect(result.molecule.bonds.find(bond => bond.id === id)!.display?.bondStyle).toBeUndefined();
+    }
+  });
+});
+
+describe("a result is a model that can be edited", () => {
+  it("opens again, and takes the next edit, after a drop made a trans ring of eight: (E)-dec-2-ene, C1 on C8", LIMIT, async () => {
+    const { model, result } = await dropped("C/C=C/CCCCCCC", 0, 7);
+    if (result.status !== "closed") throw new Error(result.status);
+    expect(result.ringSize).toBe(8);
+    // The double bond is trans in the ring, as the drawing states it: no refusal of any size of ring.
+    expect(Math.abs(torsion(whole(result.shape), 0, 1, 2, 3))).toBeGreaterThan(Math.PI / 2);
+    expect(() => openingEngine(result.molecule, result.shape, true)).not.toThrow();
+    const next = await growCarbon({ molecule: result.molecule, shape: result.shape, atomId: model.molecule.atoms[9]!.id, tools, settle: true, timeLimitMs: 30_000 });
+    expect(next.status, next.status === "refused" ? next.reason : "").toBe("grown");
+  });
+});
+
+describe("an end whose hydrogens the drawing raises", () => {
+  it.each([["CSCCC", 1, 4, "a ring closure: S2 takes its third bond"], ["CSC.C", 1, 3, "a join: S2 takes its third bond"],
+    ["CP(C)C.C", 1, 4, "a join: P2 takes its fourth"], ["CP(C)CCC", 1, 5, "a ring closure: P2 takes its fourth"]] as const)("gives %s one hydrogen more, in the model and the note, and declares it (case %#)", LIMIT, async (smiles, a, b, _why) => {
+    const { model, result } = await dropped(smiles, a, b);
+    const atom = model.molecule.atoms[a]!;
+    // The drawing has one hydrogen on it now (the helper asked that every atom has as many as the drawing gives it); it had none.
+    expect(model.shape.hydrogenParents.filter(parent => parent === a)).toHaveLength(0);
+    expect(result.shape.hydrogenParents.filter(parent => parent === a)).toHaveLength(1);
+    expect(drawnHydrogenCounts(result.molecule)[a]).toBe(1);
+    expect(result.note?.hydrogens).toEqual([atom.id]);
+    expect(result.declared.dropped?.raised).toEqual([{ id: atom.id, hydrogens: 1 }]);
   });
 });
 

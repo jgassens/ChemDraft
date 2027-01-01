@@ -156,9 +156,12 @@ function built(id: string, x: number, y: number, atoms: [string, number, number]
   };
 }
 
-/** CCC(=O)/C=C/C, drawn as a zigzag: the double bond C5=C6 trans. */
+/**
+ * CCC(=O)/C=C/C, drawn as a zigzag: the double bond C5=C6 trans. The fake engine settles nothing, so the drawing is the shape
+ * joined from: its C=O is 25 units (1.25 Å at 20 units per Å), as long as a real one, so that the shape is not called strained.
+ */
 const ketone = (id: string, x: number, y: number) => built(id, x, y,
-  [["C", 0, 15], ["C", 26, 0], ["C", 52, 15], ["O", 52, 45], ["C", 78, 0], ["C", 104, 15], ["C", 130, 0]],
+  [["C", 0, 15], ["C", 26, 0], ["C", 52, 15], ["O", 52, 40], ["C", 78, 0], ["C", 104, 15], ["C", 130, 0]],
   [[1, 2, "single"], [2, 3, "single"], [3, 4, "double"], [3, 5, "single"], [5, 6, "double"], [6, 7, "single"]]);
 const ethane = (id: string, x: number, y: number) => built(id, x, y, [["C", 0, 0], ["C", 26, 15]], [[1, 2, "single"]]);
 /** Butan-2-ol with a wedge from C2 to the oxygen. */

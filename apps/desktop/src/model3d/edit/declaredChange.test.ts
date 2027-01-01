@@ -137,24 +137,61 @@ describe("what a drop's bond declares beside it", () => {
     expect(declaredChange(before, after, drop(before, 1, 5, { full: ids(before, 1, 2) }))).toContain("no end of a new bond");
   });
 
-  it("accepts a mark gone, and refuses more than the mark, or a bond that had none", () => {
-    const before = marked(), made = bonded(before, 0, 4);
+  it("accepts a mark gone at an end of the new bond, and refuses more than the mark, or a bond that had none", () => {
+    // The center C2 is dropped on C5: the wedge to the oxygen is at an end of the new bond.
+    const before = marked(), made = bonded(before, 1, 4);
     const gone = restyled(made, 1, undefined);
-    expect(declaredChange(before, gone, drop(before, 0, 4, { marksGone: [before.bonds[1]!.id] }))).toBeUndefined();
-    expect(declaredChange(before, gone, drop(before, 0, 4))).toContain(`the bond ${before.bonds[1]!.id} changed`);
+    expect(declaredChange(before, gone, drop(before, 1, 4, { marksGone: [before.bonds[1]!.id] }))).toBeUndefined();
+    expect(declaredChange(before, gone, drop(before, 1, 4))).toContain(`the bond ${before.bonds[1]!.id} changed`);
     const more = { ...gone, bonds: gone.bonds.map((bond, k) => k === 1 ? { ...bond, order: "double" as const } : bond) };
-    expect(declaredChange(before, more, drop(before, 0, 4, { marksGone: [before.bonds[1]!.id] }))).toContain("more than its mark changed");
-    expect(declaredChange(before, made, drop(before, 0, 4, { marksGone: [before.bonds[0]!.id] }))).toContain("it had no mark to lose");
+    expect(declaredChange(before, more, drop(before, 1, 4, { marksGone: [before.bonds[1]!.id] }))).toContain("more than its mark changed");
+    expect(declaredChange(before, made, drop(before, 1, 4, { marksGone: [before.bonds[2]!.id] }))).toContain("it had no mark to lose");
   });
 
-  it("accepts a wedge turned over, and refuses it turned into another mark, undeclared, or said both to go and to turn", () => {
+  it("accepts a wedge turned over at an end of the new bond, and refuses it turned into another mark, undeclared, or said both to go and to turn", () => {
+    const before = marked(), made = bonded(before, 1, 4);
+    const id = before.bonds[1]!.id;
+    expect(declaredChange(before, restyled(made, 1, "hashed"), drop(before, 1, 4, { marksTurned: [id] }))).toBeUndefined();
+    expect(declaredChange(before, restyled(made, 1, "wavy"), drop(before, 1, 4, { marksTurned: [id] }))).toContain("more than its mark turned over");
+    expect(declaredChange(before, restyled(made, 1, "hashed"), drop(before, 1, 4))).toContain(`the bond ${id} changed`);
+    expect(declaredChange(before, restyled(made, 1, "hashed"), drop(before, 1, 4, { marksTurned: [id], marksGone: [id] }))).toBeDefined();
+    expect(declaredChange(before, made, drop(before, 1, 4, { marksTurned: [before.bonds[2]!.id] }))).toContain("no wedge or hashed mark");
+  });
+
+  it("refuses a mark gone or turned over where the new bond is neither at its center nor on its ring, or where there is no new bond", () => {
+    // A ring of C4, C5 and C6 closes beside the center C2 (a wedge to O3), which is no end and not on that ring: its wedge keeps what it says.
+    const before = drawn([["C", 0, 0], ["C", 30, 0], ["O", 30, -30], ["C", 60, 0], ["C", 90, 0], ["C", 120, 0]], [[1, 2], [2, 3, 1, 1], [2, 4], [4, 5], [5, 6]]);
+    const made = bonded(before, 3, 5);
+    const id = before.bonds[1]!.id;
+    const reach = "its mark is not at an end of the new bond or on its ring";
+    expect(declaredChange(before, restyled(made, 1, undefined), drop(before, 3, 5, { marksGone: [id] }))).toContain(reach);
+    expect(declaredChange(before, restyled(made, 1, "hashed"), drop(before, 3, 5, { marksTurned: [id] }))).toContain(reach);
+    // With no new bond no mark may change that way.
+    const none = { addedCarbons: [], addedBonds: [] };
+    expect(declaredChange(before, restyled(before, 1, undefined), { ...none, dropped: { marksGone: [id] } })).toContain(reach);
+    expect(declaredChange(before, restyled(before, 1, "hashed"), { ...none, dropped: { marksTurned: [id] } })).toContain(reach);
+    // The same drop, its mark left as it was, is no fault.
+    expect(declaredChange(before, made, drop(before, 3, 5))).toBeUndefined();
+  });
+
+  it("accepts a stated center's mark turned or gone when it is on the ring the new bond closes, though at no end of it", () => {
+    // C1 on C5 closes C1-C2-C4-C5: C2 is on that ring (a bridged ring can turn a center there), named as the drop says.
     const before = marked(), made = bonded(before, 0, 4);
     const id = before.bonds[1]!.id;
+    expect(declaredChange(before, restyled(made, 1, undefined), drop(before, 0, 4, { marksGone: [id] }))).toBeUndefined();
     expect(declaredChange(before, restyled(made, 1, "hashed"), drop(before, 0, 4, { marksTurned: [id] }))).toBeUndefined();
-    expect(declaredChange(before, restyled(made, 1, "wavy"), drop(before, 0, 4, { marksTurned: [id] }))).toContain("more than its mark turned over");
-    expect(declaredChange(before, restyled(made, 1, "hashed"), drop(before, 0, 4))).toContain(`the bond ${id} changed`);
-    expect(declaredChange(before, restyled(made, 1, "hashed"), drop(before, 0, 4, { marksTurned: [id], marksGone: [id] }))).toBeDefined();
-    expect(declaredChange(before, made, drop(before, 0, 4, { marksTurned: [before.bonds[0]!.id] }))).toContain("no wedge or hashed mark");
+  });
+
+  it("accepts a wedge or hashed mark turned or gone at a center the new bond makes, and no wavy one there", () => {
+    // C2 has two methyls, so it is no center; the methane on one of them (C4) makes it one, and the wedge may then state a side it did not.
+    const before = drawn([["C", 0, 0], ["C", 30, 0], ["O", 30, -30], ["C", 60, 0], ["C", 200, 200]], [[1, 2], [2, 3, 1, 1], [2, 4]]);
+    const made = bonded(before, 3, 4);
+    const id = before.bonds[1]!.id;
+    expect(declaredChange(before, restyled(made, 1, "hashed"), drop(before, 3, 4, { marksTurned: [id] }))).toBeUndefined();
+    expect(declaredChange(before, restyled(made, 1, undefined), drop(before, 3, 4, { marksGone: [id] }))).toBeUndefined();
+    // A wavy mark is named only at an end of the new bond.
+    const wavy = restyled(before, 1, "wavy"), wavyMade = bonded(wavy, 3, 4);
+    expect(declaredChange(wavy, restyled(wavyMade, 1, undefined), drop(wavy, 3, 4, { marksGone: [id] }))).toContain("its mark is not at an end of the new bond or on its ring");
   });
 
   it("accepts a double bond that has a side only since the bond, opened; refuses one that had a side, or more than its side", () => {
@@ -202,22 +239,39 @@ describe("what the eraser may change besides what it takes", () => {
   // Propane beside (E)-but-2-ene: the erase takes propane's end carbon.
   const molecule = () => drawn([["C", 0, 0], ["C", 30, 0], ["C", 60, 0], ["C", 0, 100], ["C", 30, 100], ["C", 45, 126], ["C", 75, 126]],
     [[1, 2], [2, 3], [4, 5], [5, 6, 2], [6, 7]]);
-  const erasing = (before: MoleculeObject, change: (after: MoleculeObject) => MoleculeObject, more: Partial<NonNullable<DeclaredChange["erased"]>> = {}) => {
-    const end = before.atoms[2]!.id;
-    const after = change({ ...before, atoms: before.atoms.filter(atom => atom.id !== end), bonds: before.bonds.filter(bond => bond.toAtomId !== end) });
-    return declaredChange(before, after, { addedCarbons: [], addedBonds: [], erased: { atoms: [end], bonds: [before.bonds[1]!.id], marksGone: [], ...more } });
+  /** The erase of atom `end` (propane's end carbon by default) by its bond `bond`; `change` says what else became of the drawing. */
+  const erasing = (before: MoleculeObject, change: (after: MoleculeObject) => MoleculeObject, more: Partial<NonNullable<DeclaredChange["erased"]>> = {}, end = 2, bond = 1) => {
+    const [gone, bondId] = [before.atoms[end]!.id, before.bonds[bond]!.id];
+    const after = change({ ...before, atoms: before.atoms.filter(atom => atom.id !== gone), bonds: before.bonds.filter(each => each.id !== bondId) });
+    return declaredChange(before, after, { addedCarbons: [], addedBonds: [], erased: { atoms: [gone], bonds: [bondId], marksGone: [], ...more } });
   };
   const bondOf = (molecule: MoleculeObject, k: number, fields: Partial<MoleculeObject["bonds"][number]>) =>
     ({ ...molecule, bonds: molecule.bonds.map((bond, i) => i === k ? { ...bond, ...fields } : bond) });
 
-  it("opens any double bond that stays, its side stated until now, and nothing else of it", () => {
+  it("opens a double bond that stays, its side not stated until now, anywhere, and nothing else of it", () => {
+    // Without its groups told apart the double bond states no side: a methyl each end, each end with two hydrogens.
+    const plain = drawn([["C", 0, 0], ["C", 30, 0], ["C", 60, 0], ["C", 0, 100], ["C", 30, 100]], [[1, 2], [2, 3], [4, 5, 2]]);
+    const id = plain.bonds[2]!.id;
+    expect(erasing(plain, after => bondOf(after, 1, { stereo: "either" }), { opened: [id] })).toBeUndefined();
+    expect(erasing(plain, after => bondOf(after, 1, { stereo: "either" }))).toContain(`the bond ${id} changed`);
+    expect(erasing(plain, after => bondOf(after, 1, { stereo: "either", display: { bondStyle: "bold" as never } }), { opened: [id] }))
+      .toContain("more than its side stated as unknown");
+    expect(erasing(plain, after => bondOf(after, 0, { stereo: "either" as never }), { opened: [plain.bonds[0]!.id] })).toContain("more than its side stated as unknown");
+  });
+
+  it("opens a double bond whose side was stated only where one of its ends lost a neighbor", () => {
     const before = molecule();
     const id = before.bonds[3]!.id;
-    expect(erasing(before, after => bondOf(after, 2, { stereo: "either" }), { opened: [id] })).toBeUndefined();
-    expect(erasing(before, after => bondOf(after, 2, { stereo: "either" }))).toContain(`the bond ${id} changed`);
-    expect(erasing(before, after => bondOf(after, 2, { stereo: "either", display: { bondStyle: "bold" as never } }), { opened: [id] }))
-      .toContain("more than its side stated as unknown");
-    expect(erasing(before, after => bondOf(after, 0, { stereo: "either" as never }), { opened: [before.bonds[0]!.id] })).toContain("more than its side stated as unknown");
+    // Far away from the erased carbon: the side the drawing states stays stated, and opening it is refused.
+    expect(erasing(before, after => bondOf(after, 2, { stereo: "either" }), { opened: [id] })).toContain("its stated side was opened where no end lost a neighbor");
+    // The erase of the methyl on the double bond's own end: that end lost a neighbor, and the side may be opened there.
+    expect(erasing(before, after => bondOf(after, 3, { stereo: "either" }), { opened: [id] }, 6, 4)).toBeUndefined();
+    expect(erasing(before, after => bondOf(after, 3, { stereo: "either" }), {}, 6, 4)).toContain(`the bond ${id} changed`);
+    // (E)-pent-2-ene: taking C5 leaves the double bond's own ends as they were, taking C1 does not.
+    const pentene = drawn([["C", 0, 15], ["C", 26, 0], ["C", 52, 15], ["C", 78, 0], ["C", 104, 15]], [[1, 2], [2, 3, 2], [3, 4], [4, 5]]);
+    const double = pentene.bonds[1]!.id;
+    expect(erasing(pentene, after => bondOf(after, 1, { stereo: "either" }), { opened: [double] }, 4, 3)).toContain("its stated side was opened where no end lost a neighbor");
+    expect(erasing(pentene, after => bondOf(after, 0, { stereo: "either" }), { opened: [double] }, 0, 0)).toBeUndefined();
   });
 
   it("accepts ring styles pruned, and refuses one changed, one added, the rest of the style changed, or a pruning without an erase", () => {

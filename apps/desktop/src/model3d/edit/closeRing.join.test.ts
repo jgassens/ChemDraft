@@ -1,7 +1,8 @@
 import { createEmptyDocument, type DocumentObject } from "@chemdraft/chem-core";
 import { describe, expect, it } from "vitest";
 import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
-import { closeRing, nearestHydrogens, ringPartnerRefusal } from "./closeRing";
+import { drawnHydrogenCounts } from "../../atomPull/engineInput";
+import { closeRing, nearestHydrogens, raisedEnds, ringPartnerRefusal } from "./closeRing";
 import { declaredChange } from "./declaredChange";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
 import { bracketsHold } from "./exchange";
@@ -78,8 +79,9 @@ describe("closing a ring in one of two pieces", () => {
     if (refused.result.status !== "closed") throw new Error("not closed");
     expect(refused.result.energy).toBeNaN();
     expect(declaredChange(molecule, refused.result.molecule, refused.result.declared)).toBeUndefined();
-    // Each start had its one session, as when every start settles.
-    expect(refused.count).toBe(settling.count);
+    // Each start had its one session, as when every start settles, and none was started from the last right frame of another. Where
+    // nothing settles, the starts with each end's partner brought to the side of the hydrogen that gave way follow them: four here.
+    expect(refused.count).toBe(settling.count + 4);
   });
 });
 
@@ -160,5 +162,31 @@ describe("joining two pieces where a repeat-unit bracket holds one", () => {
       if (result.status !== "joined") throw new Error(result.status === "refused" ? result.reason : "closed a ring instead");
       expect(result.declared.movedPiece?.atoms).toEqual([molecule.atoms[0]!.id, molecule.atoms[1]!.id]);
     }
+  });
+});
+
+describe("the ends whose hydrogens the drawing raises", () => {
+  /** An atom of `element` with `lines` methyls, and a separate methane: the bond from the atom to it, before and after. */
+  const around = (element: string, lines: number) => {
+    const atoms: [string, number, number][] = [[element, 0, 0], ...Array.from({ length: lines }, (_, k) => ["C", 30 * Math.cos(k), 30 * Math.sin(k) + 30 * k] as [string, number, number]), ["C", 400, 0]];
+    const bonds: [number, number][] = Array.from({ length: lines }, (_, k) => [1, k + 2]);
+    const last = atoms.length;
+    return [drawn(atoms, bonds), drawn(atoms, [...bonds, [1, last]])] as const;
+  };
+
+  it("are those of sulfur (its third and fifth line) and phosphorus (its fourth), and no other element's, at any count of lines", () => {
+    const raised = [] as string[];
+    for (const element of ["N", "O", "F", "Cl", "Br", "I", "B", "Si", "S", "Se", "P"]) {
+      for (let lines = 0; lines <= 6; lines++) {
+        const [before, after] = around(element, lines);
+        const gave = new Set((drawnHydrogenCounts(before)[0] ?? 0) > 0 ? [0] : []);
+        const found = raisedEnds(before, after, [0], gave);
+        if (found.length) {
+          raised.push(`${element}${lines + 1}`);
+          expect(found[0]!.extra, `${element} with ${lines + 1} lines`).toBeGreaterThan(0);
+        }
+      }
+    }
+    expect(raised).toEqual(["S3", "S5", "P4"]);
   });
 });

@@ -104,7 +104,7 @@ export class JoinTargets {
     const far = this.targets.find(each => each.target === atom.target)!;
     const { target } = far;
     if (target.refused) return target.refused;
-    const key = `${fromAtomId} ${atom.id}`;
+    const key = `${fromAtomId} ${atom.id} ${dative}`;
     if (!far.refusals.has(key)) {
       let reason: string | undefined;
       if (target.model) {
