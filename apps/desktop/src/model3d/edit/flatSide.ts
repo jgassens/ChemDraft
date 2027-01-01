@@ -113,6 +113,11 @@ export interface FlatModelInput {
   show: Model3dShow;
   /** An out-of-date model's look and place, which the new shape keeps. */
   kept?: KeptLook;
+  /**
+   * A molecule shown in 2D only, which has no look of its own: it takes the held model's settings and size, standing with
+   * the atom dropped on (`at`, by id) where the page draws it (page units). Not with `kept`, which keeps its own.
+   */
+  look?: { settings: Model3dSettings; unitsPerAngstrom: number; at: { atomId: string; x: number; y: number } };
 }
 
 /**
@@ -142,15 +147,27 @@ export async function flatModelSide(input: FlatModelInput): Promise<OtherModel |
   if (signal.aborted) return { status: "unavailable", reason: "the edit was canceled" };
   const shape: EditShape = { drawn: made.coords, hydrogens: Float64Array.from(hydrogens.coords), hydrogenParents: [...hydrogens.parents] };
   const view = placeOf(made.view);
-  const place: LivePlace = kept ? { ...view, offset: { ...kept.offset } } : view;
-  const settings = { ...(kept?.settings ?? made.stored?.settings ?? defaultModel3dSettings) };
+  const look = kept ? undefined : input.look;
+  let place: LivePlace = kept ? { ...view, offset: { ...kept.offset } } : look ? { ...view, unitsPerAngstrom: look.unitsPerAngstrom } : view;
+  const settings = { ...(kept?.settings ?? look?.settings ?? made.stored?.settings ?? defaultModel3dSettings) };
   const show = kept?.show ?? input.show;
   try {
-    const record = buildModel3dRecordFromSession({
-      molecule, session: { standInAtoms: [], standInHydrogens: [] }, state: shape, view: model3dDrawingView(place), show, settings,
+    const recordAt = (at: LivePlace) => buildModel3dRecordFromSession({
+      molecule, session: { standInAtoms: [], standInHydrogens: [] }, state: shape, view: model3dDrawingView(at), show, settings,
       ...(made.engine ? { engine: made.engine } : {})
     });
-    const layout = layoutStoredModel3d(molecule, record, input.paper);
+    let record = recordAt(place);
+    let layout = layoutStoredModel3d(molecule, record, input.paper);
+    // At the held model's size, the atom dropped on stands where the page drew it: twice, as a perspective moves it again.
+    for (let pass = 0; look && layout && pass < 2; pass += 1) {
+      const index = record.atoms.findIndex(atom => atom.id === look.at.atomId);
+      const drawn = layout.atoms.find(atom => Number(atom.id) === index);
+      if (!drawn) break;
+      const shift = pageVectorInMoleculeFrame(molecule, { x: look.at.x - drawn.x, y: look.at.y - drawn.y });
+      place = { ...place, offset: { x: place.offset.x + shift.x, y: place.offset.y + shift.y } };
+      record = recordAt(place);
+      layout = layoutStoredModel3d(molecule, record, input.paper);
+    }
     if (!layout) return { status: "unavailable", reason: "its 3D model can't be laid out on the page" };
     const atoms = layout.atoms.flatMap(atom => {
       const id = record.atoms[Number(atom.id)]?.id;

@@ -16,11 +16,11 @@ import { NO_LONE_PAIR } from "./zincEdit";
  * `back`: a let-go atom that went back to where it was. `order`: a click or key on a bond. `element`: an element key. `join`: an
  * atom dropped on an atom of another model.
  */
-export type EditWordsKind = "grow" | "move" | "back" | "close" | "order" | "element" | "join";
+export type EditWordsKind = "grow" | "move" | "back" | "close" | "order" | "element" | "join" | "erase";
 
 const LEAD: Record<EditWordsKind, string> = {
   grow: "Can't add a carbon", move: "Can't move the atom", back: "The atom went back", close: "Can't close the ring",
-  order: "Can't raise this bond", element: "Can't change this atom", join: "Can't join the molecules"
+  order: "Can't raise this bond", element: "Can't change this atom", join: "Can't join the molecules", erase: "Can't erase this"
 };
 /** What to try when the shape the engine came to is not sound; nothing for a new carbon or order, which is taken always. */
 const UNSOUND_HINT: Partial<Record<EditWordsKind, string>> = {
@@ -44,8 +44,54 @@ export const GROWN_NOTE = noted("Added");
 /** Said after a bond's order changed whose shape still lacks something: nothing was added. */
 export const CHANGED_NOTE = noted("Changed");
 
-/** Said for a key that has no edit on a model yet: a group, a ring, a charge, Delete, a bond's look. */
+/** Said for a key that has no edit on a model yet: a group, a ring, a charge, a bond's look. */
 export const NOT_ON_MODEL = "This doesn't work on a 3D model yet.";
+
+/** Said for Delete, Backspace or the Eraser on a hydrogen the model adds: it is no atom of the drawing. */
+export const HYDROGENS_FOLLOW = "Hydrogens follow their atom. Point at the atom or a bond to erase it.";
+
+/** Said for Delete or Backspace with the pointer on a model's box and nothing of it lit: nothing goes. */
+export const NOTHING_LIT = "Point at an atom or a bond of the 3D model to erase it.";
+
+/** Said after Delete made an atom that was no plain carbon one: the next press erases it. */
+export const toCarbonWords = (atom: string) => `${atom} is a carbon now. Press Delete again to erase it.`;
+
+/** Said after the last atom of a molecule was erased, with its object. */
+export const erasedLastWords = (name: string, atom: boolean) => atom ? `Erased ${name}, the molecule's last atom.` : `Erased the bond ${name}, and the molecule with it.`;
+
+/**
+ * What an erase did, named as the molecule was before it (`molecule`), and what it changed besides (`declared.erased`): a
+ * wedge or hashed mark removed or added, double bonds without cis or trans now, centers the drawing no longer states.
+ */
+export function erasedWords(molecule: MoleculeObject, target: { atomId: string } | { bondId: string }, cuts: boolean,
+  declared: { erased?: { atoms: readonly string[]; marksGone: readonly string[]; opened?: readonly string[]; marked?: readonly string[];
+    staleSides?: readonly string[]; unstated?: readonly string[] } }): string {
+  const name = (id: string) => {
+    const index = molecule.atoms.findIndex(atom => atom.id === id);
+    return index < 0 ? undefined : `${molecule.atoms[index]!.element}${index + 1}`;
+  };
+  const sentences: string[] = [];
+  if ("atomId" in target) {
+    sentences.push(`Erased ${name(target.atomId) ?? "the atom"}.`, "Hydrogens fill the gap.");
+  } else {
+    const bond = molecule.bonds.find(each => each.id === target.bondId);
+    const ends = bond ? [bond.fromAtomId, bond.toAtomId].map(id => ({ id, index: molecule.atoms.findIndex(atom => atom.id === id) }))
+      .sort((a, b) => a.index - b.index) : [];
+    const named = ends.length === 2 ? ` ${ends.map(end => name(end.id)).join("-")}` : "";
+    const atoms = (declared.erased?.atoms ?? []).flatMap(id => name(id) ?? []);
+    sentences.push(`Erased the bond${named}${atoms.length ? ` and ${atoms.join(" and ")}` : ""}.`);
+  }
+  if (cuts) sentences.push("Cut in two. Both parts stay in one model.");
+  const erased = declared.erased;
+  const count = (ids: readonly string[] | undefined) => ids?.length ?? 0;
+  if (count(erased?.marksGone)) sentences.push(count(erased?.marksGone) === 1 ? "A wedge or hashed bond mark was removed." : "Wedge or hashed bond marks were removed.");
+  if (count(erased?.marked)) sentences.push("A wedge or hashed bond mark was added to keep a stereocenter stated.");
+  if (count(erased?.opened)) sentences.push(count(erased?.opened) === 1 ? "A double bond is drawn without cis or trans now." : "Double bonds are drawn without cis or trans now.");
+  if (count(erased?.staleSides)) sentences.push(count(erased?.staleSides) === 1 ? "A double bond's cis or trans is no longer stated." : "Some double bonds' cis or trans is no longer stated.");
+  const unstated = (erased?.unstated ?? []).flatMap(id => name(id) ?? []);
+  if (unstated.length) sentences.push(`The drawing no longer states the stereochemistry at ${unstated.join(" and ")}; the model keeps its shape.`);
+  return sentences.join(" ");
+}
 
 /** Said after an element key took a wedge, hashed or wavy mark out of the drawing. */
 export const MARK_GONE = "A wedge, hashed or wavy bond mark was removed.";

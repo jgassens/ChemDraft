@@ -551,12 +551,12 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
     expect(digits()).toBe(before);
   });
 
-  it("adds the carbon for a click right after the Eraser and back to Bond, before the new live model drew a frame (names 3)", async () => {
+  it("adds the carbon for a click right after the reaction arrow and back to Bond, before the new live model drew a frame (names 3)", async () => {
     await mount();
     await openWorkshop();
     const at = atom(1);
     // A tool the model is not edited with ends it; Text and Atom Label keep it (see their own tests).
-    await menuCommand("tool.eraser");
+    await menuCommand("tool.reactionArrow");
     await act(async () => { frames(); await settle(); });
     const models = host.models.length;
     await menuCommand("tool.bond");
@@ -961,7 +961,7 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
       expect(quiets.at(-1)!()).toBe(true);
     });
     expect(ends).toBe(0);
-    await menuCommand("tool.eraser");
+    await menuCommand("tool.reactionArrow");
     expect(ends).toBe(1);
     // An ended editor asks for nothing more.
     const after = quiets.length;
@@ -1084,18 +1084,19 @@ describe("editing a live 3D model with the Bond tool (try-out)", () => {
       expect(order()).toBe("triple");
     });
 
-    it("says that a group, a ring, a charge, Delete and the arrows do nothing on a model, and lets none reach the drawing", async () => {
+    // Delete and Backspace erase on a model now (MainWindow.erase3d.dom.test.tsx).
+    it("says that a group, a ring, a charge and the arrows do nothing on a model, and lets none reach the drawing", async () => {
       await mount(drawing(chain(3)));
       await openWorkshop();
       const before = digits();
       await point(atom(1));
-      for (const key of ["O", "P", "2", "3", "4", "+", "-", ".", "x", "Delete", "Backspace", "ArrowRight"]) {
+      for (const key of ["O", "P", "2", "3", "4", "+", "-", ".", "x", "ArrowRight"]) {
         await press("n", { ctrlKey: true, altKey: true });
         await press(key);
         expect([key, status()]).toEqual([key, "This doesn't work on a 3D model yet."]);
       }
       await point(middle());
-      for (const key of ["a", "b", "w", "5", "Delete"]) {
+      for (const key of ["a", "b", "w", "5"]) {
         await press(key);
         expect([key, status()]).toEqual([key, "This doesn't work on a 3D model yet."]);
       }

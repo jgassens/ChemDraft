@@ -272,8 +272,10 @@ export interface LiveModel3dEditor {
   aimedAt?(pointer: LiveModel3dPointer): string | undefined;
   /** What a key would act on now; none: the key is not the model's. */
   keyTarget?(): LiveModel3dKeyTarget | undefined;
-  /** A key's command for what `keyTarget` names. */
-  command?(commandId: string): void;
+  /** A key's command for what `keyTarget` names; `repeat`: a held key's repeat. */
+  command?(commandId: string, repeat?: boolean): void;
+  /** A Delete was pressed on the model where the pointer still is: a Delete with nothing lit there takes nothing. */
+  holdsDelete?(): boolean;
   /** The label box open on an atom, if any; the editor owns what is typed in it until it is taken or given up. */
   labelBox?(): LiveModel3dLabelBox | undefined;
   /** The box's text changed: something was typed. */
@@ -928,6 +930,15 @@ export class LiveModel3d {
     return this.gesture ? { kind: "held" } : this.editor.keyTarget?.();
   }
 
+  /**
+   * The 3D editing try-out: the pointer is on this model's box, an editor is on, and nothing of the model is lit for a key
+   * (`editTarget`): a Delete there takes nothing, neither a part nor the whole object.
+   */
+  editSpace(): boolean {
+    if (this.disposed || !this.editor || this.gesture || !this.hover) return false;
+    return this.editor.holdsDelete?.() === true || this.hitTest(this.hover) !== undefined;
+  }
+
   /** The label box open on an atom of this model, if any. */
   labelBox(): LiveModel3dLabelBox | undefined {
     return this.disposed ? undefined : this.editor?.labelBox?.();
@@ -946,10 +957,10 @@ export class LiveModel3d {
     this.report();
   }
 
-  /** A key's command for what `editTarget` names. */
-  editCommand(commandId: string): void {
+  /** A key's command for what `editTarget` names; `repeat`: a held key's repeat. */
+  editCommand(commandId: string, repeat = false): void {
     if (this.disposed) return;
-    this.editor?.command?.(commandId);
+    this.editor?.command?.(commandId, repeat);
     this.requestDraw();
     this.report();
   }
