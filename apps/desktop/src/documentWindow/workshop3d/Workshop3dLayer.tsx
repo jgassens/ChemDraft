@@ -18,7 +18,6 @@ export function Workshop3dLayer({ controller, pageElement, pxPerUnit }: {
       {models.map(model => <Workshop3dModel key={model.id} controller={controller} model={model} />)}
       <Workshop3dKeptPress controller={controller} pageElement={pageElement} pxPerUnit={pxPerUnit} />
       <Workshop3dDropTarget controller={controller} pxPerUnit={pxPerUnit} />
-      <Workshop3dStoredHover controller={controller} pageElement={pageElement} pxPerUnit={pxPerUnit} />
       <Workshop3dStoredLight controller={controller} />
       {models.length ? <Workshop3dPointer controller={controller} pageElement={pageElement} pxPerUnit={pxPerUnit} /> : null}
       <Workshop3dLabelBox controller={controller} pageElement={pageElement} />
@@ -148,50 +147,9 @@ function Workshop3dKeptPress({ controller, pageElement, pxPerUnit }: {
 }
 
 /**
- * The 3D editing try-out: the pointer over the page, for the light on the atom or bond of a model that is not selected
- * (`Workshop3dController.hoverAt`). Listened to only while the controller wants it (the try-out's tool chosen, a model on the
- * page), so a page with no model has no pointer work of this. The light goes off when the pointer leaves, a button goes down
- * and until it is let go.
+ * The light for a model that is not selected (`Workshop3dController.hoverAt`: the page says where the pointer is), drawn as a live
+ * model draws its own (`createSvgLiveModel3dSurface`), above everything.
  */
-function Workshop3dStoredHover({ controller, pageElement, pxPerUnit }: {
-  controller: Workshop3dController;
-  pageElement: RefObject<HTMLDivElement | null>;
-  pxPerUnit: number;
-}) {
-  const scale = useRef(pxPerUnit);
-  scale.current = pxPerUnit;
-  useEffect(() => {
-    controller.listenForHover(() => {
-      const target = pageElement.current;
-      const view = target?.ownerDocument.defaultView;
-      if (!target || !view) return () => undefined;
-      let down = false;
-      const move = (event: PointerEvent) => {
-        if (down || event.pointerType === "touch") return controller.hoverAt(undefined);
-        controller.hoverAt(pagePointFromRenderedPageRect(target.getBoundingClientRect(), scale.current, { x: event.clientX, y: event.clientY }));
-      };
-      const off = () => controller.hoverAt(undefined);
-      const press = () => { down = true; off(); };
-      const release = () => { down = false; };
-      target.addEventListener("pointermove", move as EventListener);
-      target.addEventListener("pointerleave", off);
-      view.addEventListener("pointerdown", press, true);
-      view.addEventListener("pointerup", release, true);
-      view.addEventListener("pointercancel", release, true);
-      return () => {
-        target.removeEventListener("pointermove", move as EventListener);
-        target.removeEventListener("pointerleave", off);
-        view.removeEventListener("pointerdown", press, true);
-        view.removeEventListener("pointerup", release, true);
-        view.removeEventListener("pointercancel", release, true);
-      };
-    });
-    return () => controller.listenForHover(undefined);
-  }, [controller, pageElement]);
-  return null;
-}
-
-/** The light for a model that is not selected, drawn as a live model draws its own (`createSvgLiveModel3dSurface`), above everything. */
 function Workshop3dStoredLight({ controller }: { controller: Workshop3dController }) {
   const picture = controller.storedLight();
   const group = useRef<SVGGElement>(null);

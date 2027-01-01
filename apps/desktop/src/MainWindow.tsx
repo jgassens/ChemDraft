@@ -3430,6 +3430,8 @@ export function MainWindow({
   // The page point the canvas hover was last resolved at: picks a hovered bond's nearer atom
   // when an element key is typed with the pointer resting on the bond.
   const hoverPagePointRef = useRef<ClientPoint | undefined>(undefined);
+  // The last pointer move was a touch: no part of a 3D model is lit for it (`Workshop3dController.hoverAt`).
+  const hoverTouchRef = useRef(false);
   // Latest binding of the pointermove hover derivation, re-invoked by hover keys after a
   // commit. The hotkeys are declared far above `updateNativeCanvasHover`, so a direct reference
   // would be a use-before-initialization in the deps array (same reason `invokeCommandRef`
@@ -6801,13 +6803,16 @@ export function MainWindow({
     drawingHeld: Boolean(rotationInput || objectResizeInput || objectTransformPreview || objectRotateReadout ||
       objectResizeReadout || projectedPlaneTiltReadout),
     movingIds: objectTransformPreview?.objectIds ?? previewMovedIds,
-    // The 3D editing try-out: a key on the atom or bond of a model that is not selected (lit on hover) selects the model as a click
-    // does, unless a part of a flat drawing lies in front of the model there (as for a press, below).
-    ...(edit3dTryout ? {
-      partInFront: point => nativeMoleculeCanvasHoverTarget(documentRef.current, point, undefined, hitToleranceForScale(viewportRef.current.scale)) !== undefined,
-      selectModel: selectModel3dObject
-    } : {})
+    // The 3D editing try-out: a key on the atom or bond of a model that is not selected (lit on hover) selects the model as a click does.
+    ...(edit3dTryout ? { selectModel: selectModel3dObject } : {})
   });
+  // The 3D editing try-out: a button going down takes the light off a model that is not selected; the press then takes what
+  // was lit there (`Workshop3dController.keepPress`). The pointer's moves, the page and the tool bring it back.
+  useEffect(() => {
+    const off = () => workshop3d.hoverAt(undefined);
+    window.addEventListener("pointerdown", off, true);
+    return () => window.removeEventListener("pointerdown", off, true);
+  }, [workshop3d]);
   // The 3D editing try-out: the model of `objectId` is selected as a click on it selects it: the selection only, no Undo step.
   function selectModel3dObject(objectId: string) {
     replacePresentDocument(current => selectDocumentObjects(current, current.pages[0].id, [objectId]));
@@ -19564,28 +19569,11 @@ export function MainWindow({
     } : undefined);
   }, [activeNativeBondToolStyle, bondToolActive]);
 
-  const updateNativeCanvasHover = useCallback((
-    sourceDocument: ChemDraftDocument,
-    point: ClientPoint | undefined,
-    eventTarget?: EventTarget | null,
-    aimed?: LitNativeHover
-  ) => {
-    hoverPagePointRef.current = point;
-    // Whatever asks for a hover shows the lit atom's warning again; the re-look after an edit hushes it once more (below).
-    setHoverWarningQuiet(false);
-    // A key's aim lasts until something other than the re-resolve after that key's own edit asks again.
-    hoverAimRef.current = aimed ? { aimed, document: sourceDocument } : undefined;
-    if (!point) {
-      setHoveredNativeAtom(undefined);
-      setNativeDoubleBondSidePreview(undefined);
-      assignHoveredNativeDeleteTarget(undefined);
-      setTemplatePreview(undefined);
-      templatePreviewKeyRef.current = undefined;
-      templatePreviewTargetKeyRef.current = undefined;
-      templatePreviewPlanRef.current = undefined;
-      return;
-    }
-
+  /**
+   * What of a flat drawing the pointer is on at `point` for the active tool, and whether another object's element is (a text, an
+   * arrow or a mark in front): what the hover lights and a press takes, so that both ask this one.
+   */
+  const flatHitsAt = useCallback((sourceDocument: ChemDraftDocument, point: ClientPoint, eventTarget?: EventTarget | null) => {
     // A non-molecule glyph in front owns the pointer. Do not highlight or sprout a
     // hidden atom beneath it; pointer hits and hover must describe the same drawing.
     const ownerElement = eventTarget instanceof Element
@@ -19621,6 +19609,43 @@ export function MainWindow({
       ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : found,
         STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale)
       : undefined;
+    return { overNonMolecule, found, foundByLabel };
+  }, [activeNativeTemplateId, activeToolState.activeCommandId, drawsFromAtomToolActive, workshop3d]);
+
+  /** Whether a part of a flat drawing, or another object's element, is hit at `point` for the active tool. */
+  const flatPartAt = useCallback((sourceDocument: ChemDraftDocument, point: ClientPoint, eventTarget?: EventTarget | null) => {
+    const { overNonMolecule, found, foundByLabel } = flatHitsAt(sourceDocument, point, eventTarget);
+    return overNonMolecule || found !== undefined || foundByLabel !== undefined;
+  }, [flatHitsAt]);
+
+  const updateNativeCanvasHover = useCallback((
+    sourceDocument: ChemDraftDocument,
+    point: ClientPoint | undefined,
+    eventTarget?: EventTarget | null,
+    aimed?: LitNativeHover
+  ) => {
+    hoverPagePointRef.current = point;
+    // Whatever asks for a hover shows the lit atom's warning again; the re-look after an edit hushes it once more (below).
+    setHoverWarningQuiet(false);
+    // A key's aim lasts until something other than the re-resolve after that key's own edit asks again.
+    hoverAimRef.current = aimed ? { aimed, document: sourceDocument } : undefined;
+    if (!point) {
+      workshop3d.hoverAt(undefined);
+      setHoveredNativeAtom(undefined);
+      setNativeDoubleBondSidePreview(undefined);
+      assignHoveredNativeDeleteTarget(undefined);
+      setTemplatePreview(undefined);
+      templatePreviewKeyRef.current = undefined;
+      templatePreviewTargetKeyRef.current = undefined;
+      templatePreviewPlanRef.current = undefined;
+      return;
+    }
+
+    const { overNonMolecule, found, foundByLabel } = flatHitsAt(sourceDocument, point, eventTarget);
+    const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
+    // The 3D editing try-out: where nothing of a flat drawing is hit, the part of a model that is not selected under the pointer
+    // is lit (and is what a key or press takes there); touch lights nothing.
+    workshop3d.hoverAt(overNonMolecule || found || foundByLabel || aimed || hoverTouchRef.current ? undefined : point);
     // The tools that edit drawings take no bond on blank paper beside a part of it a label covers, as the selection tools
     // take none there (`withBlankPaperBondRule`, its drawing form), and their presses ask the same rule.
     const blankPaperBondRule = (part: typeof found) => !resolverFamily && toolEditsDrawingsActive
@@ -19706,7 +19731,7 @@ export function MainWindow({
     activeNativeTemplateId,
     activeToolState.activeCommandId,
     assignHoveredNativeDeleteTarget,
-    drawsFromAtomToolActive,
+    flatHitsAt,
     toolEditsDrawingsActive,
     updateBondGrowthPreview,
     workshop3d
@@ -19788,6 +19813,7 @@ export function MainWindow({
     };
     const handleWindowPointerMove = (event: globalThis.MouseEvent) => {
       cycledDoubleBondSidePreviewRef.current = undefined;
+      if (event.type === "pointermove") hoverTouchRef.current = (event as globalThis.PointerEvent).pointerType === "touch";
       const clientPoint = { x: event.clientX, y: event.clientY };
       const canvas = canvasRegionRef.current;
       pointerInsideCanvasRef.current = Boolean(canvas && clientPointIsInsideRect(clientPoint, canvas.getBoundingClientRect()));
@@ -21941,8 +21967,8 @@ export function MainWindow({
         const model = storedModelAtPoint(pageObjects, point, modelSlack);
         const tolerance = hitToleranceForScale(viewportRef.current.scale);
         // A part in front of the model is found by what the tool's own lookup names (a label's letters beyond its atom's
-        // circle are not in the geometric one), so the model's refusal never answers for it.
-        const partInFront = resolved ? pointerPart(resolved) : nativeMoleculeCanvasHoverTarget(document, point, undefined, tolerance);
+        // circle are not in the geometric one), as the hover asks it (`flatHitsAt`), so the model's refusal never answers for it.
+        const partInFront = resolved ? pointerPart(resolved) : flatPartAt(document, point, event.target);
         if (model && !partInFront && selectModelForEditRef.current(model.objectId, { event, point })) {
           event.preventDefault();
           event.stopPropagation();
@@ -22225,6 +22251,7 @@ export function MainWindow({
     commitDocumentChange,
     commitDocumentChangeWithPageFit,
     document,
+    flatPartAt,
     pagePointFromPointerEvent,
     startAtomLabelEdit,
     startTapeMeasureDrag,
@@ -23348,6 +23375,7 @@ export function MainWindow({
 
   const handlePagePointerLeave = useCallback(() => {
     cancelPendingCanvasContextMenu();
+    workshop3d.hoverAt(undefined);
 
     if (nativeBondDragRef.current) {
       return;
@@ -23371,7 +23399,7 @@ export function MainWindow({
 
     setHoveredNativeAtom(undefined);
     assignHoveredNativeDeleteTarget(undefined);
-  }, [cancelPendingCanvasContextMenu]);
+  }, [cancelPendingCanvasContextMenu, workshop3d]);
 
   const handleObjectPointerDown = useCallback((objectId: string, event: ObjectPointerEvent, forwarded?: ForwardedPress) => {
     if (event.button !== 0) {

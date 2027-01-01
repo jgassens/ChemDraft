@@ -214,6 +214,8 @@ export const MODEL_SELECTED = "Selected. Now click or drag one of its atoms.";
  * has another part (or none) where the pointer was: nothing was changed.
  */
 export const PRESS_PART_NOT_LIT = "The click was not used: the 3D model no longer has that atom or bond where you clicked. Nothing was changed.";
+/** Said when a click or a key waited for a model that then did not go live: nothing was changed. */
+export const KEPT_NOT_USED = "The click or key was not used: the 3D model did not open for editing. Nothing was changed.";
 export const KEY_PART_NOT_LIT = "The key was not used: the 3D model no longer has that atom or bond where the pointer was. Nothing was changed.";
 
 /** What an order key says of the bond it was pressed on (`C2-C3`). */
