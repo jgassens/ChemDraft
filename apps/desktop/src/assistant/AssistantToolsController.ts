@@ -25,9 +25,9 @@ import { DesktopToolCalls, NativeToolCatalogLimit } from "../plugins/toolSession
 import { compatibilityDeadline, placementDependencies } from "./compatibilityToolCatalog";
 import { countNoun } from "./countText";
 import { normalizeCommittedDocument } from "../documentWorkflow";
-import { assertNormalizedWriteScope, verifyDesktopRequestWrite } from "../plugins/requestWrites/normalizedWrite";
+import { verifyDesktopRequestWrite } from "../plugins/requestWrites/normalizedWrite";
 import { signOpeningNoticesOf } from "./signOpeningNotices";
-import { requestWriteWithSignsDecided } from "../plugins/requestWrites/requestHistory";
+import { checkFinalWithSignsDecided, requestWriteWithSignsDecided } from "../plugins/requestWrites/requestHistory";
 import { assistantLayout } from "../plugins/assistantLayout";
 
 type Plugin = { id: string; name: string; requestOwner?: AbortSignal; send?: AssistantSendCapture;
@@ -656,7 +656,7 @@ export class AssistantToolsController implements PluginHostAssistant {
         verify: verifyDesktopRequestWrite,
         carriedStoredChemistry: carriesFlatDrawing,
         normalize: normalizeCommittedDocument,
-        checkFinal: assertNormalizedWriteScope,
+        checkFinal: checkFinalWithSignsDecided,
         write: (document, touched, guard, base) =>
           request.transactions.writeAssistantTransaction(requestId, requestWriteWithSignsDecided(read(), document), touched, read(),
             guardWithWriteBase(earliestWriteBase(request.tabId, callBase, base), guard), true)

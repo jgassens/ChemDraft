@@ -35,6 +35,19 @@ export function requestWriteWithSignsDecided(live: ChemDraftDocument | undefined
   return attachSignOpeningNotices(decided.document === after ? adoptDerivedDocument(after, { ...after }) : decided.document, notices);
 }
 
+/**
+ * The host's final re-check of a request write (`RequestHistory.checkFinal`). The host hands it the draft as the patch made
+ * it, before the write's signs were decided, and the final document carries their decisions (a loose sign recorded
+ * unresolved, a sign edit applied). The draft is compared as the write decides it, from the document it lands on, and the
+ * objects that decision adds join the scope, as `verifyNormalizedWrite` does: a loose sign is no refusal.
+ */
+export function checkFinalWithSignsDecided(before: ChemDraftDocument, draft: ChemDraftDocument, final: ChemDraftDocument,
+  scope: ReadonlySet<string>): Set<string> {
+  const decided = withWriteSignsDecided(before, draft, insertedObjectIds(before, draft)).document;
+  const granted = decided === draft ? scope : new Set([...scope, ...insertedObjectIds(draft, decided)]);
+  return assertNormalizedWriteScope(before, decided, final, granted);
+}
+
 export interface RequestHistoryPort {
   run<T>(apply: () => T): Promise<T>;
   revision?(): object | undefined;
@@ -55,7 +68,7 @@ export function createRequestHistory(document: RequestDocument, port: RequestHis
   };
   return {
     check,
-    checkFinal: assertNormalizedWriteScope,
+    checkFinal: checkFinalWithSignsDecided,
     run: apply => port.run(apply),
     verify: verifyDesktopRequestWrite,
     carriedStoredChemistry: carriesFlatDrawing,

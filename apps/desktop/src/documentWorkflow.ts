@@ -12106,30 +12106,20 @@ export function withIncomingSignsDecided(document: ChemDraftDocument, incomingId
 }
 
 /**
- * OWNER DECISION PENDING (1.2.7): what a plugin or assistant write makes of an atom it inserts together with an explicit
- * sign on that atom, in the same write. `true`, the 1.2.7 contract: the incoming atom's own fields win (its
- * `formalCharge`, `markCharge`, `markRadicals`), and a sign beyond them is reported as the opening rule reports it
- * (SIGNS-EXCEED-SHARE, RADICALS-EXCEED-SHARE), in the write's result and the warnings list; a plugin that wants a charged
- * atom sets the atom's fields itself. `false`, the behaviour before 1.2.7: an incoming atom that saves no share of a kind
- * takes that share from the explicit signs inserted on it in the same write, so a neutral atom with an explicit + becomes
- * +1. This constant is the one switch (`withWriteSignsDecided`).
- */
-export const INCOMING_ATOM_FIELDS_WIN_OVER_EXCESS_SIGNS = true;
-
-/**
- * A plugin or assistant write's signs, decided once: the signs it inserts get their one decision against its own atoms
- * (`withIncomingSignsDecided`, under `INCOMING_ATOM_FIELDS_WIN_OVER_EXCESS_SIGNS`), and the signs it adds, removes or
- * moves on atoms already drawn are a sign edit of those atoms (`applyOwnedSignEdit`, from `before`). `insertedIds` are the
- * objects the write's own insertions made (a replacement that reuses an id counts): their atoms keep their own fields.
- * `warnings` are what the opening rule reported, for the write's result and the warnings list.
+ * A plugin or assistant write's signs, decided once. An atom the write inserts rises by the explicit signs anchored to it in
+ * the same write beyond what the atom was sent with (`withSameWriteSignsCounted`): a neutral atom sent with an explicit +
+ * becomes +1, an atom sent with +1 (`markCharge` 1) and its own + stays +1, and a loose sign (no atom anchor) charges
+ * nothing. The signs it inserts then get their one decision against the write's own atoms (`withIncomingSignsDecided`), and
+ * the signs it adds, removes or moves on atoms already drawn are a sign edit of those atoms (`applyOwnedSignEdit`, from
+ * `before`). Paste, duplicate and opening a file never come through here: there the saved number is the truth.
+ * `insertedIds` are the objects the write's own insertions made (a replacement that reuses an id counts). `warnings` are what
+ * the opening rule reported, for the warnings list and the status line.
  */
 export function withWriteSignsDecided(
-  before: ChemDraftDocument, after: ChemDraftDocument, insertedIds: Iterable<string>,
-  incomingFieldsWin: boolean = INCOMING_ATOM_FIELDS_WIN_OVER_EXCESS_SIGNS
+  before: ChemDraftDocument, after: ChemDraftDocument, insertedIds: Iterable<string>
 ): { document: ChemDraftDocument; warnings: SignOpeningReportWarning[] } {
   const inserted = new Set(insertedIds);
-  const counted = incomingFieldsWin ? after : withSameWriteSignsCounted(after, inserted);
-  const decided = withIncomingSignsDecided(counted, inserted);
+  const decided = withIncomingSignsDecided(withSameWriteSignsCounted(after, inserted), inserted);
   // The inserted molecules are not atoms already drawn, even where a replacement reuses an id.
   const drawn = inserted.size === 0 ? before : adoptDerivedDocument(before, { ...before, pages: before.pages.map(page =>
     page.objects.some(object => inserted.has(object.id) && object.type === "molecule")
@@ -12138,8 +12128,8 @@ export function withWriteSignsDecided(
 }
 
 /**
- * The behaviour before 1.2.7 (`INCOMING_ATOM_FIELDS_WIN_OVER_EXCESS_SIGNS` false): each atom of an inserted molecule that
- * saves no share of a kind, and no flag for it, takes that share from the explicit signs inserted on it in the same write.
+ * Each atom of an inserted molecule that saves no share of a kind, and no flag for it, takes that share from the explicit
+ * signs inserted on it in the same write (an atom that already saves the share keeps it: no double count).
  */
 function withSameWriteSignsCounted(document: ChemDraftDocument, inserted: ReadonlySet<string>): ChemDraftDocument {
   if (!inserted.size) return document;

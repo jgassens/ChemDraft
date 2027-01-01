@@ -1158,22 +1158,9 @@ describe("plugin direct writes through mounted desktop normalization", () => {
     });
     await act(async () => { await expect(invoke()).resolves.toMatchObject({ applied: true }); });
     const after = port.read("initial")!;
-    // 1.2.7 contract (`INCOMING_ATOM_FIELDS_WIN_OVER_EXCESS_SIGNS`, an owner decision still pending): an atom inserted in
-    // the same write as its explicit + keeps its own fields, so the neutral incoming atom stays neutral and the + is
-    // reported as beyond its saved share (SIGNS-EXCEED-SHARE). Before the redesign commit normalization made it +1. A
-    // plugin that wants a charged insert sets the atom's fields itself. A sign added to an atom already drawn (selected,
-    // or inserted by an earlier write) is a sign edit of that atom and charges it.
-    const inserted = after.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject;
-    if (mode === "batch insertion") {
-      expect(inserted.atoms.map(atom => [atom.formalCharge, atom.markCharge ?? 0])).toEqual([[0, 0], [0, 0]]);
-      expect(after.pages[0]!.objects.find(object => object.id === mark.id))
-        .toMatchObject({ atomAssociation: "explicit", anchor: { kind: "atom", objectId: molecule.id, atomId: molecule.atoms[0]!.id } });
-      expect(container.querySelector("[data-status-message]")?.textContent).toMatch(/its signs show more charge than it saves; the saved charge is kept/);
-    } else {
-      expect(inserted).toMatchObject({
-        atoms: [expect.objectContaining({ formalCharge: 1, markCharge: 1 }), expect.objectContaining({ formalCharge: 0 })]
-      });
-    }
+    expect(after.pages[0]!.objects.find(object => object.id === molecule.id)).toMatchObject({
+      atoms: [expect.objectContaining({ formalCharge: 1, markCharge: 1 }), expect.objectContaining({ formalCharge: 0 })]
+    });
     await act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.undo" } })); });
     if (mode !== "earlier insertion") expect(port.read("initial")).toEqual(before);
     else expect(port.read("initial")!.pages[0]!.objects).toEqual([molecule]);

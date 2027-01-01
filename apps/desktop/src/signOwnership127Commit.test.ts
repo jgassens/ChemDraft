@@ -40,7 +40,7 @@ import { verifyNormalizedAssistantWrite } from "./assistant/normalizedWrite";
 import { signOpeningNoticesOf } from "./assistant/signOpeningNotices";
 import { testContext } from "./assistant/tools/testContext";
 import { applyAssistantWrite } from "./assistant/writeBuilder";
-import { applyPageFitDecision, planDocumentPageFit } from "./pageEnlargement";
+import { planRequestPageFit } from "./pageEnlargement";
 
 const NOW = "2027-01-01T00:00:00.000Z";
 
@@ -89,6 +89,8 @@ const FREE_PLUS = "A charge or radical sign belongs to no atom: no atom is near 
 // A write's bare sign is decided against the write's own atoms only, so a bare + beside an atom already drawn gets the
 // same line as a free one (its wording, "no atom is near it", is a known limit: an atom the write did not bring is near).
 const BARE_PLUS = FREE_PLUS;
+// A loose sign inserted by a write: no atom of the write saves a share it could show.
+const LOOSE_IN_WRITE = "A charge or radical sign belongs to no atom: no atom near it saves a charge or radical it could show. It stays where it is and changes no atom's charge.";
 
 /** The page around `a`: `w` with its +, `u` with its -, and the free + `f` (plus `extra`), as opening leaves it. */
 function drawing(own: DocumentObject[], extra: DocumentObject[] = []) {
@@ -394,9 +396,10 @@ function requestWrite(patches: DocumentPatch[], scope: readonly string[], expect
   return async before => {
     try {
       const verified = await verifyNormalizedWrite(inspection(), before, applyPatch(before, { op: "batch", patches }), new Set(scope), expected);
-      const plan = planDocumentPageFit(before, verified);
+      // The host's plan and apply (`planRequestPageFit`), as `approvedFit?.apply()` hands the write its candidate.
+      const plan = planRequestPageFit(before, verified);
       expect(plan.growth.length).toBeGreaterThan(0);
-      const fitted = applyPageFitDecision(plan, true);
+      const fitted = plan.apply();
       expect(fitted.pages[0]!.layout).not.toEqual(before.pages[0]!.layout);
       const next = requestWriteWithSignsDecided(before, fitted);
       return { next, policy: PLUGIN_WRITE, label: "Request write", lines: signOpeningNoticesOf(next).map(warning => warning.message) };
@@ -427,15 +430,23 @@ describe("writes that verify chemistry", () => {
       new Map([...declaredSmiles(kind), ["far", "C"]])), { a: afterChargeTool[kind], copy: neutral, lines: [] });
   });
 
-  it.each(STARTS)("G8: request write enlarges the page and inserts an N with an excess +: reported once, the N neutral, %s", async kind => {
-    // Case 11a through a request: the atom and its explicit + in one write. The incoming atom's own fields win; the +
-    // beyond its saved share is reported, once, although verification and the desktop's write step both decide it.
-    const incoming = molecule("k", [atom("k-n", { x: 2400, y: 300 })]);
+  it.each(STARTS)("G8: request write enlarges the page and inserts an N sent with +1 and its own +: it stays +1, nothing reported, %s", async kind => {
+    // An incoming atom that saves its share keeps it: the + it is sent with is not counted again.
+    const incoming = molecule("k", [atom("k-n", { x: 2400, y: 300 }, { formalCharge: 1, markCharge: 1 })]);
     const after = await runCell(kind, requestWrite([
       { op: "addObject", pageId: "p", object: incoming },
       { op: "addObject", pageId: "p", object: sign("k-plus", { x: 2400, y: 285 }, 1, on("k", "k-n")) }
-    ], ["k", "k-plus"], new Map([["k", "N"]])), { a: startChemistry[kind], copy: neutral, lines: [EXCESS_N] });
+    ], ["k", "k-plus"], new Map([["k", "[NH4+]"]])), { a: startChemistry[kind], copy: positive(), lines: [] });
     expect(marksOf(after).find(mark => mark.id === "k-plus")).toMatchObject({ anchor: on("k", "k-n"), atomAssociation: "explicit" });
+  });
+
+  it.each(STARTS)("G8: request write enlarges the page and inserts an N with a loose +: the N stays neutral, reported once, %s", async kind => {
+    const incoming = molecule("k", [atom("k-n", { x: 2400, y: 300 })]);
+    const after = await runCell(kind, requestWrite([
+      { op: "addObject", pageId: "p", object: incoming },
+      { op: "addObject", pageId: "p", object: sign("k-loose", { x: 2400, y: 285 }, 1) }
+    ], ["k", "k-loose"], new Map([["k", "N"]])), { a: startChemistry[kind], copy: neutral, lines: [LOOSE_IN_WRITE] });
+    expect(marksOf(after).find(mark => mark.id === "k-loose")).toMatchObject({ atomAssociation: "unresolved" });
   });
 });
 
@@ -551,30 +562,151 @@ describe("the structure editor's radicals", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Case 11a through an ordinary plugin write: a neutral atom and its explicit + in one insert, under both settings of the
-// plugin-insert rule (`INCOMING_ATOM_FIELDS_WIN_OVER_EXCESS_SIGNS`).
+// The plugin-insert rule (a plugin or assistant write only; paste, Duplicate and opening a file never take it): an atom the
+// write inserts with no saved share of a kind takes that share from the explicit signs anchored to it in the same write, so a
+// neutral atom and its + in one write make +1; an atom sent with its share and its own sign stays as it was sent (no double
+// count); a loose sign charges nothing and is reported. A sign a later write adds to an atom already drawn is a sign edit of
+// that atom. The same three paths carry a minus and a radical dot.
 
-describe("a plugin inserts an atom and its explicit + in one write", () => {
-  const insertBoth: DocumentPatch = { op: "batch", patches: [
-    { op: "addObject", pageId: "p", object: molecule("k", [atom("k-n", { x: 300, y: 500 })]) },
-    { op: "addObject", pageId: "p", object: sign("k-plus", { x: 300, y: 485 }, 1, on("k", "k-n")) }
-  ] };
-  const write = (incomingFieldsWin: boolean): Operation => before => {
-    const applied = applyPluginDocumentPatch(before, ProposedDocumentPatchSchema.parse({ reason: "Insert", patch: insertBoth }));
-    const decided = workflow.withWriteSignsDecided(before, applied.document, applied.insertedObjectIds, incomingFieldsWin);
-    return { next: decided.document, policy: PLUGIN_WRITE, label: "Plugin write", lines: decided.warnings.map(warning => warning.message) };
-  };
+type SignKind = "plus" | "minus" | "dot";
+const SIGN_KINDS: readonly SignKind[] = ["plus", "minus", "dot"];
+const SIGN_CASES: Record<SignKind, {
+  element: string; sent: Partial<MoleculeAtom>; risen: Chemistry;
+  make: (id: string, at: { x: number; y: number }, anchor?: ElectronMarkObject["anchor"]) => ElectronMarkObject;
+}> = {
+  plus: { element: "N", sent: { formalCharge: 1, markCharge: 1 }, risen: positive(), make: (id, at, anchor) => sign(id, at, 1, anchor) },
+  minus: { element: "N", sent: { formalCharge: -1, markCharge: -1 }, risen: { charge: -1, markCharge: -1, radicals: 0 },
+    make: (id, at, anchor) => sign(id, at, -1, anchor) },
+  dot: { element: "C", sent: { markRadicals: 1 }, risen: { ...neutral, radicals: 1 }, make: (id, at, anchor) => sign(id, at, undefined, anchor) }
+};
+const INSERT_AT = { x: 300, y: 500 };
 
-  it("the shipped setting is that the incoming atom's own fields win", () => {
-    expect(workflow.INCOMING_ATOM_FIELDS_WIN_OVER_EXCESS_SIGNS).toBe(true);
+/** A plugin write of `patches` as one batch: the write's own decisions (`withWriteSignsDecided`), committed as a plugin write. */
+const pluginPatches = (patches: DocumentPatch[]): Operation => before => {
+  const applied = applyPluginDocumentPatch(before, ProposedDocumentPatchSchema.parse({ reason: "Write", patch: { op: "batch", patches } }));
+  const decided = workflow.withWriteSignsDecided(before, applied.document, applied.insertedObjectIds);
+  return { next: decided.document, policy: PLUGIN_WRITE, label: "Plugin write", lines: decided.warnings.map(warning => warning.message) };
+};
+/** Inserts molecule `k` (its atom sent with `sent`) and `signs` made for it, in one write. */
+function insertWithSigns(kind: SignKind, options: { sent?: boolean; signs: ("anchored" | "loose")[] }): Operation {
+  const { element, sent, make } = SIGN_CASES[kind];
+  return pluginPatches([
+    { op: "addObject", pageId: "p", object: molecule("k", [atom("k-a", INSERT_AT, { element, ...(options.sent ? sent : {}) })]) },
+    ...options.signs.map((how, index) => ({ op: "addObject" as const, pageId: "p",
+      object: make(`k-sign${index}`, { x: INSERT_AT.x + 15 * index, y: INSERT_AT.y - 15 }, how === "anchored" ? on("k", "k-a") : undefined) }))
+  ]);
+}
+
+describe("a plugin inserts an atom and its signs in one write", () => {
+  it.each(SIGN_KINDS)("an anchored %s on a neutral atom: the atom rises by it, nothing reported", async kind => {
+    const after = await runCell("plain", insertWithSigns(kind, { signs: ["anchored"] }), { a: neutral, copy: SIGN_CASES[kind].risen, lines: [] });
+    expect(marksOf(after).find(mark => mark.id === "k-sign0")).toMatchObject({ anchor: on("k", "k-a"), atomAssociation: "explicit" });
   });
 
-  it.each(STARTS)("incoming fields win: the N stays neutral and the + is reported, %s", async kind => {
-    await runCell(kind, write(true), { a: startChemistry[kind], copy: neutral, lines: [EXCESS_N] });
+  it.each(SIGN_KINDS)("an atom sent with its share and its own %s stays as sent: no double count", async kind => {
+    await runCell("plain", insertWithSigns(kind, { sent: true, signs: ["anchored"] }), { a: neutral, copy: SIGN_CASES[kind].risen, lines: [] });
   });
 
-  it.each(STARTS)("the old behaviour (switched off): the N takes +1 from its +, nothing reported, %s", async kind => {
-    await runCell(kind, write(false), { a: startChemistry[kind], copy: positive(), lines: [] });
+  it.each(SIGN_KINDS)("a loose %s charges nothing and is reported", async kind => {
+    const after = await runCell("plain", insertWithSigns(kind, { signs: ["loose"] }), { a: neutral, copy: neutral, lines: [LOOSE_IN_WRITE] });
+    expect(marksOf(after).find(mark => mark.id === "k-sign0")).toMatchObject({ atomAssociation: "unresolved" });
+  });
+
+  it.each(SIGN_KINDS)("an atom sent with its share, its own %s and a loose one stays as sent; the loose one is reported", async kind => {
+    await runCell("plain", insertWithSigns(kind, { sent: true, signs: ["anchored", "loose"] }), { a: neutral, copy: SIGN_CASES[kind].risen, lines: [LOOSE_IN_WRITE] });
+  });
+
+  it("two anchored + on a neutral atom: it rises by both", async () => {
+    await runCell("plain", insertWithSigns("plus", { signs: ["anchored", "anchored"] }),
+      { a: neutral, copy: { charge: 2, markCharge: 2, radicals: 0 }, lines: [] });
+  });
+
+  it("an atom sent with +1 and two anchored +: it stays +1 and the second + is reported as beyond its share", async () => {
+    await runCell("plain", insertWithSigns("plus", { sent: true, signs: ["anchored", "anchored"] }), { a: neutral, copy: positive(), lines: [EXCESS_N] });
+  });
+});
+
+describe("a later plugin write adds a sign to an atom already drawn", () => {
+  const added = (kind: SignKind, how: "anchored" | "loose") => pluginPatches([{ op: "addObject", pageId: "p",
+    object: SIGN_CASES[kind].make("written", { x: A.x - 15, y: A.y }, how === "anchored" ? on("m", "a") : undefined) }]);
+  const risenFrom = (kind: SignKind): Chemistry => kind === "dot" ? { ...neutral, radicals: 1 } : SIGN_CASES[kind].risen;
+
+  it.each(SIGN_KINDS)("an anchored %s on a neutral atom: the atom rises by it, nothing reported", async kind => {
+    await runCell("plain", added(kind, "anchored"), { a: risenFrom(kind), lines: [] });
+  });
+
+  it.each(SIGN_KINDS)("a loose %s charges nothing and is reported", async kind => {
+    const after = await runCell("plain", added(kind, "loose"), { a: neutral, lines: [BARE_PLUS] });
+    expect(marksOf(after).find(mark => mark.id === "written")).toMatchObject({ atomAssociation: "unresolved" });
+  });
+
+  it.each(SIGN_KINDS)("an atom drawn with its share and its own %s, and one more %s written later: one more, no double count", async kind => {
+    const { element, sent, make, risen } = SIGN_CASES[kind];
+    const drawn = drawing([molecule("m", [atom("a", A, { element, ...sent })]), make("s1", { x: A.x, y: A.y - 15 }, on("m", "a"))]).installed;
+    expect(chemistryOf(firstAtomOf(drawn, "m")!)).toEqual(risen);
+    const twice: Chemistry = { charge: risen.charge * 2, markCharge: risen.markCharge * 2, radicals: risen.radicals * 2 };
+    await runOn(drawn, added(kind, "anchored"), { a: twice, lines: [] });
+  });
+});
+
+describe("paste, cut then paste and Duplicate never take the plugin-insert rule", () => {
+  // N saving +1 with its own + and a second anchored +: the saved +1 is the truth, whatever way the atom comes in.
+  const excess = () => drawing([molecule("m", [atom("a", A, { formalCharge: 1, markCharge: 1 })]),
+    sign("s1", { x: A.x, y: A.y - 15 }, 1, on("m", "a")), sign("s2", { x: A.x + 15, y: A.y }, 1, on("m", "a"))]);
+  const SECOND_EXCESS = "N1: its signs show more charge than it saves; the saved charge is kept.";
+  const selected = () => ["m", "s1", "s2"];
+
+  it("the drawing is +1 with two + on it, and the second is reported at opening", () => {
+    const opened = excess();
+    expect(opened.signLines).toEqual([FREE_PLUS, SECOND_EXCESS]);
+    expect(chemistryOf(firstAtomOf(opened.installed, "m")!)).toEqual(positive());
+  });
+
+  it("paste keeps the saved +1", async () => {
+    const source = excess().installed;
+    const paste: Operation = before => {
+      const payload = workflow.createSelectionClipboardPayload(select(source, selected()))!;
+      const pasted = workflow.pasteSelectionClipboardPayload(before, payload, { x: 300, y: 500 });
+      const decided = workflow.withIncomingSignsDecided(pasted, workflow.insertedObjectIds(before, pasted));
+      return { next: decided.document, policy: preserveChemistry("paste"), label: "Paste", lines: decided.warnings.map(warning => warning.message) };
+    };
+    await runOn(source, paste, { a: positive(), copy: positive(), lines: [SECOND_EXCESS] });
+  });
+
+  it("cut then paste keeps the saved +1", async () => {
+    const source = excess().installed;
+    const payload = workflow.createSelectionClipboardPayload(select(source, selected()))!;
+    const cut: Operation = document => {
+      const picked = select(document, selected());
+      const next = workflow.deleteSelectedDocumentObjects(picked);
+      return { next, policy: deleteCommitChemistry("cut", picked, next), label: "Cut" };
+    };
+    const afterCut = await runOn(source, cut, {});
+    const paste: Operation = document => {
+      const pasted = workflow.pasteSelectionClipboardPayload(document, payload, { x: A.x, y: A.y });
+      const decided = workflow.withIncomingSignsDecided(pasted, workflow.insertedObjectIds(document, pasted));
+      return { next: decided.document, policy: preserveChemistry("paste"), label: "Paste", lines: decided.warnings.map(warning => warning.message) };
+    };
+    await runOn(afterCut, paste, { copy: positive(), lines: [SECOND_EXCESS] });
+  });
+
+  it("Duplicate keeps the saved +1", async () => {
+    const source = excess().installed;
+    const duplicate: Operation = before => {
+      const notices: { message: string }[] = [];
+      const next = workflow.duplicateSelectedDocumentObjects(select(before, selected()), undefined, [], notices as never);
+      return { next, policy: preserveChemistry("duplicate"), label: "Duplicate", lines: notices.map(notice => notice.message) };
+    };
+    await runOn(source, duplicate, { a: positive(), copy: positive(), lines: [SECOND_EXCESS] });
+  });
+
+  it("the same atom and its + through a plugin write rise, where paste of them stays neutral", async () => {
+    const source = start("excessPlus");
+    const payload = workflow.createSelectionClipboardPayload(select(source, ownSelection(source)))!;
+    const pasted = workflow.pasteSelectionClipboardPayload(createEmptyDocument({ pageId: "p", now: NOW }), payload, { x: 300, y: 500 });
+    const pastedAtom = moleculesOf(workflow.withIncomingSignsDecided(pasted, workflow.insertedObjectIds(createEmptyDocument({ pageId: "p", now: NOW }), pasted)).document)[0]!.atoms[0]!;
+    expect(chemistryOf(pastedAtom)).toEqual(neutral);
+    await runCell("plain", insertWithSigns("plus", { signs: ["anchored"] }), { a: neutral, copy: positive() });
   });
 });
 

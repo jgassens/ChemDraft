@@ -1771,25 +1771,28 @@ only objects selected when that command started plus its accepted insertions. Fl
 it does not open the proposal review tray/window. Assistant writes join one transaction per request.
 
 **Charge and radical signs (ChemDraft 1.2.7).** An atom's `formalCharge`, `markCharge` and `markRadicals`
-are its saved chemistry; an `electron-mark` of kind `charge` or `radical-dot` is a sign drawn for it.
-The host never rebuilds an atom's charge from the signs on the page. What counts depends on when the
-atom and its sign arrive:
+are its saved chemistry; an `electron-mark` of kind `charge` (a `+` or `-`) or `radical-dot` is a sign
+drawn for it. For a plugin or assistant write, an atom's charge, or its unpaired electrons, rises by the
+signs anchored to it (an explicit `{ kind: "atom" }` anchor) beyond what the atom was sent with:
 
-- *An atom and its sign inserted in the same write:* the incoming atom's own fields win. Give the atom
-  the charge and unpaired electrons you mean (`formalCharge: 1, markCharge: 1` for a drawn +), and draw
-  only as many signs as those fields cover. A neutral atom inserted with an explicit `+` stays neutral;
-  the `+` counts nothing and is reported ("its signs show more charge than it saves; the saved charge is
-  kept") in the warnings list and, for an assistant tool, in the tool's `warnings`. (This replaces the
-  behaviour before 1.2.7, where such an atom became +1. The host keeps that rule behind one switch while
-  the owner decides.)
-- *A sign added later to an atom already drawn* (selected when your command started, or inserted by an
-  earlier write) with an explicit `{ kind: "atom" }` anchor is a sign edit of that atom, as the canvas
-  charge tool is: a `+` adds +1, first covering a saved charge no sign showed. The host applies it once,
-  from the document your write started on. A bare sign (a point anchor) owns nothing by distance: it
-  is recorded unresolved and changes no atom.
-- A write whose atoms' signs and saved charge disagree, and that the rule above did not produce, is
-  refused with the atom named. A request or assistant write that changes a molecule's charge must
-  declare its expected structure, as for any other chemistry change.
+- An atom inserted with no saved share takes it from the signs anchored to it in the same write, so a
+  neutral atom inserted with an anchored `+` is +1, with an anchored `-` is -1, and with an anchored
+  radical dot has one unpaired electron.
+- An atom inserted with its saved share (`formalCharge: 1, markCharge: 1` for a drawn `+`) and its own
+  anchored sign keeps that share: the sign is not counted again. A sign beyond the saved share counts
+  nothing, and the user is told ("its signs show more charge than it saves; the saved charge is kept").
+- A sign written later for an atom already drawn (selected when your command started, or inserted by an
+  earlier write) with an atom anchor is a sign edit of that atom, as the canvas charge tool is: it adds
+  one more `+`, `-` or dot, and the host applies it once.
+- A loose sign (a point anchor, or no atom) charges nothing. It stays where it is and the user is told
+  ("A charge or radical sign belongs to no atom ..."), including when the same write enlarges the page.
+  A direct write (`documents.applyPatch`) says it on the status line; a request write
+  (`documents.applyRequestPatch`) or an assistant write lists it in the window's warnings list.
+
+Paste, duplicate and opening a file never take this rule: there the atom's saved number is the truth.
+A request write is checked against the graph as you authored it, so send an atom with its saved share
+and a sign already covering it; a request or assistant write that changes a molecule's charge must
+declare its expected structure, as for any other chemistry change.
 
 **Records of atoms and bonds.** Atom and bond ids are local to their molecule. A molecule keeps
 records beside its parts under their ids: a colour, a font size or any other per-part style, a query,
