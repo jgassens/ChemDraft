@@ -2017,8 +2017,15 @@ interface LitNativeHover {
   press?: NativeMoleculeDeleteTarget;
 }
 
-/** What a new text box's edit remembers of its placement: the text it was inserted with, whether the file was unsaved before it, and the redo entries the placement cleared. */
-interface TextEditPlacement { text: string; dirty: boolean; future: ChemDraftDocument[] }
+/** What a new text box's edit remembers of its placement: the text it was inserted with, whether the file was unsaved before it,
+ *  the redo entries the placement cleared, the document identity it was placed in, and what marks its point in
+ *  the history (`base`, the entry the placement recorded, the document it was committed from; `oldest`, the oldest entry then,
+ *  to tell a point the history limit dropped from one that cannot be found). Ids are reused, so the box is never found by id
+ *  in entries from before the placement. */
+interface TextEditPlacement {
+  text: string; dirty: boolean; future: ChemDraftDocument[]; documentIdentity: number;
+  base?: ChemDraftDocument; oldest?: ChemDraftDocument;
+}
 
 export function MainWindow({
   listenForAppHandoff,
@@ -8411,10 +8418,15 @@ export function MainWindow({
     const redoBeforePlacement = documentHistoryRef.current.future;
     const nextDocument = insertNativeTextObject(currentDocument, point, "Text", textStyleDefaults);
     const inserted = getSelectedTextObject(nextDocument);
-    commitDocumentChange(nextDocument);
+    const committed = commitDocumentChange(nextDocument);
     if (inserted) {
       textPlacementsAwaitingAutoConversionRef.current.set(inserted.id, { point, style: textStyleDefaults });
-      textEditSessionsRef.current.set(inserted.id, { typed: false, placed: { text: inserted.text, dirty: dirtyBeforePlacement, future: redoBeforePlacement } });
+      // The entry the commit just recorded is the last of the past: every entry after it is the box's or later.
+      const recorded = committed ? documentHistoryRef.current.past : [];
+      textEditSessionsRef.current.set(inserted.id, { typed: false, placed: {
+        text: inserted.text, dirty: dirtyBeforePlacement, future: redoBeforePlacement,
+        documentIdentity: documentIdentityRef.current, base: recorded.at(-1), oldest: recorded[0]
+      } });
     }
     restoreToolAfterTextPlacement();
     setActiveEditorObjectId(undefined);
@@ -9683,6 +9695,8 @@ export function MainWindow({
     if (box?.type !== "text" || box.arrowAttachment) return false;
     const untouched = session.placed !== undefined && !session.typed && box.text === session.placed.text;
     if (!untouched && box.text.trim() !== "") return false;
+    // A box of the same id in a document that replaced this one (another tab, an opened file) is not this box.
+    if (session.placed && session.placed.documentIdentity !== documentIdentityRef.current) return false;
     const removed = removeDocumentObjectKeepingGroup(current, objectId);
     if (removed === current) return false;
     const policy = deleteCommitChemistry("delete", current, removed);
@@ -9691,12 +9705,20 @@ export function MainWindow({
     const own = snapshot?.objectId === objectId ? snapshot : undefined;
     textEditHistorySnapshotRef.current = own ? undefined : snapshot;
     const placed = session.placed;
-    let done = placed !== undefined;
+    let done = false as boolean;
     if (placed) {
       let otherChangeStays = false;
       installDocumentHistory((history) => {
-        const entries: ChemDraftDocument[] = [];
-        for (const entry of [...history.past, history.present]) {
+        // Only the entries recorded after the placement are rewritten; the entries up to and including its point stay as
+        // they are. A point the history limit dropped leaves only later entries. A point that cannot be found otherwise
+        // changes nothing here: the box then goes as one more undo step, which is harmless.
+        const at = placed.base ? history.past.lastIndexOf(placed.base) : -1;
+        const first = at >= 0 ? at + 1
+          : placed.base && placed.oldest && !history.past.includes(placed.oldest) ? 0 : -1;
+        if (first < 0) return history;
+        done = true;
+        const entries: ChemDraftDocument[] = history.past.slice(0, first);
+        for (const entry of [...history.past.slice(first), history.present]) {
           if (!findDocumentObject(entry, objectId)) {
             entries.push(entry);
             continue;
@@ -9711,11 +9733,12 @@ export function MainWindow({
         return { past: entries.slice(0, -1), present: entries[entries.length - 1]!, future: otherChangeStays ? [] : placed.future };
       });
       // Nothing of the box is left, so the file is as unsaved as it was before it (a saved file's own rule runs after).
-      if (!otherChangeStays) {
+      if (done && !otherChangeStays) {
         fileStateRef.current = { ...fileStateRef.current, dirty: placed.dirty };
         setFileState(fileStateRef.current);
       }
-    } else {
+    }
+    if (!done) {
       const start = own?.documentIdentity === documentIdentityRef.current ? own.document : undefined;
       done = start
         ? commitDocumentHistoryFrom(start, removed, "Delete Text", undefined, policy)

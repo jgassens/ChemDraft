@@ -10,6 +10,9 @@
 //   4. The box stays while its edit goes on: a style chosen in a palette (the window blurs, it does not end the edit)
 //      leaves it open to type in, in that style.
 //   5. Only the box whose edit just ended is touched: other empty text objects, and a reaction condition text, stay.
+//      The box is found in the history only from its own placement on: ids are reused, so an older box of the same id that was
+//      deleted keeps its Undo entries (it comes back with its text, also from inside a group, also when another change was
+//      recorded while the new box was open).
 //   6. A lone element symbol still becomes an atom; Escape keeps typed text as text.
 // Real pointer, key and input events through the mounted main window (sessionDrivers), on every platform.
 import { act } from "react";
@@ -579,4 +582,116 @@ describe.each(SESSION_PLATFORMS)("Escape during an input method composition (%s)
         expect(texts(host)).toEqual([]);
       } finally { await host.dispose(); }
     });
+});
+
+/** A click with the Select tool on a box's painted text, then Delete: the box (or its group) goes as one Undo entry. */
+async function selectAndDelete(host: SessionHost, box: TextObject) {
+  await host.command("tool.select");
+  host.separatePresses();
+  const glyph = host.container.querySelector(`[data-page-svg-object-visual="${box.id}"] text`);
+  if (!glyph) throw new Error("Expected the painted text.");
+  const point = { x: box.x + 8, y: box.y + box.height / 2 };
+  await host.pointer(glyph, "pointerdown", point, MOUSE);
+  await host.pointerToOwner("pointerup", point, MOUSE);
+  await host.flushFrames();
+  await host.key("Delete");
+  await host.flushFrames();
+}
+
+describe.each(SESSION_PLATFORMS)("a new box that reuses the id of a deleted one leaves the deleted one's Undo entries alone (%s)", platform => {
+  const LANDSCAPE = "page.setOrientation.landscape";
+
+  it("Hello typed, deleted, then a new untouched box of the same id: Undo brings Hello back with its text", async () => {
+    const host = await mountSessionHost({ document: createPhase4Document("Reused id"), platform });
+    try {
+      await clickPlace(host);
+      await type(host, "Hello");
+      await clickAway(host);
+      const hello = onlyText(host);
+      expect(hello.text).toBe("Hello");
+      await selectAndDelete(host, hello);
+      expect(texts(host)).toEqual([]);
+      await host.historyStacks({ past: 2, future: 0 });
+
+      await clickPlace(host);
+      // The new box takes the id the deleted one had: the history holds that id in older entries.
+      expect(onlyText(host).id).toBe(hello.id);
+      await clickAway(host);
+      expect(texts(host)).toEqual([]);
+
+      await host.command("edit.undo");
+      expect(onlyText(host)).toMatchObject({ id: hello.id, text: "Hello" });
+      await host.command("edit.undo");
+      expect(texts(host)).toEqual([]);
+      expect(host.canUndo()).toBe(false);
+      await host.command("edit.redo");
+      expect(onlyText(host)).toMatchObject({ id: hello.id, text: "Hello" });
+      await host.command("edit.redo");
+      expect(texts(host)).toEqual([]);
+      expect(host.canRedo()).toBe(false);
+      await host.historyStacks({ past: 2, future: 0 });
+    } finally { await host.dispose(); }
+  });
+
+  it("the older box was inside a group: Undo brings the group back with both boxes", async () => {
+    const boxes = withTexts({ at: { x: 200, y: 300 }, text: "Note" }, { at: { x: 200, y: 500 }, text: "Other" });
+    const [note, other] = textsIn(boxes);
+    const initial = groupSelectedDocumentObjects(selectDocumentObjects(boxes, boxes.pages[0].id, [note!.id, other!.id]));
+    const host = await mountSessionHost({ document: initial, platform });
+    try {
+      await selectAndDelete(host, note!);
+      expect(host.document().pages[0].objects).toEqual([]);
+      await host.historyStacks({ past: 1, future: 0 });
+
+      await clickPlace(host);
+      expect([note!.id, other!.id]).toContain(onlyText(host).id);
+      await clickAway(host);
+      expect(host.document().pages[0].objects).toEqual([]);
+      await host.historyStacks({ past: 1, future: 0 });
+
+      await host.command("edit.undo");
+      expect(host.document().pages[0].objects).toEqual(initial.pages[0].objects);
+      expect(textsIn(host.document()).map(box => box.text).sort()).toEqual(["Note", "Other"]);
+      expect(host.canUndo()).toBe(false);
+      await host.command("edit.redo");
+      expect(host.document().pages[0].objects).toEqual([]);
+      expect(host.canRedo()).toBe(false);
+    } finally { await host.dispose(); }
+  });
+
+  it("another change was recorded while the new box was open: it keeps its step, and Hello still comes back", async () => {
+    const host = await mountSessionHost({ document: createPhase4Document("Reused id"), platform });
+    try {
+      await clickPlace(host);
+      await type(host, "Hello");
+      await clickAway(host);
+      const hello = onlyText(host);
+      await selectAndDelete(host, hello);
+      const portrait = host.document().pages[0].layout;
+
+      await clickPlace(host);
+      expect(onlyText(host).id).toBe(hello.id);
+      await host.command(LANDSCAPE);
+      await clickAway(host);
+      expect(texts(host)).toEqual([]);
+      const landscape = host.document().pages[0].layout;
+      expect(landscape).not.toEqual(portrait);
+
+      const { past } = await host.historyStacks({ past: 3, future: 0 });
+      expect(past.map(textsIn).map(boxes => boxes.map(box => box.text))).toEqual([[], ["Hello"], []]);
+      await host.command("edit.undo");
+      expect(texts(host)).toEqual([]);
+      expect(host.document().pages[0].layout).toEqual(portrait);
+      await host.command("edit.undo");
+      expect(onlyText(host)).toMatchObject({ id: hello.id, text: "Hello" });
+      await host.command("edit.undo");
+      expect(texts(host)).toEqual([]);
+      expect(host.canUndo()).toBe(false);
+      await host.command("edit.redo");
+      await host.command("edit.redo");
+      await host.command("edit.redo");
+      expect(texts(host)).toEqual([]);
+      expect(host.document().pages[0].layout).toEqual(landscape);
+    } finally { await host.dispose(); }
+  });
 });

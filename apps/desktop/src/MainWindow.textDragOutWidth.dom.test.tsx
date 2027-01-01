@@ -601,6 +601,22 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
     } finally { await host.dispose(); }
   });
 
+  it("Escape in a box the user typed in keeps the box as the press placed it, and later moves do not reshape it", async () => {
+    const host = await mount();
+    try {
+      await host.command("tool.text");
+      host.separatePresses();
+      await host.pointer(host.page(), "pointerdown", at, MOUSE);
+      // Typing with the press still held ends the drag-out where it stands: the press's own box.
+      await type(host, "Note");
+      await closeEditor(host);
+      expect(onlyText(host).text).toBe("Note");
+      expect(host.captures.owner(MOUSE)).toBeUndefined();
+      expectPlacedBox(host);
+      await expectEnded(host, onlyText(host));
+    } finally { await host.dispose(); }
+  });
+
   it("a move with no button down missed the release: the drag-out ends at its last frame", async () => {
     const host = await mount();
     try {
