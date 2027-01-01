@@ -3816,3 +3816,36 @@ Paste `CCO`, `C[C@H](O)CC` and `CC(Cl)=C=CC` with a wedge on the allene's methyl
   not change the parts. In the color chooser, Escape puts the old color back only while the mouse
   button is still down. A group of only a molecule and text leaves the controls with nothing to
   change.
+
+## Plugin web access (macOS, Windows and Linux, 1.2.7)
+
+Use a debug build, a test plugin that declares `network.fetch` and a `webAccess` service (id `main`, origin
+`https://api.example.org`), and a practice server on this computer. Point the service at the server with
+`CHEMDRAFT_PLUGIN_WEB_PRACTICE=<plugin id>/main=http://127.0.0.1:<port>` (see
+`docs/architecture/plugin-web-access.md`). The server answers `/login` with a JSON object holding a token
+field, and has a slow path that waits many seconds.
+
+- Install the plugin. The review names the host beside Network access. Open Plugin Manager: no row yet for
+  the service. Open the app and the plugin: no question appears on start or on opening the plugin.
+- Run a command that sends a request. The question appears once, after your click. Choose Close: the request
+  is refused and nothing reaches the server. Run it again: the question returns.
+- Choose Allow: the request goes through and the server sees it. Run it again and with two requests at once:
+  no second question.
+- Sign in through `/login` with the save-sign-in option. The plugin never shows the token. A later request
+  reaches the server with it in the Authorization header.
+- Quit and start the app again. Run the command: no new question, and the request still carries the sign-in.
+- Start the slow request. In Plugin Manager choose Revoke on the row: the request stops, the row goes, and the
+  sign-in is gone (the next request has no Authorization header). The next request asks again.
+- Allow again, sign in again, then run sign out: the next request has no Authorization header.
+- Allow and sign in once more, then uninstall the plugin: its row and sign-in are gone. Install it again: it
+  asks again and is not signed in.
+- Run a command that opens a page on a host listed in `pages`: it opens in the default browser. A host that is
+  not listed is refused.
+- Add a text file, a picture and a PDF to the plugin's prompt, and run a command that reads each: the
+  plugin receives their contents. A file that was not added is refused.
+
+Repeat on Windows and Linux: every step. The password store needs the most care: after the sign-in, check that
+the entry exists in Windows Credential Manager, or in the Linux keyring, under the service name
+`org.chemdraft.desktop.plugin-web.dev`, and that it is gone after Revoke, sign out and uninstall. On Linux,
+also run once with no keyring running: the sign-in then lasts only until quit, and the plugin is told so.
+Check that the page opens in the default browser on each system.
