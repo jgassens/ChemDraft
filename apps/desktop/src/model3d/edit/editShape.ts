@@ -14,7 +14,7 @@ import {
 import { axisProblem, transRing, transRings } from "./editInput";
 import { at, bondThroughRing, onOnePoint, type EditGraph, type Vec3 } from "./geometry";
 import { editTimer, settleAndKeep, usableShape, type EditTimes, type GrowNote } from "./growCarbon";
-import { doubleBondRuns, ledgerChange, runRow, sides } from "./ledger";
+import { doubleBondRuns, ledgerChange, noCenterRows, runRow, sides } from "./ledger";
 import { graphPieces, piecesOf } from "./pieces";
 import { handedRuns } from "./setBondOrderGroups";
 import { hydrogensApart, squaredRuns, type OrderStart } from "./setBondOrderShape";
@@ -136,7 +136,8 @@ export async function editedShape(run: TimedEdit, input: ShapeEdit): Promise<Edi
   const was = sides(before.graph, opening);
   // A ring the opening holds trans (an earlier edit made it) is no fault of a new shape.
   const transBefore = transRings(before.graph, opening);
-  const ended = new Set(input.ended(after.graph));
+  // A row of an atom that surely is no center in the drawing after is not compared either.
+  const ended = new Set([...input.ended(after.graph), ...noCenterRows(changed, after.graph, reading.centers, before.graph.elements)]);
   // A double bond left between its sides, by an engine that failed, has none to keep; what the drawing states of it
   // the strict check holds, and a longer run has one only where its ends give it one.
   const unread = doubleBondRuns(before.graph).filter(atoms => was.get(row(atoms)) === "unreadable");

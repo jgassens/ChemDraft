@@ -257,9 +257,9 @@ async function engineSession(
   }
 }
 
-/** Compare in the opening graph, with the chosen hydrogen slots filled by their replacements. */
-export function stereoChange(before: EngineMolecule, opening: Float64Array, mapped: Float64Array): string | undefined {
-  return ledgerChange(sides(before.graph, opening), sides(before.graph, mapped));
+/** Compare in the opening graph, with the chosen hydrogen slots filled by their replacements; `ended`: the rows not compared (`noCenterRows` of the drawing after). */
+export function stereoChange(before: EngineMolecule, opening: Float64Array, mapped: Float64Array, ended?: ReadonlySet<string>): string | undefined {
+  return ledgerChange(sides(before.graph, opening), sides(before.graph, mapped), ended);
 }
 
 export const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);

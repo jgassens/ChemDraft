@@ -47,16 +47,20 @@ const OVERFULL: [string, string, number, number, number][] = [
   ["a carbonyl oxygen with three lines", "CC(=O)CCC", 2, 5, 2],
   ["a fluorine with two lines", "FCCCC", 0, 4, 0],
   ["an N+ with five lines", "C[N+](C)(C)CCC", 1, 6, 1],
-  ["an O- with two lines", "[O-]CCCC", 0, 4, 0]
+  ["an O- with two lines", "[O-]CCCC", 0, 4, 0],
+  // Seven lines: RDKit reads neither P nor S with them, so the stand-in is an atom it puts no limit on.
+  ["a sulfone's S with a seventh line", "CS(=O)(=O)CCC", 1, 5, 1]
 ];
 
 describe("the stereo reading of a drawing with an overfull atom", () => {
   it.each(OVERFULL)("reads %s: check, centers, double bonds and differs", (_name, smiles, a, b, full) => {
     const molecule = joined(smiles, a, b);
     expect([...overfullAtoms(molecule).keys()]).toEqual([idOf(molecule, full)]);
-    // RDKit refuses each of these as it stands, so each is stood in for: P for an odd number of lines, S for an even one.
+    // RDKit refuses each of these as it stands, so each is stood in for: P for an odd number of lines, S for an even one, iron (no hydrogen count) for more than six.
     const lines = overfullAtoms(molecule).get(idOf(molecule, full))!;
-    expect(withReadableValences(rdkit, molecule).atoms[full]).toMatchObject({ element: lines % 2 ? "P" : "S", formalCharge: 0, hydrogenCount: 0, isotope: 1000 });
+    const standIn = withReadableValences(rdkit, molecule).atoms[full]!;
+    expect(standIn).toMatchObject({ element: lines > 6 ? "Fe" : lines % 2 ? "P" : "S", formalCharge: 0, isotope: 1000 });
+    expect(standIn.hydrogenCount).toBe(lines > 6 ? undefined : 0);
     const stereo = drawingStereo(rdkit, molecule);
     expect(stereo.centers.size).toBe(0);
     expect(stereo.doubles.size).toBe(0);

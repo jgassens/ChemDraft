@@ -1,3 +1,4 @@
+import type { MoleculeObject } from "@chemdraft/chem-core";
 import {
   amideBonds, at, cross, dot, norm, orderOf, protectedAxis, ringThrough, sub, unit, withoutDativeToZinc, type EditGraph
 } from "./geometry";
@@ -160,6 +161,32 @@ export function rowsEndedAt(before: EditGraph, after: EditGraph, x: number, draw
     if (!still.has(String([c, n]))) for (const q of before.neighbors[n]!) if (q !== c) ended.add(`amide ${name(c)}-${name(n)} at ${name(q)}`);
   }
   return ended;
+}
+
+/**
+ * The rows of `center` that no edit may ask about, judged on the drawing after it (`molecule`, with `graph`, its model's
+ * graph, whose added hydrogens come after the drawn atoms): those of an atom that surely is no center. The drawing states
+ * nothing of it (it is not in `stated`), and it has (a) two or more ordinary hydrogens the engine added (a drawn H, D or T
+ * is no such one), or (b) two drawn neighbors that are single atoms of one kind: the same element, charge, isotope, radicals,
+ * bond order and hydrogens, none of them a label, and no heavy neighbor but this atom (CF2, C(CH3)2). Nothing wider: two
+ * groups that merely look alike (the classes of `setBondOrderGroups`) leave a pseudo-center. `elements` names the rows.
+ */
+export function noCenterRows(molecule: MoleculeObject, graph: EditGraph, stated: ReadonlySet<string>, elements: readonly string[] = graph.elements): ReadonlySet<string> {
+  const n = molecule.atoms.length;
+  const hydrogens = (i: number) => graph.neighbors[i]!.filter(j => graph.elements[j] === "H");
+  /** What a single-atom neighbor `j` of `i` is, or undefined where it is no single atom. */
+  const kind = (i: number, j: number) => {
+    const atom = molecule.atoms[j];
+    if (!atom || atom.labelLiteral || atom.labelAsGroup || atom.schemeAbbreviation || hydrogens(j).length !== graph.neighbors[j]!.length - 1) return undefined;
+    return JSON.stringify([atom.element, atom.formalCharge ?? 0, atom.isotope, atom.markRadicals ?? 0, orderOf(graph, i, j),
+      hydrogens(j).filter(h => h !== i).map(h => h < n ? molecule.atoms[h]!.isotope : undefined).sort()]);
+  };
+  return new Set(molecule.atoms.flatMap((atom, i) => {
+    const near = graph.neighbors[i]!;
+    if (near.length < 3 || stated.has(atom.id)) return [];
+    const kinds = near.filter(j => j < n).map(j => kind(i, j)).filter(each => each !== undefined);
+    return near.filter(j => j >= n).length >= 2 || new Set(kinds).size < kinds.length ? [`center ${elements[i]}${i + 1}`] : [];
+  }));
 }
 
 /** Why a side of `before` is not kept in `after`, or undefined; `ended` rows are not compared. */

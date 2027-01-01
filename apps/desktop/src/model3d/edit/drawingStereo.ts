@@ -77,4 +77,19 @@ export function drawingChange(before: DrawingStereo, after: DrawingStereo,
   return undefined;
 }
 
+/**
+ * What a drop's drawing no longer states, for its note: `centersEnded`, the centers stated before (`before`, the reading of the drawing
+ * then) that the final drawing (`after`) does not state, and `sidesEnded`, the double bonds whose side was stated and can't be E or Z now
+ * (two equal groups). Not named here: a center whose own mark went (`marked`, by atom: the note names that mark), and the sides in
+ * `except` (opened, turned cis, or cis in a new small ring: they have words of their own).
+ */
+export function statedEnded(before: DrawingStereo, after: DrawingStereo, marked: ReadonlySet<string>, except: ReadonlySet<string>):
+  { centersEnded: string[]; sidesEnded: string[] } {
+  const possible = after.possibleDoubles?.() ?? after.doubles;
+  return {
+    centersEnded: [...before.centers].filter(id => !after.centers.has(id) && !marked.has(id)),
+    sidesEnded: [...before.doubles].filter(id => !except.has(id) && !after.doubles.has(id) && !possible.has(id))
+  };
+}
+
 export const NEW_SIDE_UNSEEN = "the new double bond's side would not show in the drawing";
