@@ -182,7 +182,7 @@ into core — e.g. `import type { ChemDraftDocument, DocumentPatch } from "@chem
 ```
 
 `apiVersion` in your manifest declares the SDK contract you target (`PluginApiVersion`, currently
-`0.1.33`). An installed plugin whose `apiVersion` or handshake this ChemDraft cannot accept is not
+`0.1.34`). An installed plugin whose `apiVersion` or handshake this ChemDraft cannot accept is not
 loaded and registers nothing; Plugin Manager lists it with the reason and an Uninstall button. API 0.1.21 adds plugin chemistry properties and plugin assistant tools (#310).
 API 0.1.22 adds optional name-to-structure `source`, `matchedName` and `matchedCas` provenance for the offline name dictionary (#318).
 API 0.1.23 adds native wavy single bonds (#327).
@@ -234,6 +234,8 @@ API 0.1.33 adds a second list in the overlay's text box, `prompt.secondSelect` i
 below), the `xhigh` and `max` effort levels in `tools.run`, and `models` in an installed program's `tools.status`.
 It also adds limited assistant sessions, exact-distance `move_objects`, and whole-molecule `rotate_objects`.
 Plugins using any of them should declare `^0.1.33`.
+API 0.1.34 adds web access: `webAccess` in the manifest, `context.web` and `overlays.readAttachment` (see
+[Web access](#web-access-0134)). Plugins using it should declare `^0.1.34`.
 API 0.1.20 adds optional `tableStyle.autoColumnMinEm`, the minimum auto column width in em. API 0.1.19 bounds panel reports: strings, collection sizes, aggregate work and UTF-8 JSON
 size are validated before a report is forwarded to the renderer (see [Panel report limits](#panel-report-limits)).
 API 0.1.17 adds optional `MoleculeBond.stereo: "either"` for an E/Z-unspecified double bond.
@@ -255,7 +257,7 @@ API 0.1.7 adds host-owned `context.chemistry.structureToName`; plugins that use 
 use it should declare `^0.1.6`. API 0.1.5 added command-scoped `context.images.requestImage`, 0.1.4 added
 `context.documents.applyPatch`, and 0.1.3 added the host-owned `context.dialogs.promptText`
 capability. API 0.1.9 adds `context.assistant` for request-scoped tools and MCP sessions.
-Existing `^0.1.0` through `^0.1.32` packages remain compatible, each on a host at or above the version
+Existing `^0.1.0` through `^0.1.33` packages remain compatible, each on a host at or above the version
 it declares.
 
 | API version | Additive capability | Permission |
@@ -268,6 +270,8 @@ it declares.
 | 0.1.33 | `effort: "xhigh"` and `"max"` in `tools.run`, beside `"low"`, `"medium"` and `"high"` | `assistant.run` and `native.execute`, as `tools.run` |
 | 0.1.33 | `models` in an installed program's `tools.status` | `assistant.run` and `native.execute`, as `tools.status` |
 | 0.1.33 | Limited assistant sessions, exact-distance moves and whole-molecule rotations | Existing assistant permissions |
+| 0.1.34 | `webAccess` in the manifest; `context.web`: `status`, `request`, `poll`, `cancel`, `signOut` and `openPage`, for the services and pages the manifest names (see [Web access](#web-access-0134)). A plugin declaring an older API has no `web` | `network.fetch` (which needs `webAccess`), checked on every call; the user is asked once per service |
+| 0.1.34 | `overlays.readAttachment`: a file the user added to the plugin's own prompt, returned as `tools.run` would hand it to a program | `network.fetch`, with `ui.canvas`, `assistant.run` and `native.execute` as attachments need already |
 | 0.1.31 | Hydrogen bonds (order 'hydrogen', left out of plugin molfiles and kept on rewrite), bondStyle 'dashed-single' (display only) and display.dativeArrow (kept on rewrite) | No new permission |
 | 0.1.30 | bondStyle 'dashed-second-line' (a double bond with one dashed line, display only) | No new permission |
 | 0.1.29 | App handoff with warnings and success status, host identity, atom IDs, connection points, handoff graphs and graph input to `embed3d`. Companion pipelines support bounded retries, parameters, named inputs, candidate batches, workspaces, JSON output selection and the relative `filed` path. Plugins may declare setup and share assistant tools. | `apps.handoff` and `native.execute` for handoff and the setup chooser, `plugin.storage` for setup settings, `selection.read` and `chemistry.compute` for handoff chemistry, `document.write` for connection point writes, `assistant.tools.share` for shared tools |
@@ -1072,6 +1076,164 @@ Pass a model's `id` as `model` in `tools.run`. The efforts are `low`, `medium`, 
 the last two require 0.1.33. A plugin declaring 0.1.32 or older receives no `models` field and is refused
 `secondSelect`, `xhigh` and `max`, as ChemDraft 1.2.6 refuses them; the refusal now names the API they need
 (`Effort "max" requires plugin API 0.1.33.`).
+
+## Web access (0.1.34)
+
+A plugin can send requests to web services it names in its manifest, after the user allowed them, and open
+pages in the user's browser. Declare `apiVersion: "^0.1.34"`, the permission `network.fetch` and `webAccess`; each
+needs the other, and a manifest declaring an earlier API may not carry `webAccess`. A plugin declaring 0.1.33 or
+older keeps what it had: no `context.web`, and no `overlays.readAttachment`. ChemDraft installs a package declaring
+`network.fetch` only with `webAccess`, refuses one without it before installing anything, and names the hosts beside the
+permission in the install review.
+
+```ts
+export const labManifest = parsePluginManifest({
+  id: "org.example.lab",
+  name: "Lab",
+  version: "0.1.0",
+  apiVersion: "^0.1.34",
+  entry: "src/index.ts",
+  permissions: ["network.fetch"],
+  webAccess: {
+    services: [{ id: "main", label: "Example service", origin: "https://api.example.org" }],
+    pages: ["pay.example.org"]
+  },
+  contributes: { commands: [{ id: "plugin.lab.ask", title: "Ask" }] }
+});
+```
+
+- `services` lists one to four services. `id` is lowercase letters, digits and hyphens, 1 to 32 characters, and
+  unique. `label` is plain text of 1 to 60 characters with no control characters; the user sees it in the permission
+  question and in Plugin Manager. `origin` is `https://` and a lowercase ASCII host name, nothing else: no port, path,
+  query, fragment, user name or trailing slash, no IP address, no single-label name or trailing dot, a last label that
+  begins with a letter, no name ending in `.localhost`, `.local`, `.internal` or `.home.arpa`, at most 253 characters,
+  and different for each service.
+- `pages` lists up to eight exact host names under the same rules, without a scheme or a wildcard. It is empty by
+  default. `openPage` opens only pages on these hosts. A service's own host is not opened unless `pages` lists it too, so
+  a plugin that opens pages on its service's host lists that host in `pages` as well.
+
+Check `context.web` before using it, including in a worker. It is absent in the web build, on hosts without web access,
+and for plugins without `network.fetch` or declaring an earlier API. Every call checks the permission again. A plugin
+names a service by its `id`; it never sees an address, a saved sign-in or a header, and cannot reach a host its manifest
+does not name.
+
+```ts
+const web = context.web;
+if (!web) return; // older host, or no permission
+const { requestId } = await web.request({ serviceId: "main", method: "POST", path: "/v1/ask", body: { question }, useSignIn: true });
+let cursor = 0;
+for (;;) {
+  const poll = await web.poll({ requestId, cursor, waitMs: 1_000 });
+  show(poll.text);
+  cursor = poll.nextCursor;
+  if (poll.status.state !== "running") return report(poll.status);
+}
+```
+
+### Calls
+
+| Call | Does |
+| --- | --- |
+| `status({ serviceId })` | `{ allowed, signedIn }`. Never asks the user and never uses the network. |
+| `request(request)` | Starts a request and answers `{ requestId }`. The first `request` or `openPage` for a service asks the user. |
+| `poll({ requestId, cursor, waitMs? })` | The reply text since `cursor`, the `nextCursor` and a `status`. `waitMs` is 0 to 1,000. |
+| `cancel({ requestId })` | Stops a request. |
+| `signOut({ serviceId, usedBy? })` | Deletes the service's saved sign-in: `{ deleted }`. With `usedBy`, only if the sign-in is still the one that request sent, so a late "signed out" answer cannot delete a newer sign-in. |
+| `openPage({ url })` | Opens the page in the user's browser, only on a host the manifest's `pages` lists (list a service's own host there too if the plugin opens pages on it). The first one for a service asks the user, and pages count as the first service's. |
+
+A request has `serviceId`, `method` (`GET`, `POST`, `PUT` or `DELETE`) and `path`, and optionally:
+
+- `path` starts with one `/` and is printable ASCII without spaces, 1 to 1,024 characters: `/v1/things?x=1`. It holds no `#`
+  or `\`, does not start with `//`, and has no `.` or `..` segment, also when percent-encoded.
+- `body`, any JSON value, sent as `application/json`; at most 8 MiB encoded, and not with `GET`.
+- `useSignIn`, to send the saved sign-in as `Authorization: Bearer`. It is refused with `signedOut` when there is none.
+- `saveSignIn: { field }`, to save a sign-in the service gives (see below); not together with `useSignIn`. `field` is a
+  letter and up to 63 letters, digits or `_`.
+- `timeoutMs`, for the whole request: 1,000 to 1,800,000, default 30,000.
+- `maxReplyBytes`: 1 to 8,388,608, default 65,536. Every received byte counts, across the whole reply; over it the
+  connection is dropped and the status is `failed` with `replyTooLarge`.
+
+Nothing is retried by ChemDraft. Any HTTP status is an answer, and redirects are never followed: a 3xx arrives as
+`finished` with its `httpStatus`, and the plugin decides.
+
+**Reading the reply.** `poll.text` is UTF-8 text, in order; join it. `cursor` is a byte offset at a character boundary,
+exactly the `nextCursor` of the last poll, or 0; anything else is `invalidArgs`. A chunk that ends inside a character
+waits for the rest, and invalid UTF-8 is `failed` with `badReply`. The text stays readable until you have polled past
+its end, or 60 seconds after the request ended, or the plugin is unregistered; then the id is unknown.
+
+**Status** (`poll.status`): `running`, with `httpStatus` once the headers arrived; `finished` with `httpStatus` and
+sometimes `signInSaved`; `stopped` with reason `cancelled`, `timeout`, `appExit`, `pluginUnregistered` or `notAllowed`
+(the user took the permission back); `failed` with a `code` and a `message` fit to show.
+
+| `failed` code | Meaning |
+| --- | --- |
+| `unreachable` | ChemDraft could not connect. |
+| `timedOut` | The request took longer than `timeoutMs`. |
+| `insecure` | The connection was not secure. |
+| `replyTooLarge` | The reply went over `maxReplyBytes`. |
+| `badReply` | The reply was not usable text, or did not hold what `saveSignIn` asked for. |
+
+**Saving a sign-in.** With `saveSignIn: { field }` the reply is held back until it is complete (`maxReplyBytes` is at most
+65,536 here). For a 2xx reply that is a JSON object whose top-level `field` is a usable secret, ChemDraft saves the value
+as this service's sign-in in the computer's password store, removes the field, and gives you the rest as JSON with
+`signInSaved` (`stored`, or `untilQuit` when the password store refused and ChemDraft keeps it in memory until quit).
+A 2xx reply without a usable `field` is `failed` with `badReply` and nothing is saved; any other status passes through
+with the field removed if it was there. The plugin never receives the value. A sign-in belongs to this plugin and this
+service's origin; an update that changes the origin does not get it, and it is sent only to the origin it came from.
+With `useSignIn`, a reply of any status that contains the sign-in's text, as it is, as JSON writes it, or with every `/` written `\/`, is `failed` with
+`badReply`. The reply still arrives piece by piece, except that its last few characters wait for the next piece when they
+could be the beginning of the sign-in; no part of the sign-in is ever delivered.
+
+**Refusals.** Each call can reject with an Error. Its `message` is a single sentence fit to show; use `code` to decide.
+
+| Code | Meaning |
+| --- | --- |
+| `notAllowed` | The user has not allowed this plugin to use the service, or took it back. |
+| `signedOut` | `useSignIn` was set and there is no saved sign-in. |
+| `busy` | At most four requests run, two wait for the user's answer, and sixteen exist (running, or ended and not yet read to their end), per plugin. Reading a reply to its end makes room. |
+| `invalidArgs` | Check the request against the rules above. |
+| `unknownRequest` | ChemDraft no longer has that request. |
+| `cancelled` | The command ended or was stopped. |
+| `notReady` | Web access is not available now. |
+| `passwordStore` | The computer's password store could not be used. `signOut` also answers it when the store cannot be reached and the sign-in was not kept in memory only, since an earlier copy may still be there; the sign-in is forgotten for this run either way. |
+
+**Lifetime.** A request belongs to the plugin and the window it started in, and any later command of the plugin, such
+as a Stop command, may poll or cancel it. It ends when it finishes or fails, when it is cancelled, when the plugin is
+unregistered or its window goes, or at quit. As with `tools.run`, a request goes on after the command that started it
+returns, but the command's end or Stop while `request` is still waiting for the id (or for the user's answer) rejects
+it with `cancelled` and starts nothing; ChemDraft stops a request whose id the plugin never received. Stop on the
+request's own command, or the command's cancel signal, cancels a request it had started; so does the abort signal of an
+assistant tool for the requests its handler already has, while a tool that ends normally leaves them running. In a worker, await **every** web call before returning: open calls reject with
+`cancelled` when the command ends, as do later calls through the same context, so use the next command's own context to
+poll or cancel a request you started earlier.
+
+**Asking the user.** The first `request` or `openPage` for a service asks the user, once per plugin and service, in
+ChemDraft's permission window; calls that arrive together share the question. For the plugin's first service it also names the hosts in `pages`, which
+the plugin may open in the browser once that service is allowed. The user can take the permission back in
+Plugin Manager, which stops the plugin's running requests to that service with `notAllowed` and deletes its saved sign-in.
+Uninstalling the plugin removes its permissions and sign-ins, and an update that changes a service's origin asks again.
+`status`, `poll`, `cancel` and `signOut` never ask.
+
+### Reading an attachment
+
+`context.overlays.readAttachment({ attachmentId })` returns a file the user added to the plugin's own prompt (see [Files
+in an overlay request](#files-in-an-overlay-request-0132)), for an id from this command's own `input.attachments`. It needs
+`network.fetch` and the permissions the attachments already need, and returns what `tools.run` would hand to a program:
+
+```ts
+type Attachment =
+  | { kind: "image"; name: string; mediaType: "image/png" | "image/jpeg" | "image/webp" | "image/gif"; base64: string }
+  | { kind: "pdf"; name: string; base64: string }
+  | { kind: "text"; name: string; text: string };
+```
+
+It has the sizes and refusals of `tools.run`: a file refused there is refused here with the same sentence and
+`code: "invalidArgs"`, and so is an id from another plugin or request. Treat names and contents as untrusted text. The
+file stays in memory in ChemDraft; sending it to a service is your plugin's choice, and the user is told so when
+asked to allow the service.
+
+**Older hosts.** A ChemDraft before 1.2.7 does not load a plugin declaring `^0.1.34`; Plugin Manager says which API it
+needs. A plugin that needs web access declares `^0.1.34` and needs ChemDraft 1.2.7 or later.
 
 ## Host-owned image acquisition
 
@@ -2150,9 +2312,9 @@ predictor, for instance, must first stand up its nested OpenChemLib worker). Two
 
 Installed worker responses carry a restrictive CSP: code, nested workers, WASM, and reference data
 may load from the package's own origin, but arbitrary external `fetch`, XHR, WebSocket, and remote
-module loads are blocked. `network.fetch` remains a declared future capability; it does not grant an
-ambient browser network primitive. External access must eventually travel through a permission-gated
-host broker rather than bypassing the command context.
+module loads are blocked. `network.fetch` does not grant an ambient browser network primitive: with
+`webAccess` it makes `context.web` available (see [Web access](#web-access-0134)), a permission-gated host broker
+that reaches only the services the manifest names.
 
 Nested module workers are supported on both macOS and Windows to depth 1: on Windows, a plugin
 worker can start a nested module worker, but a worker started from inside that nested worker

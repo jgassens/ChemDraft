@@ -806,6 +806,7 @@ describe("usePluginRuntime installed catalog readiness", () => {
         const cancelTools = vi.spyOn(runtime.externalTools, "cancelAllForPlugin");
         const clearToolConsent = vi.spyOn(runtime.externalTools, "consentClearPlugin").mockResolvedValue();
         const clearHandoffConsents = vi.spyOn(runtime.appHandoffConsents!, "clearPlugin").mockResolvedValue();
+        const clearWebAccess = vi.spyOn(runtime.web!, "disallow").mockResolvedValue();
         const forgetSetup = vi.spyOn(runtime.host, "forgetPluginSetup");
 
         await act(async () =>
@@ -826,6 +827,7 @@ describe("usePluginRuntime installed catalog readiness", () => {
         // Permissions are kept per plugin id, so they go with the record; the bundled plugin asks again.
         expect(clearToolConsent).toHaveBeenCalledExactlyOnceWith(massFragmentPluginId);
         expect(clearHandoffConsents).toHaveBeenCalledExactlyOnceWith(massFragmentPluginId);
+        expect(clearWebAccess).toHaveBeenCalledExactlyOnceWith(massFragmentPluginId);
         // Its setup receipt and settings stay.
         expect(forgetSetup).not.toHaveBeenCalled();
         expect([...loadDisabledPluginIds()].sort()).toEqual([...disabledBefore].sort());
@@ -916,7 +918,9 @@ describe("usePluginRuntime installed catalog readiness", () => {
       // The consent stores are native (Tauri); jsdom has none. Everything else uninstall does runs.
       const clearHandoffConsents = vi.spyOn(view!.runtime.appHandoffConsents!, "clearPlugin").mockResolvedValue();
       vi.spyOn(view!.runtime.externalTools, "consentClearPlugin").mockResolvedValue();
+      const clearWebAccess = vi.spyOn(view!.runtime.web!, "disallow").mockResolvedValue();
       await act(async () => uninstallButton()!.click());
+      expect(clearWebAccess).toHaveBeenCalledWith(failedId);
       expect(clearHandoffConsents).toHaveBeenCalledWith(failedId);
       expect(row()).toBeNull();
       expect(await loadInstalledPluginRecords(fs)).toEqual([]);
