@@ -4,10 +4,10 @@
  * nothing here is asked further. Which complexes there are is `model3d/zinc.ts`'s to say, of the drawing after an edit
  * (`zincEditProblem`): no second rule here.
  */
-import type { MoleculeObject } from "@chemdraft/chem-core";
+import { isMetalSymbol, type MoleculeObject } from "@chemdraft/chem-core";
 import { nativeAtomValenceForCharge, nativeBondOrderResolution, nativeElementFromAtomLabel } from "@chemdraft/layout-engine";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
-import { hasZinc, zincComplexIssue, zincDativeBonds } from "../zinc";
+import { hasZinc, MODELED_METALS, zincComplexIssue, zincDativeBonds } from "../zinc";
 import { add, at, cross, dist, dot, editGraph, norm, sub, unit, type EditGraph, type Vec3 } from "./geometry";
 
 /**
@@ -70,9 +70,11 @@ const fours = (list: readonly number[]) => list.flatMap((a, i) => list.slice(i +
  * edit) had, or undefined: a partner out of its range, another atom come as near as a partner, or four partners turned
  * over. What was out of range before the edit may stay so, and no more; a partner the edit brings (or a zinc it makes)
  * has its range alone, and a zinc whose partners changed has no handedness to keep. The first `drawnCount` atoms are
- * those of `before`. A donor's own four groups are in the ledger, as every atom's are.
+ * those of `before`. A donor's own four groups are in the ledger, as every atom's are. `unjudged`: atoms not asked about being
+ * near a zinc (no partner of one): a piece an erase has not settled yet, whose new hydrogen stands where the bond went.
  */
-export function zincChange(graph: EditGraph, shape: ArrayLike<number>, before: ArrayLike<number>, drawnCount: number, old: EditGraph): string | undefined {
+export function zincChange(graph: EditGraph, shape: ArrayLike<number>, before: ArrayLike<number>, drawnCount: number, old: EditGraph,
+  unjudged?: ReadonlySet<number>): string | undefined {
   for (const zinc of graph.zincs ?? []) {
     const partners = graph.neighbors[zinc]!;
     const oldZinc = zinc < drawnCount && old.elements[zinc] === "Zn";
@@ -84,7 +86,7 @@ export function zincChange(graph: EditGraph, shape: ArrayLike<number>, before: A
       if (!(now >= Math.min(least, was) && now <= Math.max(most, was))) return ZINC_CHANGED;
     }
     for (const [i, element] of graph.elements.entries()) {
-      if (i === zinc || partners.includes(i)) continue;
+      if (i === zinc || partners.includes(i) || unjudged?.has(i)) continue;
       const beside = element === "H" || graph.neighbors[i]!.some(near => partners.includes(near));
       const least = beside ? BESIDE : Math.max(APART, zincBondRange("Zn", element)?.[1] ?? 0);
       const was = oldZinc && i < drawnCount ? dist(before, zinc, i) - SLACK : Infinity;
@@ -99,6 +101,44 @@ export function zincChange(graph: EditGraph, shape: ArrayLike<number>, before: A
     }
   }
   return undefined;
+}
+
+/** How near another atom a turned hydrogen may stand, and how many of the freest directions are tried. */
+const TURNED_ROOM = 1.5;
+const TURNED_TRIES = 6;
+
+/**
+ * An edit that kept a shape whose new hydrogen (of the atoms from `first` on) stands nearer than `BESIDE` to a zinc, as an
+ * erase's does where no settled frame came out right: that hydrogen turned about its own parent, at its own length, to the
+ * freest direction that is beside no zinc and no atom, if one is there and `fits` (the edit's other checks: sides, rings)
+ * accepts the shape; else it stays. Without that the next edit near it would be refused for the shape it is given.
+ */
+export function turnedFromZinc(graph: EditGraph, shape: Float64Array, first: number, fits: (shape: Float64Array) => boolean): Float64Array {
+  let out = shape;
+  const count = graph.elements.length;
+  for (const zinc of graph.zincs ?? []) {
+    for (let h = first; h < count; h++) {
+      if (graph.elements[h] !== "H" || dist(out, zinc, h) >= BESIDE) continue;
+      const parent = graph.neighbors[h]![0];
+      if (parent === undefined || parent === zinc) continue;
+      const length = dist(out, parent, h);
+      const room = (p: Vec3) => Math.min(...Array.from({ length: count }, (_, j) => j === parent || j === h ? Infinity : norm(sub(at(out, j), p))));
+      const tries = Array.from({ length: 128 }, (_, k): Vec3 => {
+        const y = 1 - 2 * (k + 0.5) / 128, r = Math.sqrt(1 - y * y), turn = k * Math.PI * (3 - Math.sqrt(5));
+        return add(at(out, parent), [r * Math.cos(turn), y, r * Math.sin(turn)], length);
+      }).map(place => ({ place, room: room(place) }))
+        .filter(({ place, room: free }) => free >= TURNED_ROOM && (graph.zincs ?? []).every(metal => norm(sub(at(out, metal), place)) >= BESIDE))
+        .sort((p, q) => q.room - p.room).slice(0, TURNED_TRIES);
+      for (const { place } of tries) {
+        const trial = out.slice();
+        trial.set(place, 3 * h);
+        if (!fits(trial)) continue;
+        out = trial;
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -127,24 +167,67 @@ export function zincEditProblem(before: MoleculeObject, after: MoleculeObject): 
 
 /** The donors of dative bonds to zinc with more of them than lone pairs, each with the reason. */
 function overgiven(molecule: MoleculeObject): { id: string; reason: string }[] {
-  const given = new Map<string, number>();
-  for (const { donorAtomId } of zincDativeBonds(molecule)) given.set(donorAtomId, (given.get(donorAtomId) ?? 0) + 1);
+  const given = dativeGiven(molecule);
   if (!given.size) return [];
-  const counts = drawnHydrogenCounts(molecule);
-  const resolution = nativeBondOrderResolution(molecule.atoms, molecule.bonds);
+  const pairs = lonePairsOf(molecule);
   return [...given].flatMap(([id, count]) => {
     const index = molecule.atoms.findIndex(atom => atom.id === id);
     const atom = molecule.atoms[index]!;
-    const element = nativeElementFromAtomLabel(atom.element);
-    if (element === "C") return [{ id, reason: NO_LONE_PAIR }];
-    const used = (resolution.bondOrderUsage.get(id) ?? 0) + (counts[index] ?? 0) + (atom.markRadicals ?? 0);
-    const pairs = element ? lonePairs(element, atom.formalCharge, used) : count;
+    if (nativeElementFromAtomLabel(atom.element) === "C") return [{ id, reason: NO_LONE_PAIR }];
+    const left = pairs(index) ?? count;
     const name = `${atom.element}${index + 1}`;
-    return count <= pairs ? [] : [{ id, reason: pairs ? `${name} has only ${pairs} lone pair${pairs === 1 ? "" : "s"} to give` : `${name} has no lone pair to give` }];
+    return count <= left ? [] : [{ id, reason: left ? `${name} has only ${left} lone pair${left === 1 ? "" : "s"} to give` : `${name} has no lone pair to give` }];
   });
 }
 
+/** How many dative bonds to zinc each donor gives, by its id. */
+const dativeGiven = (molecule: MoleculeObject): Map<string, number> => {
+  const given = new Map<string, number>();
+  for (const { donorAtomId } of zincDativeBonds(molecule)) given.set(donorAtomId, (given.get(donorAtomId) ?? 0) + 1);
+  return given;
+};
+
+/** The lone pairs of the drawn atom at an index, by the octet (`lonePairs`), bonds, hydrogens and unpaired electrons used; undefined for an element with no octet. */
+function lonePairsOf(molecule: MoleculeObject): (index: number) => number | undefined {
+  const counts = drawnHydrogenCounts(molecule);
+  const resolution = nativeBondOrderResolution(molecule.atoms, molecule.bonds);
+  return index => {
+    const atom = molecule.atoms[index]!;
+    const element = nativeElementFromAtomLabel(atom.element);
+    if (!element) return undefined;
+    return lonePairs(element, atom.formalCharge, (resolution.bondOrderUsage.get(atom.id) ?? 0) + (counts[index] ?? 0) + (atom.markRadicals ?? 0));
+  };
+}
+
+/**
+ * From the drawing alone: whether the atom would hold a zinc, or one more, with a dative bond when the Bond tool joins the
+ * two (a drop, not a click). It does when it is no metal and no carbon, the drawing gives it no hydrogen to give for an
+ * ordinary bond, and a lone pair is left after the dative bonds it gives already. An atom with a hydrogen (an OH, an NH) makes
+ * the ordinary bond and loses it. No charge is ever changed by either.
+ */
+export function holdsByDative(molecule: MoleculeObject, atomId: string): boolean {
+  const index = molecule.atoms.findIndex(atom => atom.id === atomId);
+  const atom = molecule.atoms[index];
+  const element = atom && nativeElementFromAtomLabel(atom.element);
+  if (!atom || !element || element === "C" || isMetalSymbol(atom.element) || drawnHydrogenCounts(molecule)[index]) return false;
+  return (dativeGiven(molecule).get(atomId) ?? 0) < (lonePairsOf(molecule)(index) ?? 0);
+}
+
+/**
+ * Whether a drop of `aId` on `bId` (or the reverse) makes a dative bond, for every place that decides it: by the Dative Bond
+ * tool (`tool`) always, by any other when one end is the zinc and the other `holdsByDative`.
+ */
+export function dativeDrop(molecule: MoleculeObject, aId: string, bId: string, tool = false): boolean {
+  if (tool) return true;
+  const [a, b] = [aId, bId].map(id => molecule.atoms.find(atom => atom.id === id));
+  if (!a || !b || MODELED_METALS.includes(a.element) === MODELED_METALS.includes(b.element)) return false;
+  return holdsByDative(molecule, MODELED_METALS.includes(a.element) ? bId : aId);
+}
+
 export const NO_LONE_PAIR = "carbon has no lone pair to give";
+/** What follows an atom's name where the Bond tool can't join it to a zinc: no hydrogen to give, and no lone pair (a carbon) or none left (`holdsByDative`). */
+export const NO_GIVE_SAID = "has no hydrogen or lone pair to give to the zinc";
+export const NO_PAIR_LEFT_SAID = "has no lone pair left for the zinc";
 
 /**
  * The lone pairs of an atom of `element` with `charge` and `used` bonds (lines, hydrogens and unpaired electrons), by the

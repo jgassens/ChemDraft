@@ -159,12 +159,13 @@ export function noZincReason(atom: string, symbol: string, reason: string): stri
 }
 
 /**
- * Said for a drop that can't make an ordinary bond between the zinc and `donor` (named `N4`), when the reason is that the
- * donor has no hydrogen to give: the other tool is told, which bonds it as it is. Another reason reads as any ring's.
+ * Said for a drop of the zinc and an atom that has no hydrogen to give and no lone pair (left) to give either, which the
+ * Dative Bond tool refuses as well: the reason is the sentence (`N12 has no lone pair left for the zinc.`). Another reason
+ * reads as any ring's.
  */
-export function bondRefusal(reason: string, donor: string): string | undefined {
-  if (!/\bhas no hydrogen to give( up)?\b/.test(reason)) return undefined;
-  return `Use the Dative Bond tool to join ${donor} to the zinc.`;
+export function bondRefusal(reason: string): string | undefined {
+  if (!/\bhas no (lone pair left for the zinc|hydrogen or lone pair to give to the zinc)$/.test(reason.replace(/[.\s]+$/, ""))) return undefined;
+  return `${reason.replace(/[.\s]+$/, "")}.`;
 }
 
 /** Said on a bond to the zinc that is ordinary, for the Bond tool: it neither raises it nor makes it dative. */
@@ -186,10 +187,10 @@ export function zincBondWords(reason: string | undefined, atom: string, symbol: 
 /**
  * Said for a drop on an atom of another model that can't join the two: `reason` as the functions word it, or a sentence of
  * its own about that model ("Its 3D model is out of date. ..."). `names`: the held atom's, and the other's ("C2 of the other
- * molecule"). The Bond tool over a zinc of the other is told of the other tool, as within one model.
+ * molecule"). An atom with nothing to give a zinc is told so, as within one model.
  */
-export function joinRefusal(reason: string, names: { atom: string; other: string }, donor?: string): string {
-  const told = donor === undefined ? undefined : bondRefusal(reason, donor);
+export function joinRefusal(reason: string, names: { atom: string; other: string }): string {
+  const told = bondRefusal(reason);
   if (told) return told;
   if (/^Its? /.test(reason)) return `Can't join to that molecule: ${reason[0]!.toLowerCase()}${reason.slice(1).replace(/[.\s]*$/, ".")}`;
   return editStatus("join", reason, names);
@@ -197,7 +198,7 @@ export function joinRefusal(reason: string, names: { atom: string; other: string
 
 /** Said once a drop joined two molecules: `atom` the held one's name, `other` the atom dropped on ("C2 of the other molecule"). */
 export const joinedWords = (atom: string, other: string) => `Joined ${atom} to ${other}.`;
-/** Said once a donor and a zinc of two molecules were joined by the Dative Bond tool. */
+/** Said once a donor and a zinc of two molecules were joined by a dative bond (the Dative Bond tool's, or the drop of an atom with no hydrogen to give). */
 export const joinedDativeWords = (donor: string) => `${donor} is bonded to the zinc now, by a dative bond.`;
 
 /** Said when a drop on a molecule with no 3D model to join could not make one: nothing was joined. */

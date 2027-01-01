@@ -19,14 +19,14 @@ import { buildModel3dRecordFromSession, MODEL3D_ENGINE } from "../record";
 import { model3dDrawingView } from "../view";
 import { MODELED_METALS } from "../zinc";
 import { noteOf } from "./dropNote";
-import { BOTH_BRACKETED, dropNoteWords, editStatus, HELD_BRACKETED, joinedWords, joinRefusal, NO_SHAPE_FOR_HELD, NO_SHAPE_FOR_OTHER } from "./editWords";
+import { BOTH_BRACKETED, dropNoteWords, editStatus, HELD_BRACKETED, joinedDativeWords, joinedWords, joinRefusal, NO_SHAPE_FOR_HELD, NO_SHAPE_FOR_OTHER } from "./editWords";
 import { engineMolecule, messageOf, workerHydrogens, type EditShape, type EditTools } from "./editEngine";
 import { openingEngine } from "./editInput";
 import { bracketsHold } from "./exchange";
 import { pastPage, typedLabel } from "./growCarbon";
 import { documentWithModelsJoined, joinModels, MODEL_OUT_OF_DATE, modelsJoinedProblem, type ModelSide, type OtherModel } from "./joinModels";
 import { newPartIds } from "./newPartIds";
-import { zincEditProblem } from "./zincEdit";
+import { dativeDrop, zincEditProblem } from "./zincEdit";
 
 /** What an out-of-date model keeps when a new shape takes its place: its look, and where it stood beside its drawing. */
 export interface KeptLook { settings: Model3dSettings; show: Model3dShow; offset: { x: number; y: number } }
@@ -98,8 +98,10 @@ export function flatJoinRefusal(held: ModelSide, flat: MoleculeObject, fromAtomI
   if (!merged || !other) return undefined;
   const [donor, metal] = from.element === "Zn" ? [other, fromAtomId] : [fromAtomId, other];
   const [id] = newPartIds(merged.molecule, "bond", 1);
+  // A dative bond by the Dative Bond tool, or where the donor has no hydrogen to give but a lone pair left (`dativeDrop`).
+  const byDative = dativeDrop(merged.molecule, donor, metal, dative);
   return zincEditProblem(merged.molecule, { ...merged.molecule, bonds: [...merged.molecule.bonds, { id: id!, fromAtomId: donor, toAtomId: metal, order: "single",
-    ...(dative ? { display: { bondStyle: "dashed", dativeArrow: true } } : {}) }] });
+    ...(byDative ? { display: { bondStyle: "dashed", dativeArrow: true } } : {}) }] });
 }
 
 export interface FlatModelInput {
@@ -328,7 +330,9 @@ export async function joinFlatOntoModel(input: FlatOntoModelInput): Promise<Flat
       const element = result.molecule.atoms[k]?.element;
       return element === undefined ? undefined : k < nh ? `${element}${k + 1}` : `${element}${k - nh + 1} of the other molecule`;
     };
-    const made = joinedWords(names.atom, names.other);
+    // The bond the join made, as it says itself: a dative one where the zinc met an atom with no hydrogen to give.
+    const made = result.declared.addedDative
+      ? joinedDativeWords(flat.atoms[fromIndex]!.element === "Zn" ? names.other : names.atom) : joinedWords(names.atom, names.other);
     const note = dropNoteWords(result.molecule, noteOf(result), { before: result.pair.molecule, name });
     return { status: "joined", stored, edited: [id, model.molecule.id], check, done: note ? `${made} ${note}` : made };
   } catch (error) {

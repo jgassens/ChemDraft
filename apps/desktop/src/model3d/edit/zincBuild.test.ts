@@ -10,7 +10,7 @@ import type { EditShape } from "./editEngine";
 import { dativeGrowthRefusal } from "./growCarbon";
 import { dativePlan, nextBondOrder } from "./setBondOrder";
 import { NO_GROUPS, HYDROGENS_FOLLOW, typedAtom } from "./typedAtom";
-import { NO_LONE_PAIR } from "./zincEdit";
+import { dativeDrop, NO_LONE_PAIR } from "./zincEdit";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -163,7 +163,7 @@ describe("a donor dropped on the zinc, or the zinc on it", () => {
     expect(shape.hydrogenParents[given[0]!]).toBe(3);
   });
 
-  it("names the Dative Bond tool for a donor without a hydrogen, and refuses a carbon", async () => {
+  it("lets any tool bond a donor without a hydrogen to the zinc, and says of a carbon that it has nothing to give", async () => {
     // 2-(Aminomethyl)pyridine on a zinc by its amine.
     const d = new ZincDrawing();
     const ring = d.ring(0, 0, 0, ["N", "C", "C", "C", "C", "C"]);
@@ -171,9 +171,13 @@ describe("a donor dropped on the zinc, or the zinc on it", () => {
     const zn = d.atom({ element: "Zn", x: 60, y: 22, formalCharge: 2 });
     d.bond(ring[1]!, c); d.bond(c, n); d.bond(n, zn, "single", ARROW);
     const { molecule, shape } = await modeled(d);
-    expect(ringPartnerRefusal(molecule, shape, molecule.atoms[ring[0]!]!.id, molecule.atoms[zn]!.id))
-      .toBe("N1 has no hydrogen to give for an ordinary bond to the zinc; the Dative Bond tool bonds it as it is");
+    // The pyridine N has no hydrogen but a lone pair left: the Bond tool's drop is the dative bond, and gives no hydrogen.
+    expect(ringPartnerRefusal(molecule, shape, molecule.atoms[ring[0]!]!.id, molecule.atoms[zn]!.id)).toBeUndefined();
+    expect(dativeDrop(molecule, molecule.atoms[ring[0]!]!.id, molecule.atoms[zn]!.id)).toBe(true);
+    expect(givingHydrogens(molecule, shape, ring[0]!, zn)).toEqual([]);
     expect(ringPartnerRefusal(molecule, shape, molecule.atoms[ring[0]!]!.id, molecule.atoms[zn]!.id, true)).toBeUndefined();
+    // A ring carbon with a chain on it has neither a hydrogen nor a lone pair; the Dative Bond tool refuses it as well.
+    expect(ringPartnerRefusal(molecule, shape, molecule.atoms[ring[1]!]!.id, molecule.atoms[zn]!.id)).toBe("C2 has no hydrogen or lone pair to give to the zinc");
     expect(ringPartnerRefusal(molecule, shape, molecule.atoms[ring[1]!]!.id, molecule.atoms[zn]!.id, true)).toBe(NO_LONE_PAIR);
   });
 });
