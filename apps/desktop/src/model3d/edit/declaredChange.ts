@@ -48,15 +48,16 @@ export interface DeclaredChange {
    * What came with a drop's bond (`closeRing`, `joinPieces`), beside it. `full`: ends of the new bond that had no hydrogen
    * to give: their count stays none, and they hold one bond more than their element can have. `marksGone`: wedge, hashed
    * or wavy bonds whose mark went, and nothing else of them; `marksTurned`: wedge and hashed bonds turned over, one for the
-   * other, and nothing else; both only at an end of a new bond, or (wedge and hashed) at an atom that was not surely a center
-   * before it (`dropMarkCandidates` says which are meant), and never where there is no new bond. `opened`: double bonds without a side until now, whose side can be there only since the bond,
+   * other, and nothing else; both only at an end of a new bond, at an atom of the ring it closes (a stated center there that no
+   * shape of the drop keeps), or (wedge and hashed) at an atom that was not surely a center before it (`dropMarkCandidates` says
+   * which are meant), and never where there is no new bond. `opened`: double bonds without a side until now, whose side can be there only since the bond,
    * or with an end at an end of the new bond (whose side the drawing may no longer show), stated as unknown, and nothing else. The flat drawing's own join also drops a stated hydrogen count at the two ends.
    */
   dropped?: {
     full?: readonly string[]; marksGone?: readonly string[]; marksTurned?: readonly string[]; opened?: readonly string[];
     /**
      * Ends of a new bond whose hydrogens the flat drawing's own valence rules raise (a sulfur's third bond, a phosphorus's
-     * fourth, a chlorine's second): the count each has after the bond, which must be the drawing's own, more than the
+     * fourth; no other element's does): the count each has after the bond, which must be the drawing's own, more than the
      * old one less the hydrogen that gave way.
      */
     raised?: readonly { id: string; hydrogens: number }[];
@@ -144,6 +145,7 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
   // A drop may also state as unknown a side the drawing stated at an end of its new bond: drawn where it is, the new bond
   // can leave the drawing unable to show the side the model keeps.
   const newEnds = new Set(dropped ? declared.addedBonds.flat() : []);
+  const reach = new Set([...newEnds, ...(newEnds.size === 2 ? ringAtoms(before, [...newEnds] as [string, string]) : [])]);
   const atNewEnd = (bond: MoleculeBond) => newEnds.has(bond.fromAtomId) || newEnds.has(bond.toAtomId);
   for (const bond of before.bonds) {
     const now = afterBonds.get(bond.id);
@@ -151,8 +153,8 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
     const problem = bond === old ? orderChange(bond, now, changed!)
       : erased?.marked?.includes(bond.id) ? erasedMarkAdded(bond, now)
       : erased?.staleSides?.includes(bond.id) ? same({ ...bond, stereo: undefined }, now) ? undefined : "more than its stale side changed"
-      : marksGone.includes(bond.id) ? erased ? erasedMarkGone(bond, now) : dropped ? droppedMarkReach(bond, newEnds, before) ?? erasedMarkGone(bond, now) : markGone(bond, now, ends, before)
-      : marksTurned.includes(bond.id) ? droppedMarkReach(bond, newEnds, before) ?? markTurned(bond, now)
+      : marksGone.includes(bond.id) ? erased ? erasedMarkGone(bond, now) : dropped ? droppedMarkReach(bond, reach, newEnds, before) ?? erasedMarkGone(bond, now) : markGone(bond, now, ends, before)
+      : marksTurned.includes(bond.id) ? droppedMarkReach(bond, reach, newEnds, before) ?? markTurned(bond, now)
       : nowOpen.includes(bond.id) ? erased ? erasedOpened(bond, now, before, erased.bonds) : dropped && atNewEnd(bond) ? openedOnly(bond, now) : opened(bond, now, old, before, after)
       : same(bond, now) ? undefined : "";
     if (problem !== undefined) return `the bond ${bond.id} changed${problem && `: ${problem}`}`;
@@ -296,15 +298,35 @@ function openedOnly(old: MoleculeBond, now: MoleculeBond | undefined): string | 
 }
 
 /**
- * Why a drop's bond may not change the mark `old`, or undefined: its narrow end is an end of the new bond (`newEnds`), or (a
- * wedge or hashed bond) an atom that was not surely a center before; a center that was keeps what its mark says. With no new
- * bond nothing is reached.
+ * The atoms on the shortest paths between the two `ends` of a new bond in `before`: the ring it closes, ends included; only the
+ * ends where they are in two pieces.
  */
-function droppedMarkReach(old: MoleculeBond, newEnds: ReadonlySet<string>, before: MoleculeObject): string | undefined {
-  if (newEnds.has(old.fromAtomId)) return undefined;
+function ringAtoms(before: MoleculeObject, ends: readonly [string, string]): Set<string> {
+  const next = new Map<string, string[]>();
+  for (const bond of chemicalBonds(before.bonds)) {
+    next.set(bond.fromAtomId, [...next.get(bond.fromAtomId) ?? [], bond.toAtomId]);
+    next.set(bond.toAtomId, [...next.get(bond.toAtomId) ?? [], bond.fromAtomId]);
+  }
+  const away = (from: string) => {
+    const steps = new Map([[from, 0]]);
+    for (const [atom, distance] of steps) for (const to of next.get(atom) ?? []) if (!steps.has(to)) steps.set(to, distance + 1);
+    return steps;
+  };
+  const [fromA, fromB] = [away(ends[0]), away(ends[1])];
+  const between = fromA.get(ends[1]);
+  return new Set(between === undefined ? ends : [...fromA].flatMap(([atom, distance]) => fromB.get(atom) === between - distance ? [atom] : []));
+}
+
+/**
+ * Why a drop's bond may not change the mark `old`, or undefined: its narrow end is an end of the new bond or an atom of the ring it
+ * closes (`reach`: a stated center there that no shape of the drop keeps), or (a wedge or hashed bond) an atom that was not
+ * surely a center before; a center that was keeps what its mark says. With no new bond (`newEnds`) nothing is reached.
+ */
+function droppedMarkReach(old: MoleculeBond, reach: ReadonlySet<string>, newEnds: ReadonlySet<string>, before: MoleculeObject): string | undefined {
+  if (reach.has(old.fromAtomId)) return undefined;
   const style = old.display?.bondStyle ?? "";
   return newEnds.size && style !== "wavy" && MARKS.includes(style) && !surelyCenter(before, old.fromAtomId) ? undefined
-    : "its mark is not at an end of the new bond, nor a wedge or hashed bond that may have stated nothing before";
+    : "its mark is not at an end of the new bond or on its ring, nor a wedge or hashed bond that may have stated nothing before";
 }
 
 /**

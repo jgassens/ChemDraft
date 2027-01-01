@@ -10,7 +10,7 @@ export interface DropNote {
   opened?: readonly string[];
   /** Wedge, hashed or wavy bonds whose mark was taken away or turned over, by id. */
   marks?: readonly string[];
-  /** Atoms that have more hydrogens now than before, by id: the flat drawing gives an atom one more when it takes its third (S) or fourth (P) bond, its second (Cl, Br, I)... */
+  /** Atoms that have more hydrogens now than before, by id: the flat drawing gives an atom one more when it takes its third (S) or fourth (P) bond; no other element's count rises. */
   hydrogens?: readonly string[];
 }
 

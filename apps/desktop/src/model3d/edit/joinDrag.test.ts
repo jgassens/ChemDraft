@@ -40,8 +40,8 @@ const propane = (id: string, x: number, y: number) => placed(drawn([["C", 0, 0],
 
 const pageWith = (objects: DocumentObject[]) => ({ ...createPhase4Document().pages[0]!, objects });
 
-async function targets(objects: DocumentObject[]) {
-  const held = await side(propane("held", 40, 40));
+async function targets(objects: DocumentObject[], heldMolecule = propane("held", 40, 40)) {
+  const held = await side(heldMolecule);
   return { held, found: new JoinTargets(pageWith([held.molecule, ...objects]), held, paper, held.molecule.atoms.length) };
 }
 
@@ -110,7 +110,7 @@ describe("JoinTargets", () => {
       .toBe("a dative bond goes to a metal, and neither atom is one");
   });
 
-  it("makes no refusal of an out-of-date model, says why a model can't be joined, and asks the pair once for each model", async () => {
+  it("makes no refusal of an out-of-date model or of a full carbon, says why a zinc can't be bonded, and asks the pair once for each model", async () => {
     const outdated = await stored(propane("old", 300, 60));
     // The drawing changed since its model was made: out of date.
     const changed = { ...outdated, atoms: outdated.atoms.map((atom, i) => i === 2 ? { ...atom, element: "O" } : atom) };
@@ -126,11 +126,21 @@ describe("JoinTargets", () => {
     const pair = found.pair(atom.target.model!);
     expect(typeof pair).not.toBe("string");
     expect(found.pair(atom.target.model!)).toBe(pair);
-    // A full carbon of the other molecule is named by its own number.
+    // A full carbon of the other molecule takes the bond now, as a quaternary carbon does in the drawing: no refusal.
     const full = await stored(placed(drawn([["C", 0, 0], ["C", 26, 15], ["C", 52, 0], ["C", 26, 45], ["C", 0, 30]],
       [[1, 2], [2, 3], [2, 4], [2, 5]]), "full", 300, 400));
     const more = await targets([full]);
     const middle = more.found.atomsAt({ x: 326, y: 415 }, 1).find(each => each.index === 1)!;
-    expect(more.found.refusal(middle, more.held.molecule.atoms[0]!.id, false)).toBe("C2 of the other molecule has no free place for a bond");
+    expect(more.found.refusal(middle, more.held.molecule.atoms[0]!.id, false)).toBeUndefined();
+    // What is left is what the function still can't do, named by the other molecule's own numbers: a zinc (the held atom) dropped on a
+    // nitrogen of the other with no hydrogen to give for an ordinary bond to it.
+    const complex = placed(drawn([["C", 0, 0], ["N", 26, 15], ["Zn", 52, 0]], [[1, 2], [2, 3]]), "held", 40, 40);
+    const amine = await stored(placed(drawn([["C", 0, 0], ["N", 26, 15], ["C", 52, 0], ["C", 26, 45]], [[1, 2], [2, 3], [2, 4]]), "amine", 300, 400));
+    const zinc = await targets([amine], complex);
+    const nitrogen = zinc.found.atomsAt({ x: 326, y: 415 }, 1).find(each => each.index === 1)!;
+    const reason = zinc.found.refusal(nitrogen, zinc.held.molecule.atoms[2]!.id, false);
+    expect(reason).toBe("N2 of the other molecule has no hydrogen to give for an ordinary bond to the zinc; the Dative Bond tool bonds it as it is");
+    // The Dative Bond tool bonds it as it is.
+    expect(zinc.found.refusal(nitrogen, zinc.held.molecule.atoms[2]!.id, true)).toBeUndefined();
   });
 });

@@ -14,6 +14,7 @@ import { nearestHydrogens, closeRing } from "./closeRing";
 import { engineMolecule, split, whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, ringConformation, stretched, workshopModel } from "./editTestKit";
 import { amideSides, angleFloor, at, bondsAway, cross, dihedral, dist, dot, norm, sideOf, soundShape, sub, turned, unit, VDW, type Vec3 } from "./geometry";
+import * as ledger from "./ledger";
 import { sides, ledgerChange } from "./ledger";
 import * as grow from "./growCarbon";
 import { growCarbon } from "./growCarbon";
@@ -44,6 +45,8 @@ beforeAll(async () => {
 }, 60_000);
 // Check the very same mapped atoms independently, including candidates that lost on energy.
 const comparisons = vi.spyOn(engine, "stereoChange");
+// A ring closure keeps a shape only where the ledger of the double bonds and centers is kept (`closeRing`'s `sidesKept`): its passes.
+const ledgerChecks = vi.spyOn(ledger, "ledgerChange");
 afterEach(() => {
   const passes = comparisons.mock.calls.filter((_, i) => comparisons.mock.results[i]?.value === undefined);
   comparisons.mockClear();
@@ -56,6 +59,7 @@ afterEach(() => {
 });
 afterAll(() => {
   comparisons.mockRestore();
+  ledgerChecks.mockRestore();
   resetRdkitForTesting();
   console.log("UFF minima", minima);
 });
@@ -502,9 +506,11 @@ it("cancellation after a sound candidate wins over both searches", async () => {
   const atomId = molecule.atoms[0]!.id;
   for (const move of [true, false]) {
     const abort = new AbortController();
-    const first = comparisons.mock.calls.length;
+    // The move asks the engine's stereo comparison, the ring closure the ledger: each is canceled at the first of them that passed.
+    const passes = move ? comparisons : ledgerChecks;
+    const first = passes.mock.calls.length;
     const canceling = { ...tools, transport: () => {
-      if (comparisons.mock.results.slice(first).some(r => r.value === undefined)) abort.abort();
+      if (passes.mock.results.slice(first).some(r => r.value === undefined)) abort.abort();
       return tools.transport!();
     } };
     const input = { molecule, shape, atomId, tools: canceling, signal: abort.signal };
@@ -792,7 +798,7 @@ it.each([
   expect(result.settled).toBeDefined();
 });
 
-it.each(["C1/C=C/CCCCC1", "C1/C=C/CC2CCCCC2CC1"])("refuses trans-cyclooctene %s", LIMIT, async smiles => {
+it.each(["C1/C=C/CCCCC1", "C1/C=C/CC2CCCCC2CC1"])("no longer refuses trans-cyclooctene %s for its trans ring, but for a drawing that shows it cis", LIMIT, async smiles => {
   // The flat drawing can lose the trans geometry. Seed opposite sides before UFF settles the ring.
   const { molecule, shape } = await workshopModel(tools, rdkit, smiles, m => Float64Array.from([
     -1.4, 1.2, 0, -0.67, 0, 0, 0.67, 0, 0, 1.4, -1.2, 0, 1.8, -1, 1.45,
@@ -801,7 +807,9 @@ it.each(["C1/C=C/CCCCC1", "C1/C=C/CC2CCCCC2CC1"])("refuses trans-cyclooctene %s"
   ]));
   expect(Math.abs(dihedral(shape.drawn, 0, 1, 2, 3))).toBeGreaterThan(Math.PI / 2);
   const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[0]!.id, tools, timeLimitMs: SLOW });
-  expect(result).toMatchObject({ status: "refused", reason: "a trans double bond in a small ring can't be edited in 3D" });
+  // Not "a trans double bond in a small ring can't be edited": a model that exists can be edited. What is left is the drawing's side, Z.
+  expect(result).toMatchObject({ status: "refused", reason: expect.stringContaining("the model doesn't match the drawing") });
+  if (result.status === "refused") expect(result.reason).not.toMatch(/small ring/);
 });
 
 it("grows the N-methyl group of 2-azetidinone", LIMIT, async () => {

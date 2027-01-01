@@ -214,8 +214,8 @@ export const newlyOverfull = (before: MoleculeObject, after: MoleculeObject): st
 
 /**
  * The ends of the new bond that have more hydrogens in the drawing after it than the ones left on them: the flat drawing's own
- * valence rules give a sulfur its hydrogen when it takes a third bond, a phosphorus when it takes a fourth, a chlorine, bromine
- * or iodine when it takes a second. `ends`: the drawn atoms of the bond that are no metal, `gave`: those that gave a hydrogen.
+ * valence rules give a sulfur its hydrogen when it takes a third bond (or a fifth), a phosphorus when it takes a fourth; no other
+ * element's count rises (measured for 0 to 7 bonds of N, O, F, Cl, Br, I, B, Si, Se, Zn). `ends`: the drawn atoms of the bond that are no metal, `gave`: those that gave a hydrogen.
  * `extra`: the hydrogens the model gets in addition to those it keeps; `hydrogens`: the count the drawing gives the atom.
  */
 export function raisedEnds(before: MoleculeObject, after: MoleculeObject, ends: readonly number[], gave: ReadonlySet<number>):
@@ -272,7 +272,8 @@ export interface DropDrawing {
  * end's partner will stand, seen from the end, where `model` does not have it there yet (a ring closure's start).
  */
 export async function dropDrawing(original: DrawingStereo, made: MoleculeObject, model: Float64Array, graph: EditGraph, ends: readonly [number, number],
-  read: (drawing: MoleculeObject) => Promise<DrawingStereo>, also: readonly string[] = [], places?: ReadonlyMap<number, Vec3>): Promise<DropDrawing | Refusal> {
+  read: (drawing: MoleculeObject) => Promise<DrawingStereo>, also: readonly string[] = [], places?: ReadonlyMap<number, Vec3>,
+  markAt: readonly number[] = ends): Promise<DropDrawing | Refusal> {
   const n = made.atoms.length;
   const ids = made.atoms.map(atom => atom.id);
   let reading = await read(made);
@@ -318,7 +319,7 @@ export async function dropDrawing(original: DrawingStereo, made: MoleculeObject,
   const seen = new Set([...can].filter(id => !opened.includes(id)));
   const change = drawingChange(original, reading, { could, can: seen });
   if (change) return refused(change);
-  const candidates = dropMarkCandidates(molecule, ends.map(i => ids[i]!), reading.centers, original.centers);
+  const candidates = dropMarkCandidates(molecule, markAt.map(i => ids[i]!), reading.centers, original.centers);
   const free = candidates.length ? await read(withMarks(molecule, new Set(candidates), new Set())) : reading;
   return { molecule, free, candidates, opened };
 }
@@ -433,7 +434,9 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
   // Where each end's partner will stand: where its hydrogen gave way, or where a full end takes the bond.
   const places = metal ? undefined : new Map([a, b].map(end => [end, lost.has(end) ? at(base, lost.get(end)!)
     : add(at(base, end), placeToward(base, end, before.graph.neighbors[end]!, at(base, other(end))))] as const));
-  const drawn0 = await dropDrawing(original, made, withoutPair(base), after.graph, [a, b], drawn => read(drawn), [], places);
+  // The atoms whose marks may change: the ends, and the stated centers on the ring the bond closes (a bridged ring can turn one).
+  const markAt = molecule.atoms.flatMap((atom, i) => i === a || i === b || (i < n && onPath(i) && original.centers.has(atom.id)) ? [i] : []);
+  const drawn0 = await dropDrawing(original, made, withoutPair(base), after.graph, [a, b], drawn => read(drawn), [], places, markAt);
   if ("status" in drawn0) return drawn0;
   // The drawing's part of the drop; the last resort below may widen it (a side left open).
   let drawing: DropDrawing = drawn0;
@@ -619,11 +622,11 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
     const classed = classedGraph(molecule);
     const plain4 = new Set(before.graph.neighbors.flatMap((near, i) => i < n && near.length === 4 &&
       new Set(classed.graph.neighbors[i]!.map(j => classed.classes[j])).size < classed.graph.neighbors[i]!.length ? [rowOf(i)] : []));
-    const endRows = new Set([a, b].map(rowOf));
+    const endRows = new Set(markAt.map(rowOf));
     const notAsked = new Set([...endRows, ...plain4]);
     const turnedOver = (start: Float64Array) => {
       const now = sides(before.graph, asBefore(withoutPair(start)));
-      return [a, b].filter(i => {
+      return markAt.filter(i => {
         const row = was.get(rowOf(i));
         return row !== undefined && row !== "unreadable" && now.get(rowOf(i)) !== row;
       });
@@ -631,7 +634,7 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
     let freed = new Set<string>();
     const wrongAt = (start: Float64Array, except: readonly number[] = []) =>
       drawing.free.check(start.slice(0, 3 * n)) ?? zincChange(after.graph, withoutPair(start), full, n, before.graph) ?? sidesKept(start, new Set([...notAsked, ...freed])) ??
-      (turnedOver(start).some(i => !except.includes(i)) ? "a center at an end of the new bond would turn over" : undefined);
+      (turnedOver(start).some(i => !except.includes(i)) ? "a center at the new bond or its ring would turn over" : undefined);
     let right: typeof pool[number] | undefined = pool.find(({ start }) => !wrongAt(start));
     if (!right && !metal) {
       // No start keeps every center: the bond is made all the same, and a stated center at an end that came out turned over loses its
@@ -650,7 +653,7 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
         (bondEnds.includes(made.atoms.findIndex(atom => atom.id === bond.fromAtomId)) || bondEnds.includes(made.atoms.findIndex(atom => atom.id === bond.toAtomId)))));
       for (const list of statedAtEnds.length > 1 ? [...statedAtEnds.map(id => [id]), statedAtEnds] : [statedAtEnds]) {
         if (!list.length) continue;
-        const wider = await dropDrawing(original, made, withoutPair(base), after.graph, [a, b], drawn => read(drawn), [...drawing.opened, ...list], places);
+        const wider = await dropDrawing(original, made, withoutPair(base), after.graph, [a, b], drawn => read(drawn), [...drawing.opened, ...list], places, markAt);
         if ("status" in wider) continue;
         const rows = new Set(list.flatMap(id => {
           const bond = made.bonds.find(each => each.id === id)!;

@@ -9,6 +9,7 @@ import { declaredChange } from "./declaredChange";
 import { budget, engineMolecule, engineShape, whole } from "./editEngine";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
 import type { DrawingStereo } from "./drawingStereo";
+import { openingEngine, transRing, transRings, TRANS_RING } from "./editInput";
 import { editStatus } from "./editWords";
 import { add, at, bondLength, cross, dihedral, dist, dot, editGraph, soundShape, turnSearch, sub, turnableBonds, unit, type Vec3 } from "./geometry";
 import { defaultGrowPlace, flatChoices, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
@@ -128,6 +129,18 @@ describe("snap", () => {
 });
 
 describe("growCarbon on a fake engine", () => {
+  it("takes a double bond stated as unknown (`stereo: \"either\"`) for no reason against the edit of either end", async () => {
+    // A crossed double bond states its side as unknown: that is nothing the edit could change, at either atom.
+    const base = drawn([["C", 0, 0], ["C", 27, 0]], [[1, 2, 2]]);
+    const molecule: MoleculeObject = { ...base, bonds: base.bonds.map(bond => ({ ...bond, stereo: "either" as const })) };
+    const shape = await coneShape(molecule, [0, 0, 0, 1.34, 0, 0]);
+    const { tools } = fakeTools();
+    for (const atom of molecule.atoms) {
+      const result = await growCarbon({ molecule, shape, atomId: atom.id, tools, settle: true });
+      expect(result.status, result.status === "refused" ? result.reason : "").toBe("grown");
+    }
+  });
+
   it("keeps every old coordinate, puts the carbon in the hydrogen's place, and closes its session", async () => {
     const molecule = ethane();
     const shape = await coneShape(molecule, [0, 0, 0, 1.54, 0, 0]);
@@ -488,13 +501,28 @@ it("picks the nearest hydrogen pair in the release picture", () => {
   expect(nearestHydrogens(picture(4), 1, 2)).toBeUndefined();
 });
 
-it.each([8, 12, 13])("checks a trans bond in a ring of %i atoms at the door", async size => {
+it.each([8, 12, 13])("lets a trans bond in a ring of %i atoms through the door: a model that exists can be edited", async size => {
   const molecule = drawn(Array.from({ length: size }, (_, i) => ["C", i * 20, i % 2 * 10]),
     Array.from({ length: size }, (_, i) => [i + 1, (i + 1) % size + 1, i === 1 ? 2 : 1]));
   const shape = await coneShape(molecule, zigzag(size));
-  const reason = ringPartnerRefusal(molecule, shape, ids(molecule)[0]!, ids(molecule)[4]!);
-  if (size <= 12) expect(reason).toMatch(/trans double bond/);
-  else expect(reason).toBeUndefined();
+  // The zigzag holds the double bond trans (seen in a ring of up to 12), whatever the size of the ring: no size refuses it any more.
+  expect(ringPartnerRefusal(molecule, shape, ids(molecule)[0]!, ids(molecule)[4]!)).toBeUndefined();
+  const { graph } = openingEngine(molecule, shape, true);
+  expect([...transRings(graph, whole(shape))]).toEqual(size <= 12 ? ["1-2"] : []);
+});
+
+it("names a trans double bond in a ring only as the fault of a new shape, and not where the shape before held it already", async () => {
+  const size = 8;
+  const molecule = drawn(Array.from({ length: size }, (_, i) => ["C", i * 20, i % 2 * 10]),
+    Array.from({ length: size }, (_, i) => [i + 1, (i + 1) % size + 1, i === 1 ? 2 : 1]));
+  const shape = await coneShape(molecule, zigzag(size));
+  const graph = openingEngine(molecule, shape, true).graph;
+  const held = whole(shape);
+  const already = transRings(graph, held);
+  expect(already.size).toBe(1);
+  expect(transRing(graph, held)).toBe(TRANS_RING);
+  expect(transRing(graph, held, already)).toBeUndefined();
+  expect(transRing(graph, held, new Set(["3-4"]))).toBe(TRANS_RING);
 });
 
 it("accepts bent sulfur dioxide but rejects bent allene", () => {

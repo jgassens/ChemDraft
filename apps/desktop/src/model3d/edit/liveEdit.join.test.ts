@@ -531,17 +531,18 @@ describe("joining two models by a drag", () => {
   }, 60_000);
 });
 
+/** A nitrogen with three carbons, which has no hydrogen to give: N2 in the middle. */
+const amine = (): MoleculeObject => {
+  const base = chain(3, 100, "m");
+  return { ...base, height: 30, atoms: [...base.atoms.map((each, i) => i === 1 ? { ...each, element: "N" } : each),
+    { id: "d", element: "C", x: 126, y: 115, formalCharge: 0 }], bonds: [...base.bonds, { id: "bd", fromAtomId: "b", toAtomId: "d", order: "single" }] };
+};
+
 describe("joining onto a zinc of another model", () => {
   /** Carbon, nitrogen, zinc in a row, the nitrogen bonded to the zinc, its left end at (x, 85). */
   const complex = (id: string, x: number): MoleculeObject => ({
     ...chain(3, x, id), atoms: chain(3, x, id).atoms.map((each, i) => ({ ...each, element: ["C", "N", "Zn"][i]! }))
   });
-  /** A nitrogen with three carbons, which has no hydrogen to give: N2 in the middle. */
-  const amine = (): MoleculeObject => {
-    const base = chain(3, 100, "m");
-    return { ...base, height: 30, atoms: [...base.atoms.map((each, i) => i === 1 ? { ...each, element: "N" } : each),
-      { id: "d", element: "C", x: 126, y: 115, formalCharge: 0 }], bonds: [...base.bonds, { id: "bd", fromAtomId: "b", toAtomId: "d", order: "single" }] };
-  };
 
   it("tells the Bond tool to use the Dative Bond tool over the other's zinc, and the Dative Bond tool joins them", async () => {
     for (const tool of ["bond", "dative"] as const) {
@@ -573,23 +574,46 @@ describe("joining onto a zinc of another model", () => {
       await until(t, () => t.w.labels.includes("Join molecules") || t.statuses.length > said);
       expect(stub.joinCalls[0]).toMatchObject({ fromAtomId: "b", dative: true });
       expect(t.w.labels).toContain("Join molecules");
-      expect(t.statuses.at(-1)).toBe("N2 is bonded to the zinc now, by a dative bond.");
+      // The fake engine settles nothing: the new N-Zn bond stays as long as the start made it (1.55 Å, where a zinc's is 1.73 to
+      // 2.45), which the page calls strained. The real engine settles it (joinPieces.real.test.ts).
+      expect(t.statuses.at(-1)).toBe("N2 is bonded to the zinc now, by a dative bond. The shape is strained.");
     }
   }, 60_000);
 });
 
-describe("letting go on an atom of another model that can't take the bond", () => {
+describe("letting go on an atom of another model", () => {
   /** Three carbons whose last atom is `element`. */
   const ending = (element: string): MoleculeObject => ({ ...chain(3, 230, "o"), atoms: chain(3, 230, "o").atoms.map((each, i) => i === 2 ? { ...each, element } : each) });
+  /** The same, its last atom a typed label: the editor can't read a molecule with one, whichever of its atoms is dropped on. */
+  const typed = (): MoleculeObject => ({ ...chain(3, 230, "o"), atoms: chain(3, 230, "o").atoms.map((each, i) => i === 2 ? { ...each, label: "OMe", labelAsGroup: true } : each) });
 
-  it("says the reason last, takes the atom back at once and asks for no pull: a carbon on the other's chlorine", async () => {
+  it("makes the bond on a chlorine, which has two bonds then, and says so: no refusal, one join", async () => {
     const t = await setup({ others: [await modeled(ending("Cl"))] });
-    const stored = t.w.labels.length;
     const chlorine = farAtom(t, "o", 2);
     const at = await snapOnto(t, 2, chlorine);
+    // Over it nothing is refused: the atom snaps to it.
+    expect(heldRings(t)).toHaveLength(2);
+    expect(heldRings(t)[1]).toMatchObject({ x: chlorine.x, y: chlorine.y });
+    t.live.release(1, false, pointer(at.x, at.y));
+    await until(t, () => t.w.labels.includes("Join molecules"));
+    expect(stub.joinCalls[0]).toMatchObject({ fromAtomId: "c" });
+    expect(stub.moveCalls).toHaveLength(0);
+    // The chlorine has no hydrogen to give, so it takes one bond more than chlorine can have, and the line says so (the fake engine
+    // settles nothing: the strained sentence may follow the one about the bonds).
+    const joined = t.w.molecule();
+    expect(joined.atoms).toHaveLength(6);
+    expect(joined.bonds).toHaveLength(5);
+    expect(t.statuses.at(-1)).toMatch(/^Joined C3 to Cl3 of the other molecule\. Cl3 of the other molecule has two bonds now\./);
+  }, 60_000);
+
+  it("says the reason last, takes the atom back at once and asks for no pull: a carbon on a molecule with a typed label", async () => {
+    const t = await setup({ others: [await modeled(typed())] });
+    const stored = t.w.labels.length;
+    const label = farAtom(t, "o", 2);
+    const at = await snapOnto(t, 2, label);
     // Over it the line says why.
     const reason = t.statuses.at(-1)!;
-    expect(reason).toMatch(/already has all its bonds/);
+    expect(reason).toMatch(/typed label/);
     expect(heldRings(t)).toHaveLength(1);
     t.live.release(1, false, pointer(at.x, at.y));
     await idle(t);
@@ -602,49 +626,53 @@ describe("letting go on an atom of another model that can't take the bond", () =
     expect(t.live.state().raised).toBeUndefined();
   }, 60_000);
 
-  /** A fluorine (`a`) and a carbon (`b`) `gap` page units apart, level; seen from the front they are as far apart on the screen. */
-  const fluoromethane = (gap: number): MoleculeObject => {
+  /**
+   * A zinc (`a`) and a carbon (`b`) `gap` page units apart, level, not bonded. With the Dative Bond tool the zinc takes a donor's bond and
+   * the carbon (no metal) can't.
+   */
+  const zincBeside = (gap: number): MoleculeObject => {
     const base = chain(2, 230, "o");
-    return { ...base, width: gap, height: 0, atoms: [{ ...base.atoms[0]!, element: "F", x: 230, y: 100 }, { ...base.atoms[1]!, x: 230 + gap, y: 100 }] };
+    return { ...base, width: gap, height: 0, atoms: [{ ...base.atoms[0]!, element: "Zn", x: 230, y: 100 }, { ...base.atoms[1]!, x: 230 + gap, y: 100 }] };
   };
 
-  it.each([8, 11])("keeps the atom meant under the pointer, though it can't take the bond: a fluorine %i px from a carbon", async gap => {
-    const t = await setup({ others: [await modeled(fluoromethane(gap))] });
+  it.each([8, 11])("keeps the atom meant under the pointer, though it can't take the bond: with the Dative Bond tool, a carbon %i px from a zinc", async gap => {
+    const t = await setup({ held: amine(), others: [await modeled(zincBeside(gap))], tool: "dative" });
     const stored = t.w.labels.length;
-    const [fluorine, carbon] = [farAtom(t, "o", 0), farAtom(t, "o", 1)];
-    const apart = Math.hypot(fluorine.x - carbon.x, fluorine.y - carbon.y);
+    const [zinc, carbon] = [farAtom(t, "o", 0), farAtom(t, "o", 1)];
+    const apart = Math.hypot(zinc.x - carbon.x, zinc.y - carbon.y);
     expect(apart).toBeGreaterThan(gap * 0.7);
     expect(apart).toBeLessThan(gap * 1.3);
-    // Dropped on the fluorine, a little to the carbon's side, with the carbon within the snap: nothing snaps to the carbon.
-    const held = atom(t, 2);
+    // Dropped on the carbon, a little to the zinc's side, with the zinc within the snap: nothing snaps to the zinc.
+    const held = atom(t, 1);
     expect(t.live.press(pointer(held.x, held.y))).toBe("held");
-    t.live.move(pointer(fluorine.x - 40, fluorine.y));
+    t.live.move(pointer(carbon.x + 40, carbon.y));
     t.time.frame();
-    const at = { x: fluorine.x + 2, y: fluorine.y };
+    const at = { x: carbon.x - 2, y: carbon.y };
     t.live.move(pointer(at.x, at.y));
     t.time.frame();
     t.time.frame(200);
     expect(heldRings(t)).toHaveLength(1);
     t.live.release(1, false, pointer(at.x, at.y));
     await idle(t);
-    expect(t.statuses.at(-1)).toMatch(/already has all its bonds/);
+    expect(t.statuses.at(-1)).toMatch(/neither atom is one/);
     expect(stub.joinCalls).toHaveLength(0);
+    expect(stub.moveCalls).toHaveLength(0);
     expect(t.w.labels).toHaveLength(stored);
     expect(t.live.state().raised).toBeUndefined();
   }, 60_000);
 
-  it("still snaps to the carbon where it is nearer the pointer than the fluorine", async () => {
-    const t = await setup({ others: [await modeled(fluoromethane(11))] });
-    const carbon = farAtom(t, "o", 1);
-    const held = atom(t, 2);
+  it("still snaps to the zinc where it is nearer the pointer than the carbon", async () => {
+    const t = await setup({ held: amine(), others: [await modeled(zincBeside(11))], tool: "dative" });
+    const zinc = farAtom(t, "o", 0);
+    const held = atom(t, 1);
     expect(t.live.press(pointer(held.x, held.y))).toBe("held");
-    t.live.move(pointer(carbon.x + 40, carbon.y));
+    t.live.move(pointer(zinc.x - 40, zinc.y));
     t.time.frame();
-    t.live.move(pointer(carbon.x + 2, carbon.y));
+    t.live.move(pointer(zinc.x - 2, zinc.y));
     t.time.frame();
     t.time.frame(200);
     expect(heldRings(t)).toHaveLength(2);
-    expect(heldRings(t)[1]).toMatchObject({ x: carbon.x, y: carbon.y });
+    expect(heldRings(t)[1]).toMatchObject({ x: zinc.x, y: zinc.y });
   }, 60_000);
 
   it("still pulls the atom when it is let go beside the other model, over empty paper", async () => {

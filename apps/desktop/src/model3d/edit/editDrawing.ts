@@ -241,14 +241,15 @@ const turnedOver = (bond: MoleculeBond): MoleculeBond =>
 
 /**
  * The marks a drop's bond may leave saying other than the model (`closeRing`, `joinPieces`): every wedge, hashed or wavy
- * bond whose narrow end is an end of the new bond, and every wedge and hashed one whose atom states a side only since it
- * (in `centers` of the drawing after it, not in `wereCenters` of the one before).
+ * bond whose narrow end is one of the atoms `at` (the ends of the new bond, and a ring closure's stated centers on its ring),
+ * and every wedge and hashed one whose atom states a side only since it (in `centers` of the drawing after it, not in
+ * `wereCenters` of the one before).
  */
-export function dropMarkCandidates(molecule: MoleculeObject, ends: readonly string[], centers: ReadonlySet<string>, wereCenters: ReadonlySet<string>): string[] {
+export function dropMarkCandidates(molecule: MoleculeObject, at: readonly string[], centers: ReadonlySet<string>, wereCenters: ReadonlySet<string>): string[] {
   return molecule.bonds.filter(bond => {
     const style = bond.display?.bondStyle ?? "";
     if (!MARKS.includes(style)) return false;
-    return ends.includes(bond.fromAtomId) || (style !== "wavy" && centers.has(bond.fromAtomId) && !wereCenters.has(bond.fromAtomId));
+    return at.includes(bond.fromAtomId) || (style !== "wavy" && centers.has(bond.fromAtomId) && !wereCenters.has(bond.fromAtomId));
   }).map(({ id }) => id);
 }
 
