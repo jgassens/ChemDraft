@@ -529,6 +529,7 @@ async function updateInspectedPackage(options: UpdateInstalledPluginPackageOptio
     // assistant.run without native.execute: dropping either drops assistant.run.
     const dropsExternalTools = current.manifest.permissions.includes("assistant.run") &&
       !inspection.manifest.permissions.includes("assistant.run");
+    const hadWeb = current.manifest.permissions.includes("network.fetch");
     const dropsWeb = current.manifest.permissions.includes("network.fetch") &&
       !inspection.manifest.permissions.includes("network.fetch");
     let handoffInstallId: string | undefined;
@@ -615,13 +616,13 @@ async function updateInspectedPackage(options: UpdateInstalledPluginPackageOptio
         }
       }
 
-      if (dropsWeb) {
+      if (dropsWeb || ((dropsHandoff || dropsExternalTools) && hadWeb)) {
         try {
           await runtime.web?.disallow(pluginId);
         } catch (clearFailure: unknown) {
           runtime.panels.reportDiagnostic(
             "installed-plugin-update-web-access-clear-failed",
-            `Plugin "${pluginId}" updated to ${record.version} without web access, but its saved web permissions and ` +
+            `Plugin "${pluginId}" updated to ${record.version}${dropsWeb ? " without web access" : ""}, but its saved web permissions and ` +
               `sign-ins could not be deleted: ${clearFailure instanceof Error ? clearFailure.message : String(clearFailure)}`
           );
         }
