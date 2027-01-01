@@ -1,6 +1,6 @@
 //! Reading one reply. One counter takes every received body byte before anything else looks at
-//! it; then, with a sign-in sent, the raw bytes are searched for its text, as it is and as JSON
-//! writes it, across chunk borders; only then is the text decoded and handed on. The end of the
+//! it; then, with a sign-in sent, the raw bytes are searched for its text, as it is, as JSON
+//! writes it and with every `/` written `\/`, across chunk borders; only then is the text decoded and handed on. The end of the
 //! bytes so far that could begin the sign-in is kept back until it proves to be something else, so
 //! no part of the sign-in is handed on while the rest of the reply still arrives piece by piece. A
 //! reply that saves a sign-in is held back whole.
@@ -13,8 +13,9 @@ use zeroize::Zeroize;
 use super::error::FailCode;
 use super::secret::Secret;
 
-/// The sign-in's text in the two forms a reply can hold it, and the end of the reply kept back
-/// because it may begin either.
+/// The sign-in's text in the forms a reply can hold it (as it is, as JSON writes it, and the JSON
+/// form with every `/` written `\/`), and the end of the reply kept back because it may begin
+/// any of them. Other escapes, such as `\u`, are not decoded.
 struct Guard {
     needles: Vec<Vec<u8>>,
     kept: Vec<u8>,
@@ -28,6 +29,12 @@ impl Guard {
         let json = written.as_bytes()[1..written.len() - 1].to_vec();
         if json != needles[0] {
             needles.push(json);
+        }
+        let slashes = written[1..written.len() - 1]
+            .replace('/', "\\/")
+            .into_bytes();
+        if !needles.contains(&slashes) {
+            needles.push(slashes);
         }
         written.zeroize();
         Guard {
@@ -387,6 +394,47 @@ mod tests {
         let mut r = Reader::new(1000, Some(secret(sign_in)), false);
         assert_eq!(r.chunk(br#"{"error":"te\"s"#).unwrap(), r#"{"error":""#);
         assert_eq!(r.chunk(br#"t\\key"}"#), Err(FailCode::BadReply));
+    }
+
+    #[test]
+    fn a_sign_in_with_a_slash_is_found_as_it_is_and_with_the_slash_escaped() {
+        let sign_in = "ab/cd/ef";
+        for reply in [
+            r#"{"echo":"ab/cd/ef"}"#,
+            r#"{"echo":"ab\/cd\/ef"}"#,
+            r#"ab\/cd\/ef"#,
+            "ab/cd/ef",
+        ] {
+            let bytes = reply.as_bytes();
+            for cut in 0..=bytes.len() {
+                let mut r = Reader::new(1000, Some(secret(sign_in)), false);
+                let (out, result) = feed(&mut r, &[&bytes[..cut], &bytes[cut..]]);
+                assert_eq!(result, Err(FailCode::BadReply), "{reply} {cut}");
+                assert!(!out.contains("ab"), "{reply} {cut}: {out}");
+            }
+        }
+        // A sign-in with a slash and a quote is found in every spelling, split anywhere.
+        let sign_in = "te/st\"key";
+        for reply in [r#"x te/st\"key"#, r#"x te\/st\"key"#] {
+            let bytes = reply.as_bytes();
+            for cut in 0..=bytes.len() {
+                let mut r = Reader::new(1000, Some(secret(sign_in)), false);
+                let (out, result) = feed(&mut r, &[&bytes[..cut], &bytes[cut..]]);
+                assert_eq!(result, Err(FailCode::BadReply), "{reply} {cut}");
+                assert!(!out.contains("te"), "{reply} {cut}: {out}");
+            }
+        }
+        // Text that only starts like either spelling still arrives whole.
+        let reply = r#"ab\/cd\/e ab/cd/e ab\/"#;
+        for cut in 0..=reply.len() {
+            let mut r = Reader::new(1000, Some(secret("ab/cd/ef")), false);
+            let (out, result) = feed(
+                &mut r,
+                &[&reply.as_bytes()[..cut], &reply.as_bytes()[cut..]],
+            );
+            assert_eq!(result, Ok(()));
+            assert_eq!(out, reply, "{cut}");
+        }
     }
 
     #[test]

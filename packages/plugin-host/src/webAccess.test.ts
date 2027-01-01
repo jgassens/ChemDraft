@@ -735,6 +735,25 @@ describe("an assistant tool's web requests", () => {
     await running;
   });
 
+  it("run and are cancelled on abort where AbortSignal.any does not exist", async () => {
+    const original = AbortSignal.any;
+    (AbortSignal as { any?: unknown }).any = undefined;
+    try {
+      const requested = gate();
+      const hold = gate();
+      const { engine, invoke } = setUpTool("assistant", async context => { await context.web!.request(request); requested.open(); await hold.promise; });
+      const abort = new AbortController();
+      const running = invoke(abort.signal);
+      await requested.promise;
+      abort.abort();
+      await vi.waitFor(() => expect(engine.cancel).toHaveBeenCalledOnce());
+      hold.open();
+      await running;
+    } finally {
+      AbortSignal.any = original;
+    }
+  });
+
   it.each(kinds)("go on when the tool ends normally (%s)", async kind => {
     const { engine, invoke } = setUpTool(kind, async context => { await context.web!.request(request); });
     const abort = new AbortController();
@@ -804,5 +823,98 @@ describe("an assistant tool's web requests", () => {
     await opened.promise;
     expect(errors).toMatchObject([refusal]);
     expect(engine.request).not.toHaveBeenCalled();
+  });
+
+  /** A request-bound tool: `send` keeps its request open while the test calls the tool through the session. */
+  function setUpRequestTool(handler: (context: PluginCommandContext) => unknown) {
+    const document = createEmptyDocument();
+    const engine = implementation();
+    const ready = gate();
+    const done = gate();
+    let callTool!: (signal: AbortSignal) => Promise<unknown>;
+    const host = new PluginHost({
+      web: engine, getActiveDocument: () => document, getActiveDocumentKey: () => "document",
+      captureRequestDocument: () => ({ key: "document", read: () => document }),
+      toolSessions: {
+        open: async (binding, { requestId }) => {
+          callTool = signal => binding.invoke({ name: "read", requestId, sessionId: "session", input: {} }, signal, true, {});
+          return { sessionId: "session", tools: [] };
+        },
+        close: async () => {}
+      }
+    });
+    host.registerPlugin(manifest("tool", "^0.1.34", ["network.fetch", "document.read", "selection.read"], false), {
+      onToolCall: (async (context: PluginCommandContext) => { await handler(context); return { ok: true, value: {} }; }) as never,
+      commandHandlers: { "plugin.tool.send": (async (context: PluginCommandContext) => {
+        const begun = await context.requests!.begin({ label: "Read" });
+        if (!begun.ok) throw new Error(begun.error.message);
+        await context.toolSessions!.open({ requestId: begun.value.requestId, definitions: [] });
+        ready.open();
+        await done.promise;
+      }) as never, "plugin.tool.other": () => undefined }
+    });
+    const sending = host.invokeCommand("plugin.tool.send");
+    return { host, engine, callTool: async (signal: AbortSignal) => { await ready.promise; return callTool(signal); },
+      finish: async () => { done.open(); await sending; } };
+  }
+
+  it("of a request-bound tool are cancelled when the tool's signal aborts after the id reached the handler", async () => {
+    const requested = gate();
+    const hold = gate();
+    const { engine, callTool, finish } = setUpRequestTool(async context => { await context.web!.request(request); requested.open(); await hold.promise; });
+    const abort = new AbortController();
+    const running = callTool(abort.signal).catch(() => undefined);
+    await requested.promise;
+    expect(engine.cancel).not.toHaveBeenCalled();
+    abort.abort();
+    await vi.waitFor(() => expect(engine.cancel).toHaveBeenCalledExactlyOnceWith(vi.mocked(engine.request).mock.calls[0]![0], { requestId: "req-1" }));
+    hold.open();
+    await running;
+    await finish();
+  });
+
+  it("of a request-bound tool are cancelled when its request ends after the id reached the handler", async () => {
+    const requested = gate();
+    const hold = gate();
+    const { host, engine, callTool, finish } = setUpRequestTool(async context => { await context.web!.request(request); requested.open(); await hold.promise; });
+    const running = callTool(new AbortController().signal).catch(() => undefined);
+    await requested.promise;
+    expect(engine.cancel).not.toHaveBeenCalled();
+    host.closeRequestsForDocument("document");
+    await vi.waitFor(() => expect(engine.cancel).toHaveBeenCalledExactlyOnceWith(vi.mocked(engine.request).mock.calls[0]![0], { requestId: "req-1" }));
+    hold.open();
+    await running;
+    await finish();
+  });
+
+  it("of a request-bound tool are cancelled when the service starts one after the tool was cancelled", async () => {
+    const asked = gate();
+    const started = gate();
+    const errors: unknown[] = [];
+    const { engine, callTool, finish } = setUpRequestTool(async context => {
+      errors.push(await context.web!.request(request).catch((error: unknown) => error));
+    });
+    vi.mocked(engine.request).mockImplementationOnce(async () => { asked.open(); await started.promise; return handle; });
+    const abort = new AbortController();
+    const running = callTool(abort.signal).catch(() => undefined);
+    await asked.promise;
+    abort.abort();
+    started.open();
+    await vi.waitFor(() => expect(engine.cancel).toHaveBeenCalledExactlyOnceWith(vi.mocked(engine.request).mock.calls[0]![0], handle));
+    await running;
+    expect(errors).toMatchObject([refusal]);
+    await finish();
+  });
+
+  it("of a request-bound tool go on when the tool ends normally", async () => {
+    const { host, engine, callTool, finish } = setUpRequestTool(async context => { await context.web!.request(request); });
+    const abort = new AbortController();
+    await callTool(abort.signal);
+    abort.abort();
+    host.closeRequestsForDocument("document");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(engine.request).toHaveBeenCalledOnce();
+    expect(engine.cancel).not.toHaveBeenCalled();
+    await finish();
   });
 });
