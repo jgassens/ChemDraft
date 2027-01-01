@@ -63,9 +63,9 @@ never meets that limit.
 object whose top-level `field` is a usable secret, the value is saved as the service's sign-in, the field is removed, and
 the plugin gets the rest re-encoded as JSON with `signInSaved`. A missing or unusable field is `badReply` and nothing is
 saved. Any other status passes through with the field removed. If the password store refuses, the sign-in is kept in
-memory until quit (`untilQuit`). `useSignIn` sends it as `Authorization: Bearer`; a reply of any status that contains the sign-in's text, as it is or as
-JSON writes it (`\"` and `\\`), checked on the raw bytes across chunk boundaries, is `badReply`. A reply still arrives piece
-by piece: only the end of the bytes so far that could be the beginning of the sign-in, in either form, is kept back until
+memory until quit (`untilQuit`). `useSignIn` sends it as `Authorization: Bearer`; a reply of any status that contains the sign-in's text, as it is, as
+JSON writes it (`\"` and `\\`), or that form with every `/` written `\/`, checked on the raw bytes across chunk boundaries, is `badReply`. A reply still arrives piece
+by piece: only the end of the bytes so far that could be the beginning of the sign-in, in any of these forms, is kept back until
 the next chunk or the end of the reply shows it is something else, so no part of the sign-in is ever delivered.
 `signOut` with `usedBy` deletes the sign-in only if it is still the one that request sent. If the password store cannot
 be reached when a sign-in is removed (`signOut`, or taking an allowance back), a copy from an earlier run may still be there
@@ -85,8 +85,9 @@ since it was saved in this run (`untilQuit`) is gone, and the answer is the norm
   request is cancelled. The embedder's own text never reaches the plugin: only the documented codes pass, each with the
   host's own sentence.
 - An assistant tool (`invokeAssistantTool`, `invokeSharedAssistantTool`) and a request-bound tool use the registration's
-  web owner as it was when the tool started. When the signal given to an assistant tool aborts, the web requests whose id
-  its handler already has are cancelled, as an ordinary command's are; a tool that ends normally leaves them running.
+  web owner as it was when the tool started. When the signal given to an assistant tool aborts, or, for a request-bound
+  tool, when its own signal or its request's stop signal aborts, the web requests whose id its handler already has are
+  cancelled, as an ordinary command's are; a tool that ends normally leaves them running.
 - A call from a command that has ended or been stopped rejects with `cancelled` and never reaches the embedder. A call
   still open when its command ends, or when the user presses Stop, is aborted through its `AbortSignal`, and a result that
   arrives late is dropped (a request started late is cancelled).
@@ -105,10 +106,20 @@ since it was saved in this run (`untilQuit`) is gone, and the answer is the norm
 The desktop app serves `PluginHostWeb` from native code (`apps/desktop/src-tauri/src/plugin_web/`). The native side reads the
 services and pages from the installed manifest itself and never takes an origin, host or label from the web view. A
 sign-in is stored under the service name `org.chemdraft.desktop.plugin-web` (with `.dev` added for a non-stable build) and
-the account is the plugin id, a space and the service's origin, so a plugin update that changes the origin does not get the
-old sign-in, and a sign-in goes only to the origin it came from. Windows compares credential names without case, so an id
-with an uppercase letter also ends its account in a space and the id's bytes in lowercase hex, which keeps ids that differ
-only in case apart. A successful save raises the account's generation, as signing out does, so an answer that belongs to a
+the account is the plugin id, a space, the service's origin, a space and the install identity, exactly as the installed
+manifest's `install_id` and an allowance row hold it. A sign-in therefore belongs to one install, as an allowance does: a plugin
+replaced by another install with the same id and origin does not get the old sign-in, an update through the app keeps the
+install identity (and so the sign-in; the exception is an update that drops `network.fetch`, `apps.handoff` or `assistant.run`, which gives the plugin a new install identity in `installPluginPackage.ts`, so its allowances and sign-in do not carry over, the old sign-in and permissions are deleted then, and the user allows and signs in again), one that changes the origin does not get the old one, and a sign-in goes only to the
+origin it came from. Every install has its own identity, so ids that differ only in case (Windows compares credential names
+without case) still give accounts that differ. The longest plugin id, origin and identity come to 429 bytes, within the 513
+characters Windows allows for a credential's user name. `status`, `request` and `signOut` build the account from the origin
+and identity of one reading of the manifest, and `request` refuses when either changed before it is entered. Taking
+permission back, or uninstalling (which removes the catalog record first), deletes the sign-ins named by the installed
+manifest with its current identity and by the plugin's allowance rows with the identity in each row. The account also
+remembers whether a copy may remain in the password store: set when a sign-in is saved there or read from there, and also when a deletion could not reach the store and the sign-in was not known to be in memory only; kept when a
+deletion fails or cannot reach the store, and reset only when a deletion reached the store. Signing out or taking permission
+back reports a store that could not be reached as not removed unless the sign-in was held in memory only and no copy may
+remain. Without a reachable password store, signing out or taking permission back before any sign-in makes later sign-outs of a sign-in kept in memory report that it could not be removed until ChemDraft quits, because an entry from an earlier run cannot be ruled out. A successful save raises the account's generation, as signing out does, so an answer that belongs to a
 sign-in started before it is `cancelled` and does not replace it. It is never in a file, log, error text, environment
 variable, command line, the web view or any message to the plugin.
 

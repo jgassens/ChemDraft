@@ -1295,6 +1295,45 @@ describe("web access across updates and uninstall", () => {
     expect(engine.disallow).toHaveBeenCalledExactlyOnceWith(PLUGIN_ID, undefined);
   });
 
+  const HANDOFF_ID = "org.chemdraft.handoff.crystalBuilder";
+  const provenance = { source: "catalog" as const, repository: "jgassens/ChemDraft-CrystalBuilder-Plugin", checksumVerified: true };
+  const webPlus = (extra: string[]): Partial<PluginManifest> => ({
+    ...webManifest, id: HANDOFF_ID,
+    permissions: ["ui.menu", "ui.panel", "network.fetch", "native.execute", ...extra] as PluginManifest["permissions"]
+  });
+  async function keptWebUpdate(before: string[], after: string[], failClear = false) {
+    const fs = new MemoryStagingFs();
+    const { runtime, engine } = webRuntime();
+    const reported = vi.spyOn(runtime.panels, "reportDiagnostic");
+    const { result } = await installFixture({
+      fs, runtime, provenance, zip: await createPackage({ manifest: manifestDocument(webPlus(before)) })
+    });
+    if (failClear) vi.mocked(engine.disallow).mockRejectedValueOnce(new Error("web store"));
+    await updateInstalledPluginPackage({
+      runtime, fs, current: installedCatalogEntry(result), disabled: false, origin: ORIGIN, provenance,
+      inspection: await updateInspection("2.1.0", webPlus(after)),
+      createWorker: () => createFakeWorker().handle
+    });
+    return { engine, reported };
+  }
+
+  it.each([["apps.handoff"], ["assistant.run"]])("clears web rows once when an update keeps network.fetch and drops %s", async (dropped) => {
+    const { engine } = await keptWebUpdate([dropped], []);
+    expect(engine.disallow).toHaveBeenCalledExactlyOnceWith(HANDOFF_ID, undefined);
+  });
+
+  it("does not clear web rows for an update that drops nothing", async () => {
+    const { engine } = await keptWebUpdate(["apps.handoff"], ["apps.handoff"]);
+    expect(engine.disallow).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed clear without saying web access was dropped when network.fetch is kept", async () => {
+    const { reported } = await keptWebUpdate(["apps.handoff"], [], true);
+    const call = reported.mock.calls.find(([code]) => code === "installed-plugin-update-web-access-clear-failed");
+    expect(call?.[1]).toContain("web store");
+    expect(call?.[1]).not.toContain("without web access");
+  });
+
   it("clears allowances and sign-ins on uninstall, and reports a failed clear with its own code once the rest is done", async () => {
     const fs = new MemoryStagingFs();
     const { runtime, engine } = webRuntime();

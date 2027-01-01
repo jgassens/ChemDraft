@@ -1109,7 +1109,8 @@ export const labManifest = parsePluginManifest({
   begins with a letter, no name ending in `.localhost`, `.local`, `.internal` or `.home.arpa`, at most 253 characters,
   and different for each service.
 - `pages` lists up to eight exact host names under the same rules, without a scheme or a wildcard. It is empty by
-  default. `openPage` opens only these hosts, and the hosts of the services.
+  default. `openPage` opens only pages on these hosts. A service's own host is not opened unless `pages` lists it too, so
+  a plugin that opens pages on its service's host lists that host in `pages` as well.
 
 Check `context.web` before using it, including in a worker. It is absent in the web build, on hosts without web access,
 and for plugins without `network.fetch` or declaring an earlier API. Every call checks the permission again. A plugin
@@ -1138,7 +1139,7 @@ for (;;) {
 | `poll({ requestId, cursor, waitMs? })` | The reply text since `cursor`, the `nextCursor` and a `status`. `waitMs` is 0 to 1,000. |
 | `cancel({ requestId })` | Stops a request. |
 | `signOut({ serviceId, usedBy? })` | Deletes the service's saved sign-in: `{ deleted }`. With `usedBy`, only if the sign-in is still the one that request sent, so a late "signed out" answer cannot delete a newer sign-in. |
-| `openPage({ url })` | Opens the page in the user's browser, only on a host the manifest's `pages` or services name. The first one for a service asks the user, and pages count as the first service's. |
+| `openPage({ url })` | Opens the page in the user's browser, only on a host the manifest's `pages` lists (list a service's own host there too if the plugin opens pages on it). The first one for a service asks the user, and pages count as the first service's. |
 
 A request has `serviceId`, `method` (`GET`, `POST`, `PUT` or `DELETE`) and `path`, and optionally:
 
@@ -1179,7 +1180,7 @@ as this service's sign-in in the computer's password store, removes the field, a
 A 2xx reply without a usable `field` is `failed` with `badReply` and nothing is saved; any other status passes through
 with the field removed if it was there. The plugin never receives the value. A sign-in belongs to this plugin and this
 service's origin; an update that changes the origin does not get it, and it is sent only to the origin it came from.
-With `useSignIn`, a reply of any status that contains the sign-in's text, as it is or as JSON writes it, is `failed` with
+With `useSignIn`, a reply of any status that contains the sign-in's text, as it is, as JSON writes it, or with every `/` written `\/`, is `failed` with
 `badReply`. The reply still arrives piece by piece, except that its last few characters wait for the next piece when they
 could be the beginning of the sign-in; no part of the sign-in is ever delivered.
 

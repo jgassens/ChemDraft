@@ -210,6 +210,9 @@ export interface PluginWebAPI {
   cancel(request: PluginWebCancelRequest): Promise<void>;
   /** Deletes the service's saved sign-in; with `usedBy`, only if that request sent it. */
   signOut(request: PluginWebSignOutRequest): Promise<PluginWebSignOutResult>;
-  /** Opens the page in the user's browser, only on a host the manifest's `pages` (or a service) names. */
+  /**
+   * Opens the page in the user's browser, only on a host the manifest's `pages` lists. A service's own host is not
+   * opened unless `pages` lists it too.
+   */
   openPage(request: PluginWebOpenPageRequest): Promise<void>;
 }
