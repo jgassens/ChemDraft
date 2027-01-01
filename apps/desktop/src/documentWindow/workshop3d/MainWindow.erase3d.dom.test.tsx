@@ -18,7 +18,7 @@ import { FakeSession, fakeOpenPull, manualTime, settle } from "../../model3d/liv
 import { model3dDrawingView } from "../../model3d/view";
 import type { EditTools } from "../../model3d/edit/editEngine";
 import { coneShape, fakeTools } from "../../model3d/edit/editTestKit";
-import { HYDROGENS_FOLLOW, NOTHING_LIT } from "../../model3d/edit/editWords";
+import { HYDROGENS_FOLLOW, NOTHING_LIT, NOTHING_LIT_EDITED } from "../../model3d/edit/editWords";
 import { ZincDrawing } from "../../model3d/zincTestKit";
 import { installDomRdkitLoader } from "../../testSupport/rdkitIdentity";
 import { DOM_COMMAND_EVENT } from "../../window-manager";
@@ -428,13 +428,127 @@ describe("Delete, Backspace and the Eraser on a live 3D model (try-out)", () => 
       await idle();
       expect(atomIds()).toHaveLength(2);
       expect(object()).toBeDefined();
-      // Let go (or, after a blur, a key released where no keyup came): the next press, a fresh one, is the window's own, and
-      // takes the selected object.
+      // Let go (or, after a blur, a key released where no keyup came): the next press is a fresh one, but the model was edited
+      // since its molecule was selected, so it takes nothing; selected anew, the molecule goes whole.
       if (ending === "keyup") await keyUp(name);
+      await key(name);
+      await idle();
+      expect(object()).toBeDefined();
+      expect(status()).toBe(NOTHING_LIT_EDITED);
+      await command("edit.selectAll");
       await key(name);
       await idle();
       expect(object()).toBeUndefined();
     });
+
+  describe("a Delete with nothing lit, after the model was edited since its molecule was selected", () => {
+    /** The last carbon of a three-carbon chain goes with Delete (Bond tool), the pointer left where it was. */
+    async function erased() {
+      await mount(drawing(chain(3)));
+      await openWorkshop("tool.bond");
+      const where = atom(2);
+      await point(where);
+      await key("Delete");
+      await until(() => atomIds().length === 2);
+      await keyUp("Delete");
+      await idle();
+      return where;
+    }
+    async function refused() {
+      const before = digits();
+      await key("Delete");
+      await idle();
+      expect(object(), status()).toBeDefined();
+      expect(digits()).toBe(before);
+      expect(status()).toBe(NOTHING_LIT_EDITED);
+    }
+
+    it("takes nothing after a switch from Bond to Select, the pointer unmoved", async () => {
+      await erased();
+      await menuCommand("tool.select");
+      await act(async () => { frames(); await settle(); });
+      await refused();
+    });
+
+    it("takes nothing where the model's box shrank and the pointer moved one pixel", async () => {
+      const where = await erased();
+      await point({ x: where.x + 1, y: where.y });
+      await refused();
+    });
+
+    it("takes nothing where the page saw the pointer leave", async () => {
+      await erased();
+      await act(async () => { page().dispatchEvent(new Event("pointerleave")); });
+      await refused();
+      expect(object()!.atoms).toHaveLength(2);
+    });
+
+    it("takes nothing far from the model either, says so, and takes the whole molecule once it is selected anew", async () => {
+      await erased();
+      await point({ x: 700, y: 700 });
+      await refused();
+      await key("Backspace");
+      await idle();
+      expect(object()).toBeDefined();
+      await command("edit.selectAll");
+      await key("Delete");
+      await idle();
+      expect(object()).toBeUndefined();
+    });
+
+    it("counts an Undo and a Redo as edits, and lights the atom that came back under the resting pointer, so that Delete takes that", async () => {
+      const where = await erased();
+      await command("edit.undo");
+      await idle();
+      expect(atomIds()).toHaveLength(3);
+      // No move: the atom is lit at once, and a Delete takes it, not the molecule.
+      await key("Delete");
+      await until(() => atomIds().length === 2);
+      expect(object()).toBeDefined();
+      await keyUp("Delete");
+      await command("edit.undo");
+      await command("edit.redo");
+      await idle();
+      expect(atomIds()).toHaveLength(2);
+      await point({ x: where.x + 200, y: where.y + 300 });
+      await refused();
+    });
+
+    it("leaves a model that was never edited to the window's own Delete, wherever the pointer is", async () => {
+      await mount(drawing(chain(3)));
+      await openWorkshop("tool.bond");
+      await point({ x: 700, y: 700 });
+      await key("Delete");
+      await idle();
+      expect(object()).toBeUndefined();
+    });
+  });
+
+  it("leaves a field outside the page at a press on the model, so that its value is committed once and the next key is the model's", async () => {
+    await mount(drawing(chain(3)));
+    await openWorkshop("tool.select");
+    const field = document.createElement("input");
+    const blurs: number[] = [];
+    field.addEventListener("blur", () => { blurs.push(1); });
+    document.body.append(field);
+    try {
+      field.focus();
+      expect(document.activeElement).toBe(field);
+      // A press the model takes (an atom pulled) leaves it, as any press on the page does.
+      await point(atom(2));
+      await act(async () => pointer("pointerdown", atom(2)));
+      expect(document.activeElement).not.toBe(field);
+      expect(blurs).toHaveLength(1);
+      await act(async () => pointer("pointerup", { x: atom(2).x + 1, y: atom(2).y + 1 }));
+      await idle();
+      // The next key is the model's.
+      await point(atom(0));
+      await key("Delete");
+      await until(() => atomIds().length === 2);
+    } finally {
+      field.remove();
+    }
+  });
 
   it("erases with the Eraser, an oxygen at once, the last atom with its object, and nothing for a dragged press", async () => {
     await mount(drawing(chain(["C", "O"])));

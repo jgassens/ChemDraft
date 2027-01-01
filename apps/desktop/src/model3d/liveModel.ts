@@ -198,8 +198,8 @@ export type LiveModel3dHit = { frame: { layout: Model3DLayout; atoms: readonly M
   ({ atomId: string; hydrogen?: number; bondId?: undefined; aimed?: true } |
     { bondId: string; atomId?: undefined; hydrogen?: undefined; aimed?: undefined });
 
-/** What a key would act on in a live model with an editor: an atom (or a hydrogen of it), a bond, or a held press. */
-export type LiveModel3dKeyTarget = { kind: "atom"; atomId: string } | { kind: "bond"; bondId: string } | { kind: "held" };
+/** What a key would act on in a live model with an editor: an atom (`hydrogen`: one of the hydrogens the model adds to it), a bond, or a held press. */
+export type LiveModel3dKeyTarget = { kind: "atom"; atomId: string; hydrogen?: true } | { kind: "bond"; bondId: string } | { kind: "held" };
 
 /**
  * The label box an editor has open on an atom (Atom Label and Text tools): the name and charge it opened showing (`text`,
@@ -278,8 +278,6 @@ export interface LiveModel3dEditor {
   keyTarget?(): LiveModel3dKeyTarget | undefined;
   /** A key's command for what `keyTarget` names; `repeat`: a held key's repeat. */
   command?(commandId: string, repeat?: boolean): void;
-  /** A Delete was pressed on the model where the pointer still is: a Delete with nothing lit there takes nothing. */
-  holdsDelete?(): boolean;
   /** The label box open on an atom, if any; the editor owns what is typed in it until it is taken or given up. */
   labelBox?(): LiveModel3dLabelBox | undefined;
   /** The box's text changed: something was typed. */
@@ -470,7 +468,7 @@ export class LiveModel3d {
   private preflightChecked?: { molecule: MoleculeObject; refusal: string | undefined };
   private editor?: LiveModel3dEditor;
   /** The editor of the tool chosen while the one above finishes what it accepted (`retire`); the last tool chosen counts. */
-  private nextEditor?: { create: (host: LiveModel3dEditHost) => LiveModel3dEditor };
+  private nextEditor?: { create?: (host: LiveModel3dEditHost) => LiveModel3dEditor; done?: () => void };
   /** The pointer holding a press the editor took. */
   private editHeld?: number;
   private landing?: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean; zinc?: (drawn: Float64Array) => string | undefined };
@@ -655,6 +653,21 @@ export class LiveModel3d {
     this.report();
   }
 
+  /**
+   * A tool that edits no model was chosen: what the editor has accepted is finished and stored as any edit is, then the editor
+   * ends and `done` is called. False, with nothing called: it has none, and nothing waits.
+   */
+  finishEdits(done: () => void): boolean {
+    if (this.disposed || !this.editor?.retire?.()) return false;
+    this.nextEditor = { done };
+    return true;
+  }
+
+  /** An edit of the editor runs, shows its picture or waits for its record. */
+  editing(): boolean {
+    return !this.disposed && this.editor?.working?.() === true;
+  }
+
   private editHost(): LiveModel3dEditHost {
     return {
       molecule: () => this.molecule,
@@ -696,7 +709,9 @@ export class LiveModel3d {
       // Not inside the editor's own call: it may still be using itself.
       retired: () => queueMicrotask(() => {
         const next = this.nextEditor;
-        if (next && !this.disposed) this.setEditor(next.create);
+        if (!next || this.disposed) return;
+        this.setEditor(next.create);
+        next.done?.();
       }),
       turn: (from, to) => {
         if (this.editHeld !== undefined) this.release(this.editHeld, true);
@@ -942,7 +957,7 @@ export class LiveModel3d {
    */
   editSpace(): boolean {
     if (this.disposed || !this.editor || this.gesture || !this.hover) return false;
-    return this.editor.holdsDelete?.() === true || this.hitTest(this.hover) !== undefined;
+    return this.hitTest(this.hover) !== undefined;
   }
 
   /** The label box open on an atom of this model, if any. */
@@ -978,6 +993,14 @@ export class LiveModel3d {
     this.hover = pointer && pointer.pointerType !== "touch" ? pointer : undefined;
     this.editor?.hover(this.hover);
     if (before || this.hover) this.requestDraw();
+  }
+
+  /**
+   * The page's own pointer, kept by the window where no pointer of this model is known (an Undo, a model just gone live): it
+   * lights what is under it as a move would.
+   */
+  restAt(pointer: LiveModel3dPointer): void {
+    if (!this.disposed && !this.hover) this.hoverAt(pointer);
   }
 
   /** The cursor for the pointer here, or undefined off the model. */

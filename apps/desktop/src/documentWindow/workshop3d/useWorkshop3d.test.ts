@@ -31,7 +31,7 @@ function fakeLive(lights: (at: { x: number; y: number } | undefined) => Target, 
   let at: { x: number; y: number } | undefined;
   const live = {
     setSelected() {}, setEditor() {}, update() {}, documentChanged() {}, setPaper() {}, viewportChanged() {}, dispose() {}, drawNow() {},
-    unfinished: () => false, unsettled: () => false, standInRecord: () => undefined, box: () => undefined,
+    unfinished: () => false, unsettled: () => false, editing: () => false, standInRecord: () => undefined, box: () => undefined,
     state: () => ({ phase, show: "3d", hidesDrawing: false, held: false }),
     hitTest: () => undefined, press: () => "held", release() {}, move() {}, editTarget: () => lights(at),
     hoverAt: (pointer: { x: number; y: number } | undefined) => { at = pointer; if (pointer) hovers.push(pointer); },
@@ -94,6 +94,35 @@ describe("the part of a model that is not selected under the point the page give
     expect(controller.editTarget()).toEqual({ kind: "atom", atomId });
     controller.hoverAt(OFF);
     expect(controller.editTarget()).toBeUndefined();
+  });
+
+  it("asks a live model with the point the page kept when it goes live and after each change of the page, and not where it left", () => {
+    const fake = fakeLive(() => undefined);
+    const rests: { x: number; y: number }[] = [];
+    Object.assign(fake.live, { hitTest: () => "atom", restAt: (pointer: { x: number; y: number }) => { rests.push(pointer); } });
+    const { controller, change, select, group, molecule } = setup("keys", fake.live);
+    const point = where(molecule(), 0);
+    controller.hoverAt(point);
+    expect(rests).toEqual([]);
+    // Gone live under the resting pointer: it is asked at once, without a move.
+    select();
+    controller.attach(B, group);
+    expect(rests.at(-1)).toMatchObject(point);
+    // An Undo, Redo or any change of the page: asked again with the same point.
+    rests.length = 0;
+    change(object => ({ ...object }));
+    expect(rests.at(-1)).toMatchObject(point);
+    rests.length = 0;
+    controller.hoverAt(undefined);
+    change(object => ({ ...object }));
+    expect(rests).toEqual([]);
+  });
+
+  it("keeps no molecule whole before any edit of its model", () => {
+    const { controller, select, group } = setup("keys", fakeLive(() => undefined).live);
+    select();
+    controller.attach(B, group);
+    expect(controller.keepsWhole()).toBe(false);
   });
 
   it("is not lit while a button is down, a label is typed or a dialog is open, nor for a model in a group", () => {
@@ -207,9 +236,8 @@ describe("a press or a key kept for a model that is not selected", () => {
     await microtasks();
     expect(lone.commands).toEqual([]);
     expect(hydrogen.statuses.at(-1)).toBe(KEY_PART_NOT_LIT);
-    // The live model tells a hydrogen from its atom by a property that is not enumerable: the same hydrogen is the same part.
-    const asHydrogen = { kind: "atom", atomId: parent } as NonNullable<Target>;
-    Object.defineProperty(asHydrogen, "hydrogen", { value: true });
+    // The live model tells a hydrogen from its atom by `hydrogen`: the same hydrogen is the same part.
+    const asHydrogen: NonNullable<Target> = { kind: "atom", atomId: parent, hydrogen: true };
     const same = fakeLive(() => asHydrogen);
     const again2 = setup("keys", same.live, { hydrogens: true });
     again2.controller.hoverAt(where(withHydrogens, index));

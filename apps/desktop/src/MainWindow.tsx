@@ -1215,7 +1215,7 @@ import {
 } from "./documentWindow/workshop3d/drawModel3dView";
 import { useWorkshop3dPanel } from "./documentWindow/workshop3d/useWorkshop3dPanel";
 import { editToolFor } from "./model3d/edit/liveEdit";
-import { EDIT_3D_GUARD_REFUSAL, MODEL_SELECTED, NOTHING_LIT } from "./model3d/edit/editWords";
+import { EDIT_3D_GUARD_REFUSAL, MODEL_SELECTED, NOTHING_LIT, NOTHING_LIT_EDITED } from "./model3d/edit/editWords";
 import { flatOntoModelRefusal } from "./model3d/edit/flatSide";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
@@ -6810,8 +6810,22 @@ export function MainWindow({
   // was lit there (`Workshop3dController.keepPress`). The pointer's moves, the page and the tool bring it back.
   useEffect(() => {
     const off = () => workshop3d.hoverAt(undefined);
+    // A press a live model takes is default-prevented, which leaves a field outside the page (the 3D Workshop's Size) focused,
+    // and the next key its own. The press leaves it, as any press on the page does: its value is committed once on the blur.
+    const leaveField = (event: globalThis.PointerEvent) => {
+      const field = globalThis.document.activeElement;
+      const page = pageRef.current;
+      if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement) ||
+        !page || page.contains(field)) return;
+      const at = pagePointFromRenderedPageRect(page.getBoundingClientRect(), viewportRef.current.scale, { x: event.clientX, y: event.clientY });
+      if (workshop3d.takesPoint(at, event.target)) field.blur();
+    };
     window.addEventListener("pointerdown", off, true);
-    return () => window.removeEventListener("pointerdown", off, true);
+    window.addEventListener("pointerdown", leaveField, true);
+    return () => {
+      window.removeEventListener("pointerdown", off, true);
+      window.removeEventListener("pointerdown", leaveField, true);
+    };
   }, [workshop3d]);
   // The 3D editing try-out: the model of `objectId` is selected as a click on it selects it: the selection only, no Undo step.
   function selectModel3dObject(objectId: string) {
@@ -7904,6 +7918,8 @@ export function MainWindow({
 
     const pageId = page.id;
     const changed = replacePresentDocument((current) => selectAllDocumentObjects(current, pageId));
+    // A selection made anew, though it changed nothing: what a Delete on an edited 3D model may not take whole ends.
+    workshop3d.selectedAnew();
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
@@ -7920,7 +7936,7 @@ export function MainWindow({
     setStatus(changed
       ? page.objects.length === 1 ? "Selected 1 canvas object" : `Selected ${page.objects.length} canvas objects`
       : "All canvas objects already selected");
-  }, [assignHoveredNativeDeleteTarget, replacePresentDocument]);
+  }, [assignHoveredNativeDeleteTarget, replacePresentDocument, workshop3d]);
 
   // A row of the open-warnings list selects what its warning names: the object, and the atoms or
   // bonds of it when the warning names some, with the Select tool so the selection is in reach.
@@ -18319,14 +18335,18 @@ export function MainWindow({
         }
       }
 
-      // The 3D editing try-out: Delete or Backspace with the pointer on a live model's box and nothing of it lit takes
-      // nothing, neither the hidden drawing nor the whole object; with the pointer elsewhere it is the window's.
+      // The 3D editing try-out: Delete or Backspace with nothing of a live model lit takes nothing, neither the hidden drawing nor
+      // the whole object: with the pointer on its box, and wherever it is once the model was edited since its molecule was
+      // selected. With the pointer elsewhere on a model never edited it is the window's.
       if (!modelTarget && !event.metaKey && !event.ctrlKey && !event.altKey && selectedNativeMoleculePartsRef.current.length === 0 &&
-          workshop3d.editSpace() && isDeleteKeyCommand(shortcutRegistry.resolve(event))) {
-        event.preventDefault();
-        modelDeleteHeldRef.current = event.key;
-        if (!event.repeat) setStatus(NOTHING_LIT);
-        return;
+          isDeleteKeyCommand(shortcutRegistry.resolve(event))) {
+        const edited = workshop3d.keepsWhole();
+        if (edited || workshop3d.editSpace()) {
+          event.preventDefault();
+          modelDeleteHeldRef.current = event.key;
+          if (!event.repeat) setStatus(edited ? NOTHING_LIT_EDITED : NOTHING_LIT);
+          return;
+        }
       }
 
       if (!modelTarget && !event.metaKey && !event.ctrlKey && !event.altKey) {

@@ -53,6 +53,15 @@ export const HYDROGENS_FOLLOW = "Hydrogens follow their atom. Point at the atom 
 /** Said for Delete or Backspace with the pointer on a model's box and nothing of it lit: nothing goes. */
 export const NOTHING_LIT = "Point at an atom or a bond of the 3D model to erase it.";
 
+/**
+ * Said for Delete or Backspace with nothing lit, wherever the pointer is, on a molecule whose model was edited since it was
+ * selected: the whole molecule never goes by a key that names no part of it.
+ */
+export const NOTHING_LIT_EDITED = "Nothing is lit, so nothing was erased. To delete the whole molecule, select it again first.";
+
+/** Said for a Delete (or the Eraser's click) that would erase, when the model was still moving at its turn: nothing is taken. */
+export const STILL_MOVING_ERASE = (key: boolean) => key ? "The model was still moving. Press Delete again." : "The model was still moving. Click again.";
+
 /** Said after Delete made an atom that was no plain carbon one: the next press erases it. */
 export const toCarbonWords = (atom: string) => `${atom} is a carbon now. Press Delete again to erase it.`;
 

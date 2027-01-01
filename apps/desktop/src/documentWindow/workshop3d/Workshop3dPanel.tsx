@@ -324,7 +324,9 @@ function SizeField({ size, enabled, onAction }: {
             disabled={!enabled} aria-label="Size in percent" inputMode="decimal"
             onChange={event => { setDraft(event.target.value); setEditing(true); setError(""); }}
             onBlur={commit} onKeyDown={event => {
-              if (event.key === "Enter") { event.preventDefault(); commit(); }
+              // Return ends the edit, and the blur commits it once: the keyboard goes back to the drawing. The palettes' own release
+              // (`data-palette-return-releases`) is installed only by their windows, and neither this panel nor the page has it.
+              if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
               if (event.key === "Escape" && editing) {
                 event.preventDefault();
                 event.stopPropagation();

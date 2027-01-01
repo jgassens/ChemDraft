@@ -23,7 +23,7 @@ import {
   LiveModel3d, createSvgLiveModel3dSurface, firstModel3dShape, model3dSessionSeed, type FirstModel3dShapeResult,
   type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dPicture, type LiveModel3dPointer, type LiveModel3dState, type LiveRect
 } from "../../model3d";
-import { LiveEdit3d, editToolOf, keyHydrogen, type EditToolKind } from "../../model3d/edit/liveEdit";
+import { LiveEdit3d, editToolOf, type EditToolKind } from "../../model3d/edit/liveEdit";
 import {
   editStatus, JOIN_DROPPED_CHANGED, KEPT_NOT_USED, KEY_PART_NOT_LIT, MAKING_HELD_SHAPE, MODEL_SELECTED, PRESS_PART_NOT_LIT
 } from "../../model3d/edit/editWords";
@@ -63,6 +63,8 @@ interface Entry {
   live?: LiveModel3d;
   group?: SVGGElement;
   paintVisible: boolean;
+  /** A tool that edits no model was chosen while an edit was accepted: the model stays, drawn, until that is stored (`finishEdits`). */
+  leaving?: true;
   /** The marks the page's rule leaves out while the model stands in for the drawing, per page. */
   marks?: { page: DocumentPage; ids: readonly string[] };
   /** 3D or Both asked while a renewal waits for its live model: the renewal opens to it. */
@@ -255,6 +257,8 @@ export class Workshop3dController {
   private syncing = false;
   private selectedId?: string;
   private selectedObject?: MoleculeObject;
+  /** The molecule whose live model was edited since it was selected: a Delete with nothing of it lit never takes it whole (`keepsWhole`). */
+  private edited?: string;
   private panelStatus?: { text: string; molecule: MoleculeObject; show: Model3dShow; selectToolActive: boolean };
   private kept?: KeptPress;
   private handing = false;
@@ -326,6 +330,8 @@ export class Workshop3dController {
     const selectedObjectChanged = selectedChanged || selected !== this.selectedObject &&
       (selected !== undefined && holdsStoredModel3d(selected) || this.selectedObject !== undefined && holdsStoredModel3d(this.selectedObject));
     if (selectedChanged) this.panelStatus = undefined;
+    // A selection made anew (another object and back, a click on the model after blank paper, Select All) ends it; Undo and Redo don't.
+    if (selectedChanged || previous && next.document.selection !== previous.document.selection && next.document.pages === previous.document.pages) this.edited = undefined;
     this.selectedObject = selected;
     this.selectedId = selected?.id;
     if (selectedChanged && selected) this.ended = this.paused = false;
@@ -338,8 +344,11 @@ export class Workshop3dController {
     for (const entry of [...this.entries.values()]) {
       const molecule = selected?.id === entry.id ? selected : undefined;
       const fresh = entry.live?.unfinished() === true;
-      // A request made from another tool waits for the Select tool; choosing another tool or a dialog drops it.
-      if (!molecule || (!this.enabled && (wasEnabled || blocked || entry.live !== undefined))) {
+      if (this.enabled) entry.leaving = undefined;
+      // A request made from another tool waits for the Select tool; choosing another tool or a dialog drops it, but an edit a
+      // tool that edits no model interrupts is stored first.
+      const unwanted = !molecule || (!this.enabled && (wasEnabled || blocked || entry.live !== undefined));
+      if (unwanted && !(molecule && !blocked && this.leaves(entry))) {
         if (fresh) unfinished = entry.id;
         this.remove(entry);
         continue;
@@ -379,7 +388,7 @@ export class Workshop3dController {
     if (editToolOf(next) !== editToolOf(previous)) {
       // Another tool is another editor: what the first holds, shows or has open ends with it, but what it has accepted (a
       // typed name, a click or key) is finished first, and the last tool chosen takes its place. No tool: it ends at once.
-      for (const entry of this.entries.values()) entry.live?.setEditor(this.editorFor());
+      for (const entry of this.entries.values()) if (!entry.leaving) entry.live?.setEditor(this.editorFor());
     }
     if (unfinished !== undefined) this.sayNotFinished(next, unfinished, true);
     // Said after the edit's own words: not while a label is typed or a drag previews the edit.
@@ -395,6 +404,16 @@ export class Workshop3dController {
     this.relight();
     if (selectedObjectChanged || statusCleared || previous !== undefined && previous.selectToolActive !== next.selectToolActive ||
         had > 0 || this.entries.size > 0) this.bump();
+  }
+
+  /** Another tool, one that edits no model, is chosen: whether an edit the editor has accepted is finished and stored first, the model going after it. */
+  private leaves(entry: Entry): boolean {
+    const gone = () => {
+      if (this.entries.get(entry.id) === entry) this.remove(entry);
+      this.bump();
+    };
+    if (!entry.leaving && entry.live?.finishEdits(gone)) entry.leaving = true;
+    return entry.leaving === true;
   }
 
   private say(sync: Workshop3dSync, message: string, id?: string, afterEdit = false): void {
@@ -716,9 +735,9 @@ export class Workshop3dController {
 
   layerModels(): readonly Workshop3dLayerModel[] {
     const page = this.syncState?.page;
-    if (!page || !this.enabled) return [];
+    if (!page) return [];
     const moving = new Set(this.syncState?.movingIds ?? []);
-    return [...this.entries.values()].map(entry => {
+    return [...this.entries.values()].filter(entry => this.enabled || entry.leaving).map(entry => {
       const state = entry.live?.state() ?? IDLE;
       const hidesDrawing = entry.paintVisible && state.hidesDrawing;
       const isMoving = moving.has(entry.id);
@@ -734,8 +753,9 @@ export class Workshop3dController {
     });
   }
 
+  /** The live models that take pointers and keys: one that is finishing an edit for another tool takes none. */
   models(): readonly LiveModel3d[] {
-    return [...this.entries.values()].flatMap(entry => entry.live ? [entry.live] : []);
+    return [...this.entries.values()].flatMap(entry => entry.live && !entry.leaving ? [entry.live] : []);
   }
 
   /**
@@ -803,12 +823,24 @@ export class Workshop3dController {
       if (this.blocked || sync.gestureHeld?.() || sync.draftOpen?.()) this.hovered = undefined;
       else pick = this.pickAt(sync, this.hovered, tool);
     }
+    this.restLive();
     if (samePick(this.lit?.pick, pick)) {
       if (this.lit && this.hovered) this.lit.at = this.hovered;
       return;
     }
     this.lit = pick && { pick, at: this.hovered! };
     this.bump();
+  }
+
+  /**
+   * The live model under the kept point, if it knows no pointer of its own (after an Undo or Redo, or just gone live), is asked
+   * with that point, as a move there would: the part under a resting pointer is lit at once.
+   */
+  private restLive(): void {
+    const at = this.hovered;
+    if (!at) return;
+    const pointer = { pointerId: -1, x: at.x, y: at.y, pointerType: "mouse" };
+    for (const live of this.models()) if (live.hitTest(pointer) !== undefined && !this.covered(live, at, null)) live.restAt(pointer);
   }
 
   /**
@@ -837,6 +869,18 @@ export class Workshop3dController {
   /** The 3D editing try-out: the pointer is on a live model's box with nothing of it lit, where a Delete takes nothing. */
   editSpace(): boolean {
     return this.models().some(live => live.editSpace());
+  }
+
+  /** The molecule was selected anew (Select All, even where that changed nothing): a Delete may take it whole again. */
+  readonly selectedAnew = (): void => { this.edited = undefined; };
+
+  /**
+   * The 3D editing try-out: the live model of the selected molecule was edited since that was selected (an edit still running
+   * counts), so a Delete or Backspace with nothing of it lit never takes the molecule whole, wherever the pointer is.
+   */
+  keepsWhole(): boolean {
+    const entry = this.entries.get(this.selectedId ?? "");
+    return entry?.live !== undefined && !entry.leaving && (this.edited === entry.id || entry.live.editing());
   }
 
   /** The label box open on an atom of a live model (Atom Label and Text tools), if any. */
@@ -938,6 +982,7 @@ export class Workshop3dController {
     });
     entry.live.setSelected(true);
     entry.live.setEditor(this.editorFor());
+    this.restLive();
     this.carryOut(entry);
     this.bump();
   }
@@ -958,7 +1003,11 @@ export class Workshop3dController {
       tool, tools: pageEditTools(),
       document: () => this.syncState!.currentDocument?.() ?? this.syncState!.document,
       // A throw (the edit's final check) is the editor's to put in words.
-      commit: (update, label, edited, check) => this.syncState?.commitEdit?.(update, label, edited, check) === true,
+      commit: (update, label, edited, check) => {
+        const done = this.syncState?.commitEdit?.(update, label, edited, check) === true;
+        if (done) this.edited = host.molecule().id;
+        return done;
+      },
       putOff: () => this.deferred.some(held => held.id === host.molecule().id)
     });
   }
@@ -1354,7 +1403,7 @@ export class Workshop3dController {
     live.drawNow();
     const now = live.editTarget();
     if (part.bondId !== undefined) return now?.kind === "bond" && now.bondId === part.bondId;
-    return now?.kind === "atom" && now.atomId === part.atomId && keyHydrogen(now) === (part.hydrogen === true);
+    return now?.kind === "atom" && now.atomId === part.atomId && (now.hydrogen === true) === (part.hydrogen === true);
   }
 
   /**
@@ -1437,8 +1486,8 @@ export class Workshop3dController {
   private publishStandIns(): void {
     const next = new Map<MoleculeObject, MoleculeObject>();
     const ids: string[] = [];
-    for (const entry of this.enabled ? this.entries.values() : []) {
-      if (!entry.paintVisible || !entry.live?.state().hidesDrawing) continue;
+    for (const entry of this.entries.values()) {
+      if (!(this.enabled || entry.leaving) || !entry.paintVisible || !entry.live?.state().hidesDrawing) continue;
       let shown = this.standIns.get(entry.molecule);
       if (!shown) {
         if (moleculeDrawingHidden(entry.molecule)) continue;
