@@ -21,15 +21,15 @@ pub const STORE_WAIT: Duration = Duration::from_secs(60);
 type Turn = Box<dyn FnOnce() + Send>;
 type Answer<T> = oneshot::Receiver<Result<T, WebError>>;
 
-/// The password-store account: plugin id, a space, and the origin requests go to. Windows
-/// compares credential names without case, so an id with an uppercase letter also ends in a
-/// space and its bytes in lowercase hex, which keeps ids that differ only in case apart.
-pub fn account(plugin: &str, origin: &str) -> String {
-    if !plugin.bytes().any(|b| b.is_ascii_uppercase()) {
-        return format!("{plugin} {origin}");
-    }
-    let hex: String = plugin.bytes().map(|b| format!("{b:02x}")).collect();
-    format!("{plugin} {origin} {hex}")
+/// The password-store account: plugin id, a space, the origin requests go to, a space, and the
+/// install identity exactly as `Installed.install_id` and an allowance row hold it. A sign-in
+/// belongs to one install, as an allowance does, so another install of the same plugin id never
+/// reads it, and an update that keeps the install identity keeps it. Every install has its own
+/// identity, so ids that differ only in case (Windows compares credential names without case)
+/// still give accounts that differ. Windows allows at most 513 characters for the name; the
+/// longest plugin id, origin and identity come to 429 bytes.
+pub fn account(plugin: &str, origin: &str, install: &str) -> String {
+    format!("{plugin} {origin} {install}")
 }
 
 #[derive(Default)]
@@ -44,16 +44,21 @@ enum Token {
 struct Account {
     token: Token,
     generation: u64,
-    /// The held sign-in was saved in this run without reaching the password store, so no copy of
-    /// it is there.
+    /// The held sign-in was saved in this run without reaching the password store.
     until_quit: bool,
+    /// A copy may be in the password store: a sign-in was saved there or read from there in this
+    /// run, and no deletion has reached the store since. It outlives `clear`, so a sign-in kept
+    /// in memory after a failed deletion is still not known to be the only one.
+    may_be_stored: bool,
 }
 
 impl Account {
-    /// Forgets the sign-in; `true` when it existed only in memory.
+    /// Forgets the sign-in; `true` when it existed only in memory and no copy may remain in the
+    /// password store.
     fn clear(&mut self) -> bool {
         self.generation += 1;
-        let memory_only = matches!(self.token, Token::Known(..)) && self.until_quit;
+        let memory_only =
+            matches!(self.token, Token::Known(..)) && self.until_quit && !self.may_be_stored;
         self.token = Token::Missing;
         self.until_quit = false;
         memory_only
@@ -83,6 +88,11 @@ fn stopped() -> WebError {
         ErrorCode::PasswordStore,
         "The password store stopped unexpectedly. Try again.",
     )
+}
+
+/// Whether a deletion reached the password store, which then holds no copy.
+fn reached(result: &Result<DeleteOutcome, KeyStoreError>) -> bool {
+    matches!(result, Ok(outcome) if *outcome != DeleteOutcome::StoreNotReached)
 }
 
 fn not_removed() -> WebError {
@@ -153,6 +163,15 @@ impl SignIns {
         }
     }
 
+    /// Notes the outcome of a deletion: a copy may remain unless the deletion reached the store.
+    fn deleted(&self, account: &str, result: &Result<DeleteOutcome, KeyStoreError>) {
+        if reached(result) {
+            if let Some(entry) = self.accounts().get_mut(account) {
+                entry.may_be_stored = false;
+            }
+        }
+    }
+
     /// The saved sign-in, read from the password store the first time.
     pub async fn get(self: &Arc<Self>, account: &str) -> Result<Option<Arc<Secret>>, WebError> {
         if let Some(held) = self.held(account) {
@@ -167,6 +186,9 @@ impl SignIns {
             let read = s.store.get(&account).map_err(store_error)?;
             let mut accounts = s.accounts();
             let entry = accounts.entry(account.clone()).or_default();
+            if read.is_some() {
+                entry.may_be_stored = true;
+            }
             if entry.generation != generation {
                 return Ok(None);
             }
@@ -197,10 +219,14 @@ impl SignIns {
             let kept = s.store.set(&account, &secret).unwrap_or(Kept::UntilQuit);
             let mut accounts = s.accounts();
             let entry = accounts.entry(account.clone()).or_default();
+            if kept == Kept::InPasswordStore {
+                entry.may_be_stored = true;
+            }
             if entry.generation != generation {
                 drop(accounts);
                 if kept == Kept::InPasswordStore {
-                    let _ = s.store.delete(&account);
+                    let deleted = s.store.delete(&account);
+                    s.deleted(&account, &deleted);
                 }
                 return Err(super::error::cancelled());
             }
@@ -215,7 +241,7 @@ impl SignIns {
     /// Deletes the sign-in. With `used`, only while the held sign-in is that one; `Some(None)`
     /// means the request named sent none, or is gone, and nothing is deleted. A password store
     /// that cannot be reached may still hold an earlier sign-in, so that is `not_removed`, unless
-    /// the sign-in was kept in memory only.
+    /// the sign-in was kept in memory only and no copy may remain in the store.
     pub async fn sign_out(
         self: &Arc<Self>,
         account: &str,
@@ -233,7 +259,11 @@ impl SignIns {
             (had, entry.clear())
         };
         let account = account.to_owned();
-        let answer = self.turn(move |s| s.store.delete(&account).map_err(|_| not_removed()));
+        let answer = self.turn(move |s| {
+            let deleted = s.store.delete(&account);
+            s.deleted(&account, &deleted);
+            deleted.map_err(|_| not_removed())
+        });
         let outcome = self.wait(answer).await?;
         if outcome == DeleteOutcome::StoreNotReached && !memory_only {
             return Err(not_removed());
@@ -263,7 +293,9 @@ impl SignIns {
         let answer = self.turn(move |s| {
             let mut failed = false;
             for (account, memory_only) in accounts.iter().zip(memory_only) {
-                failed |= match s.store.delete(account) {
+                let deleted = s.store.delete(account);
+                s.deleted(account, &deleted);
+                failed |= match deleted {
                     Err(_) => true,
                     Ok(outcome) => outcome == DeleteOutcome::StoreNotReached && !memory_only,
                 };

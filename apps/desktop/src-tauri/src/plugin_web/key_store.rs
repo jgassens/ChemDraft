@@ -1,7 +1,8 @@
 //! Where plugin web sign-ins are kept: the computer's password store (macOS Keychain, Windows
 //! Credential Manager, Linux Secret Service), service `org.chemdraft.desktop.plugin-web` for a
-//! stable build and the same with `.dev` added for any other, account = plugin id, a space, and
-//! the service's origin. A sign-in is never written to a file.
+//! stable build and the same with `.dev` added for any other, account = plugin id, a space, the
+//! service's origin, a space, and the install identity (`sign_ins::account`). A sign-in is never
+//! written to a file.
 //!
 //! **Every method can block for a long time** while the system asks the user (an allow prompt,
 //! an unlock dialog). `sign_ins.rs` runs these calls one at a time on blocking threads.

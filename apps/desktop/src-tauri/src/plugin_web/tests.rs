@@ -122,7 +122,11 @@ where
 
 impl Harness {
     fn account(&self) -> String {
-        format!("{PLUGIN} {}", self.fake.address())
+        self.account_of("installed:i-1")
+    }
+
+    fn account_of(&self, install: &str) -> String {
+        super::sign_ins::account(PLUGIN, &self.fake.address(), install)
     }
 
     async fn allow(&self) {
@@ -613,57 +617,166 @@ async fn an_old_requests_sign_out_with_used_by_leaves_a_newer_sign_in() {
     );
 }
 
-/// Signing out, and taking the allowance back, with no password store to reach.
-#[tokio::test]
-async fn without_a_password_store_only_a_sign_in_kept_in_memory_is_known_to_be_gone() {
-    enum Leave {
-        SignOut,
-        TakeBack,
-    }
-    for leave in [Leave::SignOut, Leave::TakeBack] {
-        let h = harness("no-store", service).await;
-        h.allow().await;
-        let leave = |h: &Harness| {
-            let web = h.web.clone();
-            let take_back = matches!(leave, Leave::TakeBack);
-            async move {
-                if take_back {
-                    web.disallow(PLUGIN.into(), Some("main".into()))
-                        .await
-                        .map(|_| true)
-                } else {
-                    web.sign_out(PLUGIN, OWNER, "main", None)
-                        .await
-                        .map(|out| out.deleted)
-                }
-            }
-        };
-        // Saved in the password store, which then cannot be reached: a copy may be there.
-        h.save_sign_in("s").await;
-        h.store.no_store.store(true, Ordering::SeqCst);
-        let refused = leave(&h).await.unwrap_err();
-        assert_eq!(refused.code, ErrorCode::PasswordStore);
-        assert!(refused.message.contains("could not remove"));
-        // The sign-in is forgotten in memory all the same.
-        assert!(h.web.sign_ins.get(&h.account()).await.unwrap().is_none());
+/// Signing out, or taking the allowance back, as the next two tests do it.
+#[derive(Clone, Copy)]
+enum Leave {
+    SignOut,
+    TakeBack,
+}
 
-        // Kept in memory only, because the store refused the save: it is gone.
-        install(&h.dir, "i-1", &manifest(main_service()));
-        h.allow().await;
-        h.store.refuse_set.store(true, Ordering::SeqCst);
+impl Harness {
+    async fn leave(&self, how: Leave) -> Result<bool, WebError> {
+        match how {
+            Leave::TakeBack => self
+                .web
+                .disallow(PLUGIN.into(), Some("main".into()))
+                .await
+                .map(|_| true),
+            Leave::SignOut => self
+                .web
+                .sign_out(PLUGIN, OWNER, "main", None)
+                .await
+                .map(|out| out.deleted),
+        }
+    }
+
+    /// Saves a sign-in that only the process holds, because the store refuses the save.
+    async fn save_in_memory_only(&self, id: &str) {
+        self.store.refuse_set.store(true, Ordering::SeqCst);
         assert_eq!(
-            h.save_sign_in("m").await,
+            self.save_sign_in(id).await,
             Status::Finished {
                 http_status: 200,
                 sign_in_saved: Some(Saved::UntilQuit)
             }
         );
-        assert!(leave(&h).await.unwrap());
+    }
+}
+
+/// Signing out, and taking the allowance back, with no password store to reach.
+#[tokio::test]
+async fn without_a_password_store_a_copy_that_may_remain_is_not_known_to_be_gone() {
+    for how in [Leave::SignOut, Leave::TakeBack] {
+        let h = harness("no-store", service).await;
+        h.allow().await;
+        // Saved in the password store, which then cannot be reached: a copy may be there.
+        h.save_sign_in("s").await;
+        h.store.no_store.store(true, Ordering::SeqCst);
+        let refused = h.leave(how).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::PasswordStore);
+        assert!(refused.message.contains("could not remove"));
+        // The sign-in is forgotten in memory all the same.
         assert!(h.web.sign_ins.get(&h.account()).await.unwrap().is_none());
 
+        // A sign-in kept in memory only, after the store refused the save, is not known to be the
+        // only one: the earlier copy was never confirmed deleted.
+        h.allow().await;
+        h.save_in_memory_only("m").await;
+        let refused = h.leave(how).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::PasswordStore);
+        assert!(h.web.sign_ins.get(&h.account()).await.unwrap().is_none());
+        assert!(h.store.held().contains_key(&h.account()));
+
         // Signed in through the store in an earlier run, never read in this one: it may be there.
-        assert_eq!(leave(&h).await.unwrap_err().code, ErrorCode::PasswordStore);
+        assert_eq!(
+            h.leave(how).await.unwrap_err().code,
+            ErrorCode::PasswordStore
+        );
     }
+}
+
+#[tokio::test]
+async fn a_sign_in_that_was_only_ever_in_memory_is_removed_cleanly() {
+    for how in [Leave::SignOut, Leave::TakeBack] {
+        let h = harness("memory-only", service).await;
+        h.allow().await;
+        h.store.no_store.store(true, Ordering::SeqCst);
+        h.save_in_memory_only("m").await;
+        assert!(h.web.status(PLUGIN, OWNER, "main").await.unwrap().signed_in);
+        assert!(h.leave(how).await.unwrap());
+        assert!(h.web.sign_ins.get(&h.account()).await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn once_a_deletion_reaches_the_store_a_later_memory_only_sign_in_is_removed_cleanly() {
+    for how in [Leave::SignOut, Leave::TakeBack] {
+        let h = harness("deleted-later", service).await;
+        h.allow().await;
+        h.save_sign_in("s").await;
+        h.store.no_store.store(true, Ordering::SeqCst);
+        assert_eq!(
+            h.leave(how).await.unwrap_err().code,
+            ErrorCode::PasswordStore
+        );
+        assert_eq!(h.store.held().len(), 1);
+
+        // The store can be reached now, and the deletion is confirmed.
+        h.store.no_store.store(false, Ordering::SeqCst);
+        h.allow().await;
+        h.leave(how).await.unwrap();
+        assert!(h.store.held().is_empty());
+
+        // The store is unreachable again and the next sign-in is memory only: nothing remains.
+        h.store.no_store.store(true, Ordering::SeqCst);
+        h.allow().await;
+        h.save_in_memory_only("m").await;
+        assert!(h.leave(how).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_replaced_install_does_not_read_the_sign_in_of_the_old_one() {
+    let h = harness("replaced", service).await;
+    h.allow().await;
+    h.save_sign_in("s").await;
+    assert!(h.store.held().contains_key(&h.account_of("installed:i-1")));
+
+    // The same plugin id and origin, installed again. The old entry cannot be deleted.
+    install(&h.dir, "i-2", &manifest(main_service()));
+    h.store.no_store.store(true, Ordering::SeqCst);
+    assert_eq!(
+        h.web.disallow(PLUGIN.into(), None).await.unwrap_err().code,
+        ErrorCode::PasswordStore
+    );
+    assert!(h.store.held().contains_key(&h.account_of("installed:i-1")));
+    h.allow().await;
+    let status = h.web.status(PLUGIN, OWNER, "main").await.unwrap();
+    assert!(status.allowed && !status.signed_in);
+    assert_eq!(
+        h.send(json!({ "requestId": "r", "useSignIn": true }))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::SignedOut
+    );
+
+    // Signed in again, the new install keeps its own entry beside the old one.
+    h.store.no_store.store(false, Ordering::SeqCst);
+    h.save_sign_in("s2").await;
+    assert_eq!(h.store.held().len(), 2);
+    assert!(h.web.status(PLUGIN, OWNER, "main").await.unwrap().signed_in);
+}
+
+#[tokio::test]
+async fn an_update_that_keeps_the_install_keeps_the_sign_in() {
+    let h = harness("update-keeps", service).await;
+    h.allow().await;
+    h.save_sign_in("s").await;
+    install(
+        &h.dir,
+        "i-1",
+        &manifest(
+            json!([{ "id": "main", "label": "Renamed service", "origin": "https://api.example.org" }]),
+        ),
+    );
+    let status = h.web.status(PLUGIN, OWNER, "main").await.unwrap();
+    assert!(status.allowed && status.signed_in);
+    h.send(json!({ "requestId": "r", "useSignIn": true }))
+        .await
+        .unwrap();
+    assert_eq!(h.finish("r").await.1, finished(200));
+    assert_eq!(h.store.held().len(), 1);
 }
 
 #[tokio::test]
@@ -720,6 +833,7 @@ async fn uninstalling_removes_allowances_and_sign_ins_even_without_the_manifest(
     h.allow().await;
     h.save_sign_in("s").await;
     assert_eq!(h.store.held().len(), 1);
+    assert!(h.store.held().contains_key(&h.account_of("installed:i-1")));
     std::fs::remove_file(h.dir.join("installed-plugins.json")).unwrap();
     h.web.disallow(PLUGIN.into(), None).await.unwrap();
     assert!(h.store.held().is_empty());
@@ -1069,7 +1183,7 @@ async fn a_sign_in_belongs_to_the_origin_it_came_from() {
     };
     let status = moved.status(PLUGIN, OWNER, "main").await.unwrap();
     assert!(!status.allowed && !status.signed_in);
-    let elsewhere = super::sign_ins::account(PLUGIN, "https://api2.example.org");
+    let elsewhere = super::sign_ins::account(PLUGIN, "https://api2.example.org", "installed:i-1");
     assert!(h.web.sign_ins.get(&elsewhere).await.unwrap().is_none());
 }
 
@@ -1189,7 +1303,7 @@ fn key(text: &str) -> Secret {
 async fn a_save_that_began_before_another_one_finished_does_not_replace_it() {
     let store = Arc::new(TestStore::default());
     let sign_ins = SignIns::new(store.clone(), Duration::from_secs(5));
-    let account = super::sign_ins::account(PLUGIN, "https://api.example.org");
+    let account = super::sign_ins::account(PLUGIN, "https://api.example.org", "installed:i-1");
     let generation = sign_ins.generation(&account);
     // Both began at the same generation; the one passed first is queued, and so finishes, first.
     let (finishes_first, finishes_second) = tokio::join!(
@@ -1212,21 +1326,21 @@ async fn a_save_that_began_before_another_one_finished_does_not_replace_it() {
 async fn accounts_of_plugin_ids_that_differ_only_in_case_stay_apart() {
     let origin = "https://api.example.org";
     let (upper, lower) = ("Org.Example.Lab", "org.example.lab");
-    // An id without an uppercase letter keeps the plain form.
     assert_eq!(
-        super::sign_ins::account(lower, origin),
-        format!("{lower} {origin}")
+        super::sign_ins::account(lower, origin, "installed:i-1"),
+        format!("{lower} {origin} installed:i-1")
     );
+    // Each install has its own identity, so the accounts differ even without regard to case.
     let (a, b) = (
-        super::sign_ins::account(upper, origin),
-        super::sign_ins::account(lower, origin),
+        super::sign_ins::account(upper, origin, "installed:i-1"),
+        super::sign_ins::account(lower, origin, "installed:i-2"),
     );
     assert_ne!(a.to_lowercase(), b.to_lowercase());
 
     let sign_ins = SignIns::new(Arc::new(TestStore::default()), Duration::from_secs(5));
     sign_ins.save(&a, key("test-key-1"), 0).await.unwrap();
     sign_ins.save(&b, key("test-key-2"), 0).await.unwrap();
-    let other = super::sign_ins::account(upper, "https://other.example.org");
+    let other = super::sign_ins::account(upper, "https://other.example.org", "installed:i-1");
     sign_ins.save(&other, key("test-key-3"), 0).await.unwrap();
     let mut found = sign_ins.accounts_of(upper);
     found.sort();
@@ -1235,4 +1349,18 @@ async fn accounts_of_plugin_ids_that_differ_only_in_case_stay_apart() {
     assert_eq!(found, expected);
     assert_eq!(sign_ins.accounts_of(lower), vec![b]);
     assert!(sign_ins.accounts_of("org.example").is_empty());
+}
+
+#[test]
+fn the_longest_account_stays_within_what_windows_allows() {
+    // Windows allows at most 513 characters for a credential's user name.
+    let plugin = "a".repeat(128);
+    let label = "b".repeat(63);
+    let origin = format!("https://{label}.{label}.{label}.{}.org", "b".repeat(49));
+    assert_eq!(origin.len(), 253);
+    assert!(crate::external_tools::valid_plugin_id(&plugin));
+    assert!(super::address::valid_origin(&origin));
+    let install = "installed:123e4567-e89b-42d3-a456-426614174000";
+    let account = super::sign_ins::account(&plugin, &origin, install);
+    assert!(account.len() <= 512, "{}", account.len());
 }

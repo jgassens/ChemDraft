@@ -323,12 +323,15 @@ impl Allowances {
     }
 
     /// Takes back one service's allowance, or all of the plugin's, and stops their requests.
-    /// Returns the origins whose sign-ins must go, even when the file could not be written.
+    /// Returns the origin and install identity of each sign-in that must go, even when the file
+    /// could not be written. Uninstalling removes the plugin's catalog record before this runs, so
+    /// the pairs come from the installed manifest, when it can still be read (with the current
+    /// identity), and from the plugin's allowance rows (with the identity in the row).
     pub async fn withdraw(
         &self,
         plugin_id: String,
         service_id: Option<String>,
-    ) -> Result<(Vec<String>, Result<(), WebError>), WebError> {
+    ) -> Result<(Vec<(String, String)>, Result<(), WebError>), WebError> {
         check_plugin(&plugin_id)?;
         if service_id
             .as_deref()
@@ -342,21 +345,25 @@ impl Allowances {
             crate::app_handoff::while_installs_hold(|| {
                 let installed = this.installed(&plugin_id).ok();
                 let rows = this.read();
-                let mut origins: HashSet<String> = HashSet::new();
-                for s in installed.iter().flat_map(|i| &i.services) {
-                    if service_id.as_ref().is_none_or(|id| &s.id == id) {
-                        origins.insert(s.origin.clone());
+                let mut pairs: HashSet<(String, String)> = HashSet::new();
+                for i in installed.iter() {
+                    for s in &i.services {
+                        if service_id.as_ref().is_none_or(|id| &s.id == id) {
+                            pairs.insert((s.origin.clone(), i.install_id.clone()));
+                        }
                     }
                 }
                 for r in rows.iter().flatten() {
                     if r.plugin_id == plugin_id
                         && service_id.as_ref().is_none_or(|id| &r.service_id == id)
                     {
-                        origins.insert(r.origin.clone());
+                        pairs.insert((r.origin.clone(), r.install_id.clone()));
                     }
                 }
-                let mut origins: Vec<String> = origins.into_iter().collect();
-                origins.sort();
+                let mut pairs: Vec<(String, String)> = pairs.into_iter().collect();
+                pairs.sort();
+                let mut origins: Vec<String> = pairs.iter().map(|(o, _)| o.clone()).collect();
+                origins.dedup();
                 let plugin = decisions.plugins.entry(plugin_id.clone()).or_default();
                 plugin.withdraw(service_id.is_some().then_some(&origins[..]));
                 this.requests
@@ -368,7 +375,7 @@ impl Allowances {
                     }
                     this.write(&rows)
                 });
-                Ok((origins, written.map_err(|_| withdrawal_error())))
+                Ok((pairs, written.map_err(|_| withdrawal_error())))
             })
         })
         .await
@@ -487,6 +494,10 @@ mod tests {
         )
     }
 
+    fn pair(origin: &str, install: &str) -> (String, String) {
+        (origin.to_string(), install.to_string())
+    }
+
     impl Allowances {
         async fn question(&self) -> String {
             self.with_view(PLUGIN.into(), |v| Ok(v.question_install_id()))
@@ -581,7 +592,10 @@ mod tests {
             .await
             .unwrap();
         written.unwrap();
-        assert_eq!(origins, vec!["https://api.example.org".to_string()]);
+        assert_eq!(
+            origins,
+            vec![pair("https://api.example.org", "installed:i-1")]
+        );
         assert!(s.list().await.unwrap().is_empty());
         assert!(s.read().unwrap().is_empty());
     }
@@ -687,7 +701,10 @@ mod tests {
             .withdraw(PLUGIN.into(), Some("main".into()))
             .await
             .unwrap();
-        assert_eq!(origins, vec!["https://api.example.org".to_string()]);
+        assert_eq!(
+            origins,
+            vec![pair("https://api.example.org", "installed:i-1")]
+        );
         assert!(written
             .unwrap_err()
             .message
@@ -734,11 +751,41 @@ mod tests {
         assert_eq!(
             origins,
             vec![
-                "https://api.example.org".to_string(),
-                "https://other.example.org".to_string()
+                pair("https://api.example.org", "installed:i-1"),
+                pair("https://other.example.org", "installed:i-1")
             ]
         );
         assert!(s.read().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn withdrawing_names_the_install_of_the_manifest_and_of_each_row_without_duplicates() {
+        let dir = temp_dir("allow-pairs");
+        install(&dir, "i-1", &manifest(main_service()));
+        let s = store(&dir);
+        s.answer(&s.question().await, true).await.unwrap();
+        // The plugin was replaced by another install: the row still names the first one.
+        install(&dir, "i-2", &manifest(main_service()));
+        let (pairs, written) = s.withdraw(PLUGIN.into(), None).await.unwrap();
+        written.unwrap();
+        assert_eq!(
+            pairs,
+            vec![
+                pair("https://api.example.org", "installed:i-1"),
+                pair("https://api.example.org", "installed:i-2"),
+            ]
+        );
+        // The manifest and the row agree: one pair.
+        install(&dir, "i-2", &manifest(main_service()));
+        s.answer(&s.question().await, true).await.unwrap();
+        let (pairs, _) = s
+            .withdraw(PLUGIN.into(), Some("main".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            pairs,
+            vec![pair("https://api.example.org", "installed:i-2")]
+        );
     }
 
     #[tokio::test]

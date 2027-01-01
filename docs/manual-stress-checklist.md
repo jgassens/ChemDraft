@@ -3860,7 +3860,8 @@ does. Each step that checks the sign-in uses that command.
 Repeat on Windows and Linux: every step. The password store needs the most care: after the sign-in, check that
 the entry exists in Windows Credential Manager, or in the Linux keyring, under the service name
 `org.chemdraft.desktop.plugin-web.dev`, and that it is gone after Revoke, sign out and uninstall. On Linux,
-also run once with no keyring running: the sign-in then lasts only until quit, and the plugin is told so. Sign out,
-and Revoke, then work. A sign-in saved in an earlier run is not known to be gone without the keyring: sign out and Revoke
+also run once with no keyring running: the sign-in then lasts only until quit, and the plugin is told so. After a restart
+the sign-in is gone. Sign out, and Revoke, then work; test each with a separate sign-in (sign in, sign out, sign in
+again, Revoke). A sign-in saved in an earlier run is not known to be gone without the keyring: sign out and Revoke
 report that the password store could not be reached.
 Check that the page opens in the default browser on each system.

@@ -274,11 +274,14 @@ impl Web {
         service_id: Option<String>,
     ) -> Result<(), WebError> {
         let all = service_id.is_none();
-        let (origins, written) = self
+        let (sign_ins, written) = self
             .allowances
             .withdraw(plugin_id.clone(), service_id)
             .await?;
-        let mut accounts: Vec<String> = origins.iter().map(|o| account(&plugin_id, o)).collect();
+        let mut accounts: Vec<String> = sign_ins
+            .iter()
+            .map(|(origin, install)| account(&plugin_id, origin, install))
+            .collect();
         if all {
             accounts.extend(self.sign_ins.accounts_of(&plugin_id));
         }
@@ -288,13 +291,22 @@ impl Web {
         written.and(forgotten)
     }
 
-    /// The service's origin, and whether the plugin may use it now.
-    async fn service(&self, plugin_id: &str, service_id: &str) -> Result<(String, bool), WebError> {
+    /// The service's origin and the install identity, read together, and whether the plugin may
+    /// use the service now.
+    async fn service(
+        &self,
+        plugin_id: &str,
+        service_id: &str,
+    ) -> Result<(String, String, bool), WebError> {
         let id = service_id.to_owned();
         self.allowances
             .with_view(plugin_id.to_owned(), move |view| {
                 let service = view.installed.service(&id).ok_or_else(unknown_service)?;
-                Ok((service.origin.clone(), view.allowed(&id)))
+                Ok((
+                    service.origin.clone(),
+                    view.installed.install_id.clone(),
+                    view.allowed(&id),
+                ))
             })
             .await
     }
@@ -308,11 +320,11 @@ impl Web {
         check_owner_ids(plugin_id, owner_id)?;
         check_service_id(service_id)?;
         self.requests.check_owner(plugin_id, owner_id)?;
-        let (origin, allowed) = self.service(plugin_id, service_id).await?;
+        let (origin, install, allowed) = self.service(plugin_id, service_id).await?;
         let signed_in = allowed
             && self
                 .sign_ins
-                .get(&account(plugin_id, &origin))
+                .get(&account(plugin_id, &origin, &install))
                 .await?
                 .is_some();
         Ok(WebStatus { allowed, signed_in })
@@ -325,11 +337,11 @@ impl Web {
             planned.request_id.clone(),
         );
         self.requests.wanted(&plugin, &owner, &id)?;
-        let (origin, allowed) = self.service(&plugin, &planned.service_id).await?;
+        let (origin, install, allowed) = self.service(&plugin, &planned.service_id).await?;
         if !allowed {
             return Err(error::not_allowed());
         }
-        let account = account(&plugin, &origin);
+        let account = account(&plugin, &origin, &install);
         let sign_in = if planned.use_sign_in {
             Some(self.sign_ins.get(&account).await?.ok_or_else(signed_out)?)
         } else {
@@ -343,7 +355,10 @@ impl Web {
                     .installed
                     .service(&planned.service_id)
                     .ok_or_else(unknown_service)?;
-                if !view.allowed(&service.id) || service.origin != origin {
+                if !view.allowed(&service.id)
+                    || service.origin != origin
+                    || view.installed.install_id != install
+                {
                     return Err(error::not_allowed());
                 }
                 if sign_in
@@ -421,14 +436,14 @@ impl Web {
             check_request_id(id)?;
         }
         self.requests.check_owner(plugin_id, owner_id)?;
-        let (origin, _) = self.service(plugin_id, service_id).await?;
+        let (origin, install, _) = self.service(plugin_id, service_id).await?;
         let used = used_by.map(|id| {
             self.requests
                 .used_sign_in(plugin_id, owner_id, &id, service_id)
         });
         let deleted = self
             .sign_ins
-            .sign_out(&account(plugin_id, &origin), used)
+            .sign_out(&account(plugin_id, &origin, &install), used)
             .await?;
         Ok(SignedOut { deleted })
     }
