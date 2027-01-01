@@ -3,13 +3,14 @@ import { carriesFlatDrawing } from "@chemdraft/document-workflow-core";
 import { RequestWriteError, type RequestDocument, type RequestHistory } from "@chemdraft/plugin-host";
 import { assertNormalizedWriteScope, verifyDesktopRequestWrite } from "./normalizedWrite";
 import { normalizeCommittedDocument } from "../../documentWorkflow";
+import { attachSignOpeningNotices, signOpeningNoticesOf } from "../../assistant/signOpeningNotices";
 
 export function selectRequestChanges(document: ChemDraftDocument, ids: ReadonlySet<string>): ChemDraftDocument {
   const page = document.pages.find(candidate => candidate.objects.some(object => ids.has(object.id))) ??
     document.pages.find(candidate => candidate.id === document.selection.pageId) ?? document.pages[0];
   const existing = new Set(document.pages.flatMap(candidate => candidate.objects.map(object => object.id)));
-  return adoptDerivedDocument(document, { ...document,
-    selection: { ...(page ? { pageId: page.id } : {}), objectIds: [...ids].filter(id => existing.has(id)) } });
+  return attachSignOpeningNotices(adoptDerivedDocument(document, { ...document,
+    selection: { ...(page ? { pageId: page.id } : {}), objectIds: [...ids].filter(id => existing.has(id)) } }), signOpeningNoticesOf(document));
 }
 
 export interface RequestHistoryPort {

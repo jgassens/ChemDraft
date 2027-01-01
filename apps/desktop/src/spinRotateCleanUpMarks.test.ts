@@ -166,7 +166,12 @@ describe("Spin, Rotate and clean-up carry the same plain atom anchor beyond its 
       for (const atom of B.atoms) {
         expect([atom.formalCharge, atom.markCharge, atom.markRadicals]).toEqual([0, undefined, undefined]);
       }
+      const openedA = opened.find(entry => entry.id === A.id)!;
       const openedB = opened.find(entry => entry.id === B.id)!;
+      // Independent identity of the corrected fixture, not a second reading of the composition the commands produced.
+      expect([openedA.canonicalSmiles, openedA.formula]).toEqual(radical
+        ? ["CC(C)(C)OC(=O)[N]CC(=O)O", "C7H12NO4"]
+        : ["CC(C)(C)OC(=O)[NH2+]CC(=O)O", "C7H14NO4"]);
       expect([openedB.canonicalSmiles, openedB.formula]).toEqual(["c1ccccc1", "C6H6"]);
       const view = (entries: MoleculeIdentity[]) => entries;
       const owner = undefined;

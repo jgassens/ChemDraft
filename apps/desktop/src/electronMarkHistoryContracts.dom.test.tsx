@@ -34,7 +34,8 @@ import { ChemDraftObjectTags, decodeBase64UrlUtf8 } from "@chemdraft/cdx-compat"
 // The parser belongs to cdx-compat, not the desktop app; this path follows per-package module folders.
 import { XMLParser } from "../../../packages/cdx-compat/node_modules/fast-xml-parser";
 import { cdxElementFromOrderedTree, type CdxElement } from "../../../packages/cdx-compat/src/cdxBinary";
-import { phase4Timestamp } from "@chemdraft/document-workflow-core";
+import { nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp } from "@chemdraft/document-workflow-core";
+import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
 import type { ExportResult } from "@chemdraft/export-engine";
 import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import type { KeyboardEventLike, ShortcutPlatform } from "@chemdraft/shortcut-engine";
@@ -42,7 +43,8 @@ import { electronMarkDrawing, storedMarkView } from "../../../packages/document-
 import { MainWindow } from "./MainWindow";
 import type { AgentSnapshot } from "./agentBridge";
 import { createLayerActions, createQuickActions } from "./commands";
-import { PRESERVE_CHEMISTRY, TEXT_EDIT } from "./commitChemistryGuard";
+import { PRESERVE_CHEMISTRY, TEXT_EDIT, policyChemistryRefusals, structureEditChemistry } from "./commitChemistryGuard";
+import * as chemistryGuard from "./commitChemistryGuard";
 import { loadCompoundLayoutSettings } from "./compoundLayoutSettings";
 import { buildDocumentSessionEnvelope, documentSessionRestoreCandidates, parseDocumentSessionEnvelope } from "./documentSession";
 import * as workflow from "./documentWorkflow";
@@ -89,7 +91,7 @@ import {
   type ElectronMarkRefusalResult,
   type Point
 } from "./testSupport/electronMarkContracts";
-import { dropMark, dropMolecule, fourBondNitrogenElectronMarkDropFixture } from "./testSupport/electronMarkDropFixture";
+import { dropMark, dropMolecule, electronMarkDropFixture, fourBondNitrogenElectronMarkDropFixture } from "./testSupport/electronMarkDropFixture";
 import { installDomRdkitLoader } from "./testSupport/rdkitIdentity";
 import { createToolbarCatalog } from "./toolbars/toolbarCatalog";
 import { compoundLayoutRegistry, getToolsetCommandSpecs, sessionAvailableRegistry } from "./toolsets";
@@ -217,6 +219,9 @@ type HistoryState = { canUndo: string | null; canRedo: string | null };
 const EMPTY_HISTORY: HistoryState = { canUndo: "false", canRedo: "false" };
 
 const objectIdsIn = (document: ChemDraftDocument) => document.pages[0]!.objects.map(object => object.id);
+// Cut and Copy build separate payloads, so their wall-clock creation and update times are not clipboard identity.
+const withoutClipboardTimes = <T extends { nativeSource?: ChemDraftDocument }>(payload: T): T => ({ ...payload,
+  nativeSource: payload.nativeSource ? { ...payload.nativeSource, createdAt: "", updatedAt: "" } : undefined });
 const textsIn = (document: ChemDraftDocument) =>
   document.pages[0]!.objects.filter((object): object is TextObject => object.type === "text");
 const textRecordsIn = (document: ChemDraftDocument) =>
@@ -1000,6 +1005,72 @@ async function driveCut(platform: Platform, drawing: ChemDraftDocument, base: st
 type CutObservation = Awaited<ReturnType<typeof driveCut>>;
 
 // ---------------------------------------------------------------------------------------------------
+// refused-restore: the final-history rollback with a real provisional bond
+//
+// The old sign-transfer refusal cannot happen under 1.2.7. This row proves the natural commit first, then injects
+// only the release guard's refusal. The press, provisional bond, final-history branch and rollback are all real;
+// independent checks cover the frame's bond count, endpoints, coordinates and regenerated chemistry.
+
+const B_ID = "b_mol";
+const B_AT: Point = { x: 420, y: 350 };
+const STEAL_CENTER: Point = { x: B_AT.x - 10, y: B_AT.y };
+const BOND_PROBE: Point = { x: 300, y: 450 };
+
+function withChargedB(document: ChemDraftDocument): ChemDraftDocument {
+  const graph = testMoleculeFromSmiles("CC");
+  const atoms = graph.atoms.map((atom, index) => ({
+    ...atom, x: B_AT.x + index * 22, y: B_AT.y,
+    ...(index === 0 ? { formalCharge: 1, markCharge: 1 } : {})
+  }));
+  const molecule: MoleculeObject = { id: B_ID, type: "molecule", x: B_AT.x, y: B_AT.y, width: 22, height: 0,
+    rotation: 0, style: {}, atoms, bonds: graph.bonds, structureFormat: "smiles",
+    structure: nativeSingleBondGraphSmiles(atoms, graph.bonds), chemistry: nativeSingleBondGraphMetadata(atoms, graph.bonds),
+    superatoms: [], rGroups: [] };
+  return applyPatches(document, [{ op: "addObject", pageId: document.pages[0]!.id, object: molecule }], { now: phase4Timestamp });
+}
+
+function legacyLooseMarkBesideB() {
+  const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
+  const mark = dropMark(fixture.document);
+  const { atomAssociation: _association, ...unassociated } = mark;
+  const loose: ElectronMarkObject = {
+    ...unassociated, anchor: { kind: "point", point: { x: STEAL_CENTER.x, y: STEAL_CENTER.y } },
+    x: STEAL_CENTER.x - mark.width / 2, y: STEAL_CENTER.y - mark.height / 2
+  };
+  const moved: ChemDraftDocument = { ...fixture.document, pages: fixture.document.pages.map((page, index) => index === 0
+    ? { ...page, objects: page.objects.map((object): DocumentObject => object.id === mark.id ? loose : object) } : page) };
+  const withB = withChargedB(moved);
+  const document = workflow.selectDocumentObjects(withB, withB.pages[0]!.id, []);
+  return { document, markId: mark.id, aId: dropMolecule(document).id };
+}
+type LegacyLooseMark = ReturnType<typeof legacyLooseMarkBesideB>;
+
+function addedMolecule(before: ChemDraftDocument, next: ChemDraftDocument): MoleculeObject {
+  const old = new Set(objectIdsIn(before));
+  const added = moleculesOf(next).filter(molecule => !old.has(molecule.id));
+  const [molecule] = added;
+  if (added.length !== 1 || !molecule) throw new TypeError(`Expected one added molecule, got ${added.length}`);
+  return molecule;
+}
+
+function placeWithAnAtomOn(before: ChemDraftDocument, target: Point,
+  place: (document: ChemDraftDocument, point: Point) => ChemDraftDocument) {
+  const anchor = addedMolecule(before, place(before, BOND_PROBE)).atoms[0];
+  if (!anchor) throw new TypeError("The probe placement has no atom");
+  const point = { x: BOND_PROBE.x + target.x - anchor.x, y: BOND_PROBE.y + target.y - anchor.y };
+  const next = place(before, point);
+  const added = addedMolecule(before, next);
+  return { next, point, nearest: Math.min(...added.atoms.map(atom => Math.hypot(atom.x - target.x, atom.y - target.y))) };
+}
+
+function firstAtomCredit(document: ChemDraftDocument) {
+  const atom = moleculeOf(document, B_ID).atoms[0];
+  if (!atom) throw new TypeError("B has no atoms");
+  return { id: atom.id, formalCharge: atom.formalCharge, markCharge: atom.markCharge ?? 0 };
+}
+const B_CHARGE_LOSS = 'Cannot draw this bond without changing the chemistry of molecule "b_mol": its atom "a0" would have charge 0 ' +
+  "and 0 radical marks instead of 1 and 0.";
+// ---------------------------------------------------------------------------------------------------
 // refused-restore: an opened file whose four-bond N+ sign is dragged off N
 // ---------------------------------------------------------------------------------------------------
 //
@@ -1107,8 +1178,9 @@ interface TabRestoreRecord {
 }
 interface SessionRestoreRecord { displayName: string; status: string }
 interface RefusedRestoreRecord {
-  emptyMount: AgentSnapshot; file: RefusedRestoreFile; installed: AgentSnapshot; path: string; displayName: string; tool: string;
-  historyBefore: HistoryState; historyAfter: HistoryState; admission: ElectronMarkAdmissionResult; dragSettled: boolean;
+  emptyMount: AgentSnapshot; file: LegacyLooseMark; installed: AgentSnapshot; path: string; displayName: string; tool: string;
+  placement: ReturnType<typeof placeWithAnAtomOn>; modelRefusals: string[]; pressed: ChemDraftDocument;
+  provisionalId: string | undefined; historyBefore: HistoryState; historyAfter: HistoryState; admission: ElectronMarkAdmissionResult;
 }
 
 /** What each row's mount observed besides its returned result, keyed by `platform|angle`. */
@@ -1133,7 +1205,7 @@ function recorded<T>(map: ReadonlyMap<string, T>, platform: Platform, angle: Ele
 
 /** A fresh fixture for a row: the shared drawing, or the four-bond N+ file for refused-restore. */
 function rowFixture(id: HistoryProducerId, angle: ElectronMarkAngle): ChemDraftDocument {
-  return id === "refused-restore" ? fourBondNitrogenFile().document : electronMarkDrawing(angle);
+  return id === "refused-restore" ? legacyLooseMarkBesideB().document : electronMarkDrawing(angle);
 }
 
 /** This suite's partial callback record: exactly its eleven mounted entries, each mounting a fresh window. */
@@ -1303,24 +1375,37 @@ function historyCallbacks(platform: Platform, records: RowRecords): ElectronMark
     },
 
     "refused-restore": input => withMountedWindow(platform, async app => {
-      const file = refusedRestoreFile(input.fixture);
+      const file: LegacyLooseMark = { document: input.fixture, markId: dropMark(input.fixture).id, aId: dropMolecule(input.fixture).id };
       const emptyMount = app.snapshot();
       const calls = nativeIo.state.sessionCalls;
       const { installed, path, displayName } = await openFixture(app, input.fixture, `refused-restore-${input.angle}`);
-      const admission = admissionOf("open the four-bond N+ file", nativeIo.state.sessionCalls - calls, sessionViewOf(app),
+      const admission = admissionOf("open the saved-charge loose-mark file", nativeIo.state.sessionCalls - calls, sessionViewOf(app),
         input.fixture, installed.document);
       const before = installed.document;
+      const placement = placeWithAnAtomOn(before, STEAL_CENTER, (document, point) => workflow.nativeSingleBondToolAtPoint(document, point).document);
+      const modelRefusals = policyChemistryRefusals(structureEditChemistry("draw this bond"), {
+        before, next: placement.next, after: workflow.committedNormalForm(placement.next), normalize: workflow.committedNormalForm,
+        markAtoms: workflow.committedElectronMarkAtoms
+      });
       const historyBefore = app.history();
-      await app.command("tool.select");
+      await app.command("tool.bond");
       const tool = app.snapshot().activeToolCommandId;
-      const dragSettled = await dragSignOffNitrogen(app, file.markId);
+      await app.pointer("pointermove", placement.point);
+      await app.pointer("pointerdown", placement.point, { target: app.page() });
+      const pressed = app.document();
+      const startIds = new Set(objectIdsIn(before));
+      const provisionalId = moleculesOf(pressed).find(molecule => !startIds.has(molecule.id))?.id;
+      const finalGuard = vi.spyOn(chemistryGuard, "policyChemistryRefusals").mockReturnValue([B_CHARGE_LOSS]);
+      try { await app.pointer("pointerup", placement.point, { target: app.page() }); }
+      finally { finalGuard.mockRestore(); }
+      await settledTo(() => app.status() === B_CHARGE_LOSS);
       const after = app.document();
       const historyAfter = app.history();
       records.refusedRestore.set(key(input), {
-        emptyMount, file, installed, path, displayName, tool, historyBefore, historyAfter, admission, dragSettled
+        emptyMount, file, installed, path, displayName, tool, placement, modelRefusals, pressed, provisionalId, historyBefore, historyAfter, admission
       });
       const result: ElectronMarkRefusalResult = {
-        kind: "refusal", harness: "mounted", action: "move this charge", before, after, message: app.status(),
+        kind: "refusal", harness: "mounted", action: "draw this bond", before, after, message: app.status(),
         historyUnchanged: isDeepStrictEqual(historyAfter, historyBefore)
       };
       return result;
@@ -1673,7 +1758,7 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
           // The payload builds its objects in page order, so check membership, not order.
           expect([...event.decoded!.objects.map(object => object.id)].sort()).toStrictEqual([...CUT_SELECTION].sort());
           expect(event.decoded!.selectionIds).toStrictEqual([...CUT_SELECTION]);
-          expect(event.decoded).toStrictEqual(event.copyPayload);
+          expect(withoutClipboardTimes(event.decoded!)).toStrictEqual(withoutClipboardTimes(event.copyPayload!));
           expect(objectIdsIn(event.after)).toStrictEqual(event.before.ids.filter(id => !CUT_SELECTION.some(cutId => cutId === id)));
           expect(event.historyAfterCut).toStrictEqual({ canUndo: "true", canRedo: "false" });
         });
@@ -2015,55 +2100,60 @@ describe.each(PLATFORMS)("file, history and restore rows (%s)", platform => {
         const refusal = () => refusalOfResult(resultOf("refused-restore", angle));
         const record = () => recorded(records.refusedRestore, platform, angle);
 
-        it("the file: a four-bond N+ whose + the charge tool recorded explicit on N, nothing selected", () => {
-          const { document, markId, moleculeId, nitrogenId } = record().file;
-          const nitrogen = moleculeOf(document, moleculeId).atoms.find(atom => atom.id === nitrogenId)!;
-          expect(nitrogen.element).toBe("N");
-          expect({ formalCharge: nitrogen.formalCharge, markCharge: nitrogen.markCharge }).toStrictEqual({ formalCharge: 1, markCharge: 1 });
-          expect(moleculeOf(document, moleculeId).bonds.filter(bond => bond.fromAtomId === nitrogenId || bond.toAtomId === nitrogenId))
-            .toHaveLength(4);
-          const mark = storedMarkRecord(document, markId);
-          expect({ markKind: mark.markKind, charge: mark.charge }).toStrictEqual({ markKind: "charge", charge: 1 });
-          expect(mark.anchor).toStrictEqual({ kind: "atom", objectId: moleculeId, atomId: nitrogenId });
-          expect(mark.atomAssociation).toBe("explicit");
-          expect(document.selection.objectIds).toStrictEqual([]);
-          expect(workflow.committedElectronMarkAssignments(document.pages[0]!).anchorByMarkId.get(markId))
-            .toStrictEqual({ objectId: moleculeId, atomId: nitrogenId });
-        });
-
-        it("session-admission: the file opened after an empty mount is admitted as stored, N keeping its +", () => {
+        it("opens B's saved +1 with its loose sign adopted on B, without selecting anything", () => {
           const admission = record().admission;
           expectDeclaredObservation("refused-restore", refusal(), admission);
           expect(record().emptyMount.document.pages[0]!.objects).toStrictEqual([]);
-          expect(record().emptyMount.file).toStrictEqual({ dirty: false, path: undefined });
           expect(admission.sessionCalls).toBe(0);
           expect(admission.sessionState).toBe(sessionStateOf({
             tabs: [record().displayName], activeTab: record().displayName, file: { dirty: false, path: record().path }, history: EMPTY_HISTORY
           }));
-          const { moleculeId, markId, nitrogenId } = record().file;
-          const opened = admission.drawingAfter;
-          expect(storedMoleculeRecord(opened, moleculeId)).toStrictEqual(storedMoleculeRecord(admission.drawingBefore, moleculeId));
-          expect(storedMarkRecord(opened, markId)).toStrictEqual(storedMarkRecord(admission.drawingBefore, markId));
-          expect(workflow.committedElectronMarkAssignments(opened.pages[0]!).anchorByMarkId.get(markId))
-            .toStrictEqual({ objectId: moleculeId, atomId: nitrogenId });
+          expect(firstAtomCredit(admission.drawingAfter)).toStrictEqual({ id: "a0", formalCharge: 1, markCharge: 1 });
+          const mark = storedMarkRecord(admission.drawingAfter, record().file.markId);
+          expect(mark.anchor).toStrictEqual({ kind: "atom", objectId: B_ID, atomId: "a0" });
+          expect(mark.atomAssociation).toBe("explicit");
+          expect(admission.drawingAfter.selection.objectIds).toStrictEqual([]);
         });
 
-        it("the + is dragged with the Select tool and the refusal reaches the status line", () => {
-          expect(record().tool).toBe("tool.select");
-          expect(record().dragSettled).toBe(true);
+        it("the shifted probe keeps B's charge naturally, so only the release guard is injected", () => {
+          expect(record().placement.nearest).toBeLessThan(0.5);
+          expect(record().modelRefusals).toStrictEqual([]);
+          expect(workflow.committedElectronMarkAssignments(record().installed.document.pages[0]!).anchorByMarkId
+            .get(record().file.markId)).toStrictEqual({ objectId: B_ID, atomId: "a0" });
+          expect(workflow.committedElectronMarkAssignments(workflow.committedNormalForm(record().placement.next).pages[0]!).anchorByMarkId
+            .get(record().file.markId)).toStrictEqual({ objectId: B_ID, atomId: "a0" });
         });
 
-        it("refusal-message: the release reports that N cannot be neutral with four bonds", () => {
-          expect(refusal().message).toBe(FOUR_BOND_REFUSAL);
+        it("the press installs the modelled provisional bond with independent endpoint, coordinate and chemistry checks", () => {
+          expect(record().tool).toBe("tool.bond");
+          expect(record().provisionalId).toBeDefined();
+          const provisional = moleculeOf(record().pressed, record().provisionalId!);
+          const modelled = addedMolecule(record().installed.document, record().placement.next);
+          expect(provisional.bonds).toHaveLength(1);
+          expect(objectIdsIn(record().pressed)).toStrictEqual([...objectIdsIn(record().installed.document), record().provisionalId]);
+          const atoms = (molecule: MoleculeObject) => molecule.atoms.map(atom => ({ element: atom.element, x: atom.x, y: atom.y }));
+          expect(atoms(provisional)).toStrictEqual(atoms(modelled));
+          const bonds = (molecule: MoleculeObject) => molecule.bonds.map(bond => ({
+            id: bond.id, fromAtomId: bond.fromAtomId, toAtomId: bond.toAtomId, order: bond.order
+          }));
+          expect(bonds(provisional)).toStrictEqual(bonds(modelled));
+          expect(bonds(provisional).map(bond => bond.order)).toStrictEqual(["single"]);
+          const normalized = moleculeOf(workflow.committedNormalForm(record().placement.next), modelled.id);
+          expect(regeneratedIdentity(rdkit(), provisional)).toStrictEqual(regeneratedIdentity(rdkit(), normalized));
         });
 
-        it("unchanged-history: the refusal puts back the exact starting drawing with Undo and Redo unchanged", () => {
+        it("refusal-message: release reaches the final-history guard and names the charge loss", () => {
+          expect(refusal().message).toBe(B_CHARGE_LOSS);
+        });
+
+        it("unchanged-history: final-history rollback restores every page and leaves Undo and Redo unchanged", () => {
           const result = refusal();
           expect(result.historyUnchanged).toBe(true);
           expect(record().historyBefore).toStrictEqual(EMPTY_HISTORY);
           expect(record().historyAfter).toStrictEqual(EMPTY_HISTORY);
           expect(result.after).toBeDefined();
           expect(result.after!.pages).toStrictEqual(result.before.pages);
+          expect(moleculesOf(result.after!).map(molecule => molecule.id)).not.toContain(record().provisionalId);
         });
       });
     }

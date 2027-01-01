@@ -2,6 +2,7 @@ import {
   adoptDerivedDocument,
   documentFileStrings,
   type ChemDraftDocument,
+  type DocumentObject,
   type DocumentPage,
   type ElectronMarkObject,
   type MoleculeAtom,
@@ -245,7 +246,22 @@ export function applySignOpeningDecisionsToObjects(document: ChemDraftDocument, 
       return electronMarkAwaitsDecision(object, (objectId, atomId) => live.has(nativeElectronMarkAtomKey(objectId, atomId))) ||
         object.atomAssociation !== undefined;
     });
-    const subPage: DocumentPage = { ...page, objects: members };
+    // A bare sign whose anchor names an existing object outside the insert keeps that target live for rule 1. A referenced
+    // molecule has no open share here, so it cannot take the sign and no other incoming atom may adopt it by distance.
+    const referenced = new Map<string, DocumentObject>();
+    for (const mark of objects) {
+      if (mark.type !== "electron-mark" || mark.anchor.kind === "point" || mark.anchor.objectId === undefined) continue;
+      const target = page.objects.find(object => object.id === mark.anchor.objectId);
+      if (!target || referenced.has(target.id) || incoming.has(target.id)) continue;
+      if (!electronMarkAwaitsDecision(mark, (objectId, atomId) => live.has(nativeElectronMarkAtomKey(objectId, atomId)))) continue;
+      referenced.set(target.id, target.type === "molecule"
+        ? { ...target, atoms: target.atoms.map(atom => {
+          const { markCharge: _charge, markRadicals: _radicals, markShareUncovered: _uncovered, ...kept } = atom;
+          return kept;
+        }) }
+        : target);
+    }
+    const subPage: DocumentPage = { ...page, objects: [...members, ...referenced.values()] };
     reservedIds ??= documentFileStrings(document);
     const applied = applyToPage(document, subPage, reservedIds, lines);
     if (applied === subPage) return page;
@@ -253,7 +269,7 @@ export function applySignOpeningDecisionsToObjects(document: ChemDraftDocument, 
     members.forEach((object, index) => {
       if (applied.objects[index] !== object) replaced.set(object, applied.objects[index]!);
     });
-    const added = applied.objects.slice(members.length);
+    const added = applied.objects.slice(members.length + referenced.size);
     return { ...page, objects: [...page.objects.map(object => replaced.get(object) ?? object), ...added] };
   });
   if (!pages.some((page, index) => page !== document.pages[index])) return { document, lines };

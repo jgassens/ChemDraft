@@ -10,6 +10,7 @@ import { desktopWriteInspectionContext, inspectMolecule, inspectSmiles, type Str
 import { inspectWriteSmiles, stableRecord, verifiedChemicalRecord, verifyStoredSources, withoutGeometry } from "./storedChemistry";
 import { ChemistryRefusal, PLUGIN_WRITE_REFUSED, refusalSentence } from "./chemistryRefusal";
 import { assertRepeatUnitIdentity } from "./repeatUnitIdentity";
+import { attachSignOpeningNotices } from "../../assistant/signOpeningNotices";
 
 const objectsById = (document: ChemDraftDocument) => new Map(document.pages.flatMap(page =>
   page.objects.map(object => [object.id, { pageId: page.id, object }] as const)));
@@ -68,7 +69,8 @@ export async function verifyNormalizedWrite(context: StructureInspectionContext,
 ): Promise<ChemDraftDocument> {
   // The signs the request brings in get their one decision, against its own atoms only; a sign drawn for an inserted
   // atom's saved share joins the request's scope.
-  const patched = withIncomingSignsDecided(authoredPatch, insertedObjectIds(before, authoredPatch)).document;
+  const decided = withIncomingSignsDecided(authoredPatch, insertedObjectIds(before, authoredPatch));
+  const patched = decided.document;
   const scope = patched === authoredPatch ? authoredScope
     : new Set([...authoredScope, ...insertedObjectIds(authoredPatch, patched)]);
   const normalized = normalizeCommittedDocument(patched, { before });
@@ -184,10 +186,10 @@ export async function verifyNormalizedWrite(context: StructureInspectionContext,
     stored.set(id, await verifiedChemicalRecord(context, molecule, graph, original?.type === "molecule" && priorGraph
       ? { molecule: original, graph: priorGraph } : undefined));
   }
-  if (!stored.size) return normalized;
-  return adoptDerivedDocument(normalized, { ...normalized, pages: normalized.pages.map(page => ({
+  if (!stored.size) return attachSignOpeningNotices(normalized, decided.warnings);
+  return attachSignOpeningNotices(adoptDerivedDocument(normalized, { ...normalized, pages: normalized.pages.map(page => ({
     ...page, objects: page.objects.map(object => stored.get(object.id) ?? object)
-  })) });
+  })) }), decided.warnings);
 }
 
 /** plugin-host rewraps whatever the verifier throws using its message, and it must stay app-free, so a

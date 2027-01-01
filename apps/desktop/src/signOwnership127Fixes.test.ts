@@ -430,3 +430,208 @@ describe("F11: what opening decided is reported once, for the drawing the user i
     expect(workflow.openedDocumentWarnings(result, embedded)).toEqual([embeddedLine]);
   });
 });
+
+
+import { dropElectronMark } from "./electronMarkDrop";
+
+describe("G1: paste and duplicate preserve an intentional saved zero share", () => {
+  const neutralExcess = () => open(serializeDocument(documentOf([
+    molecule("m", [atom("n", 200, 200, { element: "N" })]),
+    sign("excess", 200, 185, { charge: 1, anchor: onAtom("m", "n"), association: "explicit" })
+  ]))).installed;
+  const radicalExcess = () => open(serializeDocument(documentOf([
+    molecule("m", [atom("c", 200, 200)]),
+    sign("dot", 200, 185, { anchor: onAtom("m", "c"), association: "explicit" })
+  ]))).installed;
+
+  it("keeps the neutral atom neutral through the real paste path", () => {
+    const result = paste(neutralExcess(), ["m", "excess"]);
+
+    expect(result.addedMolecules[0]!.atoms[0]).toMatchObject({ formalCharge: 0 });
+    expect(result.addedMolecules[0]!.atoms[0]).not.toHaveProperty('markCharge');
+    expect(result.refusals).toEqual([]);
+  });
+
+  it("keeps zero radicals through the real paste path", () => {
+    const result = paste(radicalExcess(), ["m", "dot"]);
+    expect(result.addedMolecules[0]!.atoms[0]).toMatchObject({ formalCharge: 0 });
+    expect(result.addedMolecules[0]!.atoms[0]).not.toHaveProperty('markRadicals');
+  });
+
+  it("keeps the saved zero through Duplicate without refusal", () => {
+    const result = duplicate(neutralExcess(), ["m"]);
+
+    expect(result.addedMolecules[0]!.atoms[0]).toMatchObject({ formalCharge: 0 });
+    expect(result.addedMolecules[0]!.atoms[0]).not.toHaveProperty('markCharge');
+    expect(result.refusals).toEqual([]);
+  });
+});
+
+describe("G2: drop and history reconcile charge and radicals independently and idempotently", () => {
+  function withBoth(savedRadicals = 0) {
+    const carbon = atom("c", 200, 200, savedRadicals ? { markRadicals: savedRadicals } : {});
+    return open(serializeDocument(documentOf([
+      molecule("m", [carbon]),
+      sign("plus", 200, 185, { charge: 1, anchor: onAtom("m", "c"), association: "explicit" }),
+      sign("dot", 200, 215, { anchor: onAtom("m", "c"), association: "explicit" })
+    ]))).installed;
+  }
+
+  it("removing only the counted dot leaves the excess charge and saved zero shares alone", () => {
+    const before = withBoth();
+    const dot = marksOf(before).find(mark => mark.id === "dot")!;
+    const result = dropElectronMark(before, dot.id, { x: 500, y: 500 }, { x: 504, y: 504 });
+    expect(result.refused).not.toBe(true);
+    expect(atomOf(result.document, "m", "c")).toMatchObject({ formalCharge: 0 });
+    const twice = workflow.normalizeCommittedDocument(result.document, { before });
+    const thrice = workflow.normalizeCommittedDocument(twice, { before });
+    expect(atomOf(twice, "m", "c")).toMatchObject({ formalCharge: 0 });
+    expect(atomOf(twice, "m", "c")).not.toHaveProperty("markCharge");
+    expect(atomOf(twice, "m", "c")).not.toHaveProperty("markRadicals");
+    expect(atomOf(thrice, "m", "c")).toEqual(atomOf(twice, "m", "c"));
+  });
+
+  it("removing only the excess charge leaves the counted dot and saved zero charge alone", () => {
+    const before = withBoth(1);
+    const plus = marksOf(before).find(mark => mark.id === "plus")!;
+    const result = dropElectronMark(before, plus.id, { x: 500, y: 500 }, { x: 504, y: 504 });
+    expect(result.refused).not.toBe(true);
+    expect(atomOf(result.document, "m", "c")).toMatchObject({ formalCharge: 0, markRadicals: 1 });
+    const twice = workflow.normalizeCommittedDocument(result.document, { before });
+    expect(atomOf(twice, "m", "c")).toMatchObject({ formalCharge: 0, markRadicals: 1 });
+  });
+});
+
+describe("G3: editor saves preserve anchored atom identity without forbidding safe topology edits", () => {
+  const order: Record<string, string> = { single: "1", double: "2" };
+  function editorV3000(atoms: readonly MoleculeAtom[], bonds: readonly MoleculeBond[]): string {
+    return ["-INDIGO-", "", "  0  0  0  0  0  0  0  0  0  0  0 V3000", "M  V30 BEGIN CTAB",
+      `M  V30 COUNTS ${atoms.length} ${bonds.length} 0 0 0`, "M  V30 BEGIN ATOM",
+      ...atoms.map((item, index) => `M  V30 ${index + 1} ${item.element} ${(item.x / 30).toFixed(4)} ${(-item.y / 30).toFixed(4)} 0.0 0 CHG=${item.formalCharge}`),
+      "M  V30 END ATOM", "M  V30 BEGIN BOND",
+      ...bonds.map((bond, index) => `M  V30 ${index + 1} ${order[bond.order] ?? "1"} ` +
+        `${atoms.findIndex(item => item.id === bond.fromAtomId) + 1} ${atoms.findIndex(item => item.id === bond.toAtomId) + 1}`),
+      "M  V30 END BOND", "M  V30 END CTAB", "M  END"].join("\n");
+  }
+  function save(before: ChemDraftDocument, atoms: readonly MoleculeAtom[], bonds: readonly MoleculeBond[]) {
+    const host = moleculeOf(before, "m");
+    return workflow.applyEditorSaveResultWithLabelWarnings(before, {
+      object: { ...host, structureFormat: "molfile-v3000", structure: editorV3000(atoms, bonds) }, warnings: []
+    });
+  }
+  const central = atom("center", 200, 200);
+  const left = atom("left", 178, 200, { formalCharge: 0 });
+  const right = atom("right", 222, 200, { formalCharge: 1 });
+  const pair = (id: string, objectId: string, atomId: string): ElectronMarkObject => ({
+    id, type: "electron-mark", markKind: "lone-pair", x: 174, y: 181, width: 8, height: 8, rotation: 0, style: {},
+    anchor: { kind: "atom", objectId, atomId }
+  });
+  const bonds = [
+    { id: "b-left", fromAtomId: "center", toAtomId: "left", order: "single" },
+    { id: "b-right", fromAtomId: "center", toAtomId: "right", order: "double" }
+  ] satisfies MoleculeBond[];
+
+  it("refuses a same-element terminal permutation that would move the lone pair", () => {
+    const before = select(documentOf([
+      molecule("m", [central, left, right], bonds), pair("pair", "m", "left")
+    ]), ["m"]);
+    const swapped = [central, { ...right, id: "left" }, { ...left, id: "right" }];
+    const swappedBonds = bonds.map(bond => ({ ...bond, order: bond.id === "b-left" ? "double" : "single" })) as MoleculeBond[];
+    const result = save(before, swapped, swappedBonds);
+    expect(result.refusal).toBe(workflow.EDITOR_SAVE_LONE_PAIR_SHIFT_REFUSAL);
+    expect(result.document).toBe(before);
+  });
+
+  it("allows an in-place topology edit when every anchored atom is unchanged", () => {
+    const before = select(documentOf([
+      molecule("m", [central, left, right], bonds), pair("pair", "m", "left")
+    ]), ["m"]);
+    const result = save(before, [central, left, right], [...bonds, { id: "b-new", fromAtomId: "left", toAtomId: "right", order: "single" }]);
+    expect(result.refusal).toBeUndefined();
+    expect(moleculeOf(result.document, "m").bonds).toHaveLength(3);
+  });
+});
+
+describe("G4: editor V3000 RAD survives the newly admitted unresolved-dot save", () => {
+  it("keeps the radical on save", () => {
+    const before = select(documentOf([
+      molecule("m", [atom("c", 200, 200)]),
+      sign("old", 212, 190, { anchor: onAtom("m", "c"), association: "unresolved" })
+    ]), ["m"]);
+    const host = moleculeOf(before, "m");
+    const result = workflow.applyEditorSaveResultWithLabelWarnings(before, {
+      object: { ...host, structureFormat: "molfile-v3000", structure: [
+        "-INDIGO-", "", "  0  0  0  0  0  0  0  0  0  0  0 V3000", "M  V30 BEGIN CTAB",
+        "M  V30 COUNTS 1 0 0 0 0", "M  V30 BEGIN ATOM",
+        "M  V30 1 C 6.6667 -6.6667 0.0 0 RAD=2",
+        "M  V30 END ATOM", "M  V30 BEGIN BOND", "M  V30 END BOND", "M  V30 END CTAB", "M  END"
+      ].join("\n") }, warnings: []
+    });
+    expect(atomOf(result.document, "m", "c")).toMatchObject({ markRadicals: 1 });
+  });
+});
+
+describe("G5: copied live bond, object and text anchors reach opening unchanged", () => {
+  function withObjectSign() {
+    return documentOf([
+      molecule("a", [atom("a", 200, 200)]),
+      molecule("b", [atom("b", 240, 200, { element: "N", formalCharge: 1, markCharge: 1 })]),
+      sign("legacy", 244, 200, { charge: 1, anchor: { kind: "object", objectId: "a" } })
+    ]);
+  }
+  function withBondSign() {
+    return documentOf([
+      molecule("a", [atom("a0", 200, 200), atom("a1", 222, 200)], [{ id: "ab", fromAtomId: "a0", toAtomId: "a1", order: "single" }]),
+      molecule("b", [atom("b", 240, 200, { element: "N", formalCharge: 1, markCharge: 1 })]),
+      sign("legacy", 244, 200, { charge: 1, anchor: { kind: "bond", objectId: "a", bondId: "ab" } })
+    ]);
+  }
+  function withTextSign() {
+    return documentOf([
+      caption("note"),
+      molecule("b", [atom("b", 240, 200, { element: "N", formalCharge: 1, markCharge: 1 })]),
+      sign("legacy", 244, 200, { charge: 1, anchor: { kind: "object", objectId: "note" } })
+    ]);
+  }
+  for (const [name, make, ids] of [
+    ["object", withObjectSign, ["a", "b", "legacy"]],
+    ["bond", withBondSign, ["a", "b", "legacy"]],
+    ["text", withTextSign, ["note", "b", "legacy"]]
+  ] satisfies ReadonlyArray<readonly [string, () => ChemDraftDocument, readonly string[]]>) {
+    it(`${name} anchors stay live and unresolved through paste and Duplicate`, () => {
+      const before = make();
+      for (const result of [paste(before, ids), duplicate(before, ids)]) {
+        const copied = objectsOf("pasted" in result ? result.pasted : result.result)
+          .find((object): object is ElectronMarkObject => object.type === "electron-mark" && result.inserted.includes(object.id))!;
+        expect(result.addedMarks.find(mark => mark.id === copied.id)).toMatchObject({ atomAssociation: "unresolved" });
+        expect(result.addedMolecules.flatMap(object => object.atoms).map(atom => atom.formalCharge)).toEqual(
+          moleculesOf(before).filter(object => ids.includes(object.id)).flatMap(object => object.atoms).map(atom => atom.formalCharge));
+      }
+    });
+  }
+});
+
+describe("G7: a bare sign anchored outside the insert cannot become loose", () => {
+  it("records the sign unresolved with its warning instead of adopting the incoming atom", () => {
+    const before = documentOf([molecule("existing", [atom("old", 200, 200)])]);
+    const next = addObjects(before,
+      molecule("incoming", [atom("new", 400, 200, { element: "N", formalCharge: 1, markCharge: 1 })]),
+      sign("bare", 412, 200, { charge: 1, anchor: onAtom("existing", "old") }));
+    const decided = workflow.withIncomingSignsDecided(next, workflow.insertedObjectIds(before, next));
+    expect(marksOf(decided.document).find(mark => mark.id === "bare")).toMatchObject({ atomAssociation: "unresolved" });
+    expect(decided.warnings.filter(warning => warning.sourceObjectId === "bare")).toHaveLength(1);
+    expect(atomOf(decided.document, "incoming", "new")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+  });
+});
+
+describe("G9: restore merge keeps distinct sign reasons on one atom", () => {
+  it("retains both excess-charge and excess-radical warnings", () => {
+    const saved: OpenWarningsReport = { operation: "open", displayName: "d", sourceLabel: "ChemDraft document", warnings: [] };
+    const reread: OpenWarningsReport = { operation: "open", displayName: "d", sourceLabel: "ChemDraft document", warnings: [
+      { code: SIGN_OPENING_REPORT_CODE, message: EXCEED_LINE, sourceObjectId: "m", atomIds: ["n"] },
+      { code: SIGN_OPENING_REPORT_CODE, message: EXCEED_RADICALS_LINE, sourceObjectId: "m", atomIds: ["n"] }
+    ] };
+    const restored = restoreSessionWarningReports({ openWarnings: saved }, reread);
+    expect(restored.warnings?.warnings).toHaveLength(2);
+  });
+});

@@ -76,6 +76,7 @@ import { onPerfStarted, perfCanvasReady, perfHook, perfProbe, startPerfProbe, na
 import { assistantDocumentContentUnchanged, guardWithWriteBase, registerAssistantHistoryPort, writeBaseOfGuard,
   type AssistantHistoryPort, type FinalDocumentGuard } from "./assistant/historyPort";
 import { getAssistantTransactions } from "./assistant/assistantTransaction";
+import { attachSignOpeningNotices, signOpeningNoticesOf } from "./assistant/signOpeningNotices";
 import { offerUserEditCommitForTests } from "./testing/userEditCommit";
 import { documentZoomCenterAnchor, documentZoomScaleForCommand, documentZoomStepScale, documentZoomVisibleRect, normalizeDocumentZoomRange } from "./documentZoom";
 import {
@@ -4974,7 +4975,9 @@ export function MainWindow({
     // `verifyNormalizedWrite`): an atom's charge moves only by what the write did to its signs.
     const labelled = (tabId: string, installed: ChemDraftDocument | undefined, document: ChemDraftDocument, label: string,
       assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void) => {
-      const present = prepareDocumentCommit(document, label, assertFinalDocument, undefined, undefined, installed ?? readHistory(tabId)?.present);
+      const present = attachSignOpeningNotices(
+        prepareDocumentCommit(document, label, assertFinalDocument, undefined, undefined, installed ?? readHistory(tabId)?.present),
+        signOpeningNoticesOf(document));
       assistantRecordedAfterRef.current.set(present, present);
       return present;
     };
@@ -5050,7 +5053,8 @@ export function MainWindow({
         }, true, amend);
         // The write landed. What the sign opening rule did for the signs it brought in (the host verified it with that rule, and
         // the commit records the same decisions) goes in the warnings list; the rule is read again here for its lines only.
-        if (installed) keepSignNotices(tabId, withIncomingSignsDecided(after, insertedObjectIds(installed, after)).warnings);
+        if (installed) keepSignNotices(tabId, signOpeningNoticesOf(after).length
+          ? signOpeningNoticesOf(after) : withIncomingSignsDecided(after, insertedObjectIds(installed, after)).warnings);
       },
       keepSignNotices,
       // The same predicate the plugin host's write admission reads (`atomLabelEditBlocksWrite`).

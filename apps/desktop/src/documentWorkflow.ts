@@ -19,7 +19,7 @@ import {
 } from "@chemdraft/document-workflow-core";
 export {
   isEditableNativeMoleculeGraph, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
-  electronMarkAtomContribution, committedElectronMarkAssignments
+  electronMarkAtomContribution, committedElectronMarkAssignments, ownedChargeSplitByAtomKey
 } from "@chemdraft/document-workflow-core";
 import { loadDirectElectronMarkEditing } from "./electronMarkEditingSettings";
 import { identifiersWithMolfileStereo, sourceCoordinateWarnings } from "./documentWorkflow.molfileStereo";
@@ -183,7 +183,7 @@ import {
   isDashedSecondLineBond,
   isDashedSingleBond,
   DashedSingleBondStyle,
-  minimumAppVersionForDocument,
+  minimumAppVersionForDocument, signSemanticsRelyOnReader127,
   warningsBesideDashedSecondLine,
   warningsBesideUnchangedDativeBonds,
   nativeDrawingStyleFromObjectStyle,
@@ -12118,6 +12118,29 @@ function uncoveredMarkShare(atom: MoleculeAtom, share: MarkShare, owned: MarkSha
   return { charge: open - signOpeningLabelCoveredCharge(atom, open), radicals: share.radicals - owned.radicals };
 }
 
+export function savedShareAfterOwnedSignsChange(
+  atom: MoleculeAtom, key: string, stored: MarkShare, was: MarkShare, owned: MarkShare,
+  previousChargeSplit: ReturnType<typeof ownedChargeSplitByAtomKey> | undefined,
+  chargeSplit: ReturnType<typeof ownedChargeSplitByAtomKey>
+): MarkShare {
+  const gained = {
+    charge: countedChargeChange(previousChargeSplit?.get(key) ?? { positive: 0, negative: 0 }, chargeSplit.get(key) ?? { positive: 0, negative: 0 }, stored.charge),
+    radicals: countedRadicalChange(was.radicals, owned.radicals, stored.radicals)
+  };
+  const share = { charge: stored.charge + gained.charge, radicals: Math.max(0, stored.radicals + gained.radicals) };
+  if (atom.markShareUncovered?.charge === true && gained.charge !== 0) {
+    const open = uncoveredMarkShare(atom, stored, was).charge;
+    if (Math.sign(open) === Math.sign(gained.charge)) {
+      share.charge -= Math.sign(gained.charge) * Math.min(Math.abs(open), Math.abs(gained.charge));
+    }
+  }
+  if (atom.markShareUncovered?.radicals === true && gained.radicals > 0) {
+    const open = stored.radicals - was.radicals;
+    if (open > 0) share.radicals -= Math.min(open, gained.radicals);
+  }
+  return share;
+}
+
 function reconcileNativeChargeMarksOnPage(
   page: DocumentPage, options: CommittedDocumentNormalizationOptions, beforePage?: DocumentPage
 ): DocumentPage {
@@ -12186,37 +12209,17 @@ function reconcileNativeChargeMarksOnPage(
         // given to an atom whose share is flagged uncovered first covers that accepted share (the chemist placing the
         // sign it lacked), so its charge stays; only what goes beyond it changes the charge.
         const was = ownedOf(previousOwned, key);
-        // A sign beyond the saved share was never counted in the charge (opening kept the saved charge and recorded the
-        // excess), so taking such a sign away gives nothing back, and the atom is never charged for a sign it did not count.
-        const gained = {
-          charge: countedChargeChange(previousChargeSplit?.get(key) ?? noSigns, chargeSplit.get(key) ?? noSigns, stored.charge),
-          radicals: countedRadicalChange(was.radicals, owned.radicals, stored.radicals)
-        };
-        share = { charge: stored.charge + gained.charge, radicals: stored.radicals + gained.radicals };
-        if (atom.markShareUncovered?.charge === true && gained.charge !== 0) {
-          const open = uncoveredMarkShare(atom, stored, was).charge;
-          if (Math.sign(open) === Math.sign(gained.charge)) {
-            share.charge -= Math.sign(gained.charge) * Math.min(Math.abs(open), Math.abs(gained.charge));
-          }
-        }
-        if (atom.markShareUncovered?.radicals === true && gained.radicals > 0) {
-          const open = stored.radicals - was.radicals;
-          if (open > 0) share.radicals -= Math.min(open, gained.radicals);
-        }
+        share = savedShareAfterOwnedSignsChange(atom, key, stored, was, owned, previousChargeSplit, chargeSplit);
       } else if (beforePage && !previous) {
-        // An atom this edit brings in (a paste, a duplicate, a plugin's or the assistant's molecule, a merge) keeps the
-        // share it was saved with: its signs were decided as it came in (`withIncomingSignsDecided`), and what they do not
-        // cover is flagged below. No sign rebuilds, drops or adds to a charge the atom arrived with. Only a kind it saved
-        // nothing of (no share, no flag) is the signs' own, as a producer that writes an atom and its sign together means it.
-        const saved = {
-          charge: stored.charge !== 0 || atom.markShareUncovered?.charge === true,
-          radicals: stored.radicals !== 0 || atom.markShareUncovered?.radicals === true
-        };
+        // An atom this edit brings in keeps the share it was saved with, zero included, once the document carries the
+        // 1.2.7 saved-share rule. A newly authored atom without that record still gets its signs counted.
+        const savedZero = options.before && signSemanticsRelyOnReader127(options.before);
         share = {
-          charge: saved.charge ? stored.charge : owned.charge + signOpeningLabelCoveredCharge(atom, stored.charge - owned.charge),
-          radicals: saved.radicals ? stored.radicals : owned.radicals
-        };
-      } else if (recordedUnresolved && !beforePage) {
+          charge: stored.charge !== 0 || atom.markShareUncovered?.charge === true || savedZero
+            ? stored.charge : owned.charge + signOpeningLabelCoveredCharge(atom, stored.charge - owned.charge),
+          radicals: stored.radicals !== 0 || atom.markShareUncovered?.radicals === true || savedZero
+            ? stored.radicals : owned.radicals
+        };      } else if (recordedUnresolved && !beforePage) {
         // Item 3 of the 1.2.7 sign rule: a sign recorded unresolved here leaves every atom's share exactly as it was.
         share = stored;
       } else {
@@ -20177,8 +20180,8 @@ function duplicateSelectedDocumentObjectsOnce(
   }
   // A copied charge or radical that does not belong to a copied molecule stays loose: normalization
   // would otherwise attribute it to whatever molecule it lands near, an unselected one included.
-  const copiedMoleculeIds = new Set(duplicates.flatMap((duplicate) => duplicate.type === "molecule" ? [duplicate.id] : []));
-  for (const duplicate of duplicates) keepUnboundCopiedMarkLoose(duplicate, copiedMoleculeIds);
+  const copiedObjectIds = new Set(duplicates.flatMap((duplicate) => duplicate.type === "molecule" ? [duplicate.id] : []));
+  for (const duplicate of duplicates) keepUnboundCopiedMarkLoose(duplicate, new Set(duplicates.map(object => object.id)));
 
   // Every group reachable inside a selected group, innermost first, so a nested group's copy exists
   // before the group containing it maps its children. Only the selected groups used to be copied —
@@ -20716,7 +20719,7 @@ export function pasteSelectionClipboardPayload(
   const pastedMoleculeIds = new Set([...sourceMoleculeIds].map((id) => idBySourceId.get(id)!));
   for (const source of sourceChildren) {
     if (source.type !== "electron-mark" || sourceMoleculeIds.has(source.anchor.objectId ?? "")) continue;
-    keepUnboundCopiedMarkLoose(pastedById.get(idBySourceId.get(source.id)!)!, pastedMoleculeIds);
+    keepUnboundCopiedMarkLoose(pastedById.get(idBySourceId.get(source.id)!)!, new Set(pastedById.keys()));
   }
 
   // Object ids are reminted on paste; atom ids remain local to their cloned molecule.
@@ -20800,12 +20803,12 @@ export function pasteSelectionClipboardPayload(
  * cannot charge a molecule it was not copied with; a user's later direct drop can still attach it.
  * Lone pairs carry no chemistry and keep the existing standalone-copy policy.
  */
-function keepUnboundCopiedMarkLoose(copy: DocumentObject, copiedMoleculeIds: ReadonlySet<string>): void {
+function keepUnboundCopiedMarkLoose(copy: DocumentObject, copiedObjectIds: ReadonlySet<string>): void {
   if (copy.type !== "electron-mark") return;
   const { charge, radicals } = electronMarkAtomContribution(copy);
   if (charge === 0 && radicals === 0) return;
   if (copy.anchor.kind === "point" ||
-    (copy.anchor.kind === "atom" && copy.anchor.objectId !== undefined && copiedMoleculeIds.has(copy.anchor.objectId))) return;
+    (copy.anchor.objectId !== undefined && copiedObjectIds.has(copy.anchor.objectId))) return;
   // It names something that was not copied (the original's atom, a bond, an object): the copy names nothing on the page.
   copy.anchor = { kind: "point", point: nativeChargeMarkCenter(copy) };
   // Its ownership record is its original's, as it was: an explicit sign stays a sign left free on purpose, an unresolved
@@ -26728,14 +26731,11 @@ export function editorSaveChargeContradictsMarkRefusal(element: string, atomNumb
  * Whether a structure-editor save could silently put one of the molecule's charge or radical marks
  * on a different atom. The save reuses atom and bond ids by array index (`parseV3000MoleculeGraph`),
  * so after an earlier atom is deleted, added or reordered a mark's atom id (or bond id) names
- * another atom, inside the edited molecule where the commit guard cannot see it. Conservative: with
- * any charge or radical mark associated with the molecule (atom-anchored, bond-anchored, or a legacy
- * mark normalization assigns to one of its atoms), any change to the atom or bond count, any change
- * to the bond graph in id terms (the set of atom-id pairs the bonds join), a marked bond id joining
- * different atoms, or a different element on a marked atom (both ends of a marked bond included) or
- * on a direct neighbour of one counts. Bond-order changes, in-place moves, element changes away from
- * every mark and unmarked molecules pass. `markKinds` names the marks judged: charge and radical marks by
- * default; lone pairs where a stored rotation pins them to their stored atom link.
+ * another atom, inside the edited molecule where the commit guard cannot see it. Each marked atom must
+ * keep its chemical fields and its place up to the editor's translation and uniform scale; each marked
+ * bond must keep its endpoints. Other topology edits, including adding a bond in place, pass. `markKinds`
+ * names the marks judged: charge and radical marks by default; lone pairs where a stored rotation pins
+ * them to their stored atom link.
  */
 function editorSaveMayShiftElectronMarks(
   page: DocumentPage,
@@ -26765,29 +26765,40 @@ function editorSaveMayShiftElectronMarks(
     }
   }
   if (markedAtomIds.size === 0 && markedBondIds.size === 0) return false;
-  if (previous.atoms.length !== next.atoms.length || previous.bonds.length !== next.bonds.length) return true;
 
-  // Same counts can still hide a delete-and-re-add: the reused id then names a different atom even
-  // when every element and neighbour element matches (C1-C2(radical)-C3-C4 with C1 deleted and a
-  // carbon drawn on C2). The bond graph in id terms catches it; a bond-order change keeps it.
+  // A reused id must name the same atom, not merely an atom of the same element. Chemistry and coordinates
+  // catch terminal permutations; unmarked atoms may still be edited, and a marked atom may gain or lose a bond in place.
   const endsKey = (bond: MoleculeBond) => [bond.fromAtomId, bond.toAtomId].sort().join("\n");
-  const topology = (molecule: MoleculeObject) => molecule.bonds.map(endsKey).sort().join("\t");
-  if (topology(previous) !== topology(next)) return true;
   for (const bondId of markedBondIds) {
     const before = previous.bonds.find((bond) => bond.id === bondId);
     const after = next.bonds.find((bond) => bond.id === bondId);
     if (!before || !after || endsKey(before) !== endsKey(after)) return true;
     markedAtomIds.add(before.fromAtomId).add(before.toAtomId);
   }
-  // With the bond graph unchanged, an element change matters only on a marked atom or a direct
-  // neighbour of one (what the mark's chemistry is judged against); one far from every mark passes.
-  const checkedAtomIds = new Set(markedAtomIds);
-  for (const bond of previous.bonds) {
-    if (markedAtomIds.has(bond.fromAtomId)) checkedAtomIds.add(bond.toAtomId);
-    if (markedAtomIds.has(bond.toAtomId)) checkedAtomIds.add(bond.fromAtomId);
-  }
+  const identity = (atom: MoleculeAtom) => JSON.stringify({
+    element: atom.element, isotope: atom.isotope, formalCharge: atom.formalCharge,
+    labelLiteral: atom.labelLiteral, labelAsGroup: atom.labelAsGroup, labelEnds: atom.labelEnds,
+    schemeAbbreviation: atom.schemeAbbreviation, hydrogenCount: atom.hydrogenCount,
+    markCharge: atom.markCharge, markRadicals: atom.markRadicals
+  });
+  const frame = (atoms: readonly MoleculeAtom[]) => {
+    const x = atoms.reduce((sum, atom) => sum + atom.x, 0) / atoms.length;
+    const y = atoms.reduce((sum, atom) => sum + atom.y, 0) / atoms.length;
+    const scale = Math.sqrt(atoms.reduce((sum, atom) => sum + (atom.x - x) ** 2 + (atom.y - y) ** 2, 0) / atoms.length);
+    return { x, y, scale };
+  };
+  const beforeFrame = frame(previous.atoms), afterFrame = frame(next.atoms);
+  const samePlace = (before: MoleculeAtom, after: MoleculeAtom) => {
+    if (beforeFrame.scale === 0 || afterFrame.scale === 0) return beforeFrame.scale === afterFrame.scale;
+    return Math.hypot((before.x - beforeFrame.x) / beforeFrame.scale - (after.x - afterFrame.x) / afterFrame.scale,
+      (before.y - beforeFrame.y) / beforeFrame.scale - (after.y - afterFrame.y) / afterFrame.scale) < 0.001;
+  };
   const nextAtomById = new Map(next.atoms.map((atom) => [atom.id, atom]));
-  return previous.atoms.some((atom) => checkedAtomIds.has(atom.id) && nextAtomById.get(atom.id)?.element !== atom.element);
+  return [...markedAtomIds].some((id) => {
+    const before = previous.atoms.find((atom) => atom.id === id);
+    const after = nextAtomById.get(id);
+    return !before || !after || identity(before) !== identity(after) || !samePlace(before, after);
+  });
 }
 
 /**
@@ -29208,7 +29219,7 @@ function parseV3000MoleculeGraph(
   previous: MoleculeObject
 ): (Pick<MoleculeObject, "atoms" | "bonds"> & { labelWarnings: EditorSaveLabelWarning[] }) | undefined {
   const rawAtoms: Array<{
-    sourceId: string; element: string; isotope?: number; x: number; y: number; formalCharge: number
+    sourceId: string; element: string; isotope?: number; x: number; y: number; formalCharge: number; markRadicals?: number
   }> = [];
   const rawBonds: Array<{ sourceId: string; fromSourceId: string; toSourceId: string; order: MoleculeBond["order"]; stereo?: "either"; dative: boolean }> = [];
   let section: "atom" | "bond" | undefined;
@@ -29241,13 +29252,17 @@ function parseV3000MoleculeGraph(
       }
 
       const mass = line.match(/\bMASS=([^\s]+)/);
+      const radical = line.match(/\bRAD=([^\s]+)/);
+      const markRadicals = radical ? ({ 1: 0, 2: 1, 3: 2 } as Record<string, number>)[radical[1]!] : undefined;
+      if (radical && markRadicals === undefined) throw new Error(`Unsupported V3000 radical code ${radical[1]}.`);
       rawAtoms.push(normalizeAtomIsotope({
         sourceId,
         element,
         ...(mass ? { isotope: Number(mass[1]) } : {}),
         x,
         y,
-        formalCharge: formalChargeFromV3000AtomLine(line)
+        formalCharge: formalChargeFromV3000AtomLine(line),
+        ...(markRadicals ? { markRadicals } : {})
       }));
       continue;
     }
@@ -29310,7 +29325,8 @@ function parseV3000MoleculeGraph(
       x: placed[index]!.x,
       ...(atom.isotope === undefined ? {} : { isotope: atom.isotope }),
       y: placed[index]!.y,
-      formalCharge: atom.formalCharge
+      formalCharge: atom.formalCharge,
+      ...(atom.markRadicals ? { markRadicals: atom.markRadicals } : {})
     } satisfies MoleculeAtom;
   });
   const droppedBonds: Array<DroppedEditorBond & { id: string }> = [];

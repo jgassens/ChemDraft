@@ -2726,7 +2726,9 @@ describe("ChemDraft desktop shell", () => {
     // 1.2.7 (F1 of the sign-ownership review): the history writer normalizes against the tab's installed document,
     // never without one, so a caption edit cannot move an atom's charge. `labelled` takes the tab id and the
     // installed document (push and amend leave it to the tab's present; the request commit passes its own).
-    expect(assistantHistorySource).toContain("const present = prepareDocumentCommit(document, label, assertFinalDocument, undefined, undefined, installed ?? readHistory(tabId)?.present);");
+    // G8: the final document also carries the verified sign-opening report to the successful write's notice delivery.
+    expect(assistantHistorySource).toContain("prepareDocumentCommit(document, label, assertFinalDocument, undefined, undefined, installed ?? readHistory(tabId)?.present)");
+    expect(assistantHistorySource).toContain("signOpeningNoticesOf(document)");
     expect(assistantHistorySource).toContain("const present = labelled(tabId, undefined, after, label, recheckedGuard(tabId, base, assertFinalDocument));");
     expect(assistantHistorySource.match(/const present = labelled\(tabId, undefined, after, label, recheckedGuard\(tabId, base, assertFinalDocument\)\);/g)).toHaveLength(2);
     expect(assistantHistorySource.match(/const present = labelled\(tabId, history\.present, after, label, recheckedGuard\(tabId, base, guard\)\);/g)).toHaveLength(1);

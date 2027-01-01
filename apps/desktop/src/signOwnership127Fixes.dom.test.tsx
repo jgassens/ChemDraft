@@ -140,3 +140,35 @@ describe.each(SESSION_PLATFORMS)("the window (%s)", platform => {
     expect(await listedWarnings(host)).toEqual([EXCEED_LINE, EXCEED_LINE]);
   }));
 });
+
+
+import { createRequestHistory } from "./plugins/requestWrites/requestHistory";
+import { verifyDesktopRequestWrite } from "./plugins/requestWrites/normalizedWrite";
+import { signOpeningNoticesOf } from "./assistant/signOpeningNotices";
+
+describe("G8: the shared assistant request route publishes the decision report", () => {
+  it("carries the saved-share warning through verification and the successful write", async () => {
+    await withSessionHost({ document: workflow.createPhase4Document("Start"), platform: "macos" }, async host => {
+      const pageId = host.document().pages[0]!.id;
+      const port = getAssistantHistoryPort();
+      const tabId = host.activeTabId();
+      const requestDocument = { key: "g8-request", read: host.document };
+      const history = createRequestHistory(requestDocument, {
+        run: async apply => apply(),
+        onEdit: () => () => {},
+        commit: (after, label, amend, guard) => port.commitRequest!(tabId, after, label, amend, guard, port.writeBase?.(tabId))
+      }, "Shared assistant test");
+      const inserted = applyPatch(host.document(), { op: "batch", patches: [
+        { op: "addObject", pageId, object: molecule("k", [n("n", 400, 300)]) },
+        { op: "addObject", pageId, object: plus("k1", "k", 285) },
+        { op: "addObject", pageId, object: plus("k2", "k", 315) }
+      ] }, { now: phase4Timestamp });
+      const verified = await verifyDesktopRequestWrite(host.document(), inserted, new Set(["k", "k1", "k2"]), new Map([["k", "[NH4+]"]]), new AbortController().signal);
+      expect(signOpeningNoticesOf(verified).map(warning => warning.message)).toEqual([EXCEED_LINE]);
+      await act(async () => { await history.write(verified, ["k", "k1", "k2"], () => {}); });
+      expect(charges(host.document())).toEqual([["k", [[1, 1]]]]);
+      expect(await listedWarnings(host)).toEqual([EXCEED_LINE]);
+      history.close?.();
+    });
+  });
+});

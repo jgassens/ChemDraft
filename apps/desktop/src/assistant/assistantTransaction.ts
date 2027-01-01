@@ -3,7 +3,7 @@ import { adoptDerivedDocument, isEngineDocument, type ChemDraftDocument } from "
 import { getAssistantHistoryPort, guardWithWriteBase, type AssistantHistoryPort } from "./historyPort";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { PageEnlargementConsent } from "../pageEnlargement";
-import { signOpeningNoticesOf } from "./signOpeningNotices";
+import { attachSignOpeningNotices, signOpeningNoticesOf } from "./signOpeningNotices";
 
 /** Every legacy assistant transaction is labelled with this name, once. */
 export const ASSISTANT_UNDO_NAME = "ChemDraft Assistant";
@@ -122,7 +122,7 @@ export class AssistantTransactions {
     if (tx.openEntry) this.port.amend(tx.tabId, selected, tx.label, assertFinalDocument);
     else this.port.push(tx.tabId, tx.writes === 0 && !tx.interrupted ? tx.snapshot ?? current : current, selected, tx.label, assertFinalDocument);
     // The write landed: what the sign opening rule did for its signs reaches the user (a refused write never gets here).
-    this.port.keepSignNotices?.(tx.tabId, signOpeningNoticesOf(selectionDocument));
+    this.port.keepSignNotices?.(tx.tabId, signOpeningNoticesOf(this.document(tx.tabId)));
     // A rejected final-state guard must not grow the request's selection or open an undo entry.
     tx.touched = touched;
     tx.strictRequest ||= strictRequest;
@@ -175,8 +175,8 @@ function withTouchedSelection(document: ChemDraftDocument, ids: ReadonlySet<stri
   const page = document.pages.find(candidate => candidate.objects.some(object => ids.has(object.id))) ??
     document.pages.find(candidate => candidate.id === document.selection.pageId) ?? document.pages[0];
   const existing = new Set(document.pages.flatMap(candidate => candidate.objects.map(object => object.id)));
-  return adoptDerivedDocument(document, { ...document,
-    selection: { ...(page ? { pageId: page.id } : {}), objectIds: [...ids].filter(id => existing.has(id)) } });
+  return attachSignOpeningNotices(adoptDerivedDocument(document, { ...document,
+    selection: { ...(page ? { pageId: page.id } : {}), objectIds: [...ids].filter(id => existing.has(id)) } }), signOpeningNoticesOf(document));
 }
 
 const managers = new WeakMap<AssistantHistoryPort, AssistantTransactions>();

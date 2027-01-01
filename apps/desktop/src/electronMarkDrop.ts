@@ -3,7 +3,7 @@ import { applyPatch, applyPatches, nativeDrawingStyleFromObjectStyle,
 import { atomDisplayLabel, transformPointForObject } from "@chemdraft/layout-engine";
 import { documentDrawingDefaults, nativeAtomChargeSupportsValence, nativeAtomExternalValence, nativeChargeAssociationRadiusPx,
   nativeElectronMarkAssignments, nativeElectronMarkAtomKey, nativeElementFromAtomLabel, phase4Timestamp, type PagePoint } from "@chemdraft/document-workflow-core";
-import { committedElectronMarkAssignments, committedElectronMarkAtoms, electronMarkAtomContribution, electronMarkChemistryChanges, findDocumentObject,
+import { committedElectronMarkAssignments, committedElectronMarkAtoms, electronMarkAtomContribution, electronMarkChemistryChanges, findDocumentObject, savedShareAfterOwnedSignsChange, ownedChargeSplitByAtomKey,
   followElectronMarksWithMovedAtoms, isEditableNativeMoleculeGraph, type ElectronMarkFollowOptions, moveDocumentObject, moveDocumentObjects, nativeChargeMarkCenter,
   nativeChargePlacementPointForAtom, normalizeCommittedDocument, resolveGroupedDocumentObjectIds, type NativeMoleculeDeleteTarget } from "./documentWorkflow";
 
@@ -383,11 +383,17 @@ function applyElectronMarkDrops(
       const key = nativeElectronMarkAtomKey(molecule.id, atom.id);
       let totals = expected.get(key);
       if (!totals) {
-        totals = { endpoint, charge: atom.formalCharge, radicals: atom.markRadicals ?? 0, drops: [] };
+        const beforePage = document.pages.find(page => page.objects.some(object => object.id === molecule.id))!;
+        const afterPage = after.pages.find(page => page.objects.some(object => object.id === molecule.id))!;
+
+        const beforeOwned = committedElectronMarkAssignments(beforePage);
+        const afterOwned = committedElectronMarkAssignments(afterPage);
+        const was = { charge: beforeOwned.assignedChargeByAtomKey.get(key) ?? 0, radicals: beforeOwned.assignedRadicalsByAtomKey.get(key) ?? 0 };
+        const owned = { charge: afterOwned.assignedChargeByAtomKey.get(key) ?? 0, radicals: afterOwned.assignedRadicalsByAtomKey.get(key) ?? 0 };
+        const share = savedShareAfterOwnedSignsChange(atom, key, { charge: atom.markCharge ?? 0, radicals: atom.markRadicals ?? 0 }, was, owned, ownedChargeSplitByAtomKey(beforePage, beforeOwned.anchorByMarkId), ownedChargeSplitByAtomKey(afterPage, afterOwned.anchorByMarkId));
+        totals = { endpoint, charge: atom.formalCharge - (atom.markCharge ?? 0) + share.charge, radicals: share.radicals, drops: [] };
         expected.set(key, totals);
       }
-      totals.charge += sign * contribution.charge;
-      totals.radicals += sign * contribution.radicals;
       totals.drops.push(resolvedDrop);
     }
   }
@@ -395,6 +401,7 @@ function applyElectronMarkDrops(
   // Check each affected atom once, using all attachments and detachments in the gesture.
   for (const { endpoint, charge, radicals, drops: affected } of expected.values()) {
     const final = findAtomEndpoint(after, { objectId: endpoint.molecule.id, atomId: endpoint.atom.id });
+
     if (!final || final.atom.formalCharge !== charge || (final.atom.markRadicals ?? 0) !== radicals) {
       return refusal(affected, "the atom associations could not preserve the existing charges or unpaired electrons");
     }

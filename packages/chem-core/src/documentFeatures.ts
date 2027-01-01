@@ -227,6 +227,8 @@ export function signSemanticsRelyOnReader127(document: ChemDraftDocument): boole
   for (const page of document.pages) {
     let owned: Map<string, { charge: number; radicals: number }> | undefined;
     for (const object of page.objects) {
+      if (object.type === "electron-mark" && object.markKind === "lone-pair" &&
+        object.atomAssociation === undefined && object.anchor.kind !== "point") return true;
       if (object.type !== "electron-mark" || object.atomAssociation !== "explicit" || object.anchor.kind !== "atom" ||
         object.anchor.objectId === undefined || object.anchor.atomId === undefined) continue;
       const charge = object.markKind === "charge" && Number.isInteger(object.charge) && object.charge !== 0 && Math.abs(object.charge!) <= 9

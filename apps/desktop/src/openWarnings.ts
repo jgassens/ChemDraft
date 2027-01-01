@@ -99,7 +99,7 @@ function openWarningKey(warning: OpenWarning): string {
   const ids = (list: readonly string[] | undefined) => [...list ?? []].sort().join(",");
   return warning.sourceObjectId === undefined && !warning.atomIds?.length && !warning.bondIds?.length
     ? JSON.stringify([warning.code, warning.message])
-    : JSON.stringify([warning.code, warning.sourceObjectId ?? "", ids(warning.atomIds), ids(warning.bondIds)]);
+    : JSON.stringify([warning.code, warning.sourceObjectId ?? "", ids(warning.atomIds), ids(warning.bondIds), warning.message]);
 }
 
 function mergeOpenWarnings(report: OpenWarningsReport, added: readonly OpenWarning[]): OpenWarningsReport {

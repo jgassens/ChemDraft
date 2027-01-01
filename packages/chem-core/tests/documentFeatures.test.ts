@@ -140,3 +140,19 @@ describe("a drawing whose charges rest on the 1.2.7 sign rule asks for the 1.2.7
     expect(compareNativeVersions(minimumOf(objects), reader126)).toBeLessThanOrEqual(0);
   });
 });
+
+
+describe("G6: legacy lone-pair anchors require the 1.2.7 ownership rule", () => {
+  const pair = {
+    id: "pair", type: "electron-mark", markKind: "lone-pair",
+    x: 96, y: 80, width: 8, height: 8, rotation: 0, style: {},
+    anchor: { kind: "atom", objectId: "m", atomId: "n" }
+  };
+  it("raises the minimum reader even when no charge or radical share differs", () => {
+    const document = documentWith([molecule(undefined), pair]);
+    expect(minimumAppVersionForDocument(document)).toBe(NativeDocumentReaderVersion);
+    const saved = JSON.parse(serializeDocument(document));
+    expect(saved.minAppVersion).toBe(NativeDocumentReaderVersion);
+    expect(saved.ignorableFields ?? []).toEqual([]);
+  });
+});
