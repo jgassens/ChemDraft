@@ -484,6 +484,8 @@ function DocumentObjectViewContent({
     event.stopPropagation();
     if (inlineEditorReadOnly) return;
     if (event.key === "Escape") {
+      // An Escape that only dismisses an input method's composition leaves the editor, and the box, as they are.
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       onTextEditFinish(object.id, "escape");
       return;

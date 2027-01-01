@@ -696,6 +696,7 @@ import {
   assertSpin3dDocumentIdentity,
   doubleBondSideForPoint,
   deleteSelectedDocumentObjects,
+  removeDocumentObjectKeepingGroup,
   splitNativeGraphicPathSegmentAtPoint,
   exportPhase4Cdxml,
   exportPhase4Pdf,
@@ -2016,6 +2017,9 @@ interface LitNativeHover {
   press?: NativeMoleculeDeleteTarget;
 }
 
+/** What a new text box's edit remembers of its placement: the text it was inserted with, whether the file was unsaved before it, and the redo entries the placement cleared. */
+interface TextEditPlacement { text: string; dirty: boolean; future: ChemDraftDocument[] }
+
 export function MainWindow({
   listenForAppHandoff,
   initialPaletteMode = "floating",
@@ -2716,8 +2720,8 @@ export function MainWindow({
   // One entry for each text edit that is open, dropped by the finisher as the edit ends (so a second finish of the same
   // box does nothing). `typed`: the editor reported any change, even one that left the same text (typing "Text" over the
   // placeholder). `placed`: the box is new, inserted by the Text tool for this edit, with the text it was inserted with
-  // and whether the file was unsaved before it (`finishActiveNativeTextEdit`).
-  const textEditSessionsRef = useRef(new Map<string, { typed: boolean; placed?: { text: string; dirty: boolean } }>());
+  // and whether the file was unsaved before it, and the redo entries it cleared (`finishActiveNativeTextEdit`).
+  const textEditSessionsRef = useRef(new Map<string, { typed: boolean; placed?: TextEditPlacement }>());
   const activeTextEditObjectIdRef = useRef<string | undefined>(undefined);
   activeTextEditObjectIdRef.current = activeTextEditObjectId;
   const [activeTextSelection, setActiveTextSelection] = useState<{ objectId: string; range: NativeTextSelectionRange } | undefined>();
@@ -8404,12 +8408,13 @@ export function MainWindow({
     }
     const currentDocument = documentRef.current;
     const dirtyBeforePlacement = fileStateRef.current.dirty;
+    const redoBeforePlacement = documentHistoryRef.current.future;
     const nextDocument = insertNativeTextObject(currentDocument, point, "Text", textStyleDefaults);
     const inserted = getSelectedTextObject(nextDocument);
     commitDocumentChange(nextDocument);
     if (inserted) {
       textPlacementsAwaitingAutoConversionRef.current.set(inserted.id, { point, style: textStyleDefaults });
-      textEditSessionsRef.current.set(inserted.id, { typed: false, placed: { text: inserted.text, dirty: dirtyBeforePlacement } });
+      textEditSessionsRef.current.set(inserted.id, { typed: false, placed: { text: inserted.text, dirty: dirtyBeforePlacement, future: redoBeforePlacement } });
     }
     restoreToolAfterTextPlacement();
     setActiveEditorObjectId(undefined);
@@ -9669,41 +9674,49 @@ export function MainWindow({
 
   // A text box whose edit has ended goes when its text is empty or white space, or when it is new and nothing was typed
   // in it. Only the box that just ended is looked at, and never a reaction condition text (its own dialog).
-  // A new box leaves no trace: its placement entry and what the edit recorded since are dropped, when the history
-  // before them is the drawing without the box. An older box goes as one entry that brings it back as the edit found it.
-  // Returns false, touching nothing, when the box stays.
-  const removeEndedTextBox = useCallback((objectId: string, session: { typed: boolean; placed?: { text: string; dirty: boolean } }): boolean => {
+  // A new box leaves no trace: it is taken out of every history entry and of the present, and an entry whose only change
+  // was the box is dropped (one that changed anything else stays, in order). An older box goes as one entry that brings
+  // it back as the edit found it. Returns false, touching nothing, when the box stays.
+  const removeEndedTextBox = useCallback((objectId: string, session: { typed: boolean; placed?: TextEditPlacement }): boolean => {
     const current = documentRef.current;
     const box = findDocumentObject(current, objectId);
     if (box?.type !== "text" || box.arrowAttachment) return false;
     const untouched = session.placed !== undefined && !session.typed && box.text === session.placed.text;
     if (!untouched && box.text.trim() !== "") return false;
-    const removed = deleteSelectedDocumentObjects(selectDocumentObject(current, objectId));
+    const removed = removeDocumentObjectKeepingGroup(current, objectId);
     if (removed === current) return false;
     const policy = deleteCommitChemistry("delete", current, removed);
     if (scopedCommitRefusal(current, removed, policy)) return false;
     const snapshot = textEditHistorySnapshotRef.current;
     const own = snapshot?.objectId === objectId ? snapshot : undefined;
-    let done = false;
-    if (session.placed) {
-      textEditHistorySnapshotRef.current = own ? undefined : snapshot;
+    textEditHistorySnapshotRef.current = own ? undefined : snapshot;
+    const placed = session.placed;
+    let done = placed !== undefined;
+    if (placed) {
+      let otherChangeStays = false;
       installDocumentHistory((history) => {
-        let at = history.past.length - 1;
-        while (at >= 0 && findDocumentObject(history.past[at]!, objectId)) at--;
-        const before = history.past[at];
-        if (!before || !documentContentMatchesExceptSelection(before, removed)) return history;
-        done = true;
-        return { ...history, past: history.past.slice(0, at), present: before };
+        const entries: ChemDraftDocument[] = [];
+        for (const entry of [...history.past, history.present]) {
+          if (!findDocumentObject(entry, objectId)) {
+            entries.push(entry);
+            continue;
+          }
+          const stripped = removeDocumentObjectKeepingGroup(entry, objectId);
+          const before = entries[entries.length - 1];
+          if (before && documentContentMatchesExceptSelection(before, stripped)) continue;
+          claimDocumentUndoLabel(stripped, ownDocumentUndoLabel(entry));
+          otherChangeStays = true;
+          entries.push(stripped);
+        }
+        return { past: entries.slice(0, -1), present: entries[entries.length - 1]!, future: otherChangeStays ? [] : placed.future };
       });
-      if (done) {
-        // Nothing of the box is left, so the file is as unsaved as it was before it (a saved file's own rule runs after).
-        fileStateRef.current = { ...fileStateRef.current, dirty: session.placed.dirty };
+      // Nothing of the box is left, so the file is as unsaved as it was before it (a saved file's own rule runs after).
+      if (!otherChangeStays) {
+        fileStateRef.current = { ...fileStateRef.current, dirty: placed.dirty };
         setFileState(fileStateRef.current);
       }
-    }
-    if (!done) {
-      const start = !session.placed && own?.documentIdentity === documentIdentityRef.current ? own.document : undefined;
-      textEditHistorySnapshotRef.current = own ? undefined : snapshot;
+    } else {
+      const start = own?.documentIdentity === documentIdentityRef.current ? own.document : undefined;
       done = start
         ? commitDocumentHistoryFrom(start, removed, "Delete Text", undefined, policy)
         : commitDocumentChange(removed, "Delete Text", false, undefined, policy);
@@ -9717,7 +9730,7 @@ export function MainWindow({
     setActiveTextSelection((selection) => selection?.objectId === objectId ? undefined : selection);
     if (toolbarStyleTargetRef.current?.objectIds.includes(objectId)) toolbarStyleTargetRef.current = undefined;
     return true;
-  }, [commitDocumentChange, commitDocumentHistoryFrom, installDocumentHistory, scopedCommitRefusal]);
+  }, [claimDocumentUndoLabel, commitDocumentChange, commitDocumentHistoryFrom, installDocumentHistory, ownDocumentUndoLabel, scopedCommitRefusal]);
 
   const finishActiveNativeTextEdit = useCallback((finishedObjectId?: string, reason: "commit" | "escape" = "commit") => {
     // Canvas capture can close the editor before its blur arrives; use the owner's id.

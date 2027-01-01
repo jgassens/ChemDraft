@@ -38,7 +38,11 @@ Empty text boxes: with the Text tool click a box and click elsewhere without typ
 a drag-out): the box is gone, Undo has nothing new and the title shows no unsaved mark. Click into the
 placeholder, or select it, then leave: still gone. Type the word "Text" and leave: it stays. Empty an older
 box and click away: it goes in one Undo step that brings it back; Redo removes it. Pick a size from the Text
-toolbar with a new box still untouched: it stays open, and what you type takes the size. Repeat on Windows and both macOS builds.
+toolbar with a new box still untouched: it stays open, and what you type takes the size. Group two boxes, empty one and
+click away: only that one goes, the other stays ungrouped where it was, and Undo brings back the box and the group. Change
+the page to landscape while a new box is untouched, then click away: the page change keeps its Undo step and no step shows
+the box; Redo that was there before the box is still there. With an input method, Escape that only dismisses the
+composition leaves the editor open. Repeat on Windows and both macOS builds.
 
 The standing hands-on checklist for interactive surfaces. It moved here from `AGENTS.md` §20 when that
 file was consolidated (2026-10-04); `AGENTS.md` §14 still requires it. Run every item on **macOS and

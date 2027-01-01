@@ -6,7 +6,7 @@
 //      the placeholder's wording.
 //   2. Any box, new or old, whose text is empty or white space when its edit ends is removed.
 //   3. A new box removed leaves no trace: no Undo or Redo entry, earlier entries untouched, the file not marked
-//      changed. An old box that was emptied goes as ONE Undo entry that brings it back as it was; Redo removes it.
+//      changed; other changes made while it was open keep their Undo steps, none showing the box. A grouped box goes alone. An old box that was emptied goes as ONE Undo entry that brings it back as it was; Redo removes it.
 //   4. The box stays while its edit goes on: a style chosen in a palette (the window blurs, it does not end the edit)
 //      leaves it open to type in, in that style.
 //   5. Only the box whose edit just ended is touched: other empty text objects, and a reaction condition text, stay.
@@ -18,7 +18,7 @@ import { applyPatches, type ChemDraftDocument, type TextObject } from "@chemdraf
 import { phase4Timestamp } from "@chemdraft/document-workflow-core";
 import { activateDocumentTabCommandId } from "./commands";
 import {
-  createPhase4Document, insertNativeArtGraphicObject, insertNativeTextObject, selectDocumentObjects
+  createPhase4Document, groupSelectedDocumentObjects, insertNativeArtGraphicObject, insertNativeTextObject, selectDocumentObjects
 } from "./documentWorkflow";
 import { mountSessionHost, SESSION_PLATFORMS, type SessionHost, type SessionPoint } from "./testSupport/sessionDrivers";
 
@@ -477,4 +477,106 @@ describe.each(SESSION_PLATFORMS)("only the box whose edit ended is touched (%s)"
       expect(texts(host).some(box => box.arrowAttachment)).toBe(true);
     } finally { await host.dispose(); }
   });
+});
+
+describe.each(SESSION_PLATFORMS)("a box emptied in a group takes only itself (%s)", platform => {
+  it("emptying one of two grouped boxes leaves the other, ungrouped and unmoved, and Undo restores the group", async () => {
+    const boxes = withTexts({ at: { x: 200, y: 300 }, text: "Note" }, { at: { x: 200, y: 500 }, text: "Other" });
+    const [note, other] = textsIn(boxes);
+    const initial = groupSelectedDocumentObjects(selectDocumentObjects(boxes, boxes.pages[0].id, [note!.id, other!.id]));
+    expect(initial.pages[0].objects.some(object => object.type === "group")).toBe(true);
+    const host = await mountSessionHost({ document: initial, platform });
+    try {
+      await openBox(host, note!);
+      await type(host, "");
+      await clickAway(host);
+      expect(host.document().pages[0].objects.map(object => object.id)).toEqual([other!.id]);
+      expect(onlyText(host)).toMatchObject({ text: "Other", x: other!.x, y: other!.y });
+      await host.historyStacks({ past: 1, future: 0 });
+      await host.command("edit.undo");
+      expect(host.document().pages[0].objects).toEqual(initial.pages[0].objects);
+      await host.command("edit.redo");
+      expect(host.document().pages[0].objects.map(object => object.id)).toEqual([other!.id]);
+    } finally { await host.dispose(); }
+  });
+});
+
+describe.each(SESSION_PLATFORMS)("other changes made while a new untouched box was open keep their Undo steps (%s)", platform => {
+  const PORTRAIT = "page.setOrientation.portrait";
+  const LANDSCAPE = "page.setOrientation.landscape";
+  const hasBox = (document: ChemDraftDocument) => textsIn(document).length > 0;
+
+  it("page to landscape and back to portrait: two Undo steps, neither showing the box", async () => {
+    const host = await mountSessionHost({ document: createPhase4Document("Orientation"), platform });
+    try {
+      await clickPlace(host);
+      await host.command(LANDSCAPE);
+      await host.command(PORTRAIT);
+      await clickAway(host);
+      expect(texts(host)).toEqual([]);
+      const { past } = await host.historyStacks({ past: 2, future: 0 });
+      expect(past.some(hasBox)).toBe(false);
+      expect(past[0]!.pages[0].layout).not.toEqual(host.document().pages[0].layout);
+    } finally { await host.dispose(); }
+  });
+
+  it("page to landscape, then leaving the box: one Undo step, not showing the box", async () => {
+    const initial = createPhase4Document("Orientation");
+    const host = await mountSessionHost({ document: initial, platform });
+    try {
+      await clickPlace(host);
+      await host.command(LANDSCAPE);
+      await clickAway(host);
+      expect(texts(host)).toEqual([]);
+      const { past } = await host.historyStacks({ past: 1, future: 0 });
+      expect(past.some(hasBox)).toBe(false);
+      expect(past[0]!.pages[0].objects).toEqual(initial.pages[0].objects);
+      expect(host.dirty()).toBe(true);
+    } finally { await host.dispose(); }
+  });
+
+  it("Redo entries there when the box was placed come back when nothing else was recorded", async () => {
+    const host = await mountSessionHost({ document: createPhase4Document("Redo"), platform });
+    try {
+      await host.command(LANDSCAPE);
+      await host.command("edit.undo");
+      await host.historyStacks({ past: 0, future: 1 });
+      await clickPlace(host);
+      await clickAway(host);
+      expect(texts(host)).toEqual([]);
+      await host.historyStacks({ past: 0, future: 1 });
+    } finally { await host.dispose(); }
+  });
+
+  it("Redo stays empty when something else was recorded while the box was open", async () => {
+    const host = await mountSessionHost({ document: createPhase4Document("Redo"), platform });
+    try {
+      await host.command(LANDSCAPE);
+      await host.command("edit.undo");
+      await clickPlace(host);
+      await host.command(LANDSCAPE);
+      await clickAway(host);
+      await host.historyStacks({ past: 1, future: 0 });
+    } finally { await host.dispose(); }
+  });
+});
+
+describe.each(SESSION_PLATFORMS)("Escape during an input method composition (%s)", platform => {
+  it.each([{ isComposing: true, keyCode: 0 }, { isComposing: false, keyCode: 229 }])(
+    "only dismisses the composition, %j: the editor stays open and the box stays", async flags => {
+      const host = await mountSessionHost({ document: createPhase4Document("Composition"), platform });
+      try {
+        await clickPlace(host);
+        const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...flags } as KeyboardEventInit);
+        Object.defineProperty(escape, "keyCode", { value: flags.keyCode });
+        await act(async () => { editor(host)!.dispatchEvent(escape); });
+        await host.flushFrames();
+        expect(editor(host)).not.toBeNull();
+        expect(onlyText(host).text).toBe("Text");
+        // The next Escape is a plain one: it closes the editor, and the untouched box goes.
+        await host.key("Escape");
+        expect(editor(host)).toBeNull();
+        expect(texts(host)).toEqual([]);
+      } finally { await host.dispose(); }
+    });
 });

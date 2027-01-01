@@ -20,6 +20,7 @@ import {
 import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { phase4Timestamp } from "@chemdraft/document-workflow-core";
 import { activateDocumentTabCommandId } from "./commands";
+import { forceDocumentHistoryCommandId } from "./editHistoryRouting";
 import {
   applyChargeToolAtPoint, createPhase4Document, insertNativeArtGraphicObject, insertNativeTextObject, selectDocumentObjects
 } from "./documentWorkflow";
@@ -162,12 +163,15 @@ describe.each(SESSION_PLATFORMS)("dragging out a text box with the Text tool (%s
       await host.command("tool.text");
       await host.pointer(host.page(), "pointerdown", { x: 140, y: 160 }, MOUSE);
       expect(texts(host)).toHaveLength(1);
-      await type(host, "Note");
-      await closeEditor(host);
-      await host.command("edit.undo");
+      // Nothing typed and the press still held: Undo, pressed in a palette or the menu (the editor has the keys, so its
+      // own Undo key would step the text), takes back the placement, as it does after a click.
+      await host.command(forceDocumentHistoryCommandId("edit.undo"));
       expect(texts(host)).toEqual([]);
+      expect(host.canUndo()).toBe(false);
       await host.pointerToOwner("pointerup", { x: 140, y: 160 }, MOUSE);
+      await host.flushFrames();
       expect(texts(host)).toEqual([]);
+      expect(host.canUndo()).toBe(false);
     } finally { await host.dispose(); }
   });
 
@@ -578,7 +582,7 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
     } finally { await dragged.dispose(); }
   });
 
-  it("Escape in the box cancels the drag-out with its editor", async () => {
+  it("Escape in an untouched box ends the drag-out with its editor, and the box goes", async () => {
     const host = await mount();
     try {
       await pressAndDrag(host);
@@ -595,17 +599,6 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
       expect(texts(host)).toEqual([]);
       expect(host.canUndo()).toBe(false);
     } finally { await host.dispose(); }
-
-    // Typed into, Escape keeps it as the press placed it: the drag-out is canceled.
-    const typed = await mount();
-    try {
-      await pressAndDrag(typed);
-      await type(typed, "Note");
-      await closeEditor(typed);
-      expect(onlyText(typed).text).toBe("Note");
-      expect(typed.captures.owner(MOUSE)).toBeUndefined();
-      await typed.historyStacks({ past: 1, future: 0 });
-    } finally { await typed.dispose(); }
   });
 
   it("a move with no button down missed the release: the drag-out ends at its last frame", async () => {

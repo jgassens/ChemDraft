@@ -18419,6 +18419,30 @@ export function groupSelectedDocumentObjects(document: ChemDraftDocument): ChemD
   );
 }
 
+/**
+ * Remove one object by id, and only it: unlike `deleteSelectedDocumentObjects`, a grouped object does not take its group
+ * with it. The patch engine already drops the id from its group; a group left with fewer than two members is dissolved
+ * here, its last member taking its place in the group around it (nested groups), never moved. The selection drops the id.
+ */
+export function removeDocumentObjectKeepingGroup(document: ChemDraftDocument, objectId: string): ChemDraftDocument {
+  const page = pageContainingObject(document, objectId);
+  if (!page) return document;
+  const groups = page.objects.filter((object): object is GroupObject => object.type === "group");
+  const parent = groups.find((group) => group.childObjectIds.includes(objectId));
+  const last = parent?.childObjectIds.filter((id) => id !== objectId);
+  const patches: DocumentPatch[] = [];
+  if (parent && last && last.length < 2) {
+    const outer = groups.find((group) => group.childObjectIds.includes(parent.id));
+    if (outer) {
+      patches.push({ op: "updateObject", objectId: outer.id,
+        changes: { childObjectIds: outer.childObjectIds.flatMap((id) => id === parent.id ? last : [id]) } });
+    }
+  }
+  patches.push({ op: "removeObject", objectId });
+  if (parent && last && last.length < 2) patches.push({ op: "removeObject", objectId: parent.id });
+  return applyPatches(document, patches, { now: phase4Timestamp });
+}
+
 export function ungroupSelectedDocumentObjects(document: ChemDraftDocument): ChemDraftDocument {
   const page = firstPage(document);
   const selectedIds = new Set(document.selection.objectIds);
