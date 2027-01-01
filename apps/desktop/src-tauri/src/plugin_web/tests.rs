@@ -724,9 +724,9 @@ async fn with_no_password_store_signing_in_and_out_twice_works() {
     for how in [Leave::SignOut, Leave::TakeBack] {
         let h = harness("no-store-twice", service).await;
         h.store.no_store.store(true, Ordering::SeqCst);
-        for _ in 0..2 {
+        for id in ["m1", "m2"] {
             h.allow().await;
-            h.save_in_memory_only("m").await;
+            h.save_in_memory_only(id).await;
             assert!(h.leave(how).await.unwrap());
         }
     }

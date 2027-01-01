@@ -116,10 +116,10 @@ characters Windows allows for a credential's user name. `status`, `request` and 
 and identity of one reading of the manifest, and `request` refuses when either changed before it is entered. Taking
 permission back, or uninstalling (which removes the catalog record first), deletes the sign-ins named by the installed
 manifest with its current identity and by the plugin's allowance rows with the identity in each row. The account also
-remembers whether a copy may remain in the password store: set when a sign-in is saved there or read from there, kept when a
+remembers whether a copy may remain in the password store: set when a sign-in is saved there or read from there, and also when a deletion could not reach the store and the sign-in was not known to be in memory only; kept when a
 deletion fails or cannot reach the store, and reset only when a deletion reached the store. Signing out or taking permission
 back reports a store that could not be reached as not removed unless the sign-in was held in memory only and no copy may
-remain. A successful save raises the account's generation, as signing out does, so an answer that belongs to a
+remain. Without a reachable password store, signing out or taking permission back before any sign-in makes later sign-outs of a sign-in kept in memory report that it could not be removed until ChemDraft quits, because an entry from an earlier run cannot be ruled out. A successful save raises the account's generation, as signing out does, so an answer that belongs to a
 sign-in started before it is `cancelled` and does not replace it. It is never in a file, log, error text, environment
 variable, command line, the web view or any message to the plugin.
 
