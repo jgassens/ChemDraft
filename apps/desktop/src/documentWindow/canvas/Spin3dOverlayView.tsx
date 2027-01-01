@@ -10,7 +10,7 @@ import type { CarriedElectronMarkPlacement, Spin3dEngineProvenance } from "../..
 import { type Quaternion, quatToViewMatrix } from "../../interaction/rotation3d";
 import { type ScreenPlacement, bondDepthWeights, projectSpin, spinJoinedBondFragments } from "../../interaction/spinOverlay";
 import type { SpinFragmentArrangement } from "../../interaction/spinFragmentPlacement";
-import { spinOverlayLabelLayouts } from "../../interaction/spinOverlayLabels";
+import { spinFrameLabelPlans, spinOverlayLabelLayouts } from "../../interaction/spinOverlayLabels";
 import type { Spin3dStereoReference } from "../../interaction/spin3dStereo";
 import { renderStaticPageSvgFragment } from "./pageSvgFragments";
 
@@ -124,7 +124,9 @@ export function SpinOverlay({
     const projected = projectedByIndex.get(index);
     return projected ? { ...atom, x: projected.sx, y: projected.sy } : atom;
   })) : undefined;
-  const laidOutLabels = spinOverlayLabelLayouts(state, projection, drawingStyle);
+  // The frame's labels are planned once: the labels drawn and the bonds cut for them read the same plans.
+  const labelPlans = spinFrameLabelPlans(state, projection, drawingStyle);
+  const laidOutLabels = spinOverlayLabelLayouts(state, projection, drawingStyle, labelPlans);
   const spinLabels = laidOutLabels
     .map(({ atom, label, labelStyle, anchorOffset, layout }) => {
       const weight = averageDefinedDepthWeights(atomIncidentWeights[atom.index] ?? []);
@@ -161,7 +163,7 @@ export function SpinOverlay({
           counts as painted (fill is rgba 0, not `none`), so every in-page click reaches
           handleSpinOverlayPointerDown, which routes inside-box → rotate, outside → flatten. */}
       <rect x={0} y={0} width={pageWidth} height={pageHeight} fill="transparent" />
-      {spinJoinedBondFragments(state.sourceMolecule, projection, depthWeights).map(renderStaticPageSvgFragment)}
+      {spinJoinedBondFragments(state.sourceMolecule, projection, depthWeights, labelPlans).map(renderStaticPageSvgFragment)}
       {/* Labels, painted far → near, depth-cued to match the bonds: far labels fade lighter and
           shrink slightly, near labels stay dark and full-size. Bonds already end a margin short of
           each label's ink (the layout engine's clipping), so a label draws no knockout unless the

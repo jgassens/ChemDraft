@@ -13,8 +13,10 @@
  * document; it is transient until the user releases (Phase 5) or presses Esc.
  */
 
-import { createEmptyDocument, type MoleculeObject, type ViewMatrix } from "@chemdraft/chem-core";
-import { planMoleculeAtomLabels, planPageSvgRender, type PageSvgElementFragment } from "@chemdraft/layout-engine";
+import {
+  createEmptyDocument, type MoleculeObject, nativeDrawingStyleFromObjectStyle, type NativeDrawingStyle, type ViewMatrix
+} from "@chemdraft/chem-core";
+import { type AtomLabelPlan, planMoleculeAtomLabels, planPageSvgRender, type PageSvgElementFragment } from "@chemdraft/layout-engine";
 import { projectedDoubleBondSides } from "./projectedDoubleBondSides";
 import {
   projectPoint,
@@ -28,6 +30,21 @@ import {
   type Quaternion,
   type Vec3
 } from "./rotation3d";
+
+/** The Spin 3D overlay's drawing style for a molecule's style: one object while the style is the same, so what is read once per
+ * style (the overlay's fonts, the label planner's style keys) is not read again on every frame. */
+const spinDrawingStyles = new WeakMap<object, NativeDrawingStyle>();
+
+/** `nativeDrawingStyleFromObjectStyle` of a spun molecule's style, the same object for the same style object. */
+export function spinDrawingStyle(style: MoleculeObject["style"] | undefined): NativeDrawingStyle {
+  if (!style) return nativeDrawingStyleFromObjectStyle({});
+  let drawingStyle = spinDrawingStyles.get(style);
+  if (!drawingStyle) {
+    drawingStyle = nativeDrawingStyleFromObjectStyle(style);
+    spinDrawingStyles.set(style, drawingStyle);
+  }
+  return drawingStyle;
+}
 
 /** `spinFrameMolecule` by the atoms of the frame's projection. */
 const spinFrameMolecules = new WeakMap<readonly SpinAtom[], { source: MoleculeObject; frame: MoleculeObject }>();
@@ -61,20 +78,25 @@ export function spinFrameMoleculeAt(molecule: MoleculeObject, points: readonly {
   return frame;
 }
 
-/** One bond renderer for every spin projection; stereo display is restored on flatten. */
+/**
+ * One bond renderer for every spin projection; stereo display is restored on flatten. The bonds are cut for the frame's
+ * label plan: `labelPlans` where the caller has planned the frame already (the overlay plans it once and draws its labels
+ * from the same plans, `spinFrameLabelPlans`), else the page planner's plan of the frame.
+ */
 export function spinJoinedBondFragments(
   molecule: MoleculeObject,
   projection: SpinProjection,
-  weights: readonly (number | undefined)[]
+  weights: readonly (number | undefined)[],
+  labelPlans?: readonly AtomLabelPlan[]
 ): PageSvgElementFragment[] {
   const frame = spinFrameMolecule(molecule, projection);
+  // The labels are planned on the real bonds, before they are painted plain below: read as plain, a coordination bond would
+  // cost its atom a hydrogen, and that atom's bonds would be cut for "N" where the label drawn is "NH".
+  const atomLabelPlans = new Map([[molecule.id, labelPlans ?? planMoleculeAtomLabels(frame)]]);
   const projected: MoleculeObject = {
     ...frame,
     bonds: frame.bonds.map((bond, index) => ({ ...bond, display: { ...bond.display, bondStyle: undefined, depthWeight: weights[index] } }))
   };
-  // The bonds are drawn plain but cut for the labels of the real ones: read as plain, a coordination bond would
-  // cost its atom a hydrogen, and that atom's bonds would be cut for "N" where the label drawn is "NH".
-  const atomLabelPlans = new Map([[molecule.id, planMoleculeAtomLabels(frame)]]);
   const page = { ...createEmptyDocument().pages[0], objects: [projected] };
   const layers: PageSvgElementFragment[] = [];
   const visit = (fragment: PageSvgElementFragment) => {
