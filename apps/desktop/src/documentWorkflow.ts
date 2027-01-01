@@ -14,7 +14,7 @@ import {
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
   committedElectronMarkAssignments, replaceMovedRadicalDots, type NativeElectronMarkAssignmentOptions,
   electronMarkAwaitsDecision, electronMarkOwnerAtomKeys, signOpeningLabelCoveredCharge,
-  ownedChargeSplitByAtomKey, applyOwnedSignEdit,
+  ownedChargeSplitByAtomKey, applyOwnedSignEdit, sentShare,
   applySignOpeningDecisionsToObjects, signOpeningReportWarnings, SIGN_OPENING_REPORT_CODE, type SignOpeningReportWarning
 } from "@chemdraft/document-workflow-core";
 export {
@@ -333,6 +333,7 @@ import { engineFailureSentence } from "./engineFailureStatus";
 import {
   extractRxnMolfileBlocks,
   findSingleReadableSdRecord,
+  joinV3000Records,
   parseMolfileGraph,
   parsedClipboardBondDisplay,
   readMolfilePasteTable,
@@ -12128,8 +12129,10 @@ export function withWriteSignsDecided(
 }
 
 /**
- * Each atom of an inserted molecule that saves no share of a kind, and no flag for it, takes that share from the explicit
- * signs inserted on it in the same write (an atom that already saves the share keeps it: no double count).
+ * What a write's own signs do to the atoms they are anchored to, by what each atom was sent with (`sentShare`, one rule for
+ * the atoms a write inserts and the atoms it edits). An inserted atom sent with no share of a kind takes it from the explicit
+ * signs inserted on it in the same write; an atom sent with a share keeps it (no double count). A charge sent only as a
+ * formal charge, which a same-sign sign of the write stands for, is recorded as that sign's share, so it is +1 and never +2.
  */
 function withSameWriteSignsCounted(document: ChemDraftDocument, inserted: ReadonlySet<string>): ChemDraftDocument {
   if (!inserted.size) return document;
@@ -12139,7 +12142,7 @@ function withSameWriteSignsCounted(document: ChemDraftDocument, inserted: Readon
     const signs = new Map<string, { charge: number; radicals: number }>();
     for (const object of page.objects) {
       const owner = object.type === "electron-mark" && inserted.has(object.id) ? anchorByMarkId.get(object.id) : undefined;
-      if (object.type !== "electron-mark" || !owner || !inserted.has(owner.objectId)) continue;
+      if (object.type !== "electron-mark" || !owner) continue;
       const key = nativeElectronMarkAtomKey(owner.objectId, owner.atomId);
       const sum = signs.get(key) ?? { charge: 0, radicals: 0 };
       const contribution = electronMarkAtomContribution(object);
@@ -12147,17 +12150,19 @@ function withSameWriteSignsCounted(document: ChemDraftDocument, inserted: Readon
     }
     if (!signs.size) return page;
     const objects = page.objects.map(object => {
-      if (object.type !== "molecule" || !inserted.has(object.id)) return object;
+      if (object.type !== "molecule") return object;
       let atomsChanged = false;
       const atoms = object.atoms.map(atom => {
         const sum = signs.get(nativeElectronMarkAtomKey(object.id, atom.id));
         if (!sum) return atom;
-        const charge = (atom.markCharge ?? 0) === 0 && atom.markShareUncovered?.charge !== true ? sum.charge : 0;
-        const radicals = (atom.markRadicals ?? 0) === 0 && atom.markShareUncovered?.radicals !== true ? sum.radicals : 0;
-        if (!charge && !radicals) return atom;
+        const sent = sentShare(atom), fresh = inserted.has(object.id);
+        const charge = fresh && sent.charge === 0 ? sum.charge : 0;
+        const radicals = fresh && sent.radicals === 0 ? sum.radicals : 0;
+        const recorded = atom.markCharge === undefined && sent.charge !== 0 && Math.sign(sum.charge) === Math.sign(sent.charge) ? sent.charge : 0;
+        if (!charge && !radicals && !recorded) return atom;
         atomsChanged = true;
         return { ...atom, formalCharge: atom.formalCharge + charge,
-          ...(charge ? { markCharge: charge } : {}), ...(radicals ? { markRadicals: radicals } : {}) };
+          ...(charge || recorded ? { markCharge: charge || recorded } : {}), ...(radicals ? { markRadicals: radicals } : {}) };
       });
       return atomsChanged ? refreshNativeSingleBondGraph(object, atoms, object.bonds) : object;
     });
@@ -20104,8 +20109,8 @@ function duplicateSelectedDocumentObjectsOnce(
   }
   // A copied charge or radical that does not belong to a copied molecule stays loose: normalization
   // would otherwise attribute it to whatever molecule it lands near, an unselected one included.
-  const copiedObjectIds = new Set(duplicates.flatMap((duplicate) => duplicate.type === "molecule" ? [duplicate.id] : []));
-  for (const duplicate of duplicates) keepUnboundCopiedMarkLoose(duplicate, new Set(duplicates.map(object => object.id)));
+  const duplicateIdSet = new Set(duplicates.map(object => object.id));
+  for (const duplicate of duplicates) keepUnboundCopiedMarkLoose(duplicate, duplicateIdSet);
 
   // Every group reachable inside a selected group, innermost first, so a nested group's copy exists
   // before the group containing it maps its children. Only the selected groups used to be copied —
@@ -20641,9 +20646,10 @@ export function pasteSelectionClipboardPayload(
   // above, or its legacy fallback when the copied atom is missing.
   const sourceMoleculeIds = new Set(sourceChildren.flatMap((object) => object.type === "molecule" ? [object.id] : []));
   const pastedMoleculeIds = new Set([...sourceMoleculeIds].map((id) => idBySourceId.get(id)!));
+  const pastedIds = new Set(pastedById.keys());
   for (const source of sourceChildren) {
     if (source.type !== "electron-mark" || sourceMoleculeIds.has(source.anchor.objectId ?? "")) continue;
-    keepUnboundCopiedMarkLoose(pastedById.get(idBySourceId.get(source.id)!)!, new Set(pastedById.keys()));
+    keepUnboundCopiedMarkLoose(pastedById.get(idBySourceId.get(source.id)!)!, pastedIds);
   }
 
   // Object ids are reminted on paste; atom ids remain local to their cloned molecule.
@@ -26645,7 +26651,8 @@ export const EDITOR_SAVE_SINGLET_RADICAL_REFUSAL =
  * by array index (`parseV3000MoleculeGraph`), so after an atom is added, deleted or reordered a pair's atom id can name
  * another atom. Conservative: a save that adds or removes atoms of a molecule with lone pairs is refused. Otherwise each
  * atom a lone pair stands on must come back with what the editor round trip carries (element, isotope, charge, unpaired
- * electrons) and in the same place relative to the atoms it was bonded to before, judged around that atom alone: the
+ * electrons) and in the same place relative to the atoms it was bonded to before, each still joined to it by a bond of the
+ * same order (two look-alike atoms at one place differ only by their bonds), judged around that atom alone: the
  * editor re-centres and rescales the whole molecule, so no frame of all atoms is used, and an edit elsewhere (a bond
  * added in place, another atom changed or moved) never refuses the save. A save that changes no anchored atom passes.
  */
@@ -26669,8 +26676,12 @@ function editorSaveMayShiftLonePairs(page: DocumentPage, previous: MoleculeObjec
   return [...anchoredAtomIds].some(id => {
     const before = beforeAtoms.get(id), after = afterAtoms.get(id);
     if (!before || !after || carried(before) !== carried(after)) return true;
-    const neighbours = previous.bonds.flatMap(bond => bond.fromAtomId === id ? [bond.toAtomId] : bond.toAtomId === id ? [bond.fromAtomId] : [])
-      .filter(neighbour => beforeAtoms.has(neighbour) && afterAtoms.has(neighbour));
+    /** The atoms bonded to `id`, each with its bond's order. */
+    const bondedTo = (molecule: MoleculeObject) => new Map(molecule.bonds.flatMap(bond =>
+      bond.fromAtomId === id ? [[bond.toAtomId, bond.order] as const] : bond.toAtomId === id ? [[bond.fromAtomId, bond.order] as const] : []));
+    const orderBefore = bondedTo(previous), orderAfter = bondedTo(next);
+    const neighbours = [...orderBefore.keys()].filter(neighbour => beforeAtoms.has(neighbour) && afterAtoms.has(neighbour));
+    if (neighbours.some(neighbour => orderAfter.get(neighbour) !== orderBefore.get(neighbour))) return true;
     if (!neighbours.length) return false;
     const from = offsets(beforeAtoms, before, neighbours), to = offsets(afterAtoms, after, neighbours);
     return from.some((offset, index) => !(Math.hypot(offset.dx - to[index]!.dx, offset.dy - to[index]!.dy) < 0.001));
@@ -29006,8 +29017,10 @@ function parseV3000MoleculeGraph(
   const rawBonds: Array<{ sourceId: string; fromSourceId: string; toSourceId: string; order: MoleculeBond["order"]; stereo?: "either"; dative: boolean }> = [];
   let section: "atom" | "bond" | undefined;
 
-  for (const rawLine of molfile.split(/\r?\n/)) {
-    const line = rawLine.trim().replace(/^M\s+V30\b/, "M V30");
+  // A record the editor wraps ends its physical line with '-' and goes on in the next `M  V30` line: read the records, not the lines.
+  const physicalLines = molfile.split(/\r?\n/).map(rawLine => rawLine.trim().replace(/^M\s+V30\b/, "M  V30"));
+  for (const { text } of joinV3000Records(physicalLines, 0, physicalLines.length)) {
+    const line = `M V30 ${text}`;
     if (line === "M V30 BEGIN ATOM") {
       section = "atom";
       continue;

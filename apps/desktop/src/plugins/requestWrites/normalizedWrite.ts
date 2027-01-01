@@ -64,6 +64,11 @@ export function assertNormalizedWriteScope(before: ChemDraftDocument, patched: C
   return affectedOwners;
 }
 
+/** The draft as the write decides its signs, once: the document `verifyNormalizedWrite` verifies, and the one the host's own check
+ * of the verified graph is made against (`RequestHistory.decide`). */
+export const decideRequestWrite: NonNullable<RequestHistory["decide"]> = (before, draft) =>
+  withWriteSignsDecided(before, draft, insertedObjectIds(before, draft)).document;
+
 export async function verifyNormalizedWrite(context: StructureInspectionContext, before: ChemDraftDocument,
   authoredPatch: ChemDraftDocument, authoredScope: ReadonlySet<string>, expectedSmiles: ReadonlyMap<string, string> = new Map()
 ): Promise<ChemDraftDocument> {

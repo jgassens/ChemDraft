@@ -1,7 +1,7 @@
 import { adoptDerivedDocument, type ChemDraftDocument } from "@chemdraft/chem-core";
 import { carriesFlatDrawing } from "@chemdraft/document-workflow-core";
 import { RequestWriteError, type RequestDocument, type RequestHistory } from "@chemdraft/plugin-host";
-import { assertNormalizedWriteScope, verifyDesktopRequestWrite } from "./normalizedWrite";
+import { assertNormalizedWriteScope, decideRequestWrite, verifyDesktopRequestWrite } from "./normalizedWrite";
 import { insertedObjectIds, normalizeCommittedDocument, withWriteSignsDecided } from "../../documentWorkflow";
 import { attachSignOpeningNotices, signOpeningNoticesOf } from "../../assistant/signOpeningNotices";
 
@@ -43,7 +43,7 @@ export function requestWriteWithSignsDecided(live: ChemDraftDocument | undefined
  */
 export function checkFinalWithSignsDecided(before: ChemDraftDocument, draft: ChemDraftDocument, final: ChemDraftDocument,
   scope: ReadonlySet<string>): Set<string> {
-  const decided = withWriteSignsDecided(before, draft, insertedObjectIds(before, draft)).document;
+  const decided = decideRequestWrite(before, draft);
   const granted = decided === draft ? scope : new Set([...scope, ...insertedObjectIds(draft, decided)]);
   return assertNormalizedWriteScope(before, decided, final, granted);
 }
@@ -69,6 +69,7 @@ export function createRequestHistory(document: RequestDocument, port: RequestHis
   return {
     check,
     checkFinal: checkFinalWithSignsDecided,
+    decide: decideRequestWrite,
     run: apply => port.run(apply),
     verify: verifyDesktopRequestWrite,
     carriedStoredChemistry: carriesFlatDrawing,

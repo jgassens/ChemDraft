@@ -1943,18 +1943,25 @@ signs anchored to it (an explicit `{ kind: "atom" }` anchor) beyond what the ato
 - An atom inserted with its saved share (`formalCharge: 1, markCharge: 1` for a drawn `+`) and its own
   anchored sign keeps that share: the sign is not counted again. A sign beyond the saved share counts
   nothing, and the user is told ("its signs show more charge than it saves; the saved charge is kept").
+  What an atom was sent with is its `markCharge` when you give one, otherwise its `formalCharge` less the
+  charge its label letters show (for unpaired electrons, `markRadicals`). So an atom sent with
+  `formalCharge: 1` and no `markCharge`, and its own anchored `+`, is +1 with `markCharge: 1` recorded, never
+  +2, whether the `+` comes in the same write or a later one.
 - A sign written later for an atom already drawn (selected when your command started, or inserted by an
   earlier write) with an atom anchor is a sign edit of that atom, as the canvas charge tool is: it adds
-  one more `+`, `-` or dot, and the host applies it once.
+  one more `+`, `-` or dot, and the host applies it once. A share you set on that atom in the same write
+  (`markCharge`, `markRadicals`) is what its signs are judged against: a sign for a share you set stands for
+  it and adds nothing, and a component whose signs you did not change keeps exactly what you set.
 - A loose sign (a point anchor, or no atom) charges nothing. It stays where it is and the user is told
   ("A charge or radical sign belongs to no atom ..."), including when the same write enlarges the page.
   A direct write (`documents.applyPatch`) says it on the status line; a request write
   (`documents.applyRequestPatch`) or an assistant write lists it in the window's warnings list.
 
 Paste, duplicate and opening a file never take this rule: there the atom's saved number is the truth.
-A request write is checked against the graph as you authored it, so send an atom with its saved share
-and a sign already covering it; a request or assistant write that changes a molecule's charge must
-declare its expected structure, as for any other chemistry change.
+A request write is checked against the graph as the host decides it (your draft with the rule above applied once,
+the document the desktop verifies), so a neutral atom written with an anchored `+` is accepted as +1 when you
+declare that structure; a request or assistant write that changes a molecule's charge must declare its expected
+structure, as for any other chemistry change.
 
 **Records of atoms and bonds.** Atom and bond ids are local to their molecule. A molecule keeps
 records beside its parts under their ids: a colour, a font size or any other per-part style, a query,

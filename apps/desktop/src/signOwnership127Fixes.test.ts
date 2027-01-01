@@ -548,6 +548,23 @@ describe("G3: editor saves preserve anchored atom identity without forbidding sa
     expect(result.document).toBe(before);
   });
 
+  it("C2: refuses a save that swaps which of two look-alike oxygens is double bonded, the lone pair being on the single one", () => {
+    // C=O_a (double) and C-O_b (single), a lone pair on O_b. The editor returns the same atoms in the same places, but now
+    // O_a is the singly bonded oxygen and O_b the carbonyl one: the pair would sit on the carbonyl oxygen.
+    const oxygenA = atom("left", 178, 200, { element: "O" }), oxygenB = atom("right", 222, 200, { element: "O" });
+    const drawn = [{ id: "b-a", fromAtomId: "center", toAtomId: "left", order: "double" },
+      { id: "b-b", fromAtomId: "center", toAtomId: "right", order: "single" }] satisfies MoleculeBond[];
+    const before = select(documentOf([molecule("m", [central, oxygenA, oxygenB], drawn), pair("pair", "m", "right")]), ["m"]);
+    const swapped = save(before, [central, oxygenA, oxygenB],
+      drawn.map(bond => ({ ...bond, order: bond.order === "double" ? "single" : "double" })) as MoleculeBond[]);
+    expect(swapped.refusal).toBe(workflow.EDITOR_SAVE_LONE_PAIR_SHIFT_REFUSAL);
+    expect(swapped.document).toBe(before);
+    // The same save with the bonds as drawn changes no anchored atom and goes through.
+    const unchanged = save(before, [central, oxygenA, oxygenB], drawn);
+    expect(unchanged.refusal).toBeUndefined();
+    expect(moleculeOf(unchanged.document, "m").bonds.map(bond => bond.order)).toEqual(["double", "single"]);
+  });
+
   it("allows an in-place topology edit when every anchored atom is unchanged", () => {
     const before = select(documentOf([
       molecule("m", [central, left, right], bonds), pair("pair", "m", "left")

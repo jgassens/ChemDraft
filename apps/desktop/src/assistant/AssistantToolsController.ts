@@ -25,7 +25,7 @@ import { DesktopToolCalls, NativeToolCatalogLimit } from "../plugins/toolSession
 import { compatibilityDeadline, placementDependencies } from "./compatibilityToolCatalog";
 import { countNoun } from "./countText";
 import { normalizeCommittedDocument } from "../documentWorkflow";
-import { verifyDesktopRequestWrite } from "../plugins/requestWrites/normalizedWrite";
+import { decideRequestWrite, verifyDesktopRequestWrite } from "../plugins/requestWrites/normalizedWrite";
 import { signOpeningNoticesOf } from "./signOpeningNotices";
 import { checkFinalWithSignsDecided, requestWriteWithSignsDecided } from "../plugins/requestWrites/requestHistory";
 import { assistantLayout } from "../plugins/assistantLayout";
@@ -657,6 +657,7 @@ export class AssistantToolsController implements PluginHostAssistant {
         carriedStoredChemistry: carriesFlatDrawing,
         normalize: normalizeCommittedDocument,
         checkFinal: checkFinalWithSignsDecided,
+        decide: decideRequestWrite,
         write: (document, touched, guard, base) =>
           request.transactions.writeAssistantTransaction(requestId, requestWriteWithSignsDecided(read(), document), touched, read(),
             guardWithWriteBase(earliestWriteBase(request.tabId, callBase, base), guard), true)

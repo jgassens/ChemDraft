@@ -22,7 +22,7 @@ import {
   type MoleculeObject
 } from "@chemdraft/chem-core";
 import { ProposedDocumentPatchSchema } from "@chemdraft/plugin-api";
-import { refreshNativeSingleBondGraph, SIGN_OPENING_REPORT_CODE } from "@chemdraft/document-workflow-core";
+import { applyOwnedSignEdit, refreshNativeSingleBondGraph, SIGN_OPENING_REPORT_CODE } from "@chemdraft/document-workflow-core";
 import {
   CHEMISTRY_EDIT, PLUGIN_WRITE, policyChemistryRefusals, preserveChemistry, selectionTransformChemistry, signOwnershipRefusals,
   structureEditorChemistry, type CommitChemistryPolicy
@@ -147,7 +147,7 @@ const startChemistry: Record<Start, Chemistry> = {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The commit as the window makes it: `prepareDocumentCommit` (marks carried with moved atoms, cleared of new bonds,
-// then normalized) and `commitChemistryRefusal` (the sign check for every policy, then the preserving guard). A refusal
+// then normalized) and `commitChemistryRefusal` (the preserving guard, then the sign check for every policy). A refusal
 // leaves the document as it was.
 
 function windowCommit(before: ChemDraftDocument, next: ChemDraftDocument, policy: CommitChemistryPolicy, label: string) {
@@ -155,11 +155,10 @@ function windowCommit(before: ChemDraftDocument, next: ChemDraftDocument, policy
   const after = workflow.normalizeCommittedDocument(marks, { before });
   if (after === before) return { after, refusals: [] as string[] };
   const operation = `apply "${label}"`;
-  const signRefusals = signOwnershipRefusals(policy, before, after, operation);
-  if (signRefusals.length) return { after: before, refusals: signRefusals };
   const guard = policyChemistryRefusals(policy, { before, next, after, normalize: workflow.committedNormalForm,
     markAtoms: workflow.committedElectronMarkAtoms, marksShown: knownTiltMarks }, operation);
-  return guard.length ? { after: before, refusals: guard } : { after, refusals: [] as string[] };
+  const refusals = guard.length ? guard : signOwnershipRefusals(policy, before, after, operation);
+  return refusals.length ? { after: before, refusals } : { after, refusals: [] as string[] };
 }
 
 /** One path: the operation on a document (it may refuse before the commit) and the policy the window commits it under. */
@@ -519,13 +518,15 @@ describe("chemistry brought in", () => {
 // parsed radical is the atom's saved share, and the opening rule draws its dots once. An atom whose saved share no sign
 // shows is refused (the editor would drop it; `EDITOR_SAVE_UNSIGNED_SHARE_REFUSAL`).
 
-function editorSave(rad: 1 | 2 | 3): Operation {
+function editorSave(rad: 1 | 2 | 3, options: { continued?: boolean } = {}): Operation {
   return before => {
     const host = moleculesOf(before).find(object => object.id === "m")!;
     const a = host.atoms[0]!;
+    const record = `M  V30 1 ${a.element} ${(a.x / 30).toFixed(4)} ${(-a.y / 30).toFixed(4)} 0.0 0${a.formalCharge ? ` CHG=${a.formalCharge}` : ""}`;
+    // A record the editor wraps ends its physical line with '-' and goes on in the next `M  V30` line.
+    const atomLines = options.continued ? [`${record} -`, `M  V30 RAD=${rad}`] : [`${record} RAD=${rad}`];
     const structure = ["-INDIGO-", "", "  0  0  0  0  0  0  0  0  0  0  0 V3000", "M  V30 BEGIN CTAB",
-      "M  V30 COUNTS 1 0 0 0 0", "M  V30 BEGIN ATOM",
-      `M  V30 1 ${a.element} ${(a.x / 30).toFixed(4)} ${(-a.y / 30).toFixed(4)} 0.0 0${a.formalCharge ? ` CHG=${a.formalCharge}` : ""} RAD=${rad}`,
+      "M  V30 COUNTS 1 0 0 0 0", "M  V30 BEGIN ATOM", ...atomLines,
       "M  V30 END ATOM", "M  V30 BEGIN BOND", "M  V30 END BOND", "M  V30 END CTAB", "M  END"].join("\n");
     const applied = workflow.applyEditorSaveResultWithLabelWarnings(select(before, ["m"]), {
       object: { ...host, structureFormat: "molfile-v3000", structure }, warnings: []
@@ -558,6 +559,16 @@ describe("the structure editor's radicals", () => {
   it.each(STARTS)("RAD=1 (a singlet) is refused, naming it, %s", async kind => {
     // The save is read first, so the singlet is named whatever else would refuse it.
     await runCell(kind, editorSave(1), { refused: workflow.EDITOR_SAVE_SINGLET_RADICAL_REFUSAL });
+  });
+
+  // C1: the editor wraps a long atom record with a trailing '-'; RAD=... then sits on the continuation line.
+  it.each([[2, 1], [3, 2]] as const)("C1: a wrapped atom record with RAD=%i on the continuation saves %i unpaired electrons", async (rad, radicals) => {
+    const after = await runCell("plain", editorSave(rad, { continued: true }), { a: { ...neutral, radicals } });
+    expect(dotsOn(after)).toBe(radicals);
+  });
+
+  it("C1: a wrapped atom record with RAD=1 on the continuation is refused as a singlet", async () => {
+    await runCell("plain", editorSave(1, { continued: true }), { refused: workflow.EDITOR_SAVE_SINGLET_RADICAL_REFUSAL });
   });
 });
 
@@ -785,5 +796,84 @@ describe("replay: a sign dropped onto a saved share no sign showed is counted on
       [sign("fd", { x: F.x, y: F.y + 60 }, undefined)]);
     expect(chemistryOf(firstAtomOf(opened.installed, "m")!)).toEqual({ ...neutral, radicals: 1, uncovered: { radicals: true } });
     await runOn(opened.installed, drop("fd", A), { a: { ...neutral, radicals: 1 } });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A1 and A2 (the last fix round): one sent-value rule for the atoms a write inserts and the atoms it edits. An atom's sent
+// charge is `markCharge` when given, otherwise its `formalCharge` less what its label letters show; what the writer itself
+// sets in the same edit is the value its signs are judged against, and a component whose signs did not change keeps it.
+
+describe("A1: an atom sent with a charge and no markCharge, and its own + (written out)", () => {
+  const sentN = (patches: DocumentPatch[] = []) => pluginPatches([
+    { op: "addObject", pageId: "p", object: molecule("k", [atom("k-a", INSERT_AT, { formalCharge: 1 })]) }, ...patches]);
+  const ownPlus = (id: string): DocumentPatch => ({ op: "addObject", pageId: "p",
+    object: sign(id, { x: INSERT_AT.x, y: INSERT_AT.y - 15 }, 1, on("k", "k-a")) });
+
+  it("one batch: N sent with formalCharge 1 and its + is +1 with the share recorded, never +2", async () => {
+    await runCell("plain", sentN([ownPlus("k-sign0")]), { a: neutral, copy: { charge: 1, markCharge: 1, radicals: 0 }, lines: [] });
+  });
+
+  it("two writes: write 1 inserts that N, write 2 adds a + anchored to it: +1, never +2", async () => {
+    const drawn = await runCell("plain", sentN(), { a: neutral, copy: { charge: 1, markCharge: 0, radicals: 0 }, lines: [] });
+    await runOn(drawn, pluginPatches([ownPlus("later")]), { a: neutral, others: { "k/k-a": { charge: 1, markCharge: 1, radicals: 0 } }, lines: [] });
+  });
+
+  it("with markCharge 1 sent the atom stays +1, as before", async () => {
+    await runCell("plain", insertWithSigns("plus", { sent: true, signs: ["anchored"] }),
+      { a: neutral, copy: { charge: 1, markCharge: 1, radicals: 0 }, lines: [] });
+  });
+});
+
+describe("A2: a write that sets one component of an atom already drawn and adds a sign of the other", () => {
+  const drawnCarbon = () => drawing([molecule("m", [atom("a", A, { element: "C" })])]).installed;
+  /** One plugin write: the atom's fields set, and `mark` added. */
+  const setAndAdd = (changes: Partial<MoleculeAtom>, mark: ElectronMarkObject): Operation => before =>
+    pluginPatches([{ op: "updateObject", objectId: "m", changes: { atoms: [{ ...firstAtomOf(before, "m")!, ...changes }] } },
+      { op: "addObject", pageId: "p", object: mark }])(before);
+
+  it("sets markRadicals 1 and adds a + anchored to C: +1 and one unpaired electron (the radical is kept)", async () => {
+    await runOn(drawnCarbon(), setAndAdd({ markRadicals: 1 }, sign("written", { x: A.x - 15, y: A.y }, 1, on("m", "a"))),
+      { a: { charge: 1, markCharge: 1, radicals: 1 } });
+  });
+
+  it("sets formalCharge 1 and markCharge 1 and adds a radical dot anchored to C: +1 and one unpaired electron (the charge is kept)", async () => {
+    await runOn(drawnCarbon(), setAndAdd({ formalCharge: 1, markCharge: 1 }, sign("written", { x: A.x - 15, y: A.y }, undefined, on("m", "a"))),
+      { a: { charge: 1, markCharge: 1, radicals: 1 } });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A3: a change counts as declared only where the declared operation made it. A preserving commit declares the molecules it
+// names or structurally edits (and the atoms of marks it moved itself), not every sign edit.
+
+describe("A3: the commit judges each surviving atom against the document it started from", () => {
+  const raw = (patch: (before: ChemDraftDocument) => DocumentPatch, policy: CommitChemistryPolicy, label: string,
+    apply: (before: ChemDraftDocument, edited: ChemDraftDocument) => ChemDraftDocument = (_, edited) => edited): Operation =>
+    before => ({ next: apply(before, applyPatch(before, patch(before))), policy, label });
+  const withAtom = (before: ChemDraftDocument, changes: Partial<MoleculeAtom>, drop: (keyof MoleculeAtom)[] = []): DocumentPatch => {
+    const changed = { ...firstAtomOf(before, "m")!, ...changes };
+    for (const key of drop) delete changed[key];
+    return { op: "updateObject", objectId: "m", changes: { atoms: [changed] } };
+  };
+
+  it("(a) under a preserving policy an atom saving +1 flagged uncovered loses its flag with no sign edit: refused", async () => {
+    await runCell("uncoveredPlus", raw(before => withAtom(before, {}, ["markShareUncovered"]), preserveChemistry(), "Move"),
+      { refused: `Cannot apply "Move": N1's charge or unpaired electrons would change without a sign edit or a chemistry edit.` });
+  });
+
+  it("(b) under a preserving policy an excess + is deleted with no declared sign edit: refused", async () => {
+    await runCell("excessPlus", raw(() => ({ op: "removeObject", objectId: "s1" }), preserveChemistry(), "Move"),
+      { refused: `Cannot apply "Move": N1's charge or radical signs would be added, removed or moved without a sign edit or a chemistry edit.` });
+  });
+
+  it("(b) the same delete made as a delete (the owner molecule declared) is accepted", async () => {
+    await runCell("excessPlus", deleteSign, { a: neutral });
+  });
+
+  it("(c) a text edit adds one + and sets the atom's formalCharge from 0 to 4, even through the sign rule: refused", async () => {
+    await runCell("plain", raw(before => ({ op: "batch", patches: [withAtom(before, { formalCharge: 4 }), addWrittenPlus(true)] }),
+      { kind: "exempt", reason: "text edit" }, "Type", (before, edited) => applyOwnedSignEdit(before, edited)),
+    { refused: `Cannot apply "Type": N1's charge or radical signs would be added, removed or moved without a sign edit or a chemistry edit.` });
   });
 });

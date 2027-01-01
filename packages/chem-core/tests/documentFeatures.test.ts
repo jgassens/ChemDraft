@@ -123,7 +123,11 @@ describe("a drawing whose charges rest on the 1.2.7 sign rule asks for the 1.2.7
     ["a neutral N with one explicit + (it saves none)", [atomWith({}), sign("a")]],
     ["an atom that saves an unpaired electron and shows none", [atomWith({ markRadicals: 1 })]],
     ["an atom that shows two dots for one saved electron", [atomWith({ markRadicals: 1 }),
-      sign("a", { markKind: "radical-dot", charge: undefined }), sign("b", { markKind: "radical-dot", charge: undefined })]]
+      sign("a", { markKind: "radical-dot", charge: undefined }), sign("b", { markKind: "radical-dot", charge: undefined })]],
+    // D1: a + and a - on one atom are two signs, not a net charge of zero.
+    ["a neutral atom (markCharge 0) with an explicit + and an explicit - on it", [atomWith({ markCharge: 0 }), sign("a"), sign("b", { charge: -1 })]],
+    ["an N that saves +1 and shows two explicit + and one explicit - (net +1)",
+      [atomWith({ formalCharge: 1, markCharge: 1 }), sign("a"), sign("b"), sign("c", { charge: -1 })]]
   ])("%s", (_name, objects) => {
     expect(compareNativeVersions(minimumOf(objects), reader126)).toBeGreaterThan(0);
     expect(minimumOf(objects)).toBe(NativeDocumentReaderVersion);

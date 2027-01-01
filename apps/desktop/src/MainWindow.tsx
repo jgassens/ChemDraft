@@ -1743,13 +1743,13 @@ function commitChemistryRefusal(
 ): string | undefined {
   if (before === after) return undefined;
   const operation = typeof undoLabel === "string" ? `apply "${undoLabel}"` : undefined;
-  const signRefusals = signOwnershipRefusals(policy, before, after, operation);
-  if (signRefusals.length) return chemistryRefusalStatus(signRefusals);
-  if (policy.kind !== "preserve") return undefined;
-  const messages = policyChemistryRefusals(policy, {
+  // A preserving commit is judged by the chemistry guard first (its message names the molecule it would change), then by the
+  // sign check, which is what sees the share flags and the signs a preserving operation may not add, remove or move.
+  const messages = policy.kind !== "preserve" ? [] : policyChemistryRefusals(policy, {
     before, next, after, normalize: committedNormalForm, markAtoms: committedElectronMarkAtoms, marksShown: knownTiltMarks
-  }, typeof undoLabel === "string" ? `apply "${undoLabel}"` : undefined);
-  return messages.length > 0 ? chemistryRefusalStatus(messages) : undefined;
+  }, operation);
+  const refusals = messages.length > 0 ? messages : signOwnershipRefusals(policy, before, after, operation);
+  return refusals.length > 0 ? chemistryRefusalStatus(refusals) : undefined;
 }
 /**
  * The commit policy of a placement drag by its kind (`commitNativePlacementDrag` records with it, and the frames shown

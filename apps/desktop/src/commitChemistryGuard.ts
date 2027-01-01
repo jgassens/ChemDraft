@@ -771,20 +771,43 @@ export function policyChemistryRefusals(
 }
 
 /**
- * The fail-closed sign check every commit passes, whatever its policy (1.2.7 sign rule, `ownedSignEditRefusals`): an
- * atom that survives the commit changes which signs it owns only with exactly the chemistry `applyOwnedSignEdit` gives
- * it, and changes its charge, unpaired electrons or share flags without a sign edit only under a declared chemistry
- * edit. An exempt chemistry edit or plugin write declares every molecule; a text edit declares none. A preserving
- * policy leaves unsigned charge changes to `policyChemistryRefusals`, which judges them under its own scope. So a sign
- * edit that missed the sign rule is refused with the atom named, never committed with a charge that does not follow it.
+ * The molecules whose signs and chemistry a commit under `policy` declares it may change (1.2.7 sign rule): an exempt
+ * chemistry edit or plugin write declares every molecule, a text edit none; a preserving policy declares the molecules it
+ * names (`editedMoleculeIds`), the ones it structurally edited (`structureEdit`) and the ones owning a mark it moved itself
+ * (`independentlyMovedMarkIds`), never every sign edit.
+ */
+function declaredMolecules(
+  policy: CommitChemistryPolicy, before: ChemDraftDocument, after: ChemDraftDocument
+): (pageId: string, moleculeId: string) => boolean {
+  if (policy.kind !== "preserve") return () => policy.reason !== "text edit";
+  const keys = policy.structureEdit ? structurallyEditedMoleculeKeys(before, after) : new Set<string>();
+  for (const key of namedMoleculeKeys(before, policy.editedMoleculeIds)) keys.add(key);
+  if (policy.independentlyMovedMarkIds?.size) {
+    for (const page of [...before.pages, ...after.pages]) {
+      const owners = committedElectronMarkAssignments(page).anchorByMarkId;
+      for (const id of policy.independentlyMovedMarkIds) {
+        const owner = owners.get(id);
+        if (owner) keys.add(moleculeKey(page.id, owner.objectId));
+      }
+    }
+  }
+  return (pageId, moleculeId) => keys.has(moleculeKey(pageId, moleculeId));
+}
+
+/**
+ * The fail-closed sign check every commit passes, whatever its policy (1.2.7 sign rule, `ownedSignEditRefusals`), judged
+ * against `before`, the document the operation started from: an atom that survives the commit changes which signs it owns only
+ * in a molecule the operation declares (`declaredMolecules`) and with exactly the chemistry `applyOwnedSignEdit` gives it, and
+ * changes its charge, unpaired electrons or share flags without a sign edit only under a declared chemistry edit. A text
+ * edit declares none; a preserving policy declares only what it names, so a move, paste or Duplicate that loses a flag or
+ * deletes a sign is refused with the atom named, never committed.
  */
 export function signOwnershipRefusals(
   policy: CommitChemistryPolicy, before: ChemDraftDocument, after: ChemDraftDocument, operation = "complete this edit"
 ): string[] {
-  const declared = policy.kind === "preserve" || policy.reason !== "text edit";
   const rebuiltMoleculeIds = policy.kind === "preserve" ? policy.rebuiltMoleculeIds : undefined;
   const op = (policy.kind === "preserve" ? policy.operation : undefined) ?? operation;
-  return ownedSignEditRefusals(before, after, { declared: () => declared, ...(rebuiltMoleculeIds ? { rebuiltMoleculeIds } : {}) })
+  return ownedSignEditRefusals(before, after, { declared: declaredMolecules(policy, before, after), ...(rebuiltMoleculeIds ? { rebuiltMoleculeIds } : {}) })
     .map(message => `Cannot ${op}: ${message}.`);
 }
 

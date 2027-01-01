@@ -68,30 +68,52 @@ function uncoveredCharge(atom: MoleculeAtom, share: number, ownedNet: number): n
 }
 
 /**
- * The atom `edited` becomes when its explicit signs change from `was` to `now`, judged from `start` (the atom as the
- * edit found it): the counted change of its signs (`countedChargeChange`, `countedRadicalChange`) first covers an
- * accepted uncovered share of the same kind, and the rest moves the saved share. The atom keeps its own (intrinsic)
- * charge as `edited` has it; every other field is `edited`'s.
+ * What an atom is sent with, per component: its charge is `markCharge` when given, else its `formalCharge` less the charge its
+ * label letters show (the part only a sign could stand for); its unpaired electrons are `markRadicals`. A plugin or assistant
+ * write decides with it what an inserted atom's signs add (`withSameWriteSignsCounted`), one rule for the atoms a write
+ * inserts and the atoms it edits.
+ */
+export function sentShare(atom: MoleculeAtom): { charge: number; radicals: number } {
+  return {
+    charge: atom.markCharge ?? atom.formalCharge - signOpeningLabelCoveredCharge(atom, atom.formalCharge),
+    radicals: atom.markRadicals ?? 0
+  };
+}
+
+/** The part of a change of a share that `set` (what the writer set in the same edit) already stands for: same direction, at most `set`. */
+const standsFor = (set: number, change: number) =>
+  Math.sign(set) === Math.sign(change) ? Math.sign(change) * Math.min(Math.abs(set), Math.abs(change)) : 0;
+
+/**
+ * The atom `edited` becomes when its explicit signs change from `was` to `now`, judged from `start` (the atom as the edit
+ * found it, the baseline of every component). What the writer set in the same edit (a saved share that differs from
+ * `start`'s) is the sent value of that component: the counted change of its signs (`countedChargeChange`,
+ * `countedRadicalChange`) first covers an accepted uncovered share of the same kind, then the writer's own value, and only
+ * the rest rises. A component whose signs did not change keeps what the writer set. The atom keeps its own (intrinsic)
+ * charge as `edited` has it; every other field is `edited`'s. Applied to its own result it gives the same atom.
  */
 function atomAfterSignEdit(start: MoleculeAtom, edited: MoleculeAtom, was: OwnedSigns, now: OwnedSigns): MoleculeAtom {
   const saved = { charge: start.markCharge ?? 0, radicals: start.markRadicals ?? 0 };
+  const set = { charge: (edited.markCharge ?? 0) - saved.charge, radicals: (edited.markRadicals ?? 0) - saved.radicals };
   const gained = {
     charge: countedChargeChange(was, now, saved.charge),
     radicals: countedRadicalChange(was.radicals, now.radicals, saved.radicals)
   };
-  const share = { charge: saved.charge + gained.charge, radicals: saved.radicals + gained.radicals };
   const flag = { ...start.markShareUncovered };
   if (flag.charge === true && gained.charge !== 0) {
     const open = uncoveredCharge(start, saved.charge, was.positive - was.negative);
     if (Math.sign(open) === Math.sign(gained.charge)) {
-      share.charge -= Math.sign(gained.charge) * Math.min(Math.abs(open), Math.abs(gained.charge));
+      gained.charge -= Math.sign(gained.charge) * Math.min(Math.abs(open), Math.abs(gained.charge));
     }
   }
   if (flag.radicals === true && gained.radicals > 0) {
     const open = saved.radicals - was.radicals;
-    if (open > 0) share.radicals -= Math.min(open, gained.radicals);
+    if (open > 0) gained.radicals -= Math.min(open, gained.radicals);
   }
-  share.radicals = Math.max(0, share.radicals);
+  const share = {
+    charge: saved.charge + set.charge + gained.charge - standsFor(set.charge, gained.charge),
+    radicals: Math.max(0, saved.radicals + set.radicals + gained.radicals - standsFor(set.radicals, gained.radicals))
+  };
   const intrinsic = edited.formalCharge - (edited.markCharge ?? 0);
   const { markCharge: _charge, markRadicals: _radicals, markShareUncovered: _flag, ...rest } = edited;
   const next: MoleculeAtom = { ...rest, formalCharge: intrinsic + share.charge };
@@ -173,16 +195,17 @@ export function applyOwnedSignEdit(start: ChemDraftDocument, edited: ChemDraftDo
 
 /** What the commit check (`ownedSignEditRefusals`) may let through besides a sign edit made by `applyOwnedSignEdit`. */
 export interface OwnedSignEditCheckOptions {
-  /** A chemistry edit the commit declares for this molecule: its atoms' charges may change without a sign edit. */
+  /** A chemistry edit the commit declares for this molecule: its atoms may gain, lose or move signs, and their charges may change without one. */
   declared(pageId: string, moleculeId: string): boolean;
   /** Molecules rebuilt with atom ids that do not name the same atoms (a structure-editor save): not compared by id. */
   rebuiltMoleculeIds?: readonly string[];
 }
 
 /**
- * The commit's fail-closed check: every atom alive before and after a commit whose explicit signs changed must carry
- * exactly the chemistry `applyOwnedSignEdit` gives it from `before`, and an atom whose signs did not change may change its
- * charge, unpaired electrons or share flags only under a declared chemistry edit. Each message names the atom.
+ * The commit's fail-closed check, judged against `before`, the immutable input: an atom alive before and after a commit
+ * whose explicit signs changed must be in a molecule the operation declares, and carry exactly the chemistry
+ * `applyOwnedSignEdit` gives it; an atom whose signs did not change may change its charge, unpaired electrons or share flags
+ * only under a declared chemistry edit. Each message names the atom.
  */
 export function ownedSignEditRefusals(
   before: ChemDraftDocument, after: ChemDraftDocument, options: OwnedSignEditCheckOptions
@@ -203,6 +226,8 @@ export function ownedSignEditRefusals(
       const actual = afterAtoms.get(entry.key)?.atom;
       if (actual && !sameChemistry(actual, entry.expected)) {
         messages.push(`${name(entry.element, entry.index)}'s charge or radical signs would change without the matching change to its saved charge and unpaired electrons`);
+      } else if (!options.declared(page.id, entry.moleculeId)) {
+        messages.push(`${name(entry.element, entry.index)}'s charge or radical signs would be added, removed or moved without a sign edit or a chemistry edit`);
       }
     }
     for (const [key, previous] of liveAtomsByKey(beforePage)) {
