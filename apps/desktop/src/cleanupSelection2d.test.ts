@@ -361,6 +361,23 @@ describe("constrained 2D cleanup", () => {
       expect(document).toEqual(before);
     });
 
+    // F10 of the 1.2.7 review: a sign recorded unresolved belongs to no atom, so the atom it still names is no reason to refuse
+    // a partial clean-up of a turned molecule, and the clean-up does not carry it with that atom.
+    it("neither refuses nor moves an unresolved atom-linked sign beside the moved atom, turned or not", () => {
+      for (const rotation of [37, 0]) {
+        const { document, turned, mark } = turnedWithMark("lost",
+          molecule => ({ kind: "atom", objectId: molecule.id, atomId: molecule.atoms[9]!.id }), 10, { atomAssociation: "unresolved" });
+        const placed = { ...turned, rotation };
+        document.pages[0]!.objects = [placed, mark];
+        expect(committedElectronMarkAssignments(document.pages[0]!).anchorByMarkId.get("lost")).toBeUndefined();
+        const after = cleanUp(document, placed);
+        const cleaned = after.pages[0]!.objects.find(object => object.id === placed.id) as MoleculeObject;
+        expect(cleaned.atoms[9]!.x !== placed.atoms[9]!.x || cleaned.atoms[9]!.y !== placed.atoms[9]!.y).toBe(true);
+        const kept = after.pages[0]!.objects.find(object => object.id === "lost") as ElectronMarkObject;
+        expect(kept).toEqual(mark);
+      }
+    });
+
     it.each([
       { id: "pointMark", kind: "point", anchorFor: (): ElectronMarkObject["anchor"] => ({ kind: "point" }) },
       { id: "bondMark", kind: "bond", anchorFor: (molecule: MoleculeObject): ElectronMarkObject["anchor"] => {

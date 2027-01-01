@@ -14,7 +14,8 @@ import {
   nativeChargeValue, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
   committedElectronMarkAssignments, replaceMovedRadicalDots, type NativeElectronMarkAssignmentOptions,
   electronMarkAwaitsDecision, electronMarkOwnerAtomKeys, signOpeningLabelCoveredCharge,
-  applySignOpeningDecisionsToObjects, signOpeningReportWarnings, type SignOpeningReportWarning
+  countedChargeChange, countedRadicalChange, ownedChargeSplitByAtomKey,
+  applySignOpeningDecisionsToObjects, signOpeningReportWarnings, SIGN_OPENING_REPORT_CODE, type SignOpeningReportWarning
 } from "@chemdraft/document-workflow-core";
 export {
   isEditableNativeMoleculeGraph, nativeChargeMarkCenter, nativeChargeAssociationRadiusPx, nativeChargeMarkMaxMagnitude,
@@ -12070,10 +12071,12 @@ export function committedElectronMarkAtoms(page: DocumentPage, mark: ElectronMar
 
 /**
  * The signs a paste, a template, a plugin or the assistant brings in get their one decision as they come in
- * (`incomingIds`: the ids the write added). A sign the write itself placed on an atom (an atom anchor naming a live
- * atom, with no recorded association) is the producer's own choice and is recorded explicitly; every other incoming sign
- * is decided by the opening rule against the incoming atoms only (`applySignOpeningDecisionsToObjects`), never by the
- * drawing already on the page. `warnings` are the report's lines for the warnings list.
+ * (`incomingIds`: the ids the write added), by the opening rule against the incoming atoms only
+ * (`applySignOpeningDecisionsToObjects`), never by the drawing already on the page. A sign with no recorded association
+ * is never made explicit here: one that names an atom of an incoming molecule is that atom's only when the atom's saved share
+ * says so (the rule adopts it), and one that names an atom already on the page, or any other atom outside the write, is
+ * recorded unresolved and reported. A sign that is already final (explicit, or unresolved) is kept as it is. `warnings` are
+ * the report's lines for the warnings list.
  */
 export function withIncomingSignsDecided(document: ChemDraftDocument, incomingIds: Iterable<string>): {
   document: ChemDraftDocument;
@@ -12081,21 +12084,7 @@ export function withIncomingSignsDecided(document: ChemDraftDocument, incomingId
 } {
   const incoming = new Set(incomingIds);
   if (incoming.size === 0) return { document, warnings: [] };
-  const recorded: DocumentPatch[] = [];
-  for (const page of document.pages) {
-    let live: Set<string> | undefined;
-    for (const object of page.objects) {
-      if (object.type !== "electron-mark" || !incoming.has(object.id) || object.atomAssociation !== undefined) continue;
-      const { anchor } = object;
-      if (anchor.kind !== "atom" || !anchor.objectId || !anchor.atomId) continue;
-      live ??= electronMarkOwnerAtomKeys(page);
-      if (live.has(nativeElectronMarkAtomKey(anchor.objectId, anchor.atomId))) {
-        recorded.push({ op: "updateObject", objectId: object.id, changes: { atomAssociation: "explicit" } });
-      }
-    }
-  }
-  const explicit = recorded.length ? applyPatches(document, recorded, { now: phase4Timestamp }) : document;
-  const opened = applySignOpeningDecisionsToObjects(explicit, incoming);
+  const opened = applySignOpeningDecisionsToObjects(document, incoming);
   return { document: opened.document, warnings: signOpeningReportWarnings(opened.document, opened.lines) };
 }
 
@@ -12171,7 +12160,9 @@ function reconcileNativeChargeMarksOnPage(
   }
   const working = replaced.size ? { ...page, objects: page.objects.map(object => replaced.get(object) ?? object) } : page;
 
-  const { assignedChargeByAtomKey, assignedRadicalsByAtomKey } = committedElectronMarkAssignments(working, options);
+  const { assignedChargeByAtomKey, assignedRadicalsByAtomKey, anchorByMarkId } = committedElectronMarkAssignments(working, options);
+  const noSigns = { positive: 0, negative: 0 };
+  const chargeSplit = ownedChargeSplitByAtomKey(working, anchorByMarkId);
   const ownedOf = (assignments: { assignedChargeByAtomKey: Map<string, number>; assignedRadicalsByAtomKey: Map<string, number> },
     key: string): MarkShare => ({
     charge: assignments.assignedChargeByAtomKey.get(key) ?? 0,
@@ -12180,6 +12171,7 @@ function reconcileNativeChargeMarksOnPage(
   const previousAtoms = beforePage && eligibleAtomsByKey(beforePage);
   // A sign recorded unresolved here takes nothing from the atom that owned it before: no edit silently changes a charge.
   const previousOwned = beforePage && committedElectronMarkAssignments(beforePage, { floatingElectronMarkIds: recordedIds });
+  const previousChargeSplit = beforePage && previousOwned && ownedChargeSplitByAtomKey(beforePage, previousOwned.anchorByMarkId);
 
   molecules.forEach((molecule) => {
     let atomsChanged = false;
@@ -12194,7 +12186,12 @@ function reconcileNativeChargeMarksOnPage(
         // given to an atom whose share is flagged uncovered first covers that accepted share (the chemist placing the
         // sign it lacked), so its charge stays; only what goes beyond it changes the charge.
         const was = ownedOf(previousOwned, key);
-        const gained = { charge: owned.charge - was.charge, radicals: owned.radicals - was.radicals };
+        // A sign beyond the saved share was never counted in the charge (opening kept the saved charge and recorded the
+        // excess), so taking such a sign away gives nothing back, and the atom is never charged for a sign it did not count.
+        const gained = {
+          charge: countedChargeChange(previousChargeSplit?.get(key) ?? noSigns, chargeSplit.get(key) ?? noSigns, stored.charge),
+          radicals: countedRadicalChange(was.radicals, owned.radicals, stored.radicals)
+        };
         share = { charge: stored.charge + gained.charge, radicals: stored.radicals + gained.radicals };
         if (atom.markShareUncovered?.charge === true && gained.charge !== 0) {
           const open = uncoveredMarkShare(atom, stored, was).charge;
@@ -12206,6 +12203,19 @@ function reconcileNativeChargeMarksOnPage(
           const open = stored.radicals - was.radicals;
           if (open > 0) share.radicals -= Math.min(open, gained.radicals);
         }
+      } else if (beforePage && !previous) {
+        // An atom this edit brings in (a paste, a duplicate, a plugin's or the assistant's molecule, a merge) keeps the
+        // share it was saved with: its signs were decided as it came in (`withIncomingSignsDecided`), and what they do not
+        // cover is flagged below. No sign rebuilds, drops or adds to a charge the atom arrived with. Only a kind it saved
+        // nothing of (no share, no flag) is the signs' own, as a producer that writes an atom and its sign together means it.
+        const saved = {
+          charge: stored.charge !== 0 || atom.markShareUncovered?.charge === true,
+          radicals: stored.radicals !== 0 || atom.markShareUncovered?.radicals === true
+        };
+        share = {
+          charge: saved.charge ? stored.charge : owned.charge + signOpeningLabelCoveredCharge(atom, stored.charge - owned.charge),
+          radicals: saved.radicals ? stored.radicals : owned.radicals
+        };
       } else if (recordedUnresolved && !beforePage) {
         // Item 3 of the 1.2.7 sign rule: a sign recorded unresolved here leaves every atom's share exactly as it was.
         share = stored;
@@ -12422,10 +12432,10 @@ export function electronMarkMoveAssociation(
 ): ElectronMarkMoveAssociationResult {
   // A pasted copy starts from its place: its link is re-made only to an atom copied with it
   // (`remapCopiedElectronMarkAssociations`), so it can never stay on an atom of the drawing already on the page; anything
-  // left undecided is decided against the pasted atoms only (`withIncomingSignsDecided`).
+  // left undecided is decided against the pasted atoms only (`withIncomingSignsDecided`). Its ownership record is its
+  // original's (explicit, unresolved, or none), never rewritten here: the anchor is the only thing reset.
   if (options.operation === "paste") {
-    return { anchor: { ...mark.anchor, kind: "point", point: { x: to.x, y: to.y } },
-      ...(mark.atomAssociation === "explicit" ? { atomAssociation: undefined } : {}) };
+    return { anchor: { ...mark.anchor, kind: "point", point: { x: to.x, y: to.y } } };
   }
   if (mark.anchor.kind === "point") {
     return { anchor: from.x === to.x && from.y === to.y ? mark.anchor : { ...mark.anchor, point: { x: to.x, y: to.y } } };
@@ -20080,10 +20090,17 @@ export function distributeSelectedDocumentObjects(
   return applyLayoutItemMoves(document, moves, warningsOut);
 }
 
+/**
+ * Duplicate. The copies' signs are decided as any insert's are (`withIncomingSignsDecided`, against the copied atoms
+ * only), so each keeps the record of its original and a copy never changes an atom's charge: what that step recorded or
+ * reports (a sign left unresolved, a saved share no sign covers) goes to `signNoticesOut`, for the warnings list, when the
+ * duplicate is made.
+ */
 export function duplicateSelectedDocumentObjects(
   document: ChemDraftDocument,
   offset: PagePoint = { x: 24, y: 24 },
-  warningsOut?: string[]
+  warningsOut?: string[],
+  signNoticesOut?: SignOpeningReportWarning[]
 ): ChemDraftDocument {
   // Without `warningsOut`, a copy that cannot keep its marks throws, as before.
   let warnings: string[] | undefined = warningsOut && [];
@@ -20097,7 +20114,10 @@ export function duplicateSelectedDocumentObjects(
     attempt = duplicateSelectedDocumentObjectsOnce(document, offset, warnings, true);
   }
   if (warnings) warningsOut?.push(...warnings);
-  if (attempt.chemistryChanges.length === 0) return attempt.result;
+  if (attempt.chemistryChanges.length === 0) {
+    signNoticesOut?.push(...attempt.signNotices);
+    return attempt.result;
+  }
   // Refuse the duplicate rather than commit a copy whose chemistry differs from its original.
   if (!warningsOut) throw new Error(attempt.chemistryChanges[0]);
   warningsOut.push(...attempt.chemistryChanges);
@@ -20109,7 +20129,7 @@ function duplicateSelectedDocumentObjectsOnce(
   offset: PagePoint,
   warningsOut: string[] | undefined,
   anchorOriginalMarks: boolean
-): { result: ChemDraftDocument; chemistryChanges: string[] } {
+): { result: ChemDraftDocument; chemistryChanges: string[]; signNotices: SignOpeningReportWarning[] } {
   const page = firstPage(document);
   const directlySelected = new Set(document.selection.objectIds);
   const selectedGroups = page.objects.filter((object): object is GroupObject =>
@@ -20124,7 +20144,7 @@ function duplicateSelectedDocumentObjectsOnce(
     .map((carried) => [carried.mark.id, carried] as const));
   const selectedObjects = page.objects.filter((object) => selectedIds.has(object.id) || carriedMarkById.has(object.id));
   if (selectedObjects.length === 0) {
-    return { result: document, chemistryChanges: [] };
+    return { result: document, chemistryChanges: [], signNotices: [] };
   }
   // What each copy is cloned from: a carried mark in the form its molecule's copy keeps (anchored to
   // its atom, so the copy cannot be attributed to the original's atoms).
@@ -20139,13 +20159,10 @@ function duplicateSelectedDocumentObjectsOnce(
   const duplicateIds: string[] = [];
   const duplicateIdByOriginalId = new Map<string, string>();
   for (const object of copySources) {
+    // A copied sign keeps the ownership record of its original (explicit, unresolved, or none yet): a copy is never given
+    // an owner here. Attached pairs are remapped after all copies exist, and the record is decided as any insert's is,
+    // below (`withIncomingSignsDecided`).
     const duplicate = structuredClone(object) as DocumentObject;
-    // Standalone marks use the normal policy; attached pairs are remapped after all copies exist. A
-    // deliberately floating mark (an explicit point anchor) stays floating, as a move keeps it: losing
-    // the flag would let its copy be attributed to whichever atom it lands near, the original's included.
-    if (duplicate.type === "electron-mark" && !(duplicate.atomAssociation === "explicit" && duplicate.anchor.kind === "point")) {
-      delete duplicate.atomAssociation;
-    }
     duplicate.id = allocateId(duplicateObjectIdPrefix(object));
     duplicates.push(duplicate);
     duplicateIds.push(duplicate.id);
@@ -20250,8 +20267,11 @@ function duplicateSelectedDocumentObjectsOnce(
   }
   const next = applyPatches(document, patches, { now: phase4Timestamp });
   const moved = moveDocumentObjects(next, selectionIds, offset.x, offset.y);
-  const result = copyNativeObjectExtensions(document, reconcileReactionArrowAttachments(moved), duplicateIdByOriginalId);
-  return { result, chemistryChanges: duplicatedChemistryChanges(document, result, page.id, selectedObjects, duplicateIdByOriginalId) };
+  const copied = copyNativeObjectExtensions(document, reconcileReactionArrowAttachments(moved), duplicateIdByOriginalId);
+  const decided = withIncomingSignsDecided(copied, insertedObjectIds(document, copied));
+  const result = decided.document;
+  return { result, signNotices: decided.warnings,
+    chemistryChanges: duplicatedChemistryChanges(document, result, page.id, selectedObjects, duplicateIdByOriginalId) };
 }
 
 /**
@@ -20276,8 +20296,9 @@ function duplicatedChemistryChanges(
   // Without an electron-mark on the page, normalization treats a copy exactly as its original.
   const resultPage = result.pages.find((candidate) => candidate.id === pageId);
   if (originals.length === 0 || !resultPage?.objects.some((object) => object.type === "electron-mark")) return [];
-  const beforePage = normalizeCommittedDocument(before).pages.find((candidate) => candidate.id === pageId);
-  const page = normalizeCommittedDocument(result).pages.find((candidate) => candidate.id === pageId);
+  // The original as installed (never a copy of it tidied from scratch) against the duplicate as the commit records it.
+  const beforePage = before.pages.find((candidate) => candidate.id === pageId);
+  const page = normalizeCommittedDocument(result, { before }).pages.find((candidate) => candidate.id === pageId);
   if (!beforePage || !page) return [];
   const changes: string[] = [];
   const compare = (sourceId: string, expected: MoleculeObject, actual: MoleculeObject, which: string) => {
@@ -20783,10 +20804,12 @@ function keepUnboundCopiedMarkLoose(copy: DocumentObject, copiedMoleculeIds: Rea
   if (copy.type !== "electron-mark") return;
   const { charge, radicals } = electronMarkAtomContribution(copy);
   if (charge === 0 && radicals === 0) return;
-  if (copy.atomAssociation === "explicit" && (copy.anchor.kind === "point" ||
-    (copy.anchor.kind === "atom" && copy.anchor.objectId !== undefined && copiedMoleculeIds.has(copy.anchor.objectId)))) return;
-  if (copy.anchor.kind !== "point") copy.anchor = { kind: "point", point: nativeChargeMarkCenter(copy) };
-  copy.atomAssociation = "explicit";
+  if (copy.anchor.kind === "point" ||
+    (copy.anchor.kind === "atom" && copy.anchor.objectId !== undefined && copiedMoleculeIds.has(copy.anchor.objectId))) return;
+  // It names something that was not copied (the original's atom, a bond, an object): the copy names nothing on the page.
+  copy.anchor = { kind: "point", point: nativeChargeMarkCenter(copy) };
+  // Its ownership record is its original's, as it was: an explicit sign stays a sign left free on purpose, an unresolved
+  // one stays unresolved (it keeps its export warning), and one with no record yet is decided as it arrives.
 }
 
 /** Copies retain local atom ids: remap the molecule id and validate the copied atom identity. */
@@ -20816,11 +20839,14 @@ function remapCopiedElectronMarkAssociations(
       const warning = `Cannot preserve explicit electron mark "${source.id}" association: copied atom "${source.anchor.atomId}" in molecule "${source.anchor.objectId}" is missing.`;
       if (!warningsOut) throw new Error(warning);
       warningsOut.push(warning);
+      // It names no atom of the copy: the copy is left to the opening rule, as any sign with no record is.
+      delete copy.atomAssociation;
       continue;
     }
     copy.anchor = { ...source.anchor, objectId: molecule.id };
-    // Preserve the copied pair even when its offset places it nearer an original atom.
-    copy.atomAssociation = "explicit";
+    // The copy keeps its original's record (`atomAssociation` is cloned with it): an explicit sign stays its atom's and
+    // names the copied atom, while an unresolved sign stays unresolved and one with no record is decided as it arrives;
+    // none of them is made an owner of the copy's atom here.
   }
 }
 
@@ -26596,6 +26622,11 @@ export function applyEditorSaveResultWithLabelWarnings(
   if (markedPage && moleculeHasElectronMarks(markedPage, selectedMolecule)) {
     return { document, labelWarnings: [], refusal: EDITOR_SAVE_MARKED_MOLECULE_REFUSAL };
   }
+  // A saved charge or unpaired electron that no sign and no letter of the label shows (an accepted uncovered share) is not
+  // in the editor's molfile: rebuilt from it the atom would lose it, its flag with it. Refused like a marked molecule.
+  if (markedPage && moleculeHoldsUnsignedShare(markedPage, selectedMolecule)) {
+    return { document, labelWarnings: [], refusal: EDITOR_SAVE_UNSIGNED_SHARE_REFUSAL };
+  }
   // The editor drops a hydrogen bond, an arrow and some coordination bonds without a word.
   const dativeCount = (molecule: MoleculeObject) => molecule.bonds.filter(isDativeBond).length;
   if (selectedMolecule.bonds.some(bond => isHydrogenBond(bond) || (isDativeBond(bond) && bond.display?.dativeArrow === true)) ||
@@ -26608,12 +26639,12 @@ export function applyEditorSaveResultWithLabelWarnings(
   if (page && editorSaveMayShiftElectronMarks(page, selectedMolecule, synced.molecule)) {
     return { document, labelWarnings: [], refusal: EDITOR_SAVE_MARK_SHIFT_REFUSAL };
   }
-  // rot-pin: on a molecule with a stored rotation a lone pair keeps its stored atom link at any distance
-  // (nativeElectronMarkAssignments), so a save that gives that atom id to another atom would move the
-  // pair with the id. The save carries no atom identity beyond the index: refuse, leaving the document.
-  if (page && selectedMolecule.rotation &&
-    editorSaveMayShiftElectronMarks(page, selectedMolecule, synced.molecule, LONE_PAIR_MARK_KINDS)) {
-    return { document, labelWarnings: [], refusal: EDITOR_SAVE_ROTATED_LONE_PAIR_REFUSAL };
+  // A lone pair keeps its stored atom link at any distance (nativeElectronMarkAssignments; since 1.2.7 on an unturned
+  // molecule too), so a save that gives that atom id to another atom would move the pair with the id. The save carries
+  // no atom identity beyond the index: refuse, leaving the document.
+  if (page && editorSaveMayShiftElectronMarks(page, selectedMolecule, synced.molecule, LONE_PAIR_MARK_KINDS)) {
+    return { document, labelWarnings: [], refusal: selectedMolecule.rotation
+      ? EDITOR_SAVE_ROTATED_LONE_PAIR_REFUSAL : EDITOR_SAVE_LONE_PAIR_SHIFT_REFUSAL };
   }
   /** The save's label warnings, and what it removed with the atoms of a group. */
   const warningsOf = (saved: ChemDraftDocument): EditorSaveLabelWarning[] => [...synced.labelWarnings,
@@ -26636,6 +26667,25 @@ export const EDITOR_SAVE_LOST_BOND_REFUSAL =
 export const EDITOR_SAVE_MARKED_MOLECULE_REFUSAL =
   "This molecule has charge or radical marks; edit it on the canvas, or remove the marks first, then use the structure editor.";
 
+export const EDITOR_SAVE_UNSIGNED_SHARE_REFUSAL =
+  "This molecule has a saved charge or unpaired electron that no sign on the canvas shows; edit it on the canvas, or draw its sign first, then use the structure editor.";
+
+/**
+ * Whether an atom of the molecule saves a charge or unpaired-electron share that nothing drawn stands for: flagged
+ * `markShareUncovered` (accepted when the drawing was opened), or more saved than its owned signs and, for a charge,
+ * its label's letters show. The structure editor's molfile carries no such share, so a save would drop it.
+ */
+export function moleculeHoldsUnsignedShare(page: DocumentPage, molecule: MoleculeObject): boolean {
+  const { assignedChargeByAtomKey, assignedRadicalsByAtomKey } = committedElectronMarkAssignments(page);
+  return molecule.atoms.some((atom) => {
+    if (atom.markShareUncovered?.charge === true || atom.markShareUncovered?.radicals === true) return true;
+    const key = nativeElectronMarkAtomKey(molecule.id, atom.id);
+    if ((atom.markRadicals ?? 0) > (assignedRadicalsByAtomKey.get(key) ?? 0)) return true;
+    const open = (atom.markCharge ?? 0) - (assignedChargeByAtomKey.get(key) ?? 0);
+    return open !== 0 && open - signOpeningLabelCoveredCharge(atom, open) !== 0;
+  });
+}
+
 /**
  * Whether the molecule carries any charge or radical mark: anchored to one of its atoms, bonds or to
  * the object itself, or a legacy loose mark that commit normalization assigns to one of its atoms.
@@ -26649,12 +26699,16 @@ export function moleculeHasElectronMarks(page: DocumentPage, molecule: MoleculeO
   for (const [markId, owner] of committedElectronMarkAssignments(page).anchorByMarkId) {
     if (owner?.objectId === molecule.id && isChargeOrRadical(objectById.get(markId))) return true;
   }
+  // An unresolved sign belongs to no atom, whatever anchor it still names: it marks no molecule.
   return page.objects.some((object) =>
-    isChargeOrRadical(object) && (object.anchor as { objectId?: string }).objectId === molecule.id);
+    isChargeOrRadical(object) && object.atomAssociation !== "unresolved" && (object.anchor as { objectId?: string }).objectId === molecule.id);
 }
 
 export const EDITOR_SAVE_ROTATED_LONE_PAIR_REFUSAL =
   "Structure editor: saving would move lone pairs to other atoms on a rotated molecule; rotate it upright first";
+
+export const EDITOR_SAVE_LONE_PAIR_SHIFT_REFUSAL =
+  "The structure editor can't keep this molecule's lone pairs on the right atoms when atoms are added, removed or reordered. Remove the lone pairs first, or edit on the canvas.";
 
 const CHARGE_AND_RADICAL_MARK_KINDS: ReadonlySet<ElectronMarkObject["markKind"]> = new Set(["charge", "radical-dot"]);
 const LONE_PAIR_MARK_KINDS: ReadonlySet<ElectronMarkObject["markKind"]> = new Set(["lone-pair"]);
@@ -26699,7 +26753,11 @@ function editorSaveMayShiftElectronMarks(
   }
   for (const object of page.objects) {
     if (!isTracked(object)) continue;
-    if (object.anchor.kind === "atom" && object.anchor.objectId === previous.id && object.anchor.atomId) {
+    // An unresolved charge or radical sign belongs to no atom, so no atom it names can be shifted from it.
+    if (object.atomAssociation === "unresolved" && object.markKind !== "lone-pair") continue;
+    // A lone pair is its atom's when that atom is live (the owners read above); one naming an atom that is not (a missing
+    // atom, an id a file repeated) belongs to no atom, so no save can move it to another.
+    if (object.markKind !== "lone-pair" && object.anchor.kind === "atom" && object.anchor.objectId === previous.id && object.anchor.atomId) {
       markedAtomIds.add(object.anchor.atomId);
     }
     if (object.anchor.kind === "bond" && object.anchor.objectId === previous.id && object.anchor.bondId) {
@@ -27013,7 +27071,7 @@ function openedLoneHydrogenCacheWarnings(result: ChemDraftOpenResult): ReturnTyp
  * The open report for the document installed from `result` (`installed`: what MainWindow's
  * `resolveOpenResultDocument` chose, before anything else is done to it): `result.warnings`, less a
  * visible-layer conflict's candidate-specific lone-H, atom-map, flat-drawing and typed-Ac warnings about the
- * candidate the user did not install. Restore Embedded reports only the embedded document's kept
+ * candidate the user did not install (a sign-opening line included, `SIGN_OPENING_REPORT_CODE`). Restore Embedded reports only the embedded document's kept
  * molecules and Import Visible CDXML only the visible subset's, never a warning in the payload it
  * discarded. Any other open reports `result.warnings` as it is.
  */
@@ -27026,7 +27084,9 @@ export function openedDocumentWarnings(result: ChemDraftOpenResult, installed: C
   if (discarded === undefined) return result.warnings;
   const warnings = result.warnings.filter((warning) =>
     (warning.code !== IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE && warning.code !== ATOM_MAPS_NOT_KEPT_OPEN_CODE &&
-      warning.code !== FLAT_DRAWING_DROPPED_CODE && warning.code !== NativeTypedAcReadAsActiniumCode) || !warning.message.startsWith(`${discarded}: `));
+      warning.code !== FLAT_DRAWING_DROPPED_CODE && warning.code !== NativeTypedAcReadAsActiniumCode &&
+      // What opening decided for a sign of the candidate the user did not install (`signOpeningReportWarnings`, headed by its candidate).
+      warning.code !== SIGN_OPENING_REPORT_CODE) || !warning.message.startsWith(`${discarded}: `));
   return warnings.length === result.warnings.length ? result.warnings : warnings;
 }
 

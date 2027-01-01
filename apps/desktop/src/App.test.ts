@@ -2688,8 +2688,10 @@ describe("ChemDraft desktop shell", () => {
       mainWindowSource.indexOf("const prepareDocumentCommit = useCallback("),
       mainWindowSource.indexOf("const pageFitPendingRef =")
     );
+    // F1 of the 1.2.7 review: a commit that is not an edit of the installed document (an assistant write, a template insert, a
+    // text checkpoint) names that document (`installed`), so an atom's charge moves only by what the commit did to its signs.
     expect(prepareDocumentCommitSource).toMatch(
-      /const normalized = before\s*\? normalizeCommittedDocument\(committedMarksOfEdit\(before, nextDocument, chemistry\), \{ before \}\)\s*: normalizeCommittedDocument\(nextDocument\);\s*const present = assertFinalDocument\?\.\(normalized\) \?\? normalized;/
+      /const normalized = before\s*\? normalizeCommittedDocument\(committedMarksOfEdit\(before, nextDocument, chemistry\), \{ before \}\)\s*: normalizeCommittedDocument\(nextDocument, installed \? \{ before: installed \} : \{\}\);\s*const present = assertFinalDocument\?\.\(normalized\) \?\? normalized;/
     );
     expect(mainWindowSource).toContain(
       "return clearElectronMarksOfNewBondsForCommit(before, carryElectronMarksWithMovedAtoms(before, next, chemistry), chemistry);"
@@ -2721,11 +2723,14 @@ describe("ChemDraft desktop shell", () => {
       mainWindowSource.indexOf("const assistantHistoryPort ="),
       mainWindowSource.indexOf("const assistantTransactions =")
     );
-    expect(assistantHistorySource).toContain("const present = prepareDocumentCommit(document, label, assertFinalDocument);");
-    expect(assistantHistorySource).toContain("const present = labelled(after, label, recheckedGuard(tabId, base, assertFinalDocument));");
-    expect(assistantHistorySource.match(/const present = labelled\(after, label, recheckedGuard\(tabId, base, assertFinalDocument\)\);/g)).toHaveLength(2);
-    expect(assistantHistorySource.match(/const present = labelled\(after, label, recheckedGuard\(tabId, base, guard\)\);/g)).toHaveLength(1);
-    expect(assistantHistorySource).not.toContain("labelled(after, label, assertFinalDocument)");
+    // 1.2.7 (F1 of the sign-ownership review): the history writer normalizes against the tab's installed document,
+    // never without one, so a caption edit cannot move an atom's charge. `labelled` takes the tab id and the
+    // installed document (push and amend leave it to the tab's present; the request commit passes its own).
+    expect(assistantHistorySource).toContain("const present = prepareDocumentCommit(document, label, assertFinalDocument, undefined, undefined, installed ?? readHistory(tabId)?.present);");
+    expect(assistantHistorySource).toContain("const present = labelled(tabId, undefined, after, label, recheckedGuard(tabId, base, assertFinalDocument));");
+    expect(assistantHistorySource.match(/const present = labelled\(tabId, undefined, after, label, recheckedGuard\(tabId, base, assertFinalDocument\)\);/g)).toHaveLength(2);
+    expect(assistantHistorySource.match(/const present = labelled\(tabId, history\.present, after, label, recheckedGuard\(tabId, base, guard\)\);/g)).toHaveLength(1);
+    expect(assistantHistorySource).not.toContain("labelled(tabId, undefined, after, label, assertFinalDocument)");
     expect(mainWindowSource).not.toContain("reconcileNativeChargeMarks(");
     // A cancelled label edit, or one that ends on its starting text, puts back the record it
     // started with, not the drawing's side: at the keystroke that brings it back, at the close,

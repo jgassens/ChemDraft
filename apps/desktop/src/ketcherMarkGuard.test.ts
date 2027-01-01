@@ -127,8 +127,12 @@ describe("Ketcher saves of a molecule with charge or radical marks", () => {
 
   it("lets a molecule without marks delete atoms freely", () => {
     const { document: marked } = electronMarkDropFixture();
-    const document = applyPatch(marked, { op: "removeObject", objectId: dropMark(marked).id }, { now: phase4Timestamp });
+    // As a commit records it: without its sign the nitrogen's saved share goes with it (a share no sign shows is refused, F3 of the
+    // 1.2.7 review, so the molecule is unmarked only once the commit has recorded that).
+    const document = normalizeCommittedDocument(
+      applyPatch(marked, { op: "removeObject", objectId: dropMark(marked).id }, { now: phase4Timestamp }), { before: marked });
     const molecule = dropMolecule(document);
+    expect(molecule.atoms.every(atom => (atom.markCharge ?? 0) === 0 && (atom.markRadicals ?? 0) === 0)).toBe(true);
     const { atoms, bonds } = withoutFirstAtom(molecule);
     const { applied } = save(document, atoms, bonds);
     expect(applied.refusal).toBeUndefined();

@@ -3,6 +3,7 @@ import { adoptDerivedDocument, isEngineDocument, type ChemDraftDocument } from "
 import { getAssistantHistoryPort, guardWithWriteBase, type AssistantHistoryPort } from "./historyPort";
 import type { ShortcutPlatform } from "@chemdraft/shortcut-engine";
 import { PageEnlargementConsent } from "../pageEnlargement";
+import { signOpeningNoticesOf } from "./signOpeningNotices";
 
 /** Every legacy assistant transaction is labelled with this name, once. */
 export const ASSISTANT_UNDO_NAME = "ChemDraft Assistant";
@@ -120,6 +121,8 @@ export class AssistantTransactions {
     const selected = withTouchedSelection(after, touched);
     if (tx.openEntry) this.port.amend(tx.tabId, selected, tx.label, assertFinalDocument);
     else this.port.push(tx.tabId, tx.writes === 0 && !tx.interrupted ? tx.snapshot ?? current : current, selected, tx.label, assertFinalDocument);
+    // The write landed: what the sign opening rule did for its signs reaches the user (a refused write never gets here).
+    this.port.keepSignNotices?.(tx.tabId, signOpeningNoticesOf(selectionDocument));
     // A rejected final-state guard must not grow the request's selection or open an undo entry.
     tx.touched = touched;
     tx.strictRequest ||= strictRequest;

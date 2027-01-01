@@ -5,6 +5,7 @@ import { insertedObjectIds, normalizeCommittedDocument, withIncomingSignsDecided
 import type { AssistantToolContext } from "./AssistantToolContext";
 import { assertCanonical, inspectMolecule } from "../plugins/requestWrites/structureIdentity";
 import { assertRepeatUnitsUnchanged } from "../plugins/requestWrites/repeatUnitIdentity";
+import { attachSignOpeningNotices } from "./signOpeningNotices";
 
 /** Keyed by page AND id: a bare-id map would let a same-id object on a later page hide (or stand in
  * for) the one the write changed. Keys are `pageKey(pageId, objectId)`. */
@@ -26,8 +27,9 @@ function normalizeScopedWrite(before: ChemDraftDocument, authoredPatch: ChemDraf
   // A Send-time pin resolves to the object holding its identity in `before`; never a same-id object.
   const pinned = resolvePinnedPages(before, scopePages);
   // The signs the assistant brings in get their one decision, against its own atoms only; a sign drawn for an inserted
-  // atom's saved share joins the write's scope.
-  const patched = withIncomingSignsDecided(authoredPatch, insertedObjectIds(before, authoredPatch)).document;
+  // atom's saved share joins the write's scope. What the rule did travels with the result to the commit, which shows it.
+  const decided = withIncomingSignsDecided(authoredPatch, insertedObjectIds(before, authoredPatch));
+  const patched = decided.document;
   const scope = patched === authoredPatch ? authoredScope
     : new Set([...authoredScope, ...insertedObjectIds(authoredPatch, patched)]);
   const normalized = normalizeCommittedDocument(patched, { before });
@@ -55,7 +57,7 @@ function normalizeScopedWrite(before: ChemDraftDocument, authoredPatch: ChemDraf
       throw new Error(`refused: desktop normalization would remove or absorb molecule ${id}; choose another position.`);
     }
   }
-  return normalized;
+  return attachSignOpeningNotices(normalized, decided.warnings);
 }
 
 /** A write to existing objects may not change what a repeat unit is (`assertRepeatUnitsUnchanged`); a restyle never

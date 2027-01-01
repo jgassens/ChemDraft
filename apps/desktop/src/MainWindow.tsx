@@ -26,7 +26,7 @@ import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, isDativeClipboardSmi
 import { readDativePaste } from "./moleculeSmiles";
 import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, tiltMarkAt, type ProblemTarget } from "./atomProblemCommands";
-import { atomProblem, nativeUncountedGroupAtomIndices, nativeUncountedGroupLabels, type AtomProblemAction } from "@chemdraft/document-workflow-core";
+import { atomProblem, nativeUncountedGroupAtomIndices, nativeUncountedGroupLabels, type AtomProblemAction, type SignOpeningReportWarning } from "@chemdraft/document-workflow-core";
 import { knownTiltMarks, missingReaderNote, sentences, tiltStatusText, useTiltMarks, type TiltStatus } from "./tiltMarks";
 import {
   STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingMoleculeIds, moleculeDrawingHidden, storedModelAtPoint, storedModelHiddenMarkIds
@@ -4615,12 +4615,17 @@ export function MainWindow({
   // its ids do not name the same atoms (`marksFollowAtoms`). A structure edit (a bond, chain, ring or
   // template drawn onto existing atoms, by any route) then moves the marks of each atom that gained
   // a bond clear of the new structure, each on its own atom (`clearElectronMarksOfNewBonds`).
+  // `installed` is the document this commit lands on, for a commit that is not an edit of it (an assistant write, a
+  // template insert, a text checkpoint): it is the baseline the charge reconciliation reads, so an atom's charge moves only
+  // by what the commit did to its signs. Without one, a document whose signs disagree with its saved shares (opening keeps the
+  // saved charge) would be rebuilt from its signs: a silent change. `before` is the same baseline for an edit whose marks
+  // also follow moved atoms.
   const prepareDocumentCommit = useCallback((nextDocument: ChemDraftDocument, undoLabel?: string,
     assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void, before?: ChemDraftDocument,
-    chemistry?: CommitChemistryPolicy) => {
+    chemistry?: CommitChemistryPolicy, installed?: ChemDraftDocument) => {
     const normalized = before
       ? normalizeCommittedDocument(committedMarksOfEdit(before, nextDocument, chemistry), { before })
-      : normalizeCommittedDocument(nextDocument);
+      : normalizeCommittedDocument(nextDocument, installed ? { before: installed } : {});
     const present = assertFinalDocument?.(normalized) ?? normalized;
     claimDocumentUndoLabel(present, undoLabel ?? ownDocumentUndoLabel(nextDocument));
     return present;
@@ -4876,6 +4881,19 @@ export function MainWindow({
       return tabId === activeDocumentTabIdRef.current
         ? documentHistoryRef.current : documentTabSnapshotsRef.current.get(tabId)?.history;
     };
+    // Shows what the sign opening rule did for an assistant or request write in the tab's warnings list: the showing tab's, or
+    // a parked tab's own report, which is restored when it is shown again.
+    const keepSignNotices = (tabId: string, warnings: readonly SignOpeningReportWarning[]) => {
+      if (warnings.length === 0 || !readHistory(tabId)) return;
+      if (tabId === activeDocumentTabIdRef.current) { keepSignOpeningNotices(warnings); return; }
+      const snapshot = documentTabSnapshotsRef.current.get(tabId);
+      if (!snapshot) return;
+      const entries: OpenWarning[] = warnings.map(warning => ({ ...warning, edit: true }));
+      const title = documentTabsRef.current.find(tab => tab.id === tabId)?.title ?? "Untitled";
+      documentTabSnapshotsRef.current.set(tabId, { ...snapshot, warnings: snapshot.warnings
+        ? { ...snapshot.warnings, warnings: [...snapshot.warnings.warnings, ...entries] }
+        : { displayName: title, sourceLabel: "ChemDraft document", warnings: entries } });
+    };
     // `amending`: the write replaces the present in place (`amend`, an amending `commitRequest`).
     const install = (tabId: string, update: (history: DocumentHistory) => DocumentHistory, requestWrite = false,
       amending = false) => {
@@ -4952,8 +4970,11 @@ export function MainWindow({
         refuseStaleWrite(tabId, base, final);
         return final;
       });
-    const labelled = (document: ChemDraftDocument, label: string, assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void) => {
-      const present = prepareDocumentCommit(document, label, assertFinalDocument);
+    // Normalized against the tab's installed document, as the host verified the write (`normalizeScopedWrite`,
+    // `verifyNormalizedWrite`): an atom's charge moves only by what the write did to its signs.
+    const labelled = (tabId: string, installed: ChemDraftDocument | undefined, document: ChemDraftDocument, label: string,
+      assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void) => {
+      const present = prepareDocumentCommit(document, label, assertFinalDocument, undefined, undefined, installed ?? readHistory(tabId)?.present);
       assistantRecordedAfterRef.current.set(present, present);
       return present;
     };
@@ -5003,7 +5024,7 @@ export function MainWindow({
         const base = writeBaseOfGuard(assertFinalDocument);
         refuseStaleWrite(tabId, base, after);
         // A refused write must not checkpoint typing and notify the transaction of a user edit.
-        const present = labelled(after, label, recheckedGuard(tabId, base, assertFinalDocument));
+        const present = labelled(tabId, undefined, after, label, recheckedGuard(tabId, base, assertFinalDocument));
         install(tabId, (history) => {
           const beforeLabel = documentUndoLabelsRef.current.get(history.present);
           if (beforeLabel) documentUndoLabelsRef.current.set(before, beforeLabel);
@@ -5015,24 +5036,30 @@ export function MainWindow({
       amend: (tabId, after, label, assertFinalDocument) => {
         const base = writeBaseOfGuard(assertFinalDocument);
         refuseStaleWrite(tabId, base, after);
-        const present = labelled(after, label, recheckedGuard(tabId, base, assertFinalDocument));
+        const present = labelled(tabId, undefined, after, label, recheckedGuard(tabId, base, assertFinalDocument));
         install(tabId, history => ({ ...history, present }), false, true);
       },
       commitRequest: (tabId, after, label, amend, guard, base) => {
         refuseStaleWrite(tabId, base, after);
+        let installed: ChemDraftDocument | undefined;
         install(tabId, history => {
-          const present = labelled(after, label, recheckedGuard(tabId, base, guard));
+          installed = history.present;
+          const present = labelled(tabId, history.present, after, label, recheckedGuard(tabId, base, guard));
           return amend ? { ...history, present } :
             recordHistoryEntry(history, history.present, present);
         }, true, amend);
+        // The write landed. What the sign opening rule did for the signs it brought in (the host verified it with that rule, and
+        // the commit records the same decisions) goes in the warnings list; the rule is read again here for its lines only.
+        if (installed) keepSignNotices(tabId, withIncomingSignsDecided(after, insertedObjectIds(installed, after)).warnings);
       },
+      keepSignNotices,
       // The same predicate the plugin host's write admission reads (`atomLabelEditBlocksWrite`).
       atomLabelEditOpen: () => activeAtomLabelEditRef.current !== undefined,
       select: (tabId, objectIds, label) => {
         install(tabId, (history) => {
           const present = history.present;
           const pageId = present.pages.find(page => page.objects.some(object => objectIds.includes(object.id)))?.id ?? present.selection.pageId;
-          return { ...history, present: labelled(adoptDerivedDocument(present,
+          return { ...history, present: labelled(tabId, present, adoptDerivedDocument(present,
             { ...present, selection: { pageId, objectIds: [...objectIds] } }), label) };
         });
       },
@@ -5059,7 +5086,7 @@ export function MainWindow({
         return undone;
       }
     };
-  }, [heldGestureHolds, installDocumentHistory, placementPressHeld, prepareDocumentCommit, refuseWriteDuringHeldPress,
+  }, [heldGestureHolds, installDocumentHistory, keepSignOpeningNotices, placementPressHeld, prepareDocumentCommit, refuseWriteDuringHeldPress,
     setSelectedNativeMoleculePart]);
   const assistantTransactions = useMemo(() => getAssistantTransactions(assistantHistoryPort), [assistantHistoryPort]);
   useEffect(() => {
@@ -9728,7 +9755,9 @@ export function MainWindow({
       !assistantDocumentContentUnchanged(snapshot.document, history.present)) {
       // Recorded as the edit's steps installed it, as its close records it (`textEditClosePresent`).
       const installed = history.present;
-      const present = prepareDocumentCommit(installed, "Edit Text", normalized => textEditClosePresent(installed, normalized, objectId));
+      // Against the document the edit began on: the text's steps moved no atom and changed no sign, so no charge moves.
+      const present = prepareDocumentCommit(installed, "Edit Text", normalized => textEditClosePresent(installed, normalized, objectId),
+        undefined, undefined, snapshot.document);
       checkpointHistory = recordHistoryEntry(history, atomLabelHistorySnapshot(snapshot.document), present);
     }
     return {
@@ -12165,7 +12194,7 @@ export function MainWindow({
   const commitInsertionToTabWithPageFit = useCallback((tabId: string, source: ChemDraftDocument,
     proposed: ChemDraftDocument, label: string, status = label) => {
     const inserted = proposed;
-    proposed = prepareDocumentCommit(proposed, label);
+    proposed = prepareDocumentCommit(proposed, label, undefined, undefined, undefined, source);
     // An insertion must not change a molecule already in the tab, whichever tab it goes to.
     const refusal = commitChemistryRefusal(source, inserted, proposed, PRESERVE_CHEMISTRY, label);
     if (refusal) {
@@ -12178,7 +12207,7 @@ export function MainWindow({
         setSelectedNativeMoleculePart(undefined);
         setStatus(status);
       } else {
-        const present = prepareDocumentCommit(document, label);
+        const present = prepareDocumentCommit(document, label, undefined, undefined, undefined, source);
         requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: source, present }, { parts: [], status }, DIALOG_PARKED_WRITE));
       }
     }, { consent: new PageEnlargementConsent(shortcutPlatform), isCurrent: () => {
@@ -14743,10 +14772,16 @@ export function MainWindow({
           // Duplicate widens a part selection on purpose: it copies the selected objects whole. Copy and Paste is the
           // part-scoped copy.
           const warnings: string[] = [];
+          // What the copies' signs were decided as (`duplicateSelectedDocumentObjects`): kept in the warnings list, as a paste's are.
+          const signNotices: SignOpeningReportWarning[] = [];
           // The page-fit commit may call the update twice (checked, then after the typing checkpoint).
-          const changed = commitDocumentChangeWithPageFit((current) => { warnings.length = 0; return duplicateSelectedDocumentObjects(current, undefined, warnings); },
-            undefined, undefined, undefined, preserveChemistry("duplicate"));
+          const changed = commitDocumentChangeWithPageFit((current) => {
+            warnings.length = 0;
+            signNotices.length = 0;
+            return duplicateSelectedDocumentObjects(current, undefined, warnings, signNotices);
+          }, undefined, undefined, undefined, preserveChemistry("duplicate"));
           setStatus([changed ? action.title : "No selected object", ...warnings].join("; "));
+          if (changed) keepSignOpeningNotices(signNotices);
           return;
         }
 

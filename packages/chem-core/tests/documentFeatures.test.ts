@@ -100,3 +100,43 @@ describe("1.2.7 opening electron-mark features", () => {
       .toThrow(/known field .* cannot be declared ignorable/);
   });
 });
+
+// F8 of the 1.2.7 review: chemistry that relies on the new sign semantics can be saved with no new field at all. The 1.2.6
+// reader rebuilds every atom's share from its signs on the next edit (NH3+ neutral, two + on a +1 atom +2), so such a
+// drawing asks for the 1.2.7 reader, and a 1.2.6 one warns instead.
+describe("a drawing whose charges rest on the 1.2.7 sign rule asks for the 1.2.7 reader", () => {
+  const reader126 = "1.2.6";
+  const atomWith = (fields: Record<string, unknown>) => ({
+    id: "m", type: "molecule", x: 100, y: 100, width: 0, height: 0, rotation: 0, style: {},
+    structureFormat: "unknown", structure: "", atoms: [{ id: "n", element: "N", x: 100, y: 100, formalCharge: 0, ...fields }],
+    bonds: [], superatoms: [], rGroups: []
+  });
+  const sign = (id: string, extra: Record<string, unknown> = {}) => ({
+    id, type: "electron-mark", markKind: "charge", charge: 1, x: 96, y: 80, width: 8, height: 8, rotation: 0, style: {},
+    anchor: { kind: "atom", objectId: "m", atomId: "n" }, atomAssociation: "explicit", ...extra
+  });
+  const minimumOf = (objects: unknown[]) => minimumAppVersionForDocument(documentWith(objects));
+
+  it.each([
+    ["NH3+ with formalCharge and markCharge 1 and no separate sign", [atomWith({ element: "NH3+", formalCharge: 1, markCharge: 1 })]],
+    ["an N that saves +1 and shows two explicit + (the excess)", [atomWith({ formalCharge: 1, markCharge: 1 }), sign("a"), sign("b")]],
+    ["a neutral N with one explicit + (it saves none)", [atomWith({}), sign("a")]],
+    ["an atom that saves an unpaired electron and shows none", [atomWith({ markRadicals: 1 })]],
+    ["an atom that shows two dots for one saved electron", [atomWith({ markRadicals: 1 }),
+      sign("a", { markKind: "radical-dot", charge: undefined }), sign("b", { markKind: "radical-dot", charge: undefined })]]
+  ])("%s", (_name, objects) => {
+    expect(compareNativeVersions(minimumOf(objects), reader126)).toBeGreaterThan(0);
+    expect(minimumOf(objects)).toBe(NativeDocumentReaderVersion);
+    const saved = JSON.parse(serializeDocument(documentWith(objects)));
+    expect(saved.minAppVersion).toBe(NativeDocumentReaderVersion);
+  });
+
+  it.each([
+    ["a +1 N shown by its one explicit +", [atomWith({ formalCharge: 1, markCharge: 1 }), sign("a")]],
+    ["a neutral atom with no sign and no share", [atomWith({})]],
+    ["an atom whose electron is shown by its dot", [atomWith({ markRadicals: 1 }), sign("a", { markKind: "radical-dot", charge: undefined })]],
+    ["a free explicit sign (it counts toward no atom)", [atomWith({}), sign("a", { anchor: { kind: "point", point: { x: 90, y: 90 } } })]]
+  ])("%s keeps the baseline minimum", (_name, objects) => {
+    expect(compareNativeVersions(minimumOf(objects), reader126)).toBeLessThanOrEqual(0);
+  });
+});

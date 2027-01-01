@@ -309,7 +309,9 @@ describe("Duplicate never changes the chemistry of a molecule it copies, neutral
     expect(moleculesOf(committed)).toHaveLength(2);
     expect(neutral(committed)).toBe(true);
     const [copiedMark] = marksOf(edited).filter(candidate => !originalIds.has(candidate.id));
-    expect(copiedMark).toMatchObject({ atomAssociation: "explicit", anchor: { kind: "point" } });
+    // F4 of the 1.2.7 review: the source sign is recorded unresolved, and its copy keeps that record (it used to be made an
+    // explicit free point, which lost its export warning). It still belongs to no atom, the original nitrogen included.
+    expect(copiedMark).toMatchObject({ atomAssociation: "unresolved", anchor: { kind: "point" } });
     expect(workflow.committedElectronMarkAssignments(committed.pages[0]).anchorByMarkId.get(copiedMark.id)).toBeUndefined();
   });
 
@@ -467,7 +469,9 @@ describe("Duplicate and paste never change a molecule that was not copied", () =
     const copiedMarks = marksOf(edited).filter(candidate => !originalIds.has(candidate.id));
     expect(copiedMarks).toHaveLength(1);
     const [copiedMark] = copiedMarks;
-    expect(copiedMark.atomAssociation).toBe("explicit");
+    // F4 of the 1.2.7 review: the source is recorded unresolved, and a copy keeps its original's record (it used to be made an
+    // explicit free point, which lost the export warning). It belongs to no atom either way, so B stays neutral.
+    expect(copiedMark.atomAssociation).toBe("unresolved");
     expect(copiedMark.anchor.kind).toBe("point");
     const center = workflow.nativeChargeMarkCenter(copiedMark);
     expect(center.x).toBeCloseTo(at.x);

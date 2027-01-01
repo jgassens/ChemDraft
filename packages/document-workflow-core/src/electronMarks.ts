@@ -138,6 +138,55 @@ export function nativeElectronMarkAssignments(
   return { anchorByMarkId, assignedChargeByAtomKey, assignedRadicalsByAtomKey };
 }
 
+/**
+ * The positive and the negative charge of each atom's owned signs apart (magnitudes), read from the owners
+ * `nativeElectronMarkAssignments` recorded for `page`; an atom with no charge sign has no entry. The edits that judge
+ * signs against the saved share on their own (`countedChargeChange`) need them apart.
+ */
+export function ownedChargeSplitByAtomKey(
+  page: DocumentPage, anchorByMarkId: NativeElectronMarkAssignments["anchorByMarkId"]
+): Map<string, { positive: number; negative: number }> {
+  const split = new Map<string, { positive: number; negative: number }>();
+  const seen = new Set<string>();
+  for (const object of page.objects) {
+    if (object.type !== "electron-mark" || seen.has(object.id)) continue;
+    const owner = anchorByMarkId.get(object.id);
+    if (!owner) continue;
+    seen.add(object.id);
+    const { charge } = electronMarkAtomContribution(object);
+    if (charge === 0) continue;
+    const key = nativeElectronMarkAtomKey(owner.objectId, owner.atomId);
+    const entry = split.get(key) ?? { positive: 0, negative: 0 };
+    if (charge > 0) entry.positive += charge; else entry.negative -= charge;
+    split.set(key, entry);
+  }
+  return split;
+}
+
+/**
+ * What an edit to an atom's owned signs does to its charge, given the share it saved. A sign beyond that share
+ * (opposite to it, or more than it, or any sign on an atom that saved none) was never counted in the atom's charge
+ * (opening kept the saved charge and only recorded the excess), so taking such a sign away gives no charge back; a
+ * sign the atom did count, taken away, does. A sign added counts in full. Positive and negative signs are judged apart.
+ */
+export function countedChargeChange(
+  was: { positive: number; negative: number }, now: { positive: number; negative: number }, saved: number
+): number {
+  const beyond = (total: number, counted: number) => Math.max(0, total - Math.max(0, counted));
+  const uncountedPositive = saved > 0 ? beyond(was.positive, saved) : was.positive;
+  const uncountedNegative = saved < 0 ? beyond(was.negative, -saved) : was.negative;
+  const countedLostPositive = Math.max(0, Math.max(0, was.positive - now.positive) - uncountedPositive);
+  const countedLostNegative = Math.max(0, Math.max(0, was.negative - now.negative) - uncountedNegative);
+  return (Math.max(0, now.positive - was.positive) - countedLostPositive) -
+    (Math.max(0, now.negative - was.negative) - countedLostNegative);
+}
+
+/** `countedChargeChange` for unpaired electrons: dots beyond the saved count were never counted. */
+export function countedRadicalChange(was: number, now: number, saved: number): number {
+  const uncounted = Math.max(0, was - Math.max(0, saved));
+  return Math.max(0, now - was) - Math.max(0, Math.max(0, was - now) - uncounted);
+}
+
 /** The commit rule. It is the same rule as `nativeElectronMarkAssignments` (explicit owners only); the name stays for
  * its many readers. Returns a fresh result; the page is not changed. */
 export function committedElectronMarkAssignments(
