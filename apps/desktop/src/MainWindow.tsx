@@ -2713,6 +2713,11 @@ export function MainWindow({
       pendingTextPlaceholderObjectIdRef.current = undefined;
     }
   }, []);
+  // One entry for each text edit that is open, dropped by the finisher as the edit ends (so a second finish of the same
+  // box does nothing). `typed`: the editor reported any change, even one that left the same text (typing "Text" over the
+  // placeholder). `placed`: the box is new, inserted by the Text tool for this edit, with the text it was inserted with
+  // and whether the file was unsaved before it (`finishActiveNativeTextEdit`).
+  const textEditSessionsRef = useRef(new Map<string, { typed: boolean; placed?: { text: string; dirty: boolean } }>());
   const activeTextEditObjectIdRef = useRef<string | undefined>(undefined);
   activeTextEditObjectIdRef.current = activeTextEditObjectId;
   const [activeTextSelection, setActiveTextSelection] = useState<{ objectId: string; range: NativeTextSelectionRange } | undefined>();
@@ -8398,11 +8403,13 @@ export function MainWindow({
       setActiveAtomLabelEdit(undefined);
     }
     const currentDocument = documentRef.current;
+    const dirtyBeforePlacement = fileStateRef.current.dirty;
     const nextDocument = insertNativeTextObject(currentDocument, point, "Text", textStyleDefaults);
     const inserted = getSelectedTextObject(nextDocument);
     commitDocumentChange(nextDocument);
     if (inserted) {
       textPlacementsAwaitingAutoConversionRef.current.set(inserted.id, { point, style: textStyleDefaults });
+      textEditSessionsRef.current.set(inserted.id, { typed: false, placed: { text: inserted.text, dirty: dirtyBeforePlacement } });
     }
     restoreToolAfterTextPlacement();
     setActiveEditorObjectId(undefined);
@@ -9488,6 +9495,8 @@ export function MainWindow({
     refusePasteAfterTabChange, refusePasteDuringHeldGesture]);
 
   const updateTextObjectContent = useCallback((objectId: string, text: string, change?: NativeTextEditorChange) => {
+    const session = textEditSessionsRef.current.get(objectId);
+    if (session) session.typed = true;
     // Typing into a box still being dragged out ends the drag-out first, so it never writes over the typing.
     endTextDragOut(objectId);
     // The textarea's own Undo and Redo steps keep the in-editor formatting history in order with them; any other
@@ -9658,6 +9667,58 @@ export function MainWindow({
     }
   }, [commitDocumentHistoryFrom]);
 
+  // A text box whose edit has ended goes when its text is empty or white space, or when it is new and nothing was typed
+  // in it. Only the box that just ended is looked at, and never a reaction condition text (its own dialog).
+  // A new box leaves no trace: its placement entry and what the edit recorded since are dropped, when the history
+  // before them is the drawing without the box. An older box goes as one entry that brings it back as the edit found it.
+  // Returns false, touching nothing, when the box stays.
+  const removeEndedTextBox = useCallback((objectId: string, session: { typed: boolean; placed?: { text: string; dirty: boolean } }): boolean => {
+    const current = documentRef.current;
+    const box = findDocumentObject(current, objectId);
+    if (box?.type !== "text" || box.arrowAttachment) return false;
+    const untouched = session.placed !== undefined && !session.typed && box.text === session.placed.text;
+    if (!untouched && box.text.trim() !== "") return false;
+    const removed = deleteSelectedDocumentObjects(selectDocumentObject(current, objectId));
+    if (removed === current) return false;
+    const policy = deleteCommitChemistry("delete", current, removed);
+    if (scopedCommitRefusal(current, removed, policy)) return false;
+    const snapshot = textEditHistorySnapshotRef.current;
+    const own = snapshot?.objectId === objectId ? snapshot : undefined;
+    let done = false;
+    if (session.placed) {
+      textEditHistorySnapshotRef.current = own ? undefined : snapshot;
+      installDocumentHistory((history) => {
+        let at = history.past.length - 1;
+        while (at >= 0 && findDocumentObject(history.past[at]!, objectId)) at--;
+        const before = history.past[at];
+        if (!before || !documentContentMatchesExceptSelection(before, removed)) return history;
+        done = true;
+        return { ...history, past: history.past.slice(0, at), present: before };
+      });
+      if (done) {
+        // Nothing of the box is left, so the file is as unsaved as it was before it (a saved file's own rule runs after).
+        fileStateRef.current = { ...fileStateRef.current, dirty: session.placed.dirty };
+        setFileState(fileStateRef.current);
+      }
+    }
+    if (!done) {
+      const start = !session.placed && own?.documentIdentity === documentIdentityRef.current ? own.document : undefined;
+      textEditHistorySnapshotRef.current = own ? undefined : snapshot;
+      done = start
+        ? commitDocumentHistoryFrom(start, removed, "Delete Text", undefined, policy)
+        : commitDocumentChange(removed, "Delete Text", false, undefined, policy);
+    }
+    if (!done) {
+      textEditHistorySnapshotRef.current = snapshot;
+      return false;
+    }
+    // Nothing that names the removed box stays: its selection, a style target aimed at it.
+    if (activeTextSelectionRef.current?.objectId === objectId) activeTextSelectionRef.current = undefined;
+    setActiveTextSelection((selection) => selection?.objectId === objectId ? undefined : selection);
+    if (toolbarStyleTargetRef.current?.objectIds.includes(objectId)) toolbarStyleTargetRef.current = undefined;
+    return true;
+  }, [commitDocumentChange, commitDocumentHistoryFrom, installDocumentHistory, scopedCommitRefusal]);
+
   const finishActiveNativeTextEdit = useCallback((finishedObjectId?: string, reason: "commit" | "escape" = "commit") => {
     // Canvas capture can close the editor before its blur arrives; use the owner's id.
     const objectId = finishedObjectId ?? activeTextEditObjectIdRef.current ?? textEditHistorySnapshotRef.current?.objectId;
@@ -9673,18 +9734,23 @@ export function MainWindow({
     settlePalettePreviewRef.current("finish text edit");
     if (activeTextEditObjectIdRef.current === objectId) activeTextEditObjectIdRef.current = undefined;
     setActiveTextEditObjectId((current) => (current === objectId ? undefined : current));
-    finalizeTextEditHistory(objectId);
+    // The edit ends once: a late blur or effect finds no session, and does nothing here.
+    const session = textEditSessionsRef.current.get(objectId);
+    textEditSessionsRef.current.delete(objectId);
+    const removed = session !== undefined && removeEndedTextBox(objectId, session);
+    if (!removed) finalizeTextEditHistory(objectId);
     // Every close path shares this finisher, including blur and state-only tool switches.
     // Preserve a newer command's status or another editor's message; conversion below
     // may replace the cleared editing message with its own result.
     if (!activeTextEditObjectIdRef.current) {
       setStatus((current) => current === "Editing text" || current === "Inserted text - type to replace placeholder" ? "" : current);
     }
-    convertCommittedText(objectId);
+    if (removed) textPlacementsAwaitingAutoConversionRef.current.delete(objectId);
+    else convertCommittedText(objectId);
     // New boxes share placement's undo entry; existing boxes have a snapshot from before typing.
     // Neither history baseline tells us what a mid-edit Save actually wrote.
     reconcileSavedDocumentDirtyState();
-  }, [cancelTextDragOut, convertCommittedText, endTextDragOut, finalizeTextEditHistory, reconcileSavedDocumentDirtyState]);
+  }, [cancelTextDragOut, convertCommittedText, endTextDragOut, finalizeTextEditHistory, reconcileSavedDocumentDirtyState, removeEndedTextBox]);
 
   // The guarded commit path needs the same typing entry as finalizeTextEditHistory /
   // commitDocumentHistoryFrom, but must validate against its normalized present before
@@ -9776,6 +9842,7 @@ export function MainWindow({
 
     // Own the session before arming its snapshot: a checkpoint never sees a snapshot without its owner.
     activeTextEditObjectIdRef.current = objectId;
+    if (!textEditSessionsRef.current.has(objectId)) textEditSessionsRef.current.set(objectId, { typed: false });
     if (!textPlacementsAwaitingAutoConversionRef.current.has(objectId) &&
       textEditHistorySnapshotRef.current?.objectId !== objectId) {
       textEditHistorySnapshotRef.current = {
@@ -11411,7 +11478,12 @@ export function MainWindow({
     // navigation (including a forced palette command) records and closes the live session first.
     // First typing belongs to placement: navigating history must not insert a conversion entry.
     const textEditId = activeTextEditObjectIdRef.current ?? textEditHistorySnapshotRef.current?.objectId;
-    if (textEditId) textPlacementsAwaitingAutoConversionRef.current.delete(textEditId);
+    // Undo and Redo step through the history as it is, so they never remove the box they were pressed in: its edit
+    // ends without the removal `finishActiveNativeTextEdit` makes, and Undo then takes back its placement itself.
+    if (textEditId) {
+      textPlacementsAwaitingAutoConversionRef.current.delete(textEditId);
+      textEditSessionsRef.current.delete(textEditId);
+    }
     finishActiveNativeTextEdit();
     // Undo and Redo are writes (`userEditsRef`) based on the history they step through, read as they
     // commit: after the install has settled a preview still open (a palette or flyout choice, a typed

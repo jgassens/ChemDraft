@@ -34,6 +34,12 @@ must retain the same wrapping. Check Undo/Redo, save/reopen, SVG/PDF/PNG, script
 blank paragraphs, alignment/rotation and page-fit prompts. Attached reaction conditions must retain
 authored lines. Repeat at different zoom/display scales on Windows and both macOS builds.
 
+Empty text boxes: with the Text tool click a box and click elsewhere without typing (again with Escape, and with
+a drag-out): the box is gone, Undo has nothing new and the title shows no unsaved mark. Click into the
+placeholder, or select it, then leave: still gone. Type the word "Text" and leave: it stays. Empty an older
+box and click away: it goes in one Undo step that brings it back; Redo removes it. Pick a size from the Text
+toolbar with a new box still untouched: it stays open, and what you type takes the size. Repeat on Windows and both macOS builds.
+
 The standing hands-on checklist for interactive surfaces. It moved here from `AGENTS.md` §20 when that
 file was consolidated (2026-10-04); `AGENTS.md` §14 still requires it. Run every item on **macOS and
 Windows** unless the item names one platform. `docs/windows-port-stress-test.md` records the Windows
