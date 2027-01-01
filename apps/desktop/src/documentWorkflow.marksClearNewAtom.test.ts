@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyPatch, type ChemDraftDocument, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
 import { atomLabelGlyphBounds, atomLabelInkBoxes, distanceToSegment, electronMarkInkRadius, electronMarkOwnLeadMarginPx, planMoleculeAtomLabels,
   planPageSvgRender, transformPointForObject, type PageSvgFragment } from "@chemdraft/layout-engine";
+import { applySignOpeningDecisions } from "@chemdraft/document-workflow-core";
 import { applyChargeToolAtNativeAtom, commitNativeAtomLabelTarget, createPhase4Document, insertNativeSingleBondMolecule, insertNativeTemplateMolecule, nativeAtomSproutHotkeyTarget, nativeCarbonylHotkeyAtAtomTarget, nativeSingleBondHotkeyAtAtomTarget, normalizeCommittedDocument } from "./documentWorkflow";
 import { nativeFragmentSproutTarget } from "./sproutHotkeys";
 
@@ -75,13 +76,14 @@ describe("marks clear new neighbors", () => {
     expect(next.atoms).toHaveLength(molecule.atoms.length + 1);
     expect([mark.x, mark.y]).not.toEqual([before.x, before.y]);
     expect(mark).toMatchObject({ id: before.id, anchor: before.anchor, charge: before.charge, style: before.style });
-    // The moved sign leads its own atom by the margin (13.5 / 19.2 px), so no owner is stored.
+    // The moved sign leads its own atom by the margin (13.5 / 19.2 px); the owner the charge tool stored (explicit,
+    // since 1.2.7) is kept.
     const owner = next.atoms.find(a => a.id === target.atomId)!;
     const centre = { x: mark.x + mark.width / 2, y: mark.y + mark.height / 2 };
     const at = (atom: typeof owner) => { const p = transformPointForObject(next, atom); return Math.hypot(p.x - centre.x, p.y - centre.y); };
     const nearestOther = Math.min(...next.atoms.filter(a => a.id !== owner.id).map(at));
     expect(nearestOther - at(owner)).toBeGreaterThanOrEqual(electronMarkOwnLeadMarginPx(next, owner.id));
-    expect(mark.atomAssociation).toBeUndefined();
+    expect(mark.atomAssociation).toBe("explicit");
     if (route === "label") {
       const plan = planMoleculeAtomLabels(next).find(p => p.atom.id === next.atoms.at(-1)!.id)!;
       const glyph = atomLabelGlyphBounds(plan);
@@ -123,7 +125,11 @@ describe("ownership across new neighbors", () => {
     const mark = markOf(charged);
     const anchor = kind === "bond" ? { kind: "bond" as const, objectId: molecule.id, bondId: molecule.bonds[0].id }
       : { kind: "object" as const, objectId: molecule.id };
-    const marked = applyPatch(charged, { op: "updateObject", objectId: mark.id, changes: { anchor, atomAssociation: undefined } });
+    // An older file's legacy anchor, read as the app reads it (1.2.7): opening gives the sign its atom once, the only one
+    // the anchor names that stores the charge.
+    const saved = applyPatch(normalizeCommittedDocument(charged), { op: "updateObject", objectId: mark.id, changes: { anchor, atomAssociation: undefined } });
+    const marked = applySignOpeningDecisions(saved).document;
+    expect(markOf(marked)).toMatchObject({ anchor: { kind: "atom", objectId: molecule.id, atomId: target.atomId }, atomAssociation: "explicit" });
     const result = commitNativeAtomLabelTarget(marked, target, "OMe", { literal: true }).document;
     expect([markOf(result).x, markOf(result).y]).not.toEqual([mark.x, mark.y]);
     expectChemistryPreserved(marked, result);

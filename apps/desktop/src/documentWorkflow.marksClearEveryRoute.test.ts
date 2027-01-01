@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { Molecule } from "openchemlib";
 import { applyPatch, type ChemDraftDocument, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
-import { committedElectronMarkAssignments } from "@chemdraft/document-workflow-core";
+import { applySignOpeningDecisions, committedElectronMarkAssignments } from "@chemdraft/document-workflow-core";
 import { distanceToSegment, electronMarkAssociationRadiusPx, electronMarkInkRadius, electronMarkPlacementReachPx, smallestRingAtomIdsByBondId,
   transformPointForObject } from "@chemdraft/layout-engine";
 import { plannedBondStrokes } from "../../../packages/layout-engine/src/chargeSignBondInk.fixture";
@@ -188,29 +188,35 @@ function bondClick(kind: Kind = "charge") {
 /**
  * A charged cyclohexane (+1 on its top atom) and, up and to the right, a second cyclohexane with
  * a stored `rotation` whose atom 4 carries a -1. Its sign sits on the way to the first molecule, where
- * a bond between them will run; with `legacy`, it is a floating sign that belongs to its atom by
- * position only.
+ * a bond between them will run; with `legacy`, it is a floating sign of an older file, read as the app
+ * reads one (1.2.7): opening gives it its atom once, by where it is drawn.
  */
 function mergeFixture(rotation: number, anchor: "atom" | "legacy") {
   const first = ring({ x: 200, y: 300 }, "charge");
   const second = ring({ x: 300, y: 250 }, undefined, first.document);
   let marked = applyPatch(second.document, { op: "updateObject", objectId: second.molecule.id, changes: { rotation } });
-  const right = moleculesOf(marked).find(molecule => molecule.id === second.molecule.id)!;
   const rightAtomIndex = 4;
-  marked = applyChargeToolAtNativeAtom(marked, -1, { ...second.target, atomId: right.atoms[rightAtomIndex]!.id });
+  const rightAtomId = moleculesOf(marked).find(molecule => molecule.id === second.molecule.id)!.atoms[rightAtomIndex]!.id;
+  marked = applyChargeToolAtNativeAtom(marked, -1, { ...second.target, atomId: rightAtomId });
+  // An older file stores the charge its sign gave the atom, as a commit records it (the commit may also redraw the
+  // turned molecule's frame, so it is read after).
+  if (anchor === "legacy") marked = normalizeCommittedDocument(marked);
+  const right = moleculesOf(marked).find(molecule => molecule.id === second.molecule.id)!;
   const left = moleculesOf(marked)[0]!;
   const leftMark = marksOf(marked)[0]!, rightMark = marksOf(marked)[1]!;
   const from = atomPoint(left, left.atoms[0]!.id), to = atomPoint(right, right.atoms[rightAtomIndex]!.id);
   marked = moveMark(marked, rightMark.id, { x: to.x + (from.x - to.x) * 0.2, y: to.y + (from.y - to.y) * 0.2 },
     anchor === "legacy" ? { anchor: { kind: "point", point: to }, atomAssociation: undefined } : {});
-  // The sign's atom, as the commit reads it: atom 4, except that a floating sign beside a turned
-  // molecule is read against the atoms' stored (unturned) places.
+  if (anchor === "legacy") marked = applySignOpeningDecisions(marked).document;
+  // The sign's atom, as the commit reads it: atom 4. Opening reads a floating sign against the atoms as drawn (before
+  // 1.2.7 the commit read it against their stored, unturned places, by distance). Turned 180°, atom 4 is drawn farther
+  // from the first molecule, so the floating sign stands farther from it than opening adopts (MAYBE-FREE, FAR): it is
+  // recorded unresolved (`ownerIndex` -1) and atom 4 keeps its -1 as an uncovered share.
   const owner = committedElectronMarkAssignments(marked.pages[0]).anchorByMarkId.get(rightMark.id);
   const ownerIndex = right.atoms.findIndex(atom => owner?.objectId === right.id && atom.id === owner.atomId);
-  if (anchor === "atom" || rotation === 0) expect(ownerIndex).toBe(rightAtomIndex);
-  expect(ownerIndex).toBeGreaterThanOrEqual(0);
+  expect(ownerIndex).toBe(anchor === "legacy" && rotation === 180 ? -1 : rightAtomIndex);
   expect(moleculesOf(normalizeCommittedDocument(marked)).find(molecule => molecule.id === right.id)!.atoms
-    .map(atom => atom.formalCharge ?? 0)).toEqual(right.atoms.map((_, index) => index === ownerIndex ? -1 : 0));
+    .map(atom => atom.formalCharge ?? 0)).toEqual(right.atoms.map((_, index) => index === rightAtomIndex ? -1 : 0));
   return { marked, left, right, rightAtomIndex, ownerIndex, leftMark, rightMark };
 }
 
@@ -251,10 +257,14 @@ describe("every structure edit clears the marks of an atom that gained a bond", 
     const right = ring({ x: 300, y: 250 }, undefined, left.document);
     const rightAtom = right.molecule.atoms[4];
     let marked = applyChargeToolAtNativeAtom(right.document, -1, { ...right.target, atomId: rightAtom.id });
+    // An older file stores the charge its sign gave the atom, as a commit records it.
+    if (anchor === "legacy") marked = normalizeCommittedDocument(marked);
     const from = atomPoint(left.molecule, left.target.atomId), to = atomPoint(right.molecule, rightAtom.id);
     const leftMark = marksOf(marked)[0], rightMark = marksOf(marked)[1];
     marked = moveMark(marked, rightMark.id, { x: to.x + (from.x - to.x) * 0.2, y: to.y + (from.y - to.y) * 0.2 },
       anchor === "legacy" ? { anchor: { kind: "point", point: to }, atomAssociation: undefined } : {});
+    // An older file's floating sign is read as the app reads it (1.2.7): opening gives it its atom once.
+    if (anchor === "legacy") marked = applySignOpeningDecisions(marked).document;
     expect(owners(marked)[rightMark.id]).toBe(`C@${key(to)}`);
     const raw = nativeFreeformSingleBondToolAtPoint(marked, left.molecule.id, left.target.atomId, to).document;
     expect(moleculesOf(raw)).toHaveLength(1);
@@ -271,14 +281,15 @@ describe("every structure edit clears the marks of an atom that gained a bond", 
       const host = moleculesOf(raw)[0]!;
       expect(moleculesOf(raw)).toHaveLength(1);
       // `mergeNativeMoleculeObjects` appends the absorbed atoms after the host's, in their order.
-      const absorbedAtom = host.atoms[left.atoms.length + ownerIndex]!.id;
+      const absorbedAtom = host.atoms[left.atoms.length + rightAtomIndex]!.id;
       if (anchor === "atom") expect(markById(raw, rightMark.id).anchor).toEqual({ kind: "atom", objectId: host.id, atomId: absorbedAtom });
       const committed = prepare(marked, raw);
       const assignments = committedElectronMarkAssignments(committed.pages[0]).anchorByMarkId;
-      expect(assignments.get(rightMark.id)).toEqual({ objectId: host.id, atomId: absorbedAtom });
+      // An unresolved sign (`ownerIndex` -1) stays no atom's through the merge.
+      expect(assignments.get(rightMark.id)).toEqual(ownerIndex < 0 ? undefined : { objectId: host.id, atomId: absorbedAtom });
       expect(assignments.get(leftMark.id)).toEqual({ objectId: host.id, atomId: left.atoms[0]!.id });
       const charges = moleculesOf(committed)[0]!.atoms.map(atom => atom.formalCharge ?? 0);
-      expect(charges).toEqual(host.atoms.map((_, index) => index === 0 ? 1 : index === left.atoms.length + ownerIndex ? -1 : 0));
+      expect(charges).toEqual(host.atoms.map((_, index) => index === 0 ? 1 : index === left.atoms.length + rightAtomIndex ? -1 : 0));
       expect(prepare(marked, committed)).toEqual(committed);
     });
 

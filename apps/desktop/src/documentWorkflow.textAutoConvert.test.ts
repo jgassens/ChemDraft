@@ -100,7 +100,27 @@ function textWithOlderFloatingMark(textValue: string, markKind: "charge" | "radi
   };
   const withMark = applyPatch(typed, { op: "addObject", pageId: typed.pages[0].id, object: mark });
   const opened = openNativeDocument(createNativeSavePayload(withMark).contents).document!;
-  return { typed, opened, text, mark };
+  // Since 1.2.7 opening decides the older floating mark once: no atom is in reach, so it is recorded unresolved.
+  const openedMark = opened.pages[0].objects.find(object => object.id === mark.id);
+  expect(openedMark).toMatchObject({ atomAssociation: "unresolved", anchor: mark.anchor });
+  return { typed, opened, text, mark, openedMark: openedMark as ElectronMarkObject };
+}
+
+/**
+ * The text converted beside an older floating mark: the mark, recorded unresolved at opening, stays where it
+ * was and belongs to no atom, and the converted atom carries exactly its typed charge and no radical.
+ */
+function expectConvertedBesideUnresolvedMark(converted: ChemDraftDocument, openedMark: ElectronMarkObject,
+  expected: { element: string; formalCharge: number }) {
+  const committed = normalizeCommittedDocument(converted);
+  expect(committed.pages[0].objects).toContainEqual(openedMark);
+  expect(committedElectronMarkAssignments(committed.pages[0]).anchorByMarkId.get(openedMark.id)).toBeUndefined();
+  const molecules = committed.pages[0].objects.filter((object): object is MoleculeObject => object.type === "molecule");
+  expect(molecules).toHaveLength(1);
+  expect(molecules[0]!.atoms).toHaveLength(1);
+  expect(molecules[0]!.atoms[0]).toMatchObject(expected);
+  expect(molecules[0]!.atoms[0]!.markCharge ?? 0).toBe(0);
+  expect(molecules[0]!.atoms[0]!.markRadicals ?? 0).toBe(0);
 }
 
 describe("typed element symbols with a charge (owner report 1.2.3)", () => {
@@ -120,12 +140,14 @@ describe("typed element symbols with a charge (owner report 1.2.3)", () => {
     expect(molecule.structure).toBe(charge === 0 ? `[${element}]` : `[${element}${charge > 0 ? "+" : "-"}${magnitude}]`);
   });
 
-  it("keeps a Na+ box as text when an older floating plus would attach to the converted atom", () => {
-    const { opened, text, mark } = textWithOlderFloatingMark("Na+", "charge");
+  // The refusal answered a proximity capture that is gone since 1.2.7: the older plus is recorded unresolved on
+  // opening and can no longer attach, so the box converts and the chemistry is exactly what was typed.
+  it("converts a Na+ box beside an older floating plus, which cannot attach to the converted atom", () => {
+    const { opened, text, openedMark } = textWithOlderFloatingMark("Na+", "charge");
     const converted = convertNativeTextObjectToAtom(opened, text.id, { skipAtomLabel: true });
-    expect(converted).toBe(opened);
-    expect(converted.pages[0].objects).toContainEqual(mark);
-    expect(converted.pages[0].objects).toContainEqual(expect.objectContaining({ id: text.id, type: "text", text: "Na+" }));
+    expect(converted).not.toBe(opened);
+    expect(converted.pages[0].objects).not.toContainEqual(expect.objectContaining({ id: text.id, type: "text" }));
+    expectConvertedBesideUnresolvedMark(converted, openedMark, { element: "Na", formalCharge: 1 });
   });
 
   it.each(["H2O", "CO2", "hello", "Xx", "Xx2+", "zn2+", "Zn++", "Zn0+", "Zn 2+", "Zn2+\nZn", "OMe-", "H2+", "C5+"])(
@@ -330,44 +352,38 @@ describe("typed ions in open space", () => {
     expect(atomLabelUndoLabel(onAtom, relabeled.target, "OH-", "Convert Text to Atom Label")).toBe("Convert Text to Atom Label");
   });
 
-  it("keeps an OH- box as text when an older floating plus would attach during commit normalization", () => {
-    const { typed, opened, text, mark } = textWithOlderFloatingMark("OH-", "charge");
+  // The refusal answered a proximity capture that is gone since 1.2.7 (no owner by distance, and opening records
+  // the older plus unresolved): the box converts, and the chemistry is exactly what was typed.
+  it("converts an OH- box beside an older floating plus, which cannot attach during commit normalization", () => {
+    const { typed, opened, text, mark, openedMark } = textWithOlderFloatingMark("OH-", "charge");
     const unguardedConversion = convertNativeTextObjectToAtomLabel(typed, text.id);
     const convertedMolecule = unguardedConversion.document.pages[0].objects
       .find((object): object is MoleculeObject => object.type === "molecule")!;
     const unguarded = applyPatch(unguardedConversion.document, {
       op: "addObject", pageId: unguardedConversion.document.pages[0].id, object: mark
     });
-    expect(committedElectronMarkAssignments(unguarded.pages[0]).anchorByMarkId.get(mark.id)).toEqual({
-      objectId: convertedMolecule.id, atomId: convertedMolecule.atoms[0]!.id
-    });
+    // Even the raw mark with no record, added after an unguarded conversion, owns nothing: the commit records it
+    // unresolved and the ion keeps its -1.
+    expect(committedElectronMarkAssignments(unguarded.pages[0]).anchorByMarkId.get(mark.id)).toBeUndefined();
     const normalizedUnguarded = normalizeCommittedDocument(unguarded);
     const normalizedMolecule = normalizedUnguarded.pages[0].objects
       .find((object): object is MoleculeObject => object.type === "molecule")!;
-    expect(normalizedMolecule.atoms[0]!.formalCharge).toBe(0);
+    expect(normalizedMolecule.id).toBe(convertedMolecule.id);
+    expect(normalizedMolecule.atoms[0]!.formalCharge).toBe(-1);
 
-    const reason = 'The nearby + charge mark would attach to this ion; move or remove it first.';
-    expect(selectedTextToAtomLabelDisabledReason(opened)).toBe(reason);
-    expect(reason).not.toContain(mark.id);
+    expect(selectedTextToAtomLabelDisabledReason(opened)).toBeUndefined();
     const result = convertNativeTextObjectToAtomLabel(opened, text.id);
-    expect(result).toEqual({ document: opened, disabledReason: reason, message: `Text kept: ${reason}` });
-    expect(result.document).toBe(opened);
-    expect(normalizeCommittedDocument(result.document).pages[0].objects).toEqual(opened.pages[0].objects);
-    expect(opened.pages[0].objects).toContainEqual(mark);
-    expect(opened.pages[0].objects).toContainEqual(expect.objectContaining({ id: text.id, type: "text", text: "OH-" }));
+    expect(result.disabledReason).toBeUndefined();
+    expectConvertedBesideUnresolvedMark(result.document, openedMark, { element: "OH", formalCharge: -1 });
   });
 
-  it("keeps an OH- box as text when an older floating radical dot would attach", () => {
-    const { opened, text, mark } = textWithOlderFloatingMark("OH-", "radical-dot");
-    const reason = 'The nearby radical mark would attach to this ion; move or remove it first.';
-    expect(selectedTextToAtomLabelDisabledReason(opened)).toBe(reason);
-    expect(reason).not.toContain(mark.id);
+  // As above: the older radical dot is recorded unresolved on opening and cannot attach (1.2.7).
+  it("converts an OH- box beside an older floating radical dot, which cannot attach", () => {
+    const { opened, text, openedMark } = textWithOlderFloatingMark("OH-", "radical-dot");
+    expect(selectedTextToAtomLabelDisabledReason(opened)).toBeUndefined();
     const result = convertNativeTextObjectToAtomLabel(opened, text.id);
-    expect(result).toEqual({ document: opened, disabledReason: reason, message: `Text kept: ${reason}` });
-    expect(result.document).toBe(opened);
-    expect(normalizeCommittedDocument(result.document).pages[0].objects).toEqual(opened.pages[0].objects);
-    expect(opened.pages[0].objects).toContainEqual(mark);
-    expect(opened.pages[0].objects).toContainEqual(expect.objectContaining({ id: text.id, type: "text", text: "OH-" }));
+    expect(result.disabledReason).toBeUndefined();
+    expectConvertedBesideUnresolvedMark(result.document, openedMark, { element: "OH", formalCharge: -1 });
   });
 });
 

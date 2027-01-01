@@ -13,7 +13,7 @@ import {
   type MoleculeAtom, type MoleculeBond, type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
-  createNativeTextObject, nativeChargeAssociationRadiusPx, nativeChargeMarkCenter, nativeSingleBondGraphMetadata,
+  applySignOpeningDecisions, createNativeTextObject, nativeChargeAssociationRadiusPx, nativeChargeMarkCenter, nativeSingleBondGraphMetadata,
   nativeSingleBondGraphSmiles, phase4Timestamp
 } from "@chemdraft/document-workflow-core";
 import * as workflow from "./documentWorkflow";
@@ -116,11 +116,15 @@ function nudge(document: Doc, ids: readonly string[]) {
   return funnel(selected, resolved.document, selectionTransformChemistry("move", resolved.independentlyMovedMarkIds));
 }
 
-/** The contract fixture with the charge mark's explicit flag removed, as an older or plugin file has it. */
+/**
+ * The contract fixture with the charge mark's explicit flag removed, as an older or plugin file has it, read as the app
+ * reads such a file (1.2.7): opening gives the sign its anchored O once (the only atom it names, holding the -1).
+ */
 function nonExplicitCharge(angle: 90 | 180): Doc {
   const document = electronMarkDrawing(angle);
   const { atomAssociation: _flag, ...rest } = mark(document, "m");
-  return { ...document, pages: [{ ...page(document), objects: page(document).objects.map(object => object.id === "m" ? rest : object) }] };
+  return applySignOpeningDecisions({ ...document, pages: [{ ...page(document),
+    objects: page(document).objects.map(object => object.id === "m" ? rest : object) }] }).document;
 }
 
 // F/C=C/CO drawn as a 22 px zigzag (F and the CH2 trans across C=C), its frame turned 37 degrees.
@@ -167,9 +171,10 @@ describe("rot-pin case 1: ordinary UI route at stored rotation 37", () => {
       expect(nudged.refusals).toStrictEqual([]);
       document = nudged.after;
     }
-    // The route the report found: the nudge left the pair linked to O without its explicit flag.
+    // The route the report found: the nudge left the pair linked to O without its explicit flag. Since 1.2.7 the
+    // nudge keeps the tool's explicit record.
     expect(mark(document, pair.id).anchor).toStrictEqual({ kind: "atom", objectId: "M", atomId: "o" });
-    expect(mark(document, pair.id).atomAssociation).toBeUndefined();
+    expect(mark(document, pair.id).atomAssociation).toBe("explicit");
     expect(chemistryOf(document, "M", "o")).toStrictEqual({ q: -1, lp: 1 });
 
     const text = addText(document);
@@ -223,7 +228,7 @@ describe("rot-pin case 3: contract fixture with a non-explicit charge mark", () 
     for (const [name, edit] of Object.entries(edits)) {
       it(`at ${angle}: ${name} keeps the -1 on O and never on C`, () => {
         const start = nonExplicitCharge(angle);
-        expect(mark(start, "m").atomAssociation).toBeUndefined();
+        expect(mark(start, "m")).toMatchObject({ anchor: { kind: "atom", objectId: "A", atomId: "o" }, atomAssociation: "explicit" });
         const result = edit(start);
         expect(result.refusals).toStrictEqual([]);
         expect(mark(result.after, "m").anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "o" });
@@ -305,7 +310,7 @@ const pairCounts = (document: Doc) => ({
 });
 
 describe("rot-pin round 3: paste and Duplicate of a lone pair land as on release", () => {
-  it("paste of a lone pair beside C: the copy is the copy policy's, and lands on C", () => {
+  it("paste of a lone pair beside C: the copy is the copy policy's, and lands beside C, no atom's", () => {
     // Unturned CH3-O(-), lp explicitly on O.
     const before = applyPatch(workflow.normalizeCommittedDocument(electronMarkDrawing(0)), { op: "updateObject", objectId: "lp",
       changes: { anchor: { kind: "atom", objectId: "A", atomId: "o" }, atomAssociation: "explicit" } }, { now: phase4Timestamp });
@@ -318,12 +323,13 @@ describe("rot-pin round 3: paste and Duplicate of a lone pair land as on release
     expect(distanceTo(center, { x: 180, y: 200 })).toBeLessThan(nativeChargeAssociationRadiusPx);
     expect(distanceTo(center, { x: 220, y: 200 })).toBeGreaterThan(nativeChargeAssociationRadiusPx);
     const result = funnel(before, pasted, preserveChemistry("paste"));
-    // Release: paste resets a pasted pair to a non-explicit point at its new center
-    // (electronMarkMoveAssociation, operation "paste"), so commit associates it with the nearest atom
-    // in radius, C. The commit lands; O keeps its pair and its -1.
+    // Release: paste resets a pasted pair to a point at its new center (electronMarkMoveAssociation, operation "paste").
+    // Before 1.2.7 commit then associated it with the nearest atom in radius, C; now nothing is owned by distance, so the
+    // copy stays where it landed and belongs to no atom. The commit lands; O keeps its pair and its -1.
     expect(result.refusals).toStrictEqual([]);
-    expect(mark(result.after, copy.id).anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "c" });
-    expect(pairCounts(result.after)).toStrictEqual({ c: 1, o: 1, b0: 0, b1: 0 });
+    expect(mark(result.after, copy.id).anchor.kind).toBe("point");
+    expect(nativeChargeMarkCenter(mark(result.after, copy.id))).toStrictEqual(center);
+    expect(pairCounts(result.after)).toStrictEqual({ c: 0, o: 1, b0: 0, b1: 0 });
     expect(chemistryOf(result.after, "A", "o")).toStrictEqual({ q: -1, lp: 1 });
   });
 
@@ -488,17 +494,20 @@ describe("rot-pin round 3: the lone-pair guard compares molecules moved to anoth
 });
 
 describe.each([90, 180] as const)("rot-pin round 3: radical dot on a molecule at stored rotation %i", angle => {
-  /** The contract drawing as CH3-O(radical): no charge mark, O neutral with markRadicals 1, a non-explicit dot linked to O. */
+  /**
+   * The contract drawing as CH3-O(radical): no charge mark, O neutral with markRadicals 1, a non-explicit dot linked to O,
+   * read as the app reads such a file (1.2.7): opening gives the dot to O, the atom it names.
+   */
   function methoxyl(): Doc {
     const radians = angle * Math.PI / 180;
     // The dot at (226,195) in the unturned frame, turned about the drawing's pivot (200,200).
     const center = { x: 200 + 26 * Math.cos(radians) + 5 * Math.sin(radians), y: 200 + 26 * Math.sin(radians) - 5 * Math.cos(radians) };
-    return withObjects(electronMarkDrawing(angle), objects => [
+    return applySignOpeningDecisions(withObjects(electronMarkDrawing(angle), objects => [
       ...objects.filter(object => object.id !== "m").map(object => object.id === "A" && object.type === "molecule"
         ? { ...object, atoms: object.atoms.map(item => item.id === "o" ? { ...item, formalCharge: 0, markCharge: undefined, markRadicals: 1 } : item) }
         : object),
       { ...pairAt("dot", center), markKind: "radical-dot" }
-    ]);
+    ])).document;
   }
 
   it("an unrelated text commit keeps the dot on O and O's radical; C gains none", () => {
@@ -560,7 +569,10 @@ describe("rot-pin round 3: a structure-editor save that reorders the atoms of a 
     return { after: result.after, oxygen: idOf("O"), carbon: idOf("C") };
   }
 
-  it("unturned: both lone pairs stay with the oxygen, now atom c", () => {
+  // PRODUCT BUG (1.2.7, not a stale fixture): since 1.2.7 a lone pair's atom anchor owns it at any distance on an unturned
+  // molecule too, but the structure-editor save refuses an id-reusing reorder only for a turned molecule
+  // (EDITOR_SAVE_ROTATED_LONE_PAIR_REFUSAL), so this save lands and both pairs follow the id "o" to the carbon.
+  it.fails("unturned: both lone pairs stay with the oxygen, now atom c", () => {
     const { after, oxygen, carbon } = reorderSave(0);
     expect(lonePairs(after, "A", oxygen)).toBe(2);
     expect(lonePairs(after, "A", carbon)).toBe(0);

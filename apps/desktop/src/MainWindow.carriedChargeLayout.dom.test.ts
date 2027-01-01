@@ -175,7 +175,8 @@ describe.each(["macos", "windows"] as const)("toolbar charge layout (%s)", platf
       const before = snapshot();
       const marks = before.pages[0].objects.filter(object => object.type === "electron-mark");
       expect(marks).toHaveLength(2);
-      marks.forEach(mark => expect(mark.atomAssociation).toBeUndefined());
+      // 1.2.7: the charge tool records the atom's own + explicit.
+      marks.forEach(mark => expect(mark.atomAssociation).toBe("explicit"));
       await command(`layout.distribute.mode.${mode}`);
       if (commandId === "layout.adjustArrangementSpacing") await changeSpacing();
       else await command(commandId);
@@ -238,7 +239,8 @@ describe.each(["macos", "windows"] as const)("toolbar charge layout (%s)", platf
         expect(molecule.atoms.map(atom => atom.formalCharge)).toEqual(original.atoms.map(atom => atom.formalCharge));
         expect(molecule.atoms[0].formalCharge).toBe(1);
         expect(mark).toMatchObject({ anchor: originalMark.anchor });
-        expect(mark.atomAssociation).toBeUndefined();
+        // 1.2.7: the charge tool's explicit link is kept through layout.
+        expect(mark.atomAssociation).toBe("explicit");
         expect(mark.x - molecule.x).toBeCloseTo(originalMark.x - original.x);
         expect(mark.y - molecule.y).toBeCloseTo(originalMark.y - original.y);
       }

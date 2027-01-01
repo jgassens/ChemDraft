@@ -5,7 +5,7 @@
 import { readMainWindowSources } from "./testSupport/mainWindowSources";
 import { describe, expect, it, vi } from "vitest";
 import { applyPatch, type ChemDraftDocument, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
-import { phase4Timestamp } from "@chemdraft/document-workflow-core";
+import { applySignOpeningDecisions, phase4Timestamp } from "@chemdraft/document-workflow-core";
 import {
   applyEditorSaveResultWithLabelWarnings,
   EDITOR_SAVE_MARKED_MOLECULE_REFUSAL,
@@ -54,14 +54,19 @@ function withoutFirstAtom(molecule: MoleculeObject) {
   return { atoms, bonds: molecule.bonds.filter((bond) => bond.fromAtomId !== gone!.id && bond.toAtomId !== gone!.id) };
 }
 
-/** Boc-glycine N+ with its charge mark re-stored as a legacy bond-anchored mark on an N bond. */
+/**
+ * Boc-glycine N+ with its charge mark re-stored as a legacy bond-anchored mark on an N bond, read as the app reads the
+ * older file (1.2.7): opening gives it to N, the bond end that stores the charge, recorded explicit.
+ */
 function bondAnchoredCharge() {
   const { document, nitrogen } = electronMarkDropFixture();
   const molecule = dropMolecule(document), mark = dropMark(document);
   const bond = molecule.bonds.find((candidate) => candidate.fromAtomId === nitrogen.id || candidate.toAtomId === nitrogen.id)!;
-  return normalizeCommittedDocument(applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
+  const opened = normalizeCommittedDocument(applySignOpeningDecisions(applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
     anchor: { kind: "bond", objectId: molecule.id, bondId: bond.id }, atomAssociation: undefined
-  } }, { now: phase4Timestamp }));
+  } }, { now: phase4Timestamp })).document);
+  expect(dropMark(opened)).toMatchObject({ anchor: { kind: "atom", atomId: nitrogen.id }, atomAssociation: "explicit" });
+  return opened;
 }
 
 describe("Ketcher saves of a molecule with charge or radical marks", () => {

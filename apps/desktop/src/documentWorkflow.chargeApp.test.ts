@@ -320,7 +320,8 @@ describe("a relabel moves only its own atom's marks, on the page, within the rad
     const molecule = moleculeOf(charged);
     // r0: atom 0's dot at (318, 264), where the + would turn to first (it is 22.8 px from atom 0, 25.0 px from atom 1).
     // r2: atom 2's dot at (335, 296), stored with atom 2 explicitly, where the OMe of atom 1 is drawn.
-    const radicals = { r0: { at: { x: 318, y: 264 }, atom: 0, explicit: false }, r2: { at: { x: 335, y: 296 }, atom: 2, explicit: true } };
+    // Both stored explicit, as the radical tool records a dot since 1.2.7 (r0 once had no record and went to atom 0 by distance).
+    const radicals = { r0: { at: { x: 318, y: 264 }, atom: 0, explicit: true }, r2: { at: { x: 335, y: 296 }, atom: 2, explicit: true } };
     let document = charged;
     for (const id of ids) {
       const { at, atom, explicit } = radicals[id];
@@ -409,7 +410,7 @@ describe("closing a ring re-clears its atoms' marks with one perception of the r
       const out = { x: atom.x + (atom.x - middle.x) / radius * 14, y: atom.y + (atom.y - middle.y) / radius * 14 };
       document = applyPatch(document, { op: "addObject", pageId: document.pages[0].id, object: { id: `m${index}`, type: "electron-mark",
         markKind: "charge", charge: 1, x: out.x - 9, y: out.y - 9, width: 18, height: 18, rotation: 0, style: {},
-        anchor: { kind: "atom", objectId: "molecule", atomId: atom.id } } });
+        anchor: { kind: "atom", objectId: "molecule", atomId: atom.id }, atomAssociation: "explicit" } });
     });
     document = normalizeCommittedDocument(document);
     const chain = moleculeOf(document);

@@ -38,18 +38,22 @@ function withNeutralB(document: ChemDraftDocument): ChemDraftDocument {
 
 /**
  * A file as an older version stored it: neutral Boc-glycine (A) and ethane (B), with B carrying +1
- * from a "+" stored as a loose point (not anchored to B's atom). Opening preserves the mark as
- * stored, so the next commit attributes it by distance again.
+ * from a "+" stored as a loose point (not anchored to B's atom). Before 1.2.7 opening preserved the
+ * mark as stored and every commit attributed it by distance again; since 1.2.7 opening gives it to
+ * B's atom once, recorded explicit.
  */
 function legacyFile(): ChemDraftDocument {
   const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
-  const mark = dropMark(fixture.document);
+  const mark = dropMark(fixture.document), a = dropMolecule(fixture.document);
   const loose = { anchor: { kind: "point" as const, point: STEAL }, atomAssociation: undefined };
-  const besideB = withNeutralB(applyPatch(fixture.document, { op: "updateObject", objectId: mark.id,
-    changes: { ...loose, x: STEAL.x - mark.width / 2, y: STEAL.y - mark.height / 2 } }, { now: phase4Timestamp }));
-  // The charge as it was attributed when the file was saved; the mark itself stays a loose point.
-  const settled = workflow.normalizeCommittedDocument(besideB);
-  const stored = applyPatch(settled, { op: "updateObject", objectId: mark.id, changes: loose }, { now: phase4Timestamp });
+  const besideB = withNeutralB(applyPatches(fixture.document, [{ op: "updateObject", objectId: mark.id,
+    changes: { ...loose, x: STEAL.x - mark.width / 2, y: STEAL.y - mark.height / 2 } }, { op: "updateObject", objectId: a.id,
+    changes: { atoms: a.atoms.map(atom => atom.id === fixture.nitrogen.id ? { ...atom, formalCharge: 0, markCharge: undefined } : atom) } }],
+  { now: phase4Timestamp }));
+  // The charge as it was attributed when the file was saved, on B's atom; the mark itself stays a loose point.
+  const b = besideB.pages[0].objects.find((object): object is MoleculeObject => object.id === B_ID && object.type === "molecule")!;
+  const stored = applyPatch(besideB, { op: "updateObject", objectId: B_ID, changes: {
+    atoms: b.atoms.map((atom, index) => index === 0 ? { ...atom, formalCharge: 1, markCharge: 1 } : atom) } }, { now: phase4Timestamp });
   return workflow.selectDocumentObjects(stored, stored.pages[0].id, []);
 }
 
@@ -146,12 +150,15 @@ describe("MainWindow commit chemistry guard", () => {
     await act(async () => window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })));
   }
 
-  it("refuses a paste whose placement beside a legacy loose + would take B's charge, and shows why", async () => {
+  // Was "refuses a paste whose placement beside a legacy loose + would take B's charge": the commit then re-attributed the
+  // + by distance. Since 1.2.7 opening records it on B once, so no placement can take it: the paste commits, B keeps +1.
+  it("commits a paste whose placement beside a legacy loose + cannot take B's charge", async () => {
     await mount(workflow.createPhase4Document("Paste placement"));
     await openFile(legacyFile());
     const opened = snapshot();
-    // The file's + is still the loose point it stored, and B carries its charge.
-    expect(dropMark(opened).anchor).toEqual({ kind: "point", point: STEAL });
+    // Opening recorded the file's + on B's atom, and B carries its charge.
+    expect(dropMark(opened)).toMatchObject({ anchor: { kind: "atom", objectId: B_ID, atomId: moleculeB(opened).atoms[0]!.id },
+      atomAssociation: "explicit" });
     expect(moleculeB(opened).atoms[0]).toMatchObject({ formalCharge: 1, markCharge: 1 });
     expect(canUndo()).toBe("false");
 
@@ -164,25 +171,28 @@ describe("MainWindow commit chemistry guard", () => {
     // The pointer that puts the pasted copy's hydroxyl oxygen exactly on the +.
     const onMark = { x: payload.bounds.centerX + STEAL.x - hydroxylOxygen.x, y: payload.bounds.centerY + STEAL.y - hydroxylOxygen.y };
 
-    // The case is real: placed there and normalized, B would lose its charge to the copy.
+    // Placed there and normalized, B keeps its charge and the copy takes none.
     const pasted = workflow.pasteSelectionClipboardPayload(opened, payload, { x: payload.bounds.centerX, y: payload.bounds.centerY });
     const openedIds = new Set(opened.pages[0].objects.map(object => object.id));
     const placed = workflow.translateInsertedDocumentObjects(pasted,
       pasted.pages[0].objects.filter(object => !openedIds.has(object.id)).map(object => object.id),
       onMark.x - payload.bounds.centerX, onMark.y - payload.bounds.centerY);
-    expect(moleculeB(workflow.normalizeCommittedDocument(placed)).atoms[0]).toMatchObject({ formalCharge: 0 });
+    const normalizedPlaced = workflow.normalizeCommittedDocument(placed);
+    expect(moleculeB(normalizedPlaced).atoms[0]).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    for (const molecule of molecules(normalizedPlaced)) {
+      if (molecule.id !== B_ID && molecule.type === "molecule") expect(molecule.atoms.every(atom => atom.formalCharge === 0)).toBe(true);
+    }
 
     await pasteAt(payloadText, onMark);
-    expect(status()).toMatch(new RegExp(`^Cannot paste without changing the chemistry of molecule "${B_ID}": its atom ` +
-      `"[^"]+" would have charge 0 and 0 radical marks instead of 1 and 0\\.$`));
-    expect(snapshot()).toEqual(opened);
+    expect(status()).toBe("Pasted ChemDraft selection");
+    expect(molecules(snapshot())).toHaveLength(molecules(opened).length + 1);
     expect(moleculeB(snapshot()).atoms[0]).toMatchObject({ formalCharge: 1, markCharge: 1 });
-    expect(canUndo()).toBe("false");
+    expect(canUndo()).toBe("true");
 
     // Pasted away from the +, the same selection commits and B keeps its charge.
     await pasteAt(payloadText, { x: payload.bounds.centerX, y: payload.bounds.centerY - 150 });
     const after = snapshot();
-    expect(molecules(after)).toHaveLength(molecules(opened).length + 1);
+    expect(molecules(after)).toHaveLength(molecules(opened).length + 2);
     expect(moleculeB(after).atoms[0]).toMatchObject({ formalCharge: 1, markCharge: 1 });
     expect(status()).toBe("Pasted ChemDraft selection");
     expect(canUndo()).toBe("true");

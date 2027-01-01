@@ -334,14 +334,15 @@ describe("constrained 2D cleanup", () => {
   });
 
   describe("partial clean-up of a turned molecule keeps its literal atom-link rule", () => {
-    function turnedWithMark(id: string, anchorFor: (molecule: MoleculeObject) => ElectronMarkObject["anchor"], d: number) {
+    function turnedWithMark(id: string, anchorFor: (molecule: MoleculeObject) => ElectronMarkObject["anchor"], d: number,
+      record: Pick<ElectronMarkObject, "atomAssociation"> = {}) {
       const { document, molecule } = fixture("c1ccccc1CCCO");
       const turned = { ...distorted(molecule, [8, 9]), rotation: 37 };
       const from = turned.atoms[8]!, to = turned.atoms[9]!;
       const length = Math.hypot(to.x - from.x, to.y - from.y);
       const center = { x: to.x + d * (to.x - from.x) / length, y: to.y + d * (to.y - from.y) / length };
       const mark: ElectronMarkObject = { id, type: "electron-mark", markKind: "charge", charge: 1, anchor: anchorFor(turned),
-        x: center.x - 6, y: center.y - 6, width: 12, height: 12, rotation: 0, style: {} };
+        x: center.x - 6, y: center.y - 6, width: 12, height: 12, rotation: 0, style: {}, ...record };
       document.pages[0]!.objects = [turned, mark];
       return { document, turned, mark };
     }
@@ -350,8 +351,8 @@ describe("constrained 2D cleanup", () => {
 
     it("refuses a plain link on a moved atom that the commit keeps on its stored atom at any distance", () => {
       const { document, turned } = turnedWithMark("far",
-        molecule => ({ kind: "atom", objectId: molecule.id, atomId: molecule.atoms[9]!.id }), 60);
-      // rot-pin: stored link wins on turned molecules
+        molecule => ({ kind: "atom", objectId: molecule.id, atomId: molecule.atoms[9]!.id }), 60, { atomAssociation: "explicit" });
+      // rot-pin: stored link wins on turned molecules (since 1.2.7 a link counts when recorded explicit, as the tools record it)
       expect(committedElectronMarkAssignments(document.pages[0]!).anchorByMarkId.get("far"))
         .toEqual({ objectId: turned.id, atomId: turned.atoms[9]!.id });
       const before = structuredClone(document);
@@ -368,12 +369,12 @@ describe("constrained 2D cleanup", () => {
           (candidate.fromAtomId === a && candidate.toAtomId === b) || (candidate.fromAtomId === b && candidate.toAtomId === a))!;
         return { kind: "bond", objectId: molecule.id, bondId: bond.id };
       } }
-    ])("neither refuses nor moves a $kind mark whose raw owner is the moved atom", ({ id, kind, anchorFor }) => {
+    ])("neither refuses nor moves an unrecorded $kind mark beside the moved atom (its distance owner before 1.2.7)", ({ id, kind, anchorFor }) => {
       const { document, turned, mark } = turnedWithMark(id, anchorFor, 10);
       expect(mark.anchor.kind).toBe(kind);
       expect(mark.atomAssociation).toBeUndefined();
-      expect(nativeElectronMarkAssignments(document.pages[0]!).anchorByMarkId.get(id))
-        .toEqual({ objectId: turned.id, atomId: turned.atoms[9]!.id });
+      // Since 1.2.7 an unrecorded sign owns nothing by distance (it waits for opening), so it is no reason to refuse.
+      expect(nativeElectronMarkAssignments(document.pages[0]!).anchorByMarkId.get(id)).toBeUndefined();
       const after = cleanUp(document, turned);
       const cleaned = after.pages[0]!.objects.find(object => object.id === turned.id) as MoleculeObject;
       const moved = cleaned.atoms[9]!;
