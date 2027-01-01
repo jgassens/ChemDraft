@@ -13,7 +13,7 @@ import { inspectBoundedStructure } from "../depiction/structureInspection";
 import { checkPageBudget, prepareDepictionPage } from "../depiction/previewPage";
 import { RESERVED_PLUGIN_OBJECT_IDS, structureFromSmilesForPlugin } from "../pluginChemistry";
 import { assertRepeatUnitIdentity } from "../requestWrites/repeatUnitIdentity";
-import { verifyDesktopRequestWrite } from "../requestWrites/normalizedWrite";
+import { decideRequestWrite, verifyDesktopRequestWrite } from "../requestWrites/normalizedWrite";
 
 type LayoutSpec = PluginRequestArguments<"depiction", "planLayout">["spec"];
 type ReactionSpec = Extract<LayoutSpec, { kind: "reaction" }>;
@@ -84,7 +84,7 @@ async function verifyFigureBatch(binding: RequestDepictionBinding, page: Documen
     kind: "insertion" as const, opIndex: additions.findIndex(object => object.id === objectId), sourceSmiles
   }));
   await preflightRequestPatch(before, { patch: patch.data, reason: "Verify figure plan", warnings: [], requiresUserApproval: true },
-    [...selection, ...previewAdditions], verifyDesktopRequestWrite, binding.signal, { expected });
+    [...selection, ...previewAdditions], verifyDesktopRequestWrite, binding.signal, { expected, decide: decideRequestWrite });
 }
 
 function checkOperationLimit(count: number) {

@@ -2652,6 +2652,7 @@ export type { StatedValence };
 export { readOutsideMolText, readOutsideMolfileGraph, detectOutsideMolfileFormat } from "./outsideReader/api";
 export { readMolfileCtab, assertMolfilePasteCounts, type MolfileCtab } from "./outsideReader/api";
 export { OutsideReaderError } from "./outsideReader/issues";
+export { joinV3000Records } from "./outsideReader/lines";
 export type {
   FrameFacts,
   OutsideCtab,

@@ -143,3 +143,16 @@ it("keeps the panel composer's counter small, muted and right-aligned, apart fro
     "margin: var(--cd-space-2) 0 0; color: var(--cd-text-muted); font-size: var(--plugin-report-text-size); text-align: right;");
   expect(rule(".plugin-canvas-overlay-counter")).toContain("font-size: 12px");
 });
+
+it("keeps the primary button's text readable while hovered, in the plain list layout too", () => {
+  const guard = ':not(:disabled):not([aria-disabled="true"]):hover';
+  const normal = `.plugin-canvas-overlay .plugin-report-action-primary${guard}`;
+  const list = `.plugin-canvas-overlay .plugin-report-actions-list .plugin-report-action-primary${guard}`;
+  expect(rule(normal)).toContain("color: var(--cd-bg-control)");
+  expect(rule(normal)).toContain("background: var(--cd-accent-text)");
+  expect(css).toContain(`${list} {`);
+  expect(rule(list)).toContain("color: var(--cd-text-primary)");
+  expect(rule(list)).toContain("background: var(--cd-bg-hover)");
+  // Same-or-higher specificity than the normal hover rule, so it must come after it.
+  expect(css.indexOf(`${list} {`)).toBeGreaterThan(css.indexOf(`${normal} {`));
+});

@@ -206,6 +206,12 @@ function labelShowsWholeFormalCharge(atom: MoleculeAtom): boolean {
   return letters !== 0 && letters === atom.formalCharge;
 }
 
+/** The part of a charge `share` the atom's label letters already show (rule 4, exception (a)): all of it when the
+ * letters state the whole formal charge, else their charge of the same sign, up to the share. */
+export function signOpeningLabelCoveredCharge(atom: MoleculeAtom, share: number): number {
+  return labelCoveredCharge(atom, share);
+}
+
 function labelCoveredCharge(atom: MoleculeAtom, share: number): number {
   if (share === 0) return 0;
   if (labelShowsWholeFormalCharge(atom)) return share;

@@ -20,6 +20,8 @@ type Decoder = {
 const send = (message: WorkerMessage) => process.send?.(message);
 const moduleAt = (root: string, path: string) => import(pathToFileURL(join(root, ...path.split("/"))).href) as Promise<Record<string, unknown>>;
 const isFunction = (value: unknown): value is (...args: never[]) => unknown => typeof value === "function";
+/** The open path's option (1.2.7 on) to read a file as saved, its signs not yet given owners by the opening rule. */
+const AS_SAVED = Object.freeze({ signOpening: false });
 
 /** What release 1.2.5 does on open: `openNativeDocument`, then the install step MainWindow runs before
  * the document is shown (`normalizeCommittedDocument(admitParsedDocument(document), { preserveElectronMarks: true })`). */
@@ -33,7 +35,9 @@ async function appDecoder(root: string, chemCore: Record<string, unknown>): Prom
   return {
     name: "app: desktop documentWorkflow.openNativeDocument",
     passes: install ? ["desktop documentWorkflow.normalizeCommittedDocument(chem-core admitParsedDocument(document), { preserveElectronMarks: true })"] : [],
-    open: contents => (open as (contents: string | Uint8Array) => OpenResult)(contents),
+    // From 1.2.7 the open path gives every sign its owner itself; it is asked for the file as saved, so the report
+    // counts what the rule does. An older checkout ignores the option.
+    open: contents => (open as (contents: string | Uint8Array, options: object) => OpenResult)(contents, AS_SAVED),
     install: document => install
       ? (normalize as (document: unknown, options: object) => unknown)((admit as (document: unknown) => unknown)(document), { preserveElectronMarks: true })
       : document
@@ -45,7 +49,7 @@ async function cdxDecoder(root: string): Promise<Decoder> {
   const cdx = await moduleAt(root, "packages/cdx-compat/src/index.ts");
   const payload = cdx.openChemDraftPayload, binary = cdx.importCdx;
   if (!isFunction(payload) || !isFunction(binary)) throw new Error("decoder-unavailable");
-  let read: ((contents: string, reader: (contents: string) => OpenResult) => OpenResult) | undefined;
+  let read: ((contents: string, reader: (contents: string) => OpenResult, options: object) => OpenResult) | undefined;
   try {
     const core = await moduleAt(root, "packages/document-workflow-core/src/index.ts");
     if (isFunction(core.readNativeDocumentContents)) read = core.readNativeDocumentContents as typeof read;
@@ -56,8 +60,8 @@ async function cdxDecoder(root: string): Promise<Decoder> {
     name: "fallback: cdx-compat openChemDraftPayload (CDXML) / importCdx (CDX)",
     passes: read ? ["document-workflow-core readNativeDocumentContents"] : [],
     open(contents) {
-      if (typeof contents === "string") return read ? read(contents, openText) : openText(contents);
-      return read ? read("", () => openBytes(contents)) : openBytes(contents);
+      if (typeof contents === "string") return read ? read(contents, openText, AS_SAVED) : openText(contents);
+      return read ? read("", () => openBytes(contents), AS_SAVED) : openBytes(contents);
     },
     install: document => document
   };

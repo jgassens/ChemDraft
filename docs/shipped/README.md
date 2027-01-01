@@ -1,5 +1,26 @@
 # Shipped slices
 
+## Plugin web access (2026-12-31)
+
+Plugins can now use web services, in plugin API 0.1.34. It ships in 1.2.7, which is not released yet.
+A plugin names its services in the manifest (`webAccess`: one to four `https://` origins and up to eight
+page hosts). The first time it sends a request or opens a page, and only while one of its commands runs,
+ChemDraft asks the user once for each service (pages count as the first service's), not once per plugin.
+Plugin Manager then lists each allowance, and Revoke takes it back: running
+requests stop and the saved sign-in is deleted. A sign-in is kept in the computer's password store and is
+never shown to the plugin. Where the store cannot keep it, it lasts only until the app quits.
+A package that asks for network access without naming its services is refused at install. Plugin authors get `context.web` (status, request, poll, cancel, signOut, openPage),
+`context.overlays.readAttachment` for a file the user added to the prompt, and the manifest's `webAccess`.
+
+The code is in `apps/desktop/src/pluginWeb/`, `apps/desktop/src-tauri/src/plugin_web/`,
+`packages/plugin-api` and `packages/plugin-host`. See
+[plugin-web-access.md](../architecture/plugin-web-access.md), the
+[authoring guide](../plugin-architecture/AUTHORING.md) and the
+[manual checklist](../manual-stress-checklist.md).
+
+Automatic tests ran on macOS. Windows and Linux ran only through the pull request's checks. Nothing was
+checked by hand yet.
+
 ## Assistant window (2026-12-25)
 
 PR #828 rebuilds what ChemDraft gives the Assistant plugin (plugin API 0.1.32). It ships in 1.2.6,

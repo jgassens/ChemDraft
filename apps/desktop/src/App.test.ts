@@ -24,6 +24,7 @@ import {
   nativeMoleculeRings
 } from "@chemdraft/layout-engine";
 import { inchRulerUnit } from "@chemdraft/viewport-engine";
+import { applyOwnedSignEdit } from "@chemdraft/document-workflow-core";
 import { isValidToolsetCommandId } from "@chemdraft/toolset-registry";
 import {
   allShellCommands,
@@ -2678,16 +2679,20 @@ describe("ChemDraft desktop shell", () => {
     // prepareDocumentCommit, given the document an edit started from, first carries marks of moved
     // atoms, then clears marks on new bonds for structure edits, before normalizing, unless the
     // commit's policy rebuilt atoms under new ids (a structure-editor save, review fix P1).
-    expect(mainWindowSource.match(/normalizeCommittedDocument\(/g)).toHaveLength(15);
+    // 1.2.7: a commit normalizes from the document it started on (`{ before }`), so prepareDocumentCommit has one call
+    // for an edit with a start and one without (16, was 15), and the part drag passes its start document.
+    expect(mainWindowSource.match(/normalizeCommittedDocument\(/g)).toHaveLength(16);
     expect(mainWindowSource).toContain(
-      "const committed = normalizeCommittedDocument(result.document);\n    if (!commitDocumentHistoryFrom(drag.startDocument, committed, \"Move\", undefined, preserveChemistry(\"move\"))) return;"
+      "const committed = normalizeCommittedDocument(result.document, { before: drag.startDocument });\n    if (!commitDocumentHistoryFrom(drag.startDocument, committed, \"Move\", undefined, preserveChemistry(\"move\"))) return;"
     );
     const prepareDocumentCommitSource = mainWindowSource.slice(
       mainWindowSource.indexOf("const prepareDocumentCommit = useCallback("),
       mainWindowSource.indexOf("const pageFitPendingRef =")
     );
+    // F1 of the 1.2.7 review: a commit that is not an edit of the installed document (an assistant write, a template insert, a
+    // text checkpoint) names that document (`installed`), so an atom's charge moves only by what the commit did to its signs.
     expect(prepareDocumentCommitSource).toMatch(
-      /const normalized = normalizeCommittedDocument\(before \? committedMarksOfEdit\(before, nextDocument, chemistry\) : nextDocument\);\s*const present = assertFinalDocument\?\.\(normalized\) \?\? normalized;/
+      /const normalized = before\s*\? normalizeCommittedDocument\(committedMarksOfEdit\(before, nextDocument, chemistry\), \{ before \}\)\s*: normalizeCommittedDocument\(nextDocument, installed \? \{ before: installed \} : \{\}\);\s*const present = assertFinalDocument\?\.\(normalized\) \?\? normalized;/
     );
     expect(mainWindowSource).toContain(
       "return clearElectronMarksOfNewBondsForCommit(before, carryElectronMarksWithMovedAtoms(before, next, chemistry), chemistry);"
@@ -2719,11 +2724,16 @@ describe("ChemDraft desktop shell", () => {
       mainWindowSource.indexOf("const assistantHistoryPort ="),
       mainWindowSource.indexOf("const assistantTransactions =")
     );
-    expect(assistantHistorySource).toContain("const present = prepareDocumentCommit(document, label, assertFinalDocument);");
-    expect(assistantHistorySource).toContain("const present = labelled(after, label, recheckedGuard(tabId, base, assertFinalDocument));");
-    expect(assistantHistorySource.match(/const present = labelled\(after, label, recheckedGuard\(tabId, base, assertFinalDocument\)\);/g)).toHaveLength(2);
-    expect(assistantHistorySource.match(/const present = labelled\(after, label, recheckedGuard\(tabId, base, guard\)\);/g)).toHaveLength(1);
-    expect(assistantHistorySource).not.toContain("labelled(after, label, assertFinalDocument)");
+    // 1.2.7 (F1 of the sign-ownership review): the history writer normalizes against the tab's installed document,
+    // never without one, so a caption edit cannot move an atom's charge. `labelled` takes the tab id and the
+    // installed document (push and amend leave it to the tab's present; the request commit passes its own).
+    // G8: the final document also carries the verified sign-opening report to the successful write's notice delivery.
+    expect(assistantHistorySource).toContain("prepareDocumentCommit(document, label, assertFinalDocument, undefined, undefined, installed ?? readHistory(tabId)?.present)");
+    expect(assistantHistorySource).toContain("signOpeningNoticesOf(document)");
+    expect(assistantHistorySource).toContain("const present = labelled(tabId, undefined, after, label, recheckedGuard(tabId, base, assertFinalDocument));");
+    expect(assistantHistorySource.match(/const present = labelled\(tabId, undefined, after, label, recheckedGuard\(tabId, base, assertFinalDocument\)\);/g)).toHaveLength(2);
+    expect(assistantHistorySource.match(/const present = labelled\(tabId, history\.present, after, label, recheckedGuard\(tabId, base, guard\)\);/g)).toHaveLength(1);
+    expect(assistantHistorySource).not.toContain("labelled(tabId, undefined, after, label, assertFinalDocument)");
     expect(mainWindowSource).not.toContain("reconcileNativeChargeMarks(");
     // A cancelled label edit, or one that ends on its starting text, puts back the record it
     // started with, not the drawing's side: at the keystroke that brings it back, at the close,
@@ -2732,8 +2742,8 @@ describe("ChemDraft desktop shell", () => {
     expect(mainWindowSource).toContain("labelBondSide: state.initialLabelBondSide");
     expect(mainWindowSource).toContain("applyNativeAtomLabelDraft(current,");
     expect(mainWindowSource).toContain("finishNativeAtomLabelEdit(baseline,");
-    expect(mainWindowSource).toContain("const clean = stripped === current ? current : normalizeCommittedDocument(stripped);");
-    expect(mainWindowSource).toContain("normalizeCommittedDocument(finishedAtomLabelDraft(current, edit).document)");
+    expect(mainWindowSource).toContain("const clean = stripped === current ? current : normalizeCommittedDocument(stripped, { before: current });");
+    expect(mainWindowSource).toContain("normalizeCommittedDocument(finishedAtomLabelDraft(current, edit).document, { before: current })");
     const sessionFlushSource = mainWindowSource.slice(
       mainWindowSource.indexOf("const writeDocumentSessionNow ="),
       mainWindowSource.indexOf("const lockCommittedQuit =")
@@ -5616,7 +5626,9 @@ describe("ChemDraft desktop shell", () => {
     expect(markup).toContain('data-invalid-atom-id="atom_n"');
   });
 
-  it("renders movable charge marks as valence-resolution objects only while close to the atom", () => {
+  // Was "...only while close to the atom": 1.2.7 owns nothing by distance, so the + resolves N's valence only while it is
+  // N's own (an explicit atom link); the same + loose beside N belongs to no atom, near or far.
+  it("renders a charge mark as a valence-resolution object only while it is its atom's own", () => {
     const neutralNitrogenMolecule = {
       id: "mol_charge_resolution",
       type: "molecule",
@@ -5680,7 +5692,22 @@ describe("ChemDraft desktop shell", () => {
       { op: "addObject", pageId: "page_001", object: chargeMark },
       { now: "2026-05-29T00:00:00.000Z" }
     );
+    // Recording the + on N is a sign edit (`applyOwnedSignEdit`), as a drop onto N commits it: N's +1 is written with it,
+    // where commit normalization counted the sign before the 1.2.7 redesign.
+    const ownCharge = applyOwnedSignEdit(withCharge, applyPatch(
+      withCharge,
+      { op: "updateObject", objectId: "charge_001", changes: {
+        anchor: { kind: "atom", objectId: "mol_charge_resolution", atomId: "atom_n" }, atomAssociation: "explicit" } },
+      { now: "2026-05-29T00:00:00.000Z" }
+    ));
     const resolvedMarkup = renderToStaticMarkup(
+      createElement(MainWindow, {
+        initialDocument: ownCharge,
+        initialPaletteMode: "hidden",
+        nativePalette: true
+      })
+    );
+    const looseMarkup = renderToStaticMarkup(
       createElement(MainWindow, {
         initialDocument: withCharge,
         initialPaletteMode: "hidden",
@@ -5704,8 +5731,10 @@ describe("ChemDraft desktop shell", () => {
     expect(resolvedMarkup).toContain('data-charge="1"');
     expect(resolvedMarkup).toContain('data-resolved-charge-atom-ids="atom_n"');
     expect(resolvedMarkup).not.toContain("native-atom-invalid-marker");
-    expect(unresolvedMarkup).not.toContain('data-resolved-charge-atom-ids="atom_n"');
-    expect(unresolvedMarkup).toContain('data-invalid-atom-id="atom_n"');
+    for (const markup of [looseMarkup, unresolvedMarkup]) {
+      expect(markup).not.toContain('data-resolved-charge-atom-ids="atom_n"');
+      expect(markup).toContain('data-invalid-atom-id="atom_n"');
+    }
   });
 
   it("labels multi-magnitude charge marks with their real charge for assistive tech", () => {

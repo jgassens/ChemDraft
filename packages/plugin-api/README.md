@@ -4,6 +4,12 @@ Defines public plugin API types, Zod-backed manifest schemas, permission names, 
 
 This package must not contain app-specific implementation code or direct document mutation logic.
 
+API 0.1.34 adds web access: `webAccess` in the manifest (with `network.fetch`, for a plugin declaring `^0.1.34`),
+`context.web` (`PluginWebAPI`) and `overlays.readAttachment`. A plugin names a service by id, the user is asked before
+the first use, and the plugin never sees an address or a saved sign-in. Check `context.web` first, including in a
+worker; plugins declaring 0.1.33 or older have neither it nor `readAttachment`. See
+[Web access](../../docs/plugin-architecture/AUTHORING.md#web-access-0134).
+
 API 0.1.26 defines request-bound document access, tool sessions, chemistry and depiction methods,
 and active-document notifications. See the [authoring guide](../../docs/plugin-architecture/AUTHORING.md#request-bound-plugin-tools)
 for the contracts, permissions, and transport limits.

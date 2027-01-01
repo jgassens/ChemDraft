@@ -28,7 +28,7 @@ import { ensureRdkit, resetRdkitForTesting } from "../../rdkit-adapter/src/confo
 import { resetIsoSpecForTesting } from "../../isospec-adapter/src/index";
 import type { CliIo } from "../../chemdraft-cli/src/output";
 import { exportDocumentToCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
-import { committedElectronMarkAssignments, nativeElectronMarkAssignments } from "@chemdraft/document-workflow-core";
+import { applySignOpeningDecisions, committedElectronMarkAssignments, nativeElectronMarkAssignments, signOpeningReportWarnings } from "@chemdraft/document-workflow-core";
 import { runRenderDocumentCommand } from "../../chemdraft-cli/src/commands/renderDocument";
 import { canonicalSmiles } from "../../chemdraft-cli/src/document";
 import { loadAgentDocument } from "../../chemdraft-cli/src/documentInput";
@@ -439,7 +439,10 @@ describe("ChemDraft MCP server", () => {
     if (!loss && molecule.atoms.every((atom) => (atom.markRadicals ?? 0) <= 2)) {
       expect(result.isError).not.toBe(true);
       const payload = jsonPayload(result.content) as { warnings: string[]; molecules: { canonicalSmiles: string }[] };
-      expect(payload.warnings).toEqual([]);
+      // Was []. 1.2.7: reading the document applies the opening rule, which draws the dots this hand-built document's saved
+      // radicals had none of, and render_document reports each opening line as a warning, as the CLI does.
+      const opened = applySignOpeningDecisions(document);
+      expect(payload.warnings).toEqual(signOpeningReportWarnings(opened.document, opened.lines).map((warning) => warning.message));
       expect(await readAtomStates(payload.molecules[0]!.canonicalSmiles, true)).toEqual(states);
     } else {
       expect(result.isError).toBe(true);
@@ -1237,7 +1240,7 @@ describe("desktop, CLI and MCP agree on electron-mark owners", () => {
       return result.value.anchorByMarkId;
     });
     expect(maps[0]).toStrictEqual(new Map(electronMarkSurfaceCommittedOwners));
-    // The raw pass on the same page argument still gives `m` to oxygen: the commit rule floats it.
+    // The raw pass on the same page argument agrees (since 1.2.7 neither gives the bond-anchored `m` to oxygen).
     expect(nativeElectronMarkAssignments(spy.mock.calls[0]![0]).anchorByMarkId.get("m"))
       .toStrictEqual(electronMarkSurfaceRawOwners.get("m"));
     const exports = vi.mocked(exportDocumentToCdxml).mock.calls;

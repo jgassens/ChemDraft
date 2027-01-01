@@ -65,8 +65,11 @@ const workBounds = {
 };
 /** What a batch may add on top of the ratio, in ms. */
 const floorMs = 0.25;
-/** Independent comparisons per workload; each is judged on the median of them. */
-const runs = 7;
+/** Timing settings per workload. Only renderPage's time is asserted, so it alone is compared `runs` = 7 times
+ * and judged on the median; the report-only workloads are timed once, briefly (fewer rounds and warm-up
+ * batches), because nothing depends on their ratio and the Windows runner is near this test's time limit. */
+const reportOnlyTiming = { runs: 1, rounds: 5, warm: 5 };
+const assertedTiming = { runs: 7, rounds: 15, warm: 20 };
 
 function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -159,18 +162,18 @@ describe("label planning cost with charge signs kept clear, and render cost with
     const relocation: FeatureSwitch = setAtomLabelSignRelocationForTesting;
     const ovalClipping: FeatureSwitch = setAtomLabelOvalClippingForTesting;
     const workloads = {
-      wholeMolecule: { toggle: relocation, batch: 40, signs: signs.length, work: () => { planMoleculeAtomLabels(molecule, resolution); } },
-      searchSubsets: { toggle: relocation, batch: 20, signs: subsets.reduce((sum, subset) => sum + signsIn(subset), 0),
+      wholeMolecule: { toggle: relocation, batch: 40, ...reportOnlyTiming, signs: signs.length, work: () => { planMoleculeAtomLabels(molecule, resolution); } },
+      searchSubsets: { toggle: relocation, batch: 20, ...reportOnlyTiming, signs: subsets.reduce((sum, subset) => sum + signsIn(subset), 0),
         work: () => { for (const subset of subsets) planMoleculeAtomLabels(molecule, resolution, subset); } },
       // One search pass: every label once, then each trial's subset (`cleanupComponentLabelBoxes`).
-      searchLabelBoxes: { toggle: relocation, batch: 10, signs: signs.length + subsets.reduce((sum, subset) => sum + signsIn(subset), 0), work: () => {
+      searchLabelBoxes: { toggle: relocation, batch: 10, ...reportOnlyTiming, signs: signs.length + subsets.reduce((sum, subset) => sum + signsIn(subset), 0), work: () => {
         moleculeLayoutLabelBoxes(molecule, { resolution, atomIds: everyAtom });
         for (const subset of subsets) moleculeLayoutLabelBoxes(molecule, { resolution, atomIds: subset });
       } },
       // The whole page plan: every label planned, and every bond to a label clipped against its ink, the
       // round glyphs (O, C, S) as ovals or, off, at their boxes. A fresh copy of the molecule each time, as
       // after an edit, since the render keeps a molecule's plan for as long as the object is unchanged.
-      renderPage: { toggle: ovalClipping, batch: 4, signs: signs.length, work: () => { planPageSvgRender({ ...page, objects: [{ ...molecule }] }); } }
+      renderPage: { toggle: ovalClipping, batch: 4, ...assertedTiming, signs: signs.length, work: () => { planPageSvgRender({ ...page, objects: [{ ...molecule }] }); } }
     };
 
     // The work, counted. A fresh copy of the molecule's bonds reads every sign's bonds anew, as after an edit; after
@@ -192,14 +195,15 @@ describe("label planning cost with charge signs kept clear, and render cost with
     }
     const work = Object.fromEntries(counted) as Record<keyof typeof workloads, { off: PlanningWork; on: PlanningWork }>;
 
-    // Other test files running alongside can starve one batch or a run of them, so each workload is compared
-    // `runs` times and judged on the median ratio: one starved run can neither fail it nor pass it.
+    // Other test files running alongside can starve one batch or a run of them, so renderPage (the asserted
+    // workload) is compared 7 times and judged on the median ratio: one starved run can neither fail it nor pass
+    // it. The other three are only reported, so each is timed once, briefly; a one-item median is that item.
     const results: Record<string, { off: number; on: number; ratio: number }[]> = {};
-    for (const [name, { toggle, batch, work: run }] of Object.entries(workloads)) {
+    for (const [name, { toggle, batch, work: run, ...timing }] of Object.entries(workloads)) {
       results[name] = [];
-      for (let index = 0; index < runs; index++) {
+      for (let index = 0; index < timing.runs; index++) {
         await yieldToEventLoop();
-        results[name].push(compare(toggle, run, batch, index === 0 ? 20 : 2));
+        results[name].push(compare(toggle, run, batch, index === 0 ? timing.warm : 2, timing.rounds));
       }
     }
     const medians = Object.fromEntries(Object.entries(results).map(([name, list]) =>

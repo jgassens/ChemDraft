@@ -26,6 +26,7 @@ Key architecture notes:
 - `plugin-overlay-window.md` — A plugin's open canvas overlay as its own native window: Rust, the page, the messages, files, and drawings kept clear of it.
 - `plugin-package-reading.md` — Reading a picked plugin ZIP and its checksum natively; threat model.
 - `plugin-runtime.md` — Plugin host, panels, and worker lifecycle.
+- [plugin-web-access.md](plugin-web-access.md) — Plugin requests to the web services a manifest names (API 0.1.34): manifest rules, facade, native side and the desktop's permission question.
 - `toolbar-command-map.md` — Custom toolbar asset-to-command mapping.
 - `toolbars-and-toolsets.md`
 - `ux-surfaces.md` — Metadata-only UX surface scaffold.

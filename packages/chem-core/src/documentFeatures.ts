@@ -5,7 +5,7 @@ import { compareNativeVersions, isNativeRecord, nativeExtensionTarget, NativeDoc
 
 export const NativeDocumentBaselineAppVersion = "1.1.1";
 export const NativeDocumentFormatVersion = "1.2.0";
-export const NativeDocumentReaderVersion = "1.2.6";
+export const NativeDocumentReaderVersion = "1.2.7";
 /**
  * The forward-read gate: a file whose minAppVersion is above this gets the forward reader
  * (declared display-only fields preserved, future enum values degraded). It stays at the 1.2.4
@@ -214,8 +214,54 @@ export function nativeSchemaInventory(schema: z.ZodTypeAny): Set<string> {
   return tokens;
 }
 
+/**
+ * Whether the drawing's charges and unpaired electrons rest on the 1.2.7 sign rule, which no field of the file shows: an atom
+ * whose saved share (`markCharge`, `markRadicals`) is not what its explicit signs count (a share its label's letters show, an
+ * excess of signs over it, an unflagged share with no sign). The 1.2.6 reader rebuilds every atom's share from its signs on
+ * the next edit, so it would silently change such an atom's charge or radicals (NH3+ read as neutral, two + on a +1 atom as
+ * +2). Its minimum is 1.2.7, so an older reader warns instead. Read from the file's own fields: an atom counts a sign only
+ * when the sign is `explicit` with an atom anchor naming it, a charge sign for its integer charge up to 9, a radical dot or a
+ * radical-bearing charge sign for one electron. Positive and negative signs are compared apart: a + and a - on one atom are
+ * two signs, never a net charge of zero.
+ */
+export function signSemanticsRelyOnReader127(document: ChemDraftDocument): boolean {
+  for (const page of document.pages) {
+    let owned: Map<string, { positive: number; negative: number; radicals: number }> | undefined;
+    for (const object of page.objects) {
+      if (object.type === "electron-mark" && object.markKind === "lone-pair" &&
+        object.atomAssociation === undefined && object.anchor.kind !== "point") return true;
+      if (object.type !== "electron-mark" || object.atomAssociation !== "explicit" || object.anchor.kind !== "atom" ||
+        object.anchor.objectId === undefined || object.anchor.atomId === undefined) continue;
+      const charge = object.markKind === "charge" && Number.isInteger(object.charge) && object.charge !== 0 && Math.abs(object.charge!) <= 9
+        ? object.charge! : 0;
+      const radicals = object.markKind === "radical-dot" || (object.markKind === "charge" && object.radical === true) ? 1 : 0;
+      if (charge === 0 && radicals === 0) continue;
+      const key = JSON.stringify([object.anchor.objectId, object.anchor.atomId]);
+      owned ??= new Map();
+      const sum = owned.get(key) ?? { positive: 0, negative: 0, radicals: 0 };
+      sum.positive += Math.max(charge, 0);
+      sum.negative += Math.max(-charge, 0);
+      sum.radicals += radicals;
+      owned.set(key, sum);
+    }
+    for (const object of page.objects) {
+      if (object.type !== "molecule") continue;
+      for (const atom of object.atoms) {
+        const counted = owned?.get(JSON.stringify([object.id, atom.id])) ?? { positive: 0, negative: 0, radicals: 0 };
+        const share = atom.markCharge ?? 0;
+        if (Math.max(share, 0) !== counted.positive || Math.max(-share, 0) !== counted.negative ||
+          (atom.markRadicals ?? 0) !== counted.radicals) return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function minimumAppVersionForDocument(document: ChemDraftDocument): string {
   let minimum = minimumVersionForRegisteredFeatures(document, NativeDocumentFeatureVersions);
+  if (compareNativeVersions(NativeDocumentReaderVersion, minimum) > 0 && signSemanticsRelyOnReader127(document)) {
+    minimum = NativeDocumentReaderVersion;
+  }
   const extensions = document.compatibility.nativeExtensions;
   if (extensions?.length) {
     const compatibility = { ...document.compatibility };

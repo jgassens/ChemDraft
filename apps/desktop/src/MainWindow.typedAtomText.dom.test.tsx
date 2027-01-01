@@ -304,16 +304,21 @@ describe.each(["macos", "windows"] as const)("typed element symbols become atoms
     }
   );
 
-  it("keeps Na+ as text and shows the refusal when an older floating plus would attach to it", async () => {
+  // Was "keeps Na+ as text and shows the refusal when an older floating plus would attach to it": the refusal answered a
+  // proximity capture that is gone since 1.2.7. Opening records the older + unresolved (no atom in reach), so it can never
+  // attach: the typed Na+ becomes one Na+ atom, and the + stays where it was, no atom's.
+  it("turns Na+ into an atom beside an older floating plus, which cannot attach to it", async () => {
     await mount(documentWithOlderFloatingPlus());
     const marksBefore = objects().filter(object => object.type === "electron-mark");
     expect(marksBefore).toHaveLength(1);
+    expect(marksBefore[0]).toMatchObject({ atomAssociation: "unresolved", anchor: { kind: "point" } });
     await typeOnEmptyCanvas("Na+");
-    expect(molecules()).toHaveLength(0);
-    expect(texts()).toEqual([expect.objectContaining({ text: "Na+" })]);
+    expect(molecules()).toHaveLength(1);
+    expect(molecules()[0]!.atoms).toEqual([expect.objectContaining({ element: "Na", formalCharge: 1 })]);
+    expect(molecules()[0]!.atoms[0]!.markCharge ?? 0).toBe(0);
+    expect(texts()).toEqual([]);
     expect(objects().filter(object => object.type === "electron-mark")).toEqual(marksBefore);
-    expect(container.querySelector('[role="status"]')?.textContent)
-      .toBe('Text kept: The nearby + charge mark would attach to this ion; move or remove it first.');
+    expect(container.querySelector('[role="status"]')?.textContent).not.toMatch(/Text kept/);
   });
 
   it("draws a bond from the typed zinc atom to a ligand nitrogen and back from the nitrogen", async () => {

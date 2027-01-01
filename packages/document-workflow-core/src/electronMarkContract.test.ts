@@ -139,48 +139,44 @@ describe("portable electron-mark fixture", () => {
 });
 
 describe("raw anchor and contribution contract", () => {
-  it.each(angles)("keeps raw-coordinate cases fixed at %s°", angle => {
+  // Was: "keeps raw-coordinate cases fixed" with nearest-atom and in-radius owners — the 1.2.7 sign rule counts only an
+  // explicit atom record, so every other case now has no owner at every angle.
+  it.each(angles)("gives an owner only to the explicit live link at %s°", angle => {
     const { A, B } = rawHost(angle);
-    // A stored frame rotation pins every atom-linked mark to its stored link (the stored link wins).
-    // Used to pin non-explicit charge re-matching on turned molecules (rot-pin 2026-12-11).
-    const turned = angle !== 0;
     const cases: { id: string; mark: ElectronMarkObject; owner: typeof o | typeof c | undefined }[] = [
       { id: "explicit-point", mark: mark("explicit-point", { x: 240, y: 200 }, { atomAssociation: "explicit" }), owner: undefined },
       { id: "explicit-live-o", mark: mark("explicit-live-o", { x: 160, y: 200 }, {
         anchor: { kind: "atom", objectId: "A", atomId: "o" }, atomAssociation: "explicit" }), owner: o },
       { id: "plain-o-near-o", mark: mark("plain-o-near-o", { x: 230, y: 201 }, {
-        anchor: { kind: "atom", objectId: "A", atomId: "o" } }), owner: o },
+        anchor: { kind: "atom", objectId: "A", atomId: "o" } }), owner: undefined },
       { id: "plain-o-at-c", mark: mark("plain-o-at-c", { x: 160, y: 200 }, {
-        anchor: { kind: "atom", objectId: "A", atomId: "o" } }), owner: turned ? o : c },
-      { id: "plain-point-at-c", mark: mark("plain-point-at-c", { x: 160, y: 200 }), owner: c },
+        anchor: { kind: "atom", objectId: "A", atomId: "o" } }), owner: undefined },
+      { id: "plain-point-at-c", mark: mark("plain-point-at-c", { x: 160, y: 200 }), owner: undefined },
       { id: "far", mark: mark("far", { x: 600, y: 500 }, {
-        anchor: { kind: "atom", objectId: "A", atomId: "o" } }), owner: turned ? o : undefined },
+        anchor: { kind: "atom", objectId: "A", atomId: "o" } }), owner: undefined },
       { id: "dangling", mark: mark("dangling", { x: 160, y: 200 }, {
-        anchor: { kind: "atom", objectId: "A", atomId: "missing" }, atomAssociation: "explicit" }), owner: c },
+        anchor: { kind: "atom", objectId: "A", atomId: "missing" }, atomAssociation: "explicit" }), owner: undefined },
       { id: "unresolved", mark: mark("unresolved", { x: 160, y: 200 }, {
         atomAssociation: "unresolved" }), owner: undefined }
     ];
-    const result = nativeElectronMarkAssignments(pageOf([A, B, ...cases.map(item => item.mark)]));
-    expect(result.anchorByMarkId).toStrictEqual(new Map(cases.map(item => [item.id, item.owner] as const)));
-    for (const item of cases) {
-      expect(result.anchorByMarkId.has(item.id), item.id).toBe(true);
-      expect(result.anchorByMarkId.get(item.id), item.id).toEqual(item.owner);
+    for (const result of [nativeElectronMarkAssignments(pageOf([A, B, ...cases.map(item => item.mark)])),
+      committedElectronMarkAssignments(pageOf([A, B, ...cases.map(item => item.mark)]))]) {
+      expect(result.anchorByMarkId).toStrictEqual(new Map(cases.map(item => [item.id, item.owner] as const)));
+      expect(result.assignedChargeByAtomKey).toStrictEqual(new Map([[oKey, -1]]));
+      expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[oKey, 0]]));
     }
-    // Unturned: O holds explicit-live-o and plain-o-near-o; C holds plain-o-at-c, plain-point-at-c and dangling.
-    // Turned: plain-o-at-c and far stay on their stored link O, so O holds four and C two.
-    // The opening-unresolved mark adds no contribution in either case.
-    expect(result.assignedChargeByAtomKey).toStrictEqual(new Map(turned ? [[oKey, -4], [cKey, -2]] : [[oKey, -2], [cKey, -3]]));
-    expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[oKey, 0], [cKey, 0]]));
   });
 
-  it("keeps an in-range first-atom link on a separate 22 px carbon bond", () => {
+  // Was: "keeps an in-range first-atom link" — a link with no recorded association is not an owner.
+  it("gives a non-explicit first-atom link on a 22 px carbon bond no owner, and the explicit one its atom", () => {
     const A = molecule("A", [
       { id: "c", element: "C", x: 160, y: 200, formalCharge: 0 },
       { id: "c2", element: "C", x: 182, y: 200, formalCharge: 0 }
     ], [{ id: "cc", fromAtomId: "c", toAtomId: "c2", order: "single" }]);
     const m = mark("m", { x: 178, y: 200 }, { anchor: { kind: "atom", objectId: "A", atomId: "c" } });
     expect(distance(center(m), A.atoms[1]!)).toBeLessThan(distance(center(m), A.atoms[0]!));
-    const result = nativeElectronMarkAssignments(pageOf([A, m]));
+    expect(nativeElectronMarkAssignments(pageOf([A, m])).anchorByMarkId).toStrictEqual(new Map([["m", undefined]]));
+    const result = nativeElectronMarkAssignments(pageOf([A, { ...m, atomAssociation: "explicit" }]));
     expect(result.anchorByMarkId).toStrictEqual(new Map([["m", c]]));
     expect(result.assignedChargeByAtomKey).toStrictEqual(new Map([[cKey, -1]]));
     expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[cKey, 0]]));
@@ -252,20 +248,19 @@ describe("raw anchor and contribution contract", () => {
     expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[oKey, 0]]));
   });
 
-  it.each([22, 40])("includes the exact style-derived boundary for bond length %s", bondLengthPx => {
+  // Was: "includes the exact style-derived boundary" — the radius no longer gives an owner on either side of it.
+  it.each([22, 40])("gives a loose mark no owner on either side of the style radius for bond length %s", bondLengthPx => {
     const radius = bondLengthPx * 1.15;
     const makePage = (offset: number) => pageOf([
       molecule("A", [{ id: "c", element: "C", x: 0, y: 0, formalCharge: 0 }], [], 0, bondLengthPx),
       mark("m", { x: offset, y: 0 })
     ]);
-    const inside = nativeElectronMarkAssignments(makePage(radius));
-    expect(inside.anchorByMarkId).toStrictEqual(new Map([["m", c]]));
-    expect(inside.assignedChargeByAtomKey).toStrictEqual(new Map([[cKey, -1]]));
-    expect(inside.assignedRadicalsByAtomKey).toStrictEqual(new Map([[cKey, 0]]));
-    const outside = nativeElectronMarkAssignments(makePage(radius + 0.01));
-    expect(outside.anchorByMarkId).toStrictEqual(new Map([["m", undefined]]));
-    expect(outside.assignedChargeByAtomKey).toStrictEqual(new Map());
-    expect(outside.assignedRadicalsByAtomKey).toStrictEqual(new Map());
+    for (const offset of [radius, radius + 0.01]) {
+      const result = nativeElectronMarkAssignments(makePage(offset));
+      expect(result.anchorByMarkId).toStrictEqual(new Map([["m", undefined]]));
+      expect(result.assignedChargeByAtomKey).toStrictEqual(new Map());
+      expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map());
+    }
   });
 
   it.each([false, true])("sums synthetic mixed marks independently of valence (positive radical %s)", radicalOnPositive => {
@@ -313,18 +308,21 @@ describe("four-angle raw truth table and measurements", () => {
   for (const angle of angles) {
     describe(`${angle}°`, () => {
       for (const item of casesByAngle.get(angle)!) {
+        // Was: the raw and committed legacy owners by distance and turned-molecule proof — every legacy bond or object
+        // anchor now has no owner and adds nothing, at every angle (1.2.7 sign rule).
+        const none: NativeElectronMarkAssignments = {
+          anchorByMarkId: new Map([["m", undefined]]), assignedChargeByAtomKey: new Map(), assignedRadicalsByAtomKey: new Map()
+        };
         it(`${item.id}: raw map and both totals`, () => {
           const page = item.page;
           const before = structuredClone(page);
-          expectAssignments(nativeElectronMarkAssignments(page), item.expectedRaw);
+          expectAssignments(nativeElectronMarkAssignments(page), none);
           expect(page).toEqual(before);
-          expect(item.expectedRaw.assignedChargeByAtomKey.has(cKey)).toBe(false);
-          expect(item.expectedRaw.assignedRadicalsByAtomKey.has(cKey)).toBe(false);
         });
         it(`${item.id}: committed map and both totals`, () => {
           const page = item.page;
           const before = structuredClone(page);
-          expectAssignments(committedElectronMarkAssignments(page), item.expectedCommitted);
+          expectAssignments(committedElectronMarkAssignments(page), none);
           expect(page).toEqual(before);
         });
       }

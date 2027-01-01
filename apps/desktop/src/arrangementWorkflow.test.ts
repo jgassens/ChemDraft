@@ -7,7 +7,8 @@ import { nativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
 import { arrangeSelectedDocumentObjects, createNativeSingleBondMolecule, createPhase4Document,
   groupSelectedDocumentObjects, selectedArrangementObjectIds, selectDocumentObjects, setDocumentCustomPageSize,
   adjustArrangementSpacing, arrangementSpacingRange, arrangementSpacingPreviewBounds,
-  normalizeCommittedDocument, reconcileNativeChargeMarks, moveDocumentObjects, alignSelectedDocumentObjects, phase4Timestamp } from "./documentWorkflow";
+  normalizeCommittedDocument, applyOwnedSignEdit, moveDocumentObjects, alignSelectedDocumentObjects, phase4Timestamp } from "./documentWorkflow";
+import { dropElectronMark } from "./electronMarkDrop";
 import { arrangementCommandId, arrangementLayoutForCommand, arrangementGridAlignmentForCommand, arrangementIconName, createLayerActions } from "./commands";
 
 function selectedCompounds(count = 6): ChemDraftDocument {
@@ -42,13 +43,17 @@ function stickyChargeFixture(): ChemDraftDocument {
   molecule.atoms[0].element = "O";
   const second = { ...createNativeSingleBondMolecule(document, { x: 500, y: 500 }), id: "second" };
   const [oxygen, carbon] = molecule.atoms;
-  // Still attached to O, but visibly nearer C: re-inferring an anchor would change chemistry.
+  // Still attached to O, but visibly nearer C: re-inferring an anchor would change chemistry. Recorded explicit on O,
+  // as the charge tool records it (1.2.7: only an explicit atom link counts).
   const x = oxygen.x + (carbon.x - oxygen.x) * 0.65, y = oxygen.y + (carbon.y - oxygen.y) * 0.65;
   const charge: ElectronMarkObject = { id: "sticky-charge", type: "electron-mark", markKind: "charge", charge: -1,
     x: x - 5, y: y - 5, width: 10, height: 10, rotation: 0, style: {},
-    anchor: { kind: "atom", objectId: molecule.id, atomId: oxygen.id } };
-  document = applyPatches(document, [molecule, second, charge].map(object => ({ op: "addObject" as const, pageId: document.pages[0].id, object })));
-  document = normalizeCommittedDocument(reconcileNativeChargeMarks(document));
+    anchor: { kind: "atom", objectId: molecule.id, atomId: oxygen.id }, atomAssociation: "explicit" };
+  document = applyPatches(document, [molecule, second].map(object => ({ op: "addObject" as const, pageId: document.pages[0].id, object })));
+  // The sign is placed as the charge tool places it, a sign edit (`applyOwnedSignEdit`): commit normalization no longer
+  // counts signs into an atom.
+  const signed = applyPatches(document, [{ op: "addObject" as const, pageId: document.pages[0].id, object: charge }]);
+  document = normalizeCommittedDocument(applyOwnedSignEdit(document, signed));
   return selectDocumentObjects(document, document.pages[0].id, [molecule.id, second.id]);
 }
 
@@ -78,7 +83,8 @@ describe("arranging document selections", () => {
     expect(reopened.pages[0].objects).toEqual(after.pages[0].objects);
     expect(after.selection).toEqual(before.selection);
   });
-  // Alignment carries the unselected mark with its molecule; group dragging retains its existing policy.
+  // Alignment carries the unselected mark with its molecule. Group dragging once turned the carried mark into a point the
+  // commit gave to the nearer C by distance; since 1.2.7 the mark keeps its explicit link to O, so both keep O's -1.
   it.each(["group drag", "alignment"] as const)("keeps the translation and association policy for %s", operation => {
     const before = stickyChargeFixture();
     const expected = applyPatches(before, before.pages[0].objects.flatMap<DocumentPatch>(object => {
@@ -90,8 +96,7 @@ describe("arranging document selections", () => {
         x, y, atoms: object.atoms.map(atom => ({ ...atom, x: atom.x + dx, y: atom.y + dy }))
       } }];
       if (object.type === "electron-mark") return [{ op: "updateObject", objectId: object.id, changes: {
-        x, y, anchor: operation === "alignment" ? object.anchor :
-          { ...object.anchor, kind: "point", point: { x: x + object.width / 2, y: y + object.height / 2 } }
+        x, y, anchor: object.anchor
       } }];
       return [];
     }), { now: phase4Timestamp });
@@ -103,9 +108,9 @@ describe("arranging document selections", () => {
     const after = normalizeCommittedDocument(moved);
     expect(after).toEqual(normalizeCommittedDocument(expected));
     const molecule = after.pages[0].objects.find(object => object.id === "charged")! as MoleculeObject;
-    expect(molecule.atoms.map(atom => atom.formalCharge ?? 0)).toEqual(operation === "alignment" ? [-1, 0] : [0, -1]);
+    expect(molecule.atoms.map(atom => atom.formalCharge ?? 0)).toEqual([-1, 0]);
     expect(after.pages[0].objects.find(object => object.id === "sticky-charge"))
-      .toMatchObject({ anchor: { kind: "atom", objectId: molecule.id, atomId: molecule.atoms[operation === "alignment" ? 0 : 1].id } });
+      .toMatchObject({ anchor: { kind: "atom", objectId: molecule.id, atomId: molecule.atoms[0].id }, atomAssociation: "explicit" });
   });
   it.each([...ArrangementLayouts, "spacing"] as const)("carries a selected mark with a stale atomId exactly once through %s", operation => {
     let before = stickyChargeFixture();
@@ -124,9 +129,17 @@ describe("arranging document selections", () => {
     expect(mark.x - oldMark.x).toBeCloseTo(dx);expect(mark.y - oldMark.y).toBeCloseTo(dy);
     expect(result.document.selection).toEqual(before.selection);
   });
+  // A low-level move of the mark alone no longer re-decides its atom by distance (1.2.7: it keeps its explicit link);
+  // dragging it onto C by hand (`dropElectronMark`, the canvas drag) is what moves it there.
   it("still lets an independently moved charge mark attach to a different atom", () => {
     const before = stickyChargeFixture();
-    const after = normalizeCommittedDocument(moveDocumentObjects(before, ["sticky-charge"], 1, 0));
+    const kept = normalizeCommittedDocument(moveDocumentObjects(before, ["sticky-charge"], 1, 0));
+    expect((kept.pages[0].objects.find(object => object.id === "charged") as MoleculeObject).atoms.map(atom => atom.formalCharge ?? 0))
+      .toEqual([-1, 0]);
+    const sticky = before.pages[0].objects.find(object => object.id === "sticky-charge")! as ElectronMarkObject;
+    const carbon = (before.pages[0].objects.find(object => object.id === "charged") as MoleculeObject).atoms[1];
+    const after = normalizeCommittedDocument(dropElectronMark(before, sticky.id,
+      { x: carbon.x - sticky.width / 2, y: carbon.y - sticky.height / 2 }, { x: carbon.x, y: carbon.y }).document);
     const molecule = after.pages[0].objects.find(object => object.id === "charged")! as MoleculeObject;
     expect(molecule.atoms.map(atom => atom.formalCharge ?? 0)).toEqual([0, -1]);
     const mark = after.pages[0].objects.find(object => object.id === "sticky-charge")! as ElectronMarkObject;
