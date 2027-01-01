@@ -1,7 +1,7 @@
 import { chemicalBonds, isDativeBond, isMetalSymbol, type MoleculeAtom, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { doubleBondRuns } from "./ledger";
-import { bondSided, classedGraph, surelyCenter } from "./setBondOrderGroups";
+import { bondSided, classedGraph, hasStatedSide, surelyCenter } from "./setBondOrderGroups";
 
 /** What an edit means to change, and nothing else. */
 export interface DeclaredChange {
@@ -35,6 +35,8 @@ export interface DeclaredChange {
    * mark of their own now, which no bond left could carry as RDKit reads it, and that did not surely end as centers (a center
    * with two hydrogens, or two groups of one class, did). The erase goes through; the page has to tell that the drawing no
    * longer states the stereochemistry of these atoms, which may still be centers, and that the model keeps the shape they had.
+   * `opened`: a side that was stated before is opened only at a bond one of whose ends lost a neighbor; one that was not stated
+   * before may be opened at any double bond that stays.
    */
   erased?: {
     atoms: readonly string[]; bonds: readonly string[]; marksGone: readonly string[]; opened?: readonly string[]; marked?: readonly string[];
@@ -46,10 +48,19 @@ export interface DeclaredChange {
    * What came with a drop's bond (`closeRing`, `joinPieces`), beside it. `full`: ends of the new bond that had no hydrogen
    * to give: their count stays none, and they hold one bond more than their element can have. `marksGone`: wedge, hashed
    * or wavy bonds whose mark went, and nothing else of them; `marksTurned`: wedge and hashed bonds turned over, one for the
-   * other, and nothing else. `opened`: double bonds without a side until now, whose side can be there only since the bond,
+   * other, and nothing else; both only at an end of a new bond, or (wedge and hashed) at an atom that was not surely a center
+   * before it (`dropMarkCandidates` says which are meant), and never where there is no new bond. `opened`: double bonds without a side until now, whose side can be there only since the bond,
    * or with an end at an end of the new bond (whose side the drawing may no longer show), stated as unknown, and nothing else. The flat drawing's own join also drops a stated hydrogen count at the two ends.
    */
-  dropped?: { full?: readonly string[]; marksGone?: readonly string[]; marksTurned?: readonly string[]; opened?: readonly string[] };
+  dropped?: {
+    full?: readonly string[]; marksGone?: readonly string[]; marksTurned?: readonly string[]; opened?: readonly string[];
+    /**
+     * Ends of a new bond whose hydrogens the flat drawing's own valence rules raise (a sulfur's third bond, a phosphorus's
+     * fourth, a chlorine's second): the count each has after the bond, which must be the drawing's own, more than the
+     * old one less the hydrogen that gave way.
+     */
+    raised?: readonly { id: string; hydrogens: number }[];
+  };
 }
 
 /** Whether a bond of `molecule` starts at the atom with one of `marks`: the mark that states it as a center. */
@@ -140,9 +151,9 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
     const problem = bond === old ? orderChange(bond, now, changed!)
       : erased?.marked?.includes(bond.id) ? erasedMarkAdded(bond, now)
       : erased?.staleSides?.includes(bond.id) ? same({ ...bond, stereo: undefined }, now) ? undefined : "more than its stale side changed"
-      : marksGone.includes(bond.id) ? erased || dropped ? erasedMarkGone(bond, now) : markGone(bond, now, ends, before)
-      : marksTurned.includes(bond.id) ? markTurned(bond, now)
-      : nowOpen.includes(bond.id) ? erased || (dropped && atNewEnd(bond)) ? openedOnly(bond, now) : opened(bond, now, old, before, after)
+      : marksGone.includes(bond.id) ? erased ? erasedMarkGone(bond, now) : dropped ? droppedMarkReach(bond, newEnds, before) ?? erasedMarkGone(bond, now) : markGone(bond, now, ends, before)
+      : marksTurned.includes(bond.id) ? droppedMarkReach(bond, newEnds, before) ?? markTurned(bond, now)
+      : nowOpen.includes(bond.id) ? erased ? erasedOpened(bond, now, before, erased.bonds) : dropped && atNewEnd(bond) ? openedOnly(bond, now) : opened(bond, now, old, before, after)
       : same(bond, now) ? undefined : "";
     if (problem !== undefined) return `the bond ${bond.id} changed${problem && `: ${problem}`}`;
   }
@@ -156,6 +167,8 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
   if (marksTurned.some(id => marksGone.includes(id))) return "a mark is said both to go and to turn over";
   const full = dropped?.full ?? [];
   if (full.some(id => !declared.addedBonds.some(ends => ends.includes(id)))) return "an end said to give no hydrogen is no end of a new bond";
+  const raised = new Map((dropped?.raised ?? []).map(({ id, hydrogens }) => [id, hydrogens]));
+  if ([...raised.keys()].some(id => !declared.addedBonds.some(ends => ends.includes(id)))) return "an atom said to have more hydrogens is no end of a new bond";
   const newBonds = after.bonds.filter(bond => !before.bonds.some(old => old.id === bond.id));
   const declaredKeys = declared.addedBonds.map(ends => [...ends].sort().join("|")).sort();
   if (newBonds.map(bond => [bond.fromAtomId, bond.toAtomId].sort().join("|")).sort().join() !== declaredKeys.join()) return "other bonds were added";
@@ -175,8 +188,11 @@ export function declaredChange(before: MoleculeObject, after: MoleculeObject, de
     const lost = metal || full.includes(atom.id) ? 0
       : (declared.addedDative ? 0 : declared.addedBonds.flat().filter(id => id === atom.id).length) + (ends.includes(atom.id) ? gained : 0);
     // An end that gives none has none to give.
+    // A raised end has the count the drawing gives it, which is more than the one it would have had.
+    const raise = raised.get(atom.id);
     const wrong = touched ? count === undefined : was[i] === undefined || (full.includes(atom.id) && was[i] !== 0) ||
-      (atom.id === declared.changedElement?.id ? count === undefined : count !== was[i]! - lost);
+      (raise !== undefined ? count !== raise || raise <= was[i]! - lost
+        : atom.id === declared.changedElement?.id ? count === undefined : count !== was[i]! - lost);
     if (wrong) return `the hydrogens on ${atom.element} ${atom.id} changed`;
   }
   return undefined;
@@ -277,6 +293,29 @@ function opened(old: MoleculeBond, now: MoleculeBond | undefined, changed: Molec
  */
 function openedOnly(old: MoleculeBond, now: MoleculeBond | undefined): string | undefined {
   return old.order === "double" && same({ ...old, stereo: "either" }, now) ? undefined : "more than its side stated as unknown";
+}
+
+/**
+ * Why a drop's bond may not change the mark `old`, or undefined: its narrow end is an end of the new bond (`newEnds`), or (a
+ * wedge or hashed bond) an atom that was not surely a center before; a center that was keeps what its mark says. With no new
+ * bond nothing is reached.
+ */
+function droppedMarkReach(old: MoleculeBond, newEnds: ReadonlySet<string>, before: MoleculeObject): string | undefined {
+  if (newEnds.has(old.fromAtomId)) return undefined;
+  const style = old.display?.bondStyle ?? "";
+  return newEnds.size && style !== "wavy" && MARKS.includes(style) && !surelyCenter(before, old.fromAtomId) ? undefined
+    : "its mark is not at an end of the new bond, nor a wedge or hashed bond that may have stated nothing before";
+}
+
+/**
+ * Why `now` is not `old`, a double bond that stays, with its side stated as unknown and nothing else, or undefined: what an
+ * erase may do to a bond whose side was not stated, anywhere; one whose side was stated, only where an end lost a neighbor
+ * (`erasedBonds` are the bonds the erase took).
+ */
+function erasedOpened(old: MoleculeBond, now: MoleculeBond | undefined, before: MoleculeObject, erasedBonds: readonly string[]): string | undefined {
+  const lost = new Set(before.bonds.filter(bond => erasedBonds.includes(bond.id)).flatMap(bond => [bond.fromAtomId, bond.toAtomId]));
+  if (hasStatedSide(before, old.id) && ![old.fromAtomId, old.toAtomId].some(id => lost.has(id))) return "its stated side was opened where no end lost a neighbor";
+  return openedOnly(old, now);
 }
 
 /** Why `now` is not `old`, a wedge or hashed bond, turned over (the one for the other) and nothing else, or undefined. */

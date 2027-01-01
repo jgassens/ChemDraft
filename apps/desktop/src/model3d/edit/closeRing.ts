@@ -20,28 +20,30 @@
  */
 import { isMetalSymbol, type MoleculeObject, type ReservedPartIds } from "@chemdraft/chem-core";
 import { createPhase4Document, nativeSingleBondHotkeyAtAtomTarget, type NativeMoleculeDeleteTarget } from "../../documentWorkflow";
+import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { overfullAtoms } from "../fullAtoms";
 import { hasZinc, MODELED_METALS } from "../zinc";
 import {
-  budget, drawingCheck, engineMolecule, engineShape, failure, messageOf, refused, split, stereoChange, whole,
+  budget, drawingCheck, engineMolecule, engineShape, failure, messageOf, refused, split, whole,
   type Budget, type EditShape, type EditTools, type Refusal
 } from "./editEngine";
 import { drawingChange, type DrawingStereo } from "./drawingStereo";
 import type { DropNote } from "./dropNote";
 import { dropMarkCandidates, dropMarks, drawnDative, flatShape, neighborsOf, openedSides, withMarks } from "./editDrawing";
-import { openingEngine, transRing } from "./editInput";
+import { openingEngine, transRing, transRings } from "./editInput";
 import { READING_LIMIT_MS } from "./editShape";
 import {
-  add, amideBonds, at, bondsAway, dihedral, dist, editGraph, fullAtomPlaces, newBondLength, orderOf, protectedAxis, ringThrough, sideOf, soundShape, sub,
-  turnableBonds, turned, turnSearch, unit, type EditGraph, type Vec3
+  add, amideBonds, at, bondsAway, cross, dihedral, dist, dot, editGraph, fullAtomPlaces, hydrogenLength, newBondLength, norm, orderOf, protectedAxis, raisedHydrogenPlaces,
+  ringThrough, rotated, sideOf, soundShape, sub, turnableBonds, turned, turnSearch, unit, type EditGraph, type Vec3
 } from "./geometry";
 import { checkedEdit, type DeclaredChange } from "./declaredChange";
 import { editedAtomRefusal, typedLabel } from "./growCarbon";
 import type { Referred } from "./exchange";
 import { doubleBondRuns, ledgerChange, runRow, sides } from "./ledger";
 import { newPartIds, withNewPartIds } from "./newPartIds";
+import { classedGraph } from "./setBondOrderGroups";
 import { joinPieces } from "./joinPieces";
-import { piecesOf } from "./pieces";
+import { piecesOf, translatedPiece } from "./pieces";
 import { shownSide } from "./setBondOrderShape";
 import { lonePairDirection, NO_LONE_PAIR, zincChange, zincEditProblem } from "./zincEdit";
 import { pulled } from "./moveAtom";
@@ -210,6 +212,23 @@ export const newlyOverfull = (before: MoleculeObject, after: MoleculeObject): st
   return [...overfullAtoms(after).keys()].filter(id => !was.has(id));
 };
 
+/**
+ * The ends of the new bond that have more hydrogens in the drawing after it than the ones left on them: the flat drawing's own
+ * valence rules give a sulfur its hydrogen when it takes a third bond, a phosphorus when it takes a fourth, a chlorine, bromine
+ * or iodine when it takes a second. `ends`: the drawn atoms of the bond that are no metal, `gave`: those that gave a hydrogen.
+ * `extra`: the hydrogens the model gets in addition to those it keeps; `hydrogens`: the count the drawing gives the atom.
+ */
+export function raisedEnds(before: MoleculeObject, after: MoleculeObject, ends: readonly number[], gave: ReadonlySet<number>):
+  { index: number; id: string; extra: number; hydrogens: number }[] {
+  const [was, now] = [drawnHydrogenCounts(before), drawnHydrogenCounts(after)];
+  return ends.flatMap(index => {
+    const [old, count] = [was[index], now[index]];
+    if (old === undefined || count === undefined) return [];
+    const kept = Math.max(0, old - (gave.has(index) ? 1 : 0));
+    return count > kept ? [{ index, id: before.atoms[index]!.id, extra: count - kept, hydrogens: count }] : [];
+  });
+}
+
 /** The note, with only what there is to tell; undefined when there is nothing. */
 export function dropNote(note: DropNote): DropNote | undefined {
   const told = Object.fromEntries(Object.entries(note).filter(([, value]) => value !== undefined && (!Array.isArray(value) || value.length))) as DropNote;
@@ -307,9 +326,8 @@ export async function dropDrawing(original: DrawingStereo, made: MoleculeObject,
 /** Where an end with no hydrogen to give takes the new bond, toward `partner`: of `fullAtomPlaces`, the one nearest that direction. */
 const placeToward = (shape: Float64Array, end: number, neighbors: readonly number[], partner: Vec3): Vec3 => {
   const toward = unit(sub(partner, at(shape, end)));
-  return fullAtomPlaces(shape, end, neighbors).reduce((best, place) => dotOf(place, toward) > dotOf(best, toward) ? place : best);
+  return fullAtomPlaces(shape, end, neighbors).reduce((best, place) => dot(place, toward) > dot(best, toward) ? place : best);
 };
-const dotOf = (u: Vec3, v: Vec3) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
 
 export async function closeRing(input: CloseRingInput): Promise<CloseRingResult> {
   const { molecule, shape, fromAtomId, toAtomId, tools } = input;
@@ -355,8 +373,11 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
   const made = flatBond(molecule, a, b, input.reserved, dative ? { donor } : undefined);
   if ("status" in made) return made;
   const fullIds = ends.full.map(i => molecule.atoms[i]!.id);
-  const declare = (more: Omit<NonNullable<DeclaredChange["dropped"]>, "full"> = {}): DeclaredChange => {
-    const dropped = { ...(fullIds.length ? { full: fullIds } : {}), ...Object.fromEntries(Object.entries(more).filter(([, list]) => list?.length)) };
+  // The hydrogens the flat drawing's valence rules add at an end (a sulfur's third bond): the model gets them too.
+  const raised = metal || dative ? [] : raisedEnds(molecule, made, [a, b], new Set(ends.lost.keys()));
+  const declare = (more: Omit<NonNullable<DeclaredChange["dropped"]>, "full" | "raised"> = {}): DeclaredChange => {
+    const dropped = { ...(fullIds.length ? { full: fullIds } : {}), ...(raised.length ? { raised: raised.map(({ id, hydrogens }) => ({ id, hydrogens })) } : {}),
+      ...Object.fromEntries(Object.entries(more).filter(([, list]) => list?.length)) };
     return {
       ...(dative ? { addedCarbons: [], addedBonds: [[donor, metal!]], addedDative: true as const } : { addedCarbons: [], addedBonds: [[fromAtomId, toAtomId]] }),
       ...(Object.keys(dropped).length ? { dropped } : {})
@@ -368,9 +389,12 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
   const before = engineMolecule(molecule, shape.hydrogenParents);
   const gone = new Set(lost.values());
   const keptHydrogens = shape.hydrogenParents.flatMap((_, h) => gone.has(n + h) ? [] : [h]);
-  const parents = keptHydrogens.map(h => shape.hydrogenParents[h]!);
+  const parents = [...keptHydrogens.map(h => shape.hydrogenParents[h]!), ...raised.flatMap(({ index, extra }) => Array<number>(extra).fill(index))];
   const after = engineMolecule(made, parents);
-  const withoutPair = (s: Float64Array) => Float64Array.from([...s.slice(0, 3 * n), ...keptHydrogens.flatMap(h => at(s, n + h))]);
+  // A shape of the new structure from one of the old: the hydrogens that gave way go, those a raised end gets stand in its free places.
+  const withoutPair = (s: Float64Array) => Float64Array.from([...s.slice(0, 3 * n), ...keptHydrogens.flatMap(h => at(s, n + h)),
+    ...raised.flatMap(({ index, extra }) => raisedHydrogenPlaces(s, index, before.graph.neighbors[index]!.filter(i => !gone.has(i)), at(s, other(index)), extra,
+      hydrogenLength(before.graph.elements[index]!)).flat())]);
   // A settled shape in the old structure's atoms: each hydrogen that gave way stands toward the other end.
   const asBefore = (s: Float64Array) => {
     const out = full.slice();
@@ -380,6 +404,7 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
     return out;
   };
 
+  const bondEnds = [a, b];
   const [away, awayB] = [bondsAway(before.graph, a), bondsAway(before.graph, b)];
   const ringSize = away[b]! + 1;
   const onPath = (i: number) => away[i]! + awayB[i]! === away[b];
@@ -401,15 +426,17 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
   // Their rows of the ledger end: the side is turned on purpose.
   const exempt = new Set(doubleBondRuns(before.graph).filter(run => turnedCis.some(({ a: c, b: d }) => run.includes(c) && run.includes(d)))
     .map(run => runRow(before.graph, run)));
-  const was = exempt.size ? sides(before.graph, full) : undefined;
-  const sidesKept = (s: Float64Array) => was ? ledgerChange(was, sides(before.graph, s), exempt) : stereoChange(before, full, s);
+  const was = sides(before.graph, full);
+  /** Why a shape in the old structure's atoms does not keep every row of the ledger, but for the rows turned on purpose and `except`. */
+  const sidesKept = (s: Float64Array, except: ReadonlySet<string> = new Set()) => ledgerChange(was, sides(before.graph, s), new Set([...exempt, ...except]));
 
   // Where each end's partner will stand: where its hydrogen gave way, or where a full end takes the bond.
   const places = metal ? undefined : new Map([a, b].map(end => [end, lost.has(end) ? at(base, lost.get(end)!)
     : add(at(base, end), placeToward(base, end, before.graph.neighbors[end]!, at(base, other(end))))] as const));
-  const drawing = await dropDrawing(original, made, withoutPair(base), after.graph, [a, b], drawn => read(drawn), [], places);
-  if ("status" in drawing) return drawing;
-  const { free } = drawing;
+  const drawn0 = await dropDrawing(original, made, withoutPair(base), after.graph, [a, b], drawn => read(drawn), [], places);
+  if ("status" in drawn0) return drawn0;
+  // The drawing's part of the drop; the last resort below may widen it (a side left open).
+  let drawing: DropDrawing = drawn0;
 
   const pathBonds = turnableBonds(before.graph).filter(bond => onPath(bond.axis[0]) && onPath(bond.axis[1]));
   const ringed = editGraph(before.graph.elements, [...before.graph.bonds, { a, b, order: "single" }]);
@@ -459,13 +486,51 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
   const starts = [first, ...turns.sort((p, q) => gap(p) - gap(q))];
   if (first !== base) starts.push(base);
   const plainStarts = starts.slice();
+  /**
+   * Starts with each end's partner on the side of the hydrogen that gave way (or at a full end's place): the center keeps its
+   * configuration there, a stated double bond at the end keeps its side, and no angle at the end is crushed by a partner on
+   * its flank. Made only where no start keeps the chemistry: each of the nearest starts, once with the one end's partner brought
+   * to the other's open place, once the other way round. The partner's branch is slid and turned there as one, so that its own
+   * angles stay, and spun about its bond to the chain for the roomiest angle at its new neighbor.
+   */
+  const bring = (s: Float64Array, end: number, partner: number): Float64Array | undefined => {
+    const h = lost.get(end);
+    const open: Vec3 | undefined = h !== undefined ? unit(sub(at(s, h), at(s, end)))
+      : ends.full.includes(end) ? placeToward(s, end, before.graph.neighbors[end]!, at(s, partner)) : undefined;
+    if (!open) return undefined;
+    const target = add(at(s, end), open, reach);
+    const fromEnd = bondsAway(before.graph, end);
+    const next = before.graph.neighbors[partner]!.filter(i => i < n && onPath(i)).sort((p, q) => fromEnd[p]! - fromEnd[q]!)[0];
+    if (next === undefined) return undefined;
+    let branch = sideOf(before.graph, partner, next);
+    // A bond in another ring holds the partner to the chain: only it and its own hydrogens come.
+    if (branch.includes(end) || branch.includes(next)) branch = [partner, ...before.graph.neighbors[partner]!.filter(i => i >= n)];
+    const [u0, u1] = [unit(sub(at(s, next), at(s, partner))), unit(sub(at(s, next), target))];
+    const axis = cross(u0, u1);
+    const slid = translatedPiece(s, branch, sub(target, at(s, partner)));
+    const turnedAbout = rotated(slid, branch, target, norm(axis) > 1e-9 ? axis : cross(u0, Math.abs(u0[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]),
+      Math.atan2(norm(axis), dot(u0, u1)));
+    const toEnd = unit(sub(at(s, end), target));
+    const others = before.graph.neighbors[partner]!.filter(i => i !== next && !gone.has(i));
+    const crowd = (t: Float64Array) => Math.max(-1, ...others.map(i => dot(unit(sub(at(t, i), target)), toEnd)));
+    let best = turnedAbout;
+    for (let k = 1; k < 24; k++) {
+      const spun = rotated(turnedAbout, branch, target, u1, 2 * Math.PI * k / 24);
+      if (crowd(spun) < crowd(best) - 1e-9) best = spun;
+    }
+    return best;
+  };
+  let madeList: Float64Array[] | undefined;
+  const madeStarts = () => madeList ??= [first, ...[...plainStarts].sort((p, q) => dist(p, a, b) - dist(q, a, b)).slice(0, 2), base]
+    .filter((start, k, all) => all.indexOf(start) === k)
+    .flatMap(start => [bring(start, a, b), bring(start, b, a)].flatMap(made => made ? [made] : []));
   if (metal) {
     // A donor on a zinc: first the starts that stand as the zinc will (`zincDrop.ts`), each pulled there with the new bond.
     const [zinc, donorIndex] = metal === fromAtomId ? [a, b] : [b, a];
     const pull = async (start: Float64Array, target: Vec3) => {
       const limit = budget(time.left() / PULL_SHARE, input.signal);
       try {
-        return asBefore(await pulled({ molecule: made, shape: split(withoutPair(start), n, parents), tools }, donorIndex, target, limit, free.check, true));
+        return asBefore(await pulled({ molecule: made, shape: split(withoutPair(start), n, parents), tools }, donorIndex, target, limit, drawing.free.check, true));
       } catch {
         // The new bond can't open from here (an angle too small in a small ring): pulled without it.
         return await pulled({ molecule, shape: split(start, n, shape.hydrogenParents), tools }, donorIndex, target, limit, original.check, true);
@@ -483,12 +548,22 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
   let lastProblem = "";
   let tried = 0;
   // The chemistry every kept shape keeps, and what a sound one is besides.
-  const chemistryOf = (settled: Float64Array) => free.check(settled.slice(0, n * 3)) ?? zincChange(after.graph, settled, full, n, before.graph) ??
+  const chemistryOf = (settled: Float64Array) => drawing.free.check(settled.slice(0, n * 3)) ?? zincChange(after.graph, settled, full, n, before.graph) ??
     sidesKept(asBefore(settled));
-  const soundnessOf = (settled: Float64Array) => soundShape(after.graph, settled) ?? transRing(after.graph, settled);
+  // A ring the shape before held trans (an earlier edit made it) is no fault of a new shape.
+  const transBefore = transRings(before.graph, full);
+  const soundnessOf = (settled: Float64Array) => soundShape(after.graph, settled) ?? transRing(after.graph, settled, transBefore);
   // How many times each start goes on from another's last right shape.
   const goneOn = new Map<Float64Array, number>();
-  for (let k = 0; k < starts.length; k++) {
+  let madeAdded = false;
+  for (let k = 0; ; k++) {
+    if (k >= starts.length) {
+      // Nothing settled with the right chemistry: the starts with the partner on the hydrogen's side.
+      if (madeAdded || best || fallback || strained || metal) break;
+      madeAdded = true;
+      starts.push(...madeStarts());
+      if (k >= starts.length) break;
+    }
     const start = starts[k]!;
     if (time.canceled) return refused(CANCELED);
     const left = time.left();
@@ -529,12 +604,68 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
   const because = lastProblem ? ` (${lastProblem})` : "";
   let kept: Choice & { note?: DropNote["shape"] } | undefined = best ?? fallback ?? (metal ? undefined : strained && { ...strained, note: "strained" as const });
   if (!kept && metal) return refused(`no sound shape came out for the zinc with this partner${because}`);
+  // Marks of the drawing that must go because no shape keeps their center (the last resort below).
+  let removed: string[] = [];
   if (!kept) {
-    // Nothing settled with the right chemistry, or no time for a try: the start whose ends are nearest, as it stands. A start
-    // made by turning about single bonds keeps every side; each hydrogen that gave way is simply gone.
-    const ranked = plainStarts.map(start => ({ start, apart: dist(start, a, b) })).sort((p, q) => p.apart - q.apart);
-    const right = ranked.find(({ start }) => !(free.check(start.slice(0, 3 * n)) ?? zincChange(after.graph, withoutPair(start), full, n, before.graph) ??
-      sidesKept(start)));
+    // Nothing settled with the right chemistry, or no time for a try: the start whose ends are nearest, as it stands; those that
+    // are no made ones first. A start made by turning about single bonds keeps every side; each hydrogen that gave way is simply gone.
+    const rank = (list: readonly Float64Array[]) => list.map(start => ({ start, apart: dist(start, a, b) })).sort((p, q) => p.apart - q.apart);
+    const pool = [...rank(plainStarts), ...rank(madeStarts())];
+    // A start's sides are those of its atoms where they stand (turning about single bonds changes none); the center of an end
+    // is the one the partner makes, standing where the hydrogen was (`asBefore`), and the only row a start may not keep.
+    const rowOf = (i: number) => `center ${before.graph.elements[i]}${i + 1}`;
+    // A carbon with two equal groups is no center, though the ledger reads a row for it: a start made by moving a partner far may
+    // read it either way, and nothing is stated of it.
+    const classed = classedGraph(molecule);
+    const plain4 = new Set(before.graph.neighbors.flatMap((near, i) => i < n && near.length === 4 &&
+      new Set(classed.graph.neighbors[i]!.map(j => classed.classes[j])).size < classed.graph.neighbors[i]!.length ? [rowOf(i)] : []));
+    const endRows = new Set([a, b].map(rowOf));
+    const notAsked = new Set([...endRows, ...plain4]);
+    const turnedOver = (start: Float64Array) => {
+      const now = sides(before.graph, asBefore(withoutPair(start)));
+      return [a, b].filter(i => {
+        const row = was.get(rowOf(i));
+        return row !== undefined && row !== "unreadable" && now.get(rowOf(i)) !== row;
+      });
+    };
+    let freed = new Set<string>();
+    const wrongAt = (start: Float64Array, except: readonly number[] = []) =>
+      drawing.free.check(start.slice(0, 3 * n)) ?? zincChange(after.graph, withoutPair(start), full, n, before.graph) ?? sidesKept(start, new Set([...notAsked, ...freed])) ??
+      (turnedOver(start).some(i => !except.includes(i)) ? "a center at an end of the new bond would turn over" : undefined);
+    let right: typeof pool[number] | undefined = pool.find(({ start }) => !wrongAt(start));
+    if (!right && !metal) {
+      // No start keeps every center: the bond is made all the same, and a stated center at an end that came out turned over loses its
+      // mark and says so, whichever start is nearest.
+      right = pool.find(({ start }) => !wrongAt(start, turnedOver(start)));
+      if (right) {
+        const stated = turnedOver(right.start).map(i => molecule.atoms[i]!.id).filter(id => original.centers.has(id));
+        removed = drawing.candidates.filter(id => stated.includes(drawing.molecule.bonds.find(bond => bond.id === id)!.fromAtomId));
+      }
+    }
+    if (!right && !metal) {
+      // Still none: a side the drawing stated at an end of the new bond that no shape can show with the other ends' (a small ring
+      // between two stated ends). The bond is made all the same: that side is drawn open, the model keeps what it comes out as, and
+      // the note names it. One side first, then all of them.
+      const statedAtEnds = [...original.doubles].filter(id => !drawing.opened.includes(id) && made.bonds.some(bond => bond.id === id &&
+        (bondEnds.includes(made.atoms.findIndex(atom => atom.id === bond.fromAtomId)) || bondEnds.includes(made.atoms.findIndex(atom => atom.id === bond.toAtomId)))));
+      for (const list of statedAtEnds.length > 1 ? [...statedAtEnds.map(id => [id]), statedAtEnds] : [statedAtEnds]) {
+        if (!list.length) continue;
+        const wider = await dropDrawing(original, made, withoutPair(base), after.graph, [a, b], drawn => read(drawn), [...drawing.opened, ...list], places);
+        if ("status" in wider) continue;
+        const rows = new Set(list.flatMap(id => {
+          const bond = made.bonds.find(each => each.id === id)!;
+          const [c, d] = [bond.fromAtomId, bond.toAtomId].map(atomId => made.atoms.findIndex(atom => atom.id === atomId));
+          return doubleBondRuns(before.graph).filter(run => run.includes(c) && run.includes(d)).map(run => runRow(before.graph, run));
+        }));
+        const keep = drawing;
+        drawing = wider;
+        freed = rows;
+        right = pool.find(({ start }) => !wrongAt(start, turnedOver(start)));
+        if (right) break;
+        drawing = keep;
+        freed = new Set();
+      }
+    }
     if (!right) return refused(`no shape keeps the drawing's chemistry with the new bond${because}`);
     kept = { shape: withoutPair(right.start), energy: NaN, resting: false, note: "unsettled" };
   }
@@ -544,7 +675,7 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
   let final = drawing.molecule;
   let marks = { gone: [] as string[], turned: [] as string[] };
   if (drawing.candidates.length) {
-    const marked = await dropMarks(drawing.molecule, drawing.candidates, kept.shape.slice(0, 3 * n), drawn => read(drawn));
+    const marked = await dropMarks(drawing.molecule, drawing.candidates, kept.shape.slice(0, 3 * n), drawn => read(drawn), removed);
     if (marked.problem) return refused(`the model doesn't match the new drawing: ${marked.problem}`);
     final = marked.molecule;
     marks = { gone: marked.gone, turned: marked.turned };
@@ -553,7 +684,8 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
   const fault = checkedEdit(molecule, final, declared);
   if (fault) return refused(fault);
   const note = dropNote({
-    shape: shapeNote, overfull: newlyOverfull(molecule, final), sidesGone, opened: drawing.opened, marks: [...marks.gone, ...marks.turned]
+    shape: shapeNote, overfull: newlyOverfull(molecule, final), sidesGone, opened: drawing.opened, marks: [...marks.gone, ...marks.turned],
+    hydrogens: raised.map(({ id }) => id)
   });
   return {
     status: "closed", molecule: final, shape: split(kept.shape, n, parents), resting: kept.resting, energy: kept.energy, tried, sound, ringSize,

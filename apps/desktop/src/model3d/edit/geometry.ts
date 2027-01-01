@@ -114,6 +114,26 @@ export function fullAtomPlaces(shape: ArrayLike<number>, atom: number, neighbors
   return rays.length ? [unit(cross(rays[0]!, Math.abs(rays[0]![0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]))] : [[1, 0, 0]];
 }
 
+/**
+ * Where `count` hydrogens start on `atom` that took a new bond toward `partner` and keeps `neighbors`: opposite the sum of the
+ * rays to all of them (the fourth place of a tetrahedron), fanned about that way where there are several. The engine settles them.
+ */
+export function raisedHydrogenPlaces(shape: ArrayLike<number>, atom: number, neighbors: readonly number[], partner: Vec3, count: number, length: number): Vec3[] {
+  const from = at(shape, atom);
+  const rays = [...neighbors.map(i => sub(at(shape, i), from)), sub(partner, from)].map(unit);
+  const sum = rays.reduce<Vec3>((total, ray) => add(total, ray), [0, 0, 0]);
+  const free: Vec3 = norm(sum) >= 0.3 ? unit([-sum[0], -sum[1], -sum[2]])
+    : unit(cross(rays[0]!, Math.abs(rays[0]![0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+  if (count === 1) return [add(from, free, length)];
+  const v = unit(cross(free, Math.abs(free[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+  const w = cross(free, v);
+  return Array.from({ length: count }, (_, k) => {
+    const turn = 2 * Math.PI * k / count;
+    const side: Vec3 = [0, 1, 2].map(i => Math.cos(turn) * v[i]! + Math.sin(turn) * w[i]!) as Vec3;
+    return add(from, unit(add(free, side, 1.4)), length);
+  });
+}
+
 /** How far from an atom of `element` a new hydrogen starts: the engine settles it. */
 export const hydrogenLength = (element: string) => element === "C" ? 1.09 : bondLength(element, "H", "single") ?? 1.09;
 
