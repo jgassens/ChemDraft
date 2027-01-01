@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, DocumentObject, ElectronMarkObject, MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
 import { atomLabelRunClipShapes, electronMarkDrawnInk, planMoleculeAtomLabels, transformPointForObject } from "@chemdraft/layout-engine";
-import { committedElectronMarkAssignments, readNativeDocumentContents, refreshNativeSingleBondGraph, withElectronMarksOffMovedHydrogens } from "../src/index";
+import { applySignOpeningDecisions, committedElectronMarkAssignments, readNativeDocumentContents, refreshNativeSingleBondGraph, withElectronMarksOffMovedHydrogens } from "../src/index";
 import { documentOf, OLD_NH_MOLECULES, oldNhDrawing, oldNhObjects } from "../test/oldNhSigns";
 
 const slide = vi.hoisted(() => ({ fails: false, failed: 0 }));
@@ -39,16 +39,23 @@ function onLabel(molecule: MoleculeObject, atomId: string, mark: ElectronMarkObj
 /** The old pyrrole whose H now stands below its N, where its + is. */
 const oldPyrrole = (id = "old", at: readonly [number, number] = [0, 0]) => oldNhObjects("pyrrole", 60, id, at);
 
-/** `document` as read, where the signs in `slid` moved and no other object is even a new one. */
+/**
+ * `document` as read, where the signs in `slid` moved and no other object changed. Since 1.2.7 reading first records each
+ * sign's owner (`applySignOpeningDecisions`), so every object is compared with the document as the opening rule leaves it:
+ * an object the rule did not touch is the very same object, and one it recorded is equal to its recorded form.
+ */
 function readMovingOnly(document: ChemDraftDocument, ...slid: ElectronMarkObject[]): ChemDraftDocument {
-  const after = read(document);
+  const after = read(document), decided = applySignOpeningDecisions(document).document;
   for (const object of document.pages[0]!.objects) {
-    if (!slid.some(mark => mark.id === object.id)) expect(objectOf(after, object), object.id).toBe(object);
+    if (slid.some(mark => mark.id === object.id)) continue;
+    const recorded = objectOf(decided, object);
+    if (recorded === object) expect(objectOf(after, object), object.id).toBe(object);
+    else expect(objectOf(after, object), object.id).toEqual(recorded);
   }
   for (const mark of slid) {
     const { x, y, rotation } = objectOf(after, mark);
     expect(Math.hypot(x - mark.x, y - mark.y), mark.id).toBeGreaterThan(1);
-    expect(objectOf(after, mark)).toEqual({ ...mark, x, y, rotation });
+    expect(objectOf(after, mark)).toEqual({ ...objectOf(decided, mark), x, y, rotation });
   }
   return after;
 }
