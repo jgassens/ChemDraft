@@ -157,8 +157,8 @@ describe("createPluginRuntime web access", () => {
       });
       expect(consentWeb).toHaveBeenCalledOnce();
       expect(asked).toEqual([{ plugin: expect.objectContaining({ id: manifest.id, name: "Lab" }),
-        service: expect.objectContaining({ label: "Example service", host: "api.example.org" }), sentBefore: 0 }]);
-      expect(native.allow).toHaveBeenCalledExactlyOnceWith(manifest.id, "main", "installed:one#0", true);
+        service: expect.objectContaining({ label: "Example service", host: "api.example.org", pages: ["pay.example.org"] }), sentBefore: 0 }]);
+      expect(native.allow).toHaveBeenCalledExactlyOnceWith(manifest.id, "main", "installed:one#0", "api.example.org", true);
       expect(native.request).toHaveBeenCalledExactlyOnceWith({ ...owner, requestId: result.requestId,
         serviceId: "main", method: "POST", path: "/v1/things", body: "{}", useSignIn: true });
       expect(native.poll).toHaveBeenCalledWith(owner, { requestId: result.requestId, cursor: 0 });

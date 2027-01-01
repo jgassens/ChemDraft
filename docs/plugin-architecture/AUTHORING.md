@@ -1179,7 +1179,9 @@ as this service's sign-in in the computer's password store, removes the field, a
 A 2xx reply without a usable `field` is `failed` with `badReply` and nothing is saved; any other status passes through
 with the field removed if it was there. The plugin never receives the value. A sign-in belongs to this plugin and this
 service's origin; an update that changes the origin does not get it, and it is sent only to the origin it came from.
-With `useSignIn`, a reply that contains the sign-in's text is `failed` with `badReply`, and none of it is delivered.
+With `useSignIn`, a reply of any status that contains the sign-in's text, as it is or as JSON writes it, is `failed` with
+`badReply`. The reply still arrives piece by piece, except that its last few characters wait for the next piece when they
+could be the beginning of the sign-in; no part of the sign-in is ever delivered.
 
 **Refusals.** Each call can reject with an Error. Its `message` is a single sentence fit to show; use `code` to decide.
 
@@ -1187,24 +1189,26 @@ With `useSignIn`, a reply that contains the sign-in's text is `failed` with `bad
 | --- | --- |
 | `notAllowed` | The user has not allowed this plugin to use the service, or took it back. |
 | `signedOut` | `useSignIn` was set and there is no saved sign-in. |
-| `busy` | At most four requests run and two wait for the user's answer, per plugin. |
+| `busy` | At most four requests run, two wait for the user's answer, and sixteen exist (running, or ended and not yet read to their end), per plugin. Reading a reply to its end makes room. |
 | `invalidArgs` | Check the request against the rules above. |
 | `unknownRequest` | ChemDraft no longer has that request. |
 | `cancelled` | The command ended or was stopped. |
 | `notReady` | Web access is not available now. |
-| `passwordStore` | The computer's password store could not be used. |
+| `passwordStore` | The computer's password store could not be used. `signOut` also answers it when the store cannot be reached and the sign-in was not kept in memory only, since an earlier copy may still be there; the sign-in is forgotten for this run either way. |
 
 **Lifetime.** A request belongs to the plugin and the window it started in, and any later command of the plugin, such
 as a Stop command, may poll or cancel it. It ends when it finishes or fails, when it is cancelled, when the plugin is
 unregistered or its window goes, or at quit. As with `tools.run`, a request goes on after the command that started it
 returns, but the command's end or Stop while `request` is still waiting for the id (or for the user's answer) rejects
 it with `cancelled` and starts nothing; ChemDraft stops a request whose id the plugin never received. Stop on the
-request's own command, or the command's cancel signal, cancels a request it had started. In a worker, await **every** web call before returning: open calls reject with
+request's own command, or the command's cancel signal, cancels a request it had started; so does the abort signal of an
+assistant tool for the requests its handler already has, while a tool that ends normally leaves them running. In a worker, await **every** web call before returning: open calls reject with
 `cancelled` when the command ends, as do later calls through the same context, so use the next command's own context to
 poll or cancel a request you started earlier.
 
 **Asking the user.** The first `request` or `openPage` for a service asks the user, once per plugin and service, in
-ChemDraft's permission window; calls that arrive together share the question. The user can take the permission back in
+ChemDraft's permission window; calls that arrive together share the question. For the plugin's first service it also names the hosts in `pages`, which
+the plugin may open in the browser once that service is allowed. The user can take the permission back in
 Plugin Manager, which stops the plugin's running requests to that service with `notAllowed` and deletes its saved sign-in.
 Uninstalling the plugin removes its permissions and sign-ins, and an update that changes a service's origin asks again.
 `status`, `poll`, `cancel` and `signOut` never ask.

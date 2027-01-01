@@ -2023,7 +2023,7 @@ export class PluginHost {
     this.#activeCommandInvocations.set(token, {
       pluginId, commandId: call.name, commandTitle: call.name, documentKey,
       writeScope: new Set(writeSelection), writeScopePages: writeScopePages && new Map(writeScopePages),
-      recognized: false, recognizedImages: [],
+      recognized: false, recognizedImages: [], webOwner: this.webOwners.get(pluginId), webSignal: signal,
       writeStop: new AbortController(), onAppliedPatch, repeatUnitCleanup, tool: true, ...(requestBase && { requestBase })
     });
     const cancel = () => this.finishCommandInvocation(token);
@@ -2063,7 +2063,8 @@ export class PluginHost {
     const invocation: ActiveCommandInvocation = {
       pluginId, commandId: call.name, commandTitle: call.name, documentKey: binding.document.key,
       tool: true, sharedAssistant: binding, assistantHandoff, writeScope: new Set(),
-      recognized: false, recognizedImages: [], writeStop: new AbortController()
+      recognized: false, recognizedImages: [], writeStop: new AbortController(),
+      webOwner: this.webOwners.get(pluginId), webSignal: signal
     };
     const finishUse = this.setup.beginUse(pluginId);
     this.#activeCommandInvocations.set(token, invocation);
@@ -2099,7 +2100,7 @@ export class PluginHost {
     const invocation: ActiveCommandInvocation = {
       pluginId, commandId: call.name, commandTitle: call.name, tool: true, readOnly, requestId, execution,
       documentKey: request.document.key, writeScope: new Set(), recognized: false, recognizedImages: [],
-      writeStop: new AbortController()
+      writeStop: new AbortController(), webOwner: this.webOwners.get(pluginId)
     };
     const finishUse = this.setup.beginUse(pluginId);
     this.#activeCommandInvocations.set(token, invocation);
@@ -4018,9 +4019,7 @@ export class PluginHost {
     if (!this.hasPermission(owner.id, "network.fetch") || !supportsPluginWeb(plugin.manifest.apiVersion)) throw webError("notAllowed");
     if (token === undefined) return undefined;
     const invocation = this.#activeCommandInvocations.get(token);
-    if (!invocation || invocation.pluginId !== owner.id || invocation.externalToolsStopped || invocation.cancelSignal?.aborted) {
-      throw requestStopped();
-    }
+    if (!invocation || invocation.pluginId !== owner.id || webStopped(invocation)) throw requestStopped();
     return invocation;
   }
 
@@ -4086,7 +4085,7 @@ export class PluginHost {
       // The command's end matters only until the id is out; a request goes on after it, as a `tools.run` does.
       // Stop cancels it.
       signal.addEventListener("abort", () => {
-        if (invocation.externalToolsStopped || invocation.cancelSignal?.aborted) void cancel(handle);
+        if (webStopped(invocation)) void cancel(handle);
       }, { once: true });
       return handle;
     } catch (error) {
@@ -4101,7 +4100,7 @@ export class PluginHost {
     const plugin = this.plugins.get(owner.id);
     const invocation = token && this.#activeCommandInvocations.get(token);
     if (!plugin || this.webOwners.get(owner.id) !== owner || !invocation || invocation.pluginId !== owner.id ||
-        invocation.externalToolsStopped || invocation.cancelSignal?.aborted) throw requestStopped();
+        webStopped(invocation)) throw requestStopped();
     if (!readAttachmentPermissions.every(permission => this.hasPermission(owner.id, permission)) ||
         !supportsPluginWeb(plugin.manifest.apiVersion)) throw webError("notAllowed");
     const parsed = PluginOverlayReadAttachmentRequestSchema.safeParse(request);
@@ -4622,6 +4621,11 @@ export function failedWebPoll(cursor: number): PluginWebPoll {
   return { text: "", nextCursor: cursor, status: { state: "failed", code: "badReply", message: "ChemDraft could not use the answer to this request." } };
 }
 
+/** The user stopped the command, or the signal it was started with (a command's, or an assistant tool's) aborted. */
+function webStopped(invocation: ActiveCommandInvocation): boolean {
+  return Boolean(invocation.externalToolsStopped || invocation.cancelSignal?.aborted || invocation.webSignal?.aborted);
+}
+
 /** What `overlays.readAttachment` needs besides `ui.canvas`. */
 const readAttachmentPermissions = ["network.fetch", "assistant.run", "native.execute"] as const satisfies readonly PluginPermission[];
 
@@ -4647,6 +4651,8 @@ interface ActiveCommandInvocation {
   /** The registration's web owner when the command started, and the signal that ends this command's open web calls. */
   webOwner?: PluginWebOwner;
   webStop?: AbortController;
+  /** An assistant tool's own abort signal: when it aborts, the tool's web requests are cancelled (`webStopped`). */
+  webSignal?: AbortSignal;
   menuInvocation?: AppHandoffMenuInvocation;
   assistantHandoff?: AssistantAppHandoffInvocation;
   sharedAssistant?: SharedAssistantRequestBinding;

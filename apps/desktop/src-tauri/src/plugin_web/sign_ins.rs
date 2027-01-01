@@ -44,6 +44,20 @@ enum Token {
 struct Account {
     token: Token,
     generation: u64,
+    /// The held sign-in was saved in this run without reaching the password store, so no copy of
+    /// it is there.
+    until_quit: bool,
+}
+
+impl Account {
+    /// Forgets the sign-in; `true` when it existed only in memory.
+    fn clear(&mut self) -> bool {
+        self.generation += 1;
+        let memory_only = matches!(self.token, Token::Known(..)) && self.until_quit;
+        self.token = Token::Missing;
+        self.until_quit = false;
+        memory_only
+    }
 }
 
 pub struct SignIns {
@@ -192,19 +206,22 @@ impl SignIns {
             }
             entry.generation += 1;
             entry.token = Token::Known(Arc::new(secret));
+            entry.until_quit = kept == Kept::UntilQuit;
             Ok(kept)
         });
         self.wait(answer).await
     }
 
     /// Deletes the sign-in. With `used`, only while the held sign-in is that one; `Some(None)`
-    /// means the request named sent none, or is gone, and nothing is deleted.
+    /// means the request named sent none, or is gone, and nothing is deleted. A password store
+    /// that cannot be reached may still hold an earlier sign-in, so that is `not_removed`, unless
+    /// the sign-in was kept in memory only.
     pub async fn sign_out(
         self: &Arc<Self>,
         account: &str,
         used: Option<Option<Arc<Secret>>>,
     ) -> Result<bool, WebError> {
-        let had = {
+        let (had, memory_only) = {
             let mut accounts = self.accounts();
             let entry = accounts.entry(account.to_owned()).or_default();
             let had = matches!(entry.token, Token::Known(..));
@@ -213,13 +230,14 @@ impl SignIns {
                 (Some(Some(used)), Token::Known(held)) if held.same_as(used) => {}
                 (Some(_), _) => return Ok(false),
             }
-            entry.generation += 1;
-            entry.token = Token::Missing;
-            had
+            (had, entry.clear())
         };
         let account = account.to_owned();
         let answer = self.turn(move |s| s.store.delete(&account).map_err(|_| not_removed()));
         let outcome = self.wait(answer).await?;
+        if outcome == DeleteOutcome::StoreNotReached && !memory_only {
+            return Err(not_removed());
+        }
         Ok(had || outcome == DeleteOutcome::Removed)
     }
 
@@ -235,18 +253,20 @@ impl SignIns {
 
     /// Forgets and deletes the sign-ins of `accounts`, for a withdrawn allowance.
     pub async fn forget(self: &Arc<Self>, accounts: Vec<String>) -> Result<(), WebError> {
-        {
+        let memory_only: Vec<bool> = {
             let mut held = self.accounts();
-            for account in &accounts {
-                let entry = held.entry(account.clone()).or_default();
-                entry.generation += 1;
-                entry.token = Token::Missing;
-            }
-        }
+            accounts
+                .iter()
+                .map(|account| held.entry(account.clone()).or_default().clear())
+                .collect()
+        };
         let answer = self.turn(move |s| {
             let mut failed = false;
-            for account in &accounts {
-                failed |= s.store.delete(account).is_err();
+            for (account, memory_only) in accounts.iter().zip(memory_only) {
+                failed |= match s.store.delete(account) {
+                    Err(_) => true,
+                    Ok(outcome) => outcome == DeleteOutcome::StoreNotReached && !memory_only,
+                };
             }
             if failed {
                 Err(not_removed())

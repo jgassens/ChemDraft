@@ -1942,6 +1942,27 @@ describe("PluginManagerDialog", () => {
     expect(document.querySelector(".plugin-manager-error")).toBeNull();
   });
 
+  it("lists the web allowances of a plugin that could not be loaded, and takes them back", async () => {
+    const { runtime, engine } = webRuntime([
+      { pluginId: installedPluginId, serviceId: "main", label: "Example service", host: "api.example.org", origin: "https://api.example.org" },
+      { pluginId: "org.example.other", serviceId: "main", label: "Other", host: "other.example.org", origin: "https://other.example.org" }
+    ]);
+    const record = { ...installedEntry().record, name: "Unloadable Web Plugin" };
+    mount(createElement(PluginManagerDialog, {
+      runtime, bundledPlugins: [], onClose: () => {},
+      installedPlugins: [{ record, manifest: undefined, descriptor: undefined, loadError: "The staged files are missing." }]
+    }));
+    const row = () => document.querySelector<HTMLElement>(`li[data-plugin-id="${installedPluginId}"][data-load-failed="true"]`)!;
+    await vi.waitFor(() => expect(row().querySelector('[data-testid="plugin-web-access"]')?.textContent)
+      .toContain("Web access: Example service (api.example.org): allowed"));
+    expect(row().querySelectorAll('[data-action="revoke-web-access"]')).toHaveLength(1);
+    await act(async () => {
+      row().querySelector<HTMLButtonElement>('[data-action="revoke-web-access"]')!.click();
+    });
+    await vi.waitFor(() => expect(row().querySelector('[data-testid="plugin-web-access"]')).toBeNull());
+    expect(engine.disallow).toHaveBeenCalledExactlyOnceWith(installedPluginId, "main");
+  });
+
   it("reports a web allowance that could not be taken back, the way the other permissions do", async () => {
     const { runtime, engine } = webRuntime([
       { pluginId: installedPluginId, serviceId: "main", label: "Example service", host: "api.example.org", origin: "https://api.example.org" }

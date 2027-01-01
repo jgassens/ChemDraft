@@ -212,7 +212,9 @@ export class PluginWebController implements PluginHostWeb {
       const service = serviceId === undefined ? described.services[0] : described.services.find(candidate => candidate.id === serviceId);
       if (!service) throw fail(serviceId === undefined ? "This plugin names no service." : "The plugin does not name that service.",
         serviceId === undefined ? "notAllowed" : "invalidArgs");
-      return { service, installId: described.installId, identity: install.identity };
+      // Pages are the first service's: its question names them too.
+      const pages = service === described.services[0] && described.pages.length > 0 ? described.pages : undefined;
+      return { service, pages, installId: described.installId, identity: install.identity };
     };
     try {
       for (;;) {
@@ -237,11 +239,12 @@ export class PluginWebController implements PluginHostWeb {
             const presenter = this.options.presenter?.();
             if (!presenter?.consentWeb) throw fail("ChemDraft cannot ask for permission here.", "notAllowed");
             const { label, host } = current.service;
-            const answer = await unlessAborted(presenter.consentWeb(plugin, { label, host }, dialog.signal), dialog.signal);
+            const target = current.pages ? { label, host, pages: current.pages } : { label, host };
+            const answer = await unlessAborted(presenter.consentWeb(plugin, target, dialog.signal), dialog.signal);
             assertWanted(dialog.signal);
             if (answer !== "granted") throw fail("Permission to contact this service was declined.", "notAllowed");
             this.retryReleases();
-            await unlessAborted(this.engine.allow(plugin.id, service.id, installId, true), dialog.signal);
+            await unlessAborted(this.engine.allow(plugin.id, service.id, installId, host, true), dialog.signal);
           });
           return;
         } catch (error) {

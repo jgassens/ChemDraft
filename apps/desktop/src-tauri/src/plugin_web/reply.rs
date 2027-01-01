@@ -1,6 +1,9 @@
 //! Reading one reply. One counter takes every received body byte before anything else looks at
-//! it; then, with a sign-in sent, the raw bytes are searched for its text across chunk borders;
-//! only then is the text decoded and handed on. A reply that saves a sign-in is held back whole.
+//! it; then, with a sign-in sent, the raw bytes are searched for its text, as it is and as JSON
+//! writes it, across chunk borders; only then is the text decoded and handed on. The end of the
+//! bytes so far that could begin the sign-in is kept back until it proves to be something else, so
+//! no part of the sign-in is handed on while the rest of the reply still arrives piece by piece. A
+//! reply that saves a sign-in is held back whole.
 
 use std::sync::Arc;
 
@@ -10,12 +13,71 @@ use zeroize::Zeroize;
 use super::error::FailCode;
 use super::secret::Secret;
 
+/// The sign-in's text in the two forms a reply can hold it, and the end of the reply kept back
+/// because it may begin either.
+struct Guard {
+    needles: Vec<Vec<u8>>,
+    kept: Vec<u8>,
+}
+
+impl Guard {
+    fn new(secret: &Secret) -> Self {
+        let plain = secret.expose_for_request_header();
+        let mut written = Value::String(plain.to_owned()).to_string();
+        let mut needles = vec![plain.as_bytes().to_vec()];
+        let json = written.as_bytes()[1..written.len() - 1].to_vec();
+        if json != needles[0] {
+            needles.push(json);
+        }
+        written.zeroize();
+        Guard {
+            needles,
+            kept: Vec::new(),
+        }
+    }
+
+    /// Takes the next bytes and returns those that can be handed on: everything before the
+    /// longest end that is also the beginning of the sign-in. `None` when the sign-in is found.
+    fn take(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let mut window = std::mem::take(&mut self.kept);
+        window.extend_from_slice(bytes);
+        let found = self
+            .needles
+            .iter()
+            .any(|needle| window.windows(needle.len()).any(|w| w == needle.as_slice()));
+        if found {
+            window.zeroize();
+            return None;
+        }
+        let keep = self
+            .needles
+            .iter()
+            .map(|needle| {
+                (1..needle.len().min(window.len() + 1))
+                    .rev()
+                    .find(|n| window.ends_with(&needle[..*n]))
+                    .unwrap_or(0)
+            })
+            .max()
+            .unwrap_or(0);
+        self.kept = window.split_off(window.len() - keep);
+        Some(window)
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.kept.zeroize();
+        self.needles.iter_mut().for_each(|n| n.zeroize());
+    }
+}
+
 pub struct Reader {
     max: usize,
     received: usize,
     /// The end of a character that the next chunk completes.
     pending: Vec<u8>,
-    guard: Option<(Arc<Secret>, Vec<u8>)>,
+    guard: Option<Guard>,
     hold: bool,
     held: Vec<u8>,
 }
@@ -27,7 +89,7 @@ impl Reader {
             max,
             received: 0,
             pending: Vec::new(),
-            guard: guard.map(|secret| (secret, Vec::new())),
+            guard: guard.map(|secret| Guard::new(&secret)),
             hold,
             held: Vec::new(),
         }
@@ -39,23 +101,22 @@ impl Reader {
         if self.received > self.max {
             return Err(FailCode::ReplyTooLarge);
         }
-        if let Some((secret, tail)) = &mut self.guard {
-            let needle = secret.expose_for_request_header().as_bytes();
-            let mut window = std::mem::take(tail);
-            window.extend_from_slice(bytes);
-            if window.windows(needle.len()).any(|w| w == needle) {
-                window.zeroize();
-                return Err(FailCode::BadReply);
-            }
-            let keep = window.len().min(needle.len() - 1);
-            *tail = window[window.len() - keep..].to_vec();
-            window.zeroize();
-        }
+        let mut released = match &mut self.guard {
+            Some(guard) => guard.take(bytes).ok_or(FailCode::BadReply)?,
+            None => bytes.to_vec(),
+        };
         if self.hold {
-            self.held.extend_from_slice(bytes);
+            self.held.extend_from_slice(&released);
+            released.zeroize();
             return Ok(String::new());
         }
-        self.pending.extend_from_slice(bytes);
+        self.pending.extend_from_slice(&released);
+        released.zeroize();
+        self.decode()
+    }
+
+    /// The complete characters in `pending`; an unfinished one waits for the next chunk.
+    fn decode(&mut self) -> Result<String, FailCode> {
         match std::str::from_utf8(&self.pending) {
             Ok(text) => {
                 let text = text.to_owned();
@@ -73,10 +134,27 @@ impl Reader {
         }
     }
 
-    /// The rest: nothing unless held, or a character left unfinished, which is a bad reply.
+    /// The rest: the end kept back as a possible beginning of the sign-in, and the held reply; a
+    /// character left unfinished is a bad reply.
     pub fn end(&mut self) -> Result<String, FailCode> {
-        if !self.pending.is_empty() {
-            return Err(FailCode::BadReply);
+        let mut kept = self
+            .guard
+            .as_mut()
+            .map(|guard| std::mem::take(&mut guard.kept))
+            .unwrap_or_default();
+        if self.hold {
+            self.held.extend_from_slice(&kept);
+        } else {
+            self.pending.extend_from_slice(&kept);
+        }
+        kept.zeroize();
+        if !self.hold {
+            let text = self.decode()?;
+            return if self.pending.is_empty() {
+                Ok(text)
+            } else {
+                Err(FailCode::BadReply)
+            };
         }
         let held = std::mem::take(&mut self.held);
         String::from_utf8(held).map_err(|e| {
@@ -89,9 +167,6 @@ impl Reader {
 impl Drop for Reader {
     fn drop(&mut self) {
         self.held.zeroize();
-        if let Some((_, tail)) = &mut self.guard {
-            tail.zeroize();
-        }
     }
 }
 
@@ -202,26 +277,116 @@ mod tests {
         assert_eq!(r.end(), Err(FailCode::BadReply));
     }
 
+    /// Feeds `chunks`, returning the text handed on before the first refusal, or with the end.
+    fn feed(r: &mut Reader, chunks: &[&[u8]]) -> (String, Result<(), FailCode>) {
+        let mut out = String::new();
+        for chunk in chunks {
+            match r.chunk(chunk) {
+                Ok(text) => out.push_str(&text),
+                Err(code) => return (out, Err(code)),
+            }
+        }
+        match r.end() {
+            Ok(text) => out.push_str(&text),
+            Err(code) => return (out, Err(code)),
+        }
+        (out, Ok(()))
+    }
+
     #[test]
-    fn the_sign_in_is_found_across_chunk_borders_and_its_chunk_is_withheld() {
+    fn the_sign_in_is_found_across_chunk_borders_and_none_of_it_is_handed_on() {
         let mut r = Reader::new(1000, Some(secret("test-key-1")), false);
-        assert_eq!(r.chunk(b"hello test-").unwrap(), "hello test-");
-        assert_eq!(r.chunk(b"ke"), Ok("ke".into()));
+        assert_eq!(r.chunk(b"hello test-").unwrap(), "hello ");
+        assert_eq!(r.chunk(b"ke").unwrap(), "");
         assert_eq!(r.chunk(b"y-1 and more"), Err(FailCode::BadReply));
 
         let mut r = Reader::new(1000, Some(secret("test-key-1")), false);
-        for b in b"xxtest-key-" {
-            r.chunk(&[*b]).unwrap();
-        }
-        assert_eq!(r.chunk(b"1"), Err(FailCode::BadReply));
+        let bytes: Vec<&[u8]> = b"xx test-key-1".chunks(1).collect();
+        let (out, result) = feed(&mut r, &bytes);
+        assert_eq!(result, Err(FailCode::BadReply));
+        assert_eq!(out, "xx ");
 
         let mut r = Reader::new(1000, Some(secret("test-key-1")), false);
         assert_eq!(r.chunk(b"a test-key-1 b"), Err(FailCode::BadReply));
+    }
 
+    #[test]
+    fn a_reply_that_only_starts_like_the_sign_in_arrives_whole() {
         let mut r = Reader::new(1000, Some(secret("test-key-1")), false);
-        assert_eq!(r.chunk(b"test-key-").unwrap(), "test-key-");
-        assert_eq!(r.chunk(b"2 test-key").unwrap(), "2 test-key");
-        assert_eq!(r.chunk(b"-3").unwrap(), "-3");
+        assert_eq!(r.chunk(b"test-key-").unwrap(), "");
+        assert_eq!(r.chunk(b"2 test-key").unwrap(), "test-key-2 ");
+        assert_eq!(r.chunk(b"-3").unwrap(), "test-key-3");
+        assert_eq!(r.end().unwrap(), "");
+
+        // The end kept back goes out with `end()` when nothing follows it.
+        let mut r = Reader::new(1000, Some(secret("test-key-1")), false);
+        assert_eq!(r.chunk(b"ok test-k").unwrap(), "ok ");
+        assert_eq!(r.end().unwrap(), "test-k");
+
+        // Text keeps arriving piece by piece while the end is held.
+        let mut r = Reader::new(1000, Some(secret("test-key-1")), false);
+        assert_eq!(
+            r.chunk(b"first line\nsecond t").unwrap(),
+            "first line\nsecond "
+        );
+        assert_eq!(r.chunk(b"hird line\nt").unwrap(), "third line\n");
+        assert_eq!(r.end().unwrap(), "t");
+
+        // Every split of a reply gives the same text.
+        let reply = "ab test-key-2 test-ke test-key-";
+        for cut in 0..=reply.len() {
+            let mut r = Reader::new(1000, Some(secret("test-key-1")), false);
+            let (out, result) = feed(
+                &mut r,
+                &[&reply.as_bytes()[..cut], &reply.as_bytes()[cut..]],
+            );
+            assert_eq!(result, Ok(()));
+            assert_eq!(out, reply, "{cut}");
+        }
+    }
+
+    #[test]
+    fn a_character_cut_by_a_chunk_border_is_kept_with_the_end_held_back() {
+        let reply = "é test-key-1é test-ké";
+        let bytes = reply.as_bytes();
+        let sign_in = reply.find("test-key-1").unwrap();
+        for cut in 0..=bytes.len() {
+            let mut r = Reader::new(1000, Some(secret("test-key-1")), false);
+            let (out, result) = feed(&mut r, &[&bytes[..cut], &bytes[cut..]]);
+            assert_eq!(result, Err(FailCode::BadReply), "{cut}");
+            assert!(out.len() <= sign_in, "{cut}");
+            assert!(reply.starts_with(&out), "{cut}");
+        }
+        let rest = "é test-ké";
+        for cut in 0..=rest.len() {
+            let mut r = Reader::new(1000, Some(secret("test-key-1")), false);
+            let (out, result) = feed(&mut r, &[&rest.as_bytes()[..cut], &rest.as_bytes()[cut..]]);
+            assert_eq!(result, Ok(()));
+            assert_eq!(out, rest, "{cut}");
+        }
+        // An unfinished character after the kept end is still a bad reply.
+        let mut r = Reader::new(1000, Some(secret("test-key-1")), false);
+        r.chunk(b"test-k\xc3").unwrap();
+        assert_eq!(r.end(), Err(FailCode::BadReply));
+    }
+
+    #[test]
+    fn the_sign_in_is_found_as_json_writes_it() {
+        let sign_in = "te\"st\\key";
+        let written = r#"{"echo":"te\"st\\key"}"#;
+        for bytes in [written.as_bytes(), sign_in.as_bytes()] {
+            for size in 1..=bytes.len() {
+                let chunks: Vec<&[u8]> = bytes.chunks(size).collect();
+                let mut r = Reader::new(1000, Some(secret(sign_in)), false);
+                let (out, result) = feed(&mut r, &chunks);
+                assert_eq!(result, Err(FailCode::BadReply), "{size}");
+                assert!(!out.contains("te"), "{size}: {out}");
+            }
+        }
+        // A reply of any status is checked: the guard does not look at the status.
+        let mut r = Reader::new(1000, Some(secret(sign_in)), false);
+        assert_eq!(r.chunk(br#"{"error":"te\"s"#).unwrap(), r#"{"error":""#);
+        assert_eq!(r.chunk(br#"t\\key"}"#), Err(FailCode::BadReply));
     }
 
     #[test]

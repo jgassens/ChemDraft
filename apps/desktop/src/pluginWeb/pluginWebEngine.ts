@@ -34,8 +34,11 @@ export type PluginWebStart = PluginWebOwnerIds & PluginWebRequest & { requestId:
 /** The controller reads start and poll answers itself, so it can cancel even when one is unreadable. */
 export interface PluginWebEngine {
   describe(pluginId: string): Promise<PluginWebDescription>;
-  /** Rejects with code {@link INSTALL_CHANGED} when `installId` is no longer the plugin's install. */
-  allow(pluginId: string, serviceId: string, installId: string, granted: boolean): Promise<void>;
+  /**
+   * Rejects with code {@link INSTALL_CHANGED} when `installId` is no longer the plugin's install, or `host` (the one the
+   * question showed) is no longer the service's.
+   */
+  allow(pluginId: string, serviceId: string, installId: string, host: string, granted: boolean): Promise<void>;
   allowances(): Promise<PluginWebAllowance[]>;
   /** One service's allowance, or every one of the plugin's, with their requests and sign-ins. */
   disallow(pluginId: string, serviceId?: string): Promise<void>;
@@ -76,8 +79,8 @@ export class TauriPluginWebEngine implements PluginWebEngine {
   async describe(pluginId: string): Promise<PluginWebDescription> {
     return checked(descriptionSchema, await this.call("plugin_web_describe", { pluginId }));
   }
-  async allow(pluginId: string, serviceId: string, installId: string, granted: boolean): Promise<void> {
-    await this.call("plugin_web_allow", { pluginId, serviceId, installId, granted });
+  async allow(pluginId: string, serviceId: string, installId: string, host: string, granted: boolean): Promise<void> {
+    await this.call("plugin_web_allow", { pluginId, serviceId, installId, host, granted });
   }
   async allowances(): Promise<PluginWebAllowance[]> {
     return checked(z.array(allowanceSchema).max(10_000), await this.call("plugin_web_allowances", {}));

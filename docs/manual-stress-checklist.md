@@ -3836,7 +3836,8 @@ does. Each step that checks the sign-in uses that command.
 
 - Install the plugin. The review names the host beside Network access. Open Plugin Manager: no row yet for
   the service. Open the app and the plugin: no question appears on start or on opening the plugin.
-- Run a command that sends a request. The question appears once, after your click. Choose Close: the request
+- Run a command that sends a request. The question appears once, after your click, and names the service's host and
+  the hosts in `pages` ("It can also open pages of ... in your browser."). Choose Close: the request
   is refused and nothing reaches the server. Run it again: the question returns.
 - Choose Allow: the request goes through and the server sees it. Run it again and with two requests at once:
   no second question.
@@ -3859,5 +3860,7 @@ does. Each step that checks the sign-in uses that command.
 Repeat on Windows and Linux: every step. The password store needs the most care: after the sign-in, check that
 the entry exists in Windows Credential Manager, or in the Linux keyring, under the service name
 `org.chemdraft.desktop.plugin-web.dev`, and that it is gone after Revoke, sign out and uninstall. On Linux,
-also run once with no keyring running: the sign-in then lasts only until quit, and the plugin is told so.
+also run once with no keyring running: the sign-in then lasts only until quit, and the plugin is told so. Sign out,
+and Revoke, then work. A sign-in saved in an earlier run is not known to be gone without the keyring: sign out and Revoke
+report that the password store could not be reached.
 Check that the page opens in the default browser on each system.

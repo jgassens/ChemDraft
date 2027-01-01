@@ -16,7 +16,7 @@ const running: PluginWebPoll = { text: "", nextCursor: 0, status: { state: "runn
 function engine() {
   return {
     describe: vi.fn(async (_pluginId: string) => described(true)),
-    allow: vi.fn(async (_pluginId: string, _serviceId: string, _installId: string, _granted: boolean) => undefined),
+    allow: vi.fn(async (_pluginId: string, _serviceId: string, _installId: string, _host: string, _granted: boolean) => undefined),
     allowances: vi.fn(async () => []),
     disallow: vi.fn(async () => undefined),
     status: vi.fn(async () => ({ allowed: true, signedIn: false })),
@@ -179,14 +179,14 @@ describe("PluginWebController", () => {
       const first = controller.request(plugin, request, command().signal);
       const second = controller.request(plugin, { ...request, path: "/v1/other" }, command().signal);
       await asked.promise;
-      expect(consent).toHaveBeenCalledExactlyOnceWith(plugin, { label: "Example service", host: "api.example.org" }, expect.any(AbortSignal));
+      expect(consent).toHaveBeenCalledExactlyOnceWith(plugin, { label: "Example service", host: "api.example.org", pages: ["pay.example.org"] }, expect.any(AbortSignal));
       expect(e.request).not.toHaveBeenCalled();
       expect(e.allow).not.toHaveBeenCalled();
       e.describe.mockResolvedValue(described(true));
       answer.resolve("granted");
       await Promise.all([first, second]);
       expect(consent).toHaveBeenCalledOnce();
-      expect(e.allow).toHaveBeenCalledExactlyOnceWith(plugin.id, "main", "installed:one#0", true);
+      expect(e.allow).toHaveBeenCalledExactlyOnceWith(plugin.id, "main", "installed:one#0", "api.example.org", true);
       expect(e.request).toHaveBeenCalledTimes(2);
       expect(e.allow.mock.invocationCallOrder[0]).toBeLessThan(e.request.mock.invocationCallOrder[0]!);
       await controller.request(plugin, request, command().signal);
@@ -198,9 +198,25 @@ describe("PluginWebController", () => {
       e.describe.mockResolvedValue(described(false));
       const consent = ask();
       await new PluginWebController(e, { presenter: presenter(consent) }).openPage(plugin, { url: "https://pay.example.org/checkout" }, command().signal);
-      expect(consent).toHaveBeenCalledExactlyOnceWith(plugin, { label: "Example service", host: "api.example.org" }, expect.any(AbortSignal));
-      expect(e.allow).toHaveBeenCalledExactlyOnceWith(plugin.id, "main", "installed:one#0", true);
+      expect(consent).toHaveBeenCalledExactlyOnceWith(plugin, { label: "Example service", host: "api.example.org", pages: ["pay.example.org"] }, expect.any(AbortSignal));
+      expect(e.allow).toHaveBeenCalledExactlyOnceWith(plugin.id, "main", "installed:one#0", "api.example.org", true);
       expect(e.openPage).toHaveBeenCalledExactlyOnceWith(ids, "https://pay.example.org/checkout");
+    });
+
+    it("names the pages only in the question for the first service, and only when the manifest names some", async () => {
+      const e = engine();
+      e.describe.mockResolvedValue(described(false));
+      const consent = ask();
+      const controller = new PluginWebController(e, { presenter: presenter(consent) });
+      await controller.request(plugin, { ...request, serviceId: "files" }, command().signal);
+      expect(consent).toHaveBeenLastCalledWith(plugin, { label: "Example files", host: "files.example.org" }, expect.any(AbortSignal));
+      e.describe.mockResolvedValue({ ...described(false), pages: [] });
+      await controller.request(other, request, command().signal);
+      expect(consent).toHaveBeenLastCalledWith(other, { label: "Example service", host: "api.example.org" }, expect.any(AbortSignal));
+      e.describe.mockResolvedValue(described(false));
+      await controller.request({ ...plugin, ownerId: "owner-3" }, request, command().signal);
+      expect(consent).toHaveBeenLastCalledWith(expect.anything(), { label: "Example service", host: "api.example.org", pages: ["pay.example.org"] },
+        expect.any(AbortSignal));
     });
 
     it("never asks outside a command, nor for status, poll, cancel or sign-out", async () => {
@@ -308,6 +324,20 @@ describe("PluginWebController", () => {
       expect(e.request).toHaveBeenCalledOnce();
     });
 
+    it("asks again about the new address when the service's host changed while the user was asked", async () => {
+      const e = engine();
+      e.describe.mockResolvedValue(described(false));
+      e.allow.mockImplementationOnce(async () => {
+        e.describe.mockResolvedValue({ ...described(false), services: [{ ...main, host: "api2.example.org", origin: "https://api2.example.org", granted: false }] });
+        throw Object.assign(new Error(INSTALL_CHANGED_MESSAGE), { code: INSTALL_CHANGED });
+      });
+      const consent = ask();
+      await new PluginWebController(e, { presenter: presenter(consent) }).request(plugin, request, command().signal);
+      expect(consent.mock.calls.map(call => call[1].host)).toEqual(["api.example.org", "api2.example.org"]);
+      expect(e.allow.mock.calls.map(call => call[3])).toEqual(["api.example.org", "api2.example.org"]);
+      expect(e.request).toHaveBeenCalledOnce();
+    });
+
     it("takes an allowance that was saved meanwhile without asking", async () => {
       const e = engine();
       e.describe.mockResolvedValueOnce(described(false)).mockResolvedValue(described(true));
@@ -327,7 +357,7 @@ describe("PluginWebController", () => {
       expect(consent).not.toHaveBeenCalled();
       await controller.request(other, request, command().signal);
       expect(consent).toHaveBeenCalledExactlyOnceWith(other, expect.objectContaining({ host: "api.example.org" }), expect.any(AbortSignal));
-      expect(e.allow).toHaveBeenCalledExactlyOnceWith(other.id, "main", "installed:one#0", true);
+      expect(e.allow).toHaveBeenCalledExactlyOnceWith(other.id, "main", "installed:one#0", "api.example.org", true);
     });
   });
 

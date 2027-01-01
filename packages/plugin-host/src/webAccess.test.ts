@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { createEmptyDocument } from "@chemdraft/chem-core";
+import { AssistantCapabilityPermissions } from "@chemdraft/plugin-api";
 import type {
   PluginCommandContext, PluginCommandInput, PluginOverlayAttachmentContent, PluginPermission, PluginWebAPI, PluginWebPoll
 } from "@chemdraft/plugin-api";
-import { PluginHost, type PluginHostAttachmentReader, type PluginHostWeb } from "./index";
+import { PluginHost, type PluginHostAttachmentReader, type PluginHostWeb, type RegisterPluginOptions, type SharedAssistantRequestBinding } from "./index";
 
 const request = { serviceId: "main", method: "GET", path: "/v1/things?x=1" } as const;
 const handle = { requestId: "req-1" };
@@ -688,5 +690,119 @@ describe("a plugin declaring 0.1.33", () => {
       "plugin.plain.send": ((context: PluginCommandContext) => { expect(Object.keys(context.overlays!).sort()).toEqual(["open", "setContent", "setStatus", "setTranscript"]); expect(context.web).toBeUndefined(); }) as never,
       "plugin.plain.other": () => undefined } });
     await host.invokeCommand("plugin.plain.send");
+  });
+});
+
+describe("an assistant tool's web requests", () => {
+  const toolPermissions: PluginPermission[] = [...AssistantCapabilityPermissions, "network.fetch"];
+  const sharedTool = { name: "lookup", description: "Looks something up.", inputSchema: { type: "object" } };
+  const call = { sessionId: "session", name: "lookup", input: {} };
+  const binding = { document: { key: "document", read: () => undefined }, selection: { pins: new Map() }, check: () => undefined } as unknown as SharedAssistantRequestBinding;
+  /** Builds the command context after `wait`, as an embedder that prepares it asynchronously does. */
+  class SlowContext extends PluginHost {
+    wait: Promise<void> | undefined;
+    protected override captureCommandContext() {
+      const make = super.captureCommandContext();
+      return async (pluginId: string, token: symbol, input?: PluginCommandInput) => { await this.wait; return make(pluginId, token, input); };
+    }
+  }
+  const kinds = ["assistant", "shared"] as const;
+  function setUpTool(kind: (typeof kinds)[number], handler: (context: PluginCommandContext) => unknown) {
+    const engine = implementation();
+    const host = new SlowContext({ web: engine });
+    const base = manifest("tool", "^0.1.34", kind === "shared" ? [...toolPermissions, "assistant.tools.share"] : toolPermissions, false);
+    const plugin = kind === "shared" ? { ...base, contributes: { ...base.contributes, assistantTools: [sharedTool] } } : base;
+    const options: RegisterPluginOptions = { ...(kind === "shared" ? { execution: "worker" as const } : {}),
+      commandHandlers: { "plugin.tool.send": () => undefined, "plugin.tool.other": ((context: PluginCommandContext) => context.web!.request(request)) as never },
+      onAssistantToolCall: (async (context: PluginCommandContext) => { await handler(context); return { content: [] }; }) as never };
+    const registered = host.registerPlugin(plugin, options);
+    const invoke = (signal: AbortSignal) => kind === "shared" ? host.invokeSharedAssistantTool(registered, call, signal, binding)
+      : host.invokeAssistantTool(plugin.id, call, signal, []);
+    return { host, engine, plugin, options, invoke };
+  }
+
+  it.each(kinds)("are cancelled when the tool's signal aborts after the id reached the handler (%s)", async kind => {
+    const requested = gate();
+    const hold = gate();
+    const { engine, invoke } = setUpTool(kind, async context => { await context.web!.request(request); requested.open(); await hold.promise; });
+    const abort = new AbortController();
+    const running = invoke(abort.signal);
+    await requested.promise;
+    expect(engine.cancel).not.toHaveBeenCalled();
+    abort.abort();
+    await vi.waitFor(() => expect(engine.cancel).toHaveBeenCalledExactlyOnceWith(vi.mocked(engine.request).mock.calls[0]![0], { requestId: "req-1" }));
+    hold.open();
+    await running;
+  });
+
+  it.each(kinds)("go on when the tool ends normally (%s)", async kind => {
+    const { engine, invoke } = setUpTool(kind, async context => { await context.web!.request(request); });
+    const abort = new AbortController();
+    await invoke(abort.signal);
+    abort.abort();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(engine.request).toHaveBeenCalledOnce();
+    expect(engine.cancel).not.toHaveBeenCalled();
+  });
+
+  it.each(kinds)("are refused, and the new owner gets none, when the owner was renewed while the tool's context was built (%s)", async kind => {
+    const errors: unknown[] = [];
+    const { host, engine, plugin, options, invoke } = setUpTool(kind, async context => {
+      errors.push(await context.web!.request(request).catch((error: unknown) => error));
+    });
+    const building = gate();
+    host.wait = building.promise;
+    const running = invoke(new AbortController().signal);
+    host.renewWebOwner(plugin.id, options);
+    building.open();
+    await running;
+    expect(errors).toMatchObject([refusal]);
+    expect(engine.request).not.toHaveBeenCalled();
+    // A command started afterwards works under the new owner.
+    host.wait = undefined;
+    await host.invokeCommand("plugin.tool.other");
+    expect(engine.request).toHaveBeenCalledOnce();
+    expect(vi.mocked(engine.request).mock.calls[0]![0]).not.toEqual(vi.mocked(engine.cancelAllForPlugin).mock.calls[0]![0]);
+  });
+
+  it("of a request-bound tool go to the owner the tool started under, not one renewed while its context was built", async () => {
+    const document = createEmptyDocument();
+    const engine = implementation();
+    const errors: unknown[] = [];
+    const building = gate();
+    const opened = gate();
+    let slow!: SlowContext;
+    const options: RegisterPluginOptions = {
+      onToolCall: (async (context: PluginCommandContext) => {
+        errors.push(await context.web!.request(request).catch((error: unknown) => error));
+        return { ok: true, value: {} };
+      }) as never,
+      commandHandlers: { "plugin.tool.send": (async (context: PluginCommandContext) => {
+        const begun = await context.requests!.begin({ label: "Read" });
+        if (!begun.ok) throw new Error(begun.error.message);
+        return context.toolSessions!.open({ requestId: begun.value.requestId, definitions: [] });
+      }) as never, "plugin.tool.other": ((context: PluginCommandContext) => context.web!.request(request)) as never }
+    };
+    slow = new SlowContext({
+      web: engine, getActiveDocument: () => document, getActiveDocumentKey: () => "document",
+      captureRequestDocument: () => ({ key: "document", read: () => document }),
+      toolSessions: {
+        open: async (binding, { requestId }) => {
+          slow.wait = building.promise;
+          const called = binding.invoke({ name: "read", requestId, sessionId: "session", input: {} }, new AbortController().signal, true, {});
+          slow.renewWebOwner("org.test.tool", options);
+          building.open();
+          await called;
+          opened.open();
+          return { sessionId: "session", tools: [] };
+        },
+        close: async () => {}
+      }
+    });
+    slow.registerPlugin(manifest("tool", "^0.1.34", ["network.fetch", "document.read", "selection.read"], false), options);
+    await slow.invokeCommand("plugin.tool.send");
+    await opened.promise;
+    expect(errors).toMatchObject([refusal]);
+    expect(engine.request).not.toHaveBeenCalled();
   });
 });

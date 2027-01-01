@@ -54,15 +54,23 @@ Reply text is UTF-8, and a chunk that ends inside a character waits for the rest
 boundary, as given by `nextCursor`. One counter per request counts every received body byte against `maxReplyBytes` before
 anything is parsed or kept. The text stays readable until the plugin has polled past its end, or 60 seconds after the end,
 or the owner is released; then the id is unknown and every per-request record is removed. Nothing is retried by the host.
-At most four requests run per plugin (`busy`) and two wait for the user's answer.
+At most four requests run per plugin (`busy`) and two wait for the user's answer. A plugin has at most sixteen records in
+all, running and ended; when a new request would make seventeen, the oldest ended record whose end was already delivered
+to the plugin makes room, and only when there is none is the answer `busy`. A plugin that reads each reply to its end
+never meets that limit.
 
 `saveSignIn: { field }` holds the reply back until it is complete (at most 65,536 bytes). For a 2xx reply that is a JSON
 object whose top-level `field` is a usable secret, the value is saved as the service's sign-in, the field is removed, and
 the plugin gets the rest re-encoded as JSON with `signInSaved`. A missing or unusable field is `badReply` and nothing is
 saved. Any other status passes through with the field removed. If the password store refuses, the sign-in is kept in
-memory until quit (`untilQuit`). `useSignIn` sends it as `Authorization: Bearer`; a reply that contains the sign-in's text,
-checked on the raw bytes across chunk boundaries, is `badReply` and none of the chunk that completes it is delivered.
-`signOut` with `usedBy` deletes the sign-in only if it is still the one that request sent.
+memory until quit (`untilQuit`). `useSignIn` sends it as `Authorization: Bearer`; a reply of any status that contains the sign-in's text, as it is or as
+JSON writes it (`\"` and `\\`), checked on the raw bytes across chunk boundaries, is `badReply`. A reply still arrives piece
+by piece: only the end of the bytes so far that could be the beginning of the sign-in, in either form, is kept back until
+the next chunk or the end of the reply shows it is something else, so no part of the sign-in is ever delivered.
+`signOut` with `usedBy` deletes the sign-in only if it is still the one that request sent. If the password store cannot
+be reached when a sign-in is removed (`signOut`, or taking an allowance back), a copy from an earlier run may still be there
+and the answer is `passwordStore`, with the sign-in forgotten in memory all the same; a sign-in that was kept in memory only
+since it was saved in this run (`untilQuit`) is gone, and the answer is the normal one.
 
 ## Facade rules
 
@@ -76,6 +84,9 @@ checked on the raw bytes across chunk boundaries, is `badReply` and none of the 
   parsed again. An answer that does not fit is `notReady`, or, for a poll, a `failed` status with `badReply` after the
   request is cancelled. The embedder's own text never reaches the plugin: only the documented codes pass, each with the
   host's own sentence.
+- An assistant tool (`invokeAssistantTool`, `invokeSharedAssistantTool`) and a request-bound tool use the registration's
+  web owner as it was when the tool started. When the signal given to an assistant tool aborts, the web requests whose id
+  its handler already has are cancelled, as an ordinary command's are; a tool that ends normally leaves them running.
 - A call from a command that has ended or been stopped rejects with `cancelled` and never reaches the embedder. A call
   still open when its command ends, or when the user presses Stop, is aborted through its `AbortSignal`, and a result that
   arrives late is dropped (a request started late is cancelled).
@@ -115,10 +126,15 @@ one plain sentence with `notReady`. `PluginWebController` implements `PluginHost
 - It makes each request id itself (`crypto.randomUUID()`) and binds the request to the plugin and the registration's
   owner, which belongs to one window. An answer to a start that does not name that id is cancelled.
 - It reads the plugin's services from `plugin_web_describe`, so the question shows only words native read from the
-  installed manifest. The `installId` it gets back, ending in `#` and a count, goes to `plugin_web_allow` unchanged; a
-  changed install refuses the question and a later call asks again.
+  installed manifest. The `installId` it gets back, ending in `#` and a count, goes to `plugin_web_allow` unchanged, with the
+  `host` the question showed. A changed install, or a service whose host is no longer that one (an update can keep the
+  install and change an origin), refuses the answer with the same error, and the controller asks again about the new
+  address.
 - It asks only during a plugin command, that is after the user did something in the plugin, in the permission dialog
-  programs use (`presentExternalToolInstall.ts`, text in `webConsent.ts`). Calls that arrive together share one question;
+  programs use (`presentExternalToolInstall.ts`, text in `webConsent.ts`). For the plugin's first service, when the manifest
+  names `pages`, the first paragraph adds "It can also open pages of pay.example.org in your browser." (hosts joined with
+  commas and "and"). The text stays within the dialog's 1,024 characters and never cuts a host: the plugin's name is
+  shortened first, and only if the page hosts still do not fit, the last ones are counted ("and 3 other sites"). Calls that arrive together share one question;
   it is withdrawn when no call waits for it any more, or when the user takes the permission back meanwhile. At most two
   calls per plugin wait for it (`busy`); a call to a service that is already allowed does not wait and takes no place.
 - A request whose command ended before the id reached the plugin is cancelled (`plugin_web_cancel`); after two failed
@@ -133,7 +149,8 @@ one plain sentence with `notReady`. `PluginWebController` implements `PluginHost
 A plugin bundled with the app has no installed manifest, so native refuses its calls with `notAllowed` and one sentence
 saying it is not installed with web access.
 
-Plugin Manager shows one row per allowance, with its label and host, and Revoke calls `plugin_web_disallow`. An allowance
+Plugin Manager shows one row per allowance, with its label and host, and Revoke calls `plugin_web_disallow`; a plugin
+that could not be loaded shows its allowances the same way. An allowance
 is in effect while its origin is one of the installed manifest's and the install is the same, so its row carries the
 service's id, label and host as the manifest names them now, also after an update that renamed the service. The install
 review names the hosts beside `network.fetch`, and a package declaring `network.fetch` without `webAccess` is refused before
