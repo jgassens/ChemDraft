@@ -544,35 +544,20 @@ describe("joining onto a zinc of another model", () => {
     ...chain(3, x, id), atoms: chain(3, x, id).atoms.map((each, i) => ({ ...each, element: ["C", "N", "Zn"][i]! }))
   });
 
-  it("tells the Bond tool to use the Dative Bond tool over the other's zinc, and the Dative Bond tool joins them", async () => {
+  it("joins a nitrogen with no hydrogen to the other's zinc with a dative bond, with the Bond tool as with the Dative Bond tool, and says so", async () => {
     for (const tool of ["bond", "dative"] as const) {
       const other = await modeled(complex("o", 230));
       const t = await setup({ held: amine(), others: [other], tool });
       const zinc = farAtom(t, "o", 2);
       const at = await snapOnto(t, 1, zinc);
-      if (tool === "bond") {
-        // Over the zinc nothing snaps; the line names the other tool, once.
-        expect(t.statuses.at(-1)).toBe("Use the Dative Bond tool to join N2 to the zinc.");
-        t.live.move(pointer(zinc.x, zinc.y));
-        t.time.frame();
-        expect(t.statuses.filter(each => each.startsWith("Use the Dative Bond tool"))).toHaveLength(1);
-        expect(heldRings(t)).toHaveLength(1);
-        const stored = t.w.labels.length;
-        t.live.release(1, false, pointer(zinc.x, zinc.y));
-        await idle(t);
-        // Let go there, the line ends on the reason, not on a pull's "no resting place"; nothing is stored or asked for.
-        expect(t.statuses.at(-1)).toBe("Use the Dative Bond tool to join N2 to the zinc.");
-        expect(stub.joinCalls).toHaveLength(0);
-        expect(stub.moveCalls).toHaveLength(0);
-        expect(t.w.labels).toHaveLength(stored);
-        continue;
-      }
       expect(heldRings(t)).toHaveLength(2);
       // On the way the pointer passed the other's nitrogen, which a dative bond can't join: words said before the drop.
       const said = t.statuses.length;
       t.live.release(1, false, pointer(at.x, at.y));
       await until(t, () => t.w.labels.includes("Join molecules") || t.statuses.length > said);
-      expect(stub.joinCalls[0]).toMatchObject({ fromAtomId: "b", dative: true });
+      // The Dative Bond tool says so in the call; the Bond tool's drop is made dative by the join itself, which says which it made.
+      expect(stub.joinCalls[0]).toMatchObject({ fromAtomId: "b" });
+      expect("dative" in stub.joinCalls[0]!).toBe(tool === "dative");
       expect(t.w.labels).toContain("Join molecules");
       // The fake engine settles nothing: the new N-Zn bond stays as long as the start made it (1.55 Å, where a zinc's is 1.73 to
       // 2.45), which the page calls strained. The real engine settles it (joinPieces.real.test.ts).

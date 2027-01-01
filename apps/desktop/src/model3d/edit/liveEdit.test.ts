@@ -4665,20 +4665,42 @@ describe("the Dative Bond tool on the model", () => {
       expect(stub.partnerCalls.length).toBeGreaterThan(0);
     }, 60_000);
 
-    it("with the Bond tool makes an ordinary bond, and a donor with no hydrogen says so and names the other tool", async () => {
+    it("with the Bond tool makes an ordinary bond, and an atom with no hydrogen and no lone pair left says so, without naming the other tool", async () => {
       const t = await setup({ tool: "bond", molecule: two() });
-      stub.partner = (from, _to, dative) => dative ? undefined : from === "a" ? "N1 has no hydrogen to give" : undefined;
+      stub.partner = (from, _to, dative) => dative ? undefined : from === "a" ? "N1 has no lone pair left for the zinc" : undefined;
       const [held, target] = [atom(t, 0), atom(t, 3)];
       expect(t.live.press(pointer(held.x, held.y))).toBe("held");
       t.live.move(pointer(target.x, target.y + 10));
       t.time.frame();
       t.time.frame(200);
-      expect(t.statuses.at(-1)).toBe("Use the Dative Bond tool to join N1 to the zinc.");
+      expect(t.statuses.at(-1)).toBe("N1 has no lone pair left for the zinc.");
       t.live.release(1, false, pointer(target.x, target.y + 10));
       await idle(t, 10);
       expect(stub.closeCalls).toHaveLength(0);
       expect(stub.partnerCalls.every(call => call.dative === undefined)).toBe(true);
     }, 60_000);
+
+    it("with the Bond tool makes the dative bond where the donor has no hydrogen to give but a lone pair left, and says so; an OH makes the ordinary bond", async () => {
+      // An alkoxide O- (no hydrogen, three lone pairs) and an alcohol O (a hydrogen to give), each at the end of a chain, the zinc at its other end.
+      for (const [donor, dative] of [[{ element: "O", formalCharge: -1 }, true], [{ element: "O" }, false]] as const) {
+        for (const [from, to] of [[0, 3], [3, 0]] as const) {
+          const t = await setup({ tool: "bond", molecule: complex(5, { a: donor, d: { element: "Zn", formalCharge: 2 } }) });
+          stub.closeRing = standInClose;
+          stub.partner = () => undefined;
+          await drop(t, from, to);
+          await until(t, () => steps(t).length === 1);
+          // One function decides the bond, the words and the Undo step's name.
+          expect(steps(t)).toEqual([dative ? DATIVE : "Close ring in 3D"]);
+          expect(stub.closeCalls[0]!.dative).toBe(dative ? true : undefined);
+          expect(stub.closeCalls[0]!.hydrogens).toHaveLength(dative ? 0 : 1);
+          expect(stub.partnerCalls.every(call => call.dative === undefined)).toBe(true);
+          expect(t.statuses.at(-1)).toBe(dative ? "O1 holds the zinc with a dative bond now." : `Closed a ring from ${from === 0 ? "O1 to Zn4" : "Zn4 to O1"}.`);
+          if (dative) expect(stub.declaredSeen.at(-1)).toMatchObject({ addedDative: true, addedBonds: [["a", "d"]] });
+          // No charge changes.
+          expect(t.w.molecule().atoms.map(each => each.formalCharge)).toEqual([donor.formalCharge ?? 0, 0, 0, 2, 0]);
+        }
+      }
+    }, 120_000);
   });
 });
 
@@ -4956,12 +4978,12 @@ describe("an ordinary bond from the zinc to a carbon, with the Bond tool", () =>
   }, 60_000);
 });
 
-describe("a drop that can't make an ordinary bond to the zinc", () => {
-  const JOIN = "Use the Dative Bond tool to join N1 to the zinc.";
-  const NO_HYDROGEN = "N1 has no hydrogen to give for an ordinary bond to the zinc; the Dative Bond tool bonds it as it is";
+describe("a drop of an atom with nothing to give the zinc", () => {
+  const JOIN = "N1 has no lone pair left for the zinc.";
+  const NO_HYDROGEN = "N1 has no lone pair left for the zinc";
   const two = () => complex(5, { a: { element: "N" }, d: { element: "Zn", formalCharge: 2 } });
 
-  it.each([[0, 3], [3, 0]] as const)("names the other tool before the release and at it, whichever atom is held (%i onto %i)", async (from, to) => {
+  it.each([[0, 3], [3, 0]] as const)("says what it lacks before the release and at it, whichever atom is held (%i onto %i)", async (from, to) => {
     const t = await setup({ tool: "bond", molecule: two() });
     stub.partner = (held, target, dative) => dative ? undefined : (held === "a" || target === "a" ? NO_HYDROGEN : undefined);
     const [held, target] = [atom(t, from), atom(t, to)];

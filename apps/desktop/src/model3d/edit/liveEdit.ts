@@ -61,7 +61,7 @@ import { movedPieceMarks, piecesOf } from "./pieces";
 import { dativePlan, mirrorProblem, nextBondOrder, setBondOrder, type BondOrderValue } from "./setBondOrder";
 import { typedAtom } from "./typedAtom";
 import { snap, SNAP_ON_PX, type SnapAtom, type SnapState } from "./snap";
-import { zincEditProblem, zincKept } from "./zincEdit";
+import { dativeDrop, zincEditProblem, zincKept } from "./zincEdit";
 
 /** Screen pixels a press may wander and still be a click, as in the flat drawing. */
 export const EDIT_CLICK_PX = 6;
@@ -1791,8 +1791,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (far) return this.join(drag, far);
     const job = this.jobFor("close", rest.molecule);
     const [fromAtomId, toAtomId] = [drag.index, target].map(i => rest.molecule.atoms[i]!.id) as [string, string];
-    // The pair the snap lit: nearest each other with the held atom snapped, not at a moment of the ease onto it.
-    const dative = this.tool === "dative";
+    // The pair the snap lit: nearest each other with the held atom snapped, not at a moment of the ease onto it. A dative bond
+    // where the Dative Bond tool drops, and where any tool drops the zinc and an atom with no hydrogen but a lone pair left.
+    const dative = dativeDrop(rest.molecule, fromAtomId, toAtomId, this.tool === "dative");
     const pair = drag.snapPair;
     const names = { atom: nameOf(rest.molecule, drag.index), other: nameOf(rest.molecule, target) };
     if (!pair) return this.refuse(job, editStatus("close", "an atom has no free place for a bond"), true);
@@ -1845,7 +1846,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const { rest } = drag.picture;
     const job = this.jobFor("join", rest.molecule);
     this.noteRaised();
-    const dative = this.tool === "dative";
     const fromAtomId = rest.molecule.atoms[drag.index]!.id;
     const page = job.document.pages.find(candidate => candidate.objects.includes(rest.molecule));
     const donor = farDonor(rest.molecule, drag.index, far);
@@ -1854,7 +1854,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       if (!this.current(job)) return;
       if ("status" in other) return this.refuse(job, NO_SHAPE_FOR_OTHER, true);
       const result = await joinModels({
-        held: heldSide(rest), other, fromAtomId, toAtomId: far.id, ...(dative ? { dative: true as const } : {}),
+        held: heldSide(rest), other, fromAtomId, toAtomId: far.id, ...(this.tool === "dative" ? { dative: true as const } : {}),
         tools: this.options.tools, signal: job.abort.signal, ...(this.options.timeLimitMs === undefined ? {} : { timeLimitMs: this.options.timeLimitMs }),
         // A flat place whose drawing stays on the page comes first.
         ...(page ? { page: { width: page.width, height: page.height } } : {}),
@@ -1863,7 +1863,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
       });
       if (!this.current(job)) return;
       if (result.status === "refused") return this.refuse(job, farWords(rest.molecule, drag.index, far, result.reason), true);
-      const made = dative && donor ? joinedDativeWords(donor) : joinedWords(nameOf(rest.molecule, drag.index), farName(far));
+      // Which bond the join made, as it says itself: the Dative Bond tool's, or a drop of the zinc and an atom with no hydrogen to give.
+      const made = result.declared.addedDative && donor ? joinedDativeWords(donor) : joinedWords(nameOf(rest.molecule, drag.index), farName(far));
       // The joined molecule's atoms are named as the words above name them: the held one's by number, the other's "of the other molecule".
       const nh = rest.molecule.atoms.length;
       const name = (atomId: string) => {
@@ -2331,7 +2332,7 @@ function farDonor(molecule: MoleculeObject, held: number, far: FarAtom): string 
 
 /** What the status line says of a drop on `far` that can't join the two molecules, as within one model. */
 const farWords = (molecule: MoleculeObject, held: number, far: FarAtom, reason: string) =>
-  joinRefusal(reason, { atom: nameOf(molecule, held), other: farName(far) }, farDonor(molecule, held, far));
+  joinRefusal(reason, { atom: nameOf(molecule, held), other: farName(far) });
 
 /**
  * Snapped onto an atom of another model: rings on the held atom and on that atom where the page draws it, the bond between
@@ -2492,12 +2493,9 @@ function withoutIds(text: string, document: ChemDraftDocument, molecule: Molecul
   return alone.length ? text.replace(new RegExp(`(?<![\\w])(?:${alone.join("|")})(?![\\w])`, "g"), found => names.get(found)!) : text;
 }
 
-/** What the status line says of a drop that can't bond the held atom to another: the Bond tool is told of the other tool. */
+/** What the status line says of a drop that can't bond the held atom to another: an atom with nothing to give the zinc says so. */
 function closeStatus(molecule: MoleculeObject, held: number, other: number, reason: string): string {
-  const zincs = [held, other].filter(i => molecule.atoms[i]!.element === "Zn");
-  // The donor is the end that is not the zinc, whichever of the two was dragged.
-  const told = zincs.length === 1 ? bondRefusal(reason, nameOf(molecule, zincs[0] === held ? other : held)) : undefined;
-  return told ?? editStatus("close", reason, { atom: nameOf(molecule, held), other: nameOf(molecule, other) });
+  return bondRefusal(reason) ?? editStatus("close", reason, { atom: nameOf(molecule, held), other: nameOf(molecule, other) });
 }
 
 /** A bond's name by its atoms', the lower number first ("C2-C3"). */

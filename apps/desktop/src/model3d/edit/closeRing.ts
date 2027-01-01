@@ -16,7 +16,8 @@
  * gone. In a bigger ring a stated side is kept, always.
  *
  * Onto a zinc, or the zinc onto a donor: a zinc gives no hydrogen, and with the Dative Bond tool (`dative`) neither does
- * the donor, whichever of the two was dragged: the bond is an arrow from the donor to the zinc. A chelate ring is judged
+ * the donor, whichever of the two was dragged: the bond is an arrow from the donor to the zinc. So it is for any tool where the
+ * donor has no hydrogen to give but a lone pair left (`holdsByDative`); the result's `declared.addedDative` says which was made. A chelate ring is judged
  * by the zinc's own angles (`angleFloor`), and what a zinc may hold is asked of the zinc rules, of the drawing after it;
  * a zinc's bond is kept only with a sound shape, as before.
  */
@@ -46,7 +47,7 @@ import { newPartIds, withNewPartIds } from "./newPartIds";
 import { joinPieces } from "./joinPieces";
 import { piecesOf, translatedPiece } from "./pieces";
 import { shownSide } from "./setBondOrderShape";
-import { lonePairDirection, NO_LONE_PAIR, zincChange, zincEditProblem } from "./zincEdit";
+import { dativeDrop, lonePairDirection, NO_GIVE_SAID, NO_LONE_PAIR, NO_PAIR_LEFT_SAID, zincChange, zincEditProblem } from "./zincEdit";
 import { pulled } from "./moveAtom";
 import { turnedOverRefusal, zincDropStarts } from "./zincDrop";
 
@@ -124,9 +125,12 @@ export function nearestHydrogens(shape: EditShape, a: number, b: number): [numbe
     .sort((p, q) => dist(shape.hydrogens, ...p) - dist(shape.hydrogens, ...q))[0];
 }
 
-/** Of the drawn atoms `a` and `b`, those that give a hydrogen for a new bond between them: never a metal, and neither for a dative bond. */
+/**
+ * Of the drawn atoms `a` and `b`, those that give a hydrogen for a new bond between them: never a metal, and neither for a dative
+ * bond, which a drop of the zinc and an atom with no hydrogen is too (`dativeDrop`).
+ */
 const giversOf = (molecule: MoleculeObject, a: number, b: number, dative: boolean) =>
-  dative ? [] : [a, b].filter(i => !isMetalSymbol(molecule.atoms[i]!.element));
+  dativeDrop(molecule, molecule.atoms[a]!.id, molecule.atoms[b]!.id, dative) ? [] : [a, b].filter(i => !isMetalSymbol(molecule.atoms[i]!.element));
 
 /**
  * The hydrogens that give way for a new bond between the drawn atoms `a` and `b`, in the picture at release: one for each
@@ -171,6 +175,8 @@ export function ringPartnerRefusal(molecule: MoleculeObject, shape: EditShape, f
   }
   const zincs = [a!, b!].filter(i => MODELED_METALS.includes(engine.graph.elements[i]!));
   if (dative && zincs.length !== 1) return zincs.length ? "a dative bond can't join two metals" : "a dative bond goes to a metal, and neither atom is one";
+  // The Bond tool's drop of the zinc and an atom with no hydrogen to give but a lone pair left is a dative bond too.
+  const held = dative || dativeDrop(molecule, fromAtomId, toAtomId);
   // A join of two pieces leaves a wedge's wide end as it is; a ring closure, in one piece, does not.
   const pieces = piecesOf(molecule);
   const joins = pieces.findIndex(piece => piece.has(fromAtomId)) !== pieces.findIndex(piece => piece.has(toAtomId));
@@ -183,12 +189,13 @@ export function ringPartnerRefusal(molecule: MoleculeObject, shape: EditShape, f
       continue;
     }
     // The rules for zinc, as they were: a bond to the zinc leaves both atoms' charges as they are.
-    const limit = editedAtomRefusal(molecule, engine, i, true, dative, joins);
+    const limit = editedAtomRefusal(molecule, engine, i, true, held, joins);
     if (limit) return limit;
     if (zincs.includes(i)) continue;
     // The donor: a bond to the zinc makes no other atom of it, so its own bonds are no reason.
-    if (dative && engine.graph.elements[i] === "C") return NO_LONE_PAIR;
-    if (!dative && !shape.hydrogenParents.includes(i)) return `${name} has no hydrogen to give for an ordinary bond to the zinc; the Dative Bond tool bonds it as it is`;
+    if (held && engine.graph.elements[i] === "C") return NO_LONE_PAIR;
+    // Neither a hydrogen nor (for the Bond tool) a lone pair to give: the Dative Bond tool refuses it as well.
+    if (!held && !shape.hydrogenParents.includes(i)) return engine.graph.elements[i] === "C" ? `${name} ${NO_GIVE_SAID}` : `${name} ${NO_PAIR_LEFT_SAID}`;
   }
   if (!hasZinc(molecule)) return undefined;
   // What a zinc may hold, of the drawing with the bond.
@@ -196,12 +203,12 @@ export function ringPartnerRefusal(molecule: MoleculeObject, shape: EditShape, f
   const metal = donor === fromAtomId ? toAtomId : fromAtomId;
   const [id] = newPartIds(molecule, "bond", 1);
   const problem = zincEditProblem(molecule, { ...molecule, bonds: [...molecule.bonds, { id: id!, fromAtomId: donor, toAtomId: metal, order: "single",
-    ...(dative ? { display: { bondStyle: "dashed", dativeArrow: true } } : {}) }] });
+    ...(held ? { display: { bondStyle: "dashed", dativeArrow: true } } : {}) }] });
   if (problem || zincs.length !== 1) return problem;
   // The zinc comes to the donor's lone pair, or where its hydrogen gives way.
   const [zinc, giver] = zincs[0] === a ? [a!, b!] : [b!, a!];
   const full = whole(shape);
-  const given = dative ? undefined : givingHydrogens(molecule, shape, a!, b!)[0];
+  const given = held ? undefined : givingHydrogens(molecule, shape, a!, b!)[0];
   const toward = given === undefined ? lonePairDirection(full, giver, engine.graph.neighbors[giver]!)
     : unit(sub(at(shape.hydrogens, given), at(full, giver)));
   return turnedOverRefusal(engine.graph, full, zinc, giver, toward);
@@ -338,9 +345,10 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
   const reads = budget(READING_LIMIT_MS, input.signal);
   try {
     if (time.canceled) return refused(CANCELED);
-    const dative = input.dative === true;
-    const limit = ringPartnerRefusal(molecule, shape, fromAtomId, toAtomId, dative);
+    const limit = ringPartnerRefusal(molecule, shape, fromAtomId, toAtomId, input.dative === true);
     if (limit) return refused(limit);
+    // Which bond it is is settled here once, for what is made below: the tool's, or the drop's own (`dativeDrop`).
+    if (input.dative !== true && dativeDrop(molecule, fromAtomId, toAtomId)) input = { ...input, dative: true };
     const [a, b] = [fromAtomId, toAtomId].map(id => molecule.atoms.findIndex(atom => atom.id === id)) as [number, number];
     const pieces = piecesOf(molecule);
     if (pieces.length > 1 && pieces.findIndex(piece => piece.has(fromAtomId)) !== pieces.findIndex(piece => piece.has(toAtomId))) {

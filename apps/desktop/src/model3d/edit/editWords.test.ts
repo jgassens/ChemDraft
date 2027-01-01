@@ -114,15 +114,17 @@ describe("edit status words", () => {
     expect(dativeWords("N4", "N4-Zn5").already).toBe("N4-Zn5 is a dative bond already.");
   });
 
-  it("says why no zinc goes on an atom without naming it by number, and tells a donor without a hydrogen the other tool", () => {
+  it("says why no zinc goes on an atom without naming it by number, and what an atom that has nothing to give the zinc lacks", () => {
     expect(`${dativeWords("C3", "").cantPut}: ${noZincReason("C3", "C", "C3 has no lone pair to give")}.`)
       .toBe("Can't put a zinc on C3: carbon has no lone pair to give.");
-    // The words are the other tool's job to join the two, said whichever way the drop was made.
-    expect(bondRefusal("N4 has no hydrogen to give for an ordinary bond to the zinc; the Dative Bond tool bonds it as it is", "N4"))
-      .toBe("Use the Dative Bond tool to join N4 to the zinc.");
-    expect(bondRefusal("N4 has no hydrogen to give up", "N4")).toBe("Use the Dative Bond tool to join N4 to the zinc.");
+    // The reason is the sentence, and never sends the user to the Dative Bond tool, which refuses such an atom as well.
+    expect(bondRefusal("N12 has no lone pair left for the zinc")).toBe("N12 has no lone pair left for the zinc.");
+    expect(bondRefusal("C5 has no hydrogen or lone pair to give to the zinc")).toBe("C5 has no hydrogen or lone pair to give to the zinc.");
+    expect(bondRefusal("N2 of the other molecule has no lone pair left for the zinc")).toBe("N2 of the other molecule has no lone pair left for the zinc.");
+    expect(joinRefusal("C5 has no hydrogen or lone pair to give to the zinc", { atom: "Zn1", other: "C5 of the other molecule" }))
+      .toBe("C5 has no hydrogen or lone pair to give to the zinc.");
     // Another reason reads as any ring's.
-    expect(bondRefusal("C1 has no free place for a bond", "C1")).toBeUndefined();
+    expect(bondRefusal("C1 has no free place for a bond")).toBeUndefined();
     expect(dativeClickWords({ status: "dative" }, "N4-Zn5")).toBe(DATIVE_CLICK);
     expect(dativeClickWords({ status: "same" }, "N4-Zn5")).toBe("N4-Zn5 is a dative bond already.");
     expect(dativeClickWords({ status: "refused", reason: "neither atom is a metal" }, "C1-C2")).toMatch(/^Can't make C1-C2 a dative bond/);

@@ -146,6 +146,22 @@ function zincWater(): MoleculeObject {
   return d.molecule("m");
 }
 
+/**
+ * Zn(2+) with five methoxides (O- on a dative bond, then its methyl): no donor has a hydrogen, as the fake hydrogens of these
+ * tests can't give a water its two. The zinc is atom 0, the oxygens 1, 3, 5, 7, 9, their methyls 2, 4, 6, 8, 10.
+ */
+function zincMethoxides(): MoleculeObject {
+  const d = new ZincDrawing();
+  const zinc = d.atom({ element: "Zn", x: 150, y: 150, formalCharge: 2 });
+  for (let k = 0; k < 5; k += 1) {
+    const [cos, sin] = [Math.cos(2 * Math.PI * k / 5), Math.sin(2 * Math.PI * k / 5)];
+    const oxygen = d.atom({ element: "O", x: 150 + 30 * cos, y: 150 + 30 * sin, formalCharge: -1 });
+    d.dative(oxygen, zinc);
+    d.bond(oxygen, d.atom({ element: "C", x: 150 + 48 * cos, y: 150 + 48 * sin }));
+  }
+  return d.molecule("m");
+}
+
 function drawing(molecule: MoleculeObject, ...others: ChemDraftDocument["pages"][number]["objects"]): ChemDraftDocument {
   const empty = createEmptyDocument({ title: "Erase in 3D", now: "2026-12-31T08:00:00.000Z", pageId: "p" });
   return { ...empty, pages: [{ ...empty.pages[0]!, objects: [molecule, ...others] }], selection: { pageId: "p", objectIds: ["m"] } };
@@ -647,6 +663,21 @@ describe("Delete, Backspace and the Eraser on a live 3D model (try-out)", () => 
       expect(atomIds()).toHaveLength(4);
       expect(object()!.bonds).toHaveLength(0);
     }
+  });
+
+  it("erases a donor held by the zinc, whose new hydrogen stands at it: never refused for what is around the zinc, one Undo step, charges as they were", async () => {
+    await mount(drawing(zincMethoxides()));
+    await openWorkshop("tool.eraser");
+    const before = digits();
+    await click(atom(1));
+    await until(() => atomIds().length === 10);
+    expect(status()).not.toMatch(/^Can't erase/);
+    expect(status()).toContain("Erased O2.");
+    expect(object()!.atoms.map(each => each.formalCharge)).toEqual([2, 0, -1, 0, -1, 0, -1, 0, -1, 0]);
+    sound();
+    // The donor has two neighbors, the zinc and its methyl: the erase cuts the molecule, in one step.
+    expect(await undoLabel()).toContain("Cut in two");
+    expect(digits()).toBe(before);
   });
 
   it("erases a flat molecule beside a model as before, with Delete and with the Eraser", async () => {

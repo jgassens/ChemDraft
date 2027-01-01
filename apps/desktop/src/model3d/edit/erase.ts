@@ -24,7 +24,7 @@ import { ledgerChange, sides } from "./ledger";
 import { CUT_CLEARANCE, graphPieces, pieceApart, piecesOf, translatedPiece } from "./pieces";
 import { filledShape, openPlaces, planeBeyond, shownSide } from "./setBondOrderShape";
 import { classedGraph } from "./setBondOrderGroups";
-import { zincChange } from "./zincEdit";
+import { turnedFromZinc, zincChange } from "./zincEdit";
 
 /** `litAtomId`: of a bond, the end nearer the pointer, which goes when both ends are end atoms (methanol). */
 export type EraseTarget = { atomId: string } | { bondId: string; litAtomId?: string };
@@ -309,9 +309,9 @@ export async function erase(input: EraseInput): Promise<EraseResult> {
     if ("status" in drawing) return drawing;
     const after = engineMolecule(drawing.molecule, parents);
     assertDrawnHydrogenCounts(drawing.molecule, { coords: full.slice(3 * n), parents }, after.standIns);
-    // New hydrogens too near a zinc: as for every edit.
-    const zinc = (coords: Float64Array) => zincChange(after.graph, coords, full, n, after.graph);
-    if (zinc(full)) return refused(zinc(full)!);
+    // The first shape is never refused for what stands around a zinc: the new hydrogen stands along the bond that went, straight at
+    // the zinc (1.9 to 2.2 Angstrom), and the settle moves it away. What is kept is asked of the zinc rules, frame by frame.
+    const zinc = (coords: Float64Array, unjudged?: ReadonlySet<number>) => zincChange(after.graph, coords, full, n, after.graph, unjudged);
     run.timer.lap("flat");
     run.shapeTime();
     run.taken = true;
@@ -323,13 +323,18 @@ export async function erase(input: EraseInput): Promise<EraseResult> {
     // A bond through a ring, or a trans double bond in a ring the erase opened (naphthalene's shared bond), that the first
     // shape has already refuses no frame.
     const [threaded, trans] = [bondThroughRing(after.graph, full), transRing(after.graph, full)].map(each => each !== undefined);
-    const right = (coords: Float64Array) => usableShape(after.graph, coords) && !drawing.reading.check(coords.slice(0, 3 * n)) &&
+    const fits = (coords: Float64Array) => usableShape(after.graph, coords) && !drawing.reading.check(coords.slice(0, 3 * n)) &&
       !ledgerChange(ledger, sides(after.graph, coords), unread) && (threaded || !bondThroughRing(after.graph, coords)) &&
-      (trans || !transRing(after.graph, coords)) && !zinc(coords);
+      (trans || !transRing(after.graph, coords));
     run.timer.lap("checks");
     const pieces = graphPieces(after.graph);
+    const settling = pieces.filter(each => each.some(i => ends.has(i)));
     let kept: Float64Array = full, shown: Float64Array | undefined, resting = true, clean = true, note: GrowNote | undefined;
-    for (const [k, piece] of pieces.filter(each => each.some(i => ends.has(i))).entries()) {
+    for (const [k, piece] of settling.entries()) {
+      // A frame is judged by the pieces settled so far and this one: the new hydrogen of a piece not settled yet still stands
+      // where its bond went, and is no reason against a frame of this one. Its own turn comes, with the rest as settled by then.
+      const later = new Set(settling.slice(k + 1).flat());
+      const right = (coords: Float64Array) => fits(coords) && !zinc(coords, later);
       const next = await settleAndKeep({
         tools, after, plain: kept, time: run.time, settle: input.settle === true, timer: run.timer, right, piece: piece[0],
         onStart: begin => {
@@ -344,6 +349,9 @@ export async function erase(input: EraseInput): Promise<EraseResult> {
       clean &&= next.clean;
       note ??= next.note;
     }
+    // Where no frame of a piece came out right, its first shape is kept, with its note: and a new hydrogen of it that stands
+    // beside the zinc is turned away, or the next edit near it would be refused for the shape it is given.
+    if (input.settle) kept = turnedFromZinc(after.graph, kept, n, fits);
     return {
       status: "erased", molecule: drawing.molecule, shape: split(shown ?? full, n, parents),
       ...(input.settle ? { settled: split(kept, n, parents) } : {}), resting, settleOn: clean && !resting && pieces.length === 1, ...(note ? { note } : {}),

@@ -10,7 +10,7 @@ import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { zincDativeBonds, zincShapeNote } from "../zinc";
 import { ZincDrawing } from "../zincTestKit";
 import { changeElement, type AtomChange } from "./changeElement";
-import { closeRing, givingHydrogens } from "./closeRing";
+import { closeRing, givingHydrogens, ringPartnerRefusal } from "./closeRing";
 import { drawingStereo } from "./drawingStereo";
 import { NO_SINGLE_ATOM_SHAPE, engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, staleFields, workshopModel } from "./editTestKit";
@@ -201,7 +201,7 @@ describe("a zinc built on the model", () => {
     expect(zincShapeNote(now.molecule)).toContain("The zinc has 3 partners");
   }, LIMIT);
 
-  it("d: the Bond tool's drop makes an ordinary bond for one of the donor's hydrogens, and names the other tool where there is none", async () => {
+  it("d: the Bond tool's drop makes an ordinary bond for one of the donor's hydrogens, a dative bond where there is none, and says what an atom with neither can't give", async () => {
     // Salicylaldehyde N-methylimine: the zinc on the imine nitrogen, then the phenol's oxygen dropped on it.
     let now = await workshopModel(tools, rdkit, "Oc1ccccc1C=NC");
     const imine = nitrogens(now.molecule)[0]!;
@@ -217,8 +217,17 @@ describe("a zinc built on the model", () => {
     let bipy = await workshopModel(tools, rdkit, "c1ccc(-c2ccccn2)nc1");
     const [n1, n2] = nitrogens(bipy.molecule);
     bipy = await grown(bipy, n1!, { element: "Zn", dative: true });
-    const result = await closeRing({ ...bipy, fromAtomId: bipy.molecule.atoms[n2!]!.id, toAtomId: bipy.molecule.atoms[zincOf(bipy.molecule)]!.id, hydrogens: [], tools });
-    expect(result).toEqual({ status: "refused", reason: `N${n2! + 1} has no hydrogen to give for an ordinary bond to the zinc; the Dative Bond tool bonds it as it is` });
+    // The second nitrogen has no hydrogen but a lone pair left: the Bond tool's drop makes the dative bond, as the Dative Bond tool's does.
+    const [from, to] = [bipy.molecule.atoms[n2!]!.id, bipy.molecule.atoms[zincOf(bipy.molecule)]!.id];
+    const result = await closeRing({ ...bipy, fromAtomId: from, toAtomId: to, hydrogens: [], tools });
+    expect(result).toMatchObject({ status: "closed", declared: { addedDative: true } });
+    if (result.status !== "closed") throw new Error(result.reason);
+    expect(zincDativeBonds(result.molecule).map(bond => bond.donorAtomId).sort()).toEqual([bipy.molecule.atoms[n1!]!.id, from].sort());
+    // A carbon with no hydrogen has neither to give: said so, and the Dative Bond tool refuses it as well.
+    const carbon = bipy.molecule.atoms.findIndex((atom, i) => atom.element === "C" && !hydrogensOn(bipy, i));
+    const refusal = ringPartnerRefusal(bipy.molecule, bipy.shape, bipy.molecule.atoms[carbon]!.id, to);
+    expect(refusal).toBe(`C${carbon + 1} has no hydrogen or lone pair to give to the zinc`);
+    expect(ringPartnerRefusal(bipy.molecule, bipy.shape, bipy.molecule.atoms[carbon]!.id, to, true)).toBe("carbon has no lone pair to give");
   }, LIMIT);
 
   it("e: a carbon on the zinc made an oxygen or a nitrogen by its key, then water or an amine by the Dative Bond tool", async () => {

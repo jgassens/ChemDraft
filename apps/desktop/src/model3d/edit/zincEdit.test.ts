@@ -15,7 +15,7 @@ import { ledgerChange, sides } from "./ledger";
 import { nextBondOrder } from "./setBondOrder";
 import { bondSided, classedGraph } from "./setBondOrderGroups";
 import { ringBent, ringTwisted } from "./setBondOrderShape";
-import { NO_LONE_PAIR, ZINC_CHANGED, zincAtomRefusal, zincChange, zincEditProblem } from "./zincEdit";
+import { dativeDrop, holdsByDative, NO_LONE_PAIR, turnedFromZinc, ZINC_CHANGED, zincAtomRefusal, zincChange, zincEditProblem } from "./zincEdit";
 import { zincDiamine, zincImine, zincWithWedge } from "./zincEditKit";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -267,5 +267,89 @@ describe("what is refused at the zinc, and said beforehand", () => {
     expect(editStatus("grow", ZINC_CHANGED)).toBe("Can't add a carbon: the atoms around the zinc would change.");
     expect(editStatus("order", "the C7=C8 double bond's E/Z depends on the dative bonds to zinc, which 3D Workshop can't verify yet"))
       .toBe("Can't raise this bond: the zinc alone would tell apart the groups at a wedge or a double bond, which can't be checked yet.");
+  });
+});
+
+describe("a drop that holds the zinc with a dative bond", () => {
+  /** One atom of each kind, each on its own carbons (ids are the atoms'), and a zinc that two of them already hold. */
+  const drawing = () => {
+    const d = new ZincDrawing();
+    const zinc = d.atom({ element: "Zn", x: 0, y: 0, formalCharge: 2 });
+    const other = d.atom({ element: "Zn", x: 0, y: 400, formalCharge: 2 });
+    const kinds: Record<string, number> = {};
+    const on = (name: string, element: string, carbons: number, formalCharge = 0) => {
+      const atom = d.atom({ element, x: 60 * Object.keys(kinds).length, y: 100, formalCharge });
+      kinds[name] = atom;
+      for (let k = 0; k < carbons; k++) d.bond(atom, d.atom({ element: "C", x: 60 * Object.keys(kinds).length, y: 140 + 30 * k }));
+      return atom;
+    };
+    on("alkoxide", "O", 1, -1); on("ether", "O", 2); on("alcohol", "O", 1); on("amine", "N", 1); on("tertiary", "N", 3);
+    d.dative(on("held", "N", 3), zinc);
+    d.dative(on("phenolate", "O", 1, -1), zinc);
+    kinds.quaternary = d.atom({ element: "C", x: 0, y: 300 });
+    for (let k = 0; k < 4; k++) d.bond(kinds.quaternary, d.atom({ element: "C", x: 40 * k, y: 330 }));
+    return { molecule: d.molecule("kinds"), kinds, zinc, other };
+  };
+
+  it("is for an atom with no hydrogen to give and a lone pair left: no carbon, no metal, and none that has a hydrogen", () => {
+    const { molecule, kinds, zinc } = drawing();
+    const holds = (name: string) => holdsByDative(molecule, molecule.atoms[kinds[name]!]!.id);
+    expect(["alkoxide", "ether", "tertiary", "phenolate"].map(holds)).toEqual([true, true, true, true]);
+    // An OH and an NH2 give their hydrogen for the ordinary bond; an amine that holds a zinc has its pair given; a carbon has none.
+    expect(["alcohol", "amine", "held", "quaternary"].map(holds)).toEqual([false, false, false, false]);
+    expect(holdsByDative(molecule, molecule.atoms[zinc]!.id)).toBe(false);
+    expect(holdsByDative(molecule, "no such atom")).toBe(false);
+  });
+
+  it("counts the dative bonds an atom gives already: the phenolate O- has pairs for a second zinc", () => {
+    const { molecule, kinds, other } = drawing();
+    const [phenolate, held] = [kinds.phenolate!, kinds.held!].map(i => molecule.atoms[i]!.id);
+    expect(dativeDrop(molecule, phenolate, molecule.atoms[other]!.id)).toBe(true);
+    expect(dativeDrop(molecule, molecule.atoms[other]!.id, held)).toBe(false);
+  });
+
+  it("is a dative drop by the Dative Bond tool always, and by any tool only of one zinc and such an atom, whichever is held", () => {
+    const { molecule, kinds, zinc, other } = drawing();
+    const [alkoxide, alcohol, quaternary] = [kinds.alkoxide!, kinds.alcohol!, kinds.quaternary!].map(i => molecule.atoms[i]!.id);
+    const [zincId, otherId] = [zinc, other].map(i => molecule.atoms[i]!.id);
+    expect(dativeDrop(molecule, alkoxide, zincId)).toBe(true);
+    expect(dativeDrop(molecule, zincId, alkoxide)).toBe(true);
+    expect(dativeDrop(molecule, alcohol, zincId)).toBe(false);
+    expect(dativeDrop(molecule, quaternary, zincId)).toBe(false);
+    // Two zincs, or two atoms and no zinc, are no dative drop of the Bond tool's; the Dative Bond tool's own flag is asked by its callers.
+    expect(dativeDrop(molecule, zincId, otherId)).toBe(false);
+    expect(dativeDrop(molecule, alkoxide, alcohol)).toBe(false);
+    expect(dativeDrop(molecule, alcohol, zincId, true)).toBe(true);
+  });
+});
+
+describe("a shape whose new hydrogen stands at a zinc", () => {
+  /** Zn with four waters at their corners, a methyl carbon on the z axis and its hydrogen (the last atom) between it and the zinc. */
+  const at1 = (hydrogen: Vec3) => {
+    const base = around(["O", "O", "O", "O"], [2, 2, 2, 2], CORNERS, [["C", [0, 0, 3]], ["H", hydrogen]]);
+    return { graph: editGraph(["Zn", "O", "O", "O", "O", "C", "H"], [...[1, 2, 3, 4].map(b => ({ a: 0, b, order: "dative" as const })), { a: 5, b: 6, order: "single" as const }]), shape: base.shape };
+  };
+
+  it("is asked of the atoms of the pieces judged, and of the others not", () => {
+    const { graph, shape } = at1([0, 0, 1.9]);
+    expect(zincChange(graph, shape, shape, 6, graph)).toBe(ZINC_CHANGED);
+    expect(zincChange(graph, shape, shape, 6, graph, new Set([5, 6]))).toBeUndefined();
+  });
+
+  it("is turned about its parent, at its own length, to a place beside no zinc and no atom, if the edit's checks take it", () => {
+    const { graph, shape } = at1([0, 0, 1.9]);
+    const start = Float64Array.from(shape);
+    const turned = turnedFromZinc(graph, start, 6, () => true);
+    const [parent, hydrogen] = [5, 6].map(i => Array.from(turned.slice(3 * i, 3 * i + 3)));
+    expect(Math.hypot(...hydrogen.map((v, k) => v - parent[k]!))).toBeCloseTo(1.1, 6);
+    expect(Math.hypot(...hydrogen)).toBeGreaterThanOrEqual(2);
+    // Nothing else moved, and the shape given is not changed.
+    expect(Array.from(turned.slice(0, 18))).toEqual(Array.from(start.slice(0, 18)));
+    expect(Array.from(start)).toEqual(shape);
+    // Asked of no other check, or of one that refuses it, it stays; and a hydrogen that is beside no zinc is not touched.
+    expect(Array.from(turnedFromZinc(graph, start, 6, () => false))).toEqual(Array.from(start));
+    const far = at1([0, 0, 1.9]);
+    const fine = Float64Array.from(far.shape.map((value, i) => i === 20 ? 2.2 : value));
+    expect(turnedFromZinc(far.graph, fine, 6, () => false)).toBe(fine);
   });
 });

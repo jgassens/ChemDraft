@@ -6,7 +6,7 @@ import { serializeEngine3dMolfile } from "../../engine3dSidecar";
 import { firstModel3dShape } from "../firstShape";
 import { ZincDrawing } from "../zincTestKit";
 import { budget, engineMolecule, engineShape, split, type EditShape, type EditTools } from "./editEngine";
-import { at, cross, dist, dot, sub, unit } from "./geometry";
+import { add, at, cross, dist, dot, sub, unit, type Vec3 } from "./geometry";
 
 /** Zn(2+) with two waters and a phenolate whose imine nitrogen (N9) closes a six-ring with it and carries a propyl chain (C10 to C12). */
 export function zincImine(): MoleculeObject {
@@ -53,6 +53,84 @@ export function zincDiamine(): MoleculeObject {
   for (const donor of [ring[0]!, ring[3]!]) d.dative(donor, zinc);
   for (const [x, y] of [[74, 85], [74, 115]]) d.dative(d.atom({ element: "O", x: x!, y: y! }), zinc);
   return d.molecule("zinc-diamine");
+}
+
+/**
+ * Two Zn(2+) bridged by a phenolate O- (each also held by a bis(pyridin-2-ylmethyl)aminomethyl arm: its amine N and two
+ * pyridine Ns, all by dative bonds), 41 atoms; the phenyl carbons are C1 to C6, the O is O7, the zincs the last of each arm.
+ * `stands`: what is on the bridge in place of the phenolate. "open": a neutral O on the left zinc by an ordinary bond, free of
+ * the right one; "carbon": a CH2 on the left zinc by an ordinary bond, and nothing on the right one.
+ */
+export function zincBridged(stands: "phenolate" | "open" | "carbon" = "phenolate"): MoleculeObject {
+  const d = new ZincDrawing();
+  const phenyl = d.ring(300, 300, -90);
+  const bridge = d.atom({ element: stands === "carbon" ? "C" : "O", x: 300, y: 240, formalCharge: stands === "phenolate" ? -1 : 0 });
+  d.bond(phenyl[0]!, bridge);
+  const zincs = [-1, 1].map(side => d.atom({ element: "Zn", x: 300 + side * 50, y: 215, formalCharge: 2 }));
+  zincs.forEach((zinc, k) => {
+    if (stands === "phenolate") d.dative(bridge, zinc); else if (k === 0) d.bond(bridge, zinc);
+    const side = k ? 1 : -1;
+    const arm = d.atom({ element: "C", x: 300 + side * 52, y: 270 });
+    d.bond(phenyl[k ? 1 : 5]!, arm);
+    const amine = d.atom({ element: "N", x: 300 + side * 78, y: 255 });
+    d.bond(arm, amine);
+    d.dative(amine, zinc);
+    for (const [cx, cy, start, mx, my] of [[165, 255, 210, 104, 270], [110, 165, 150, 90, 228]] as const) {
+      const pyridine = d.ring(300 + side * cx, cy, side > 0 ? start : 180 - start, ["N", "C", "C", "C", "C", "C"]);
+      const methylene = d.atom({ element: "C", x: 300 + side * mx, y: my });
+      d.bond(amine, methylene);
+      d.bond(methylene, pyridine[5]!);
+      d.dative(pyridine[0]!, zinc);
+    }
+  });
+  return d.molecule(`bridge-${stands}`);
+}
+
+/** Zn(2+) held by dimethyl ether (O1, C2, C3 are the ether, the zinc is Zn4) and two waters: erasing the ether's O cuts the molecule in three. */
+export function zincEther(): MoleculeObject {
+  const d = new ZincDrawing();
+  const oxygen = d.atom({ element: "O", x: 100, y: 100 });
+  const [left, right] = [[75, 75], [125, 75]].map(([x, y]) => d.atom({ element: "C", x: x!, y: y! }));
+  d.bond(oxygen, left!);
+  d.bond(oxygen, right!);
+  const zinc = d.atom({ element: "Zn", x: 100, y: 140, formalCharge: 2 });
+  d.dative(oxygen, zinc);
+  for (const [x, y] of [[70, 165], [130, 165]]) d.dative(d.atom({ element: "O", x: x!, y: y! }), zinc);
+  return d.molecule("zinc-ether");
+}
+
+/** Ethanol (C1, C2, O3) and, apart from it, Zn(2+) with two waters (Zn4, O5, O6): a drop of the one on the other joins two pieces. */
+export function zincAndEthanol(): MoleculeObject {
+  const d = new ZincDrawing();
+  const [c1, c2] = [[60, 100], [90, 115]].map(([x, y]) => d.atom({ element: "C", x: x!, y: y! }));
+  const oxygen = d.atom({ element: "O", x: 120, y: 100 });
+  d.bond(c1!, c2!);
+  d.bond(c2!, oxygen);
+  const zinc = d.atom({ element: "Zn", x: 200, y: 100, formalCharge: 2 });
+  for (const [x, y] of [[230, 85], [230, 115]]) d.dative(d.atom({ element: "O", x: x!, y: y! }), zinc);
+  return d.molecule("zinc-ethanol");
+}
+
+/**
+ * The model with the atom `moving` and the hydrogens on it turned about `pivot` (atoms are numbered as drawn), in the plane of the
+ * atom `toward`, the pivot and it, so that the angle `toward`-`pivot`-`moving` is `degrees`: a group bent down onto a zinc. No
+ * other atom moves; the shape is a start to edit, not a settled one.
+ */
+export function bentAbout(model: { molecule: MoleculeObject; shape: EditShape }, pivot: number, moving: number, toward: number, degrees: number): { molecule: MoleculeObject; shape: EditShape } {
+  const { molecule, shape } = model;
+  const n = molecule.atoms.length;
+  const full = [...shape.drawn, ...shape.hydrogens];
+  const center = at(full, pivot);
+  const [u, v] = [unit(sub(at(full, toward), center)), unit(sub(at(full, moving), center))];
+  const axis = unit(cross(u, v));
+  const turn = degrees * Math.PI / 180 - Math.acos(dot(u, v));
+  const rotate = (p: Vec3): Vec3 => {
+    const r = sub(p, center);
+    const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+    return add(center, add(add([r[0] * cos, r[1] * cos, r[2] * cos], cross(axis, r), sin), axis, dot(axis, r) * (1 - cos)));
+  };
+  for (const i of [moving, ...shape.hydrogenParents.flatMap((parent, h) => parent === moving ? [n + h] : [])]) full.splice(3 * i, 3, ...rotate(at(full, i)));
+  return { molecule, shape: { drawn: Float64Array.from(full.slice(0, 3 * n)), hydrogens: Float64Array.from(full.slice(3 * n)), hydrogenParents: shape.hydrogenParents } };
 }
 
 /** The drawing as 3D Workshop opens it: RDKit's embed, its hydrogens, settled by the engine. */
