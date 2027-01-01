@@ -20,7 +20,8 @@ import { phase4Timestamp } from "@chemdraft/document-workflow-core";
 import type { Model3dPaper } from "@chemdraft/layout-engine";
 import type { Model3DLayout, Model3DProjection } from "@chemdraft/layout-engine/model3d";
 import {
-  applyNativeMoleculeDeleteTarget, moveDocumentObject, withOwnedElectronMarksRemoved, type NativeMoleculeDeleteTarget
+  applyNativeAtomLabelClearTarget, applyNativeMoleculeDeleteTarget, moveDocumentObject, nativeAtomHasExplicitLabel, withOwnedElectronMarksRemoved,
+  type NativeMoleculeDeleteTarget
 } from "../../documentWorkflow";
 import {
   layoutLiveRecord, liveFrameRecord, liveTopology, recordCoords, type LivePlace, type LiveShape, type LiveTopology
@@ -277,7 +278,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
   private disposed = false;
   /**
    * The atoms and bonds that erases in line or running take (`erasePlan` at the press or key), by id: a press or key that
-   * names one of them takes nothing more. What a stored erase took is gone from the molecule, so a press can't name it.
+   * names one of them takes nothing more. An erase that has landed, or was dropped or refused, gives its ids back
+   * (`untake`): a new atom may be drawn with an id an erase took before.
    */
   private taken = new Set<string>();
   /** Where Delete or Backspace was last pressed on the model (`holdsDelete`). */
@@ -460,7 +462,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
       plan = undefined;
     }
     if (plan?.status === "refused") return;
-    const ids = plan?.status === "erases" ? [...plan.atoms, ...plan.bonds] : [onBond(click) ? click.bondId : click.atomId];
+    const ids = plan?.status === "erases" ? [...plan.atoms, ...plan.bonds]
+      : plan?.status === "empties" ? [...view!.molecule.atoms.map(atom => atom.id), ...view!.molecule.bonds.map(bond => bond.id)]
+      : [onBond(click) ? click.bondId : click.atomId];
     click.takes = ids;
     for (const id of ids) this.taken.add(id);
   }
@@ -810,8 +814,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const hit = pointer && !this.held?.dragged ? this.host.hit(pointer) : undefined;
     if (!pointer || !hit) return undefined;
     const none: LiveModel3dEditMarks = { rings: [] };
-    const view = this.view();
-    if (hit.hydrogen !== undefined || this.taken.has(hit.bondId ?? hit.atomId) || !view || !sameAtoms(hit.frame.atoms, view.topology.atoms)) return none;
+    // The shape on the screen, settling or not: a press stops the settle and takes it. Where a press would be refused for the
+    // whole molecule (a drawing turned on the page), nothing is lit: no light promises what it won't do.
+    const view = this.view(true);
+    if (hit.hydrogen !== undefined || this.taken.has(hit.bondId ?? hit.atomId) || !view || !sameAtoms(hit.frame.atoms, view.topology.atoms) ||
+      this.wholeRefusal(view.molecule, view.shape)) return none;
     const target: EraseTarget = hit.bondId !== undefined ? { bondId: hit.bondId, litAtomId: nearerEnd(hit, pointer) } : { atomId: hit.atomId };
     let plan: ErasePlan;
     try {
@@ -1241,7 +1248,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   /** The atom becomes the element, and the shape settles again. */
-  private change(click: Click & { element: string }, name: string, rest: LiveModel3dAtRest, camera: EditCamera, done?: string): void {
+  private change(click: Click & { element: string }, name: string, rest: LiveModel3dAtRest, camera: EditCamera, done?: string, cleared?: MoleculeObject): void {
     const job = this.jobFor("element", rest.molecule);
     const words = elementWords(name, click.element, click.change?.charge);
     job.lead = words.cantChange;
@@ -1258,9 +1265,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
         .filter(Boolean).join(" ");
       this.land(job, rest, {
         // A typed name is named as the flat drawing names a relabel.
-        label: click.change?.typed ? "Edit Atom Label" : "Change element", structure: true, molecule: result.molecule, shape: live(result.settled ?? result.shape),
+        label: click.change?.typed ? "Edit Atom Label" : "Change element", structure: true,
+        // A first Delete clears the label: the atom is a plain carbon, as the flat drawing leaves it, and its letter does not show.
+        molecule: cleared ? withoutLetter(result.molecule, click.atomId) : result.molecule, shape: live(result.settled ?? result.shape),
         from: live(result.shape), anchors: unmoved(rest.shape, result.shape), settleOn: result.settleOn, gone: result.gone,
-        declared: result.declared, ...(result.mirrored ? { mirrored: result.mirrored } : {}),
+        declared: result.declared, ...(result.mirrored ? { mirrored: result.mirrored } : {}), ...(cleared ? { cleared: { id: click.atomId, flat: cleared } } : {}),
         done: done ?? words.changed, ...(note ? { note } : {})
       });
     }).catch(error => this.failed(job, "element", error));
@@ -1289,19 +1298,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (typeof ready === "string") return skip(editStatus("erase", ready, {}, lead));
     if (!onBond(click) && click.onHydrogen) return skip(HYDROGENS_FOLLOW);
     const { rest, camera } = ready;
-    if (!onBond(click) && click.erase === "key" && toCarbonFirst(molecule, click.atomId)) {
-      let plan: ElementPlan;
-      try {
-        plan = elementPlan(molecule, edit(rest.shape), click.atomId, "C", false);
-      } catch (error) {
-        plan = { status: "refused", reason: messageOf(error) };
-      }
-      // Where the atom can't be a carbon, it goes at once, as any other atom does.
-      if (plan.status === "changes") {
-        const { erase: _erase, takes: _takes, ...atom } = click;
-        return this.change({ ...atom, element: "C" }, name, rest, camera, toCarbonWords(name));
-      }
-    }
+    if (!onBond(click) && click.erase === "key" && toCarbonFirst(molecule, click.atomId)) return this.clearLabel(click, name, rest, camera, skip);
     const target = eraseTarget(click);
     let plan: ErasePlan;
     try {
@@ -1310,6 +1307,12 @@ export class LiveEdit3d implements LiveModel3dEditor {
       plan = { status: "refused", reason: messageOf(error) };
     }
     if (plan.status === "refused") return skip(editStatus("erase", plan.reason, onBond(click) ? {} : { atom: name }, lead));
+    // An erase in line takes what it was shown to take when it was pressed, less what is gone by now, and nothing more: a
+    // plan made again now may reach further (an atom left at the end of a chain by an erase before it).
+    if (click.takes) {
+      const goes = plan.status === "erases" ? [...plan.atoms, ...plan.bonds] : [...molecule.atoms.map(atom => atom.id), ...molecule.bonds.map(bond => bond.id)];
+      if (goes.some(id => !click.takes!.includes(id))) return skip(`${lead}: it would take more than was lit when it was pressed.`);
+    }
     if (plan.status === "empties") return this.eraseAll(click, rest, target, name);
     const job = this.jobFor("erase", molecule);
     job.lead = lead;
@@ -1329,6 +1332,50 @@ export class LiveEdit3d implements LiveModel3dEditor {
         done: erasedWords(molecule, target, plan.cuts, result.declared), ...(note ? { note } : {})
       });
     }).catch(error => this.failed(job, "erase", error));
+  }
+
+  /**
+   * Delete on a labeled atom that has bonds, as the flat drawing's Delete takes it (`applyNativeAtomLabelClearTarget`): its
+   * label goes and it is a plain carbon, with the record the flat drawing leaves, and the next press erases it. Where the model
+   * can't make that change, the atom stays and the words say why; only the Eraser takes it at once.
+   */
+  private clearLabel(click: Click & { erase: EraseBy }, name: string, rest: LiveModel3dAtRest, camera: EditCamera, skip: (words?: string) => void): void {
+    const { erase: _erase, takes: _takes, ...atom } = click;
+    let plan: ElementPlan;
+    try {
+      plan = elementPlan(rest.molecule, edit(rest.shape), click.atomId, "C", false);
+    } catch (error) {
+      plan = { status: "refused", reason: messageOf(error) };
+    }
+    const cant = elementWords(name, "C").cantChange;
+    if (plan.status !== "changes" && plan.status !== "same") {
+      return skip(editStatus("element", plan.status === "refused" ? plan.reason : "a carbon would be a new atom on it", { atom: name }, cant));
+    }
+    const flat = this.flatCleared(rest.molecule, this.base ?? this.options.document(), click.atomId);
+    if (!flat) return skip(editStatus("element", "the drawing would not clear the label", { atom: name }, cant));
+    // A carbon drawn with its letter is a carbon already: only its letter goes, and the model stays as it is.
+    if (plan.status === "same") return this.letterGoes({ ...atom, element: "C" }, name, rest, flat);
+    return this.change({ ...atom, element: "C" }, name, rest, camera, toCarbonWords(name), flat);
+  }
+
+  /** The atom as the flat drawing's first Delete leaves it, with the molecule around it: none where that drawing leaves it as it is. */
+  private flatCleared(molecule: MoleculeObject, document: ChemDraftDocument, atomId: string): MoleculeObject | undefined {
+    const page = document.pages.find(candidate => candidate.objects.includes(molecule));
+    if (!page) return undefined;
+    const target = { kind: "atom", atomId, distanceToPointer: 0, objectId: molecule.id } as unknown as NativeMoleculeDeleteTarget;
+    const cleared = applyNativeAtomLabelClearTarget(document, target, page.id);
+    const done = cleared === document ? undefined : cleared.pages.find(candidate => candidate.id === page.id)?.objects.find(object => object.id === molecule.id);
+    return done?.type === "molecule" ? done : undefined;
+  }
+
+  /** The letter of a carbon drawn with it goes: the drawing is the flat drawing's, and the shape of the model is the one it has. */
+  private letterGoes(click: Click & { element: string }, name: string, rest: LiveModel3dAtRest, flat: MoleculeObject): void {
+    const job = this.jobFor("element", rest.molecule);
+    job.lead = elementWords(name, "C").cantChange;
+    this.land(job, rest, {
+      label: "Clear atom label", structure: true, molecule: flat, shape: rest.shape, from: rest.shape, anchors: unmoved(rest.shape, edit(rest.shape)),
+      settleOn: false, declared: { addedCarbons: [], addedBonds: [] }, cleared: { id: click.atomId, flat }, done: toCarbonWords(name)
+    });
   }
 
   /**
@@ -1955,16 +2002,23 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const rest = this.host.atRest();
     if (!rest) return STILL_MOVING;
     const { molecule } = rest;
-    if (molecule.rotation) return "a drawing turned on the page can't be edited in 3D yet";
-    if (moleculeBeforeTilt(molecule) !== molecule) return "a squeezed drawing can't be edited in 3D yet";
-    if (rest.shape.hiddenHydrogens.length) return "a molecule with a typed label can't be edited in 3D yet";
-    // Replacing by id would take the other object too.
-    if (objectsWithId(this.base ?? this.options.document(), molecule.id) !== 1) return SAME_ID;
+    const whole = this.wholeRefusal(molecule, rest.shape);
+    if (whole) return whole;
     const problem = storedProblem(rest);
     if (problem) return problem;
     const camera = holdCamera(molecule, rest.record, { center: rest.center, rotation: rest.place.rotation,
       unitsPerAngstrom: rest.place.unitsPerAngstrom }, rest.paper, rest.layout);
     return camera ? { rest, camera } : "the model can't be held still on this page";
+  }
+
+  /** Why no edit of this molecule can be made at all (an erase included), whatever part it names; none where one may. */
+  private wholeRefusal(molecule: MoleculeObject, shape: LiveShape): string | undefined {
+    if (molecule.rotation) return "a drawing turned on the page can't be edited in 3D yet";
+    if (moleculeBeforeTilt(molecule) !== molecule) return "a squeezed drawing can't be edited in 3D yet";
+    if (shape.hiddenHydrogens.length) return "a molecule with a typed label can't be edited in 3D yet";
+    // Replacing by id would take the other object too.
+    if (objectsWithId(this.base ?? this.options.document(), molecule.id) !== 1) return SAME_ID;
+    return undefined;
   }
 
   private begin(kind: EditKind): { job: Job; rest: LiveModel3dAtRest; camera: EditCamera } | string {
@@ -2084,6 +2138,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
     movedPiece?: readonly string[];
     /** An erase: the atoms and bonds it took, by id. What a press named of them is dropped; the marks the atoms owned go. */
     erased?: { atoms: readonly string[]; bonds: readonly string[] };
+    /** A first Delete on a labeled atom: its label goes, and the atom must be as the flat drawing's Delete leaves it (`flat`). */
+    cleared?: { id: string; flat: MoleculeObject };
   }): void {
     const { document, molecule: before } = job;
     const { label } = change;
@@ -2147,7 +2203,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const basis = grownFrom ? { molecule: grownFrom, problem: () => onlyExchanged(before, grownFrom) }
       : mirrored ? { molecule: mirrored.molecule, problem: () => mirrorProblem(before, mirrored) } : undefined;
     const check = (final: ChemDraftDocument) => {
-      try { finalCheck(document, final, before, shift, change.declared, basis, others); } catch (error) { throw new Error(withoutIds(messageOf(error), document, before)); }
+      try { finalCheck(document, final, before, shift, change.declared, basis, others, change.cleared); } catch (error) { throw new Error(withoutIds(messageOf(error), document, before)); }
     };
     this.store(job, {
       document, stored, record, landing: { record, from, settleOn, ...(zinc ? { zinc } : {}) }, label, edited: change.structure ? id : undefined, check,
@@ -2197,6 +2253,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
       // A refusal the window gave has its own words already.
       return typeof kept === "string" ? notKept(kept) : this.refuse(job, undefined);
     }
+    // What an erase took is gone from the molecule now: a press can't name it, and a new atom may take its id.
+    this.untake(job.takes);
     // The window holds what it stored at once. One that does not hold this record (a commit that changed nothing)
     // never brings it back: nothing waits for it.
     const now = this.options.document();
@@ -2255,11 +2313,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
     return anchoredPlace(molecule, topology, from, place, rest, rest.paper, before, anchors);
   }
 
-  /** The picture's shape and camera, or the model's own at rest. */
-  private view(): View | undefined {
+  /** The picture's shape and camera, or the model's own at rest; `settling`: the shape on the screen while it settles, as a press will take it. */
+  private view(settling = false): View | undefined {
     const picture = this.picture;
     if (picture) return { ...picture, projection: cameraProjection(picture.camera, picture.rest.settings) };
-    const rest = this.host.atRest();
+    const rest = this.host.atRest(settling);
     if (!rest || storedProblem(rest)) return undefined;
     const camera = holdCamera(rest.molecule, rest.record, { center: rest.center, rotation: rest.place.rotation,
       unitsPerAngstrom: rest.place.unitsPerAngstrom }, rest.paper, rest.layout);
@@ -2423,14 +2481,23 @@ function nearerEnd(hit: LiveModel3dHit, pointer: LivePoint): string | undefined 
 }
 
 /**
- * Delete on this atom makes it a plain carbon first, as the flat drawing's Delete takes a label first: an atom of another
- * element that has bonds. A carbon, a written "C" included, looks the same in the model, and goes at once.
+ * Delete on this atom clears its label first, as the flat drawing's Delete does (`applyNativeAtomLabelClearTarget`): an atom
+ * with a label (another element, or a carbon drawn with its letter) that has bonds. A plain carbon goes at once.
  */
 function toCarbonFirst(molecule: MoleculeObject, atomId: string): boolean {
   const atom = molecule.atoms.find(each => each.id === atomId);
-  return atom !== undefined && atom.element !== "C" &&
+  return atom !== undefined && nativeAtomHasExplicitLabel(atom) &&
     chemicalBonds(molecule.bonds).some(bond => bond.fromAtomId === atomId || bond.toAtomId === atomId);
 }
+
+/** The molecule with the carbon's letter not showing, as the flat drawing's Delete leaves a labeled atom. */
+const withoutLetter = (molecule: MoleculeObject, atomId: string): MoleculeObject => ({
+  ...molecule, atoms: molecule.atoms.map(atom => {
+    if (atom.id !== atomId) return atom;
+    const { labelVisible: _letter, ...plain } = atom;
+    return plain;
+  })
+});
 
 /** The atom's name as the edit functions write it in a reason. */
 const nameOf = (molecule: MoleculeObject, index: number) => `${molecule.atoms[index]!.element}${index + 1}`;
@@ -2580,7 +2647,8 @@ function storedProblem(rest: LiveModel3dAtRest): string | undefined {
  * groups exchanged, or a side mirrored) is compared with that one, once `problem` finds it made right from the document's.
  */
 function finalCheck(document: ChemDraftDocument, final: ChemDraftDocument, before: MoleculeObject, shift: LivePoint,
-  declared: DeclaredChange, from?: { molecule: MoleculeObject; problem: () => string | undefined }, others = document): void {
+  declared: DeclaredChange, from?: { molecule: MoleculeObject; problem: () => string | undefined }, others = document,
+  cleared?: { id: string; flat: MoleculeObject }): void {
   if (objectsWithId(final, before.id) !== 1) throw new Error(SAME_ID);
   const after = final.pages.flatMap(page => page.objects).find(object => object.id === before.id);
   if (after?.type !== "molecule") throw new Error("the molecule would be gone");
@@ -2589,7 +2657,15 @@ function finalCheck(document: ChemDraftDocument, final: ChemDraftDocument, befor
   const problem = from?.problem();
   if (problem) throw new Error(`the edit would change more than it should: ${problem}`);
   const old = new Map((from?.molecule ?? before).atoms.map(atom => [atom.id, atom]));
-  const unshifted = withoutModel3d({ ...after, atoms: after.atoms.map(atom => {
+  // A label that goes leaves the atom as the flat drawing's Delete leaves it. The edit's own declaration (a carbon with its
+  // letter, as an element key makes one) is checked on the atom with the letter put back, which only it changes.
+  const flatAtom = cleared && cleared.flat.atoms.find(atom => atom.id === cleared.id);
+  const own = cleared && after.atoms.find(atom => atom.id === cleared.id);
+  if (cleared && (!flatAtom || !own || own.labelVisible !== undefined || !sameContent({ ...own, x: 0, y: 0 }, { ...flatAtom, x: 0, y: 0 }))) {
+    throw new Error("the atom would not be as the flat drawing's Delete leaves it");
+  }
+  const unshifted = withoutModel3d({ ...after, atoms: after.atoms.map(atom0 => {
+    const atom = cleared && atom0.id === cleared.id ? { ...atom0, labelVisible: true as const } : atom0;
     const was = old.get(atom.id);
     const [x, y] = [atom.x - shift.x, atom.y - shift.y];
     return was && Math.abs(x - was.x) < 1e-9 && Math.abs(y - was.y) < 1e-9 ? { ...atom, x: was.x, y: was.y } : { ...atom, x, y };

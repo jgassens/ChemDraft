@@ -7,8 +7,9 @@ import {
   type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { describe, expect, it } from "vitest";
+import { applyNativeAtomLabelClearTarget, type NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { quatFromAxisAngle } from "../../interaction/rotation3d";
-import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dPointer } from "../liveModel";
+import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dEditHost, type LiveModel3dPointer } from "../liveModel";
 import { fakeOpenPull, manualTime, recordingSurface, settle, type FakeSession } from "../liveModelTestKit";
 import { model3dDrawingView } from "../view";
 import { coneShape, fakeTools } from "./editTestKit";
@@ -128,9 +129,13 @@ async function setup(options: { molecule?: MoleculeObject; others?: DocumentObje
   time.frame();
   expect(readModel3d(w.molecule()!).status).toBe("current");
   const { tools } = fakeTools();
-  live.setEditor(host => new LiveEdit3d(host, { tool: options.tool ?? "bond", tools, document: () => w.doc, commit: (...args) => w.commit(...args) }));
+  let given!: LiveModel3dEditHost;
+  live.setEditor(host => {
+    given = host;
+    return new LiveEdit3d(host, { tool: options.tool ?? "bond", tools, document: () => w.doc, commit: (...args) => w.commit(...args) });
+  });
   time.frame();
-  return { w, live, time, drawing, statuses };
+  return { w, live, time, drawing, statuses, sessions, host: given };
 }
 type T = Awaited<ReturnType<typeof setup>>;
 
@@ -262,6 +267,72 @@ describe("Delete and Backspace on the model", () => {
     expect(t.w.labels.at(-1)).toBe("Erase");
   }, 60_000);
 
+  /** The molecule as the flat drawing's first Delete on the atom leaves it (`applyNativeAtomLabelClearTarget`). */
+  const flatFirstDelete = (t: T, atomId: string) => {
+    const target = { kind: "atom", atomId, distanceToPointer: 0, objectId: "m" } as unknown as NativeMoleculeDeleteTarget;
+    const done = applyNativeAtomLabelClearTarget(t.w.doc, target);
+    expect(done).not.toBe(t.w.doc);
+    return done.pages[0]!.objects.find(object => object.id === "m") as MoleculeObject;
+  };
+  const atomOf = (molecule: MoleculeObject | undefined, id: string) => molecule?.atoms.find(each => each.id === id);
+
+  it("clears the label of an oxygen as the flat drawing's first Delete does: a plain carbon, its letter not showing", async () => {
+    const t = await setup({ molecule: chain(["C", "C", "O"]) });
+    const flat = atomOf(flatFirstDelete(t, "c"), "c");
+    key(t, at(t, 2));
+    await until(t, () => t.w.molecule()!.atoms[2]!.element === "C");
+    expect(atomOf(t.w.molecule(), "c")).toEqual(flat);
+    expect(atomOf(t.w.molecule(), "c")!.labelVisible).toBeUndefined();
+    sound(t);
+    // The next press erases it.
+    await idle(t);
+    key(t, undefined);
+    await until(t, () => atomIds(t).length === 2);
+  }, 60_000);
+
+  it("clears the letter of a carbon drawn with it first, in the same cases as the flat drawing, and the next press erases it", async () => {
+    const lettered = chain(3);
+    const t = await setup({ molecule: { ...lettered, atoms: lettered.atoms.map(each => each.id === "c" ? { ...each, labelVisible: true } : each) } });
+    const flat = flatFirstDelete(t, "c");
+    const before = JSON.stringify(t.w.molecule()!.atoms.slice(0, 2));
+    key(t, at(t, 2));
+    await until(t, () => atomOf(t.w.molecule(), "c")!.labelVisible === undefined);
+    expect(atomIds(t)).toEqual(["a", "b", "c"]);
+    expect(atomOf(t.w.molecule(), "c")).toEqual(atomOf(flat, "c"));
+    expect(JSON.stringify(t.w.molecule()!.atoms.slice(0, 2))).toBe(before);
+    expect(t.w.labels.at(-1)).toBe("Clear atom label");
+    expect(t.statuses.at(-1)).toBe(toCarbonWords("C3"));
+    sound(t);
+    // One Undo step: the letter is back.
+    t.w.undo();
+    t.w.sync();
+    expect(atomOf(t.w.molecule(), "c")!.labelVisible).toBe(true);
+    t.w.redo();
+    t.w.sync();
+    await idle(t);
+    key(t, undefined);
+    await until(t, () => atomIds(t).length === 2);
+    expect(t.w.labels.at(-1)).toBe("Erase");
+    // A lettered carbon with no bond is a lone atom: no skeleton to go back to, so the first press takes it, as the flat drawing does.
+    const lone = await setup({ molecule: { ...chain(2), atoms: chain(2).atoms.map(each => ({ ...each, labelVisible: true })), bonds: [] } });
+    key(lone, at(lone, 0));
+    await until(lone, () => atomIds(lone).length === 1);
+  }, 60_000);
+
+  it("says why an atom can't become a carbon first, and keeps it; the Eraser takes it at once", async () => {
+    const isotope = () => { const base = chain(["C", "C", "O"]); return { ...base, atoms: base.atoms.map(each => each.id === "c" ? { ...each, isotope: 18 } : each) }; };
+    const t = await setup({ molecule: isotope() });
+    const before = JSON.stringify(t.w.doc);
+    key(t, at(t, 2));
+    await idle(t);
+    expect(JSON.stringify(t.w.doc)).toBe(before);
+    expect(t.statuses.at(-1)).toContain("Can't change O3 to carbon");
+    expect(t.statuses.at(-1)).toContain("isotope");
+    const e = await setup({ molecule: isotope(), tool: "erase" });
+    click(e, at(e, 2));
+    await until(e, () => atomIds(e).length === 2);
+  }, 60_000);
+
   it("erases a middle bond (cut in two) and an end bond with its end atom", async () => {
     const t = await setup({ molecule: chain(4) });
     key(t, middle(t, 1, 2));
@@ -310,6 +381,20 @@ describe("Delete and Backspace on the model", () => {
     await idle(u);
     expect(u.w.labels.filter(label => label === "Erase")).toHaveLength(1);
   }, 60_000);
+
+  it("erases a new atom with Delete, again and again, though each new atom gets the id the last one had", async () => {
+    const t = await setup({ molecule: chain(3), tool: "bond" });
+    for (let round = 1; round <= 3; round += 1) {
+      await idle(t);
+      click(t, at(t, 2));
+      await until(t, () => atomIds(t).length === 4);
+      await idle(t);
+      key(t, at(t, 3));
+      await until(t, () => atomIds(t).length === 3);
+      expect(t.w.labels.filter(label => label === "Erase"), `round ${round}`).toHaveLength(round);
+    }
+    sound(t);
+  }, 120_000);
 
   it("erases the last atom with its object, as one Undo step", async () => {
     const t = await setup({ molecule: chain(2) });
@@ -386,6 +471,80 @@ describe("the Eraser on the model", () => {
     await until(u, () => atomIds(u).length === 2);
     expect(atomIds(u)).toEqual(["b", "c"]);
     expect(u.w.labels.filter(label => label !== "Show in 3D")).toEqual(["Erase", "Erase"]);
+  }, 60_000);
+});
+
+describe("an erase in line", () => {
+  it("takes what was lit when it was pressed and nothing more: an atom its chain's erase left at the end stays", async () => {
+    // Erase the first atom, and at once click the bond between the second and the third: that bond was lit alone, its atoms
+    // were not ends when it was pressed, so the second atom does not go with it when the turn comes.
+    for (const tool of ["erase", "keys"] as const) {
+      const t = await setup({ molecule: chain(4), tool });
+      const [first, bond] = [at(t, 0), middle(t, 1, 2)];
+      if (tool === "erase") {
+        click(t, first);
+        click(t, bond);
+      } else {
+        key(t, first);
+        key(t, bond);
+      }
+      await idle(t);
+      expect(atomIds(t), tool).toEqual(expect.arrayContaining(["b", "c", "d"]));
+      expect(atomIds(t), tool).not.toContain("a");
+      expect(t.w.labels.filter(label => label === "Erase" || label === "Cut in two"), tool).toEqual(["Erase"]);
+      expect(t.statuses.at(-1), tool).toContain("more than was lit");
+    }
+  }, 120_000);
+
+  it("does nothing, and says nothing, for a bond the erase before it took", async () => {
+    const t = await setup({ molecule: chain(3), tool: "erase" });
+    click(t, at(t, 2));
+    click(t, middle(t, 1, 2));
+    await idle(t);
+    expect(atomIds(t)).toEqual(["a", "b"]);
+    expect(bondIds(t)).toEqual(["ab"]);
+  }, 60_000);
+});
+
+describe("the Eraser's light", () => {
+  it("lights what a click takes while the model still settles, as the press will take it", async () => {
+    const t = await setup({ molecule: chain(4), tool: "erase" });
+    // A record stored as from elsewhere, which settles on in the live model, as after an edit that was not at rest.
+    const read = readModel3d(t.w.molecule()!);
+    if (read.status !== "current") throw new Error("no record");
+    const record = structuredClone(read.model) as Model3dRecordV1;
+    record.coords3d[0] = Math.round((record.coords3d[0]! + 0.05) * 1e4) / 1e4;
+    record.updatedAt = "2026-12-27T09:00:00.000Z";
+    t.w.write(replaced(t.w.doc, withModel3d(t.w.molecule()!, record)), "Edit");
+    t.host.land({ record, from: new Float64Array(0), settleOn: true });
+    t.w.sync();
+    await settle();
+    t.time.frame();
+    expect(t.host.atRest(), "the model settles on the screen").toBeUndefined();
+    const before = JSON.stringify(t.w.doc);
+    hover(t, at(t, 1));
+    expect(t.drawing.last()!.edit?.erase?.rings.length, "lit while it settles").toBeGreaterThan(0);
+    expect(t.drawing.last()!.edit?.erase?.bonds.length).toBeGreaterThan(0);
+    // The press takes what was lit: the settle stops, and that atom goes.
+    click(t, at(t, 1));
+    await until(t, () => atomIds(t).length === 3);
+    expect(atomIds(t)).toEqual(["a", "c", "d"]);
+    expect(JSON.stringify(t.w.doc)).not.toBe(before);
+  }, 60_000);
+
+  it.each([
+    ["a drawing turned on the page", { ...chain(3), rotation: 30 }, [], "turned drawing"],
+    ["another object with the molecule's id", chain(3), [{ ...chain(2, 300), id: "m" }], "same id"]
+  ] as [string, MoleculeObject, DocumentObject[], string][])("lights nothing where a press would be refused for the whole molecule: %s", async (_name, molecule, others, words) => {
+    const t = await setup({ molecule, others, tool: "erase" });
+    hover(t, at(t, 2));
+    expect(t.drawing.last()!.edit?.erase?.rings ?? []).toHaveLength(0);
+    expect(t.drawing.last()!.edit?.erase?.bonds ?? []).toHaveLength(0);
+    const before = JSON.stringify(t.w.doc);
+    click(t, at(t, 2));
+    await idle(t);
+    expect(JSON.stringify(t.w.doc)).toBe(before);
+    expect(t.statuses.at(-1)).toContain(words);
   }, 60_000);
 });
 

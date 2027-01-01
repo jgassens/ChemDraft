@@ -4000,6 +4000,8 @@ export function MainWindow({
   const shortcutOverrides = shortcutSettings.overrides?.[KEYBINDING_SCHEME];
   const hoverShortcuts = useMemo(() => customHoverShortcutTables(shortcutOverrides, shortcutPlatform), [shortcutOverrides, shortcutPlatform]);
   const hoverShortcutsRef = useRef(hoverShortcuts);
+  /** The key of a Delete or Backspace pressed on a live 3D model, until it is let go: its repeats are the model's, wherever the pointer goes. */
+  const modelDeleteHeldRef = useRef<string | undefined>(undefined);
   hoverShortcutsRef.current = hoverShortcuts;
   useEffect(() => {
     let disposed = false;
@@ -18057,6 +18059,20 @@ export function MainWindow({
   }, [shortcutPlatform]);
 
   useEffect(() => {
+    // The key of a Delete or Backspace pressed on a live model is let go: its repeats are over, and the next press is new.
+    const letGo = (event?: KeyboardEvent) => {
+      if (!event || modelDeleteHeldRef.current === event.key) modelDeleteHeldRef.current = undefined;
+    };
+    const onBlur = () => letGo();
+    window.addEventListener("keyup", letGo, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keyup", letGo, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+
+  useEffect(() => {
     // `keepsAim`: the key acts on the atom lit, which stays the target and stays lit after it, whatever the pointer
     // hits then (`rederiveNativeCanvasHoverFromLastPointer`). A key that acted on a bond passes false.
     const invokeCanvasKeyCommand = (commandId: string, rehitAfterEdit: boolean, keepsAim = false) => {
@@ -18255,6 +18271,15 @@ export function MainWindow({
         return;
       }
 
+      // The 3D editing try-out: a Delete or Backspace pressed on a live model is the model's until it is let go (`keyup`, or
+      // the window losing focus), wherever the pointer goes: its repeats take nothing, and never reach the window's own delete,
+      // which would take the selected object. A new press is decided afresh, below.
+      const plainDelete = !event.metaKey && !event.ctrlKey && !event.altKey && isDeleteKeyCommand(shortcutRegistry.resolve(event));
+      if (plainDelete && event.repeat && modelDeleteHeldRef.current === event.key) {
+        event.preventDefault();
+        return;
+      }
+      if (plainDelete && !event.repeat) modelDeleteHeldRef.current = undefined;
       // The 3D editing try-out: while a part of a live model is lit (or held), a plain key is that part's alone. It never
       // reaches the drawing behind the model, nor the selection; only tool, view and history keys stay the window's.
       const modelTarget = event.metaKey || event.ctrlKey || event.altKey || event.key === "Escape"
@@ -18265,6 +18290,8 @@ export function MainWindow({
           : hoveredNativeTargetShortcutCommand(modelTarget as unknown as NativeMoleculeDeleteTarget, candidate, tables);
         const resolved = resolveHoverKey(event, routeFor);
         const commandId = resolved.match ?? routeFor(resolved.key) ?? shortcutRegistry.resolve(event);
+        const deletesParts = isDeleteKeyCommand(commandId) && selectedNativeMoleculePartsRef.current.length > 0;
+        if (plainDelete && !deletesParts) modelDeleteHeldRef.current = event.key;
         if (modelTarget.kind === "held" || heldGestureRefusesEdits()) {
           if (commandId || event.key.length === 1) {
             event.preventDefault();
@@ -18274,7 +18301,6 @@ export function MainWindow({
         }
         // Parts of a molecule selected on the page go first with Delete, as they do over a flat drawing: the window's own
         // selection delete below takes them.
-        const deletesParts = isDeleteKeyCommand(commandId) && selectedNativeMoleculePartsRef.current.length > 0;
         if (commandId && !deletesParts && !commandId.startsWith("tool.") && !commandId.startsWith("view.") && !editHistoryDirection(commandId)) {
           event.preventDefault();
           workshop3d.editCommand(commandId, event.repeat);
@@ -18287,6 +18313,7 @@ export function MainWindow({
       if (!modelTarget && !event.metaKey && !event.ctrlKey && !event.altKey && selectedNativeMoleculePartsRef.current.length === 0 &&
           workshop3d.editSpace() && isDeleteKeyCommand(shortcutRegistry.resolve(event))) {
         event.preventDefault();
+        modelDeleteHeldRef.current = event.key;
         if (!event.repeat) setStatus(NOTHING_LIT);
         return;
       }
