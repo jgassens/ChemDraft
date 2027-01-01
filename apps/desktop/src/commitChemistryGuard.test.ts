@@ -187,9 +187,11 @@ describe("the commit check against commit normalization", () => {
     const { document, nitrogen } = electronMarkDropFixture();
     const mark = dropMark(document);
     const pageId = document.pages[0].id;
-    const moved = (before: ChemDraftDocument) => applyPatch(before, { op: "updateObject", objectId: mark.id, changes: {
+    // The drop off N as the drop commits it: a sign edit (`applyOwnedSignEdit`), which takes N's + away (1.2.7: commit
+    // normalization no longer does).
+    const moved = (before: ChemDraftDocument) => workflow.applyOwnedSignEdit(before, applyPatch(before, { op: "updateObject", objectId: mark.id, changes: {
       x: mark.x + 200, y: mark.y + 200, anchor: { kind: "point", point: { x: mark.x + 200, y: mark.y + 200 } }, atomAssociation: "explicit"
-    } }, { now: phase4Timestamp });
+    } }, { now: phase4Timestamp }));
     const selected = workflow.selectDocumentObjects(document, pageId, [mark.id]);
     const unselected = workflow.selectDocumentObjects(document, pageId, []);
     expect(moleculeById(workflow.normalizeCommittedDocument(moved(selected)), dropMolecule(document).id)
@@ -267,12 +269,13 @@ describe("the commit check against commit normalization", () => {
     const molecule = dropMolecule(document), mark = dropMark(document);
     const selected = workflow.selectDocumentObjects(document, document.pages[0].id, [molecule.id, mark.id]);
     const methyl = molecule.atoms[0];
-    const dropped = applyPatches(selected, [
+    // The drop is a sign edit (`applyOwnedSignEdit`), as the drop commits it.
+    const dropped = workflow.applyOwnedSignEdit(selected, applyPatches(selected, [
       { op: "updateObject", objectId: molecule.id, changes: { x: molecule.x - 40, width: molecule.width + 40,
         atoms: molecule.atoms.map(atom => atom.id === methyl.id ? { ...atom, x: atom.x - 40 } : atom) } },
       { op: "updateObject", objectId: mark.id, changes: {
         x: mark.x + 200, y: mark.y + 200, anchor: { kind: "point", point: { x: mark.x + 200, y: mark.y + 200 } }, atomAssociation: "explicit" } }
-    ], { now: phase4Timestamp });
+    ], { now: phase4Timestamp }));
     expect(dropMolecule(dropped).atoms.find(atom => atom.id === nitrogen.id)).toMatchObject({ x: nitrogen.x, y: nitrogen.y });
     expect(moleculeById(workflow.normalizeCommittedDocument(dropped), molecule.id)
       .atoms.find(atom => atom.id === nitrogen.id)).toMatchObject({ formalCharge: 0 });
@@ -297,12 +300,13 @@ describe("the commit check against commit normalization", () => {
     const molecule = dropMolecule(document), mark = dropMark(document);
     const selected = workflow.selectDocumentObjects(document, document.pages[0].id, [mark.id]);
     const turn = turnAbout({ x: nitrogen.x, y: nitrogen.y }, Math.PI / 2);
-    const dragged = applyPatches(selected, [
+    // The drag off N is a sign edit (`applyOwnedSignEdit`), as the drop commits it.
+    const dragged = workflow.applyOwnedSignEdit(selected, applyPatches(selected, [
       { op: "updateObject", objectId: molecule.id, changes: {
         atoms: molecule.atoms.map(atom => atom.id === nitrogen.id ? atom : { ...atom, ...turn(atom) }) } },
       { op: "updateObject", objectId: mark.id, changes: {
         x: mark.x + 200, y: mark.y + 200, anchor: { kind: "point", point: { x: mark.x + 200, y: mark.y + 200 } }, atomAssociation: "explicit" } }
-    ], { now: phase4Timestamp });
+    ], { now: phase4Timestamp }));
     expect(dropMolecule(dragged).atoms.find(atom => atom.id === nitrogen.id)).toMatchObject({ x: nitrogen.x, y: nitrogen.y });
     expect(dropMolecule(dragged).atoms.filter(atom => atom.id !== nitrogen.id)
       .every(atom => { const before = molecule.atoms.find(old => old.id === atom.id)!; return Math.hypot(atom.x - before.x, atom.y - before.y) > 1; }),
@@ -379,9 +383,11 @@ describe("the commit check against commit normalization", () => {
     const charges = (document: ChemDraftDocument) => moleculeById(document, a.id).atoms
       .map(atom => [atom.id, atom.formalCharge, atom.markCharge ?? 0, atom.markRadicals ?? 0]);
     expect(charges(committed)).toEqual(charges(besideB));
-    // N keeps its +1, recorded as a share no sign of its own stands for.
-    expect(moleculeById(committed, a.id).atoms.find(atom => atom.id === nitrogen.id)).toMatchObject({
-      formalCharge: 1, markCharge: 1, markShareUncovered: { charge: true } });
+    // N keeps its +1 exactly as it was: commit normalization never changes chemistry or share flags (1.2.7 redesign; it
+    // flagged the share uncovered before), so a sign left undecided by a path that skipped opening changes nothing.
+    const keptN = moleculeById(committed, a.id).atoms.find(atom => atom.id === nitrogen.id)!;
+    expect(keptN).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    expect(keptN.markShareUncovered).toBeUndefined();
     expect(check(besideB, onMark, "move")).toEqual([]);
   });
 });

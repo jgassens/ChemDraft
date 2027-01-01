@@ -276,8 +276,10 @@ describe("F5: an incoming sign with no record is decided by the rule, never made
   });
 });
 
+// 1.2.7 redesign: commit normalization never changes chemistry or the share flags, so a fallback commit keeps a new atom's
+// fields exactly as they came, flags included (before the redesign it also flagged the uncovered share).
 describe("F6: a new atom keeps the share it was saved with through the fallback commit", () => {
-  it("a new +1 atom with an undecided + is kept +1, the sign recorded unresolved, and the share flagged uncovered", () => {
+  it("a new +1 atom with an undecided + is kept +1, the sign recorded unresolved, and its fields untouched", () => {
     const before = documentOf([molecule("m", [atom("c", 200, 200)])]);
     const next = addObjects(before,
       molecule("k", [atom("n", 400, 200, { element: "N", formalCharge: 1, markCharge: 1 })]),
@@ -285,24 +287,27 @@ describe("F6: a new atom keeps the share it was saved with through the fallback 
     // The fallback commit: no incoming-sign step ran, the write goes straight to commit normalization.
     const after = workflow.normalizeCommittedDocument(next, { before });
     expect(marksOf(after)[0]).toMatchObject({ id: "late", atomAssociation: "unresolved" });
-    expect(atomOf(after, "k", "n")).toMatchObject({ formalCharge: 1, markCharge: 1, markShareUncovered: { charge: true } });
+    expect(atomOf(after, "k", "n")).toEqual(atomOf(next, "k", "n"));
+    expect(atomOf(after, "k", "n")).toMatchObject({ formalCharge: 1, markCharge: 1 });
     expect(atomOf(after, "m", "c").formalCharge).toBe(0);
     expect(commitChemistryRefusals({ before, next, after, markAtoms: workflow.committedElectronMarkAtoms, operation: "add" })).toEqual([]);
   });
 
-  it("a new atom with an unpaired electron and an undecided dot keeps the electron and flags it", () => {
+  it("a new atom with an unpaired electron and an undecided dot keeps the electron, its fields untouched", () => {
     const before = documentOf([molecule("m", [atom("c", 200, 200)])]);
     const next = addObjects(before, molecule("k", [atom("r", 400, 200, { markRadicals: 1 })]), sign("dot", 412, 200));
     const after = workflow.normalizeCommittedDocument(next, { before });
     expect(marksOf(after)[0]).toMatchObject({ id: "dot", atomAssociation: "unresolved" });
-    expect(atomOf(after, "k", "r")).toMatchObject({ markRadicals: 1, markShareUncovered: { radicals: true } });
+    expect(atomOf(after, "k", "r")).toEqual(atomOf(next, "k", "r"));
+    expect(atomOf(after, "k", "r")).toMatchObject({ markRadicals: 1 });
   });
 
-  it("a new +1 atom with no sign at all is kept +1 and flagged rather than neutralized", () => {
+  it("a new +1 atom with no sign at all is kept +1 rather than neutralized", () => {
     const before = documentOf([molecule("m", [atom("c", 200, 200)])]);
     const next = addObjects(before, molecule("k", [atom("n", 400, 200, { element: "N", formalCharge: 1, markCharge: 1 })]));
     const after = workflow.normalizeCommittedDocument(next, { before });
-    expect(atomOf(after, "k", "n")).toMatchObject({ formalCharge: 1, markCharge: 1, markShareUncovered: { charge: true } });
+    expect(atomOf(after, "k", "n")).toEqual(atomOf(next, "k", "n"));
+    expect(atomOf(after, "k", "n")).toMatchObject({ formalCharge: 1, markCharge: 1 });
   });
 });
 
@@ -312,8 +317,9 @@ describe("F7: taking away a sign an atom never counted gives no charge back", ()
     sign("excess", 200, 185, { charge: 1, anchor: onAtom("m", "n"), association: "explicit" }),
     ...extra
   ]))).installed;
-  const without = (document: ChemDraftDocument, id: string) =>
-    applyPatches(document, [{ op: "removeObject", objectId: id }], { now: phase4Timestamp });
+  // Deleting a sign as Delete does (`deleteSelectedDocumentObjects`, a sign edit through `applyOwnedSignEdit`): since the
+  // 1.2.7 redesign commit normalization no longer takes a deleted sign's charge from its atom.
+  const without = (document: ChemDraftDocument, id: string) => workflow.deleteSelectedDocumentObjects(document, [id]);
 
   it.each([
     ["with another, unrelated free mark on the page", [sign("free", 500, 300, { charge: 1, association: "explicit" })]],

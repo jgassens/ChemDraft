@@ -2,7 +2,7 @@ import { adoptDerivedDocument, type ChemDraftDocument } from "@chemdraft/chem-co
 import { carriesFlatDrawing } from "@chemdraft/document-workflow-core";
 import { RequestWriteError, type RequestDocument, type RequestHistory } from "@chemdraft/plugin-host";
 import { assertNormalizedWriteScope, verifyDesktopRequestWrite } from "./normalizedWrite";
-import { normalizeCommittedDocument } from "../../documentWorkflow";
+import { insertedObjectIds, normalizeCommittedDocument, withWriteSignsDecided } from "../../documentWorkflow";
 import { attachSignOpeningNotices, signOpeningNoticesOf } from "../../assistant/signOpeningNotices";
 
 export function selectRequestChanges(document: ChemDraftDocument, ids: ReadonlySet<string>): ChemDraftDocument {
@@ -11,6 +11,28 @@ export function selectRequestChanges(document: ChemDraftDocument, ids: ReadonlyS
   const existing = new Set(document.pages.flatMap(candidate => candidate.objects.map(object => object.id)));
   return attachSignOpeningNotices(adoptDerivedDocument(document, { ...document,
     selection: { ...(page ? { pageId: page.id } : {}), objectIds: [...ids].filter(id => existing.has(id)) } }), signOpeningNoticesOf(document));
+}
+
+/**
+ * The document a request write installs: the host's candidate (its draft, with the verified storage fields, moved by an
+ * approved page fit) with the signs it brings in decided and its sign edits on atoms already drawn applied, as the
+ * verification decided them (`verifyNormalizedWrite`), from the live document the write lands on. The opening rule's
+ * lines travel with it, by identity, and reach the warnings list once the commit installs it.
+ */
+export function requestWriteWithSignsDecided(live: ChemDraftDocument | undefined, after: ChemDraftDocument): ChemDraftDocument {
+  if (!live || live === after) return after;
+  const decided = withWriteSignsDecided(live, after, insertedObjectIds(live, after));
+  if (decided.document === after && !decided.warnings.length) return after;
+  // The verified candidate already carries the lines its verification decided; deciding again from the live document
+  // reports the same signs again, so each line is delivered once (G8).
+  const seen = new Set<string>();
+  const notices = [...signOpeningNoticesOf(after), ...decided.warnings].filter(warning => {
+    const key = `${warning.sourceObjectId ?? ""}\u0000${(warning.atomIds ?? []).join(",")}\u0000${warning.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return attachSignOpeningNotices(decided.document === after ? adoptDerivedDocument(after, { ...after }) : decided.document, notices);
 }
 
 export interface RequestHistoryPort {
@@ -41,7 +63,7 @@ export function createRequestHistory(document: RequestDocument, port: RequestHis
     write: (after, ids, guard) => {
       check();
       const nextTouched = new Set([...touched, ...ids]);
-      port.commit(selectRequestChanges(after, nextTouched), label, written, guard);
+      port.commit(selectRequestChanges(requestWriteWithSignsDecided(document.read(), after), nextTouched), label, written, guard);
       revision = port.revision?.();
       touched = nextTouched;
       written = true;

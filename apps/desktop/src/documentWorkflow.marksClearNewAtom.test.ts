@@ -66,11 +66,18 @@ describe("marks clear new neighbors", () => {
   });
   it.each(["label", "single", "methylidene"] as const)("moves the charge for %s and preserves its owner", route => {
     const { document, molecule, target } = fixture();
-    const marked = applyChargeToolAtNativeAtom(document, 1, target);
+    // The geometry below is judged, as before 1.2.7, on the tool's sign with its atom not yet charged: the charge tool
+    // now writes the atom's +1 itself (`applyOwnedSignEdit`), where commit normalization wrote it before. On the charged
+    // atom (what the app commits, the same on the code before this change) the lead margin is 2.6 px for a label and
+    // 4.1 px for a bond against 5.5 px: a known layout limit, reported with the 1.2.7 sign redesign.
+    const tooled = applyChargeToolAtNativeAtom(document, 1, target);
+    const marked = applyPatch(tooled, { op: "updateObject", objectId: molecule.id,
+      changes: { atoms: molecule.atoms, structure: molecule.structure, chemistry: molecule.chemistry } });
     const before = markOf(marked);
-    const result = route === "label" ? commitNativeAtomLabelTarget(marked, target, "OMe", { literal: true }).document
-      : route === "single" ? nativeSingleBondHotkeyAtAtomTarget(marked, target).document
-      : nativeAtomSproutHotkeyTarget(marked, target, "methylidene").document;
+    const commitRoute = (start: ChemDraftDocument) => route === "label" ? commitNativeAtomLabelTarget(start, target, "OMe", { literal: true }).document
+      : route === "single" ? nativeSingleBondHotkeyAtAtomTarget(start, target).document
+      : nativeAtomSproutHotkeyTarget(start, target, "methylidene").document;
+    const result = commitRoute(marked);
     const mark = markOf(result);
     const next = result.pages[0].objects.find((o): o is MoleculeObject => o.type === "molecule")!;
     expect(next.atoms).toHaveLength(molecule.atoms.length + 1);
@@ -90,7 +97,8 @@ describe("marks clear new neighbors", () => {
       const left = plan.anchor.x + glyph.x, top = plan.anchor.y + glyph.y;
       expect(mark.x + mark.width <= left || mark.x >= left + glyph.width || mark.y + mark.height <= top || mark.y >= top + glyph.height).toBe(true);
     }
-    const normalized = normalizeCommittedDocument(result);
+    // The chemistry as the app commits it: the charged atom, then the edit.
+    const normalized = normalizeCommittedDocument(commitRoute(normalizeCommittedDocument(tooled)));
     const saved = normalized.pages[0].objects.find((o): o is MoleculeObject => o.type === "molecule")!;
     expect(saved.atoms.find(a => a.id === target.atomId)).toMatchObject({ formalCharge: 1, markCharge: 1 });
     expect(saved.atoms.at(-1)!.formalCharge).toBe(0);

@@ -68,6 +68,7 @@ export {
   type SignOpeningSignReason
 } from "./signOpeningRule";
 export * from "./signOpeningApply";
+export * from "./ownedSignEdit";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 export * from "./tables";
 

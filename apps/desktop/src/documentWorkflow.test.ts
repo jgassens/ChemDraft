@@ -13269,7 +13269,8 @@ describe("Phase 4 document workflow", () => {
     // No marks anywhere: reconciliation must not touch an intrinsic charge (e.g. OPSIN import).
     expect(reconcileNativeChargeMarks(withIntrinsicCharge)).toBe(withIntrinsicCharge);
 
-    // A copied molecule that carries markCharge but lost its mark sheds the contribution.
+    // A molecule that carries markCharge with no mark keeps it: commit normalization never changes chemistry (1.2.7
+    // redesign; before it, the share was shed). Deleting a sign takes its charge away (`applyOwnedSignEdit`).
     const orphaned = applyPatches(
       withIntrinsicCharge,
       [{
@@ -13282,11 +13283,7 @@ describe("Phase 4 document workflow", () => {
         }
       }]
     );
-    const reconciled = reconcileNativeChargeMarks(orphaned);
-    const reconciledOxygen = selectedMolecule(reconciled).atoms.find((atom) => atom.id === "atom_002");
-
-    expect(reconciledOxygen).toMatchObject({ formalCharge: -1 });
-    expect(reconciledOxygen?.markCharge).toBeUndefined();
+    expect(reconcileNativeChargeMarks(orphaned)).toBe(orphaned);
   });
 
   it("reconciles charge marks on every page, not just the first", () => {
@@ -13301,12 +13298,11 @@ describe("Phase 4 document workflow", () => {
     ));
     const firstPage = createPhase4Document("Later-page Charge — blank first page").pages[0];
 
-    // Move the already-reconciled molecule + mark onto page 2, then re-run reconciliation from
-    // an artificially-stale state (the mark contribution zeroed out, as if the atoms had just
-    // been pasted or imported without their mark) — a real page-2 pass must still recompute it.
+    // Move the molecule + mark onto page 2 with its sign left undecided (its record cleared, as a path that skipped
+    // opening would leave it): a real page-2 pass records it unresolved, and, since the 1.2.7 redesign, changes no atom
+    // (it recomputed O's charge from the sign before).
     const staleAtoms = methanolate.pages[0].objects.map((object) =>
-      object.type === "molecule"
-        ? { ...object, atoms: object.atoms.map((atom) => ({ ...atom, formalCharge: 0, markCharge: undefined })) }
+      object.type === "electron-mark" ? { ...object, atomAssociation: undefined, anchor: { kind: "point" as const, point: { x: object.x, y: object.y } } }
         : object
     );
     const document: ChemDraftDocument = {
@@ -13322,6 +13318,7 @@ describe("Phase 4 document workflow", () => {
     );
     const reconciledOxygen = reconciledMolecule?.atoms.find((atom) => atom.id === "atom_002");
     expect(reconciledOxygen).toMatchObject({ formalCharge: -1, markCharge: -1 });
+    expect(reconciled.pages[1].objects.find(object => object.type === "electron-mark")).toMatchObject({ atomAssociation: "unresolved" });
   });
 
   it("accepts drawn anions whose charge explains the open valence instead of flagging them", () => {

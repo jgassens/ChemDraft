@@ -1,7 +1,7 @@
 import type { ListenForAppHandoff } from "./appHandoff/nativeMenu";
 import "@tauri-apps/api/path";
 import { CanvasContextMenu, NATIVE_CANVAS_MENU_CLOSED_EVENT } from "./CanvasContextMenu";
-import { PLUGIN_CHANGE_REFUSED, RECOGNITION_REFUSED, chemistryRefusalOf, refusalSentence } from "./plugins/requestWrites/chemistryRefusal";
+import { ChemistryRefusal, PLUGIN_CHANGE_REFUSED, PLUGIN_WRITE_REFUSED, RECOGNITION_REFUSED, chemistryRefusalOf, refusalSentence } from "./plugins/requestWrites/chemistryRefusal";
 import { buildObjectCanvasMenu, pageCanvasMenu, SET_DEFAULT_ARROW_STYLE_COMMAND_ID } from "./canvasContextMenuModel";
 import { editRotationEntryField, rotationEntryKeyAction } from "./rotationEntryKeys";
 import {
@@ -38,7 +38,7 @@ import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget,
 import { chargeAssociationUndoLabel, electronMarkUndoLabel } from "./electronMarkUndoLabel";
 import { chemistryEditRefusalText, deleteCommitChemistry, keptReusedIdMarkRefusal, reusedTargetIdRefusal } from "./electronMarkDeleteScope";
 import {
-  CHEMISTRY_EDIT, PLUGIN_WRITE, PRESERVE_CHEMISTRY, TEXT_EDIT, chemistryEditOf, chemistryRefusalStatus, policyChemistryRefusals,
+  CHEMISTRY_EDIT, PLUGIN_WRITE, PRESERVE_CHEMISTRY, TEXT_EDIT, chemistryEditOf, chemistryRefusalStatus, policyChemistryRefusals, signOwnershipRefusals,
   flipChemistry, loadCommitStereoEngine, pendingCommitStereoCheck, preserveChemistry, selectionTransformChemistry, tiltChemistry, structureEditChemistry, structureEditorChemistry, withIndependentlyMovedMarks,
   type CommitChemistryPolicy, type IndependentMarkMoves
 } from "./commitChemistryGuard";
@@ -574,6 +574,7 @@ import {
   type MechanismArrowEndpoint,
   normalizeCommittedDocument,
   withIncomingSignsDecided,
+  withWriteSignsDecided,
   insertedObjectIds,
   documentContentMatchesExceptSelection,
   committedElectronMarkAtoms,
@@ -1740,7 +1741,11 @@ function commitChemistryRefusal(
   policy: CommitChemistryPolicy,
   undoLabel?: string | ((before: ChemDraftDocument, after: ChemDraftDocument) => string)
 ): string | undefined {
-  if (policy.kind !== "preserve" || before === after) return undefined;
+  if (before === after) return undefined;
+  const operation = typeof undoLabel === "string" ? `apply "${undoLabel}"` : undefined;
+  const signRefusals = signOwnershipRefusals(policy, before, after, operation);
+  if (signRefusals.length) return chemistryRefusalStatus(signRefusals);
+  if (policy.kind !== "preserve") return undefined;
   const messages = policyChemistryRefusals(policy, {
     before, next, after, normalize: committedNormalForm, markAtoms: committedElectronMarkAtoms, marksShown: knownTiltMarks
   }, typeof undoLabel === "string" ? `apply "${undoLabel}"` : undefined);
@@ -4973,11 +4978,19 @@ export function MainWindow({
       });
     // Normalized against the tab's installed document, as the host verified the write (`normalizeScopedWrite`,
     // `verifyNormalizedWrite`): an atom's charge moves only by what the write did to its signs.
+    // Fail closed (1.2.7): the commit refuses an atom whose signs or saved charge and unpaired electrons changed apart from
+    // each other. Every write here reaches the port with its signs already decided by the one sign rule
+    // (`withWriteSignsDecided`, `requestWriteWithSignsDecided`); one that did not is refused whole, naming the atom.
     const labelled = (tabId: string, installed: ChemDraftDocument | undefined, document: ChemDraftDocument, label: string,
       assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void) => {
-      const present = attachSignOpeningNotices(
-        prepareDocumentCommit(document, label, assertFinalDocument, undefined, undefined, installed ?? readHistory(tabId)?.present),
-        signOpeningNoticesOf(document));
+      const prepared = prepareDocumentCommit(document, label, assertFinalDocument, undefined, undefined, installed ?? readHistory(tabId)?.present);
+      const base = installed ?? readHistory(tabId)?.present;
+      const signRefusals = base ? signOwnershipRefusals(PLUGIN_WRITE, base, prepared, `apply "${label}"`) : [];
+      if (signRefusals.length) {
+        const reason = signRefusals.map(message => message.replace(/\.$/, "")).join("; ");
+        throw new ChemistryRefusal(reason, reason, refusalSentence(PLUGIN_WRITE_REFUSED, reason));
+      }
+      const present = attachSignOpeningNotices(prepared, signOpeningNoticesOf(document));
       assistantRecordedAfterRef.current.set(present, present);
       return present;
     };
@@ -15465,8 +15478,9 @@ export function MainWindow({
             });
           }
         }
-        // The signs the write brings in get their one decision, against its own atoms only (`withIncomingSignsDecided`).
-        const incomingSigns = withIncomingSignsDecided(placed, insertedObjectIds(before, placed));
+        // The signs the write brings in get their one decision, against its own atoms only, and its sign edits on atoms
+        // already drawn move their charge once (`withWriteSignsDecided`).
+        const incomingSigns = withWriteSignsDecided(before, placed, applied.insertedObjectIds);
         placed = incomingSigns.document;
         applied.warnings.push(...incomingSigns.warnings.map(warning => warning.message));
         const authored = rebasePluginPatch(before, patch);
@@ -15980,7 +15994,7 @@ export function MainWindow({
               page.id === prepared.pages[0]?.id ? { viewport: visible, covered: visible ? covered : [] } : {});
           }
         }
-        const incomingSigns = withIncomingSignsDecided(prepared, insertedObjectIds(before, prepared));
+        const incomingSigns = withWriteSignsDecided(before, prepared, insertedObjectIds(before, prepared));
         prepared = normalizeCommittedDocument(incomingSigns.document, { before });
         applyWarnings.push(...incomingSigns.warnings.map(warning => warning.message));
         const authored = rebasePluginPatch(before, proposal.proposal, true);

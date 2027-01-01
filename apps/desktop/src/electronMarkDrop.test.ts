@@ -15,6 +15,7 @@ import { saveDirectElectronMarkEditing } from "./electronMarkEditingSettings";
 import { ensureRdkit, resetRdkitForTesting } from "../../../packages/rdkit-adapter/src/conformer";
 import { installRealRdkitModuleLoader } from "../../../packages/rdkit-adapter/src/testing";
 import { inspectStructureInWorker } from "./depiction2d/identityInspect";
+import { CHEMISTRY_EDIT, signOwnershipRefusals } from "./commitChemistryGuard";
 
 beforeAll(() => installRealRdkitModuleLoader());
 afterAll(() => resetRdkitForTesting());
@@ -37,13 +38,15 @@ function atomDropState(document: ChemDraftDocument, atomId: string) {
 const floatAway = (document: ChemDraftDocument) => {
   const moved = workflow.moveDocumentObject(document, dropMark(document).id, { x: 591, y: 491 });
   const mark = dropMark(moved);
-  return workflow.normalizeCommittedDocument(applyPatch(moved, { op: "updateObject", objectId: mark.id, changes: {
-    anchor: { kind: "point", point: workflow.nativeChargeMarkCenter(mark) }, atomAssociation: "explicit" } }, { now: phase4Timestamp }),
-  { before: document });
+  // Freeing a sign is a sign edit (`applyOwnedSignEdit`): commit normalization no longer moves N's charge.
+  return workflow.normalizeCommittedDocument(workflow.applyOwnedSignEdit(document, applyPatch(moved, { op: "updateObject", objectId: mark.id, changes: {
+    anchor: { kind: "point", point: workflow.nativeChargeMarkCenter(mark) }, atomAssociation: "explicit" } }, { now: phase4Timestamp })));
 };
 
 describe("selection transform admission", () => {
-  it.each([false, true])("checks a scale that lands on another atom (four bonds: %s)", fourBonds => {
+  // 1.2.7 sign rule: a selection transform keeps every sign's owner. Before 1.2.7 a scale that landed the charge on
+  // another atom moved the charge there (or was refused on a four-bond N); now the charge stays N's at any distance.
+  it.each([false, true])("keeps the charge on N through a scale that lands it on another atom (four bonds: %s)", fourBonds => {
     const fixture = fourBonds ? fourBondNitrogenElectronMarkDropFixture() : electronMarkDropFixture();
     const { document } = fixture;
     const target = fourBonds ? fixture.saturatedCarbon : fixture.carbonylOxygen;
@@ -52,17 +55,11 @@ describe("selection transform admission", () => {
     const pivot = { x: 2 * center.x - target.x, y: 2 * center.y - target.y };
     const scaled = workflow.scaleDocumentObjectsAroundPoint(document, [mark.id], pivot, 2, 2);
     const result = resolveElectronMarksInSelectionTransform(document, scaled);
-    expect(result.status).toBe(drop(document, target).status);
-    if (fourBonds) {
-      expect(result.refused).toBe(true);
-      expect(result.document).toBe(document);
-      expect(atomDropState(result.document, target.id).charge).toBe(0);
-    } else {
-      expect(result.refused).toBeUndefined();
-      expect(dropMark(result.document)).toMatchObject({ anchor: { kind: "atom", atomId: target.id }, width: 2 * mark.width });
-      expect(atomDropState(result.document, target.id).charge).toBe(1);
-      expect(atomDropState(result.document, fixture.nitrogen.id).charge).toBe(0);
-    }
+    expect(result.status).toBeUndefined();
+    expect(result.refused).toBeUndefined();
+    expect(dropMark(result.document)).toMatchObject({ anchor: { kind: "atom", atomId: fixture.nitrogen.id }, width: 2 * mark.width });
+    expect(atomDropState(result.document, target.id).charge).toBe(0);
+    expect(atomDropState(result.document, fixture.nitrogen.id).charge).toBe(1);
   });
 
   it("carries an attached ammonium charge outside the old radius during single resize", () => {
@@ -438,31 +435,32 @@ describe.each([false, true])("electron-mark drops with direct editing %s", enabl
       .toBe(contribution.radicals);
   });
 
-  it("reports chemistry introduced by normalization even without an intended transfer", () => {
+  // 1.2.7 sign rule: a drop no longer normalizes, and normalization never changes an owner or a charge. Before 1.2.7 these
+  // tests spied on normalization inside the drop to show a pass capturing the mark was reported or refused; now an owner
+  // change that did not come through the sign rule (`applyOwnedSignEdit`) is refused by the commit's sign check, naming
+  // the atom, and a drop's own destination is checked for valence against the document the drop started from.
+  it("refuses at commit an owner change that did not go through the sign rule", () => {
     const fixture = electronMarkDropFixture();
     const document = floatAway(fixture.document);
-    const normalize = workflow.normalizeCommittedDocument;
-    // Belt and braces: simulate a future normalization pass unexpectedly capturing the mark. 1.2.7: clearing the
-    // association no longer captures anything (nothing is owned by distance), so the pass names O itself.
-    vi.spyOn(workflow, "normalizeCommittedDocument").mockImplementation(next => normalize(applyPatch(next, {
-      op: "updateObject", objectId: dropMark(next).id, changes: {
-        anchor: { kind: "atom", objectId: dropMolecule(next).id, atomId: fixture.carbonylOxygen.id }, atomAssociation: "explicit" }
-    }, { now: phase4Timestamp })));
-    const result = drop(document, { x: fixture.carbonylOxygen.x, y: fixture.carbonylOxygen.y - 20 });
+    const captured = workflow.normalizeCommittedDocument(applyPatch(document, {
+      op: "updateObject", objectId: dropMark(document).id, changes: {
+        anchor: { kind: "atom", objectId: dropMolecule(document).id, atomId: fixture.carbonylOxygen.id }, atomAssociation: "explicit" }
+    }, { now: phase4Timestamp }));
+    expect(atomDropState(captured, fixture.carbonylOxygen.id)).toMatchObject({ charge: 0 });
+    const oxygenIndex = dropMolecule(document).atoms.findIndex(atom => atom.id === fixture.carbonylOxygen.id);
+    expect(signOwnershipRefusals(CHEMISTRY_EDIT, document, captured, "move this mark")).toEqual([
+      `Cannot move this mark: O${oxygenIndex + 1}'s charge or radical signs would change without the matching change to its saved charge and unpaired electrons.`
+    ]);
+    const result = drop(document, { x: fixture.carbonylOxygen.x, y: fixture.carbonylOxygen.y });
     expect(atomDropState(result.document, fixture.carbonylOxygen.id)).toMatchObject({ charge: 1, hydrogens: 1 });
     expect(result.status).toBe("Charge attached to O (O now OH)");
+    expect(signOwnershipRefusals(CHEMISTRY_EDIT, document, workflow.normalizeCommittedDocument(result.document))).toEqual([]);
   });
 
-  it("refuses an unsupported charge assigned during normalization without an intended target", () => {
+  it("refuses a drop whose destination cannot carry the charge, judged on the starting document", () => {
     const { document, saturatedCarbon } = electronMarkDropFixture();
     const floating = drop(document, { x: 600, y: 500 }).document;
-    const normalize = workflow.normalizeCommittedDocument;
-    vi.spyOn(workflow, "normalizeCommittedDocument").mockImplementation(next => normalize(applyPatch(next, {
-      op: "updateObject", objectId: dropMark(next).id, changes: {
-        anchor: { kind: "atom", objectId: dropMolecule(next).id, atomId: saturatedCarbon.id }
-      }
-    }, { now: phase4Timestamp })));
-    const result = drop(floating, { x: 610, y: 500 });
+    const result = drop(floating, saturatedCarbon);
     expect(result.document).toBe(floating);
     expect(result.status).toBe("Cannot move Charge to C: C cannot carry formal charge +1 with bond/radical valence 4");
   });

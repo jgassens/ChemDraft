@@ -9,7 +9,7 @@ import { applySignOpeningDecisions, phase4Timestamp } from "@chemdraft/document-
 import {
   applyEditorSaveResultWithLabelWarnings,
   EDITOR_SAVE_MARKED_MOLECULE_REFUSAL,
-  normalizeCommittedDocument,
+  normalizeCommittedDocument, deleteSelectedDocumentObjects,
   selectDocumentObject
 } from "./documentWorkflow";
 import { dropMark, dropMolecule, electronMarkDropFixture } from "./testSupport/electronMarkDropFixture";
@@ -127,10 +127,10 @@ describe("Ketcher saves of a molecule with charge or radical marks", () => {
 
   it("lets a molecule without marks delete atoms freely", () => {
     const { document: marked } = electronMarkDropFixture();
-    // As a commit records it: without its sign the nitrogen's saved share goes with it (a share no sign shows is refused, F3 of the
-    // 1.2.7 review, so the molecule is unmarked only once the commit has recorded that).
-    const document = normalizeCommittedDocument(
-      applyPatch(marked, { op: "removeObject", objectId: dropMark(marked).id }, { now: phase4Timestamp }), { before: marked });
+    // As Delete records it: without its sign the nitrogen's saved share goes with it (a share no sign shows is refused, F3 of the
+    // 1.2.7 review, so the molecule is unmarked only once the sign edit has recorded that; `deleteSelectedDocumentObjects`
+    // does, through `applyOwnedSignEdit`, where commit normalization did before the 1.2.7 redesign).
+    const document = normalizeCommittedDocument(deleteSelectedDocumentObjects(marked, [dropMark(marked).id]));
     const molecule = dropMolecule(document);
     expect(molecule.atoms.every(atom => (atom.markCharge ?? 0) === 0 && (atom.markRadicals ?? 0) === 0)).toBe(true);
     const { atoms, bonds } = withoutFirstAtom(molecule);

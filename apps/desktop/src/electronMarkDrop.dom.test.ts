@@ -843,7 +843,8 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     const onNitrogen = { kind: "atom" as const, objectId: molecule.id, atomId: nitrogen.id };
     const secondMark: ElectronMarkObject = { ...mark, ...placement, id: "legacy_second_mark",
       markKind: secondCharge === undefined ? "radical-dot" : "charge", charge: secondCharge, anchor: onNitrogen };
-    const drawing = workflow.normalizeCommittedDocument(applyPatches(document, [
+    // The signs are placed as a sign edit (`applyOwnedSignEdit`): commit normalization no longer counts them into N.
+    const drawing = workflow.normalizeCommittedDocument(workflow.applyOwnedSignEdit(document, applyPatches(document, [
       { op: "updateObject", objectId: molecule.id, changes: {
         x: nitrogen.x - 56, y: nitrogen.y - 56, width: 112, height: bondCount === 4 ? 112 : 56,
         atoms: [...molecule.atoms, ...hydrogens], bonds
@@ -852,7 +853,7 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
         ...placement, charge, anchor: onNitrogen
       } },
       { op: "addObject", pageId, object: secondMark }
-    ], { now: phase4Timestamp }));
+    ], { now: phase4Timestamp })));
     return { drawing, molecule, nitrogen, marks: [mark.id, secondMark.id] };
   }
 
@@ -1016,8 +1017,12 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     { molecule: "four-bond N+", fixture: fourBondNitrogenElectronMarkDropFixture, refused: true },
     { molecule: "NH4+", fixture: ammoniumElectronMarkDropFixture, refused: false }
   ];
+  // 1.2.7 sign rule: a selection transform (resize, rotate, flip, align, distribute, nudge) never changes which atom a
+  // sign belongs to. Before 1.2.7 these tests expected a transform that took the charge out of N's radius to remove N's
+  // charge ("Charge removed from N"), or to be refused on the four-bond N; now the charge stays N's, explicit, at any
+  // distance, and N keeps its +1. Only a deliberate pointer drop moves a charge between atoms.
   it.each(nitrogenFixtures.flatMap(example => selectionTransforms.map(transform => ({ ...example, transform }))))(
-    "checks a $transform of the $molecule charge and a text box as one edit", async ({ fixture, refused, transform }) => {
+    "keeps the $molecule charge on N through a $transform with a text box, as one edit", async ({ fixture, transform }) => {
       const { document, nitrogen } = fixture();
       const original = dropMark(document);
       const drawing = transform === "nudge" ? applyPatch(document, { op: "updateObject", objectId: original.id, changes: {
@@ -1025,7 +1030,8 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
       } }, { now: phase4Timestamp }) : document;
       const { before, mark, text } = await mountMarkAndTextSelection(drawing, transform === "distribute");
       expect(dropMark(before).anchor.atomId).toBe(nitrogen.id);
-      let undoLabel: string | undefined;
+      const nitrogenIn = (document: ChemDraftDocument) => dropMolecule(document).atoms.find(atom => atom.id === nitrogen.id)!;
+      expect(nitrogenIn(before)).toMatchObject({ formalCharge: 1 });
       if (transform === "resize" || transform === "rotate handle") {
         const frame = container.querySelector<HTMLElement>("[data-group-selection]")!;
         const frameNumber = (key: "left" | "top" | "width" | "height") => Number(/calc\(([-\d.]+)px/.exec(frame.style[key])![1]);
@@ -1037,36 +1043,24 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
         const end = resize ? { x: center.x + width, y: center.y - height } : { x: center.x + height, y: center.y };
         await act(async () => pointer(handle, "pointerdown", start));
         await move(page(), end);
-        if (refused) expect(snapshot()).toEqual(before);
         await act(async () => pointer(page(), "pointerup", end));
-        undoLabel = resize ? "Resize selection and Remove Charge" : "Rotate selection and Remove Charge";
       } else if (transform === "nudge") {
         await act(async () => page().dispatchEvent(new KeyboardEvent("keydown", {
           key: "ArrowDown", shiftKey: true, bubbles: true, cancelable: true
         })));
-        undoLabel = "Move and Remove Charge";
       } else {
         await command(selectionCommands[transform]);
-        if (transform === "align") undoLabel = "Align Left and Remove Charge";
-        if (transform === "distribute") undoLabel = "Distribute Horizontally and Remove Charge";
       }
 
       const after = snapshot();
-      if (refused) {
-        expect(status()).toBe("Cannot move Charge from N: N cannot carry formal charge 0 with bond/radical valence 4");
-        expect(after).toEqual(before);
-        expect(container.querySelector("main")?.getAttribute("data-can-undo")).toBe("false");
-      } else {
-        expect(dropMark(after)).toMatchObject({ id: mark.id, anchor: { kind: "point" }, atomAssociation: "explicit" });
-        expect(dropMolecule(after).atoms[0]).toMatchObject({ formalCharge: 0 });
-        expect(labels()[0]).toBe("NH3");
-        expect(status()).toBe("Charge removed from N (N now NH3)");
-        if (transform !== "align" && transform !== "distribute") expect(workflow.findDocumentObject(after, text.id)).not.toEqual(text);
-        if (undoLabel) await exactUndoRedo(before, after, undoLabel);
-        else {
-          await command("edit.undo"); expect(snapshot()).toEqual(before);
-          await command("edit.redo"); expect(snapshot()).toEqual(after);
-        }
+      expect(status() ?? "").not.toMatch(/Charge|Cannot/);
+      expect(dropMark(after)).toMatchObject({ id: mark.id, anchor: { kind: "atom", atomId: nitrogen.id }, atomAssociation: "explicit" });
+      expect(nitrogenIn(after)).toMatchObject({ formalCharge: 1 });
+      expect(nitrogenIn(after).markCharge ?? 0).toBe(nitrogenIn(before).markCharge ?? 0);
+      if (transform !== "align" && transform !== "distribute") expect(workflow.findDocumentObject(after, text.id)).not.toEqual(text);
+      if (after !== before) {
+        await command("edit.undo"); expect(snapshot()).toEqual(before);
+        await command("edit.redo"); expect(snapshot()).toEqual(after);
       }
     }
   );

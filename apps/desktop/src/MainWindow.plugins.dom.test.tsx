@@ -949,10 +949,13 @@ describe("plugin direct writes through mounted desktop normalization", () => {
             // entry, so command routing would otherwise choose push before reaching this guard. An assistant
             // write that read nothing is based on the document as its call starts, as the tool route takes it.
             await act(async () => {
+              // 1.2.7: the amend boundary's sign check refuses an explicit sign on an existing atom whose charge did not
+              // follow it (the write's own sign edit never ran here); before the redesign normalization charged the carbon
+              // and the scope guard refused that.
               expect(() => port.amend("initial", applyPatch(before, patch.patch), "Insert charge",
                 guardWithWriteBase(port.writeBase!("initial"),
                   final => assertPluginDocumentWriteScope(before, final, ProposedDocumentPatchSchema.parse(patch), []))))
-                .toThrow(/Plugin write refused:.*formal charge/);
+                .toThrow(/Plugin write refused:.*(formal charge|charge or radical signs would change)/);
             });
           } else {
             const invoke = registerWrite(context => context.documents.applyPatch!(patch));
@@ -994,8 +997,9 @@ describe("plugin direct writes through mounted desktop normalization", () => {
     expect(before.selection.objectIds).toEqual([]);
     expect(molecule.atoms[0]!.formalCharge).toBe(0);
     const patch = { op: "addObject" as const, pageId: before.pages[0]!.id, object: chargeMark(molecule, charge) };
-    // Prove this exact insertion really changes the protected carbon during normalization.
-    const unsafe = normalizeCommittedDocument(applyPatch(before, patch));
+    // Prove this exact insertion really changes the protected carbon: the write's sign edit charges it (1.2.7: the write
+    // does, `withWriteSignsDecided`, where commit normalization did before).
+    const unsafe = normalizeCommittedDocument(workflow.withWriteSignsDecided(before, applyPatch(before, patch), []).document);
     expect((unsafe.pages[0]!.objects[0]! as MoleculeObject).atoms[0]!.formalCharge).toBe(charge);
     const invoke = registerWrite(context => context.documents.applyPatch!({ reason: "Insert charge", patch }));
     await act(async () => {
@@ -1064,10 +1068,11 @@ describe("plugin direct writes through mounted desktop normalization", () => {
       atoms: fixture.molecule.atoms.map(atom => ({ ...atom, x: atom.x + 30 })) };
     const mark = chargeMark(fixture.molecule);
     const pageId = drawing.pages[0]!.id;
-    const port = await mount(applyPatch(drawing, { op: "batch", patches: [
-      { op: "addObject", pageId, object: neighbor }, { op: "addObject", pageId, object: mark },
-      { op: "setSelection", objectIds: [fixture.molecule.id] }
-    ] }));
+    // The + is placed as a sign edit (`applyOwnedSignEdit`), so the molecule is charged before it is mounted.
+    const withNeighbor = applyPatch(drawing, { op: "addObject", pageId, object: neighbor });
+    const port = await mount(workflow.applyOwnedSignEdit(withNeighbor, applyPatch(withNeighbor, { op: "batch", patches: [
+      { op: "addObject", pageId, object: mark }, { op: "setSelection", objectIds: [fixture.molecule.id] }
+    ] })));
     const initial = port.read("initial")!;
     const molecule = initial.pages[0]!.objects[0]! as MoleculeObject;
     expect(molecule.atoms[0]!.formalCharge).toBe(1);
@@ -1153,9 +1158,22 @@ describe("plugin direct writes through mounted desktop normalization", () => {
     });
     await act(async () => { await expect(invoke()).resolves.toMatchObject({ applied: true }); });
     const after = port.read("initial")!;
-    expect(after.pages[0]!.objects.find(object => object.id === molecule.id)).toMatchObject({
-      atoms: [expect.objectContaining({ formalCharge: 1, markCharge: 1 }), expect.objectContaining({ formalCharge: 0 })]
-    });
+    // 1.2.7 contract (`INCOMING_ATOM_FIELDS_WIN_OVER_EXCESS_SIGNS`, an owner decision still pending): an atom inserted in
+    // the same write as its explicit + keeps its own fields, so the neutral incoming atom stays neutral and the + is
+    // reported as beyond its saved share (SIGNS-EXCEED-SHARE). Before the redesign commit normalization made it +1. A
+    // plugin that wants a charged insert sets the atom's fields itself. A sign added to an atom already drawn (selected,
+    // or inserted by an earlier write) is a sign edit of that atom and charges it.
+    const inserted = after.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject;
+    if (mode === "batch insertion") {
+      expect(inserted.atoms.map(atom => [atom.formalCharge, atom.markCharge ?? 0])).toEqual([[0, 0], [0, 0]]);
+      expect(after.pages[0]!.objects.find(object => object.id === mark.id))
+        .toMatchObject({ atomAssociation: "explicit", anchor: { kind: "atom", objectId: molecule.id, atomId: molecule.atoms[0]!.id } });
+      expect(container.querySelector("[data-status-message]")?.textContent).toMatch(/its signs show more charge than it saves; the saved charge is kept/);
+    } else {
+      expect(inserted).toMatchObject({
+        atoms: [expect.objectContaining({ formalCharge: 1, markCharge: 1 }), expect.objectContaining({ formalCharge: 0 })]
+      });
+    }
     await act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.undo" } })); });
     if (mode !== "earlier insertion") expect(port.read("initial")).toEqual(before);
     else expect(port.read("initial")!.pages[0]!.objects).toEqual([molecule]);
@@ -1199,7 +1217,9 @@ describe("plugin direct writes through mounted desktop normalization", () => {
   it("refuses removing a selected charge mark if it would discharge an unselected molecule", async () => {
     const fixture = testContext();
     const mark = chargeMark(fixture.molecule);
-    const drawing = applyPatch(fixture.context.getDocument()!, { op: "addObject", pageId: fixture.context.getDocument()!.pages[0]!.id, object: mark });
+    // The + is placed as a sign edit (`applyOwnedSignEdit`), so the molecule is charged before it is mounted.
+    const unsigned = fixture.context.getDocument()!;
+    const drawing = workflow.applyOwnedSignEdit(unsigned, applyPatch(unsigned, { op: "addObject", pageId: unsigned.pages[0]!.id, object: mark }));
     const port = await mount(applyPatch(drawing, { op: "setSelection", objectIds: [mark.id] }));
     const before = port.read("initial")!;
     expect((before.pages[0]!.objects[0]! as MoleculeObject).atoms[0]!.formalCharge).toBe(1);

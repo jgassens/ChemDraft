@@ -275,26 +275,20 @@ describe("no edit changes a charge by where a sign stands", () => {
     expect(atomOf(after, "m", "n")).toMatchObject({ formalCharge: 1, markCharge: 1 });
   });
 
-  it("the chemistry guard compares with the installed document, never a tidied copy of it", () => {
-    // Installed as it stands: N's saved +1 shows no sign and no flag. Tidying it from scratch, as the guard once did for
-    // its baseline, reads N neutral.
+  // Was: "the chemistry guard compares with the installed document, never a tidied copy of it": normalization from scratch
+  // read N's unsigned +1 as neutral, so only the installed document was a safe baseline. Since the 1.2.7 redesign commit
+  // normalization never changes chemistry, so there is no tidied copy: from scratch or not, N keeps its saved +1.
+  it("commit normalization keeps a saved share however it is called: no tidied copy exists", () => {
     const installed = documentOf([molecule("m", [atom("n", 200, 200, { element: "N", formalCharge: 1, markCharge: 1 })])]);
     const tidied = workflow.normalizeCommittedDocument(installed);
-    expect(atomOf(tidied, "m", "n").formalCharge).toBe(0);
+    expect(atomOf(tidied, "m", "n")).toEqual(atomOf(installed, "m", "n"));
     const caption = applyPatch(installed, { op: "addObject", pageId: "p", object: {
       id: "caption", type: "text", text: "note", spans: [], x: 500, y: 500, width: 40, height: 20, rotation: 0, style: {}
     } }, { now: phase4Timestamp });
-    // The commit from the installed document keeps N's +1, and the guard passes it.
     const { after, refusals } = commit(installed, caption);
     expect(refusals).toEqual([]);
     expect(atomOf(after, "m", "n")).toMatchObject({ formalCharge: 1, markCharge: 1 });
-    // A commit that tidied N away is refused against the installed document; the tidied copy as baseline would hide it.
-    const tidiedCommit = workflow.normalizeCommittedDocument(caption);
-    expect(atomOf(tidiedCommit, "m", "n").formalCharge).toBe(0);
-    const judge = (before: ChemDraftDocument) => commitChemistryRefusals({ before, next: caption, after: tidiedCommit,
-      markAtoms: workflow.committedElectronMarkAtoms, operation: "move" });
-    expect(judge(installed)).toHaveLength(1);
-    expect(judge(tidied)).toEqual([]);
+    expect(atomOf(workflow.normalizeCommittedDocument(caption), "m", "n")).toMatchObject({ formalCharge: 1, markCharge: 1 });
   });
 });
 

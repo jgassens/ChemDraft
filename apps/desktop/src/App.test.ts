@@ -24,6 +24,7 @@ import {
   nativeMoleculeRings
 } from "@chemdraft/layout-engine";
 import { inchRulerUnit } from "@chemdraft/viewport-engine";
+import { applyOwnedSignEdit } from "@chemdraft/document-workflow-core";
 import { isValidToolsetCommandId } from "@chemdraft/toolset-registry";
 import {
   allShellCommands,
@@ -5691,12 +5692,14 @@ describe("ChemDraft desktop shell", () => {
       { op: "addObject", pageId: "page_001", object: chargeMark },
       { now: "2026-05-29T00:00:00.000Z" }
     );
-    const ownCharge = applyPatch(
+    // Recording the + on N is a sign edit (`applyOwnedSignEdit`), as a drop onto N commits it: N's +1 is written with it,
+    // where commit normalization counted the sign before the 1.2.7 redesign.
+    const ownCharge = applyOwnedSignEdit(withCharge, applyPatch(
       withCharge,
       { op: "updateObject", objectId: "charge_001", changes: {
         anchor: { kind: "atom", objectId: "mol_charge_resolution", atomId: "atom_n" }, atomAssociation: "explicit" } },
       { now: "2026-05-29T00:00:00.000Z" }
-    );
+    ));
     const resolvedMarkup = renderToStaticMarkup(
       createElement(MainWindow, {
         initialDocument: ownCharge,

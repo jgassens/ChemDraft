@@ -9,8 +9,8 @@ import { moleculeLayoutLabelBoxes, transformPointForObject } from "@chemdraft/la
 import { applySignOpeningDecisions, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp } from "@chemdraft/document-workflow-core";
 import { moleculeToMolfileV3000 } from "@chemdraft/chem-core";
 import { chemistryEditOf, commitChemistryRefusals, moleculeAtomChemistryChanges, policyChemistryRefusals,
-  preexistingMoleculeChemistryChanges, selectionTransformChemistry, structureEditChemistry, structureEditorChemistry,
-  type CommitChemistryPolicy } from "./commitChemistryGuard";
+  preexistingMoleculeChemistryChanges, preserveChemistry, selectionTransformChemistry, signOwnershipRefusals, structureEditChemistry,
+  structureEditorChemistry, type CommitChemistryPolicy } from "./commitChemistryGuard";
 import * as workflow from "./documentWorkflow";
 import { resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import { nativeStylePresetPatchForSelection } from "./nativeStylePresetCommand";
@@ -262,13 +262,18 @@ describe("B: moved selected mark exemption", () => {
     return { before, moved, next, a, nitrogen };
   }
 
-  it("B: the guard refuses A's N losing the stationary legacy + although a different, selected + on N moved", () => {
+  // 1.2.7 sign rule: commit normalization no longer moves a charge with an owner that changed outside the sign rule, so
+  // N keeps +2 in the normalized document; the commit's sign check (`signOwnershipRefusals`) is what refuses the move,
+  // naming N, whose signs changed without its charge following them. Before the redesign normalization took N to +1 and
+  // the chemistry guard refused that.
+  it("B: the commit refuses A's N losing the stationary legacy + although a different, selected + on N moved", () => {
     const { before, next, a, nitrogen } = legacyPlusTakenByMovedB();
     const after = normalize(next);
-    expect(atomOf(after, a.id, nitrogen.id).formalCharge).toBe(1);
-    const refusals = commitChemistryRefusals({ before, next, after, normalize, markAtoms, operation: "move" });
-    // ADAPTED on charge-follows: B's own atom, now carrying the transferred +, is also (correctly) refused.
-    expect(refusals).toEqual(expect.arrayContaining([expect.stringMatching(new RegExp(`molecule "${a.id}": its atom "${nitrogen.id}"`))]));
+    expect(atomOf(after, a.id, nitrogen.id).formalCharge).toBe(2);
+    const index = moleculeById(before, a.id).atoms.findIndex(atom => atom.id === nitrogen.id);
+    expect(signOwnershipRefusals(preserveChemistry("move"), before, after)).toEqual(expect.arrayContaining([
+      `Cannot move: N${index + 1}'s charge or radical signs would change without the matching change to its saved charge and unpaired electrons.`
+    ]));
   });
 
   it("B (app path): the selection-transform resolver every transform runs announces that legacy + transfer", () => {
@@ -288,9 +293,11 @@ describe("B: moved selected mark exemption", () => {
     const explicitId = dropMark(before).id;
     const unmoved = applyPatch(next, { op: "updateObject", objectId: explicitId,
       changes: { x: markById(before, explicitId).x } }, { now: phase4Timestamp });
-    expect(commitChemistryRefusals({ before, next: unmoved, after: normalize(unmoved), normalize, markAtoms, operation: "move" }))
-      // ADAPTED on charge-follows: B's own atom, now carrying the transferred +, is also (correctly) refused.
-      .toEqual(expect.arrayContaining([expect.stringMatching(new RegExp(`molecule "${a.id}": its atom "${nitrogen.id}"`))]));
+    // 1.2.7: refused by the commit's sign check, as in B (normalization leaves N's +2 as it was).
+    const index = moleculeById(before, a.id).atoms.findIndex(atom => atom.id === nitrogen.id);
+    expect(signOwnershipRefusals(preserveChemistry("move"), before, normalize(unmoved))).toEqual(expect.arrayContaining([
+      `Cannot move: N${index + 1}'s charge or radical signs would change without the matching change to its saved charge and unpaired electrons.`
+    ]));
   });
 });
 
@@ -496,10 +503,11 @@ describe("H: structure-editor save that brings a neutral atom to a loose +", () 
     document = normalize(workflow.applyChargeToolAtNativeAtom(document, { kind: "charge", charge: 1 },
       { kind: "atom", objectId: molecule.id, atomId: nitrogenId, distanceToPointer: 0 }));
     const seeded = document.pages[0].objects.find((object): object is ElectronMarkObject => object.type === "electron-mark")!;
-    document = normalize(applyPatches(document, [
+    // Freeing the + is a sign edit (`applyOwnedSignEdit`), as a drag off the atom commits it.
+    document = normalize(workflow.applyOwnedSignEdit(document, applyPatches(document, [
       { op: "updateObject", objectId: seeded.id, changes: { anchor: { kind: "point", point: plusCenter }, atomAssociation: "explicit",
         x: plusCenter.x - seeded.width / 2, y: plusCenter.y - seeded.height / 2 } }
-    ], { now: phase4Timestamp }));
+    ], { now: phase4Timestamp })));
     expect(workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(seeded.id)).toBeUndefined();
     expect(moleculeById(document, molecule.id).atoms.every(atom => atom.formalCharge === 0)).toBe(true);
     expect(workflow.moleculeHasElectronMarks(document.pages[0], moleculeById(document, molecule.id))).toBe(false);
@@ -671,8 +679,9 @@ describe("O: a style that shortens the bonds keeps a + clear of its atom's label
     // N's label. Both styles shorten the bonds to 22 px or less and scale the + offset with them.
     const fixture = electronMarkDropFixture();
     const { nitrogen } = fixture;
-    const plain = applyPatches(fixture.document, [{ op: "removeObject", objectId: dropMark(fixture.document).id }],
-      { now: phase4Timestamp });
+    // Deleting the + is a sign edit (`applyOwnedSignEdit`): N is neutral again before the style test places its own +.
+    const plain = workflow.applyOwnedSignEdit(fixture.document, applyPatches(fixture.document,
+      [{ op: "removeObject", objectId: dropMark(fixture.document).id }], { now: phase4Timestamp }));
     const big = workflow.resizeNativeMoleculeObject(plain, dropMolecule(plain).id, { x: 1.5, y: 1.5 });
     const bigN = dropMolecule(big).atoms.find(atom => atom.id === nitrogen.id)!;
     const charged = normalize(workflow.applyChargeToolAtNativeAtom(big, 1,
@@ -711,8 +720,9 @@ describe("O: a style that shortens the bonds keeps a + clear of its atom's label
     // it covers its rotated box, √2 × its stored size, not its stored width and height.
     const fixture = electronMarkDropFixture();
     const { nitrogen } = fixture;
-    const plain = applyPatches(fixture.document, [{ op: "removeObject", objectId: dropMark(fixture.document).id }],
-      { now: phase4Timestamp });
+    // Deleting the + is a sign edit (`applyOwnedSignEdit`): N is neutral again before the style test places its own +.
+    const plain = workflow.applyOwnedSignEdit(fixture.document, applyPatches(fixture.document,
+      [{ op: "removeObject", objectId: dropMark(fixture.document).id }], { now: phase4Timestamp }));
     const big = workflow.resizeNativeMoleculeObject(plain, dropMolecule(plain).id, { x: 1.5, y: 1.5 });
     const bigN = dropMolecule(big).atoms.find(atom => atom.id === nitrogen.id)!;
     const charged = normalize(workflow.applyChargeToolAtNativeAtom(big, 1,

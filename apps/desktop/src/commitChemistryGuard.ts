@@ -1,6 +1,7 @@
 import type { ChemDraftDocument, DocumentPage, ElectronMarkObject, MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { chemicalMolecule, isDativeBond } from "@chemdraft/chem-core";
 import { committedElectronMarkAssignments, electronMarkAtomContribution, isTilted, keepsStereoSides, liveStereoPerceptionMolfile, moleculeBeforeTilt,
+  ownedSignEditRefusals,
   nativeElementFromAtomLabel, nativeLabelBondSide, nativeLabelReadingDependsOnBondSide, stereoPerceptionMolfile, withoutFlatDrawing,
   type TiltedPictureMark } from "@chemdraft/document-workflow-core";
 import { moleculeGroupChanges } from "./commitChemistryGroups";
@@ -767,6 +768,24 @@ export function policyChemistryRefusals(
     structureEdit: policy.structureEdit, editedMoleculeIds: policy.editedMoleculeIds,
     independentlyMovedMarkIds: policy.independentlyMovedMarkIds, mirrorIsTheOperation: policy.mirrorIsTheOperation,
     mirrorMoleculeIds: policy.mirrorMoleculeIds, tilt: policy.tilt });
+}
+
+/**
+ * The fail-closed sign check every commit passes, whatever its policy (1.2.7 sign rule, `ownedSignEditRefusals`): an
+ * atom that survives the commit changes which signs it owns only with exactly the chemistry `applyOwnedSignEdit` gives
+ * it, and changes its charge, unpaired electrons or share flags without a sign edit only under a declared chemistry
+ * edit. An exempt chemistry edit or plugin write declares every molecule; a text edit declares none. A preserving
+ * policy leaves unsigned charge changes to `policyChemistryRefusals`, which judges them under its own scope. So a sign
+ * edit that missed the sign rule is refused with the atom named, never committed with a charge that does not follow it.
+ */
+export function signOwnershipRefusals(
+  policy: CommitChemistryPolicy, before: ChemDraftDocument, after: ChemDraftDocument, operation = "complete this edit"
+): string[] {
+  const declared = policy.kind === "preserve" || policy.reason !== "text edit";
+  const rebuiltMoleculeIds = policy.kind === "preserve" ? policy.rebuiltMoleculeIds : undefined;
+  const op = (policy.kind === "preserve" ? policy.operation : undefined) ?? operation;
+  return ownedSignEditRefusals(before, after, { declared: () => declared, ...(rebuiltMoleculeIds ? { rebuiltMoleculeIds } : {}) })
+    .map(message => `Cannot ${op}: ${message}.`);
 }
 
 /**

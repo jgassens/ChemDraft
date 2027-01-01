@@ -1,7 +1,7 @@
 import type { ChemDraftDocument, DocumentObject, MoleculeObject } from "@chemdraft/chem-core";
 import { duplicateIdRefusalMessage, objectInWriteScope, pinnedObjectMissingMessage, RequestWriteError, resolvePinnedObject, resolvePinnedPages,
   type PinnedObjectPages, type PluginWriteScopePages } from "@chemdraft/plugin-host";
-import { insertedObjectIds, normalizeCommittedDocument, withIncomingSignsDecided } from "../documentWorkflow";
+import { insertedObjectIds, normalizeCommittedDocument, withWriteSignsDecided } from "../documentWorkflow";
 import type { AssistantToolContext } from "./AssistantToolContext";
 import { assertCanonical, inspectMolecule } from "../plugins/requestWrites/structureIdentity";
 import { assertRepeatUnitsUnchanged } from "../plugins/requestWrites/repeatUnitIdentity";
@@ -24,11 +24,18 @@ const equalEntry = (a: ObjectEntry | undefined, b: ObjectEntry | undefined) =>
  * The caller rechecks the authored result inside the synchronous gesture gate before host cleanup. */
 function normalizeScopedWrite(before: ChemDraftDocument, authoredPatch: ChemDraftDocument, authoredScope: ReadonlySet<string>,
   scopePages?: PluginWriteScopePages): ChemDraftDocument {
+  return scopedWrite(before, authoredPatch, authoredScope, scopePages).normalized;
+}
+
+/** `normalizeScopedWrite`, with the write as its signs were decided (`patched`): what the write itself proposes, its sign
+ * edits on atoms already drawn included, against which its verification compares the committed molecules. */
+function scopedWrite(before: ChemDraftDocument, authoredPatch: ChemDraftDocument, authoredScope: ReadonlySet<string>,
+  scopePages?: PluginWriteScopePages): { normalized: ChemDraftDocument; patched: ChemDraftDocument } {
   // A Send-time pin resolves to the object holding its identity in `before`; never a same-id object.
   const pinned = resolvePinnedPages(before, scopePages);
   // The signs the assistant brings in get their one decision, against its own atoms only; a sign drawn for an inserted
   // atom's saved share joins the write's scope. What the rule did travels with the result to the commit, which shows it.
-  const decided = withIncomingSignsDecided(authoredPatch, insertedObjectIds(before, authoredPatch));
+  const decided = withWriteSignsDecided(before, authoredPatch, insertedObjectIds(before, authoredPatch));
   const patched = decided.document;
   const scope = patched === authoredPatch ? authoredScope
     : new Set([...authoredScope, ...insertedObjectIds(authoredPatch, patched)]);
@@ -57,7 +64,7 @@ function normalizeScopedWrite(before: ChemDraftDocument, authoredPatch: ChemDraf
       throw new Error(`refused: desktop normalization would remove or absorb molecule ${id}; choose another position.`);
     }
   }
-  return attachSignOpeningNotices(normalized, decided.warnings);
+  return { normalized: attachSignOpeningNotices(normalized, decided.warnings), patched };
 }
 
 /** A write to existing objects may not change what a repeat unit is (`assertRepeatUnitsUnchanged`); a restyle never
@@ -97,8 +104,10 @@ export async function verifyNormalizedAssistantWrite(context: AssistantToolConte
   patched: ChemDraftDocument, scope: ReadonlySet<string>, expectedSmiles: ReadonlyMap<string, string> = new Map(),
   scopePages?: PluginWriteScopePages
 ): Promise<ChemDraftDocument> {
-  const normalized = normalizeScopedWrite(before, patched, scope, scopePages);
-  const previous = objectsById(before), proposed = objectsById(patched), committed = objectsById(normalized);
+  // The write as its signs were decided: a sign it adds to an atom already drawn moves that atom's charge once
+  // (`applyOwnedSignEdit`), and that is what it proposes. A charge the write's own signs do not account for is refused.
+  const { normalized, patched: decided } = scopedWrite(before, patched, scope, scopePages);
+  const previous = objectsById(before), proposed = objectsById(decided), committed = objectsById(normalized);
   // Include normalization's side effects, even when the patch itself only touched text or marks.
   for (const [key, entry] of committed) {
     const molecule = entry.object;

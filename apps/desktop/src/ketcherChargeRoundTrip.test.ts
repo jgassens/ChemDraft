@@ -14,7 +14,7 @@ import {
   applyEditorSaveResultWithLabelWarnings,
   createPhase4Document,
   EDITOR_SAVE_MARKED_MOLECULE_REFUSAL,
-  normalizeCommittedDocument
+  normalizeCommittedDocument, applyOwnedSignEdit
 } from "./documentWorkflow";
 
 /**
@@ -343,8 +343,10 @@ describe("unchanged Ketcher save of a marked molecule is refused and keeps charg
     // reachable by a palette drop or a file. Add the +1 mark the tool draws on a plain N.
     const mark = marksOf(chargedByTool(plain, nitrogenId, [1]))[0]!;
     expect(mark).toMatchObject({ markKind: "charge", charge: 1, anchor: { kind: "atom", atomId: nitrogenId } });
-    const charged = normalizeCommittedDocument(applyPatch(intrinsic,
-      { op: "addObject", pageId: intrinsic.pages[0].id, object: mark }));
+    // Adding the sign is a sign edit (`applyOwnedSignEdit`, as a drop onto N commits it); commit normalization no
+    // longer counts it (1.2.7).
+    const charged = normalizeCommittedDocument(applyOwnedSignEdit(intrinsic, applyPatch(intrinsic,
+      { op: "addObject", pageId: intrinsic.pages[0].id, object: mark })));
     // Precondition: own +1, exactly one + mark, total 2.
     expect(nitrogenOf(intrinsic, nitrogenId).formalCharge).toBe(1);
     expect(marksOf(charged)).toHaveLength(1);
@@ -422,8 +424,9 @@ describe("unchanged Ketcher save of a marked molecule is refused and keeps charg
     const first = marksOf(once)[0];
     // The tool stacks rather than placing a second mark, so the second + is a copy of the first
     // (as a paste or an older file would leave it), anchored to the same N.
-    const twice = normalizeCommittedDocument(applyPatch(once, { op: "addObject", pageId: once.pages[0].id,
-      object: { ...first, id: `${first.id}_second`, y: first.y + first.height } }));
+    // Adding the copy is a sign edit (`applyOwnedSignEdit`); commit normalization no longer counts it (1.2.7).
+    const twice = normalizeCommittedDocument(applyOwnedSignEdit(once, applyPatch(once, { op: "addObject", pageId: once.pages[0].id,
+      object: { ...first, id: `${first.id}_second`, y: first.y + first.height } })));
     expect(chargeState(twice, nitrogenId)).toEqual({ formalCharge: 2, markCharge: 2, marks: 2 });
 
     const { v3000, refusal, committed } = unchangedKetcherSave(twice);
@@ -584,8 +587,10 @@ describe("an unchanged charge under a mark is still refused (1.2.2)", () => {
     // the tool draws on a plain N, added to the intrinsic -1 document as an atom-anchored object.
     const mark = marksOf(chargedByTool(plain, nitrogenId, [1]))[0]!;
     expect(mark).toMatchObject({ markKind: "charge", charge: 1, anchor: { kind: "atom", atomId: nitrogenId } });
-    const charged = normalizeCommittedDocument(applyPatch(intrinsic,
-      { op: "addObject", pageId: intrinsic.pages[0].id, object: mark }));
+    // Adding the sign is a sign edit (`applyOwnedSignEdit`, as a drop onto N commits it); commit normalization no
+    // longer counts it (1.2.7).
+    const charged = normalizeCommittedDocument(applyOwnedSignEdit(intrinsic, applyPatch(intrinsic,
+      { op: "addObject", pageId: intrinsic.pages[0].id, object: mark })));
     // Precondition: own charge -1 (total 0 = -1 + the mark's +1), exactly one + mark, nothing else.
     expect(nitrogenOf(intrinsic, nitrogenId).formalCharge).toBe(-1);
     expect(marksOf(charged)).toHaveLength(1);

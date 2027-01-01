@@ -375,13 +375,15 @@ describe("charge always follows: a structure-editor (Ketcher) save", () => {
     expect(marksFollowAtoms(policy)).toBe(false);
     const committed = workflow.normalizeCommittedDocument(workflow.carryElectronMarksWithMovedAtoms(document, edited, policy));
     // The mark stays where it was. Since 1.2.7 the commit gives an undecided sign no owner by distance: it is recorded
-    // unresolved, and the nitrogen keeps its charge with its share flagged uncovered.
+    // unresolved, and the nitrogen keeps its charge exactly as it was (commit normalization never changes chemistry or
+    // share flags since the 1.2.7 redesign; it flagged the share uncovered before).
     expect(markCenter(committed)).toEqual(markCenter(document));
     expect(owner(committed, dropMark(document).id)).toBeUndefined();
     expect(dropMark(committed).atomAssociation).toBe("unresolved");
     const nitrogens = dropMolecule(committed).atoms.filter(atom => atom.element === "N");
     expect(nitrogens).toHaveLength(1);
-    expect(nitrogens[0]).toMatchObject({ formalCharge: 1, markCharge: 1, markShareUncovered: { charge: true } });
+    expect(nitrogens[0]).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    expect(nitrogens[0]!.markShareUncovered).toBeUndefined();
     expect(dropMolecule(committed).atoms.find(atom => atom.id === nitrogenId)).toMatchObject({ element: "C", formalCharge: 0 });
     expect(dropMark(committed).anchor).not.toMatchObject({ kind: "atom", atomId: nitrogenId });
   });

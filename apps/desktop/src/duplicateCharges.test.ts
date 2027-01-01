@@ -254,13 +254,15 @@ describe("Duplicate never changes the chemistry of a molecule it copies, neutral
   function floatingMarkFixture(center: { x: number; y: number }, explicit: boolean) {
     const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
     const mark = dropMark(fixture.document), a = dropMolecule(fixture.document);
-    const document = workflow.normalizeCommittedDocument(applyPatches(fixture.document, [{
+    // Freeing the sign is a sign edit (`applyOwnedSignEdit`, as a drop off N commits it): commit normalization no longer
+    // takes N's + away (1.2.7).
+    const document = workflow.normalizeCommittedDocument(workflow.applyOwnedSignEdit(fixture.document, applyPatches(fixture.document, [{
       op: "updateObject", objectId: mark.id, changes: {
         anchor: { kind: "point", point: center }, atomAssociation: explicit ? "explicit" : undefined,
         x: center.x - mark.width / 2, y: center.y - mark.height / 2
       }
     }, ...(explicit ? [] : [{ op: "updateObject" as const, objectId: a.id, changes: { atoms: a.atoms.map(atom =>
-      atom.id === fixture.nitrogen.id ? { ...atom, formalCharge: 0, markCharge: undefined } : atom) } }])], { now: phase4Timestamp }));
+      atom.id === fixture.nitrogen.id ? { ...atom, formalCharge: 0, markCharge: undefined } : atom) } }])], { now: phase4Timestamp })));
     if (!explicit) expect(dropMark(document).atomAssociation).toBe("unresolved");
     // The molecule really is neutral and the mark really floats, or these cases would prove nothing.
     expect(workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(mark.id)).toBeUndefined();

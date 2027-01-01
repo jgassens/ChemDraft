@@ -412,12 +412,14 @@ describe("marks-one-ownership-rule: stage 4 literal-link contract", () => {
     });
 
     // Was: a temporary pin of the legacy anchor surviving the commit, and an it.fails flip to an explicit O. 1.2.7 sign
-    // rule: a commit that meets the undecided mark records it unresolved and keeps O's saved -1 (flagged); only opening
-    // (`applySignOpeningDecisions`) adopts it, once.
+    // rule: a commit that meets the undecided mark records it unresolved and keeps O's saved -1; only opening
+    // (`applySignOpeningDecisions`) adopts it, once. Commit normalization never changes chemistry or the share flags, so
+    // O's fields are installed exactly as they were (the flag was set by normalization before the 1.2.7 redesign).
     it(`marks-one-ownership-rule | distant text insertion | ${item.id} | ${angle}° | the commit records the mark unresolved`, () => {
       expect(observation.ownership).toMatchObject({ anchorKind: "point", atomAssociation: "unresolved",
         storedCharge: -1, literalCharge: 0 });
-      expect(objectOf<MoleculeObject>(result.after, "A").atoms.find(atom => atom.id === "o")!.markShareUncovered).toEqual({ charge: true });
+      const oxygen = (document: typeof result.after) => objectOf<MoleculeObject>(document, "A").atoms.find(atom => atom.id === "o")!;
+      expect(oxygen(result.after)).toEqual(oxygen(result.before));
     });
 
     it(`marks-one-ownership-rule | opening adopts the mark once | ${item.id} | ${angle}°`, () => {

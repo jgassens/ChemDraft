@@ -7,7 +7,7 @@ import { nativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
 import { arrangeSelectedDocumentObjects, createNativeSingleBondMolecule, createPhase4Document,
   groupSelectedDocumentObjects, selectedArrangementObjectIds, selectDocumentObjects, setDocumentCustomPageSize,
   adjustArrangementSpacing, arrangementSpacingRange, arrangementSpacingPreviewBounds,
-  normalizeCommittedDocument, reconcileNativeChargeMarks, moveDocumentObjects, alignSelectedDocumentObjects, phase4Timestamp } from "./documentWorkflow";
+  normalizeCommittedDocument, applyOwnedSignEdit, moveDocumentObjects, alignSelectedDocumentObjects, phase4Timestamp } from "./documentWorkflow";
 import { dropElectronMark } from "./electronMarkDrop";
 import { arrangementCommandId, arrangementLayoutForCommand, arrangementGridAlignmentForCommand, arrangementIconName, createLayerActions } from "./commands";
 
@@ -49,8 +49,11 @@ function stickyChargeFixture(): ChemDraftDocument {
   const charge: ElectronMarkObject = { id: "sticky-charge", type: "electron-mark", markKind: "charge", charge: -1,
     x: x - 5, y: y - 5, width: 10, height: 10, rotation: 0, style: {},
     anchor: { kind: "atom", objectId: molecule.id, atomId: oxygen.id }, atomAssociation: "explicit" };
-  document = applyPatches(document, [molecule, second, charge].map(object => ({ op: "addObject" as const, pageId: document.pages[0].id, object })));
-  document = normalizeCommittedDocument(reconcileNativeChargeMarks(document));
+  document = applyPatches(document, [molecule, second].map(object => ({ op: "addObject" as const, pageId: document.pages[0].id, object })));
+  // The sign is placed as the charge tool places it, a sign edit (`applyOwnedSignEdit`): commit normalization no longer
+  // counts signs into an atom.
+  const signed = applyPatches(document, [{ op: "addObject" as const, pageId: document.pages[0].id, object: charge }]);
+  document = normalizeCommittedDocument(applyOwnedSignEdit(document, signed));
   return selectDocumentObjects(document, document.pages[0].id, [molecule.id, second.id]);
 }
 

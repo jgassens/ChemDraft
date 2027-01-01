@@ -27,7 +27,7 @@ import {
   nativeMoleculeInvalidAtomStates,
   nativeTextObjectElementWithCharge,
   openNativeDocument,
-  reconcileNativeChargeMarks,
+  reconcileNativeChargeMarks, applyOwnedSignEdit,
   selectDocumentObjects,
   selectedTextToAtomLabelDisabledReason
 } from "./documentWorkflow";
@@ -334,8 +334,9 @@ describe("a charged label the atom cannot hold is refused and changes nothing", 
     const away = { x: atom.x + (atom.x - neighbor.x) / 2, y: atom.y + (atom.y - neighbor.y) / 2 };
     const loose = applyChargeToolAtPoint(plus, -1, away);
     const minus = loose.pages[0].objects.find(object => object.type === "electron-mark" && object.charge === -1)!;
-    const marked = reconcileNativeChargeMarks(applyPatches(loose, [{ op: "updateObject", objectId: minus.id,
-      changes: { anchor: { kind: "atom", objectId: target.objectId, atomId: atom.id }, atomAssociation: "explicit" } }]));
+    // The drop onto the atom is a sign edit (`applyOwnedSignEdit`); commit normalization no longer counts it (1.2.7).
+    const marked = reconcileNativeChargeMarks(applyOwnedSignEdit(loose, applyPatches(loose, [{ op: "updateObject", objectId: minus.id,
+      changes: { anchor: { kind: "atom", objectId: target.objectId, atomId: atom.id }, atomAssociation: "explicit" } }])));
     const document = selectDocumentObjects(marked, marked.pages[0].id, []);
     const marks = document.pages[0].objects.filter(object => object.type === "electron-mark");
     expect(marks.map(mark => mark.type === "electron-mark" ? mark.charge : undefined).sort()).toEqual([-1, 1]);

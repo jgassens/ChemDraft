@@ -5,7 +5,7 @@ import {
 import { loadCommitStereoEngine, tiltedPictureRefusal } from "../../commitChemistryGuard";
 import { adoptDerivedDocument, type ChemDraftDocument, type DocumentObject, type MoleculeObject } from "@chemdraft/chem-core";
 import { retainedCtabCompatibility, RequestWriteError, type RequestHistory } from "@chemdraft/plugin-host";
-import { insertedObjectIds, normalizeCommittedDocument, withIncomingSignsDecided } from "../../documentWorkflow";
+import { insertedObjectIds, normalizeCommittedDocument, withWriteSignsDecided } from "../../documentWorkflow";
 import { desktopWriteInspectionContext, inspectMolecule, inspectSmiles, type StructureInspectionContext } from "./structureIdentity";
 import { inspectWriteSmiles, stableRecord, verifiedChemicalRecord, verifyStoredSources, withoutGeometry } from "./storedChemistry";
 import { ChemistryRefusal, PLUGIN_WRITE_REFUSED, refusalSentence } from "./chemistryRefusal";
@@ -69,13 +69,14 @@ export async function verifyNormalizedWrite(context: StructureInspectionContext,
 ): Promise<ChemDraftDocument> {
   // The signs the request brings in get their one decision, against its own atoms only; a sign drawn for an inserted
   // atom's saved share joins the request's scope.
-  const decided = withIncomingSignsDecided(authoredPatch, insertedObjectIds(before, authoredPatch));
+  const decided = withWriteSignsDecided(before, authoredPatch, insertedObjectIds(before, authoredPatch));
   const patched = decided.document;
   const scope = patched === authoredPatch ? authoredScope
     : new Set([...authoredScope, ...insertedObjectIds(authoredPatch, patched)]);
   const normalized = normalizeCommittedDocument(patched, { before });
   const affectedOwners = assertNormalizedWriteScope(before, patched, normalized, scope);
   const previous = objectsById(before), proposed = objectsById(patched), committed = objectsById(normalized);
+  const written = objectsById(authoredPatch);
   const stored = new Map<string, MoleculeObject>();
   // Include normalization's side effects, even when the patch itself only touched text or marks.
   for (const [id, entry] of committed) {
@@ -157,7 +158,16 @@ export async function verifyNormalizedWrite(context: StructureInspectionContext,
         const carried = isTilted(original) && carriesFlatDrawing(original, authored) && carriesFlatDrawing(original, molecule);
         const asDrawn = (object: MoleculeObject): MoleculeObject => carried ? { ...object, compatibility: { ...object.compatibility!,
           unknown: { ...object.compatibility!.unknown, [flatDrawingKey]: original.compatibility!.unknown[flatDrawingKey] } } } : object;
-        const identity = (object: MoleculeObject) => stableRecord(withoutGeometry({ ...asDrawn(object), chemistry: original.chemistry }));
+        // A molecule the request did not write itself, whose atoms only its own signs changed (a + that covers a saved +1
+        // no sign showed), differs from the original by the sign rule's share bookkeeping alone (`markShareUncovered`,
+        // `applyOwnedSignEdit`): that is not a change of chemistry, and the commit's sign check judges it.
+        const writtenMolecule = written.get(id)?.object;
+        const signRuleOnly = writtenMolecule?.type === "molecule" &&
+          stableRecord(withoutGeometry(writtenMolecule)) === stableRecord(withoutGeometry(original));
+        const bookkeeping = (object: MoleculeObject): MoleculeObject => signRuleOnly
+          ? { ...object, atoms: object.atoms.map(({ markShareUncovered: _uncovered, ...atom }) => atom) } : object;
+        const identity = (object: MoleculeObject) =>
+          stableRecord(withoutGeometry({ ...asDrawn(bookkeeping(object)), chemistry: original.chemistry }));
         const prior = identity(original);
         // A tilted molecule's graph is read from its flat drawing, which moving atoms leaves alone: the picture counts too.
         const pictureChanged = isTilted(original) && isTilted(molecule) &&

@@ -16,7 +16,7 @@ import { structureEditChemistry } from "./commitChemistryGuard";
 import {
   applyChargeToolAtNativeAtom, carryElectronMarksWithMovedAtoms, clearElectronMarksOfNewBonds, clearElectronMarksOfNewBondsForCommit,
   commitNativeAtomLabelTarget, createPhase4Document, flipSelectedDocumentObjects, insertNativeMolfileMolecule,
-  insertNativeTemplateMolecule, nativeSingleBondHotkeyAtAtomTarget, newNeighborMarkPatches, normalizeCommittedDocument, rotateSelectedDocumentObjects90,
+  insertNativeTemplateMolecule, nativeSingleBondHotkeyAtAtomTarget, newNeighborMarkPatches, normalizeCommittedDocument, applyOwnedSignEdit, rotateSelectedDocumentObjects90,
   selectDocumentObjects, type NativeElectronMarkSpec
 } from "./documentWorkflow";
 
@@ -405,6 +405,7 @@ describe("closing a ring re-clears its atoms' marks with one perception of the r
       x: middle.x + radius * Math.cos(2 * Math.PI * index / length), y: middle.y + radius * Math.sin(2 * Math.PI * index / length) }));
     let document = withMolecule(molecule(atoms, atoms.slice(1).map((atom, index) => single(`b${index}`, atoms[index]!.id, atom.id))),
       { width: size, height: size });
+    const unsigned = document;
     atoms.forEach((atom, index) => {
       if (index % 8 !== 4) return;
       const out = { x: atom.x + (atom.x - middle.x) / radius * 14, y: atom.y + (atom.y - middle.y) / radius * 14 };
@@ -412,7 +413,8 @@ describe("closing a ring re-clears its atoms' marks with one perception of the r
         markKind: "charge", charge: 1, x: out.x - 9, y: out.y - 9, width: 18, height: 18, rotation: 0, style: {},
         anchor: { kind: "atom", objectId: "molecule", atomId: atom.id }, atomAssociation: "explicit" } });
     });
-    document = normalizeCommittedDocument(document);
+    // The signs are placed as a sign edit (`applyOwnedSignEdit`): commit normalization no longer counts them (1.2.7).
+    document = normalizeCommittedDocument(applyOwnedSignEdit(unsigned, document));
     const chain = moleculeOf(document);
     expect(chain.atoms.filter(atom => atom.formalCharge === 1)).toHaveLength(length / 8);
     const bonds = [...chain.bonds, single("close", atoms.at(-1)!.id, atoms[0]!.id)];
