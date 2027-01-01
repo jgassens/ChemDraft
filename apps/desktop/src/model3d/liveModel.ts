@@ -217,7 +217,8 @@ export interface LiveModel3dEditHost {
   savedIn(molecule: MoleculeObject): boolean;
   /**
    * Undefined while the model opens, closes, is held, pulled or settles on the screen; `settling`: the shape on the screen
-   * while it settles is given (what a press would take once it stops the settle), for a light that promises it.
+   * while it settles is given (what a press would take once it stops the settle), also while a new model first settles, for
+   * a light that promises it and a press that records what it takes.
    */
   atRest(settling?: boolean): LiveModel3dAtRest | undefined;
   /** Ends a settle on the screen (and its ease) where it is, so that an edit starts from what is shown. */
@@ -709,7 +710,9 @@ export class LiveModel3d {
 
   private atRest(settling = false): LiveModel3dAtRest | undefined {
     const model = this.model;
-    if (this.disposed || this.phase !== "rest" || !model || this.morph || this.gesture || this.pull !== "none" || (this.optimizing && !settling)) return undefined;
+    // A new model's first settle (phase "settling") counts too, when asked with `settling`: the shape on the screen is what a press takes.
+    const there = this.phase === "rest" || (settling && this.phase === "settling");
+    if (this.disposed || !there || !model || this.morph || this.gesture || this.pull !== "none" || (this.optimizing && !settling)) return undefined;
     const settings = this.shownSettings(model);
     const show = this.shownMode();
     const record = liveFrameRecord(this.molecule, model.topology, { ...placeOf(model.place), coords: recordCoords(model.shape, model.topology) },
