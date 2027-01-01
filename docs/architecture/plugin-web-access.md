@@ -109,7 +109,7 @@ sign-in is stored under the service name `org.chemdraft.desktop.plugin-web` (wit
 the account is the plugin id, a space, the service's origin, a space and the install identity, exactly as the installed
 manifest's `install_id` and an allowance row hold it. A sign-in therefore belongs to one install, as an allowance does: a plugin
 replaced by another install with the same id and origin does not get the old sign-in, an update through the app keeps the
-install identity (and so the sign-in), one that changes the origin does not get the old one, and a sign-in goes only to the
+install identity (and so the sign-in; the exception is an update that drops `network.fetch`, `apps.handoff` or `assistant.run`, which gives the plugin a new install identity in `installPluginPackage.ts`, so its allowances and sign-in do not carry over and the user allows and signs in again), one that changes the origin does not get the old one, and a sign-in goes only to the
 origin it came from. Every install has its own identity, so ids that differ only in case (Windows compares credential names
 without case) still give accounts that differ. The longest plugin id, origin and identity come to 429 bytes, within the 513
 characters Windows allows for a credential's user name. `status`, `request` and `signOut` build the account from the origin

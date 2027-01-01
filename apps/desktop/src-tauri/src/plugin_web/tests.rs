@@ -685,6 +685,53 @@ async fn without_a_password_store_a_copy_that_may_remain_is_not_known_to_be_gone
     }
 }
 
+/// A failed deletion sets the flag, so a later memory-only sign-in is not reported as removed.
+#[tokio::test]
+async fn a_failed_deletion_of_an_unread_entry_keeps_a_later_in_memory_sign_in_unclean() {
+    for how in [Leave::SignOut, Leave::TakeBack] {
+        let store = Arc::new(TestStore::default());
+        let account = "p http://x i-1".to_string();
+        // An earlier run saved an entry; this run never reads it.
+        store
+            .keys
+            .lock()
+            .unwrap()
+            .insert(account.clone(), "s".repeat(8));
+        let sign_ins = SignIns::new(store.clone(), Duration::from_secs(5));
+        store.no_store.store(true, Ordering::SeqCst);
+        store.refuse_set.store(true, Ordering::SeqCst);
+        let leave = |s: Arc<SignIns>, a: String| async move {
+            match how {
+                Leave::SignOut => s.sign_out(&a, None).await.map(|_| ()),
+                Leave::TakeBack => s.forget(vec![a]).await,
+            }
+        };
+        assert!(leave(sign_ins.clone(), account.clone()).await.is_err());
+        // Signed in again in memory only; leaving must not claim a clean removal.
+        let g = sign_ins.generation(&account);
+        sign_ins
+            .save(&account, Secret::parse("t".repeat(8)).unwrap(), g)
+            .await
+            .unwrap();
+        assert!(leave(sign_ins.clone(), account.clone()).await.is_err());
+        assert!(store.held().contains_key(&account));
+    }
+}
+
+/// With no password store from the start, signing in and leaving twice works.
+#[tokio::test]
+async fn with_no_password_store_signing_in_and_out_twice_works() {
+    for how in [Leave::SignOut, Leave::TakeBack] {
+        let h = harness("no-store-twice", service).await;
+        h.store.no_store.store(true, Ordering::SeqCst);
+        for _ in 0..2 {
+            h.allow().await;
+            h.save_in_memory_only("m").await;
+            assert!(h.leave(how).await.unwrap());
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_sign_in_that_was_only_ever_in_memory_is_removed_cleanly() {
     for how in [Leave::SignOut, Leave::TakeBack] {

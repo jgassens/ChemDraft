@@ -47,8 +47,9 @@ struct Account {
     /// The held sign-in was saved in this run without reaching the password store.
     until_quit: bool,
     /// A copy may be in the password store: a sign-in was saved there or read from there in this
-    /// run, and no deletion has reached the store since. It outlives `clear`, so a sign-in kept
-    /// in memory after a failed deletion is still not known to be the only one.
+    /// run, or a deletion that did not reach the store was made for a sign-in not known to be in
+    /// memory only; no deletion has reached the store since. It outlives `clear`, so a sign-in
+    /// kept in memory after a failed deletion is still not known to be the only one.
     may_be_stored: bool,
 }
 
@@ -163,11 +164,27 @@ impl SignIns {
         }
     }
 
-    /// Notes the outcome of a deletion: a copy may remain unless the deletion reached the store.
-    fn deleted(&self, account: &str, result: &Result<DeleteOutcome, KeyStoreError>) {
-        if reached(result) {
-            if let Some(entry) = self.accounts().get_mut(account) {
-                entry.may_be_stored = false;
+    /// Notes the outcome of a deletion. One that reached the store leaves no copy. One that did
+    /// not leaves a copy that may remain, unless the sign-in was known to be in memory only
+    /// (`memory_only`, as `clear` returned it), in which case the flag is left alone.
+    fn deleted(
+        &self,
+        account: &str,
+        result: &Result<DeleteOutcome, KeyStoreError>,
+        memory_only: bool,
+    ) {
+        let reached = reached(result);
+        if reached || !memory_only {
+            let mut accounts = self.accounts();
+            if reached {
+                if let Some(entry) = accounts.get_mut(account) {
+                    entry.may_be_stored = false;
+                }
+            } else {
+                accounts
+                    .entry(account.to_owned())
+                    .or_default()
+                    .may_be_stored = true;
             }
         }
     }
@@ -226,7 +243,7 @@ impl SignIns {
                 drop(accounts);
                 if kept == Kept::InPasswordStore {
                     let deleted = s.store.delete(&account);
-                    s.deleted(&account, &deleted);
+                    s.deleted(&account, &deleted, false);
                 }
                 return Err(super::error::cancelled());
             }
@@ -261,7 +278,7 @@ impl SignIns {
         let account = account.to_owned();
         let answer = self.turn(move |s| {
             let deleted = s.store.delete(&account);
-            s.deleted(&account, &deleted);
+            s.deleted(&account, &deleted, memory_only);
             deleted.map_err(|_| not_removed())
         });
         let outcome = self.wait(answer).await?;
@@ -294,7 +311,7 @@ impl SignIns {
             let mut failed = false;
             for (account, memory_only) in accounts.iter().zip(memory_only) {
                 let deleted = s.store.delete(account);
-                s.deleted(account, &deleted);
+                s.deleted(account, &deleted, memory_only);
                 failed |= match deleted {
                     Err(_) => true,
                     Ok(outcome) => outcome == DeleteOutcome::StoreNotReached && !memory_only,
