@@ -6800,8 +6800,19 @@ export function MainWindow({
     // A drawing's handle held or its Rotate or stretch box open: a model's record waits, so that change is not cut off.
     drawingHeld: Boolean(rotationInput || objectResizeInput || objectTransformPreview || objectRotateReadout ||
       objectResizeReadout || projectedPlaneTiltReadout),
-    movingIds: objectTransformPreview?.objectIds ?? previewMovedIds
+    movingIds: objectTransformPreview?.objectIds ?? previewMovedIds,
+    // The 3D editing try-out: a key on the atom or bond of a model that is not selected (lit on hover) selects the model as a click
+    // does, unless a part of a flat drawing lies in front of the model there (as for a press, below).
+    ...(edit3dTryout ? {
+      partInFront: point => nativeMoleculeCanvasHoverTarget(documentRef.current, point, undefined, hitToleranceForScale(viewportRef.current.scale)) !== undefined,
+      selectModel: selectModel3dObject
+    } : {})
   });
+  // The 3D editing try-out: the model of `objectId` is selected as a click on it selects it: the selection only, no Undo step.
+  function selectModel3dObject(objectId: string) {
+    replacePresentDocument(current => selectDocumentObjects(current, current.pages[0].id, [objectId]));
+    setSelectedNativeMoleculeParts([]);
+  }
   // The 3D editing try-out: a press of a tool that edits models on another molecule's model that can be edited selects it,
   // and its model goes live. The press is kept and handed to the model once it is live: on one of its atoms or bonds it
   // counts as if the model had been live (`Workshop3dController.keepPress`); elsewhere it only selected it.
@@ -6811,8 +6822,7 @@ export function MainWindow({
       const { event, point } = press;
       workshop3d.keepPress(objectId, { pointerId: event.pointerId, x: point.x, y: point.y, pointerType: event.pointerType || "mouse", button: event.button });
     }
-    replacePresentDocument(current => selectDocumentObjects(current, current.pages[0].id, [objectId]));
-    setSelectedNativeMoleculeParts([]);
+    selectModel3dObject(objectId);
     setStatus(MODEL_SELECTED);
     return true;
   };

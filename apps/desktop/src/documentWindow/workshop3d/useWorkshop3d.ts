@@ -18,13 +18,16 @@ import { engine3dMoleculeSizeLimitReason } from "../../engine3dSidecar";
 import { nativeMoleculeUnmodeledMetalElements, singleMoleculeSelection, uncarriedMarksRefusal } from "../../documentWorkflow";
 import {
   LiveModel3d, createSvgLiveModel3dSurface, firstModel3dShape, model3dSessionSeed, type FirstModel3dShapeResult,
-  type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dPointer, type LiveModel3dState, type LiveRect
+  type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dPicture, type LiveModel3dPointer, type LiveModel3dState, type LiveRect
 } from "../../model3d";
 import { LiveEdit3d, editToolOf, type EditToolKind } from "../../model3d/edit/liveEdit";
-import { editStatus, JOIN_DROPPED_CHANGED, MAKING_HELD_SHAPE, MODEL_SELECTED } from "../../model3d/edit/editWords";
+import { editStatus, JOIN_DROPPED_CHANGED, KEY_PART_NOT_LIT, MAKING_HELD_SHAPE, MODEL_SELECTED, PRESS_PART_NOT_LIT } from "../../model3d/edit/editWords";
 import { flatOntoModelRefusal, joinFlatOntoModel } from "../../model3d/edit/flatSide";
 import { otherModels, type OtherModel } from "../../model3d/edit/joinModels";
 import { SNAP_ON_PX } from "../../model3d/edit/snap";
+import {
+  samePick, storedPickAt, storedPickModels, storedPickPicture, type StoredPick, type StoredPickModel
+} from "../../model3d/edit/storedPick";
 import { liveModelStereoCheck } from "../../model3d/liveModel";
 import { pageEditTools } from "../../model3d/edit/pageTools";
 import { canvasPointCoveredAbove, hitToleranceForScale } from "../../interaction/hitTest";
@@ -154,6 +157,10 @@ export interface Workshop3dSync {
   draftOpen?(): boolean;
   /** Objects whose move, turn or resize is being previewed: their live models give way to the page's picture. */
   movingIds?: readonly string[];
+  /** A part of a flat drawing lies in front of any model at this page point (the rule of a press): the drawing keeps it. */
+  partInFront?(point: { x: number; y: number }): boolean;
+  /** Selects the model of `id` as a click on it does: the document's selection only, no Undo step of its own. */
+  selectModel?(id: string): void;
 }
 
 export interface Workshop3dLayerModel {
@@ -175,7 +182,12 @@ const IDLE: LiveModel3dState = { phase: "2d", show: "2d", hidesDrawing: false, h
  * The 3D editing try-out: a press of a tool that edits models on a model that was not selected, which selects it. Its path is
  * kept until the model is live, then handed to it as if the model had been live at the press (`handed`: it holds the press
  * now). `end`: the button was let go meanwhile, where (`at`) or not let go (`lost`). `objects` and `tool`: the page and tool
- * of the press; another of either drops what is kept.
+ * of the press; another of either drops what is kept (a change of the page that is the model's own record does not).
+ * `expects`: the press was on an atom or bond of the stored model, so the live one must take it or say it did not.
+ *
+ * A key pressed on an atom or bond of such a model is kept the same way (`keys`): `press` is where the pointer was, and each
+ * key's command waits, in order, for the model to be live and at rest. Then the pointer is put where it was and the commands
+ * go, but only if the live model lights the same atom or bond (`target`). `latest`: where the pointer is now.
  */
 interface KeptPress {
   id: string;
@@ -185,6 +197,8 @@ interface KeptPress {
   objects: DocumentPage["objects"];
   tool: EditToolKind | undefined;
   handed?: LiveModel3d;
+  expects?: boolean;
+  keys?: { target: { atomId?: string; bondId?: string }; commands: { commandId: string }[]; latest?: LiveModel3dPointer };
 }
 const WHITE: Model3dPaper = { color: "#ffffff", dark: false };
 /** How long a first shape for a flat drop on a model takes before the status line says it is being made. */
@@ -249,6 +263,19 @@ export class Workshop3dController {
   /** The Bond tool's flat drop on a model being joined (`joinFlatDrop`). */
   private flatJoin?: AbortController;
   private targets?: { objects: DocumentPage["objects"]; heldId: string; paper: Model3dPaper; models: readonly OtherModel[] };
+  /** How the layer follows the pointer over the page for the light on a model that is not selected, and whether it does. */
+  private hoverListen?: () => () => void;
+  private unlistenHover?: () => void;
+  private hoverWanted = false;
+  /** Whether the page holds a model at all, worked out once for each page content. */
+  private holding?: { objects: DocumentPage["objects"]; value: boolean };
+  /** The page's shown, editable, unselected models for picks, worked out once for each page content, selection and tool. */
+  private pickable?: { objects: DocumentPage["objects"]; paper: Model3dPaper; selectedId?: string; tool?: EditToolKind; models: ReadonlyMap<string, StoredPickModel> };
+  /** The atom or bond of a model that is not selected that the pointer is on, and its light; where the pointer is. */
+  private lit?: { pick: StoredPick; picture?: LiveModel3dPicture };
+  private pointerAt?: { x: number; y: number };
+  /** A model stored a 3D record of itself (`store`) that the page has not drawn yet: the page's change after it is the model's own. */
+  private ownStored = false;
   /** The ring on a model's atom a flat drag would be let go on, in page units. */
   private target?: { x: number; y: number; radius: number };
   private panelCache?: { revision: number; state: Workshop3dPanelState };
@@ -297,7 +324,13 @@ export class Workshop3dController {
     const kept = this.kept;
     // A flat drag's target on a model goes with the Bond tool.
     if (this.target && editToolOf(next) !== "bond") this.target = undefined;
-    if (kept && (editToolOf(next) !== kept.tool || (!kept.handed && !sameObjects(next.page.objects, kept.objects)) || blocked)) this.dropKept();
+    if (kept && (editToolOf(next) !== kept.tool || (!kept.handed && !this.keptSurvives(kept, next.page.objects)) || blocked)) this.dropKept();
+    // The light on a model that is not selected goes with a tool, page or document change, a dialog, or the model going live.
+    const litBefore = this.lit;
+    if (litBefore && (!previous || previous.document !== next.document || previous.page !== next.page || blocked ||
+        editToolOf(previous) !== editToolOf(next))) this.lit = undefined;
+    this.hoverWanted = !blocked && editToolOf(next) !== undefined && this.holdsModels(next.page.objects);
+    this.syncHover();
     this.enabled = (next.selectToolActive || next.editToolActive === true) && !blocked;
     const selected = selectedMolecule(next);
     const selectedChanged = selected?.id !== this.selectedId;
@@ -366,8 +399,9 @@ export class Workshop3dController {
       this.statusSeen = next.statusSerial?.();
     }
     if (!this.held() && this.deferred.length) this.flushDeferred(next);
+    this.ownStored = false;
     if (selectedObjectChanged || statusCleared || previous !== undefined && previous.selectToolActive !== next.selectToolActive ||
-        had > 0 || this.entries.size > 0) this.bump();
+        had > 0 || this.entries.size > 0 || litBefore !== this.lit) this.bump();
   }
 
   private say(sync: Workshop3dSync, message: string, id?: string, afterEdit = false): void {
@@ -535,6 +569,8 @@ export class Workshop3dController {
   readonly release = (): void => {
     this.dropKept();
     this.stopKeptListening();
+    this.lit = undefined;
+    this.unlistenHover?.();
     this.flatJoin?.abort();
     this.flatJoin = undefined;
     this.showDropTarget(undefined);
@@ -710,18 +746,122 @@ export class Workshop3dController {
     return [...this.entries.values()].flatMap(entry => entry.live ? [entry.live] : []);
   }
 
-  /** The 3D editing try-out: the part of a live model a key acts on now, if any is lit or held. */
+  /**
+   * The 3D editing try-out: the part of a live model a key acts on now, if any is lit or held; else the atom or bond of a
+   * model that is not selected, which the pointer is on and the page lights (`hoverAt`), or which a key already waits on.
+   */
   editTarget(): ReturnType<LiveModel3d["editTarget"]> {
     for (const live of this.models()) {
       const target = live.editTarget();
       if (target) return target;
     }
-    return undefined;
+    const waiting = this.kept?.keys && !this.kept.handed ? this.kept.keys.target : undefined;
+    const part = waiting ?? this.lit?.pick;
+
+    if (!part) return undefined;
+    return part.bondId !== undefined ? { kind: "bond", bondId: part.bondId } : part.atomId !== undefined ? { kind: "atom", atomId: part.atomId } : undefined;
   }
 
-  /** A key's command for what `editTarget` names; `repeat`: a held key's repeat. */
+  /**
+   * A key's command for what `editTarget` names; `repeat`: a held key's repeat. For a model that is not selected it selects the
+   * model and keeps the command (`keepCommand`) until the model is live.
+   */
   editCommand(commandId: string, repeat = false): void {
-    this.models().find(live => live.editTarget())?.editCommand(commandId, repeat);
+    const live = this.models().find(candidate => candidate.editTarget());
+    if (live) live.editCommand(commandId, repeat);
+    else this.keepCommand(commandId, repeat);
+  }
+
+  /**
+   * A key on the lit part of a model that is not selected: the model is selected, as a click on it selects it, and the command
+   * is kept with the pointer until the model is live and at rest (`handKeys`). A key pressed again meanwhile is kept after it,
+   * in order; a held key's repeat takes nothing.
+   */
+  private keepCommand(commandId: string, repeat: boolean): void {
+    const sync = this.syncState;
+    const waiting = this.kept?.keys && !this.kept.handed ? this.kept.keys : undefined;
+    if (waiting) {
+      if (!repeat) waiting.commands.push({ commandId });
+      return;
+    }
+    const pick = this.lit?.pick;
+    const at = this.pointerAt;
+    if (!sync?.selectModel || !pick || !at || repeat) return;
+    this.dropKept();
+    const part = pick.bondId !== undefined ? { bondId: pick.bondId } : { atomId: pick.atomId };
+    this.kept = {
+      id: pick.id, press: { pointerId: -1, x: at.x, y: at.y, pointerType: "mouse" }, path: [], objects: sync.page.objects,
+      tool: editToolOf(sync), keys: { target: part, commands: [{ commandId }] }
+    };
+    this.lit = undefined;
+    this.startKeptListening();
+    sync.selectModel(pick.id);
+    this.bump();
+  }
+
+  // ── The light on a model that is not selected ───────────────────────────
+
+  /** The layer's way to follow the pointer over the page while a model may be lit (`hoverAt`): it starts listening, and returns how to stop. */
+  listenForHover(start: (() => () => void) | undefined): void {
+    this.hoverListen = start;
+    if (!start) this.unlistenHover?.();
+    else this.syncHover();
+  }
+
+  /** Listens to the pointer only while the try-out's tool is chosen and the page holds a model: a page with none has no pointer work of this. */
+  private syncHover(): void {
+    if (this.hoverWanted && !this.unlistenHover && this.hoverListen) {
+      const stop = this.hoverListen();
+      this.unlistenHover = () => { this.unlistenHover = undefined; stop(); };
+    } else if (!this.hoverWanted) {
+      this.unlistenHover?.();
+    }
+  }
+
+  /** Whether the page holds any stored model, asked once for each page content. */
+  private holdsModels(objects: DocumentPage["objects"]): boolean {
+    if (this.holding?.objects !== objects) this.holding = { objects, value: objects.some(holdsStoredModel3d) };
+    return this.holding.value;
+  }
+
+  /** The pointer is at `point` (page units), or has left the page (undefined) or a button went down: the part it is on is lit. */
+  hoverAt(point: { x: number; y: number } | undefined): void {
+    this.pointerAt = point && { x: point.x, y: point.y };
+    const sync = this.syncState;
+    // Not while a press is kept: the model it selects is about to be live and lights its own.
+    this.setLit(point && sync && this.hoverWanted && !this.blocked && !this.kept ? this.pickAt(sync, point) : undefined);
+  }
+
+  /** What is lit for a model that is not selected, as the layer draws it. */
+  storedLight(): LiveModel3dPicture | undefined {
+    return this.lit?.picture;
+  }
+
+  private setLit(pick: StoredPick | undefined): void {
+    if (samePick(this.lit?.pick, pick)) return;
+    const sync = this.syncState;
+    this.lit = pick && { pick, picture: storedPickPicture(pick, editToolOf(sync), 1 / ((sync?.pxPerUnit ?? 1) || 1)) };
+    this.bump();
+  }
+
+  /**
+   * The atom or bond a key or click would take at `point` on a model that is not selected: the front-most model's pick, and
+   * nothing where a live model takes the point or a part of a flat drawing lies in front of the model.
+   */
+  private pickAt(sync: Workshop3dSync, point: { x: number; y: number }): StoredPick | undefined {
+    const tool = editToolOf(sync);
+    const pick = storedPickAt(this.pickableModels(sync, tool), sync.page.objects, point, sync.pxPerUnit || 1, tool);
+    return pick && !this.takesPoint(point) && !sync.partInFront?.(point) ? pick : undefined;
+  }
+
+  private pickableModels(sync: Workshop3dSync, tool: EditToolKind | undefined): ReadonlyMap<string, StoredPickModel> {
+    const known = this.pickable;
+    if (known && known.objects === sync.page.objects && known.paper === sync.paper && known.selectedId === this.selectedId && known.tool === tool) {
+      return known.models;
+    }
+    const models = storedPickModels(sync.page.objects, sync.paper, id => this.editable(id));
+    this.pickable = { objects: sync.page.objects, paper: sync.paper, selectedId: this.selectedId, ...(tool ? { tool } : {}), models };
+    return models;
   }
 
   /** The 3D editing try-out: the pointer is on a live model's box with nothing of it lit, where a Delete takes nothing. */
@@ -984,12 +1124,15 @@ export class Workshop3dController {
     if (!sync) return;
     let stored = false;
     let why = "the drawing couldn\u2019t be changed";
+    // Before the commit: the window may draw, and sync this controller, before the commit returns.
+    this.ownStored = true;
     try {
       stored = sync.commit(current => attachModel3d(current, id, record), label);
     } catch (error) {
       why = withoutFullStop(error instanceof Error ? error.message : String(error));
     }
     if (stored) return;
+    this.ownStored = false;
     this.lostCount += 1;
     this.entries.get(id)?.live?.refused();
     this.say(sync, `${label} was not kept: ${why}.`, id);
@@ -1005,8 +1148,15 @@ export class Workshop3dController {
     this.dropKept();
     const sync = this.syncState;
     if (!sync || (press.button ?? 0) !== 0) return;
-    this.kept = { id, press, path: [], objects: sync.page.objects, tool: editToolOf(sync) };
-    // The window is listened to only while a press is kept: a page with none has no pointer work of this.
+    // A press on an atom or bond of the stored model is owed a result: the live model takes it, or says it did not.
+    const expects = this.pickAt(sync, press) !== undefined;
+    this.lit = undefined;
+    this.kept = { id, press, path: [], objects: sync.page.objects, tool: editToolOf(sync), ...(expects ? { expects } : {}) };
+    this.startKeptListening();
+  }
+
+  /** The window is listened to only while a press or key is kept: a page with none has no pointer work of this. */
+  private startKeptListening(): void {
     if (!this.unlistenKept && this.keptListen) {
       const stop = this.keptListen();
       this.unlistenKept = () => { this.unlistenKept = undefined; stop(); };
@@ -1036,6 +1186,12 @@ export class Workshop3dController {
   keptPointer(kind: "down" | "move" | "up" | "lost", pointer: LiveModel3dPointer): boolean {
     const kept = this.kept;
     if (!kept) return false;
+    if (kept.keys) {
+      // Kept keys take no pointer event: a press drops them, and the pointer is only followed.
+      if (kind === "down") this.dropKept();
+      else if (kind === "move") kept.keys.latest = pointer;
+      return false;
+    }
     if (kind === "down") {
       // The very press that is kept, heard here after the window kept it, is no second press.
       const same = !kept.handed && !kept.end && kept.path.length === 0 && pointer.pointerId === kept.press.pointerId &&
@@ -1062,6 +1218,7 @@ export class Workshop3dController {
   /** Esc, a second press, another tool or tab, an Undo or any change of the page: a kept press is dropped. */
   dropKept(): void {
     const kept = this.kept;
+
     this.kept = undefined;
     // Handed on and still held: not let go, so the edit does nothing.
     if (kept?.handed) kept.handed.release(kept.press.pointerId, true);
@@ -1179,12 +1336,16 @@ export class Workshop3dController {
     if (state.phase !== "rest") return;
     // Read where the page drew it, in the frame now on the screen.
     live.drawNow();
+    if (kept.keys) return this.handKeys(kept, live);
     if (live.hitTest(kept.press) !== "atom") {
       this.kept = undefined;
+      // A press that was on an atom or bond of the stored model is never lost in silence.
+      if (kept.expects) this.syncState?.setStatus(PRESS_PART_NOT_LIT);
       return;
     }
     if (live.press(kept.press) !== "held") {
       this.kept = undefined;
+      if (kept.expects) this.syncState?.setStatus(PRESS_PART_NOT_LIT);
       return;
     }
     kept.handed = live;
@@ -1199,6 +1360,36 @@ export class Workshop3dController {
       this.kept = undefined;
       live.release(kept.press.pointerId, kept.end.lost, kept.end.at);
     }
+  }
+
+  /**
+   * The model is live and at rest: the pointer is put where it was for the first key, and the keys go one after another, but
+   * only if the live model lights the same atom or bond there. If not, nothing is changed and the status line says so.
+   */
+  private handKeys(kept: KeptPress, live: LiveModel3d): void {
+    const keys = kept.keys!;
+    this.kept = undefined;
+    this.stopKeptListening();
+    live.hoverAt(kept.press);
+    live.drawNow();
+    const now = live.editTarget();
+    const same = keys.target.bondId !== undefined ? now?.kind === "bond" && now.bondId === keys.target.bondId
+      : now?.kind === "atom" && now.atomId === keys.target.atomId;
+    if (same) for (const { commandId } of keys.commands) live.editCommand(commandId, false);
+    else this.syncState?.setStatus(KEY_PART_NOT_LIT);
+    // The pointer has moved on since: the model follows it, as it does when no key waited.
+    if (keys.latest) live.hoverAt(keys.latest);
+  }
+
+  /**
+   * Whether a kept press or key stays for the page `objects`: the same page; the same content in new objects (the window's
+   * selection change can make every molecule a new one after an edit); or one a model changed by storing a 3D record of itself
+   * (`ownStored`: the model going live, or the one that was live settling as the selection leaves it).
+   */
+  private keptSurvives(kept: KeptPress, objects: DocumentPage["objects"]): boolean {
+    if (!this.ownStored && !sameObjects(objects, kept.objects) && !sameContent(objects, kept.objects)) return false;
+    kept.objects = objects;
+    return true;
   }
 
   /**
@@ -1434,6 +1625,16 @@ function refusal(object: ChemDraftDocument["pages"][number]["objects"][number] |
   return tooLarge ? workshop3dSizeLimitStatus(tooLarge) : undefined;
 }
 
+/** Equal all through, as values: new objects made of the same content. */
+function sameContent(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => sameContent(value, b[index]));
+  const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>];
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && sameContent(left[key], right[key]));
+}
+
 /** The same objects, each the very same, in the same order: only the selection may have changed. */
 const sameObjects = (a: DocumentPage["objects"], b: DocumentPage["objects"]) => a === b || (a.length === b.length && a.every((object, i) => object === b[i]));
 
@@ -1566,6 +1767,8 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
       statusSerial: () => latest.current.statusSerial?.() ?? 0,
       gestureHeld: () => latest.current.gestureHeld?.() === true,
       draftOpen: () => latest.current.draftOpen?.() === true,
+      partInFront: point => latest.current.partInFront?.(point) === true,
+      selectModel: id => { if (latest.current.tabId === tab) latest.current.selectModel?.(id); },
       cancelSpin3d: () => latest.current.cancelSpin3d(),
       selectTool: () => latest.current.selectTool(),
       modalDialogOpen: () => latest.current.modalDialogOpen()
