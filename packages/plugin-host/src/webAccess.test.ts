@@ -735,6 +735,25 @@ describe("an assistant tool's web requests", () => {
     await running;
   });
 
+  it("run and are cancelled on abort where AbortSignal.any does not exist", async () => {
+    const original = AbortSignal.any;
+    (AbortSignal as { any?: unknown }).any = undefined;
+    try {
+      const requested = gate();
+      const hold = gate();
+      const { engine, invoke } = setUpTool("assistant", async context => { await context.web!.request(request); requested.open(); await hold.promise; });
+      const abort = new AbortController();
+      const running = invoke(abort.signal);
+      await requested.promise;
+      abort.abort();
+      await vi.waitFor(() => expect(engine.cancel).toHaveBeenCalledOnce());
+      hold.open();
+      await running;
+    } finally {
+      AbortSignal.any = original;
+    }
+  });
+
   it.each(kinds)("go on when the tool ends normally (%s)", async kind => {
     const { engine, invoke } = setUpTool(kind, async context => { await context.web!.request(request); });
     const abort = new AbortController();

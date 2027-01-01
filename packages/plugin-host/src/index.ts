@@ -2097,17 +2097,19 @@ export class PluginHost {
     const handler = execution?.handler ?? this.getToolHandler(pluginId);
     if (!handler) throw new RequestWriteError("missingHandler", "This plugin registered no tool handler.");
     const token = Symbol(call.name);
+    const webStop = new AbortController();
+    if (request.stop.signal.aborted) webStop.abort();
     const invocation: ActiveCommandInvocation = {
       pluginId, commandId: call.name, commandTitle: call.name, tool: true, readOnly, requestId, execution,
       documentKey: request.document.key, writeScope: new Set(), recognized: false, recognizedImages: [],
       writeStop: new AbortController(), webOwner: this.webOwners.get(pluginId),
-      // The tool stops with its own signal or with its request's, and either one cancels its web requests.
-      webSignal: AbortSignal.any([signal, request.stop.signal])
+      // The tool stops with its own signal or with its request's (the `stop` listener aborts this), and either one cancels its web requests.
+      webSignal: webStop.signal
     };
     const finishUse = this.setup.beginUse(pluginId);
     this.#activeCommandInvocations.set(token, invocation);
     let context: PluginCommandContext | undefined;
-    const stop = () => this.finishCommandInvocation(token);
+    const stop = () => { webStop.abort(); this.finishCommandInvocation(token); };
     signal.addEventListener("abort", stop, { once: true });
     request.stop.signal.addEventListener("abort", stop, { once: true });
     try {
