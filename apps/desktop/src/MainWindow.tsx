@@ -18069,17 +18069,13 @@ export function MainWindow({
   }, [shortcutPlatform]);
 
   useEffect(() => {
-    // The key of a Delete or Backspace pressed on a live model is let go: its repeats are over, and the next press is new.
-    const letGo = (event?: KeyboardEvent) => {
-      if (!event || modelDeleteHeldRef.current === event.key) modelDeleteHeldRef.current = undefined;
+    // The key of a Delete or Backspace pressed on a live model is let go: its repeats are over, and the next press is new. The
+    // window losing focus is no such end: a key still held goes on repeating, and a fresh keydown resets the ref.
+    const letGo = (event: KeyboardEvent) => {
+      if (modelDeleteHeldRef.current === event.key) modelDeleteHeldRef.current = undefined;
     };
-    const onBlur = () => letGo();
     window.addEventListener("keyup", letGo, true);
-    window.addEventListener("blur", onBlur);
-    return () => {
-      window.removeEventListener("keyup", letGo, true);
-      window.removeEventListener("blur", onBlur);
-    };
+    return () => window.removeEventListener("keyup", letGo, true);
   }, []);
 
   useEffect(() => {
@@ -18281,9 +18277,9 @@ export function MainWindow({
         return;
       }
 
-      // The 3D editing try-out: a Delete or Backspace pressed on a live model is the model's until it is let go (`keyup`, or
-      // the window losing focus), wherever the pointer goes: its repeats take nothing, and never reach the window's own delete,
-      // which would take the selected object. A new press is decided afresh, below.
+      // The 3D editing try-out: a Delete or Backspace pressed on a live model is the model's until it is let go (`keyup`),
+      // wherever the pointer goes: its repeats take nothing, and never reach the window's own delete, which would take the
+      // selected object. A new press is decided afresh, below.
       const plainDelete = !event.metaKey && !event.ctrlKey && !event.altKey && isDeleteKeyCommand(shortcutRegistry.resolve(event));
       if (plainDelete && event.repeat && modelDeleteHeldRef.current === event.key) {
         event.preventDefault();

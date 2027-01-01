@@ -2,14 +2,19 @@
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it } from "vitest";
 import {
-  asStatusSentence, BOTH_BRACKETED, dropNoteWords, MARK_GONE, bondClickWords, bondRefusal, CHANGED_NOTE, changedNote, DATIVE_CLICK, dativeClickWords, dativeWords, editStatus, elementWords,
-  GROWN_NOTE, HELD_BRACKETED, joinRefusal, noZincReason, orderWords, ZINC_BOND_WORDS, zincBondWords
+  ALREADY_ERASING, asStatusSentence, BOTH_BRACKETED, dropNoteWords, MARK_GONE, bondClickWords, bondRefusal, CHANGED_NOTE, changedNote, DATIVE_CLICK, dativeClickWords, dativeWords, editStatus, elementWords,
+  GROWN_NOTE, HELD_BRACKETED, joinRefusal, letterGone, noZincReason, orderWords, ZINC_BOND_WORDS, zincBondWords
 } from "./editWords";
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import { NO_ROOM_ON_PAGE } from "./growCarbon";
 import { NO_LONE_PAIR } from "./zincEdit";
 
 describe("edit status words", () => {
+  it("says a second press on what is being erased, and a Delete whose letter can't be cleared any more, each in one sentence", () => {
+    expect(ALREADY_ERASING).toBe("Already being erased.");
+    expect(letterGone("O1")).toBe("O1 has no letter to clear now, so nothing was changed. Press Delete again to erase it.");
+  });
+
   it("says a refusal for a bracketed piece in its own sentences, for a join of two models and of two pieces", () => {
     for (const reason of [HELD_BRACKETED, BOTH_BRACKETED]) {
       expect(joinRefusal(reason, { atom: "C3", other: "C1 of the other molecule" })).toBe(reason);

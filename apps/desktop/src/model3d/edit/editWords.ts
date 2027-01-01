@@ -56,6 +56,12 @@ export const NOTHING_LIT = "Point at an atom or a bond of the 3D model to erase 
 /** Said after Delete made an atom that was no plain carbon one: the next press erases it. */
 export const toCarbonWords = (atom: string) => `${atom} is a carbon now. Press Delete again to erase it.`;
 
+/** Said for a press or key on what an erase in line, running or waiting for its record is taking already: nothing more is taken. */
+export const ALREADY_ERASING = "Already being erased.";
+
+/** Said for a Delete meant to clear an atom's letter, when that atom can't be made a carbon any more at its turn: nothing is erased. */
+export const letterGone = (atom: string) => `${atom} has no letter to clear now, so nothing was changed. Press Delete again to erase it.`;
+
 /** Said after the last atom of a molecule was erased, with its object. */
 export const erasedLastWords = (name: string, atom: boolean) => atom ? `Erased ${name}, the molecule's last atom.` : `Erased the bond ${name}, and the molecule with it.`;
 

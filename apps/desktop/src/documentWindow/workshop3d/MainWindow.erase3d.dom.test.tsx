@@ -421,13 +421,16 @@ describe("Delete, Backspace and the Eraser on a live 3D model (try-out)", () => 
       await key(name);
       await until(() => atomIds().length === 2);
       await point({ x: 700, y: 700 });
+      // The window losing focus is no end of the press: a key still held goes on repeating over the blank paper, where the
+      // page's own delete would take the selected molecule.
+      if (ending === "blur") await act(async () => { window.dispatchEvent(new Event("blur")); });
       for (let k = 0; k < 4; k += 1) await key(name, true);
       await idle();
       expect(atomIds()).toHaveLength(2);
       expect(object()).toBeDefined();
-      // Let go: the next press with the pointer off the model is the window's own, and takes the selected object.
+      // Let go (or, after a blur, a key released where no keyup came): the next press, a fresh one, is the window's own, and
+      // takes the selected object.
       if (ending === "keyup") await keyUp(name);
-      else await act(async () => { window.dispatchEvent(new Event("blur")); });
       await key(name);
       await idle();
       expect(object()).toBeUndefined();

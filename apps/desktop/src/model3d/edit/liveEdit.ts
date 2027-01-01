@@ -34,6 +34,7 @@ import {
 } from "../liveModel";
 import type { LiveModel3dEditMarks } from "../livePaint";
 import { hasZinc } from "../zinc";
+import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { changeElement, elementPlan, type AtomChange, type ElementPlan } from "./changeElement";
 import { closeRing, givingHydrogens, ringPartnerRefusal } from "./closeRing";
 import { declaredChange, type DeclaredChange } from "./declaredChange";
@@ -46,7 +47,7 @@ import { cameraProjection, frozenLayout, holdCamera, type EditCamera } from "./l
 import { bondAt } from "./editPick";
 import {
   asStatusSentence, bondClickWords, bondRefusal, changedNote, dativeClickWords, dativeWords, dropNoteWords, editStatus, elementName, elementWords,
-  erasedLastWords, erasedWords, HYDROGENS_FOLLOW, toCarbonWords, GROWN_NOTE, JOIN_DROPPED, JOIN_DROPPED_CHANGED, joinedDativeWords, joinedWords, joinRefusal, MAKING_OTHER_SHAPE, MARK_GONE, NO_SHAPE_FOR_OTHER,
+  ALREADY_ERASING, erasedLastWords, erasedWords, HYDROGENS_FOLLOW, KEY_PART_NOT_LIT, letterGone, PRESS_PART_NOT_LIT, toCarbonWords, GROWN_NOTE, JOIN_DROPPED, JOIN_DROPPED_CHANGED, joinedDativeWords, joinedWords, joinRefusal, MAKING_OTHER_SHAPE, MARK_GONE, NO_SHAPE_FOR_OTHER,
   noZincReason, NOT_ON_MODEL, orderWords, SHAPE_NOTE, zincBondWords, type EditWordsKind
 } from "./editWords";
 import { noteOf } from "./dropNote";
@@ -135,8 +136,8 @@ interface Job {
   lead?: string;
   /** The added hydrogens the edit takes, by index, once that is known. */
   gone?: readonly number[];
-  /** What an erase takes, as `taken` holds it. */
-  takes?: readonly string[];
+  /** The atoms and bonds an erase takes, by id (what its press recorded), while it runs. */
+  erases?: readonly string[];
 }
 /**
  * The atom by id and, when chosen, the hydrogen's index among the added hydrogens of `on`: the frame for a direct
@@ -154,10 +155,10 @@ interface Click {
   dative?: true;
   /** A click of a label tool: it opens the label box on this atom, at its turn. */
   label?: true;
-  /** The Eraser's click ("click"), or Delete or Backspace ("key"), which first makes an atom that is no plain carbon one. */
+  /** The Eraser's click ("click"), or Delete or Backspace ("key"), which first clears the letter of an atom that has one. */
   erase?: EraseBy;
-  /** What its erase takes, as `taken` holds it. */
-  takes?: readonly string[];
+  /** What the press meant, decided once when it was made and unchangeable after. */
+  meant?: Decision;
 }
 /**
  * A click on a drawn bond, by id: its order goes to the next one that fits, or to the `order` of a key; `dative`: the
@@ -166,9 +167,14 @@ interface Click {
 interface BondClick {
   bondId: string; on: LiveTopology["atoms"]; order?: BondOrderValue; dative?: true;
   /** Erased: by the Eraser's click or a key, with the end nearer the pointer, which goes with it when both are end atoms. */
-  erase?: EraseBy; litAtomId?: string; takes?: readonly string[];
+  erase?: EraseBy; litAtomId?: string; meant?: Decision;
 }
 type EraseBy = "click" | "key";
+/** What an atom or bond does (`decide`), asked by the light, the press and the turn: clear the letter, erase these ids, or refuse. */
+type Decision = { what: "letter"; same: boolean } | { what: "refused"; reason: string } |
+  { what: "erase"; atoms: readonly string[]; bonds: readonly string[]; plan: Exclude<ErasePlan, { status: "refused" }> };
+/** What a press that had nothing lit means: it takes nothing, and its turn can only refuse it. */
+const NOTHING: Decision = { what: "refused", reason: "nothing was lit" };
 type Queued = Click | BondClick;
 const onBond = (click: Queued): click is BondClick => "bondId" in click;
 /** An element key on the atom itself: the atom is what it named, and a place only says where a new one would go. */
@@ -201,7 +207,11 @@ interface Drag {
   last?: LivePoint;
 }
 /** `atom`: what the press hit in the frame on the screen, by name: a drawn atom, or one of its hydrogens; none on a bond. */
-interface Held { press: LiveModel3dPointer; atom?: { atomId: string; hydrogen: boolean }; click: Queued; dragged: boolean; drag?: Drag | string }
+interface Held {
+  press: LiveModel3dPointer; atom?: { atomId: string; hydrogen: boolean }; click: Queued; dragged: boolean; drag?: Drag | string;
+  /** An Eraser press on what an erase is taking: a release that was no drag says so, and adds nothing. */
+  already?: true;
+}
 /**
  * The label box on an atom: `click` names it as a press did (an added hydrogen by `onHydrogen`); `text` is what it opened
  * showing and `draft` what stands in it now, `typed` once a key changed it.
@@ -211,7 +221,7 @@ interface OpenBox { click: Click; serial: number; text: string; draft: string; t
  * A commit waiting for its record to come back in the molecule; `document`: the window's right after the commit; `join`: of
  * a join of two models, which stays drawn above the others until then.
  */
-interface Waiting { document?: ChemDraftDocument; follow: (click: Queued) => Queued | undefined; join?: true }
+interface Waiting { document?: ChemDraftDocument; follow: (click: Queued) => Queued | undefined; join?: true; erases?: readonly string[] }
 /**
  * The bond a press took, or the bond or atom a key did, by id, where, and the zoom then: the next press or key within a
  * click of there means it again, though the edit moved the shape under the pointer (5.7). `touch`: a finger, which
@@ -276,13 +286,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
   /** What `dativeGrowthRefusal` said of an atom, once for each molecule and shape. */
   private dativeAsked?: { atomId: string; molecule: MoleculeObject; shape: LiveShape; refusal: string | undefined };
   private disposed = false;
-  /**
-   * The atoms and bonds that erases in line or running take (`erasePlan` at the press or key), by id: a press or key that
-   * names one of them takes nothing more. An erase that has landed, or was dropped or refused, gives its ids back
-   * (`untake`): a new atom may be drawn with an id an erase took before.
-   */
-  private taken = new Set<string>();
-  /** Where Delete or Backspace was last pressed on the model (`holdsDelete`). */
+  /** Where Delete or Backspace was last pressed on the model, until the pointer leaves it (`holdsDelete`). */
   private spent?: LivePoint;
   /** `erasePlan` asked once for each part, molecule and shape: what the Eraser lights. */
   private eraseAsked?: { key: string; molecule: MoleculeObject; shape: LiveShape; plan: ErasePlan };
@@ -327,9 +331,15 @@ export class LiveEdit3d implements LiveModel3dEditor {
     if (!this.busy()) this.base = this.options.document();
     // Another atom than the one a key took ends that aim.
     if (hit.bondId === undefined && this.target?.atomId !== hit.atomId) this.target = undefined;
+    // The Eraser takes nothing twice: a press on what an erase is taking already is taken, and says so at its release.
+    if (this.tool === "erase" && hit.hydrogen === undefined && this.erasing().has(hit.bondId ?? hit.atomId)) {
+      const on = hit.frame.atoms;
+      this.held = { press: pointer, dragged: false, already: true, click: hit.bondId !== undefined ? { bondId: hit.bondId, on } : { atomId: hit.atomId, on } };
+      return true;
+    }
     let click = this.read(pointer, hit);
-    // The Eraser takes nothing twice: a press on what an erase in line already takes is taken, and does nothing.
-    if (click && this.tool === "erase") click = this.isTaken(click) ? undefined : onBond(click) ? { ...click, litAtomId: nearerEnd(hit, pointer) } : click;
+    // The Eraser's press records what it takes now, as lit; its release only queues it.
+    if (click && this.tool === "erase") click = this.recorded(click, hit, pointer, "click");
     if (hit.bondId !== undefined && this.tool !== "erase") {
       this.target = click && { bondId: hit.bondId, at: { x: pointer.x, y: pointer.y }, px: this.host.px(), touch: pointer.pointerType === "touch" };
     }
@@ -404,79 +414,73 @@ export class LiveEdit3d implements LiveModel3dEditor {
     this.host.redraw();
   }
 
-  /**
-   * Delete or Backspace on what is lit: the atom or bond goes at its turn (an atom that is no plain carbon first becomes
-   * one), never more than that, and a hydrogen is only told. What an erase in line takes, and a held key's repeat, take
-   * nothing: after a key took something, the next one acts only on what is lit there then.
-   */
+  /** Delete or Backspace on what is lit: what it means is decided now and recorded (`recorded`); it waits its turn as a click does. */
   private deleteKey(pointer: LiveModel3dPointer, hit: LiveModel3dHit, repeat: boolean): void {
     this.spent = { x: pointer.x, y: pointer.y };
     if (repeat) return;
     if (hit.hydrogen !== undefined) return this.say(HYDROGENS_FOLLOW);
+    if (this.erasing().has(hit.bondId ?? hit.atomId)) return this.say(ALREADY_ERASING);
     this.host.stopSettling();
     if (!this.busy()) this.base = this.options.document();
     const read = this.read(pointer, hit);
-    if (!read || this.isTaken(read)) return;
-    let click: Queued;
-    if (onBond(read)) {
-      click = { ...read, erase: "key", litAtomId: nearerEnd(hit, pointer) };
-    } else {
-      const { hydrogen: _direction, ...plain } = read;
-      click = { ...plain, erase: "key" };
-    }
-    const molecule = this.view()?.molecule ?? this.host.molecule();
-    if (!onBond(click) && toCarbonFirst(molecule, click.atomId)) {
+    if (!read) return;
+    const click = this.recorded(read, hit, pointer, "key");
+    if (click.meant?.what === "letter") {
       // The atom stays, a carbon: it stays the target, so that the next key erases it though its place moved a little.
       const aimed = this.targetAt(pointer);
-      if (aimed?.atomId !== click.atomId) this.target = { atomId: click.atomId, at: { x: pointer.x, y: pointer.y }, px: this.host.px(), touch: false };
-    } else {
-      this.target = undefined;
-      this.take(click);
-    }
+      if (!onBond(click) && aimed?.atomId !== click.atomId) this.target = { atomId: click.atomId, at: { x: pointer.x, y: pointer.y }, px: this.host.px(), touch: false };
+    } else this.target = undefined;
     this.queue.push(click);
     this.next();
     this.host.redraw();
   }
 
-  /**
-   * Delete or Backspace was pressed on the model here: until the pointer moves on, a Delete with nothing of the model lit
-   * under it (what it took is gone, and the model may have drawn back from the pointer) takes nothing, and never reaches
-   * the page, whose Delete would take the whole object.
-   */
+  /** A Delete was pressed on the model here, and the pointer is still there (`hover`): one with nothing lit takes nothing, and never reaches the page. */
   holdsDelete(): boolean {
-    const spent = this.spent;
-    const pointer = this.hovered;
-    if (spent && pointer && Math.hypot(pointer.x - spent.x, pointer.y - spent.y) / this.host.px() <= EDIT_CLICK_PX) return true;
-    this.spent = undefined;
-    return false;
+    return this.spent !== undefined;
   }
 
-  /** What an erase click or key takes, asked of the model as it is shown now, is taken: nothing presses it again. */
-  private take(click: Queued): void {
-    if (!onBond(click) && click.onHydrogen) return;
-    const view = this.view();
-    let plan: ErasePlan | undefined;
-    try {
-      plan = view && sameAtoms(click.on, view.topology.atoms) ? this.planFor(view, eraseTarget(click)) : undefined;
-    } catch {
-      plan = undefined;
+  /** `read` as an erase of `by`, with what it takes decided now on the model as shown (`decide`), or nothing where none is shown in its numbering. */
+  private recorded(read: Queued, hit: LiveModel3dHit, pointer: LivePoint, by: EraseBy): Queued {
+    let click: Queued;
+    if (onBond(read)) {
+      click = { ...read, erase: by, litAtomId: nearerEnd(hit, pointer) };
+    } else {
+      // The Eraser takes the atom: a direction on it means nothing (a stale one would drop it).
+      const { hydrogen: _direction, ...plain } = read;
+      click = { ...(read.onHydrogen ? read : plain), erase: by };
     }
-    if (plan?.status === "refused") return;
-    const ids = plan?.status === "erases" ? [...plan.atoms, ...plan.bonds]
-      : plan?.status === "empties" ? [...view!.molecule.atoms.map(atom => atom.id), ...view!.molecule.bonds.map(bond => bond.id)]
-      : [onBond(click) ? click.bondId : click.atomId];
-    click.takes = ids;
-    for (const id of ids) this.taken.add(id);
+    const view = this.view(true);
+    const named = !onBond(click) && click.onHydrogen === true;
+    click.meant = view && !named && sameAtoms(click.on, view.topology.atoms)
+      ? this.decide(view.molecule, view.shape, eraseTarget(click), by === "key") : NOTHING;
+    return click;
   }
 
-  /** Whether a click or key names what an erase in line or running takes. */
-  private isTaken(click: Queued): boolean {
-    return this.taken.has(onBond(click) ? click.bondId : click.atomId);
+  /**
+   * The one decision. A key on a bonded atom with a letter clears the letter first, where that makes a carbon (or it is one);
+   * every other atom, and the Eraser's click, is erased as the flat drawing erases, which never refuses an atom for what it is.
+   */
+  private decide(molecule: MoleculeObject, shape: LiveShape, target: EraseTarget, key: boolean): Decision {
+    if (key && "atomId" in target && toCarbonFirst(molecule, target.atomId)) {
+      const { status } = elementPlan(molecule, edit(shape), target.atomId, "C", false);
+      if (status === "changes" || (status === "same" && keepsHydrogens(molecule, target.atomId))) return { what: "letter", same: status === "same" };
+    }
+    let plan: ErasePlan;
+    try {
+      plan = this.planFor({ molecule, shape }, target);
+    } catch (error) {
+      plan = { status: "refused", reason: messageOf(error) };
+    }
+    if (plan.status === "refused") return { what: "refused", reason: plan.reason };
+    const [atoms, bonds] = plan.status === "empties" ? [molecule.atoms.map(atom => atom.id), molecule.bonds.map(bond => bond.id)] : [plan.atoms, plan.bonds];
+    return { what: "erase", atoms, bonds, plan };
   }
 
-  /** What `takes` named is not taken any more: its erase was dropped or refused. */
-  private untake(takes: readonly string[] | undefined): void {
-    for (const id of takes ?? []) this.taken.delete(id);
+  /** What erases in line, running or waiting for their record are taking, by id: read when asked, never kept. */
+  private erasing(): Set<string> {
+    const queued = this.queue.flatMap(click => click.meant?.what === "erase" ? [...click.meant.atoms, ...click.meant.bonds] : []);
+    return new Set([...queued, ...this.job?.erases ?? [], ...this.waiting?.erases ?? []]);
   }
 
   /** `erasePlan` of `view`, asked once for each part, molecule and shape. */
@@ -546,10 +550,11 @@ export class LiveEdit3d implements LiveModel3dEditor {
       if (typeof drag === "object") this.picture = undefined;
     } else if (!held.dragged) {
       // A press while the model moves waits for it to be still, as a click behind an edit waits for that one.
-      const click = this.byTool(held.click);
-      if (click.erase) this.take(click);
-      this.queue.push(click);
-      this.next();
+      if (held.already) this.say(ALREADY_ERASING);
+      else {
+        this.queue.push(this.byTool(held.click));
+        this.next();
+      }
     } else if (typeof drag === "string") {
       this.say(drag);
     } else if (drag) {
@@ -563,14 +568,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
     this.host.redraw();
   }
 
-  /** What the tool makes of a click: a dative bond's zinc, or a label box on the atom. */
+  /** What the tool makes of a click: a dative bond's zinc, or a label box on the atom. The Eraser's was made at its press. */
   private byTool(click: Queued): Queued {
-    if (this.tool === "erase") {
-      if (onBond(click)) return { ...click, erase: "click" };
-      // The Eraser takes the atom: a direction on it means nothing (a stale one would drop it).
-      const { hydrogen: _direction, ...plain } = click;
-      return { ...(click.onHydrogen ? click : plain), erase: "click" };
-    }
     if (onBond(click)) return this.tool === "dative" ? { ...click, dative: true } : click;
     if (this.tool !== "dative" && this.tool !== "label") return click;
     // Neither tool uses the direction pointed at, so a click on a plain atom names no hydrogen (a stale one would drop it).
@@ -595,7 +594,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
     this.job = undefined;
     this.held = this.target = this.landedFollow = undefined;
     this.queue = [];
-    this.taken.clear();
     if (!this.waiting) this.drop(job?.gone);
     this.host.redraw();
     this.wantSpare();
@@ -666,6 +664,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
 
   hover(pointer: LiveModel3dPointer | undefined): void {
     this.hovered = pointer;
+    // A Delete's remembered place ends once the pointer has left the model or moved off it by more than a click's slack.
+    if (this.spent && !(pointer && Math.hypot(pointer.x - this.spent.x, pointer.y - this.spent.y) / this.host.px() <= EDIT_CLICK_PX)) this.spent = undefined;
     if (this.finished && !(pointer && this.stillOn(pointer, this.finished))) this.finished = undefined;
     // The bond a click took stays the target until the pointer moves on; a finger has no hover to say so.
     if (pointer) this.targetAt(pointer);
@@ -817,18 +817,12 @@ export class LiveEdit3d implements LiveModel3dEditor {
     // The shape on the screen, settling or not: a press stops the settle and takes it. Where a press would be refused for the
     // whole molecule (a drawing turned on the page), nothing is lit: no light promises what it won't do.
     const view = this.view(true);
-    if (hit.hydrogen !== undefined || this.taken.has(hit.bondId ?? hit.atomId) || !view || !sameAtoms(hit.frame.atoms, view.topology.atoms) ||
+    if (hit.hydrogen !== undefined || this.erasing().has(hit.bondId ?? hit.atomId) || !view || !sameAtoms(hit.frame.atoms, view.topology.atoms) ||
       this.wholeRefusal(view.molecule, view.shape)) return none;
-    const target: EraseTarget = hit.bondId !== undefined ? { bondId: hit.bondId, litAtomId: nearerEnd(hit, pointer) } : { atomId: hit.atomId };
-    let plan: ErasePlan;
-    try {
-      plan = this.planFor(view, target);
-    } catch {
-      return none;
-    }
-    if (plan.status === "refused") return none;
     const { molecule, shape, topology } = view;
-    const [atoms, bonds] = plan.status === "empties" ? [molecule.atoms.map(atom => atom.id), molecule.bonds.map(bond => bond.id)] : [plan.atoms, plan.bonds];
+    const decision = this.decide(molecule, shape, hit.bondId !== undefined ? { bondId: hit.bondId, litAtomId: nearerEnd(hit, pointer) } : { atomId: hit.atomId }, false);
+    if (decision.what !== "erase") return none;
+    const { atoms, bonds } = decision;
     const px = this.host.px();
     const { layout } = frame;
     const ring = (drawn: { x: number; y: number; radius: number } | undefined, by: number) => drawn ? [{ x: drawn.x, y: drawn.y, radius: drawn.radius + by * px }] : [];
@@ -1276,47 +1270,41 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   /**
-   * An erase at its turn: what the flat drawing's delete takes goes (`erase`), or the whole object with its last atom
-   * (`eraseAll`). Delete or Backspace on an atom that is no plain carbon makes it one first, as the element keys change an
-   * atom. What went with an erase before is dropped, never put somewhere else; a hydrogen is only told.
+   * An erase at its turn: the same decision on the molecule as it is now, held to what the press recorded. A letter that can't
+   * be cleared any more never becomes an erase; one that came meanwhile is cleared (the smaller change); an erase that would
+   * take what was not lit takes nothing. What goes is the flat drawing's delete (`erase`), or the whole object (`eraseAll`).
    */
   private eraseAt(click: Queued & { erase: EraseBy }): void {
     const ready = this.ready();
     if (ready === STILL_MOVING) return void this.queue.unshift(click);
     const molecule = typeof ready === "string" ? this.host.molecule() : ready.rest.molecule;
-    const index = onBond(click) ? -1 : molecule.atoms.findIndex(atom => atom.id === click.atomId);
-    const there = onBond(click) ? molecule.bonds.some(bond => bond.id === click.bondId) : index >= 0;
-    const name = onBond(click) ? bondName(molecule, click.bondId) : nameOf(molecule, index);
-    const lead = onBond(click) ? `Can't erase the bond ${name}` : `Can't erase ${name}`;
     const skip = (words?: string) => {
-      this.untake(click.takes);
       if (words) this.say(words);
       this.wantSpare();
       this.next();
     };
-    if (!there) return skip();
+    const index = onBond(click) ? -1 : molecule.atoms.findIndex(atom => atom.id === click.atomId);
+    if (onBond(click) ? !molecule.bonds.some(bond => bond.id === click.bondId) : index < 0) return skip(click.erase === "key" ? KEY_PART_NOT_LIT : PRESS_PART_NOT_LIT);
+    const name = onBond(click) ? bondName(molecule, click.bondId) : nameOf(molecule, index);
+    const lead = onBond(click) ? `Can't erase the bond ${name}` : `Can't erase ${name}`;
     if (typeof ready === "string") return skip(editStatus("erase", ready, {}, lead));
     if (!onBond(click) && click.onHydrogen) return skip(HYDROGENS_FOLLOW);
     const { rest, camera } = ready;
-    if (!onBond(click) && click.erase === "key" && toCarbonFirst(molecule, click.atomId)) return this.clearLabel(click, name, rest, camera, skip);
+    const meant = click.meant ?? NOTHING;
     const target = eraseTarget(click);
-    let plan: ErasePlan;
-    try {
-      plan = erasePlan(molecule, edit(rest.shape), target);
-    } catch (error) {
-      plan = { status: "refused", reason: messageOf(error) };
-    }
-    if (plan.status === "refused") return skip(editStatus("erase", plan.reason, onBond(click) ? {} : { atom: name }, lead));
-    // An erase in line takes what it was shown to take when it was pressed, less what is gone by now, and nothing more: a
-    // plan made again now may reach further (an atom left at the end of a chain by an erase before it).
-    if (click.takes) {
-      const goes = plan.status === "erases" ? [...plan.atoms, ...plan.bonds] : [...molecule.atoms.map(atom => atom.id), ...molecule.bonds.map(bond => bond.id)];
-      if (goes.some(id => !click.takes!.includes(id))) return skip(`${lead}: it would take more than was lit when it was pressed.`);
-    }
-    if (plan.status === "empties") return this.eraseAll(click, rest, target, name);
+    const now = this.decide(molecule, rest.shape, target, click.erase === "key");
+    if (meant.what === "letter" && now.what !== "letter") return skip(letterGone(name));
+    if (now.what === "refused") return skip(editStatus("erase", now.reason, onBond(click) ? {} : { atom: name }, lead));
+    const lit = meant.what === "erase" ? [...meant.atoms, ...meant.bonds] : [];
+    const moreThanLit = () => skip(`${lead}: it would take more than was lit when it was pressed.`);
+    if (now.what === "letter") return meant.what === "refused" || onBond(click) ? moreThanLit() : this.clearLetter(click, now.same, name, rest, camera, skip);
+    const goes = [...now.atoms, ...now.bonds];
+    if (goes.some(id => !lit.includes(id))) return moreThanLit();
+    const { plan } = now;
     const job = this.jobFor("erase", molecule);
     job.lead = lead;
-    if (click.takes) job.takes = click.takes;
+    job.erases = goes;
+    if (plan.status === "empties") return this.eraseAll(rest, target, name, job);
     const erased = { atoms: plan.atoms, bonds: plan.bonds };
     void erase({
       molecule, shape: edit(rest.shape), target, tools: this.options.tools, signal: job.abort.signal, timeLimitMs: this.options.timeLimitMs,
@@ -1334,28 +1322,14 @@ export class LiveEdit3d implements LiveModel3dEditor {
     }).catch(error => this.failed(job, "erase", error));
   }
 
-  /**
-   * Delete on a labeled atom that has bonds, as the flat drawing's Delete takes it (`applyNativeAtomLabelClearTarget`): its
-   * label goes and it is a plain carbon, with the record the flat drawing leaves, and the next press erases it. Where the model
-   * can't make that change, the atom stays and the words say why; only the Eraser takes it at once.
-   */
-  private clearLabel(click: Click & { erase: EraseBy }, name: string, rest: LiveModel3dAtRest, camera: EditCamera, skip: (words?: string) => void): void {
-    const { erase: _erase, takes: _takes, ...atom } = click;
-    let plan: ElementPlan;
-    try {
-      plan = elementPlan(rest.molecule, edit(rest.shape), click.atomId, "C", false);
-    } catch (error) {
-      plan = { status: "refused", reason: messageOf(error) };
-    }
-    const cant = elementWords(name, "C").cantChange;
-    if (plan.status !== "changes" && plan.status !== "same") {
-      return skip(editStatus("element", plan.status === "refused" ? plan.reason : "a carbon would be a new atom on it", { atom: name }, cant));
-    }
+  /** Delete on a labeled atom with bonds, as the flat drawing's (`applyNativeAtomLabelClearTarget`): it is a plain carbon, `same`: only its letter goes. */
+  private clearLetter(click: Click & { erase: EraseBy }, same: boolean, name: string, rest: LiveModel3dAtRest, camera: EditCamera, skip: (words?: string) => void): void {
+    const { erase: _erase, meant: _meant, ...atom } = click;
     const flat = this.flatCleared(rest.molecule, this.base ?? this.options.document(), click.atomId);
-    if (!flat) return skip(editStatus("element", "the drawing would not clear the label", { atom: name }, cant));
-    // A carbon drawn with its letter is a carbon already: only its letter goes, and the model stays as it is.
-    if (plan.status === "same") return this.letterGoes({ ...atom, element: "C" }, name, rest, flat);
-    return this.change({ ...atom, element: "C" }, name, rest, camera, toCarbonWords(name), flat);
+    if (!flat) return skip(editStatus("element", "the drawing would not clear the label", { atom: name }, elementWords(name, "C").cantChange));
+    const carbon = { ...atom, element: "C" };
+    if (same) this.letterGoes(carbon, name, rest, flat);
+    else this.change(carbon, name, rest, camera, toCarbonWords(name), flat);
   }
 
   /** The atom as the flat drawing's first Delete leaves it, with the molecule around it: none where that drawing leaves it as it is. */
@@ -1374,7 +1348,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     job.lead = elementWords(name, "C").cantChange;
     this.land(job, rest, {
       label: "Clear atom label", structure: true, molecule: flat, shape: rest.shape, from: rest.shape, anchors: unmoved(rest.shape, edit(rest.shape)),
-      settleOn: false, declared: { addedCarbons: [], addedBonds: [] }, cleared: { id: click.atomId, flat }, done: toCarbonWords(name)
+      settleOn: false, declared: { addedCarbons: [], addedBonds: [] }, cleared: { id: click.atomId, flat, same: true }, done: toCarbonWords(name)
     });
   }
 
@@ -1382,10 +1356,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
    * The molecule's last atom, or the last bond with its atoms: the object goes, by the flat drawing's own delete, with the
    * marks its atoms owned, as one Undo step. The engine has nothing to do; the model goes with its object.
    */
-  private eraseAll(click: Queued, rest: LiveModel3dAtRest, target: EraseTarget, name: string): void {
-    const job = this.jobFor("erase", rest.molecule);
+  private eraseAll(rest: LiveModel3dAtRest, target: EraseTarget, name: string, job: Job): void {
     job.lead = "atomId" in target ? `Can't erase ${name}` : `Can't erase the bond ${name}`;
-    if (click.takes) job.takes = click.takes;
     const { document } = job;
     const id = rest.molecule.id;
     const notKept = (reason: string) => this.refuse(job, editStatus("erase", reason, {}, job.lead));
@@ -1414,7 +1386,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
       this.job = job;
       return typeof kept === "string" ? notKept(kept) : this.refuse(job, undefined);
     }
-    this.untake(job.takes);
     this.host.status(erasedLastWords(name, "atomId" in target));
     this.told = { serial: this.host.statusSerial?.() };
     this.refused = this.finished = undefined;
@@ -2047,8 +2018,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
   /** A refused growth, order or element leaves the molecule unchanged. Drop clicks on atoms and bonds that never came to be. */
   private refuse(job: Job | undefined, message: string | undefined, back = false): void {
     if (job && this.job === job) this.job = undefined;
-    // What a refused erase was to take is there still: a press may name it again.
-    this.untake(job?.takes);
     const picture = this.picture;
     // What was read on the edit's picture goes back to the numbering before the edit, or goes.
     const before = picture ? unnumber(picture, job?.gone) : (click: Queued) => click;
@@ -2138,8 +2107,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
     movedPiece?: readonly string[];
     /** An erase: the atoms and bonds it took, by id. What a press named of them is dropped; the marks the atoms owned go. */
     erased?: { atoms: readonly string[]; bonds: readonly string[] };
-    /** A first Delete on a labeled atom: its label goes, and the atom must be as the flat drawing's Delete leaves it (`flat`). */
-    cleared?: { id: string; flat: MoleculeObject };
+    /** A first Delete on a labeled atom: it must be as the flat drawing's Delete leaves it (`flat`); `same`: a carbon, which only loses its letter. */
+    cleared?: { id: string; flat: MoleculeObject; same?: true };
   }): void {
     const { document, molecule: before } = job;
     const { label } = change;
@@ -2231,7 +2200,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const { held, queue } = this;
     const pressed = held?.click;
     const follow = step.follow();
-    const waiting: Waiting = { follow, ...(step.join ? { join: true as const } : {}) };
+    const waiting: Waiting = { follow, ...(step.join ? { join: true as const } : {}), ...(job.erases ? { erases: job.erases } : {}) };
     this.waiting = waiting;
     this.host.land(step.landing);
     let kept: boolean | string;
@@ -2253,8 +2222,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
       // A refusal the window gave has its own words already.
       return typeof kept === "string" ? notKept(kept) : this.refuse(job, undefined);
     }
-    // What an erase took is gone from the molecule now: a press can't name it, and a new atom may take its id.
-    this.untake(job.takes);
     // The window holds what it stored at once. One that does not hold this record (a commit that changed nothing)
     // never brings it back: nothing waits for it.
     const now = this.options.document();
@@ -2499,6 +2466,28 @@ const withoutLetter = (molecule: MoleculeObject, atomId: string): MoleculeObject
   })
 });
 
+/** What a label writes on an atom: the flat drawing's clear (`nativeAtomWithElement`) takes all of it away. */
+const LETTER_FIELDS = ["labelVisible", "labelLiteral", "labelAsGroup", "labelBondSide", "labelEnds", "warningSuppressed"] as const;
+
+/** `atom` with the letter fields of `was` as they were, and nothing else of it changed (its place is the new drawing's). */
+function withLetterOf(atom: MoleculeObject["atoms"][number], was: MoleculeObject["atoms"][number] | undefined): MoleculeObject["atoms"][number] {
+  const back: Record<string, unknown> = { ...atom };
+  for (const field of LETTER_FIELDS) {
+    if (was && was[field] !== undefined) back[field] = was[field];
+    else delete back[field];
+  }
+  return back as MoleculeObject["atoms"][number];
+}
+
+/** Clearing a carbon's letter leaves its drawn hydrogens as they are, so that the model still matches (a typed "C" draws none, a plain carbon some). */
+function keepsHydrogens(molecule: MoleculeObject, atomId: string): boolean {
+  try {
+    const bare = { ...molecule, atoms: molecule.atoms.map(atom => atom.id === atomId ? withLetterOf(atom, undefined) : atom) };
+    const index = molecule.atoms.findIndex(atom => atom.id === atomId);
+    return drawnHydrogenCounts(bare)[index] === drawnHydrogenCounts(molecule)[index];
+  } catch { return false; }
+}
+
 /** The atom's name as the edit functions write it in a reason. */
 const nameOf = (molecule: MoleculeObject, index: number) => `${molecule.atoms[index]!.element}${index + 1}`;
 
@@ -2648,7 +2637,7 @@ function storedProblem(rest: LiveModel3dAtRest): string | undefined {
  */
 function finalCheck(document: ChemDraftDocument, final: ChemDraftDocument, before: MoleculeObject, shift: LivePoint,
   declared: DeclaredChange, from?: { molecule: MoleculeObject; problem: () => string | undefined }, others = document,
-  cleared?: { id: string; flat: MoleculeObject }): void {
+  cleared?: { id: string; flat: MoleculeObject; same?: true }): void {
   if (objectsWithId(final, before.id) !== 1) throw new Error(SAME_ID);
   const after = final.pages.flatMap(page => page.objects).find(object => object.id === before.id);
   if (after?.type !== "molecule") throw new Error("the molecule would be gone");
@@ -2657,15 +2646,15 @@ function finalCheck(document: ChemDraftDocument, final: ChemDraftDocument, befor
   const problem = from?.problem();
   if (problem) throw new Error(`the edit would change more than it should: ${problem}`);
   const old = new Map((from?.molecule ?? before).atoms.map(atom => [atom.id, atom]));
-  // A label that goes leaves the atom as the flat drawing's Delete leaves it. The edit's own declaration (a carbon with its
-  // letter, as an element key makes one) is checked on the atom with the letter put back, which only it changes.
+  // A label that goes leaves the atom as the flat drawing's Delete leaves it; the declaration is checked on the atom with its letter
+  // put back: every letter field of the old atom for a carbon that was one (`same`), else the letter an element key makes.
   const flatAtom = cleared && cleared.flat.atoms.find(atom => atom.id === cleared.id);
   const own = cleared && after.atoms.find(atom => atom.id === cleared.id);
   if (cleared && (!flatAtom || !own || own.labelVisible !== undefined || !sameContent({ ...own, x: 0, y: 0 }, { ...flatAtom, x: 0, y: 0 }))) {
     throw new Error("the atom would not be as the flat drawing's Delete leaves it");
   }
   const unshifted = withoutModel3d({ ...after, atoms: after.atoms.map(atom0 => {
-    const atom = cleared && atom0.id === cleared.id ? { ...atom0, labelVisible: true as const } : atom0;
+    const atom = cleared && atom0.id === cleared.id ? cleared.same ? withLetterOf(atom0, old.get(atom0.id)) : { ...atom0, labelVisible: true as const } : atom0;
     const was = old.get(atom.id);
     const [x, y] = [atom.x - shift.x, atom.y - shift.y];
     return was && Math.abs(x - was.x) < 1e-9 && Math.abs(y - was.y) < 1e-9 ? { ...atom, x: was.x, y: was.y } : { ...atom, x, y };
