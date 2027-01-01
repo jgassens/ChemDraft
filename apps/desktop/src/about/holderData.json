@@ -122,6 +122,20 @@
       "from": "package metadata",
       "platforms": "all"
     },
+    "cargo:keyring-core@1.1.1": {
+      "holders": [
+        "Copyright (c) 2016 keyring Developers"
+      ],
+      "from": "license file",
+      "platforms": "all"
+    },
+    "cargo:keyring@4.2.0": {
+      "holders": [
+        "Copyright (c) 2016 keyring Developers"
+      ],
+      "from": "license file",
+      "platforms": "all"
+    },
     "cargo:libc@0.2.186": {
       "holders": [
         "Copyright (c) The Rust Project Developers"
@@ -235,6 +249,15 @@
       "from": "license file",
       "platforms": [
         "windows"
+      ]
+    },
+    "cargo:secret-service@5.2.0": {
+      "holders": [
+        "Copyright (c) 2025 secret-service Developers"
+      ],
+      "from": "license file",
+      "platforms": [
+        "linux"
       ]
     },
     "cargo:security-framework@3.7.0": {
@@ -386,6 +409,13 @@
       "platforms": [
         "linux"
       ]
+    },
+    "cargo:zeroize@1.9.0": {
+      "holders": [
+        "Copyright (c) 2018-2026 The RustCrypto Project Developers"
+      ],
+      "from": "license file",
+      "platforms": "all"
     },
     "npm:@dnd-kit/core@6.3.1": {
       "holders": [

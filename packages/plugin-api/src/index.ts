@@ -11,12 +11,15 @@ import {
 } from "./appHandoff";
 import { companionPatternAssertionIssue, isSupportedCompanionPattern } from "./companionPattern";
 import { SharedAssistantToolContributionSchema, SharedAssistantToolPermission } from "./sharedAssistantTools";
+import { PluginWebAccessSchema, type PluginWebAPI } from "./webAccess";
+import { supportsPluginWeb } from "./workerProtocol";
 export { PluginPanelReportLimits, snapshotPanelReport } from "./reportLimits";
 export * from "./appHandoff";
 export * from "./sharedAssistantTools";
 export * from "./chemistry3d";
 export * from "./requestSchemas";
 export * from "./requestCapabilities";
+export * from "./webAccess";
 export { PluginRequestLimits, requestValidationCode, type PluginRequestJson, type PluginRequestJsonObject } from "./requestPayload";
 export { PluginToolDefinitionSchema, type PluginToolDefinition, type PluginToolInputSchema } from "./toolSessionSchemas";
 import type { PluginDepictionAPI, PluginRequestChemistryAPI, PluginRequestDocumentAPI, PluginRequestsAPI,
@@ -91,6 +94,10 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * (`tools` in createToolSession), exact-distance moves and whole-molecule rotations. A plugin declaring 0.1.32
  * or older receives no `models`, keeps the 1.2.6 tool catalog, and is refused `secondSelect`, `xhigh`, `max`
  * and `tools`, as 1.2.6 refuses them, with a sentence naming API 0.1.33.
+ * 0.1.34 adds web access: the manifest's `webAccess` (services and pages, with `network.fetch`), `context.web`
+ * (`PluginWebAPI`: requests to those services after the user allowed them, a saved sign-in the plugin never sees,
+ * and pages opened in the user's browser) and `overlays.readAttachment`, which returns a file the user added to the
+ * plugin's own prompt. A plugin declaring 0.1.33 or older has neither `web` nor `readAttachment`.
  *
  * The MINOR stays at 1 for both. For a 0.x release `isPluginApiVersionCompatible` treats the minor as
  * the compatibility boundary, so 0.2.0 would have made every plugin declaring `^0.1.0` — the NMR
@@ -100,7 +107,7 @@ import type { DocumentObject } from "@chemdraft/chem-core";
  * local structure recognition, `^0.1.7` for structure naming, `^0.1.8` for external tools), which this host satisfies and an
  * older one correctly does not.
  */
-export const PluginApiVersion = "0.1.33" as const;
+export const PluginApiVersion = "0.1.34" as const;
 
 // The public manifest extends the original handoff grammar. The native host compiles the
 // declarations and re-checks every request against the installed manifest before showing consent.
@@ -565,6 +572,22 @@ export const PluginOverlayAttachmentSchema = z.object({
 }).strict();
 export type PluginOverlayAttachment = z.infer<typeof PluginOverlayAttachmentSchema>;
 
+/** What `overlays.readAttachment` returns (0.1.34): the file as `tools.run` would hand it to a program. The sizes
+ * are those of `tools.run`: an image up to 5 MiB, a PDF up to 20 MiB, text up to 400 KiB. */
+export const PluginOverlayReadAttachmentRequestSchema = z.object({ attachmentId: PluginOverlayAttachmentIdSchema }).strict();
+const attachmentName = z.string().min(1).max(PluginOverlayAttachmentLimits.nameLength).regex(/^[^\p{Cc}]*$/u);
+const attachmentBase64 = (maxBytes: number) => z.string().max(Math.ceil(maxBytes / 3) * 4)
+  .regex(/^[A-Za-z0-9+/]*={0,2}$/).refine(text => text.length % 4 === 0, "Expected base64.");
+export const PluginOverlayAttachmentContentSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("image"), name: attachmentName, mediaType: z.enum(["image/png", "image/jpeg", "image/webp", "image/gif"]),
+    base64: attachmentBase64(5 * 1024 * 1024) }).strict(),
+  z.object({ kind: z.literal("pdf"), name: attachmentName, base64: attachmentBase64(20 * 1024 * 1024) }).strict(),
+  z.object({ kind: z.literal("text"), name: attachmentName, text: z.string().max(400 * 1024)
+    .refine(text => new TextEncoder().encode(text).byteLength <= 400 * 1024, "Text is at most 400 KiB.") }).strict()
+]);
+export type PluginOverlayReadAttachmentRequest = z.input<typeof PluginOverlayReadAttachmentRequestSchema>;
+export type PluginOverlayAttachmentContent = z.infer<typeof PluginOverlayAttachmentContentSchema>;
+
 export const PluginCanvasOverlayContributionSchema = z.object({
   id: PluginCanvasOverlayIdSchema,
   title: z.string().min(1).max(80),
@@ -616,6 +639,10 @@ export interface PluginOverlaysAPI {
   setContent(request: z.input<typeof PluginOverlayContentRequestSchema>): Promise<void>;
   /** Expand during an owned command. Only focus:true may move keyboard focus to the prompt. */
   open(request: z.infer<typeof PluginOverlayOpenRequestSchema>): Promise<void>;
+  /** API 0.1.34: a file the user added to this plugin's prompt, by an id from this command's own `input.attachments`.
+   * Present only with `network.fetch`, `assistant.run` and `native.execute`, for a plugin declaring 0.1.34 or
+   * later. A file `tools.run` refuses is refused here with the same sentence. */
+  readAttachment?(request: PluginOverlayReadAttachmentRequest): Promise<PluginOverlayAttachmentContent>;
 }
 
 export const PluginOverlayOpenRequestSchema = z.object({
@@ -656,6 +683,7 @@ export const PluginManifestSchema = z
     license: z.string().optional(),
     setup: z.literal(true).optional(),
     companions: z.array(PluginCompanionPipelineSchema).optional(),
+    webAccess: PluginWebAccessSchema.optional(),
     contributes: PluginContributionsSchema
   })
   .strict()
@@ -686,6 +714,16 @@ export const PluginManifestSchema = z
         path: ["permissions"],
         message: `Plugin "${manifest.id}" declares "apps.handoff" without "native.execute". App handoff can start processes. Declare both permissions.`
       });
+    }
+    // A plugin declaring an older API keeps `network.fetch` as before; the host decides what it may do.
+    if (manifest.webAccess !== undefined && !supportsPluginWeb(manifest.apiVersion)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["webAccess"], message: "webAccess needs apiVersion ^0.1.34 or later." });
+    }
+    if (manifest.webAccess !== undefined && !declaredPermissions.has("network.fetch")) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["permissions"], message: "webAccess requires network.fetch." });
+    }
+    if (manifest.webAccess === undefined && declaredPermissions.has("network.fetch") && supportsPluginWeb(manifest.apiVersion)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["webAccess"], message: "network.fetch requires webAccess." });
     }
     if (manifest.companions?.length) {
       if (!declaredPermissions.has("apps.handoff")) {
@@ -2355,6 +2393,9 @@ export interface PluginCommandContext {
   recognition?: PluginRecognitionAPI;
   /** Present only when the plugin declares both "assistant.run" and "native.execute". */
   tools?: PluginToolsAPI;
+  /** API 0.1.34: web access. Present only with `network.fetch`, for a plugin declaring 0.1.34 or later, on a
+   * host that offers it. */
+  web?: PluginWebAPI;
   /** Requires "apps.handoff" and "native.execute" and an armed native menu or shared tool invocation. */
   apps?: PluginAppsAPI;
   assistant?: PluginAssistantAPI;
@@ -2531,6 +2572,7 @@ export {
   supportsPluginExtendedEfforts,
   supportsPluginModelCatalog,
   supportsPluginAssistantLayoutTools,
+  supportsPluginWeb,
   isPinnedRequestToolCapability,
   checkWorkerHandshake,
   type PluginWorkerCapabilityNamespace,

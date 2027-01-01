@@ -14,7 +14,7 @@ const ok = (schema: { safeParse(value: unknown): { success: boolean } }, value: 
 
 describe("overlay attachments in API 0.1.32", () => {
   it("adds them without a new version, and leaves an overlay without them as it was", () => {
-    expect(PluginApiVersion).toBe("0.1.33");
+    expect(PluginApiVersion).toBe("0.1.34");
     expect(PluginCanvasOverlayContributionSchema.parse(overlay)).not.toHaveProperty("attachments");
   });
 

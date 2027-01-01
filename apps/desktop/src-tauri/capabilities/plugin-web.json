@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "plugin-web",
+  "description": "Plugin web access for the document window: describing a plugin's services, allowances, requests, saved sign-ins and opening named pages. Lists commands, not hosts: hosts come from each installed plugin's manifest.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-plugin-web-describe",
+    "allow-plugin-web-allow",
+    "allow-plugin-web-allowances",
+    "allow-plugin-web-disallow",
+    "allow-plugin-web-status",
+    "allow-plugin-web-request",
+    "allow-plugin-web-poll",
+    "allow-plugin-web-cancel",
+    "allow-plugin-web-sign-out",
+    "allow-plugin-web-open-page",
+    "allow-plugin-web-owner-release"
+  ]
+}

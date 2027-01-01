@@ -28,6 +28,7 @@ import type {
   PluginImagesAPI,
   PluginRecognitionAPI,
   PluginToolsAPI,
+  PluginWebAPI,
   PluginManifest,
   PluginPanelAPI,
   PluginOverlaysAPI,
@@ -52,7 +53,7 @@ import {
   PLUGIN_WORKER_PROTOCOL_VERSION,
   supportsPluginStorageLoadState, supportsPluginTableInsertion,
   supportsPluginRequestTools, supportsPluginSecondSelect, supportsPluginExtendedEfforts,
-  supportsPluginModelCatalog, supportsPluginAssistantLayoutTools,
+  supportsPluginModelCatalog, supportsPluginAssistantLayoutTools, supportsPluginWeb,
   PluginWorkerErrorCodes,
   asHostToWorkerMessage,
   isPinnedRequestToolCapability,
@@ -100,6 +101,14 @@ export class PluginWorkerCapabilityError extends Error {
 /** Upper bound on remembered aborted command ids (see `abortedCommands`). Large enough that a real
  *  abort/settle race always finds its id, small enough that a leak stays bounded. */
 const MAX_REMEMBERED_ABORTED_COMMANDS = 1024;
+
+/** What `overlays.readAttachment` needs besides `ui.canvas`. */
+const readAttachmentPermissions = ["network.fetch", "assistant.run", "native.execute"] as const satisfies readonly PluginPermission[];
+
+/** The calls that end as `cancelled` with their command: everything on `context.web`, and `readAttachment`. */
+function webMethodOf(namespace: PluginWorkerCapabilityNamespace, method: string): string | undefined {
+  return namespace === "web" || (namespace === "overlays" && method === "readAttachment") ? method : undefined;
+}
 
 // postMessage copies the snapshot's data but drops its frozen property descriptors.
 function freezeSelection<T>(value: T): T {
@@ -154,7 +163,7 @@ export function runPluginWorker(
   let nextCapabilityId = 1;
   const pendingCapabilities = new Map<
     number,
-    { commandRequestId: number; resolve: (value: unknown) => void; reject: (error: unknown) => void }
+    { commandRequestId: number; webCall?: string; resolve: (value: unknown) => void; reject: (error: unknown) => void }
   >();
   const pendingRequestCapabilities = new Set<number>();
   const requestToolAborts = new Map<number, AbortController>();
@@ -183,6 +192,7 @@ export function runPluginWorker(
     endpoint.postMessage(message);
   };
 
+  const webCancelled = () => new PluginWorkerCapabilityError({ code: "cancelled", message: "The request was stopped." });
   const callCapability = (
     commandRequestId: number,
     namespace: PluginWorkerCapabilityNamespace,
@@ -196,24 +206,25 @@ export function runPluginWorker(
         return;
       }
       const requestId = nextCapabilityId++;
-      pendingCapabilities.set(requestId, { commandRequestId, resolve, reject });
+      pendingCapabilities.set(requestId, { commandRequestId, webCall: webMethodOf(namespace, method), resolve, reject });
       if (requestBound) pendingRequestCapabilities.add(requestId);
       try {
         post({ kind: "capabilityRequest", requestId, commandRequestId, namespace, method, args });
       } catch (error) {
         pendingCapabilities.delete(requestId);
         pendingRequestCapabilities.delete(requestId);
-        reject(error);
+        reject(webMethodOf(namespace, method)
+          ? new PluginWorkerCapabilityError({ code: "invalidArgs", message: "ChemDraft could not read this request." }) : error);
       }
     });
 
   const finishRequestCapabilities = (commandRequestId: number) => {
-    for (const requestId of pendingRequestCapabilities) {
-      const pending = pendingCapabilities.get(requestId);
-      if (pending?.commandRequestId !== commandRequestId) continue;
+    for (const [requestId, pending] of pendingCapabilities) {
+      if (pending.commandRequestId !== commandRequestId || (!pending.webCall && !pendingRequestCapabilities.has(requestId))) continue;
       pendingCapabilities.delete(requestId);
       pendingRequestCapabilities.delete(requestId);
-      pending.reject(new PluginWorkerCapabilityError({ code: PluginWorkerErrorCodes.Terminated, message: "Invocation ended." }));
+      pending.reject(pending.webCall ? webCancelled()
+        : new PluginWorkerCapabilityError({ code: PluginWorkerErrorCodes.Terminated, message: "Invocation ended." }));
     }
   };
 
@@ -261,7 +272,7 @@ export function runPluginWorker(
   };
 
   const buildContext = (commandRequestId: number, isActive: () => boolean, input?: PluginCommandInput, readOnly = false,
-    host?: PluginCommandContext["host"], addConnectionPoints?: true, handoff = false): PluginCommandContext => {
+    host?: PluginCommandContext["host"], addConnectionPoints?: true, handoff = false, offersWeb = false): PluginCommandContext => {
     const has = (permission: PluginPermission) => permissions.has(permission) &&
       !(readOnly && (permission === "document.write" || permission === "document.proposePatch"));
     const requirePermission = (permission: PluginPermission): void => {
@@ -363,7 +374,11 @@ export function runPluginWorker(
         }, open: request => {
           requirePermission("ui.canvas");
           return call("overlays", "open", [request]) as Promise<void>;
-        } }
+        },
+        ...(offersWeb && readAttachmentPermissions.every(has) && supportsPluginWeb(registration.manifest.apiVersion)
+          ? { readAttachment: request => callWeb("overlays", "readAttachment", [request], readAttachmentPermissions) as
+            ReturnType<Required<PluginOverlaysAPI>["readAttachment"]> }
+          : {}) }
       : undefined;
     const panels: PluginPanelAPI | undefined = has("ui.panel")
       ? { showReport: (panelId, report) => call("panels", "showReport", [panelId, report]) as ReturnType<PluginPanelAPI["showReport"]> }
@@ -438,6 +453,23 @@ export function runPluginWorker(
       }
       return answer;
     };
+    // Declared and versioned: a plugin built for an older API never sees it, and the host re-checks both.
+    const callWeb = (namespace: "web" | "overlays", method: string, args: readonly unknown[],
+      required: readonly PluginPermission[] = ["network.fetch"]): Promise<unknown> => {
+      if (!isActive() || abortedCommands.has(commandRequestId)) return Promise.reject(webCancelled());
+      for (const permission of required) requirePermission(permission);
+      return call(namespace, method as CapabilityMethodOf<"web" | "overlays">, args);
+    };
+    const web: PluginWebAPI | undefined = offersWeb && has("network.fetch") && supportsPluginWeb(registration.manifest.apiVersion)
+      ? {
+          status: request => callWeb("web", "status", [request]) as ReturnType<PluginWebAPI["status"]>,
+          request: request => callWeb("web", "request", [request]) as ReturnType<PluginWebAPI["request"]>,
+          poll: request => callWeb("web", "poll", [request]) as ReturnType<PluginWebAPI["poll"]>,
+          cancel: request => callWeb("web", "cancel", [request]) as ReturnType<PluginWebAPI["cancel"]>,
+          signOut: request => callWeb("web", "signOut", [request]) as ReturnType<PluginWebAPI["signOut"]>,
+          openPage: request => callWeb("web", "openPage", [request]) as ReturnType<PluginWebAPI["openPage"]>
+        }
+      : undefined;
     const tools: PluginToolsAPI | undefined = has("assistant.run") && has("native.execute")
       ? {
           status: (request) => callTools("status", request) as ReturnType<PluginToolsAPI["status"]>,
@@ -574,6 +606,7 @@ export function runPluginWorker(
       },
       documents,
       tools,
+      ...(web ? { web } : {}),
       ...(apps ? { apps } : {}),
       assistant,
       storage,
@@ -630,7 +663,7 @@ export function runPluginWorker(
     Promise.resolve()
       .then(() => handler(buildContext(commandRequestId, () => active && !controller.signal.aborted,
         message.kind === "invokeCommand" ? message.input : undefined, false, host,
-        message.kind === "invokeCommand" ? message.addConnectionPoints : undefined, handoff)))
+        message.kind === "invokeCommand" ? message.addConnectionPoints : undefined, handoff, message.web === true)))
       .then(
         (value) => {
           active = false;
@@ -768,6 +801,9 @@ export function runPluginWorker(
         pendingCapabilities.delete(message.requestId);
         pendingRequestCapabilities.delete(message.requestId);
         if (message.ok) {
+          if (pending.webCall === "request") {
+            post({ kind: "webHandleReceived", commandRequestId: pending.commandRequestId, requestId: message.requestId });
+          }
           pending.resolve(message.value);
         } else {
           pending.reject(new PluginWorkerCapabilityError(message.error));
@@ -787,7 +823,8 @@ export function runPluginWorker(
           if (pending.commandRequestId !== message.commandRequestId) {
             continue;
           }
-          pending.reject(new PluginWorkerCapabilityError({ code: PluginWorkerErrorCodes.Terminated, message: "Command was aborted." }));
+          pending.reject(pending.webCall ? webCancelled()
+            : new PluginWorkerCapabilityError({ code: PluginWorkerErrorCodes.Terminated, message: "Command was aborted." }));
           pendingCapabilities.delete(requestId);
           pendingRequestCapabilities.delete(requestId);
         }
