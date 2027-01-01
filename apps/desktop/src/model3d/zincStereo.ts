@@ -14,10 +14,10 @@ import { withoutZincDativeBonds } from "./zinc";
 
 /**
  * Spin 3D's stereo reference for `molecule`; for a zinc complex, of the molecule without its dative bonds to zinc. An
- * overfull atom is read as its stand-in (`withReadableValences`), and named as drawn.
+ * overfull atom RDKit refuses is read as its stand-in (`withReadableValences`), and named as drawn.
  */
 export function model3dStereoReference(rdkit: RdkitMinimalModule, molecule: MoleculeObject): Spin3dStereoReference {
-  const readable = withReadableValences(molecule);
+  const readable = withReadableValences(rdkit, molecule);
   const bare = withoutZincDativeBonds(readable);
   if (bare !== readable) assertZincBondsHoldNoStereo(rdkit, readable, bare, molecule);
   return new Spin3dStereoReference(rdkit, bare, molecule);
