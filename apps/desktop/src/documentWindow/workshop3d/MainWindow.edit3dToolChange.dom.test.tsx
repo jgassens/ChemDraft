@@ -437,6 +437,36 @@ describe("another tool chosen while the 3D editor has accepted an edit (try-out)
     await dativeSaysNoCarbon();
   });
 
+  it.each([["a click under the Bond tool", "tool.bond"], ["a key under the Select tool", "tool.select"]] as const)(
+    "stores %s when a tool that edits no model is chosen before the shape is there, once, in one Undo step, and lets the model go after", async (_name, tool) => {
+      await mount();
+      await openWorkshop(tool);
+      const before = digits();
+      const open = hold();
+      if (tool === "tool.bond") {
+        await click(atom(2));
+        await until(() => host.pictures.slice(-3).some(picture => picture.atoms.some(each => each.id === "3")));
+      } else {
+        await point(atom(2));
+        await press("n");
+        await until(() => host.changeCalls.length === 1);
+      }
+      await menuCommand("tool.benzene");
+      expect(activeTool()).toBe("tool.benzene");
+      // Waiting for the engine: nothing is stored yet, and the model is still there to finish it.
+      await idle();
+      expect(digits()).toBe(before);
+      expect(liveLayer()).not.toBeNull();
+      open();
+      await until(() => digits() !== before);
+      expect(object().atoms).toHaveLength(tool === "tool.bond" ? 4 : 3);
+      expect(elements()).toBe(tool === "tool.bond" ? "CCCC" : "CCN");
+      await idle();
+      expect(liveLayer()).toBeNull();
+      await command("edit.undo");
+      expect(digits()).toBe(before);
+    });
+
   it("drops the edit at an Undo made right after the tool was chosen, stores nothing, and the new tool is there", async () => {
     await mount();
     await openWorkshop("tool.bond");

@@ -2,7 +2,7 @@
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { describe, expect, it } from "vitest";
 import {
-  ALREADY_ERASING, asStatusSentence, BOTH_BRACKETED, dropNoteWords, MARK_GONE, bondClickWords, bondRefusal, CHANGED_NOTE, changedNote, DATIVE_CLICK, dativeClickWords, dativeWords, editStatus, elementWords,
+  ALREADY_ERASING, asStatusSentence, NOTHING_LIT_EDITED, STILL_MOVING_ERASE, BOTH_BRACKETED, dropNoteWords, MARK_GONE, bondClickWords, bondRefusal, CHANGED_NOTE, changedNote, DATIVE_CLICK, dativeClickWords, dativeWords, editStatus, elementWords,
   GROWN_NOTE, HELD_BRACKETED, joinRefusal, letterGone, noZincReason, orderWords, ZINC_BOND_WORDS, zincBondWords
 } from "./editWords";
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
@@ -13,6 +13,12 @@ describe("edit status words", () => {
   it("says a second press on what is being erased, and a Delete whose letter can't be cleared any more, each in one sentence", () => {
     expect(ALREADY_ERASING).toBe("Already being erased.");
     expect(letterGone("O1")).toBe("O1 has no letter to clear now, so nothing was changed. Press Delete again to erase it.");
+  });
+
+  it("says a Delete with nothing lit on an edited molecule, and an erase made while the model still moved, each in its own words", () => {
+    expect(NOTHING_LIT_EDITED).toBe("Nothing is lit, so nothing was erased. To delete the whole molecule, select it again first.");
+    expect(STILL_MOVING_ERASE(true)).toBe("The model was still moving. Press Delete again.");
+    expect(STILL_MOVING_ERASE(false)).toBe("The model was still moving. Click again.");
   });
 
   it("says a refusal for a bracketed piece in its own sentences, for a join of two models and of two pieces", () => {

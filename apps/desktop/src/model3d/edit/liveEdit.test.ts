@@ -3823,7 +3823,7 @@ describe("element and number keys on the model", () => {
     })[0]!;
     const place = rest.shape.hydrogenParents.flatMap((parent, h) => parent === 2 ? [h] : [])[shown.nth]!;
     t.live.hoverAt(pointer(shown.x, shown.y));
-    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "c" });
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "c", hydrogen: true });
     t.live.editCommand(element("O"));
     // Showing the hydrogens was the first step.
     await stored(t, 2);

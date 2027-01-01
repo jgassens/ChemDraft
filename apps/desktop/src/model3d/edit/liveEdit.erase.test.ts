@@ -9,11 +9,12 @@ import {
 import { describe, expect, it } from "vitest";
 import { applyNativeAtomLabelClearTarget, type NativeMoleculeDeleteTarget } from "../../documentWorkflow";
 import { quatFromAxisAngle } from "../../interaction/rotation3d";
+import { atomElementCommandId } from "../../commands";
 import { LIVE_OPEN_MS, LiveModel3d, type LiveModel3dEditHost, type LiveModel3dPointer } from "../liveModel";
 import { fakeOpenPull, manualTime, recordingSurface, settle, type FakeSession } from "../liveModelTestKit";
 import { model3dDrawingView } from "../view";
 import { coneShape, fakeTools } from "./editTestKit";
-import { ALREADY_ERASING, erasedWords, HYDROGENS_FOLLOW, letterGone, toCarbonWords } from "./editWords";
+import { ALREADY_ERASING, erasedWords, HYDROGENS_FOLLOW, letterGone, STILL_MOVING_ERASE, toCarbonWords } from "./editWords";
 import { editToolFor, LiveEdit3d, type EditToolKind } from "./liveEdit";
 
 const UNITS = 20;
@@ -160,13 +161,14 @@ async function setup(options: { molecule?: MoleculeObject; others?: DocumentObje
   const { tools } = fakeTools();
   let given!: LiveModel3dEditHost;
   let editor!: LiveEdit3d;
-  live.setEditor(host => {
+  const make = (host: LiveModel3dEditHost) => {
     given = host;
     editor = new LiveEdit3d(host, { tool: options.tool ?? "bond", tools, document: () => w.doc, commit: (...args) => w.commit(...args) });
     return editor;
-  });
+  };
+  live.setEditor(make);
   time.frame();
-  return { w, live, time, drawing, statuses, sessions, host: given, editor };
+  return { w, live, time, drawing, statuses, sessions, host: given, editor, make };
 }
 type T = Awaited<ReturnType<typeof setup>>;
 
@@ -491,25 +493,6 @@ describe("Delete and Backspace on the model", () => {
     sound(t);
   }, 120_000);
 
-  it("remembers where a Delete was pressed only while the pointer stays there: a click's slack, and not after it left", async () => {
-    const t = await setup({ molecule: chain(3) });
-    const where = at(t, 2);
-    key(t, where);
-    expect(t.editor.holdsDelete()).toBe(true);
-    hover(t, { x: where.x + 3, y: where.y });
-    expect(t.editor.holdsDelete()).toBe(true);
-    hover(t, { x: where.x + 40, y: where.y + 40 });
-    expect(t.editor.holdsDelete()).toBe(false);
-    await until(t, () => atomIds(t).length === 2);
-    await idle(t);
-    // Left the model and came back to the very place: the Delete is not remembered.
-    key(t, at(t, 1));
-    expect(t.editor.holdsDelete()).toBe(true);
-    t.live.hoverAt(undefined);
-    hover(t, at(t, 1));
-    expect(t.editor.holdsDelete()).toBe(false);
-  }, 60_000);
-
   it("erases the last atom with its object, as one Undo step", async () => {
     const t = await setup({ molecule: chain(2) });
     key(t, at(t, 1));
@@ -655,6 +638,95 @@ describe("an erase in line", () => {
     t.w.undo();
     t.w.undo();
     expect(JSON.stringify(t.w.doc)).toBe(before);
+  }, 60_000);
+});
+
+describe("a press made while the model still moves", () => {
+  /** An atom (record atom 0) pulled with the Select tool and let go; the released model settles, and is still doing so on return. */
+  function pulled(t: T): FakeSession {
+    const where = at(t, 0);
+    t.live.setEditor(undefined);
+    expect(t.live.press(pointer(where.x, where.y))).toBe("held");
+    t.live.move(pointer(where.x + 15, where.y));
+    const session = t.sessions.at(-1)!;
+    expect(session.frame(0.15)).toBe(true);
+    expect(t.live.release(1)).toBe(true);
+    expect(session.state.phase).toBe("settling");
+    t.live.setEditor(t.make);
+    t.time.frame();
+    return session;
+  }
+
+  /** Frames and promises, with the page drawing what was stored after each. */
+  async function syncing(t: T, rounds = 60) {
+    for (let round = 0; round < rounds; round += 1) {
+      await settle();
+      t.time.frame(50);
+      t.w.sync();
+    }
+  }
+
+  it("clears the letter of the one atom it named when the model is at rest for its turn (the smallest change there is)", async () => {
+    const t = await setup({ molecule: chain(["C", "C", "O"]), tool: "keys" });
+    const session = pulled(t);
+    key(t, at(t, 2));
+    expect(session.answer()).toBe(true);
+    await syncing(t);
+    await until(t, () => t.w.molecule()!.atoms[2]!.element === "C");
+    expect(atomIds(t)).toHaveLength(3);
+    expect(t.statuses.at(-1)).toBe(toCarbonWords("O3"));
+    expect(t.statuses.some(words => words.includes("more than was lit"))).toBe(false);
+  }, 60_000);
+
+  it.each([["key", STILL_MOVING_ERASE(true)], ["click", STILL_MOVING_ERASE(false)]] as const)(
+    "takes nothing, and says to press again, where it would erase (%s)", async (by, words) => {
+      const t = await setup({ molecule: chain(4), tool: by === "key" ? "keys" : "erase" });
+      const session = pulled(t);
+      if (by === "key") key(t, at(t, 3));
+      else click(t, at(t, 3));
+      expect(session.answer()).toBe(true);
+      await syncing(t);
+      expect(atomIds(t)).toHaveLength(4);
+      expect(t.w.labels.filter(label => label === "Erase")).toHaveLength(0);
+      expect(t.statuses.at(-1)).toBe(words);
+      // The press made again, with the model at rest, takes the atom.
+      if (by === "key") key(t, at(t, 3));
+      else click(t, at(t, 3));
+      await until(t, () => atomIds(t).length === 3);
+    }, 60_000);
+
+  it("clears the letter of an atom that an element key just made, pressed at once", async () => {
+    const t = await setup({ molecule: chain(3), tool: "keys" });
+    key(t, at(t, 2), atomElementCommandId("O"));
+    key(t, undefined);
+    await idle(t);
+    expect(t.statuses.some(words => words.includes("more than was lit"))).toBe(false);
+    expect(atomIds(t)).toHaveLength(3);
+  }, 60_000);
+});
+
+describe("Delete on a carbon drawn with its letter and a stated hydrogen count", () => {
+  const literal = (extra: Partial<MoleculeObject["atoms"][number]> = {}) => ({ labelVisible: true as const, labelLiteral: true as const, hydrogenCount: 0, ...extra });
+
+  it("erases a chain's end atom with the first press, as the flat drawing's clear would change its hydrogens", async () => {
+    const t = await setup({ molecule: withC(literal()) });
+    key(t, at(t, 2));
+    await until(t, () => atomIds(t).length === 2);
+    expect(t.w.labels.at(-1)).toBe("Erase");
+  }, 60_000);
+
+  it("clears the letter of a carbon with four bonds, whose hydrogens the clear leaves as they are, and erases it with the next press", async () => {
+    const neopentane = drawn([["a", "C", 104, 85], ["b", "C", 130, 100, literal()], ["c", "C", 156, 85], ["d", "C", 104, 115], ["e", "C", 156, 115]],
+      [["a", "b"], ["b", "c"], ["b", "d"], ["b", "e"]]);
+    const t = await setup({ molecule: neopentane });
+    key(t, at(t, 1));
+    await until(t, () => t.w.molecule()!.atoms[1]!.labelLiteral === undefined);
+    expect(atomIds(t)).toHaveLength(5);
+    expect(t.w.labels.at(-1)).toBe("Clear atom label");
+    expect(t.w.molecule()!.atoms[1]!.hydrogenCount).toBeUndefined();
+    await idle(t);
+    key(t, undefined);
+    await until(t, () => atomIds(t).length === 4);
   }, 60_000);
 });
 
