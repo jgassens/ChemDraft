@@ -74,14 +74,15 @@ async function zincOn(smiles: string, nitrogen: number): Promise<Model> {
   return now;
 }
 
-/** `donor` dropped on the zinc by the Dative Bond tool, or the zinc on it: at the default time limit. */
-async function dropped(now: Model, donor: number, { zincDragged = false } = {}): Promise<Model & { ringSize: number }> {
+/** `donor` dropped on the zinc by the Dative Bond tool, or the zinc on it: at the default time limit unless `timeLimitMs` says another. */
+async function dropped(now: Model, donor: number, { zincDragged = false, timeLimitMs }: { zincDragged?: boolean; timeLimitMs?: number } = {}):
+  Promise<Model & { ringSize: number; resting: boolean; settleOn?: boolean }> {
   const zinc = zincOf(now.molecule);
   const [from, to] = zincDragged ? [zinc, donor] : [donor, zinc];
   const step = `${zincDragged ? "zinc on" : "drop"} N${donor + 1}`;
   const result = await closeRing({
     ...now, fromAtomId: now.molecule.atoms[from]!.id, toAtomId: now.molecule.atoms[to]!.id,
-    hydrogens: givingHydrogens(now.molecule, now.shape, from, to, true)!, dative: true, tools
+    hydrogens: givingHydrogens(now.molecule, now.shape, from, to, true)!, dative: true, tools, ...(timeLimitMs ? { timeLimitMs } : {})
   });
   if (result.status !== "closed") throw new Error(`${step}: ${result.status === "refused" ? result.reason : "joined"}`);
   const after = { molecule: result.molecule, shape: result.shape };
@@ -93,7 +94,7 @@ async function dropped(now: Model, donor: number, { zincDragged = false } = {}):
   expect(added[0], step).toMatchObject({ fromAtomId: now.molecule.atoms[donor]!.id, toAtomId: now.molecule.atoms[zinc]!.id, display: { dativeArrow: true } });
   expect(bondsOf(after.molecule).filter(bond => !bond.startsWith(`${added[0]!.id} `)), step).toEqual(bondsOf(now.molecule));
   sound(after, step);
-  return { ...after, ringSize: result.ringSize };
+  return { ...after, ringSize: result.ringSize, resting: result.resting, settleOn: result.settleOn };
 }
 
 /** Each chain's zinc on its middle nitrogen with the drops before the last two shared, once, by the tests after it. */
@@ -127,6 +128,20 @@ describe("donors dropped on a zinc up to six partners", () => {
   it("pentaethylenehexamine: the fifth and the sixth, either order", async () => {
     expect(await last(hexamine, [4, 5])).toBe(6);
     expect(await last(hexamine, [5, 4])).toBe(6);
+  }, LIMIT);
+
+  // The sixth partner, given a time limit no clock reaches: each start runs until the engine stops it ("Rejected UFF step because it
+  // would change which ligands lie opposite each other"), which a fast computer meets at the normal limit too. The shape a start last
+  // showed is what is kept, not at rest, and the page settles on from it. The fifth partner goes in at the normal limit, as in the
+  // tests around it: at 20 s it comes out another shape, from which this Mac's sixth partner comes to rest.
+  it("pentaethylenehexamine: the last nitrogen, then the fifth, the sixth given a time limit no clock reaches", async () => {
+    const start = await hexamine();
+    const zinc = zincOf(start.molecule);
+    const fifth = await dropped(start, nitrogens(start.molecule)[5]!);
+    const sixth = await dropped(fifth, nitrogens(fifth.molecule)[4]!, { timeLimitMs: 20_000 });
+    expect(partnersOf(sixth.molecule, zinc)).toHaveLength(6);
+    expect(sixth.resting).toBe(false);
+    expect(sixth.settleOn).toBe(true);
   }, LIMIT);
 
   it("pentaethylenehexamine: the zinc dragged onto the fifth and the sixth", async () => {

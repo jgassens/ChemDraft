@@ -157,11 +157,11 @@ export interface Settled {
 /**
  * Opens an engine session on `shape` and checks it took the shape as given, digit for digit, with a finite energy;
  * on timeout only, keep the last accepted frame for further settling. Always close the session. `frame` sees each
- * settled frame, for a caller that may keep an earlier one.
+ * settled frame with the engine's energy of it, for a caller that may keep an earlier one.
  */
 export async function engineShape(
   tools: EditTools, molecule: EngineMolecule, shape: Float64Array, time: Budget, settle: boolean, accepted?: () => void,
-  frame?: (shape: Float64Array) => void, piece = 0
+  frame?: (shape: Float64Array, energy: number) => void, piece = 0
 ): Promise<Settled> {
   const pieces = graphPieces(molecule.graph);
   // The ordinary path is byte-for-byte the old one: one session on the one whole molecule.
@@ -187,14 +187,14 @@ export async function engineShape(
     order.forEach((old, i) => out.set(at(current, i), 3 * old));
     return out;
   };
-  const settled = await engineSession(tools, one, opening, time, settle, accepted, current => frame?.(combine(current)));
+  const settled = await engineSession(tools, one, opening, time, settle, accepted, (current, energy) => frame?.(combine(current), energy));
   const combined = combine(settled.shape);
   return { ...settled, shape: pieceApart(molecule.graph, combined, selected) };
 }
 
 async function engineSession(
   tools: EditTools, molecule: EngineMolecule, shape: Float64Array, time: Budget, settle: boolean, accepted?: () => void,
-  frame?: (shape: Float64Array) => void
+  frame?: (shape: Float64Array, energy: number) => void
 ): Promise<Settled> {
   checkTime(time);
   const started = performance.now();
@@ -237,7 +237,7 @@ async function engineSession(
       }
       // The engine leaves out an energy that is out of range: such a shape is never kept.
       if (step.coords || result.energy !== undefined) energy = result.energy ?? NaN;
-      if (step.coords && Number.isFinite(energy)) frame?.(current);
+      if (step.coords && Number.isFinite(energy)) frame?.(current, energy);
       if (result.settled) {
         if (!Number.isFinite(energy)) throw new Error("UFF's energy of the settled shape is not finite");
         if (NOT_SETTLED.includes(result.stopReason!)) throw new NotSettled(result.stopReason!, result.warning);

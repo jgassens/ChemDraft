@@ -615,7 +615,7 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
   }
 
   type Choice = { shape: Float64Array; energy: number; resting: boolean };
-  let best: Choice | undefined, fallback: Choice | undefined, strained: Choice | undefined;
+  let best: Choice | undefined, fallback: Choice | undefined, strained: Choice | undefined, stopped: Choice | undefined;
   let sound = 0;
   let lastProblem = "";
   let tried = 0;
@@ -643,9 +643,9 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
     const share = tried === 0 ? left / 4 : left / (starts.length - tried);
     const limit = budget(Math.max(MIN_START_MS, Math.min(share, left - FINAL_CHECK_MS)), input.signal);
     tried += 1;
-    let last: Float64Array | undefined;
+    let last: Float64Array | undefined, lastEnergy = NaN;
     try {
-      const settled = await engineShape(tools, after, withoutPair(start), limit, true, undefined, metal ? frame => { last = frame; } : undefined, a);
+      const settled = await engineShape(tools, after, withoutPair(start), limit, true, undefined, metal ? (frame, energy) => { last = frame; lastEnergy = energy; } : undefined, a);
       const wrong = chemistryOf(settled.shape);
       if (wrong) { lastProblem = wrong; continue; }
       const choice = { shape: settled.shape, energy: settled.energy, resting: settled.resting && settled.stopReason !== "iteration-limit" };
@@ -663,10 +663,14 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
       // The engine stopped short of the zinc's settled shape where the arrangement it holds from the start ends: the
       // last right shape is a start of its own, whose arrangement it reads anew.
       const times = (goneOn.get(start) ?? 0) + 1;
-      if (last && times <= MAX_GOES_ON && !time.canceled && !chemistryOf(last) && !soundnessOf(last)) {
-        const next = asBefore(last);
-        goneOn.set(next, times);
-        starts.splice(k + 1, 0, next);
+      if (last && !time.canceled && !chemistryOf(last) && !soundnessOf(last)) {
+        // Kept, if no start settles or runs out of time: the shape the engine stopped at, not at rest, with its own energy.
+        if (Number.isFinite(lastEnergy) && (!stopped || lastEnergy < stopped.energy)) stopped = { shape: last, energy: lastEnergy, resting: false };
+        if (times <= MAX_GOES_ON) {
+          const next = asBefore(last);
+          goneOn.set(next, times);
+          starts.splice(k + 1, 0, next);
+        }
       }
     } finally {
       limit.end();
@@ -697,7 +701,7 @@ async function closeOnce(input: CloseRingInput, a: number, b: number, time: Budg
       declared, gone: given, settleOn: chosen.note !== "unsettled" && !chosen.resting && piecesOf(final).length === 1, ...(note ? { note } : {})
     };
   };
-  const kept: (Choice & { note?: DropNote["shape"] }) | undefined = best ?? fallback ?? (metal ? undefined : strained && { ...strained, note: "strained" as const });
+  const kept: (Choice & { note?: DropNote["shape"] }) | undefined = best ?? fallback ?? stopped ?? (metal ? undefined : strained && { ...strained, note: "strained" as const });
   if (!kept && metal) return refused(`no sound shape came out for the zinc with this partner${because}`);
   if (kept) {
     const done = await finish(kept, drawn0);

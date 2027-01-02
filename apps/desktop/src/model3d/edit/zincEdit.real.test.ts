@@ -11,7 +11,7 @@ import { drawingStereo } from "./drawingStereo";
 import * as engine from "./editEngine";
 import { engineMolecule, whole, type EditShape, type EditTools, type EngineMolecule } from "./editEngine";
 import { realTools } from "./editTestKit";
-import { add, at, soundShape, sub, unit, type Vec3 } from "./geometry";
+import { add, at, bondThroughRing, dist, soundShape, sub, unit, type Vec3 } from "./geometry";
 import { growCarbon } from "./growCarbon";
 import { moveAtom } from "./moveAtom";
 import { nextBondOrder, setBondOrder } from "./setBondOrder";
@@ -202,7 +202,7 @@ describe("a shape that breaks the zinc", () => {
       return out;
     };
     vi.spyOn(engine, "engineShape").mockImplementation(async (given, molecule, shape, time, settles, accepted, frame) => {
-      const settled = await settle(given, molecule, shape, time, settles, accepted, each => frame?.(swapped(molecule, each)));
+      const settled = await settle(given, molecule, shape, time, settles, accepted, (each, energy) => frame?.(swapped(molecule, each), energy));
       return { ...settled, shape: swapped(molecule, settled.shape) };
     });
   }
@@ -255,6 +255,13 @@ describe("a shape that breaks the zinc", () => {
     // `soundShape` (it reports the first fault only). That is the start of a result no shape backs, settled by the next edit.
     expect(soundShape({ ...graph, bonds: graph.bonds.filter(bond => !isNew(bond)) }, whole(unsettled.shape)) ?? "")
       .toMatch(/^(H\d+ and H\d+ would lie on top of each other)?$/);
+    // The check above lets any pair of hydrogens be at any distance, and the new bond go anywhere: no two are nearer than 1.0 Å, and
+    // the new bond runs through no ring.
+    const full = whole(unsettled.shape);
+    const hydrogens = graph.elements.flatMap((element, i) => element === "H" ? [i] : []);
+    const nearest = Math.min(...hydrogens.flatMap((h, k) => hydrogens.slice(k + 1).map(other => dist(full, h, other))));
+    expect(nearest).toBeGreaterThanOrEqual(1.0);
+    expect(bondThroughRing(graph, full)).toBeUndefined();
   });
 
   it("is never stored by an order whose start has it too", LIMIT, async () => {

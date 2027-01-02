@@ -50,11 +50,12 @@ describe("movePiece", () => {
 });
 
 describe("movedPieceMarks", () => {
-  const lonePair = (molecule: MoleculeObject, atom: number, id: string, explicit = true): ElectronMarkObject => {
+  /** `anchored`: names its atom but carries no `atomAssociation`, so that a move has to make it explicit. */
+  const lonePair = (molecule: MoleculeObject, atom: number, id: string, kind: "explicit" | "anchored" | "loose" = "explicit"): ElectronMarkObject => {
     const spot = molecule.atoms[atom]!;
     return { id, type: "electron-mark", markKind: "lone-pair", x: spot.x + 6, y: spot.y - 14, width: 8, height: 4, rotation: 10, style: {},
-      anchor: explicit ? { kind: "atom", objectId: molecule.id, atomId: spot.id } : { kind: "point", point: { x: spot.x + 10, y: spot.y - 12 } },
-      ...(explicit ? { atomAssociation: "explicit" } : {}) } as ElectronMarkObject;
+      anchor: kind !== "loose" ? { kind: "atom", objectId: molecule.id, atomId: spot.id } : { kind: "point", point: { x: spot.x + 10, y: spot.y - 12 } },
+      ...(kind === "explicit" ? { atomAssociation: "explicit" } : {}) } as ElectronMarkObject;
   };
 
   it("carries the moved piece's marks with their atoms, turned as the piece turned, and leaves the others", () => {
@@ -64,9 +65,9 @@ describe("movedPieceMarks", () => {
     const middle = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
     const turned = (atom: { x: number; y: number }) => ({ x: middle.x - (atom.y - middle.y), y: middle.y + 40 + (atom.x - middle.x) });
     const after = { ...before, atoms: before.atoms.map((atom, i) => i < 2 ? { ...atom, ...turned(atom) } : atom) };
-    const marks = [lonePair(before, 0, "moving"), lonePair(before, 1, "found"), lonePair(before, 2, "staying"),
+    const marks = [lonePair(before, 0, "moving"), lonePair(before, 1, "found", "anchored"), lonePair(before, 2, "staying"),
       // Lies by the moved second atom but names none: by the rule for signs it belongs to no atom and stays where it is.
-      lonePair(before, 1, "loose", false)];
+      lonePair(before, 1, "loose", "loose")];
     const page = { ...createPhase4Document().pages[0]!, objects: [before, ...marks] as DocumentObject[] };
     const patches = movedPieceMarks(page, before, after, [p.id, q.id]);
     expect(patches.map(patch => patch.op === "updateObject" ? patch.objectId : patch.op)).toEqual(["moving", "found"]);
@@ -82,6 +83,7 @@ describe("movedPieceMarks", () => {
     const owners = committedElectronMarkAssignments(document.pages[0]!).anchorByMarkId;
     expect(owners.get("moving")).toEqual({ objectId: before.id, atomId: p.id });
     expect(owners.get("found")).toEqual({ objectId: before.id, atomId: q.id });
+    expect(marks[1]!.atomAssociation).toBeUndefined();
     expect(mark("found").atomAssociation).toBe("explicit");
     expect(mark("staying")).toEqual(marks[2]);
     expect(mark("loose")).toEqual(marks[3]);
