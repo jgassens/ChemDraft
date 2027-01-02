@@ -40,18 +40,20 @@ function fakeLive(lights: (at: { x: number; y: number } | undefined) => Target, 
   return { live, commands, hovers };
 }
 
-function setup(tool: EditToolKind, live: LiveModel3d, options: { hydrogens?: boolean; group?: boolean; selects?: boolean } = {}) {
+function setup(first: EditToolKind | "none", live: LiveModel3d, options: { hydrogens?: boolean; group?: boolean; selects?: boolean; selected?: boolean; mark?: { edited?: string } } = {}) {
+  let tool = first;
   const empty = createEmptyDocument({ now: "2026-12-25T08:00:00.000Z", pageId: "p" });
   const grouped = { id: "g", type: "group", childObjectIds: [B] } as unknown as DocumentObject;
   let document: ChemDraftDocument = {
     ...empty, pages: [{ ...empty.pages[0]!, objects: [model(options.hydrogens), ...options.group ? [grouped] : []] }],
-    selection: { pageId: "p", objectIds: [] }
+    selection: { pageId: "p", objectIds: options.selected ? [B] : [] }
   };
   const statuses: string[] = [];
   const owners: LiveModel3dOptions["owner"][] = [];
-  const controller = new Workshop3dController(factory => { owners.push(factory.owner); return live; });
+  const controller = new Workshop3dController(factory => { owners.push(factory.owner); return live; }, options.mark);
   const sync = () => controller.sync({
-    document, page: document.pages[0]!, selectToolActive: tool === "keys", editTool: tool, ...(tool === "keys" ? {} : { editToolActive: true }),
+    document, page: document.pages[0]!, selectToolActive: tool === "keys", ...(tool === "none" ? {} : { editTool: tool }),
+    ...(tool === "keys" || tool === "none" ? {} : { editToolActive: true }),
     paper, pxPerUnit: 2, setStatus: message => { statuses.push(message); }, cancelSpin3d: () => undefined,
     commit: update => { document = update(document); sync(); return true; },
     selectTool: () => true, modalDialogOpen: () => false,
@@ -64,7 +66,7 @@ function setup(tool: EditToolKind, live: LiveModel3d, options: { hydrogens?: boo
   };
   sync();
   const group = window.document.createElementNS("http://www.w3.org/2000/svg", "g");
-  return { controller, statuses, sync, change, group, owners, molecule: () => document.pages[0]!.objects[0] as MoleculeObject,
+  return { controller, statuses, sync, change, group, owners, useTool: (next: EditToolKind | "none") => { tool = next; sync(); }, molecule: () => document.pages[0]!.objects[0] as MoleculeObject,
     select: () => { document = { ...document, selection: { pageId: "p", objectIds: [B] } }; sync(); },
     selectNothing: () => { document = { ...document, selection: { pageId: "p", objectIds: [] } }; sync(); } };
 }
@@ -123,6 +125,51 @@ describe("the part of a model that is not selected under the point the page give
     select();
     controller.attach(B, group);
     expect(controller.keepsWhole()).toBe(false);
+  });
+
+  describe("a Delete never takes the whole molecule by surprise", () => {
+    const editing = (over: Record<string, unknown> = {}) => {
+      const fake = fakeLive(() => undefined);
+      Object.assign(fake.live, { editing: () => true, finishEdits: () => true, ...over });
+      return fake.live;
+    };
+
+    it("counts an edit that finishes for another tool as an edit that runs", () => {
+      const { controller, select, group, useTool } = setup("bond", editing());
+      select();
+      controller.attach(B, group);
+      expect(controller.keepsWhole()).toBe(true);
+      // A tool that edits no model is chosen: the editor finishes its edit first, and the model is still the edit's.
+      useTool("none");
+      expect(controller.models()).toEqual([]);
+      expect(controller.keepsWhole()).toBe(true);
+    });
+
+    it("is selected anew by a click of the Select tool only, not by the Bond tool's unmoved press on the box", () => {
+      const viaSelect = { edited: B };
+      const a = setup("keys", fakeLive(() => undefined).live, { selected: true, mark: viaSelect });
+      a.controller.attach(B, a.group);
+      expect(a.controller.keepsWhole()).toBe(true);
+      a.owners[0]!.clicked!();
+      expect(viaSelect.edited).toBeUndefined();
+      expect(a.controller.keepsWhole()).toBe(false);
+      const viaBond = { edited: B };
+      const b = setup("bond", fakeLive(() => undefined).live, { selected: true, mark: viaBond });
+      b.controller.attach(B, b.group);
+      b.owners[0]!.clicked!();
+      expect(viaBond.edited).toBe(B);
+      expect(b.controller.keepsWhole()).toBe(true);
+    });
+
+    it("keeps the mark of an edited model for the tab across a controller made anew for it, as the selection is kept", () => {
+      const mark = { edited: B };
+      // Another tab was shown and this one returns: its controller is made anew, with the mark the window kept for the tab.
+      const { controller } = setup("bond", fakeLive(() => undefined).live, { selected: true, mark });
+      expect(controller.keepsWhole()).toBe(true);
+      // A selection made anew afterwards still ends it.
+      controller.selectedAnew();
+      expect(controller.keepsWhole()).toBe(false);
+    });
   });
 
   it("is not lit while a button is down, a label is typed or a dialog is open, nor for a model in a group", () => {

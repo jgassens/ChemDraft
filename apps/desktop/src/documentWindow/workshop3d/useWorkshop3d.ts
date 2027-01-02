@@ -258,7 +258,7 @@ export class Workshop3dController {
   private selectedId?: string;
   private selectedObject?: MoleculeObject;
   /** The molecule whose live model was edited since it was selected: a Delete with nothing of it lit never takes it whole (`keepsWhole`). */
-  private edited?: string;
+  private readonly mark: { edited?: string };
   private panelStatus?: { text: string; molecule: MoleculeObject; show: Model3dShow; selectToolActive: boolean };
   private kept?: KeptPress;
   private handing = false;
@@ -279,7 +279,10 @@ export class Workshop3dController {
   private target?: { x: number; y: number; radius: number };
   private panelCache?: { revision: number; state: Workshop3dPanelState };
 
-  constructor(private readonly createLive: Workshop3dLiveFactory = options => new LiveModel3d(options)) {}
+  /** `mark`: the edited-since-selected mark, kept by the hook for the tab, so that the controller made anew for it on a return finds it. */
+  constructor(private readonly createLive: Workshop3dLiveFactory = options => new LiveModel3d(options), mark: { edited?: string } = {}) {
+    this.mark = mark;
+  }
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -331,7 +334,8 @@ export class Workshop3dController {
       (selected !== undefined && holdsStoredModel3d(selected) || this.selectedObject !== undefined && holdsStoredModel3d(this.selectedObject));
     if (selectedChanged) this.panelStatus = undefined;
     // A selection made anew (another object and back, a click on the model after blank paper, Select All) ends it; Undo and Redo don't.
-    if (selectedChanged || previous && next.document.selection !== previous.document.selection && next.document.pages === previous.document.pages) this.edited = undefined;
+    // The first sync of a controller made anew for a tab (no previous) is no new selection: the mark it was given stays.
+    if (previous && (selectedChanged || next.document.selection !== previous.document.selection && next.document.pages === previous.document.pages)) this.mark.edited = undefined;
     this.selectedObject = selected;
     this.selectedId = selected?.id;
     if (selectedChanged && selected) this.ended = this.paused = false;
@@ -872,7 +876,7 @@ export class Workshop3dController {
   }
 
   /** The molecule was selected anew (Select All, even where that changed nothing): a Delete may take it whole again. */
-  readonly selectedAnew = (): void => { this.edited = undefined; };
+  readonly selectedAnew = (): void => { this.mark.edited = undefined; };
 
   /**
    * The 3D editing try-out: the live model of the selected molecule was edited since that was selected (an edit still running
@@ -880,10 +884,11 @@ export class Workshop3dController {
    */
   keepsWhole(): boolean {
     const entry = this.entries.get(this.selectedId ?? "");
-    if (entry?.live !== undefined && !entry.leaving && entry.live.editing()) return true;
+    // An edit finishing for another tool (`leaving`) still runs.
+    if (entry?.live !== undefined && entry.live.editing()) return true;
     // Live or not: with a tool that edits no model there is no live model, and the molecule is no less edited.
     const molecule = this.selectedObject;
-    return molecule !== undefined && this.edited === molecule.id && shownStoredModel3d(molecule) !== undefined;
+    return molecule !== undefined && this.mark.edited === molecule.id && shownStoredModel3d(molecule) !== undefined;
   }
 
   /**
@@ -970,9 +975,9 @@ export class Workshop3dController {
           this.used(entry);
           this.bump();
         },
-        // The Select arrow's click on the model (no pull, turn or drag, and no other tool's click) selects it anew: a Delete with
+        // The Select tool's click on the model (no pull, turn or drag; a click with the Bond or a label tool is an edit's) selects it anew: a Delete with
         // nothing lit may take it whole again, until an edit ends that.
-        clicked: () => { if (entry.id === this.selectedId) this.selectedAnew(); }
+        clicked: () => { if (entry.id === this.selectedId && this.syncState?.selectToolActive === true) this.selectedAnew(); }
       },
       surface: {
         draw: picture => {
@@ -1024,7 +1029,7 @@ export class Workshop3dController {
       // A throw (the edit's final check) is the editor's to put in words.
       commit: (update, label, edited, check) => {
         const done = this.syncState?.commitEdit?.(update, label, edited, check) === true;
-        if (done) this.edited = host.molecule().id;
+        if (done) this.mark.edited = host.molecule().id;
         return done;
       },
       putOff: () => this.deferred.some(held => held.id === host.molecule().id)
@@ -1799,7 +1804,13 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
 } {
   const latest = useRef(options);
   latest.current = options;
-  const controller = useMemo(() => new Workshop3dController(latest.current.createLive), [options.tabId]);
+  // The edited-since-selected mark is the tab's, kept across the controller made anew for it (the selection is the tab's too).
+  const marks = useRef(new Map<string, { edited?: string }>());
+  const controller = useMemo(() => {
+    const mark = marks.current.get(options.tabId) ?? {};
+    marks.current.set(options.tabId, mark);
+    return new Workshop3dController(latest.current.createLive, mark);
+  }, [options.tabId]);
   const standInKey = useSyncExternalStore(controller.subscribe, controller.standInKey, controller.standInKey);
   const hiddenDrawingKey = useSyncExternalStore(controller.subscribe, controller.hiddenDrawingKey, controller.hiddenDrawingKey);
   const unsettledKey = useSyncExternalStore(controller.subscribe, controller.unsettledKey, controller.unsettledKey);
