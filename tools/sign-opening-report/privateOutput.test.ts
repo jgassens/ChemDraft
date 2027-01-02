@@ -90,6 +90,7 @@ describe("replaceOutput puts a result in place in one step", () => {
 describe("privateOutput", () => {
   it("does not chmod on Windows, where modes mean nothing, and tightens elsewhere", async () => {
     for (const platform of ["win32", "linux"] as const) {
+      if (process.platform === "win32" && platform === "linux") continue;
       const out = await fresh(`tighten-${platform}`);
       await mkdir(join(out, "private"), { mode: 0o700 });
       const file = join(out, "private", "signs.jsonl");
