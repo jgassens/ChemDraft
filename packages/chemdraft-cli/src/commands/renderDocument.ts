@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, extname } from "node:path";
 import { exportDocumentToCdxml } from "@chemdraft/cdx-compat";
 import { isEngineDocument, NativeDocumentBaselineAppVersion, parseDocument, UnknownBondOrderError, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
-import { assertMolfileHasKnownBondOrders, committedElectronMarkAssignments, exportPageGrownToContent, nativeAtomValidationState,
+import { assertMolfileHasKnownBondOrders, committedElectronMarkAssignments, nativeDocumentSignExportWarnings, exportPageGrownToContent, nativeAtomValidationState,
   nativeBondOrderResolution, nativeMoleculeExportWarnings, writtenBeforeTiltWarnings } from "@chemdraft/document-workflow-core";
 import { ensureSvgFontsLoaded, exportDocumentToSvg, type ExportWarning } from "@chemdraft/export-engine";
 import { DocumentStyleScale } from "@chemdraft/layout-engine";
@@ -196,6 +196,8 @@ export async function runRenderDocumentCommand(
       installNodeRendering();
       const warnings: ExportWarning[] = opened.warnings.map((warning) => ({ ...warning,
         objectId: warning.sourceObjectId, severity: "warning" }));
+      // A sign that belongs to no atom, or an accepted uncovered share: the export uses the saved charges (shared rule).
+      warnings.push(...nativeDocumentSignExportWarnings(document));
       if (figure.style === "document") document = await documentWithPhysicalStyle(document, warnings);
       const molecules = await renderDocumentMoleculeResults(document, warnings);
       const files: string[] = [];

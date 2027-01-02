@@ -158,9 +158,10 @@ describe("render-document crops to what a stored model draws", () => {
     // A mark the commit gives no atom goes where its link does.
     const expected = marks.filter(({ id, anchor }) =>
       (owners.get(id)?.objectId ?? (anchor.kind === "atom" ? anchor.objectId : undefined)) === "caffeine").map(mark => mark.id);
-    // Some are linked to the hidden molecule and belong to the shown one.
+    // Was: some linked to the hidden molecule belonged to the shown one by distance. 1.2.7 owns nothing by distance,
+    // so none does: each goes where its link does.
     expect(marks.filter(({ id, anchor }) => anchor.kind === "atom" && anchor.objectId === "caffeine" &&
-      owners.get(id)?.objectId === "other").length).toBeGreaterThan(0);
+      owners.get(id)?.objectId === "other")).toEqual([]);
     expect(expected.length).toBeGreaterThan(50);
     expect(expected.length).toBeLessThan(marks.length - 50);
     expect([...storedModel3dOnPage(page)!.hiddenMarkIds]).toEqual(expected);

@@ -163,8 +163,9 @@ describe("a delete on one page never changes another page", () => {
     expect(marksOn(after, 1).map(object => object.id)).toStrictEqual(["plus"]);
     expect(keptReusedIdMarkRefusal("delete", before, after)).toBe(PLUS_REFUSAL("delete"));
     expect(keptReusedIdMarkRefusal("erase", before, after)).toBe(PLUS_REFUSAL("erase"));
-    // What committing it would have done: O's charge changed by a mark the delete never touched.
-    expect(moleculeOn(normalizeCommittedDocument(after), 1, "OM")!.atoms[0]!.formalCharge).not.toBe(-1);
+    // Was: committing it gave the + to O by distance (O to +1). 1.2.7 sign rule: the kept + charges no atom it does not
+    // own, so O only loses the deleted −'s -1 (to 0); the refusal still stands for the reused id.
+    expect(moleculeOn(normalizeCommittedDocument(after, { before }), 1, "OM")!.atoms[0]!.formalCharge).toBe(0);
     // The refusal is about the + alone: the same delete with a unique id on B's + is not refused.
     const unique = selectDocumentObjects(normalizeCommittedDocument({ ...first, pages: [first.pages[0]!, { ...page([nOf("B"),
       mark("plusB", { x: 212, y: 190 }, { anchor: { kind: "atom", objectId: "B", atomId: "n" } }), oMinus, minus]).pages[0]!, id: "page-2" }] }),

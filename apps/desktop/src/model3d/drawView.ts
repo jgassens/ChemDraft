@@ -379,7 +379,7 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   // marks carried, cleared of new bonds, normalized, then the guard's own OpenChemLib read-back of every molecule.
   const before = committedNormalForm(document);
   const after = normalizeCommittedDocument(clearElectronMarksOfNewBondsForCommit(document,
-    carryElectronMarksWithMovedAtoms(document, next, PRESERVE_CHEMISTRY), PRESERVE_CHEMISTRY));
+    carryElectronMarksWithMovedAtoms(document, next, PRESERVE_CHEMISTRY), PRESERVE_CHEMISTRY), { before: document });
   const guarded = policyChemistryRefusals(PRESERVE_CHEMISTRY, {
     before: document, next, after, normalize: committedNormalForm, markAtoms: committedElectronMarkAtoms, stereoEngine: input.ocl
   }, `apply "${DRAW_MODEL3D_VIEW_LABEL}"`);

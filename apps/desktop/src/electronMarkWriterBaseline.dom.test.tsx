@@ -265,7 +265,9 @@ describe.each(["macos", "windows"] as const)("electron mark writer baselines (%s
     let error: unknown;
     await act(async () => { error = await rejectionOf(invoke()); });
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe('Plugin write refused: molecule "eth" was changed at atom "e0" (formal charge, mark charge), but was not selected when the command started.');
+    // 1.2.7: the sodium's explicit + no longer passes to eth by distance (eth stays neutral); the write is still refused,
+    // now because the unselected + would lose its atom link.
+    expect((error as Error).message).toBe('Plugin write refused: electron-mark "plus" was changed (anchor, atomAssociation), but was not selected when the command started.');
     expect(port.read("initial")).toBe(before);
     expect(canUndo()).toBe("false");
   });
@@ -336,7 +338,8 @@ describe.each(["macos", "windows"] as const)("electron mark writer baselines (%s
     const callError = await rejectionOf(call("style_objects", { objectIds: ["na"], style: {} }));
     expect(callError).toBe(writeError);
     expect(writeError).toBeInstanceOf(Error);
-    expect((writeError as Error).message).toBe("refused: desktop normalization would change or remove unselected molecule eth; choose another position.");
+    // 1.2.7: still refused, now for the unselected + that would lose its atom link (eth no longer takes it by distance).
+    expect((writeError as Error).message).toBe("refused: desktop normalization would change or remove unselected electron-mark plus; choose another position.");
     expect(push).not.toHaveBeenCalled();
     expect(amend).not.toHaveBeenCalled();
     expect(port.read("initial")).toBe(before);

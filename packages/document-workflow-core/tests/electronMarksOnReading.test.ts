@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, DocumentObject, ElectronMarkObject, MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
 import { atomLabelRunClipShapes, electronMarkDrawnInk, planMoleculeAtomLabels, transformPointForObject } from "@chemdraft/layout-engine";
-import { committedElectronMarkAssignments, readNativeDocumentContents, refreshNativeSingleBondGraph, withElectronMarksOffMovedHydrogens } from "../src/index";
+import { applySignOpeningDecisions, committedElectronMarkAssignments, readNativeDocumentContents, refreshNativeSingleBondGraph, withElectronMarksOffMovedHydrogens } from "../src/index";
 import { documentOf, OLD_NH_MOLECULES, oldNhDrawing, oldNhObjects } from "../test/oldNhSigns";
 
 const slide = vi.hoisted(() => ({ fails: false, failed: 0 }));
@@ -39,16 +39,23 @@ function onLabel(molecule: MoleculeObject, atomId: string, mark: ElectronMarkObj
 /** The old pyrrole whose H now stands below its N, where its + is. */
 const oldPyrrole = (id = "old", at: readonly [number, number] = [0, 0]) => oldNhObjects("pyrrole", 60, id, at);
 
-/** `document` as read, where the signs in `slid` moved and no other object is even a new one. */
+/**
+ * `document` as read, where the signs in `slid` moved and no other object changed. Since 1.2.7 reading first records each
+ * sign's owner (`applySignOpeningDecisions`), so every object is compared with the document as the opening rule leaves it:
+ * an object the rule did not touch is the very same object, and one it recorded is equal to its recorded form.
+ */
 function readMovingOnly(document: ChemDraftDocument, ...slid: ElectronMarkObject[]): ChemDraftDocument {
-  const after = read(document);
+  const after = read(document), decided = applySignOpeningDecisions(document).document;
   for (const object of document.pages[0]!.objects) {
-    if (!slid.some(mark => mark.id === object.id)) expect(objectOf(after, object), object.id).toBe(object);
+    if (slid.some(mark => mark.id === object.id)) continue;
+    const recorded = objectOf(decided, object);
+    if (recorded === object) expect(objectOf(after, object), object.id).toBe(object);
+    else expect(objectOf(after, object), object.id).toEqual(recorded);
   }
   for (const mark of slid) {
     const { x, y, rotation } = objectOf(after, mark);
     expect(Math.hypot(x - mark.x, y - mark.y), mark.id).toBeGreaterThan(1);
-    expect(objectOf(after, mark)).toEqual({ ...mark, x, y, rotation });
+    expect(objectOf(after, mark)).toEqual({ ...objectOf(decided, mark), x, y, rotation });
   }
   return after;
 }
@@ -173,15 +180,25 @@ describe("every other sign stays where it is", () => {
     const loose: ElectronMarkObject = { ...linked, anchor: { kind: "point", point: center } };
     const owner = (document: ChemDraftDocument) => committedElectronMarkAssignments(document.pages[0]!).anchorByMarkId.get(sign.id);
     const slid = objectOf(readMovingOnly(documentOf(molecule, linked), linked), linked);
-    expect(owner(documentOf(molecule, loose))).toEqual({ objectId: "m", atomId: "a3" });
-    expect(owner(documentOf(molecule, { ...loose, x: slid.x, y: slid.y }))).not.toEqual({ objectId: "m", atomId: "a3" });
+    // Since 1.2.7 a sign with no stored link counts toward no atom wherever it stands (no owner by distance), so the slide
+    // never moves it; the sliding linked sign beside it shows the step ran.
+    expect(slid).not.toEqual(linked);
+    expect(owner(documentOf(molecule, loose))).toBeUndefined();
+    expect(owner(documentOf(molecule, { ...loose, x: slid.x, y: slid.y }))).toBeUndefined();
+    const unopened = documentOf(molecule, loose, ...oldPyrrole("next", [200, 200]));
+    expect(objectOf(withElectronMarksOffMovedHydrogens(unopened), loose)).toBe(loose);
+    // Read as the app reads it, opening gives the loose sign its N once (it is the only atom in reach), and then it slides.
     const [next, nextSign] = oldPyrrole("next", [200, 200]);
-    readMovingOnly(documentOf(molecule, loose, next, nextSign), nextSign);
+    const opened = readMovingOnly(documentOf(molecule, loose, next, nextSign), loose, nextSign);
+    expect(owner(opened)).toEqual({ objectId: "m", atomId: "a3" });
   });
 
   it("a sign outside `only`, the objects of a paste", () => {
-    const [molecule, sign] = oldPyrrole(), [pasted, pastedSign] = oldPyrrole("pasted", [200, 0]);
-    const document = documentOf(molecule, sign, pasted, pastedSign);
+    // Both as opening records them (1.2.7), so each has an owner and would slide.
+    const document = applySignOpeningDecisions(documentOf(...oldPyrrole(), ...oldPyrrole("pasted", [200, 0]))).document;
+    const [molecule, sign, pasted, pastedSign] = document.pages[0]!.objects as [MoleculeObject, ElectronMarkObject, MoleculeObject, ElectronMarkObject];
+    expect([molecule.id, pasted.id]).toEqual(["old", "pasted"]);
+    expect(withElectronMarksOffMovedHydrogens(document, new Set([sign.id]))).not.toBe(document);
     const after = withElectronMarksOffMovedHydrogens(document, new Set(["pasted", pastedSign.id]));
     expect(objectOf(after, sign)).toBe(sign);
     expect(objectOf(after, pastedSign)).not.toEqual(pastedSign);
@@ -201,7 +218,10 @@ describe("what the step costs and risks", () => {
   });
 
   it("a slide that throws leaves the document as it was, with no error", () => {
-    const document = oldNhDrawing("pyrrole", 60);
+    // The drawing as opening leaves it (1.2.7), so reading changes it only by the slide.
+    const document = applySignOpeningDecisions(oldNhDrawing("pyrrole", 60)).document;
+    expect(read(document)).not.toBe(document);
+    slide.failed = 0;
     slide.fails = true;
     expect(read(document)).toBe(document);
     expect(slide.failed).toBe(1);

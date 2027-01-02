@@ -1,5 +1,5 @@
-import { applyPatch, moleculeToMolfileV3000, type MoleculeObject, type ViewMatrix } from "@chemdraft/chem-core";
-import { expandNativeMoleculeLabelGroups } from "@chemdraft/document-workflow-core";
+import { applyPatch, applyPatches, moleculeToMolfileV3000, type MoleculeObject, type ViewMatrix } from "@chemdraft/chem-core";
+import { applySignOpeningDecisions, expandNativeMoleculeLabelGroups } from "@chemdraft/document-workflow-core";
 import { depictSmiles2D, perceiveDoubleBondStereoFromMolfile, perceiveStereoCentersFromMolfile } from "@chemdraft/ocl-adapter";
 import { ensureRdkit, rdkitConformerGenerator, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
@@ -147,13 +147,18 @@ describe("Spin 3D stereo read-back", () => {
   it("carries a legacy +1 on nitrogen through a 180° flatten and checks normalized history", async () => {
     const { document, molecule } = await drawing(String.raw`NCCC/C=C\CCCl`);
     const nitrogen = molecule.atoms.find(atom => atom.element === "N")!;
-    const source = normalizeCommittedDocument(applyPatch(document, {
+    // An older file: N stores the +1 its legacy (unrecorded) atom-anchored sign gave it. Read as the app reads the file
+    // (1.2.7), opening records the sign explicit on N.
+    const saved = applyPatches(document, [{ op: "updateObject", objectId: molecule.id, changes: { atoms: molecule.atoms.map(atom =>
+      atom.id === nitrogen.id ? { ...atom, formalCharge: 1, markCharge: 1 } : atom) } }, {
       op: "addObject", pageId: document.pages[0].id, object: {
         id: "legacy-charge", type: "electron-mark", markKind: "charge", charge: 1,
         anchor: { kind: "atom", objectId: molecule.id, atomId: nitrogen.id },
         x: nitrogen.x - 4, y: nitrogen.y - 4, width: 8, height: 8, rotation: 0, style: {}
       }
-    }));
+    }]);
+    const source = normalizeCommittedDocument(applySignOpeningDecisions(saved).document);
+    expect(source.pages[0].objects.find(object => object.id === "legacy-charge")).toMatchObject({ atomAssociation: "explicit" });
     const charged = getSelectedMolecule(source)!;
     const stereoReference = new Spin3dStereoReference(await ensureRdkit(), charged);
     const coords3d = Float64Array.from(charged.atoms.flatMap(atom => [atom.x / 20, -atom.y / 20, 0]));
@@ -177,7 +182,10 @@ describe("Spin 3D stereo read-back", () => {
     const uncarried = normalizeCommittedDocument(applyPatch(modeled, {
       op: "updateObject", objectId: originalMark.id, changes: { ...originalMark, atomAssociation: undefined }
     }));
-    expect(() => assertSpin3dDocumentIdentity(source, uncarried, stereoReference)).toThrow(/formal charge/);
+    // Since 1.2.7 the uncarried sign takes no charge away by distance (N keeps its +1); the check still refuses it,
+    // naming the sign's lost atom association.
+    expect(getSelectedMolecule(uncarried)!.atoms.find(atom => atom.id === nitrogen.id)!.formalCharge).toBe(1);
+    expect(() => assertSpin3dDocumentIdentity(source, uncarried, stereoReference)).toThrow(/atom association of the charge mark/);
   });
 
   it.each([undefined, "explicit"] as const)("carries a %s lone pair with nitrogen through a 180° flatten", async atomAssociation => {
@@ -209,8 +217,9 @@ describe("Spin 3D stereo read-back", () => {
       op: "updateObject", objectId: "nitrogen-pair",
       changes: { x: nitrogen.x + 5, y: nitrogen.y - 11, atomAssociation }
     }));
-    expect(() => assertSpin3dDocumentIdentity(source, leftBehind, stereoReference))
-      .toThrow(atomAssociation ? /lone-pair mark .* would move away/ : /atom association of the lone-pair mark/);
+    // Since 1.2.7 a lone pair's atom anchor is its owner whatever its recorded association, so the unrecorded pair left
+    // behind is refused the same way as the explicit one.
+    expect(() => assertSpin3dDocumentIdentity(source, leftBehind, stereoReference)).toThrow(/lone-pair mark .* would move away/);
   });
 
   it("finds RDKit-verified wedges across the X-axis views of 1,4-cyclohexanediol", async () => {

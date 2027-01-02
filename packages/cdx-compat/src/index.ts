@@ -1932,7 +1932,8 @@ function exportedMarkAtom(
   mark: ElectronMarkObject, context: VisibleExportContext, allocator: IdAllocator,
   objects: ReadonlyMap<string, DocumentObject>
 ): { atom: MoleculeAtom; nodeId: string } | undefined {
-  if (mark.anchor.kind !== "atom") return undefined;
+  // An unresolved sign belongs to no atom (the 1.2.7 sign rule): it is never written linked to one.
+  if (mark.anchor.kind !== "atom" || mark.atomAssociation === "unresolved") return undefined;
   // An explicit link is written for its commit owner when the caller's owner confirms it. Every other
   // case (no map, no owner, a different atom) keeps the stored link: today the commit owner of an
   // explicit link to a live atom is that atom, so the bytes are the same either way.

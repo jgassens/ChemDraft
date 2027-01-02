@@ -1,5 +1,6 @@
 import type { AssistantRect } from "./AssistantToolContext";
 import { sameBracketIdentity, type ChemDraftDocument } from "@chemdraft/chem-core";
+import type { SignOpeningReportWarning } from "@chemdraft/document-workflow-core";
 import type { DocumentWriteBase } from "@chemdraft/plugin-host";
 
 /** Selection patches rebuild page arrays too; array identity alone is not a document edit. */
@@ -63,6 +64,9 @@ export interface AssistantHistoryPort {
   commitRequest?(tabId: string, after: ChemDraftDocument, label: string, amend: boolean,
     assertFinalDocument: (document: ChemDraftDocument) => void, base: DocumentWriteBase | undefined): void;
   select(tabId: string, objectIds: readonly string[], label: string): void;
+  /** Shows what the sign opening rule did for the signs a write brought in (a sign left unresolved, one drawn for a saved
+   *  share, a share kept without one) in the tab's warnings list. Called once the write has landed, never for a refused one. */
+  keepSignNotices?(tabId: string, warnings: readonly SignOpeningReportWarning[]): void;
   /** True while the user types an atom label in the document window: the request's end leaves the
    *  selection to the label editor instead of selecting what the request touched. */
   atomLabelEditOpen?(): boolean;
