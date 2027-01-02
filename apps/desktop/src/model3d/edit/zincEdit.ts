@@ -173,12 +173,15 @@ function overgiven(molecule: MoleculeObject): { id: string; reason: string }[] {
   return [...given].flatMap(([id, count]) => {
     const index = molecule.atoms.findIndex(atom => atom.id === id);
     const atom = molecule.atoms[index]!;
-    if (nativeElementFromAtomLabel(atom.element) === "C") return [{ id, reason: NO_LONE_PAIR }];
+    if (drawnElement(atom.element) === "C") return [{ id, reason: NO_LONE_PAIR }];
     const left = pairs(index) ?? count;
     const name = `${atom.element}${index + 1}`;
     return count <= left ? [] : [{ id, reason: left ? `${name} has only ${left} lone pair${left === 1 ? "" : "s"} to give` : `${name} has no lone pair to give` }];
   });
 }
+
+/** The element a drawn label names, said once for this file. */
+const drawnElement = (label: string) => nativeElementFromAtomLabel(label);
 
 /** How many dative bonds to zinc each donor gives, by its id. */
 const dativeGiven = (molecule: MoleculeObject): Map<string, number> => {
@@ -193,7 +196,7 @@ function lonePairsOf(molecule: MoleculeObject): (index: number) => number | unde
   const resolution = nativeBondOrderResolution(molecule.atoms, molecule.bonds);
   return index => {
     const atom = molecule.atoms[index]!;
-    const element = nativeElementFromAtomLabel(atom.element);
+    const element = drawnElement(atom.element);
     if (!element) return undefined;
     return lonePairs(element, atom.formalCharge, (resolution.bondOrderUsage.get(atom.id) ?? 0) + (counts[index] ?? 0) + (atom.markRadicals ?? 0));
   };
@@ -208,7 +211,7 @@ function lonePairsOf(molecule: MoleculeObject): (index: number) => number | unde
 export function holdsByDative(molecule: MoleculeObject, atomId: string): boolean {
   const index = molecule.atoms.findIndex(atom => atom.id === atomId);
   const atom = molecule.atoms[index];
-  const element = atom && nativeElementFromAtomLabel(atom.element);
+  const element = atom && drawnElement(atom.element);
   if (!atom || !element || element === "C" || isMetalSymbol(atom.element) || drawnHydrogenCounts(molecule)[index]) return false;
   return (dativeGiven(molecule).get(atomId) ?? 0) < (lonePairsOf(molecule)(index) ?? 0);
 }

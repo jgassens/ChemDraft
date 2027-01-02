@@ -19865,6 +19865,13 @@ export function MainWindow({
     };
   }, [updateNativeCanvasHover]);
 
+  // The one question a Bond tool drag asks of a point, the move and the release alike: is it on an atom of a 3D model that can be
+  // joined, and which? Only with the 3D editing try-out on (the ref is empty otherwise), and not for a tool with its own bond style.
+  const bondDragModelAtomAt = useCallback((drag: NativeBondDragState, point: ClientPoint) => {
+    const workshop = workshop3dForBondDragRef.current;
+    return workshop && drag.dragging && !drag.bondStyle ? workshop.modelAtomAt(point, drag.objectId) : undefined;
+  }, []);
+
   const updateFreeformBondPreview = useCallback((
     sourceDocument: ChemDraftDocument,
     drag: NativeBondDragState,
@@ -19885,7 +19892,7 @@ export function MainWindow({
     }
     // The 3D editing try-out: over a model's atom the drag ends on it (a ring there, the line to it), as its release joins them.
     const workshop = workshop3dForBondDragRef.current;
-    const onModel = workshop && drag.dragging && !drag.bondStyle ? workshop.modelAtomAt(point, drag.objectId) : undefined;
+    const onModel = bondDragModelAtomAt(drag, point);
     const before = bondDragModelTargetRef.current?.drag === drag ? bondDragModelTargetRef.current.target : undefined;
     if (onModel) {
       bondDragModelTargetRef.current = { drag, target: onModel };
@@ -19955,7 +19962,7 @@ export function MainWindow({
       if (planned.pages[0] !== page && planned.pages[0]?.id === page.id) marks = { bond, source: sourceDocument, page: planned.pages[0] };
     }
     setFreeformBondMarksPreview(marks);
-  }, [setStatus]);
+  }, [bondDragModelAtomAt, setStatus]);
 
   const clearNativeBondDrag = useCallback((event: ObjectPointerEvent) => {
     const drag = nativeBondDragRef.current;
@@ -19981,11 +19988,17 @@ export function MainWindow({
     if (!drag || drag.pointerId !== event.pointerId) return;
     event.stopPropagation();
     const point = pagePointFromPointerEvent(event) ?? drag.latestPoint;
-    // Another edit (a Clean Up that finished while the button was held) made the last preview's plan stale, and a release that came
-    // where the last move was not is planned afresh: the target, a model's atom or none, is asked again at the release point, and
-    // that one answer is the join's and the ordinary flat bond's.
-    if (drag.dragging && (drag.plannedDocument !== documentRef.current || point.x !== drag.latestPoint.x || point.y !== drag.latestPoint.y)) {
-      updateFreeformBondPreview(documentRef.current, drag, point);
+    // What the last move showed is what the release draws. The release point answers one question only, the move's own
+    // (`bondDragModelAtomAt`): a model's atom that can be joined, and which. The same answer as the last move's (the same atom of
+    // the same model, or none both times) plans nothing afresh; another answer (now on an atom, on another, or on none) is planned
+    // afresh at the release point, where an atom is joined and none draws the ordinary bond. A plan made stale by another edit
+    // (a Clean Up that finished while the button was held) is made again at the last point.
+    if (drag.dragging) {
+      const last = bondDragModelTargetRef.current?.drag === drag ? bondDragModelTargetRef.current.target : undefined;
+      const now = bondDragModelAtomAt(drag, point);
+      const sameAnswer = last?.model.molecule.id === now?.model.molecule.id && last?.atom.id === now?.atom.id;
+      if (!sameAnswer) updateFreeformBondPreview(documentRef.current, drag, point);
+      else if (drag.plannedDocument !== documentRef.current) updateFreeformBondPreview(documentRef.current, drag, drag.latestPoint);
     }
     const onModel = drag.dragging && bondDragModelTargetRef.current?.drag === drag ? bondDragModelTargetRef.current.target : undefined;
     const workshop = workshop3dForBondDragRef.current;
@@ -20002,7 +20015,7 @@ export function MainWindow({
       applySingleBondDocumentAtPoint(documentRef.current, point, drag.bondStyle, drag.bondOrder, drag.bondStereo, drag);
     }
     clearNativeBondDrag(event);
-  }, [applyBondToolToBondTarget, applyFreeformBondDocumentAtPoint, applySingleBondDocumentAtPoint, clearNativeBondDrag, pagePointFromPointerEvent, updateFreeformBondPreview]);
+  }, [applyBondToolToBondTarget, applyFreeformBondDocumentAtPoint, applySingleBondDocumentAtPoint, bondDragModelAtomAt, clearNativeBondDrag, pagePointFromPointerEvent, updateFreeformBondPreview]);
 
   const clearNativeBondEditDrag = useCallback((event: ObjectPointerEvent) => {
     const drag = nativeBondEditDragRef.current;
