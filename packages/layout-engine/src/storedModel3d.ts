@@ -248,8 +248,9 @@ export function modelInput(molecule: MoleculeObject, record: StoredModel3dRecord
         element: atom.element,
         // A record leaves out a charge of 0, so an own charge that cancels the mark's is stored as none.
         formalCharge: atom.formalCharge === undefined && !markCharge ? undefined : (atom.formalCharge ?? 0) - markCharge,
-        // The halo shows the whole charge, also the part a mark beside the model already shows as a sign.
-        ...(atom.formalCharge === undefined ? {} : { haloCharge: atom.formalCharge }),
+        // The halo shows the whole charge, also the part a mark beside the model already shows as a sign. A record that
+        // leaves the charge out (0) while a mark's share is taken off the label says 0, so the label's charge is no halo.
+        ...(atom.formalCharge === undefined ? (markCharge ? { haloCharge: 0 } : {}) : { haloCharge: atom.formalCharge }),
         position: { x: coords3d[index * 3]!, y: coords3d[index * 3 + 1]!, z: coords3d[index * 3 + 2]! },
         ...(standIn ? { label: standIn.text, ...(standIn.charge ? { labelCharge: standIn.charge } : {}),
           ...(standIn.anchor ? { labelAnchor: standIn.anchor } : {}), ...(standIn.unknown ? { neutral: true } : {}) } : {}),

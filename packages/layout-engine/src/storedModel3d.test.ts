@@ -581,9 +581,21 @@ it("gives a charge written as a mark a halo in both and in 3d alone, and a sign 
       .map(ink => ink.children[0]?.kind === "text" ? ink.children[0].text : "").join("");
     expect(text, `${label} ${show}`).toBe(show === "3d" ? `${label}+` : label);
   }
-  // A cancelling own charge and mark still show the whole charge, which is the record's: none.
-  const cancelled = labelledModel("O", "O", { charge: 0, markCharge: 1, show: "both", settings: { atomLabels: "all" } });
-  expect(inputOf(cancelled).atoms[0]?.haloCharge).toBeUndefined();
+  // A cancelling own charge and mark still show the whole charge, which is the record's: none, so no halo circle, whichever
+  // way the label's charge leans (own -1 with a +1 mark, own +1 with a -1 mark).
+  for (const [sign, covered] of [[1, true], [-1, true], [1, false], [-1, false]] as const) {
+    const cancelled = labelledModel("O", "O", { charge: 0, markCharge: sign, show: "both", settings: { atomLabels: "all" } });
+    // The sign names its atom with `atomAssociation: "explicit"`; the uncovered case has no sign at all and says so on the atom.
+    const mark: ElectronMarkObject = { id: "charge", type: "electron-mark", markKind: "charge", charge: sign,
+      chargeStyle: "circled", x: 320, y: 280, width: 16, height: 16, rotation: 0, style: {},
+      anchor: { kind: "atom", objectId: cancelled.id, atomId: "a0" }, atomAssociation: "explicit" };
+    const shown = covered ? cancelled : { ...cancelled, atoms: cancelled.atoms.map(atom => ({ ...atom, markShareUncovered: { charge: true as const } })) };
+    expect(record(shown).atoms[0]?.formalCharge, `${sign} ${covered}`).toBeUndefined();
+    expect(inputOf(shown).atoms[0], `${sign} ${covered}`).toMatchObject({ formalCharge: -sign, haloCharge: 0 });
+    const plan = planPageSvgRender(pageOf(covered ? [shown, mark] : [shown]));
+    const circles = shapesOf(modelOf(plan, shown.id)).filter(shape => shape.key.includes("atom-0-charge-"));
+    expect(circles, `${sign} ${covered}`).toHaveLength(0);
+  }
   // Off takes the halo and keeps the sign.
   const off = labelledModel("O", "O", { charge: 1, show: "3d", settings: { atomLabels: "all", chargeHalo: "off" } });
   const shapes = shapesOf(layoutStoredModel3d(off, record(off))!.fragments);
