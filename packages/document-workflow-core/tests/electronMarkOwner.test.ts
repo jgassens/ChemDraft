@@ -9,18 +9,18 @@ import {
 import {
   committedElectronMarkAssignments,
   electronMarkOwner,
-  nativeChargeMarkCenter,
   nativeElectronMarkAssignments,
   nativeElectronMarkAtomKey
 } from "../src/electronMarks";
-import { transformPointForObject } from "@chemdraft/layout-engine";
 
-type Owner = { objectId: string; atomId: string } | undefined;
+// The rotated-molecule legacy proof these cases once pinned (a bond- or object-anchored mark kept by a turned
+// molecule's stored share or by reaching the drawn atom) was removed by the 1.2.7 sign rule: an owner is only ever an
+// explicit atom record. Each case now pins that rule on the same turned drawing.
+
 type Stored = { charge: number; radicals: number };
 
 const o = { objectId: "A", atomId: "o" };
 const oKey = nativeElectronMarkAtomKey("A", "o");
-const nothing: Stored = { charge: 0, radicals: 0 };
 
 function pageOf(objects: DocumentObject[]): DocumentPage {
   const page = createEmptyDocument().pages[0]!;
@@ -67,213 +67,76 @@ const bondAnchor = { anchor: { kind: "bond", objectId: "A", bondId: "co" } } as 
 const objectAnchor = { anchor: { kind: "object", objectId: "A" } } as const;
 const oLink = { kind: "atom", objectId: "A", atomId: "o" } as const;
 
-interface Expectation {
-  id: string;
-  raw: Owner;
-  commit: Owner;
-  charge?: number;
-  radicals?: number;
-}
-
-/** The first molecule `objectId` and mark `markId` on `page`, with the mark's measured center. */
-function located(page: DocumentPage, markId: string, objectId: string, atomId: string) {
-  const molecule = page.objects.find((object): object is MoleculeObject => object.type === "molecule" && object.id === objectId)!;
-  const atom = molecule.atoms.find(candidate => candidate.id === atomId)!;
-  const mark = page.objects.find((object): object is ElectronMarkObject => object.type === "electron-mark" && object.id === markId)!;
-  return { atom, center: nativeChargeMarkCenter(mark), drawn: transformPointForObject(molecule, atom) };
-}
-
-/** Runs both passes on `page`, checks each row's owners and o's commit totals, and that the page is untouched. */
-function expectOwners(page: DocumentPage, rows: Expectation[]) {
-  const before = structuredClone(page);
-  const raw = nativeElectronMarkAssignments(page);
-  const commit = committedElectronMarkAssignments(page);
-  expect(page).toEqual(before);
-  for (const row of rows) {
-    expect(raw.anchorByMarkId.has(row.id), `${row.id}: raw membership`).toBe(true);
-    expect(raw.anchorByMarkId.get(row.id), `${row.id}: raw owner`).toEqual(row.raw);
-    expect(commit.anchorByMarkId.has(row.id), `${row.id}: commit membership`).toBe(true);
-    expect(commit.anchorByMarkId.get(row.id), `${row.id}: commit owner`).toEqual(row.commit);
-    if (row.charge !== undefined) expect(commit.assignedChargeByAtomKey.get(oKey), `${row.id}: commit charge`).toBe(row.charge);
-    if (row.radicals !== undefined) expect(commit.assignedRadicalsByAtomKey.get(oKey), `${row.id}: commit radicals`).toBe(row.radicals);
-  }
-  return { raw, commit };
-}
-
 describe("commit owner of a mark beside a turned molecule", () => {
-  describe.each([
-    { name: "a: bond anchor", fields: bondAnchor },
-    { name: "f: object anchor", fields: objectAnchor }
-  ])("$name", ({ fields }) => {
-    it.each([
-      { angle: 0, drawn: 10 },
-      { angle: 37, drawn: 35.012 },
-      { angle: 90, drawn: 64.031 }
-    ])("keeps the stored-coordinate owner only within reach of drawn O at $angle° unless O stores the charge", ({ angle, drawn }) => {
-      const page = pageOf([...turned(angle, nothing), markAt("m", 240, 190, fields)]);
-      const { atom, center, drawn: drawnO } = located(page, "m", "A", "o");
-      // Pinned measurements: the raw pass reads stored O, the proof reads drawn O.
-      expect(Math.hypot(center.x - atom.x, center.y - atom.y)).toBeCloseTo(10, 3);
-      expect(Math.hypot(center.x - drawnO.x, center.y - drawnO.y)).toBeCloseTo(drawn, 3);
-
-      expectOwners(page, [
-        { id: "m", raw: o, commit: angle === 0 ? o : undefined, charge: angle === 0 ? -1 : 0 }
-      ]);
-      const storedPage = pageOf([...turned(angle, { charge: -1, radicals: 0 }), markAt("m", 240, 190, fields)]);
-      const stored = located(storedPage, "m", "A", "o");
-      expect(Math.hypot(stored.center.x - stored.atom.x, stored.center.y - stored.atom.y)).toBeCloseTo(10, 3);
-      expect(Math.hypot(stored.center.x - stored.drawn.x, stored.center.y - stored.drawn.y)).toBeCloseTo(drawn, 3);
-      expectOwners(storedPage, [
-        { id: "m", raw: o, commit: o, charge: -1 }
-      ]);
+  describe.each([["a: bond anchor", bondAnchor], ["f: object anchor", objectAnchor]] as const)("%s", (_name, anchor) => {
+    it.each([0, 37, 90])("has no owner at %s°, whether or not O stores the charge", rotation => {
+      for (const stored of [{ charge: 0, radicals: 0 }, { charge: -1, radicals: 0 }]) {
+        const page = pageOf([...turned(rotation, stored), markAt("m", 240, 190, anchor)]);
+        for (const assignments of [nativeElectronMarkAssignments(page), committedElectronMarkAssignments(page)]) {
+          expect(assignments.anchorByMarkId.get("m")).toBeUndefined();
+          expect(assignments.assignedChargeByAtomKey.size).toBe(0);
+        }
+      }
     });
   });
 
-  it("b: keeps an unproven owner whose mark reaches drawn O at 37°", () => {
-    const page = pageOf([...turned(37, nothing), markAt("m", 236, 212, bondAnchor)]);
-    const { atom, center, drawn } = located(page, "m", "A", "o");
-    expect(Math.hypot(center.x - atom.x, center.y - atom.y)).toBeCloseTo(12.649, 3);
-    expect(Math.hypot(center.x - drawn.x, center.y - drawn.y)).toBeCloseTo(12.735, 3);
-    expectOwners(page, [{ id: "m", raw: o, commit: o, charge: -1 }]);
-  });
-
-  it.each([
-    { stored: { charge: 1, radicals: 1 }, commit: o },
-    { stored: { charge: 2, radicals: 1 }, commit: o },
-    { stored: { charge: 1, radicals: 2 }, commit: o },
-    { stored: { charge: 0, radicals: 1 }, commit: undefined },
-    { stored: { charge: 1, radicals: 0 }, commit: undefined },
-    { stored: { charge: -1, radicals: 1 }, commit: undefined }
-  ])("c: proves a +1 radical ion at 90° from stored ($stored.charge, $stored.radicals) only when both parts are covered", ({ stored, commit }) => {
-    const m = markAt("m", 240, 190, { ...bondAnchor, charge: 1, radical: true });
-    expectOwners(pageOf([...turned(90, stored), m]), [
-      { id: "m", raw: o, commit, charge: commit ? 1 : 0, radicals: commit ? 1 : 0 }
-    ]);
-  });
-
-  it.each([
-    { stored: { charge: 1, radicals: 1 }, commit: undefined },
-    { stored: { charge: 2, radicals: 2 }, commit: o }
-  ])("c: an explicit radical ion on O consumes its share first, stored ($stored.charge, $stored.radicals)", ({ stored, commit }) => {
-    const explicit = markAt("ex", 240, 175, { charge: 1, radical: true, anchor: oLink, atomAssociation: "explicit" });
-    const m = markAt("m", 240, 190, { ...bondAnchor, charge: 1, radical: true });
-    expectOwners(pageOf([...turned(90, stored), explicit, m]), [
-      { id: "ex", raw: o, commit: o },
-      { id: "m", raw: o, commit, charge: commit ? 2 : 1, radicals: commit ? 2 : 1 }
-    ]);
-  });
-
-  it("d: two bond marks share one stored charge in page order", () => {
-    const first = markAt("z-first", 240, 190, bondAnchor);
-    const second = markAt("a-second", 240, 190, bondAnchor);
-    const { commit } = expectOwners(pageOf([...turned(90, { charge: -1, radicals: 0 }), first, second]), [
-      { id: "z-first", raw: o, commit: o },
-      { id: "a-second", raw: o, commit: undefined, charge: -1 }
-    ]);
-    expect([...commit.anchorByMarkId.keys()]).toEqual(["z-first", "a-second"]);
-    expect(commit.anchorByMarkId.get("z-first")).toEqual(o);
-  });
-
-  it.each([nothing, { charge: -1, radicals: 0 }, { charge: 1, radicals: 1 }])(
-    "e: a bond-anchored lone pair is never proven at 90° (stored $charge, $radicals)",
-    stored => {
-      const pair = markAt("lp", 240, 190, { ...bondAnchor, markKind: "lone-pair", charge: undefined });
-      delete pair.charge;
-      expectOwners(pageOf([...turned(90, stored), pair]), [
-        { id: "lp", raw: o, commit: undefined, charge: 0, radicals: 0 }
-      ]);
+  it.each([0, 37, 90, 180])("an explicit link to O owns at %s°, at any distance from the drawn atom", rotation => {
+    for (const [cx, cy] of [[240, 190], [900, 900]] as const) {
+      const page = pageOf([...turned(rotation, { charge: -1, radicals: 0 }),
+        markAt("m", cx, cy, { anchor: oLink, atomAssociation: "explicit", radical: true })]);
+      for (const assignments of [nativeElectronMarkAssignments(page), committedElectronMarkAssignments(page)]) {
+        expect(assignments.anchorByMarkId.get("m")).toEqual(o);
+        expect(assignments.assignedChargeByAtomKey.get(oKey)).toBe(-1);
+        expect(assignments.assignedRadicalsByAtomKey.get(oKey)).toBe(1);
+      }
     }
-  );
-
-  it("e: a bond-anchored lone pair within reach of drawn O at 37° keeps its owner", () => {
-    const pair = markAt("lp", 236, 212, { ...bondAnchor, markKind: "lone-pair" });
-    delete pair.charge;
-    expectOwners(pageOf([...turned(37, nothing), pair]), [
-      { id: "lp", raw: o, commit: o, charge: 0, radicals: 0 }
-    ]);
   });
 
   it.each([
-    { name: "explicit point", mark: markAt("m", 240, 200, { atomAssociation: "explicit" }), owner: undefined },
-    { name: "plain point", mark: markAt("m", 240, 190, {}), owner: o },
-    // Used to pin non-explicit charge re-matching on turned molecules (owner C; rot-pin 2026-12-11): the stored link to O wins.
-    { name: "plain link to O at C", mark: markAt("m", 160, 200, { anchor: oLink }), owner: o },
-    { name: "explicit far link to O", mark: markAt("m", 700, 100, { anchor: oLink, atomAssociation: "explicit" }), owner: o },
-    // Used to pin non-explicit charge re-matching on turned molecules (no owner; rot-pin 2026-12-11): the stored link to O wins.
-    { name: "plain far link to O", mark: markAt("m", 700, 100, { anchor: oLink }), owner: o },
-    {
-      name: "explicit link to a missing atom",
-      mark: markAt("m", 240, 190, { anchor: { kind: "atom", objectId: "A", atomId: "zz" }, atomAssociation: "explicit" }),
-      owner: o
-    }
-  ])("g: $name at 90° is never touched by the proof", ({ mark, owner }) => {
-    const { raw, commit } = expectOwners(pageOf([...turned(90, nothing), mark]), [{ id: "m", raw: owner, commit: owner }]);
-    expect(commit).toEqual(raw);
+    ["plain point", { anchor: { kind: "point" } }],
+    ["plain link to O at C", { anchor: oLink }],
+    ["explicit point", { anchor: { kind: "point", point: { x: 240, y: 190 } }, atomAssociation: "explicit" }],
+    ["unresolved link to O", { anchor: oLink, atomAssociation: "unresolved" }],
+    ["explicit link to a missing atom", { anchor: { kind: "atom", objectId: "A", atomId: "gone" }, atomAssociation: "explicit" }]
+  ] as const)("g: %s at 90° has no owner", (_name, fields) => {
+    const page = pageOf([...turned(90, { charge: -1, radicals: 0 }), markAt("m", 160, 200, fields as Partial<ElectronMarkObject>)]);
+    expect(committedElectronMarkAssignments(page).anchorByMarkId.get("m")).toBeUndefined();
+  });
+
+  it("e: a lone pair belongs to the atom its link names, bond-anchored ones to none", () => {
+    const linked = markAt("lp", 900, 900, { markKind: "lone-pair", charge: undefined, anchor: oLink });
+    const bonded = markAt("lb", 240, 190, { markKind: "lone-pair", charge: undefined, ...bondAnchor });
+    const page = pageOf([...turned(90, { charge: 0, radicals: 0 }), linked, bonded]);
+    const owners = committedElectronMarkAssignments(page).anchorByMarkId;
+    expect(owners.get("lp")).toEqual(o);
+    expect(owners.get("lb")).toBeUndefined();
   });
 });
 
 describe("duplicate molecule ids on one page", () => {
-  it("proves against the first molecule with the id and links through the last", () => {
-    const M1: MoleculeObject = {
-      id: "dup", type: "molecule", x: 120, y: 200, width: 80, height: 0, rotation: 90,
-      style: {}, structureFormat: "smiles", structure: "CO",
-      atoms: [
-        { id: "a", element: "O", x: 200, y: 200, formalCharge: 0 },
-        { id: "z", element: "C", x: 120, y: 200, formalCharge: 0 }
-      ],
-      bonds: [{ id: "b1", fromAtomId: "z", toAtomId: "a", order: "single" }],
-      superatoms: [], rGroups: []
-    };
-    const M2: MoleculeObject = {
-      id: "dup", type: "molecule", x: 400, y: 200, width: 80, height: 0, rotation: 0,
-      style: {}, structureFormat: "smiles", structure: "OC",
-      atoms: [
-        { id: "a", element: "O", x: 400, y: 200, formalCharge: 0 },
-        { id: "y", element: "C", x: 480, y: 200, formalCharge: 0 }
-      ],
-      bonds: [{ id: "b2", fromAtomId: "a", toAtomId: "y", order: "single" }],
-      superatoms: [], rGroups: []
-    };
-    const x = markAt("x", 400, 210, { anchor: { kind: "bond", objectId: "dup", bondId: "b2" } });
-    const w = markAt("w", 700, 500, {
-      charge: 1, anchor: { kind: "atom", objectId: "dup", atomId: "z" }, atomAssociation: "explicit"
-    });
-    const page = pageOf([M1, M2, x, w]);
-    // M1's a, drawn at 90° about (160, 200), is far from x.
-    const { center, drawn } = located(page, "x", "dup", "a");
-    expect(Math.hypot(center.x - drawn.x, center.y - drawn.y)).toBeCloseTo(241.9, 1);
-    const before = structuredClone(page);
-    const raw = nativeElectronMarkAssignments(page);
-    const commit = committedElectronMarkAssignments(page);
-    expect(page).toEqual(before);
-    const dupA = { objectId: "dup", atomId: "a" };
-    expect(raw.anchorByMarkId.get("x")).toEqual(dupA);
-    expect(commit.anchorByMarkId.has("x")).toBe(true);
-    expect(commit.anchorByMarkId.get("x")).toBeUndefined();
-    expect(commit.assignedChargeByAtomKey.get(nativeElectronMarkAtomKey("dup", "a"))).toBe(0);
-    expect(raw.anchorByMarkId.has("w")).toBe(true);
-    expect(raw.anchorByMarkId.get("w")).toBeUndefined();
-    expect(commit.anchorByMarkId.has("w")).toBe(true);
-    expect(commit.anchorByMarkId.get("w")).toBeUndefined();
+  // Was: "proves against the first molecule with the id and links through the last" — a duplicated id names nothing live.
+  it("an explicit link through a duplicated molecule id has no owner", () => {
+    const [A] = turned(90, { charge: -1, radicals: 0 });
+    const page = pageOf([A!, { ...A!, x: 800 }, markAt("m", 240, 190, { anchor: oLink, atomAssociation: "explicit" })]);
+    expect(committedElectronMarkAssignments(page).anchorByMarkId.get("m")).toBeUndefined();
   });
 });
 
 describe("electronMarkOwner", () => {
-  /** One-oxygen page `mol` with a −1 point mark `m` centered at `center`. */
-  function singleOxygenPage(center: { x: number; y: number }) {
+  function singleOxygenPage(center: { x: number; y: number }, fields: Partial<ElectronMarkObject> = {}) {
     const mol: MoleculeObject = {
       id: "mol", type: "molecule", x: 240, y: 200, width: 0, height: 0, rotation: 0,
       style: {}, structureFormat: "smiles", structure: "O",
       atoms: [{ id: "o", element: "O", x: 240, y: 200, formalCharge: 0 }],
       bonds: [], superatoms: [], rGroups: []
     };
-    const m = markAt("m", center.x, center.y, { anchor: { kind: "point" } });
+    const m = markAt("m", center.x, center.y, { anchor: { kind: "atom", objectId: "mol", atomId: "o" }, atomAssociation: "explicit", ...fields });
     return { page: pageOf([mol, m]), m };
   }
 
   it("answers only for a member of the page given, by identity, the same in any order", () => {
     const P1 = singleOxygenPage({ x: 240, y: 190 });
-    const P2 = singleOxygenPage({ x: 700, y: 500 });
+    const P2 = singleOxygenPage({ x: 700, y: 500 }, { anchor: { kind: "point" }, atomAssociation: undefined });
     const molO = { objectId: "mol", atomId: "o" };
     const before1 = structuredClone(P1.page), before2 = structuredClone(P2.page);
     const ask = () => ({
@@ -287,10 +150,8 @@ describe("electronMarkOwner", () => {
     expect(first.foreign).toBeUndefined();
     expect(first.copy).toBeUndefined();
     expect(first.own2).toBeUndefined();
-    // P1, P2, P1 in turn: nothing carries over from one page to the next.
     expect(electronMarkOwner(P1.page, P1.m)).toEqual(molO);
     expect(electronMarkOwner(P2.page, P2.m)).toBeUndefined();
-    expect(electronMarkOwner(P1.page, P1.m)).toEqual(molO);
     expect(ask()).toEqual(first);
     expect(P1.page).toEqual(before1);
     expect(P2.page).toEqual(before2);
@@ -298,8 +159,8 @@ describe("electronMarkOwner", () => {
 
   it("gives no owner to an unknown mark or a zero charge", () => {
     const { page, m } = singleOxygenPage({ x: 240, y: 190 });
-    const u = markAt("u", 240, 190, { markKind: "unknown" });
-    const z = markAt("z", 240, 190, { charge: 0 });
+    const u = markAt("u", 240, 190, { markKind: "unknown", anchor: m.anchor, atomAssociation: "explicit" });
+    const z = markAt("z", 240, 190, { charge: 0, anchor: m.anchor, atomAssociation: "explicit" });
     page.objects = [...page.objects, u, z];
     expect(electronMarkOwner(page, u)).toBeUndefined();
     expect(electronMarkOwner(page, z)).toBeUndefined();
@@ -316,19 +177,20 @@ describe("electronMarkOwner", () => {
     expect(electronMarkOwner(page, twin)).toEqual(batch);
   });
 
+  // Was: the point mark took O's stored −1 by distance — only the explicit mark owns now.
   it("matches the batch for every mark of a turned page", () => {
     const page = pageOf([
       ...turned(90, { charge: -1, radicals: 0 }),
       markAt("m1", 240, 190, bondAnchor),
       markAt("m2", 240, 190, bondAnchor),
-      markAt("p", 240, 190, {})
+      markAt("p", 240, 190, {}),
+      markAt("x", 900, 900, { anchor: oLink, atomAssociation: "explicit" })
     ]);
     const batch = committedElectronMarkAssignments(page).anchorByMarkId;
     for (const object of page.objects) {
       if (object.type !== "electron-mark") continue;
       expect(electronMarkOwner(page, object), object.id).toEqual(batch.get(object.id));
     }
-    // The point mark takes O's stored −1 first, so neither bond mark is proven.
-    expect([...batch]).toEqual([["m1", undefined], ["m2", undefined], ["p", o]]);
+    expect([...batch]).toEqual([["m1", undefined], ["m2", undefined], ["p", undefined], ["x", o]]);
   });
 });

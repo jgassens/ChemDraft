@@ -97,6 +97,19 @@ describe.each(["macos", "windows"] as const)("Text tool on shapes (%s)", platfor
     });
   }
 
+  /** The new box the press placed is open in its editor and, untouched, not yet in the document (emptyTextBox.dom.test.tsx);
+   *  typing puts it there, as the document's one Undo entry. */
+  async function typeInNewBox(initial: ChemDraftDocument, text: string) {
+    expect(snapshot().pages[0].objects).toEqual(initial.pages[0].objects);
+    const editor = target(".text-object-editor") as HTMLTextAreaElement;
+    expect(editor.value).toBe("Text");
+    expect(document.activeElement).toBe(editor);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, text);
+      editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    });
+  }
+
   function shapeDocument(filled: boolean) {
     const doc = structuredClone(insertNativeArtGraphicObject(createPhase4Document("Text on shape"),
       { x: 300, y: 300 }, "tool.art.rect"));
@@ -111,9 +124,10 @@ describe.each(["macos", "windows"] as const)("Text tool on shapes (%s)", platfor
     // jsdom has no SVG hit testing: dispatch to an object target that the browser delivers
     // to the object handler, rather than bypassing it via the page.
     await press(target(selector), point, shiftKey);
+    await typeInNewBox(initial, "Note");
     const texts = snapshot().pages[0].objects.filter((object) => object.type === "text");
     expect(texts).toHaveLength(1);
-    expect(texts[0]).toMatchObject({ x: point.x, y: point.y });
+    expect(texts[0]).toMatchObject({ x: point.x, y: point.y, text: "Note" });
     expect(snapshot().pages[0].objects).toHaveLength(2);
     expect(snapshot().selection.objectIds).toEqual([texts[0]!.id]);
     const editor = target(".text-object-editor");
@@ -142,7 +156,9 @@ describe.each(["macos", "windows"] as const)("Text tool on shapes (%s)", platfor
       end: { kind: "point", point: { x: 360, y: 300 } } },
     { type: "mechanism-arrow", arrowKind: "full-headed", source: anchor,
       target: { kind: "point", point: { x: 360, y: 300 } } },
-    { type: "electron-mark", markKind: "charge", anchor, charge: 1 },
+    // A free sign as the charge tool places one at a point: recorded explicit (1.2.7; an unrecorded sign would be committed
+    // unresolved by the text's commit).
+    { type: "electron-mark", markKind: "charge", anchor, charge: 1, atomAssociation: "explicit" },
     { type: "bracket", bracketKind: "square" },
     { type: "plus" },
     { type: "annotation", message: "Note" },
@@ -216,9 +232,10 @@ describe.each(["macos", "windows"] as const)("Text tool on shapes (%s)", platfor
     const point = { x: background.x + background.width - 5, y: background.y + background.height - 3 };
     await render(selectDocumentObjects(initial, initial.pages[0].id, []));
     await press(target(`[data-object-id="${background.id}"] .graphic-glyph-hit-target`), point);
+    await typeInNewBox(initial, "Note");
     const texts = snapshot().pages[0].objects.filter(object => object.type === "text");
     expect(texts).toHaveLength(2);
-    expect(texts[1]).toMatchObject({ x: point.x, y: point.y, text: "Text" });
+    expect(texts[1]).toMatchObject({ x: point.x, y: point.y, text: "Note" });
     expect(snapshot().pages[0].objects.slice(0, 2)).toEqual(initial.pages[0].objects);
     expect(snapshot().selection.objectIds).toEqual([texts[1]!.id]);
     expect(document.activeElement).toBe(target(".text-object-editor"));
@@ -264,9 +281,10 @@ describe.each(["macos", "windows"] as const)("Text tool on shapes (%s)", platfor
     const background = initial.pages[0].objects[0]!;
     await render(initial);
     await press(target(`[data-object-id="${background.id}"] .graphic-glyph-hit-target`), point);
+    await typeInNewBox(initial, "Note");
     const texts = snapshot().pages[0].objects.filter(object => object.type === "text");
     expect(texts).toHaveLength(2);
-    expect(texts[1]).toMatchObject({ x: point.x, y: point.y, text: "Text" });
+    expect(texts[1]).toMatchObject({ x: point.x, y: point.y, text: "Note" });
     expect(snapshot().pages[0].objects.slice(0, 2)).toEqual(initial.pages[0].objects);
     expect(snapshot().selection.objectIds).toEqual([texts[1]!.id]);
     expect(document.activeElement).toBe(target(".text-object-editor"));

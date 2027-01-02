@@ -106,7 +106,8 @@ describe.each(["macos", "windows"] as const)("save mid-edit (%s)", platform => {
       await act(async () => { container.querySelector<HTMLElement>(".canvas-region")!.focus(); });
     }
   }
-  async function mount(kind: Kind, existingText = false) {
+  // `typing` null leaves the editor as it opened: a new box untouched, an older box with its text.
+  async function mount(kind: Kind, existingText = false, typing: string | null = "Hello") {
     let drawing = kind === "text box" ? createPhase4Document("Mid-edit save")
       : deserializeDocument(readFileSync("packages/fixtures/tables/sharpless-reagent-table.json", "utf8"));
     if (existingText) drawing = insertNativeTextObject(drawing, { x: 220, y: 200 }, "Original");
@@ -144,8 +145,9 @@ describe.each(["macos", "windows"] as const)("save mid-edit (%s)", platform => {
     await act(async () => { await vi.advanceTimersByTimeAsync(100); });
     expect(editor(), "real editor opened").not.toBeNull();
     expect(document.activeElement).toBe(editor());
-    await type("Hello");
-    expect(snapshot().file.dirty, "Hello makes document dirty before save").toBe(true);
+    if (typing === null) return;
+    await type(typing);
+    expect(snapshot().file.dirty, `${JSON.stringify(typing)} makes document dirty before save`).toBe(true);
   }
   async function saveWhileEditing(route: Route, kind: Kind) {
     const textarea = editor()!;
@@ -269,6 +271,103 @@ describe.each(["macos", "windows"] as const)("save mid-edit (%s)", platform => {
       expect(currentText("text box")).toBe(changed ? "Hellox" : "Hello");
       expect(snapshot().file.dirty).toBe(changed);
       if (changed) await assertPrompt("quit");
+    });
+  });
+
+  // A box that goes when its edit ends (a new one never typed in, or any one emptied) is never in a saved file or a
+  // recovery session, even while its edit is still open (decision 8).
+  describe("a text box that goes when its edit ends", () => {
+    const routes = ["File > Save", "editor keyboard shortcut", "session autosave", "quit session flush"] as const;
+    const textsIn = (contents: string) => openChemDraftPayload(contents).document!.pages[0].objects
+      .flatMap(object => object.type === "text" ? [object.text] : []);
+    async function saveWith(route: typeof routes[number]) {
+      const textarea = editor()!;
+      if (route === "editor keyboard shortcut") {
+        expect((await key("s", platform === "macos" ? { metaKey: true } : { ctrlKey: true })).defaultPrevented).toBe(true);
+      } else if (route === "File > Save") await command("document.save");
+      else if (route === "session autosave") {
+        await act(async () => { await vi.advanceTimersByTimeAsync(DOCUMENT_SESSION_SAVE_DEBOUNCE_MS + 100); });
+      } else {
+        await act(async () => { await native.quitFlush!("committed", 42); });
+        expect(native.quit).toHaveBeenCalledExactlyOnceWith(42);
+      }
+      expect(editor(), "saving keeps the edit open").toBe(textarea);
+      return route === "File > Save" || route === "editor keyboard shortcut"
+        ? native.writeFile.mock.calls.map(call => textsIn(call[1]))
+        : native.saveSession.mock.calls.map(call => textsIn(call[0].contents));
+    }
+    it.each(routes)("a new box never typed in is not in what %s writes", async route => {
+      await mount("text box", false, null);
+      expect(editor()!.value).toBe("Text");
+      expect(snapshot().document.pages[0].objects.some(object => object.type === "text")).toBe(false);
+      const saved = await saveWith(route);
+      expect(saved.length, "something was written").toBeGreaterThan(0);
+      expect(saved).toEqual(saved.map(() => []));
+    });
+    it.each(routes)("an older box emptied and still open is not in what %s writes", async route => {
+      await mount("text box", true, "");
+      expect(currentText("text box")).toBe("");
+      const saved = await saveWith(route);
+      expect(saved.length, "something was written").toBeGreaterThan(0);
+      expect(saved).toEqual(saved.map(() => []));
+    });
+  });
+
+  // A fresh tab has no saved document, so nothing but the edits themselves says it is unsaved: the first real input of a
+  // new box marks it, synchronously, and a box that leaves again without being recorded gives the earlier state back.
+  describe("a fresh, never-saved tab with a new text box", () => {
+    async function mountFresh() {
+      await act(async () => root.render(<MainWindow initialDocument={createPhase4Document("Fresh tab")} initialActiveToolCommandId="tool.select"
+        initialPaletteMode="hidden" initialCrosshairsVisible={false} initialRulersVisible={false} nativePalette shortcutPlatform={platform} />));
+      const rect = { x: 0, y: 0, left: 0, top: 0, right: 816, bottom: 1056, width: 816, height: 1056, toJSON: () => ({}) };
+      for (const element of container.querySelectorAll<HTMLElement>(".page, .canvas-region")) {
+        vi.spyOn(element, "getBoundingClientRect").mockReturnValue(rect);
+      }
+      expect(snapshot().file.dirty).toBe(false);
+    }
+    async function placeBox(x = 220, y = 200) {
+      const page = container.querySelector(".page")!;
+      await command("tool.text");
+      await pointer(page, "pointerdown", x, y);
+      await pointer(page, "pointerup", x, y);
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(editor()).not.toBeNull();
+    }
+    const sessionDirty = async () => {
+      native.saveSession.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(DOCUMENT_SESSION_SAVE_DEBOUNCE_MS + 100); });
+      return native.saveSession.mock.calls.at(-1)![0].dirty;
+    };
+    it("typing Note marks the tab unsaved at once, and the session it saves says so", async () => {
+      await mountFresh();
+      await placeBox();
+      await type("Note");
+      expect(snapshot().file.dirty).toBe(true);
+      expect(await sessionDirty()).toBe(true);
+    });
+    it("typing and clearing, then clicking away, gives back a clean tab, and the session says clean", async () => {
+      await mountFresh();
+      await placeBox();
+      await type("N");
+      expect(snapshot().file.dirty).toBe(true);
+      await type("");
+      await endEdit("click-away");
+      expect(snapshot().document.pages[0].objects.some(object => object.type === "text")).toBe(false);
+      expect(snapshot().file.dirty).toBe(false);
+      expect(await sessionDirty()).toBe(false);
+    });
+    it("a tab that was unsaved before stays unsaved after a box typed in and cleared", async () => {
+      await mountFresh();
+      await placeBox();
+      await type("First");
+      await endEdit("click-away");
+      await placeBox(300, 400);
+      await type("N");
+      await type("");
+      await endEdit("click-away");
+      expect(snapshot().document.pages[0].objects.filter(object => object.type === "text")).toHaveLength(1);
+      expect(snapshot().file.dirty).toBe(true);
+      expect(await sessionDirty()).toBe(true);
     });
   });
 

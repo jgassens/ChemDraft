@@ -29,7 +29,7 @@ export function standardRadicalMarkPageIndex(page: DocumentPage): StandardRadica
   const carried = new Map<string, Map<string, number>>();
   page.objects.forEach((object, position) => {
     if (!positions.has(object)) positions.set(object, position);
-    if (object.type !== "electron-mark" || object.anchor.kind !== "atom" || object.anchor.objectId === undefined
+    if (object.type !== "electron-mark" || object.atomAssociation === "unresolved" || object.anchor.kind !== "atom" || object.anchor.objectId === undefined
       || object.anchor.atomId === undefined || !(object.markKind === "radical-dot" || object.markKind === "charge" && object.radical)) return;
     let byAtom = carried.get(object.anchor.objectId);
     if (!byAtom) carried.set(object.anchor.objectId, byAtom = new Map());

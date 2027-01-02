@@ -372,8 +372,9 @@ export function cleanUpMoleculeSelections2d(
         (transform.tiltXDegrees ?? 0) !== 0 || (transform.tiltYDegrees ?? 0) !== 0));
       // Released documents associate marks in native coordinates. Moving a marked atom in a
       // transformed frame cannot safely preserve that convention, so refuse before any patch.
+      // An unresolved sign belongs to no atom, so its anchor is no reason to refuse or to move it.
       if (transformed && document.pages.some(page => page.objects.some(object =>
-        object.type === "electron-mark" && object.anchor.kind === "atom" &&
+        object.type === "electron-mark" && object.atomAssociation !== "unresolved" && object.anchor.kind === "atom" &&
         object.anchor.objectId === molecule.id && object.anchor.atomId !== undefined &&
         offsets.has(object.anchor.atomId)))) {
         throw new Error("Clean Up Selection: can't move atoms with electron marks in a rotated or transformed structure yet. Clean up the whole structure, or remove the transform first.");
@@ -385,7 +386,7 @@ export function cleanUpMoleculeSelections2d(
   // Marks render from their own stored frame. Carry every atom-anchored mark by its atom's
   // native offset before the caller reconciles charges/radicals during commit normalization.
   const markPatches = document.pages.flatMap(page => page.objects.flatMap(object => {
-    if (object.type !== "electron-mark" || object.anchor.kind !== "atom" ||
+    if (object.type !== "electron-mark" || object.atomAssociation === "unresolved" || object.anchor.kind !== "atom" ||
       !object.anchor.objectId || !object.anchor.atomId) return [];
     const offset = movedAtoms.get(object.anchor.objectId)?.get(object.anchor.atomId);
     return offset ? [{ op: "updateObject" as const, objectId: object.id,

@@ -22,6 +22,15 @@ describe.each(["macos", "windows"] as const)("text edit history (%s)", platform 
   const snapshot = () => window.__CHEMDRAFT_AGENT__!.snapshot();
   const texts = () => snapshot().document.pages[0].objects.filter(object => object.type === "text") as TextObject[];
   const editor = () => container.querySelector<HTMLTextAreaElement>(".text-object-editor");
+  // The frame of the box open in the editor, in page units, as its view places it: a new box nothing is typed in yet is
+  // not in the document (emptyTextBox.dom.test.tsx), so a just-placed box is read here.
+  const openBoxFrame = () => {
+    const id = editor()!.closest("[data-object-id]")!.getAttribute("data-object-id");
+    const view = container.querySelector<HTMLElement>(`.text-object[data-object-id="${id}"]`)!;
+    const { width, height } = snapshot().document.pages[0];
+    return { x: parseFloat(view.style.left) * width / 100, y: parseFloat(view.style.top) * height / 100,
+      width: parseFloat(view.style.width) * width / 100, textAlign: view.dataset.textAlign };
+  };
   const captureMethods = ["setPointerCapture", "releasePointerCapture", "hasPointerCapture"] as const;
   let captureDescriptors: Array<PropertyDescriptor | undefined>;
 
@@ -629,10 +638,12 @@ describe.each(["macos", "windows"] as const)("text edit history (%s)", platform 
     await command("text.size.24");
     await command("tool.text");
     await pagePress(atom.x - 41.68, atom.y);
-    const placed = texts()[0];
-    expect(placed.style).toMatchObject({ textAlign: "right", fontSizePx: 32 });
+    expect(texts()).toEqual([]);
+    expect(openBoxFrame().textAlign).toBe("right");
     await type("I");
     const typed = texts()[0];
+    // Typing changes no style: the box was placed in these.
+    expect(typed.style).toMatchObject({ textAlign: "right", fontSizePx: 32 });
     expect(Math.abs(typed.x - atom.x)).toBeLessThan(workflow.nativeAtomHitRadiusPx);
     await pagePress();
     const objects = snapshot().document.pages[0].objects;
@@ -651,7 +662,7 @@ describe.each(["macos", "windows"] as const)("text edit history (%s)", platform 
     const ethane = snapshot().document.pages[0].objects[0] as MoleculeObject;
     await command("text.size.24"); await command("tool.text");
     await pagePress(300, 497);
-    expect(texts()[0].y).toBeCloseTo(457.6, 8);
+    expect(openBoxFrame().y).toBeCloseTo(457.6, 8);
     expect(ethane.atoms[0].x).toBeCloseTo(300, 0);
     expect(ethane.atoms[0].y).toBeCloseTo(457.6, 8);
     await type("I"); await pagePress(100, 400);
@@ -668,7 +679,7 @@ describe.each(["macos", "windows"] as const)("text edit history (%s)", platform 
     await renderDrawing(drawing);
     await command("text.align.right"); await command("text.size.24"); await command("tool.text");
     await pagePress(597, 200);
-    const placed = texts()[0];
+    const placed = openBoxFrame();
     await type("Mg");
     const edited = texts()[0];
     expect(edited.x + edited.width).toBeCloseTo(600, 8);

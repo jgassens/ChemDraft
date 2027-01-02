@@ -8,6 +8,7 @@ import { circularGraphicArcGeometry, planNativeArtVisual, projectGraphicObjectPo
 import { atomDisplayLabel, mechanismArrowGeometry, nativeMoleculeRings, representativeMoleculeBondLength, resolvePageAnchorPoint } from "@chemdraft/layout-engine";
 import * as layoutEngine from "@chemdraft/layout-engine";
 import { doubleBondStereoState } from "./interaction/doubleBondStereo";
+import { dropElectronMark } from "./electronMarkDrop";
 import { signLabelGlyphInkGap, signLabelInkClearancePx } from "../../../packages/layout-engine/src/chargeSignLabelGlyphInk.fixture";
 import {
   aromaticFixtures,
@@ -11909,7 +11910,7 @@ describe("Phase 4 document workflow", () => {
     expect(neutralMolecule.atoms.find((atom) => atom.id === "atom_002")).toBeUndefined();
   });
 
-  it("associates a placed charge mark with the nearby hypervalent nitrogen and releases it when moved away", () => {
+  it("associates a placed charge mark with the hypervalent nitrogen and keeps it when dragged away", () => {
     const neopentane = [-120, 120, 180].reduce(
       (current, angle) => growFromAtom(current, "atom_001", angle),
       insertNativeSingleBondMolecule(createPhase4Document("Movable Charge Resolution"), { x: 300, y: 300 })
@@ -11922,9 +11923,13 @@ describe("Phase 4 document workflow", () => {
     }
     expect(nativeMoleculeInvalidAtomStates(hypervalentMolecule)).toHaveLength(1);
 
-    const withCharge = reconcileNativeChargeMarks(applyChargeToolAtPoint(neutralHypervalent, 1, {
-      x: nitrogen.x,
-      y: nitrogen.y - 15
+    // Since 1.2.7 a charge placed at a point joins no atom, however near (an explicit point); the charge tool's click on
+    // the nitrogen is what charges it.
+    const floating = reconcileNativeChargeMarks(applyChargeToolAtPoint(neutralHypervalent, 1, { x: nitrogen.x, y: nitrogen.y - 15 }));
+    expect(floating.pages[0].objects.find((object): object is MoleculeObject => object.id === hypervalentMolecule.id &&
+      object.type === "molecule")!.atoms.find((atom) => atom.id === "atom_001")).toMatchObject({ formalCharge: 0 });
+    const withCharge = reconcileNativeChargeMarks(applyChargeToolAtNativeAtom(neutralHypervalent, 1, {
+      objectId: hypervalentMolecule.id, kind: "atom", atomId: nitrogen.id, distanceToPointer: 0
     }));
     const chargeMark = withCharge.pages[0].objects.find((object): object is ElectronMarkObject =>
       object.type === "electron-mark" && object.markKind === "charge"
@@ -11950,9 +11955,18 @@ describe("Phase 4 document workflow", () => {
     // Reconciliation is idempotent: a second pass changes nothing.
     expect(reconcileNativeChargeMarks(withCharge)).toBe(withCharge);
 
-    const movedAway = reconcileNativeChargeMarks(
-      moveDocumentObject(withCharge, chargeMark.id, { x: nitrogen.x + 120, y: nitrogen.y + 80 })
-    );
+    // Dragged away by hand (`dropElectronMark`, what the canvas drag runs). Before 1.2.7 a move released it by distance
+    // and left N hypervalent; now the drag that would take the charge is refused with its reason, and a low-level move
+    // keeps the mark's explicit owner: either way N keeps its +1.
+    const awayPoint = { x: nitrogen.x + 120, y: nitrogen.y + 80 };
+    const dropped = dropElectronMark(withCharge, chargeMark.id, awayPoint,
+      { x: awayPoint.x + chargeMark.width / 2, y: awayPoint.y + chargeMark.height / 2 });
+    expect(dropped.refused).toBe(true);
+    expect(dropped.status).toBe("Cannot move Charge from N: N cannot carry formal charge 0 with bond/radical valence 4");
+    const lowLevel = reconcileNativeChargeMarks(moveDocumentObject(withCharge, chargeMark.id, awayPoint));
+    expect(lowLevel.pages[0].objects.find((object): object is MoleculeObject => object.id === hypervalentMolecule.id &&
+      object.type === "molecule")!.atoms.find((atom) => atom.id === "atom_001")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    const movedAway = reconcileNativeChargeMarks(dropped.document);
     const movedCharge = movedAway.pages[0].objects.find((object): object is ElectronMarkObject =>
       object.id === chargeMark.id && object.type === "electron-mark"
     );
@@ -11963,10 +11977,9 @@ describe("Phase 4 document workflow", () => {
       throw new Error("Expected moved charge and molecule.");
     }
 
-    expect(movedCharge.anchor.kind).toBe("point");
-    expect(movedMolecule.atoms.find((atom) => atom.id === "atom_001")).toMatchObject({ formalCharge: 0 });
-    expect(movedMolecule.atoms.find((atom) => atom.id === "atom_001")?.markCharge).toBeUndefined();
-    expect(nativeMoleculeInvalidAtomStates(movedMolecule)).toHaveLength(1);
+    expect(movedCharge.anchor).toMatchObject({ kind: "atom", atomId: "atom_001" });
+    expect(movedMolecule.atoms.find((atom) => atom.id === "atom_001")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    expect(nativeMoleculeInvalidAtomStates(movedMolecule)).toEqual([]);
   });
 
   it("places a movable mark for atom-targeted charges whose association resolves the hypervalence", () => {
@@ -12056,11 +12069,11 @@ describe("Phase 4 document workflow", () => {
     expect(alkoxide.chemistry).toMatchObject({ formula: "CH3O", totalCharge: -1 });
     expect(nativeMoleculeInvalidAtomStates(alkoxide)).toEqual([]);
 
-    // Drag the mark out of the association radius: the oxygen is neutral OH again — no error
-    // badge, because a bare mark on the canvas is just an annotation.
-    const movedAway = reconcileNativeChargeMarks(
-      moveDocumentObject(withCharge, chargeMark.id, { x: oxygen.x + 140, y: oxygen.y + 90 })
-    );
+    // Drag the mark away by hand (`dropElectronMark`, the canvas drag; a low-level move keeps its explicit owner since
+    // 1.2.7): the oxygen is neutral OH again — no error badge, because a bare mark on the canvas is just an annotation.
+    const awayPoint = { x: oxygen.x + 140, y: oxygen.y + 90 };
+    const movedAway = reconcileNativeChargeMarks(dropElectronMark(withCharge, chargeMark.id, awayPoint,
+      { x: awayPoint.x + chargeMark.width / 2, y: awayPoint.y + chargeMark.height / 2 }).document);
     const neutralMolecule = movedAway.pages[0].objects.find((object): object is MoleculeObject =>
       object.id === molecule.id && object.type === "molecule"
     );
@@ -13256,7 +13269,8 @@ describe("Phase 4 document workflow", () => {
     // No marks anywhere: reconciliation must not touch an intrinsic charge (e.g. OPSIN import).
     expect(reconcileNativeChargeMarks(withIntrinsicCharge)).toBe(withIntrinsicCharge);
 
-    // A copied molecule that carries markCharge but lost its mark sheds the contribution.
+    // A molecule that carries markCharge with no mark keeps it: commit normalization never changes chemistry (1.2.7
+    // redesign; before it, the share was shed). Deleting a sign takes its charge away (`applyOwnedSignEdit`).
     const orphaned = applyPatches(
       withIntrinsicCharge,
       [{
@@ -13269,11 +13283,7 @@ describe("Phase 4 document workflow", () => {
         }
       }]
     );
-    const reconciled = reconcileNativeChargeMarks(orphaned);
-    const reconciledOxygen = selectedMolecule(reconciled).atoms.find((atom) => atom.id === "atom_002");
-
-    expect(reconciledOxygen).toMatchObject({ formalCharge: -1 });
-    expect(reconciledOxygen?.markCharge).toBeUndefined();
+    expect(reconcileNativeChargeMarks(orphaned)).toBe(orphaned);
   });
 
   it("reconciles charge marks on every page, not just the first", () => {
@@ -13288,12 +13298,11 @@ describe("Phase 4 document workflow", () => {
     ));
     const firstPage = createPhase4Document("Later-page Charge — blank first page").pages[0];
 
-    // Move the already-reconciled molecule + mark onto page 2, then re-run reconciliation from
-    // an artificially-stale state (the mark contribution zeroed out, as if the atoms had just
-    // been pasted or imported without their mark) — a real page-2 pass must still recompute it.
+    // Move the molecule + mark onto page 2 with its sign left undecided (its record cleared, as a path that skipped
+    // opening would leave it): a real page-2 pass records it unresolved, and, since the 1.2.7 redesign, changes no atom
+    // (it recomputed O's charge from the sign before).
     const staleAtoms = methanolate.pages[0].objects.map((object) =>
-      object.type === "molecule"
-        ? { ...object, atoms: object.atoms.map((atom) => ({ ...atom, formalCharge: 0, markCharge: undefined })) }
+      object.type === "electron-mark" ? { ...object, atomAssociation: undefined, anchor: { kind: "point" as const, point: { x: object.x, y: object.y } } }
         : object
     );
     const document: ChemDraftDocument = {
@@ -13309,6 +13318,7 @@ describe("Phase 4 document workflow", () => {
     );
     const reconciledOxygen = reconciledMolecule?.atoms.find((atom) => atom.id === "atom_002");
     expect(reconciledOxygen).toMatchObject({ formalCharge: -1, markCharge: -1 });
+    expect(reconciled.pages[1].objects.find(object => object.type === "electron-mark")).toMatchObject({ atomAssociation: "unresolved" });
   });
 
   it("accepts drawn anions whose charge explains the open valence instead of flagging them", () => {
@@ -13353,9 +13363,9 @@ describe("Phase 4 document workflow", () => {
       { atomId: "atom_001", element: "B", valenceUsed: 4, formalCharge: 0, expectedFormalCharge: -1, valid: false }
     ]);
 
-    const withNegativeCharge = reconcileNativeChargeMarks(applyChargeToolAtPoint(neutralBorate, -1, {
-      x: boron.x,
-      y: boron.y - 15
+    // The charge tool's click on the boron (since 1.2.7 a charge placed at a point joins no atom, however near).
+    const withNegativeCharge = reconcileNativeChargeMarks(applyChargeToolAtNativeAtom(neutralBorate, -1, {
+      objectId: molecule.id, kind: "atom", atomId: boron.id, distanceToPointer: 0
     }));
     const resolvedMolecule = withNegativeCharge.pages[0].objects.find((object): object is MoleculeObject =>
       object.id === molecule.id && object.type === "molecule"

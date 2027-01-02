@@ -4,7 +4,7 @@ import { applyPatch, applyPatches, createEmptyDocument, type ChemDraftDocument, 
   type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { isEditableNativeMoleculeGraph, phase4Timestamp } from "@chemdraft/document-workflow-core";
 import { alignSelectedDocumentObjects, applyChargeToolAtNativeAtom, createSelectionClipboardPayload, electronMarkChemistryChanges,
-  selectDocumentObjects } from "./documentWorkflow";
+  normalizeCommittedDocument, selectDocumentObjects } from "./documentWorkflow";
 import { chargeAssociationUndoLabel } from "./electronMarkUndoLabel";
 import { resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import { dropMark, electronMarkDropFixture } from "./testSupport/electronMarkDropFixture";
@@ -46,10 +46,13 @@ const atomFields = (atoms: readonly MoleculeAtom[]) =>
   atoms.map(atom => ({ id: atom.id, formalCharge: atom.formalCharge, markCharge: atom.markCharge, markRadicals: atom.markRadicals }));
 
 describe("charge tool (row E)", () => {
-  it("bumps the first literal match in page order and leaves a later explicit mark alone", () => {
+  // Was: "bumps the first literal match in page order and leaves a later explicit mark alone" — 1.2.7 stage 5 decision:
+  // a press bumps only the sign the atom owns (explicit), never a literal or nearby match.
+  it("bumps the sign the atom owns and leaves an unowned literal match alone", () => {
     const { document: base, nitrogen } = electronMarkDropFixture();
     const source = dropMark(base);
-    const far = edit(base, source.id, centered(source, 600, 100));
+    // The tool now records its sign explicitly; drop that record so the far sign is a literal, unowned match.
+    const far = edit(base, source.id, { ...centered(source, 600, 100), atomAssociation: undefined });
     const farMark = markById(far, source.id);
     const strong: ElectronMarkObject = { ...farMark, id: "strong", charge: 2, atomAssociation: "explicit",
       ...centered(farMark, nitrogen.x, nitrogen.y - 22) };
@@ -60,21 +63,26 @@ describe("charge tool (row E)", () => {
 
     const result = applyChargeToolAtNativeAtom(document, 1,
       { kind: "atom", objectId: "boc_glycine", atomId: nitrogen.id, distanceToPointer: 0 });
-    expect(markById(result, source.id).charge).toBe(2);
-    expect(markById(result, "strong").charge).toBe(2);
-    expect(result.selection.objectIds).toEqual([source.id]);
+    expect(markById(result, source.id).charge).toBe(1);
+    expect(markById(result, "strong").charge).toBe(3);
+    expect(result.selection.objectIds).toEqual(["strong"]);
   });
 });
 
 describe("Undo label (row U)", () => {
-  it("names a literal rewrite whose commit owner stays put as a transfer", () => {
+  // Was: "names a literal rewrite whose commit owner stays put as a transfer" — stage 4 decision: the label reads commit
+  // owners only, and a sign with no recorded association has none before or after a literal rewrite.
+  it("keeps the plain label for a literal rewrite of a sign that has no owner", () => {
     const drawing = staleAnchorDrawing({ kind: "charge", charge: 1 }, nearBenzeneAtom, undefined, { consistent: true });
     const benzene = moleculeById(drawing.document, drawing.benzeneId);
-    expect(drawing.owner).toEqual({ objectId: benzene.id, atomId: benzene.atoms[0].id });
+    expect(drawing.owner).toBeUndefined();
     const before = drawing.document;
     const after = edit(before, drawing.markId,
       { anchor: { kind: "atom", objectId: benzene.id, atomId: benzene.atoms[0].id } });
-    expect(chargeAssociationUndoLabel(before, after, "Move")).toBe("Move and Transfer Charge");
+    expect(chargeAssociationUndoLabel(before, after, "Move")).toBe("Move");
+    const owned = edit(before, drawing.markId,
+      { anchor: { kind: "atom", objectId: benzene.id, atomId: benzene.atoms[0].id }, atomAssociation: "explicit" });
+    expect(chargeAssociationUndoLabel(before, owned, "Move")).toBe("Move and Attach Charge");
   });
 
   it("keeps the plain label for a move between point anchors", () => {
@@ -113,8 +121,8 @@ describe("copies (row K)", () => {
     const drawing = staleAnchorDrawing({ kind: "charge", charge: 1 }, nearBenzeneAtom, undefined, { consistent: true });
     const source = moleculeById(drawing.document, drawing.moleculeId);
     const stale = markById(drawing.document, drawing.markId);
-    const benzene = moleculeById(drawing.document, drawing.benzeneId);
-    expect(drawing.owner).toEqual({ objectId: benzene.id, atomId: benzene.atoms[0].id });
+    // Was: the stale mark's owner was benzene by distance — it has none now, and is still not copied with the fragment.
+    expect(drawing.owner).toBeUndefined();
     const nitrogenId = (stale.anchor as { atomId: string }).atomId;
     const fragmentMark: ElectronMarkObject = { ...stale, id: "fragmentMark", atomAssociation: "explicit", ...centered(stale, 600, 100) };
     const document = applyPatch(drawing.document, { op: "addObject", pageId: pageOf(drawing.document).id, object: fragmentMark },
@@ -200,32 +208,35 @@ describe("layout grouping and the layout-move check (row J)", () => {
     return { x: object.x, y: object.y };
   };
 
-  it("moves the host and its raw-owned mark together in one top alignment", () => {
+  // Was: "moves the host and its raw-owned mark together" — the legacy bond mark has no owner now, so it is its own unit.
+  it("aligns a selected legacy bond mark as its own unit, not with the host it has no ownership of", () => {
     const { document, pageId } = build();
     const selected = selectDocumentObjects(document, pageId, ["A", "m", "E"]);
     const aligned = alignSelectedDocumentObjects(selected, "top");
     const delta = (id: string) => ({ dx: origin(aligned, id).x - origin(selected, id).x, dy: origin(aligned, id).y - origin(selected, id).y });
     expect(delta("A").dy).not.toBe(0);
     expect(delta("A").dx).toBe(0);
-    expect(delta("m")).toEqual(delta("A"));
+    expect(delta("m")).not.toEqual(delta("A"));
     expect(delta("E")).toEqual({ dx: 0, dy: 0 });
   });
 
-  it("warns, or throws without a warning list, when an unselected mark loses its raw owner", () => {
+  // Was: the bond mark's raw owner O was lost and warned about — a legacy bond mark has no owner now, so nothing is lost.
+  it("moves the host away from an unselected legacy bond mark with no warning: the mark has no owner to lose", () => {
     const { document, pageId } = build();
     const selectedHost = selectDocumentObjects(document, pageId, ["A", "E"]);
-    const message = 'Cannot preserve electron mark "m" association: layout movement changes its association with atom "o" in molecule "A".';
     const warnings: string[] = [];
     const aligned = alignSelectedDocumentObjects(selectedHost, "left", warnings);
     expect(origin(aligned, "A").x).toBeLessThan(origin(selectedHost, "m").x - 100);
     expect(origin(aligned, "m")).toEqual(origin(selectedHost, "m"));
-    expect(warnings).toEqual([message]);
-    expect(() => alignSelectedDocumentObjects(selectedHost, "left")).toThrow(new Error(message));
+    expect(warnings).toEqual([]);
+    expect(() => alignSelectedDocumentObjects(selectedHost, "left")).not.toThrow();
   });
 });
 
 describe("selection-transform resolver (row N)", () => {
-  it("turns a moved plain point mark into an explicit point at its final center", () => {
+  // Was: "turns a moved plain point mark into an explicit point" — moving decides nothing now; the mark keeps waiting for
+  // its decision and the commit records it unresolved where it ends.
+  it("leaves a moved plain point mark undecided, and the commit records it unresolved at its final center", () => {
     const { blank, pageId, objects } = layoutDocument(0, "none");
     const mark = markLiteral("q", { kind: "point" }, 240, 240);
     const document = applyPatches(blank, [...objects, mark].map(object => ({ op: "addObject" as const, pageId, object })), { now: phase4Timestamp });
@@ -235,9 +246,10 @@ describe("selection-transform resolver (row N)", () => {
     const result = resolveElectronMarksInSelectionTransform(selected, moved);
     expect(result.refused).not.toBe(true);
     const resolved = markById(result.document, "q");
-    expect(resolved.anchor).toEqual({ kind: "point", point: { x: 240, y: 220 } });
-    expect(resolved.atomAssociation).toBe("explicit");
+    expect(resolved.atomAssociation).toBeUndefined();
     expect({ x: resolved.x, y: resolved.y }).toEqual({ x: 234, y: 214 });
+    const committed = markById(normalizeCommittedDocument(result.document, { before: selected }), "q");
+    expect(committed).toMatchObject({ atomAssociation: "unresolved", anchor: { kind: "point", point: { x: 240, y: 220 } } });
     expect(result.independentlyMovedMarkIds).toEqual(new Set(["q"]));
   });
 });

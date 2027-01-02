@@ -33,7 +33,7 @@ import {
   normalizeCommittedDocument,
   openNativeDocument,
   pasteSelectionClipboardPayload,
-  reconcileNativeChargeMarks,
+  reconcileNativeChargeMarks, deleteSelectedDocumentObjects,
   rotateSelectedDocumentObjects90
 } from "./documentWorkflow";
 import { applyPatches, applyPatchWithHistory, createDocumentHistory, createEmptyDocument, nativeDrawingStyleFromObjectStyle, redo, serializeDocument, undo,
@@ -294,7 +294,7 @@ describe("a CDXML atom whose stated hydrogen count disagrees, in the app", () =>
     const oxygen = oxygenOf(molecule);
     const target = { objectId: molecule.id, kind: "atom" as const, atomId: oxygen.id, distanceToPointer: 0 };
     const marksOf = (next: ChemDraftDocument) => next.pages[0]!.objects.filter(object => object.type === "electron-mark");
-    // The radical tool: the mark's electron reaches the O through the charge-mark reconciliation.
+    // The radical tool: the mark's electron reaches the O through the tool's sign edit (`applyOwnedSignEdit`).
     const radical = reconcileNativeChargeMarks(applyChargeToolAtNativeAtom(document, { kind: "radical-dot" }, target));
     expect(oxygenOf(moleculesOrThrow(radical)[0])).toMatchObject({ markRadicals: 1 });
     expect(oxygenOf(moleculesOrThrow(radical)[0]).hydrogenCount).toBeUndefined();
@@ -303,7 +303,8 @@ describe("a CDXML atom whose stated hydrogen count disagrees, in the app", () =>
     const radicalOxygen = oxygenOf(moleculesOrThrow(radicalFile)[0]);
     expect(radicalOxygen).toMatchObject({ markRadicals: 1, hydrogenCount: 1 });
     expect(marksOf(radicalFile)).toHaveLength(1);
-    const unmarked = reconcileNativeChargeMarks(applyPatches(radicalFile, [{ op: "removeObject", objectId: marksOf(radicalFile)[0]!.id }]));
+    // Deleting the dot as Delete does (a sign edit): commit normalization no longer takes the electron off the O (1.2.7).
+    const unmarked = reconcileNativeChargeMarks(deleteSelectedDocumentObjects(radicalFile, [marksOf(radicalFile)[0]!.id]));
     expect(oxygenOf(moleculesOrThrow(unmarked)[0]).markRadicals).toBeUndefined();
     expect(oxygenOf(moleculesOrThrow(unmarked)[0]).hydrogenCount).toBeUndefined();
     // An isotope reaches an existing atom only through a write (a plugin's or the assistant's).

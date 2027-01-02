@@ -313,8 +313,9 @@ describe("3D Workshop controller", () => {
     uncarried.controller.open();
     expect(uncarried.statuses.at(-1)).toContain("3D Workshop cannot keep the selected mark");
     expect(uncarried.controller.models()).toHaveLength(0);
-    // A mark on one of the molecule's own atoms goes with it: that selection opens its model.
-    const ownMark: DocumentObject = { ...mark, x: 143, y: 82, anchor: { kind: "atom", objectId: "m", atomId: "c" } };
+    // A mark on one of the molecule's own atoms goes with it: that selection opens its model. Recorded explicit, as the
+    // charge tool records it (1.2.7: only an explicit atom link owns a sign).
+    const ownMark: DocumentObject = { ...mark, x: 143, y: 82, anchor: { kind: "atom", objectId: "m", atomId: "c" }, atomAssociation: "explicit" };
     const own = setup([molecule(), ownMark], ["m", "mark"]);
     const before = own.document();
     own.controller.open();

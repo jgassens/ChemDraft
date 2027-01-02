@@ -220,7 +220,17 @@ export function radicalDotMarksForMolecule(
 ): { marks: ElectronMarkObject[]; warnings: string[] } {
   const marks: ElectronMarkObject[] = [];
   const warnings: string[] = [];
-  const plans = planNativeRadicalDots(molecule, page.objects, options?.unbounded === true ? "unbounded" : page,
+  // A dot counts as carried by an atom only when it is explicitly that atom's (`carriesRadicalElectron` reads the anchor
+  // alone): an unresolved or undecided dot that still names an atom is planned around as a point, never as that atom's.
+  const carrying = (object: DocumentPage["objects"][number]): object is ElectronMarkObject => object.type === "electron-mark" &&
+    object.anchor.kind === "atom" && object.atomAssociation !== "explicit" &&
+    (object.markKind === "radical-dot" || (object.markKind === "charge" && object.radical === true));
+  const planObjects = page.objects.some(carrying)
+    ? page.objects.map(object => carrying(object)
+      ? { ...object, anchor: { kind: "point" as const, point: { x: object.x + object.width / 2, y: object.y + object.height / 2 } } }
+      : object)
+    : page.objects;
+  const plans = planNativeRadicalDots(molecule, planObjects, options?.unbounded === true ? "unbounded" : page,
     options?.besideLabels === true ? { besideLabels: true } : undefined);
   if (plans.length === 0) return { marks, warnings };
   const ids = new Set(page.objects.map(object => object.id));
@@ -399,7 +409,7 @@ function carriesRadical(mark: ElectronMarkObject): boolean {
 export function verifyRadicalMarks(molecule: MoleculeObject, objects: readonly DocumentObject[]): void {
   const counts = new Map(molecule.atoms.map(atom => [atom.id, 0]));
   for (const object of objects) {
-    if (object.type !== "electron-mark" || !carriesRadical(object)) continue;
+    if (object.type !== "electron-mark" || object.atomAssociation === "unresolved" || !carriesRadical(object)) continue;
     const { anchor } = object;
     if (anchor.kind !== "atom" || anchor.objectId !== molecule.id) continue;
     const count = anchor.atomId === undefined ? undefined : counts.get(anchor.atomId);

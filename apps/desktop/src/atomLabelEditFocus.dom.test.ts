@@ -470,12 +470,17 @@ describe("atom label editor focus", () => {
     // fresh id. A single-slot ref loses the first id here; the Set commits it to an atom.
     await pointerPress(container.querySelector(".page")!, { x: 150, y: 100 });
 
-    const objects = bridge().snapshot().document.pages[0].objects;
-    expect(objects.filter((object) => object.type === "molecule")).toHaveLength(2);
-    expect(objects.find((object) => object.type === "text")).toMatchObject({
-      type: "text", text: "Text", x: 150, y: 100
-    });
-    expect(objects.some((object) => object.type === "text" && object.text === "N")).toBe(false);
+    const page = bridge().snapshot().document.pages[0];
+    expect(page.objects.filter((object) => object.type === "molecule")).toHaveLength(2);
+    // The second box is open in its editor at the second press; untouched, it is not in the document
+    // (emptyTextBox.dom.test.tsx), so it is read from its open view.
+    expect(page.objects.filter((object) => object.type === "text")).toEqual([]);
+    const secondEditor = container.querySelector<HTMLTextAreaElement>(".text-object-editor")!;
+    expect(secondEditor.value).toBe("Text");
+    const secondId = secondEditor.closest("[data-object-id]")!.getAttribute("data-object-id");
+    const secondView = container.querySelector<HTMLElement>(`.text-object[data-object-id="${secondId}"]`)!;
+    expect(parseFloat(secondView.style.left) * page.width / 100).toBeCloseTo(150, 6);
+    expect(parseFloat(secondView.style.top) * page.height / 100).toBeCloseTo(100, 6);
   });
 
   it.each(["OMe", "CH3", "NO2", "   "])("keeps re-edited existing text %j on a chain end as text", async (label) => {
@@ -818,7 +823,7 @@ describe("atom label editor focus", () => {
     // Bond tool opens the editor only by hover typing, whose session starts on a single element letter
     // that carries no record; tool hotkeys are blocked while an edit is open, and a palette tool pick
     // closes it first. The Text tool is the one that both opens the editor on an atom and, pressed on
-    // empty canvas, commits a new text box from the open session's document.
+    // empty canvas, places a new text box, committed with its first typing from the document the press left.
     it("undoing the commit restores the label with its starting record", async () => {
       await renderMainWindow(turnedThiocyanate(), "tool.text");
       await startLabelEdit();
@@ -826,10 +831,17 @@ describe("atom label editor focus", () => {
       await typeIntoEditor("SCN");
       await pointerPress(container.querySelector(".page")!, { x: 600, y: 480 });
       expect(labelEditor()).toBeNull();
+      // The new box goes into the document with its first typing (emptyTextBox.dom.test.tsx), from the document the press left.
+      expect(bridge().snapshot().document.pages[0].objects.map((object) => object.type)).toEqual(["molecule"]);
+      const textEditor = container.querySelector<HTMLTextAreaElement>(".text-object-editor");
+      expect(textEditor?.value).toBe("Text");
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textEditor, "Note");
+        textEditor!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
       expect(bridge().snapshot().document.pages[0].objects.map((object) => object.type)).toEqual(["molecule", "text"]);
       expect(thiocyanateSide()).toBe("left");
       // Leave the new text box's editor the way a click elsewhere does, then undo its placement.
-      const textEditor = container.querySelector<HTMLTextAreaElement>(".text-object-editor");
       if (textEditor) {
         const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
         await act(async () => { textEditor.blur(); });

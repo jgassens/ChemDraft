@@ -746,8 +746,12 @@ describe.each(["macos", "windows"] as const)("ring label commits (%s)", platform
     await input(editor()!, "OMe");
     await pointer("pointerdown", { x: 600, y: 480 });
     expect(editor()).toBeNull(); check(7, 7);
-    expect(current().pages[0].objects.map(o => o.type)).toEqual(["molecule", "text"]);
+    // The new box is open in its editor; untouched, it is not in the document (emptyTextBox.dom.test.tsx). Typed in, it is.
+    expect(current().pages[0].objects.map(o => o.type)).toEqual(["molecule"]);
     const textEditor = container.querySelector<HTMLTextAreaElement>(".text-object-editor")!;
+    expect(textEditor.value).toBe("Text");
+    await input(textEditor, "Note");
+    expect(current().pages[0].objects.map(o => o.type)).toEqual(["molecule", "text"]);
     const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     await act(async () => textEditor.blur()); focused.mockRestore();
     const split = molecule();

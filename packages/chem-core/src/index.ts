@@ -212,6 +212,7 @@ export {
 } from "./documentRead";
 export { compareNativeVersions, nativeExtensionObjectScope, type NativeDocumentWriteWarning } from "./nativeCompatibilityState";
 export {
+  documentFileStrings,
   nextObjectId,
   renumberDuplicatePageObjectIds,
   type ObjectIdSource,
@@ -372,3 +373,5 @@ export { drawnLabelBondSide } from "./labelBondSide";
 export { PART_RECORD_KINDS, isGroupSourceRecord, retiredChemistryMessage, withoutDeletedPartRecords, type PartRecordCleaning, type PartRecordKind,
   type RetiredPartRecord } from "./deletedPartRecords";
 export { nextFreePartId, nextFreePartIds, reservedPartIds, reservedPartIdsInDocument, type ReservedPartIds } from "./reservedPartIds";
+
+export { signSemanticsRelyOnReader127 } from "./documentFeatures";

@@ -45,12 +45,17 @@ function sized(document: ChemDraftDocument): ChemDraftDocument {
 }
 
 describe("textEditClosePresent", () => {
-  it("records the installed drawing when normalizing it again would attach a loose charge sign", () => {
+  it("records the installed drawing when normalizing it again would rewrite a loose charge sign", () => {
     const installed = sized(looseSignDrawing());
     expect(ring(installed).atoms.every(atom => atom.formalCharge === 0)).toBe(true);
     const normalized = normalizeCommittedDocument(installed);
-    // The fixture is the hazard: the whole-drawing normalization the close used to record charges the ring.
-    expect(ring(normalized).atoms.some(atom => atom.formalCharge === 1)).toBe(true);
+    // The fixture is the hazard: the whole-drawing normalization changes an object outside the box. Before 1.2.7 it
+    // charged the ring from the loose sign by distance; now it charges nothing and records the undecided sign unresolved.
+    const sign = (document: ChemDraftDocument) => document.pages[0].objects.find(object => object.type === "electron-mark");
+    expect(sign(installed)).toMatchObject({ anchor: { kind: "point" } });
+    expect(sign(installed)).not.toHaveProperty("atomAssociation");
+    expect(sign(normalized)).toMatchObject({ atomAssociation: "unresolved" });
+    expect(ring(normalized).atoms.every(atom => atom.formalCharge === 0)).toBe(true);
 
     const recorded = textEditClosePresent(installed, normalized, box(installed).id);
     expect(recorded).toBe(installed);
@@ -115,6 +120,15 @@ function twoPageDrawing(): ChemDraftDocument {
   return normalizeCommittedDocument(drawing, { preserveElectronMarks: true });
 }
 
+/** `document` with page two's atom c1 charged +1 and nothing else changed: the change the whole-drawing normalization made
+ * before 1.2.7 (from the legacy sign, by distance). */
+function chargedOnPageTwo(document: ChemDraftDocument): ChemDraftDocument {
+  const [first, second] = document.pages;
+  return { ...document, pages: [first!, { ...second!, objects: second!.objects.map(object => object.type === "molecule"
+    ? { ...object, atoms: object.atoms.map(atom => atom.id === "c1" ? { ...atom, formalCharge: 1, markCharge: 1 } : atom) }
+    : object) }, ...document.pages.slice(2)] };
+}
+
 function pageTwo(document: ChemDraftDocument) {
   const objects = document.pages[1]!.objects;
   const molecule = objects.find((object): object is MoleculeObject => object.type === "molecule")!;
@@ -132,9 +146,10 @@ describe("textEditClosePresent exempts the edited text object at its own page an
     expect(box(installed).style.fontSizePx).toBe(32);
     expect(pageTwo(installed).molecule).toEqual(pageTwo(opened).molecule);
 
-    const normalized = normalizeCommittedDocument(installed);
-    // The hazard: the whole-drawing normalization charges page two's atom from the legacy sign, and changes nothing
-    // else there (the sign keeps its stored bond anchor), so an id-only exemption let it through.
+    // The hazard: a normalization that changes page two's molecule, which shares the box's id, and nothing else there,
+    // so an id-only exemption let it through. Before 1.2.7 the whole-drawing normalization charged c1 from the legacy
+    // sign by distance; it charges no atom from a sign now, so that change is written here directly.
+    const normalized = chargedOnPageTwo(installed);
     expect(pageTwo(normalized).molecule.atoms.some(atom => atom.formalCharge === 1)).toBe(true);
     expect(pageTwo(normalized).mark).toEqual(pageTwo(installed).mark);
 
@@ -157,7 +172,7 @@ describe("textEditClosePresent exempts the edited text object at its own page an
     const drawing = sized(twoPageDrawing());
     // Page one emptied: `shared` now resolves to page two's molecule, which is no text box.
     const moleculeFirst = { ...drawing, pages: [{ ...drawing.pages[0]!, objects: [] }, drawing.pages[1]!] };
-    const charged = normalizeCommittedDocument(moleculeFirst);
+    const charged = chargedOnPageTwo(moleculeFirst);
     expect(pageTwo(charged).molecule.atoms.some(atom => atom.formalCharge === 1)).toBe(true);
     expect(textEditClosePresent(moleculeFirst, charged, SHARED_ID)).toBe(moleculeFirst);
 
