@@ -25,7 +25,7 @@ import {
 } from "../../model3d";
 import { LiveEdit3d, editToolOf, type EditToolKind } from "../../model3d/edit/liveEdit";
 import {
-  editStatus, JOIN_DROPPED_CHANGED, KEPT_NOT_USED, KEY_PART_NOT_LIT, MAKING_HELD_SHAPE, MODEL_SELECTED, PRESS_PART_NOT_LIT
+  editStatus, JOIN_DROPPED, JOIN_DROPPED_CHANGED, KEPT_NOT_USED, KEY_PART_NOT_LIT, MAKING_HELD_SHAPE, MODEL_SELECTED, PRESS_PART_NOT_LIT
 } from "../../model3d/edit/editWords";
 import { flatOntoModelRefusal, joinFlatOntoModel } from "../../model3d/edit/flatSide";
 import { otherModels, type OtherModel } from "../../model3d/edit/joinModels";
@@ -880,7 +880,23 @@ export class Workshop3dController {
    */
   keepsWhole(): boolean {
     const entry = this.entries.get(this.selectedId ?? "");
-    return entry?.live !== undefined && !entry.leaving && (this.edited === entry.id || entry.live.editing());
+    if (entry?.live !== undefined && !entry.leaving && entry.live.editing()) return true;
+    // Live or not: with a tool that edits no model there is no live model, and the molecule is no less edited.
+    const molecule = this.selectedObject;
+    return molecule !== undefined && this.edited === molecule.id && shownStoredModel3d(molecule) !== undefined;
+  }
+
+  /**
+   * The 3D editing try-out: a tool that edits no 3D model is picked (Benzene, a shape, an arrow) and the pointer is on the stored
+   * picture of the selected model, an atom, a bond or its card: a Delete or Backspace there takes nothing. No light and no live
+   * model stand behind it here, so erasing single atoms with these tools is not done.
+   */
+  storedSpace(): boolean {
+    const sync = this.syncState;
+    const at = this.hovered;
+    const molecule = this.selectedObject;
+    if (!sync || !at || !molecule || editToolOf(sync) !== undefined || this.blocked || shownStoredModel3d(molecule) === undefined) return false;
+    return storedModelAtPoint(sync.page.objects, at, STORED_MODEL_HIT_SCREEN_PX / (sync.pxPerUnit || 1))?.objectId === molecule.id;
   }
 
   /** The label box open on an atom of a live model (Atom Label and Text tools), if any. */
@@ -953,7 +969,10 @@ export class Workshop3dController {
         changed: () => {
           this.used(entry);
           this.bump();
-        }
+        },
+        // The Select arrow's click on the model (no pull, turn or drag, and no other tool's click) selects it anew: a Delete with
+        // nothing lit may take it whole again, until an edit ends that.
+        clicked: () => { if (entry.id === this.selectedId) this.selectedAnew(); }
       },
       surface: {
         draw: picture => {
@@ -1230,6 +1249,28 @@ export class Workshop3dController {
     return true;
   }
 
+  /**
+   * The window lost focus: a kept press ends as the ordinary held one does on a blur (`livePointer.ts`), not let go, so that it does
+   * nothing, whether it still waits for its model or is handed on. A press already let go, waiting for its model, stays.
+   */
+  keptBlurred(): void {
+    const kept = this.kept;
+    if (kept?.click && !kept.click.end) this.dropKept();
+  }
+
+  /**
+   * Esc while a flat molecule's drop on a model is still being worked out (`joinFlatDrop`): that work is dropped, nothing is joined
+   * afterwards, and the status line says so. False when there was none.
+   */
+  cancelFlatJoin(): boolean {
+    const job = this.flatJoin;
+    if (!job) return false;
+    this.flatJoin = undefined;
+    job.abort();
+    this.syncState?.setStatus(JOIN_DROPPED);
+    return true;
+  }
+
   /** Esc, a second press, another tool or tab, an Undo or any change of the page: a kept press is dropped. */
   dropKept(): void {
     const kept = this.kept;
@@ -1317,8 +1358,8 @@ export class Workshop3dController {
       if (!now?.commitEdit || (now.currentDocument?.() ?? now.document) !== document) return said(JOIN_DROPPED_CHANGED);
       // One Undo step, checked as an edit in 3D is; a refusal of the window's guard says its own words.
       if (now.commitEdit(() => result.stored, "Join molecules", result.edited, result.check)) said(result.done);
-    }, error => {
-      // In plain words: the engine's own sentences are for the log.
+    }).catch(error => {
+      // The engine's, or a commit that threw: in plain words, as after any other refusal. The engine's own sentences are for the log.
       console.warn(error);
       said(editStatus("join", error instanceof Error ? error.message : String(error)));
     }).finally(() => {
@@ -1371,7 +1412,7 @@ export class Workshop3dController {
     this.syncState?.clearStatus?.(MODEL_SELECTED);
     for (const pointer of path) {
       live.move(pointer);
-      // Each step as it was shown: a snap is taken only once it was seen.
+      // Each step as it was shown, the frame the next move reads its atoms from.
       live.drawNow();
     }
     if (end) {

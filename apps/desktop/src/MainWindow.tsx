@@ -1215,7 +1215,7 @@ import {
 } from "./documentWindow/workshop3d/drawModel3dView";
 import { useWorkshop3dPanel } from "./documentWindow/workshop3d/useWorkshop3dPanel";
 import { editToolFor } from "./model3d/edit/liveEdit";
-import { EDIT_3D_GUARD_REFUSAL, MODEL_SELECTED, NOTHING_LIT, NOTHING_LIT_EDITED } from "./model3d/edit/editWords";
+import { EDIT_3D_GUARD_REFUSAL, MODEL_SELECTED, NO_EDIT_TOOL_ERASE, NOTHING_LIT, NOTHING_LIT_EDITED } from "./model3d/edit/editWords";
 import { flatOntoModelRefusal } from "./model3d/edit/flatSide";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
@@ -18337,14 +18337,16 @@ export function MainWindow({
 
       // The 3D editing try-out: Delete or Backspace with nothing of a live model lit takes nothing, neither the hidden drawing nor
       // the whole object: with the pointer on its box, and wherever it is once the model was edited since its molecule was
-      // selected. With the pointer elsewhere on a model never edited it is the window's.
+      // selected, with every tool, a tool that edits no model included. With the pointer elsewhere on a model never edited it is the
+      // window's. With such a tool picked and the pointer on the stored picture of the selected model it takes nothing either.
       if (!modelTarget && !event.metaKey && !event.ctrlKey && !event.altKey && selectedNativeMoleculePartsRef.current.length === 0 &&
           isDeleteKeyCommand(shortcutRegistry.resolve(event))) {
         const edited = workshop3d.keepsWhole();
-        if (edited || workshop3d.editSpace()) {
+        const noTool = edit3dTryout && workshop3d.storedSpace();
+        if (edited || noTool || workshop3d.editSpace()) {
           event.preventDefault();
           modelDeleteHeldRef.current = event.key;
-          if (!event.repeat) setStatus(edited ? NOTHING_LIT_EDITED : NOTHING_LIT);
+          if (!event.repeat) setStatus(noTool ? NO_EDIT_TOOL_ERASE : edited ? NOTHING_LIT_EDITED : NOTHING_LIT);
           return;
         }
       }
@@ -19979,9 +19981,11 @@ export function MainWindow({
     if (!drag || drag.pointerId !== event.pointerId) return;
     event.stopPropagation();
     const point = pagePointFromPointerEvent(event) ?? drag.latestPoint;
-    // Another edit (a Clean Up that finished while the button was held) made the last preview's plan stale.
-    if (drag.dragging && drag.plannedDocument !== documentRef.current) {
-      updateFreeformBondPreview(documentRef.current, drag, drag.latestPoint);
+    // Another edit (a Clean Up that finished while the button was held) made the last preview's plan stale, and a release that came
+    // where the last move was not is planned afresh: the target, a model's atom or none, is asked again at the release point, and
+    // that one answer is the join's and the ordinary flat bond's.
+    if (drag.dragging && (drag.plannedDocument !== documentRef.current || point.x !== drag.latestPoint.x || point.y !== drag.latestPoint.y)) {
+      updateFreeformBondPreview(documentRef.current, drag, point);
     }
     const onModel = drag.dragging && bondDragModelTargetRef.current?.drag === drag ? bondDragModelTargetRef.current.target : undefined;
     const workshop = workshop3dForBondDragRef.current;

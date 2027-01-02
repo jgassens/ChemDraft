@@ -116,14 +116,18 @@ describe("snap", () => {
     expect(snap({ target: 5 }, { x: 21.01, y: 0 }, one)).toEqual({});
   });
 
-  it("reaches half the way to the next possible atom, never an atom that is not possible, and refuses two on top of each other", () => {
+  it("reaches the whole 14 px of each possible atom, the nearest first, never an atom that is not possible, and refuses nothing", () => {
     const two: SnapAtom[] = [...one, { index: 6, x: 20, y: 0, possible: true }];
-    expect(snap({}, { x: 10, y: 0 }, two)).toEqual({ target: 5 });
     expect(snap({}, { x: 10.01, y: 0 }, two)).toEqual({ target: 6 });
-    expect(snap({}, { x: -10.5, y: 0 }, two)).toEqual({});
+    expect(snap({}, { x: 9.99, y: 0 }, two)).toEqual({ target: 5 });
+    expect(snap({}, { x: -14, y: 0 }, two)).toEqual({ target: 5 });
+    expect(snap({}, { x: -14.5, y: 0 }, two)).toEqual({});
     expect(snap({ target: 5 }, { x: -15, y: 0 }, two)).toEqual({ target: 5 });
     expect(snap({}, { x: 0, y: 0 }, [{ ...one[0]!, possible: false }])).toEqual({});
-    expect(snap({}, { x: 1, y: 0 }, [...one, { index: 7, x: 3, y: 0, possible: true }]).reason).toMatch(/on top of each other/);
+    // Two atoms 2 px apart: the nearer one is snapped to, from either side, and neither ever refuses.
+    const close: SnapAtom[] = [...one, { index: 7, x: 2, y: 0, possible: true }];
+    expect(snap({}, { x: -3, y: 0 }, close)).toEqual({ target: 5 });
+    expect(snap({}, { x: 5, y: 0 }, close)).toEqual({ target: 7 });
     expect(snap({}, { x: 1, y: 0 }, [...one, { index: 7, x: 3, y: 0, possible: false }])).toEqual({ target: 5 });
   });
 });

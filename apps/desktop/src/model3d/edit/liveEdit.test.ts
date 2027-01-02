@@ -1868,7 +1868,7 @@ describe("the 3D editing try-out's editor", () => {
       expect(adds(t)).toBe(0);
     }, 60_000);
 
-    it("closes no ring for a release outside the snap, nor for a snap first made at the release (finding 3)", async () => {
+    it("closes no ring for a release outside the snap, and closes one for a release on an atom though no frame showed the snap", async () => {
       const t = await setup({ molecule: chain(5) });
       stub.moveAtom = goesBack;
       stub.closeRing = standInClose;
@@ -1879,29 +1879,30 @@ describe("the 3D editing try-out's editor", () => {
       expect(stub.closeCalls).toHaveLength(0);
       expect(stub.moveCalls).toHaveLength(1);
 
-      // Near, not snapped, then let go on the atom: the snap would first happen at the release, never seen.
+      // Near, not snapped, then let go on the atom: where the pointer is let go decides, not whether a frame showed the snap.
       const held = atom(t, 0);
       expect(t.live.press(pointer(held.x, held.y))).toBe("held");
       t.live.move(pointer(target.x, target.y + 40));
       t.time.frame();
       t.live.release(1, false, pointer(target.x, target.y));
-      await idle(t);
-      expect(stub.closeCalls).toHaveLength(0);
+      await until(t, () => stub.closeCalls.length === 1);
       expect(stub.moveCalls).toHaveLength(1);
-      expect(t.statuses.at(-1)).toContain("until it snaps");
-      expect(t.w.molecule().bonds).toHaveLength(4);
+      expect(t.statuses.join("\n")).not.toContain("until it snaps");
+      expect(stub.closeCalls[0]).toMatchObject({ fromAtomId: "a", toAtomId: "d" });
     }, 60_000);
 
     it("takes, for a press during a refused ring closing's way back, the atom under the pointer in the last frame (press as seen)", async () => {
       const t = await setup({ molecule: chain(8) });
       stub.moveAtom = goesBack;
-      // C1 brought past C8, then let go right on it with no frame showing the snap: refused, and it eases back.
+      stub.closeRing = async () => ({ status: "refused", reason: "no sound ring came out" });
+      // C1 brought past C8, then let go right on it with no frame showing the snap: the ring is asked for, refused, and the atom eases back.
       const [held, target] = [atom(t, 0), atom(t, 7)];
       expect(t.live.press(pointer(held.x, held.y))).toBe("held");
       t.live.move(pointer(target.x + 24, target.y + 5));
       t.time.frame();
       t.live.release(1, false, pointer(target.x, target.y));
-      expect(t.statuses.at(-1)).toContain("until it snaps");
+      for (let round = 0; round < 40 && !t.statuses.at(-1)?.startsWith("Can't close the ring"); round += 1) await settle();
+      expect(t.statuses.at(-1)).toContain("Can't close the ring");
       // 106 ms into the way back, C1 is drawn on its way; the pointer is on it, and presses 15 ms later, before a frame.
       t.time.frame(106);
       const c1 = atom(t, 0);

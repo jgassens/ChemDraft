@@ -201,4 +201,29 @@ describe("what a drop that made its bond adds (dropNoteWords)", () => {
       [["ab", "a", "b", "single"], ["ac", "a", "c", "single"], ["ad", "a", "d", "single"], ["ae", "a", "e", "single"], ["af", "a", "f", "single"]]);
     expect(dropNoteWords(five, { overfull: ["a"] }, { name: () => "C2 of the other molecule" })).toBe("C2 of the other molecule has five bonds now.");
   });
+
+  it("says which atoms got a hydrogen with the new bond, several as the other sentences do, the other molecule's by their names", () => {
+    const thio = molecule([["a", "C"], ["b", "S"], ["c", "C"], ["d", "C"]], [["ab", "a", "b", "single"], ["bc", "b", "c", "single"], ["bd", "b", "d", "single"]]);
+    expect(dropNoteWords(thio, { hydrogens: ["b"] })).toBe("S2 has a hydrogen now.");
+    expect(dropNoteWords(thio, { hydrogens: ["b", "d"] })).toBe("S2 has a hydrogen now. C4 has a hydrogen now.");
+    expect(dropNoteWords(thio, { hydrogens: ["a", "b", "c", "d"] })).toBe("Four atoms have a hydrogen now.");
+    expect(dropNoteWords(thio, { hydrogens: ["b"] }, { name: () => "S1 of the other molecule" })).toBe("S1 of the other molecule has a hydrogen now.");
+    // An id the molecule does not have is no atom to name.
+    expect(dropNoteWords(thio, { hydrogens: ["zz"] })).toBe("");
+  });
+
+  it("says which centers and which double bond sides end, and tells a center whose mark was named already only once", () => {
+    const double = molecule([["a", "C"], ["b", "C"], ["c", "C"], ["d", "C"]], [["ab", "a", "b", "double"], ["bc", "b", "c", "single"], ["cd", "c", "d", "single"]]);
+    expect(dropNoteWords(double, { centersEnded: ["b"] })).toBe("C2 is no longer a stereocenter.");
+    expect(dropNoteWords(double, { centersEnded: ["b", "c"] })).toBe("C2 is no longer a stereocenter. C3 is no longer a stereocenter.");
+    expect(dropNoteWords(double, { centersEnded: ["a", "b", "c", "d"] })).toBe("Four atoms are no longer stereocenters.");
+    expect(dropNoteWords(double, { sidesEnded: ["ab"] })).toBe("The double bond C1-C2 no longer has cis or trans.");
+    expect(dropNoteWords(double, { sidesEnded: ["ab"] }, { name: id => id === "a" ? "C1" : "C2 of the other molecule" }))
+      .toBe("The double bond C1-C2 of the other molecule no longer has cis or trans.");
+    // The wedge at C1 is named; C1 is not told again, and another center still is.
+    const before = molecule([["a", "C"], ["b", "C"], ["c", "C"]], [["ab", "a", "b", "single", "wedge"], ["bc", "b", "c", "single"]]);
+    const after = molecule([["a", "C"], ["b", "C"], ["c", "C"]], [["ab", "a", "b", "single"], ["bc", "b", "c", "single"]]);
+    expect(dropNoteWords(after, { marks: ["ab"], centersEnded: ["a"] }, { before })).toBe("The wedge at C1 was removed.");
+    expect(dropNoteWords(after, { marks: ["ab"], centersEnded: ["a", "b"] }, { before })).toBe("The wedge at C1 was removed. C2 is no longer a stereocenter.");
+  });
 });
