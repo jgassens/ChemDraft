@@ -241,19 +241,17 @@ const editorSaves = (["drop", "reorder"] as const).map(kind => ({
 }));
 
 describe("structure-editor saves with lone pairs", () => {
-  for (const { kind, route, observation } of editorSaves) {
-    it(`marks-one-ownership-rule | ${route} | MK-07 defect, pinned`, () => {
-      expect(observation.refusal).toBeUndefined();
-      expect(observation.returnedInput).toBe(false);
-      expect(observation.savedHasO).toBe(kind === "reorder");
-      expect(observation.oElement).toBe(kind === "reorder" ? "C" : undefined);
-      expect(observation.lpAnchor).toEqual({ kind: "atom", objectId: "cco", atomId: "o" });
-    });
-
-    it.fails(`marks-one-ownership-rule | ${route} | flip MK-07`, () => {
+  // MK-07 is fixed (F13 of the 1.2.7 review): a lone pair's atom anchor owns it at any distance, so a save that adds, drops or
+  // reorders atoms, reusing their ids by index, would move the pair to another atom. It is refused, as it is for a turned
+  // molecule, and the document comes back as it was. This was pinned as a defect, with a flip test that expected this.
+  for (const { route, observation } of editorSaves) {
+    it(`marks-one-ownership-rule | ${route} | refused, the lone pair stays on its atom`, () => {
       expect(observation.refusal).toBe(lonePairSaveRefusal);
       expect(observation.returnedInput).toBe(true);
       expect(observation.document).toBe(observation.selected);
+      expect(observation.lpAnchor).toEqual({ kind: "atom", objectId: "cco", atomId: "o" });
+      expect(observation.savedHasO).toBe(true);
+      expect(observation.oElement).toBe("O");
     });
   }
 });

@@ -22,13 +22,14 @@ import { XMLParser } from "../../../packages/cdx-compat/node_modules/fast-xml-pa
 import { cdxElementFromOrderedTree, type CdxElement } from "../../../packages/cdx-compat/src/cdxBinary";
 import { moleculeSelectionBounds, nativeBondOrderResolution, transformPointForObject } from "@chemdraft/layout-engine";
 import {
-  nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp, stereoPerceptionMolfile
+  applySignOpeningDecisions, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp, stereoPerceptionMolfile
 } from "@chemdraft/document-workflow-core";
 import { compositionFromRdkitJson, ensureRdkit, resetRdkitForTesting, type RdkitJson } from "@chemdraft/rdkit-adapter";
 import { MainWindow } from "./MainWindow";
 import { GroupSelectionOverlay } from "./documentWindow/canvas/selectionOverlays";
 import { createLayerActions, createQuickActions } from "./commands";
 import * as workflow from "./documentWorkflow";
+import { dropElectronMark } from "./electronMarkDrop";
 import { DOM_COMMAND_EVENT, isDesktopRuntime } from "./window-manager";
 import type { NativeElectronMarkSpec } from "./documentWorkflow";
 import type { AgentSnapshot } from "./agentBridge";
@@ -355,49 +356,55 @@ describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule'
     expect(rotateAction(select([moleculeId, markId]))).toMatchObject({ enabled: true, disabledReason: undefined });
     expect(rotateAction(select([markId, moleculeId]))).toMatchObject({ enabled: true, disabledReason: undefined });
   });
-  it.each(markCases.slice(0, 2))("a stale non-explicit %s anchor follows the mark's real owner, as the rotation does", async (_name, spec) => {
-    const { select, moleculeId, markId, benzeneId, owner } = staleAnchorDrawing(spec, nearBenzeneAtom);
-    // The committed resolver gives the mark to the benzene atom it sits on, not to A's N.
-    expect(owner?.objectId).toBe(benzeneId);
-    // A plus the mark: the rotation of A would leave the mark behind, so it is refused.
-    expect(rotateAction(select([moleculeId, markId]))).toMatchObject(REFUSED);
-    // B plus the mark: the rotation of B carries it, so it is admitted.
-    expect(rotateAction(select([benzeneId, markId]))).toMatchObject(ADMITTED);
-    expect(rotateAction(select([markId, benzeneId]))).toMatchObject(ADMITTED);
+  // Was "a stale non-explicit anchor follows the mark's real owner": the committed resolver gave the stale-anchored mark
+  // to the benzene atom it sits on, by distance. 1.2.7: nothing is owned by distance; opening decides the older file's
+  // stale link once, and N, which still stores the mark, takes it back explicitly. The rotation cascade follows that owner.
+  it.each(markCases.slice(0, 2))("an opened stale non-explicit %s anchor goes back to the N that stores it, and rotation follows it", async (_name, spec) => {
+    const stale = staleAnchorDrawing(spec, nearBenzeneAtom);
+    const document = applySignOpeningDecisions(stale.document).document;
+    const select = (ids: string[]) => workflow.selectDocumentObjects(document, document.pages[0].id, ids);
+    const { moleculeId, markId, benzeneId } = stale;
+    const owner = workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(markId);
+    expect(owner).toEqual({ objectId: moleculeId, atomId: (document.pages[0].objects.find(object => object.id === moleculeId) as MoleculeObject).atoms[7].id });
+    expect(document.pages[0].objects.find(object => object.id === markId)).toMatchObject({ atomAssociation: "explicit" });
+    // B plus the mark: B cannot carry N's mark, so it is refused.
+    expect(rotateAction(select([benzeneId, markId]))).toMatchObject(REFUSED);
+    expect(rotateAction(select([markId, benzeneId]))).toMatchObject(REFUSED);
+    // A plus the mark: the rotation of A carries it, so it is admitted.
+    expect(rotateAction(select([moleculeId, markId]))).toMatchObject(ADMITTED);
 
-    // In the window, A plus the mark: the command refuses with no angle box.
-    await mount(select([moleculeId, markId]));
+    // In the window, B plus the mark: the command refuses with no angle box.
+    await mount(select([benzeneId, markId]));
     await command("layout.rotateMolecule");
     expect(angleInput()).toBeNull();
     expect(status()).toBe("Command failed: Select one whole molecule with editable atoms");
 
-    // B plus the mark: B turns 90° and the mark turns rigidly about its owner atom.
+    // A plus the mark: A turns 90° and the mark turns rigidly about its owner atom N.
     await act(async () => root.unmount());
     delete window.__CHEMDRAFT_AGENT__;
     root = createRoot(container);
-    await mount(select([benzeneId, markId]));
-    const benzeneBefore = objectById<MoleculeObject>(benzeneId), markBefore = objectById<ElectronMarkObject>(markId);
-    const glycineBefore = objectById<MoleculeObject>(moleculeId);
+    await mount(select([moleculeId, markId]));
+    const glycineBefore = objectById<MoleculeObject>(moleculeId), markBefore = objectById<ElectronMarkObject>(markId);
+    const benzeneBefore = objectById<MoleculeObject>(benzeneId);
     await command("layout.rotateMolecule");
     await angle("90");
     await keep();
-    const benzeneAfter = objectById<MoleculeObject>(benzeneId), markAfter = objectById<ElectronMarkObject>(markId);
+    const glycineAfter = objectById<MoleculeObject>(moleculeId), markAfter = objectById<ElectronMarkObject>(markId);
     const atomPoint = (molecule: MoleculeObject) => transformPointForObject(molecule, molecule.atoms.find(atom => atom.id === owner!.atomId)!);
     const offset = (molecule: MoleculeObject, mark: ElectronMarkObject) => {
       const center = workflow.nativeChargeMarkCenter(mark), atom = atomPoint(molecule);
       return { x: center.x - atom.x, y: center.y - atom.y };
     };
-    const o0 = offset(benzeneBefore, markBefore), o1 = offset(benzeneAfter, markAfter);
+    const o0 = offset(glycineBefore, markBefore), o1 = offset(glycineAfter, markAfter);
     expect(Math.hypot(o0.x, o0.y)).toBeGreaterThan(1);
     expect(o1.x).toBeCloseTo(-o0.y, 4);
     expect(o1.y).toBeCloseTo(o0.x, 4);
-    // Carried, it is linked to the atom it belonged to; A is untouched.
-    expect(markAfter.anchor).toEqual({ kind: "atom", objectId: benzeneId, atomId: owner!.atomId });
+    // Carried, it stays linked to N; B is untouched.
+    expect(markAfter.anchor).toEqual({ kind: "atom", objectId: moleculeId, atomId: owner!.atomId });
     expect({ markKind: markAfter.markKind, charge: markAfter.charge, radical: markAfter.radical })
       .toEqual({ markKind: markBefore.markKind, charge: markBefore.charge, radical: markBefore.radical });
-    expect(objectById<MoleculeObject>(moleculeId).atoms).toEqual(glycineBefore.atoms);
+    expect(objectById<MoleculeObject>(benzeneId).atoms).toEqual(benzeneBefore.atoms);
   });
-
   it.each(markCases.slice(0, 2))("refuses a molecule with a floating %s mark still anchored to it", (_name, spec) => {
     const { select, moleculeId, markId, benzeneId, owner } = staleAnchorDrawing(spec, farFromEveryAtom);
     expect(owner).toBeUndefined();
@@ -467,7 +474,7 @@ describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule'
     await act(async () => { await Promise.resolve(); });
   }
   const canUndo = () => container.querySelector("main")?.getAttribute("data-can-undo");
-  /** The consistent near stale-anchor drawing: the mark is a plain link to A's N that benzene's first atom owns. */
+  /** The consistent near stale-anchor drawing: the mark is a plain link to A's N lying on benzene's first atom (as stored). */
   function consistentNearDrawing() {
     const stale = staleAnchorDrawing({ kind: "charge", charge: 1 }, nearBenzeneAtom, undefined, { consistent: true });
     const glycine = stale.document.pages[0].objects.find(object => object.id === stale.moleculeId) as MoleculeObject;
@@ -475,13 +482,14 @@ describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule'
   }
 
   it("refuses Spin 3D of A with the stale-anchored mark it does not carry, opened from a file, and changes nothing", async () => {
-    const { select, moleculeId, markId, nitrogenId } = consistentNearDrawing();
+    const { select, moleculeId, markId } = consistentNearDrawing();
     await mount(workflow.createPhase4Document("Empty"));
     await openFile(select([moleculeId, markId]));
     expect(new Set(snapshot().selection.objectIds)).toEqual(new Set([moleculeId, markId]));
+    // 1.2.7: opening decides the consistent file's stale link once; N no longer stores the mark's share as covered by
+    // it, so the mark is recorded unresolved where it stands (no atom's), and Spin 3D of A still cannot carry it.
     const opened = objectById<ElectronMarkObject>(markId);
-    expect(opened.anchor).toEqual({ kind: "atom", objectId: moleculeId, atomId: nitrogenId });
-    expect(opened.atomAssociation).toBeUndefined();
+    expect(opened).toMatchObject({ anchor: { kind: "point" }, atomAssociation: "unresolved" });
     const before = window.__CHEMDRAFT_AGENT__!.snapshot();
     const undoBefore = canUndo();
 
@@ -520,32 +528,41 @@ describe.each(["macos", "windows"] as const)("Rotate molecule with the molecule'
 // A must leave it on B. Captured by its stored anchor, it was re-anchored explicitly to A's N, and
 // the commit funnel's chemistry guard refused the clean-up as a charge moved from B to A. Opened
 // files keep stored marks (`preserveElectronMarks`), which is how this state reaches the window.
-describe("clean-up of A with a stale-anchored mark that B owns", () => {
-  it.each(markCases.slice(0, 2))("leaves the %s mark on B and passes the commit chemistry guard", (_name, spec) => {
+// 1.2.7: nothing is owned by distance, so B never owned this mark. Opening decides the older file's stale link once and
+// gives it back to A's N, which still stores it; clean-up of A then carries it with N, explicitly, and the chemistry
+// guard passes with N's charge or radical unchanged. (Before, the resolver gave it to B and the test proved clean-up left
+// it there.)
+describe("clean-up of A with an opened stale-anchored mark that N stores", () => {
+  it.each(markCases.slice(0, 2))("carries the %s mark with N and passes the commit chemistry guard", (_name, spec) => {
     const stale = staleAnchorDrawing(spec, nearBenzeneAtom);
-    expect(stale.owner?.objectId).toBe(stale.benzeneId);
-    // Bend A so the clean-up has something to fix; the stored marks are kept as an opened file keeps them.
-    const glycine = stale.document.pages[0].objects.find(object => object.id === stale.moleculeId) as MoleculeObject;
-    const before = workflow.normalizeCommittedDocument(applyPatch(stale.document, { op: "updateObject", objectId: glycine.id,
+    const opened = applySignOpeningDecisions(stale.document).document;
+    // Bend A so the clean-up has something to fix.
+    const glycine = opened.pages[0].objects.find(object => object.id === stale.moleculeId) as MoleculeObject;
+    const nitrogen = glycine.atoms[7]!;
+    const before = workflow.normalizeCommittedDocument(applyPatch(opened, { op: "updateObject", objectId: glycine.id,
       changes: { atoms: glycine.atoms.map((atom, index) => ({ ...atom, x: atom.x + (index % 3) * 7, y: atom.y - (index % 2) * 9 })) } },
-    { now: phase4Timestamp }), { preserveElectronMarks: true });
+    { now: phase4Timestamp }));
+    const owner = { objectId: stale.moleculeId, atomId: nitrogen.id };
     const markBefore = before.pages[0].objects.find(object => object.id === stale.markId) as ElectronMarkObject;
-    expect(markBefore.anchor).toMatchObject({ kind: "atom", objectId: stale.moleculeId });
-    expect(markBefore.atomAssociation).toBeUndefined();
+    expect(markBefore).toMatchObject({ anchor: { kind: "atom", ...owner }, atomAssociation: "explicit" });
+    expect(workflow.committedElectronMarkAssignments(before.pages[0]).anchorByMarkId.get(stale.markId)).toEqual(owner);
 
     const next = workflow.applyNativeMoleculeEngineRelayout(before, stale.moleculeId, relayoutMolfile2D, { warnings: [] });
     // The commit funnel (`prepareDocumentCommit`): marks follow moved atoms, then commit normalization.
     const after = workflow.normalizeCommittedDocument(workflow.carryElectronMarksWithMovedAtoms(before, next, PRESERVE_CHEMISTRY));
     const cleanedA = after.pages[0].objects.find(object => object.id === stale.moleculeId) as MoleculeObject;
-    expect(cleanedA.atoms.map(atom => [atom.x, atom.y])).not.toEqual(
-      (before.pages[0].objects.find(object => object.id === stale.moleculeId) as MoleculeObject).atoms.map(atom => [atom.x, atom.y]));
+    const beforeA = before.pages[0].objects.find(object => object.id === stale.moleculeId) as MoleculeObject;
+    expect(cleanedA.atoms.map(atom => [atom.x, atom.y])).not.toEqual(beforeA.atoms.map(atom => [atom.x, atom.y]));
     // The commit funnel's check, as `commitChemistryRefusal` runs it for 3D clean-up.
     expect(policyChemistryRefusals(PRESERVE_CHEMISTRY, { before, next, after,
       normalize: workflow.committedNormalForm, markAtoms: workflow.committedElectronMarkAtoms })).toEqual([]);
-    // The mark is B's: the clean-up of A neither moves it nor re-anchors it.
-    const markNext = next.pages[0].objects.find(object => object.id === stale.markId) as ElectronMarkObject;
-    expect(markNext).toEqual(markBefore);
-    expect(workflow.committedElectronMarkAssignments(after.pages[0]).anchorByMarkId.get(stale.markId)).toEqual(stale.owner);
+    // The mark is N's: it stays linked to N, and N's chemistry is unchanged; B is untouched.
+    const markAfter = after.pages[0].objects.find(object => object.id === stale.markId) as ElectronMarkObject;
+    expect(markAfter).toMatchObject({ anchor: { kind: "atom", ...owner }, atomAssociation: "explicit" });
+    expect(workflow.committedElectronMarkAssignments(after.pages[0]).anchorByMarkId.get(stale.markId)).toEqual(owner);
+    const chemistry = (atom: MoleculeAtom) => [atom.formalCharge, atom.markCharge ?? 0, atom.markRadicals ?? 0];
+    expect(chemistry(atomById(cleanedA, nitrogen.id))).toEqual(chemistry(atomById(beforeA, nitrogen.id)));
+    expect(after.pages[0].objects.find(object => object.id === stale.benzeneId)).toEqual(before.pages[0].objects.find(object => object.id === stale.benzeneId));
   });
 });
 
@@ -1103,7 +1120,9 @@ const LEGACY_SIGN_CENTER: Point = { x: 272, y: 208 };
 function legacyCarbonylFile(angle: ElectronMarkAngle) {
   const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
   const plus = dropMark(fixture.document);
-  const detached = workflow.normalizeCommittedDocument(workflow.moveDocumentObject(fixture.document, plus.id, { x: 560, y: 110 }));
+  // Dragged off N by hand (1.2.7: a low-level move keeps N's explicit link), so N is neutral and the + free.
+  const detached = workflow.normalizeCommittedDocument(dropElectronMark(fixture.document, plus.id, { x: 560, y: 110 },
+    { x: 560 + plus.width / 2, y: 110 + plus.height / 2 }).document);
   const molecule = dropMolecule(detached);
   const pageId = detached.pages[0]!.id;
   const sign = markById(detached, plus.id);
@@ -1337,10 +1356,10 @@ describe.each(reportPlatforms)("cancel-normalizes-legacy-charge-marks: mounted c
           expect(objectIdsIn(record.preview!)).toStrictEqual([...objectIdsIn(record.installed!.snapshot.document), record.provisionalId]);
         });
 
-        it(`cancel-normalizes-legacy-charge-marks | ${variant} preview | ${angle}° | known limit (1.3)`, () => {
-          expect({ press: views.pressOxygen, held: views.previewOxygen }).toStrictEqual({
-            press: { formalCharge: 1, markCharge: 1, hydrogens: 1 }, held: { formalCharge: 1, markCharge: 1, hydrogens: 1 }
-          });
+        // Was a known limit (1.3) pin: the press and the held preview attached the loose + to the carbonyl O by distance.
+        // 1.2.7: opening records the + unresolved, so neither the press nor the preview charges O.
+        it(`cancel-normalizes-legacy-charge-marks | ${variant} preview | ${angle}° | fixed in 1.2.7`, () => {
+          expect({ press: views.pressOxygen, held: views.previewOxygen }).toStrictEqual({ press: neutralAtom, held: neutralAtom });
         });
 
         it(`${variant} removes the preview, keeps the graphs and the sign's place, and leaves no Undo step`, () => {
@@ -1475,11 +1494,13 @@ describe.each(reportPlatforms)("cancel-normalizes-legacy-charge-marks: mounted c
         expect(afterUndo.glycine.identity).toStrictEqual(installed.glycine.identity);
       });
 
-      it(`cancel-normalizes-legacy-charge-marks | text commit | ${angle}° | known limit (1.3)`, () => {
-        expect(legacyChemistryView(record.afterText!, file).oxygen).toStrictEqual({ formalCharge: 1, markCharge: 1, hydrogens: 1 });
+      // Was a known limit (1.3) pin (the text commit attached the loose + to O) and its expected-failure flip. 1.2.7:
+      // opening records the + unresolved, so the commit leaves O neutral and the flip holds.
+      it(`cancel-normalizes-legacy-charge-marks | text commit | ${angle}° | fixed in 1.2.7`, () => {
+        expect(legacyChemistryView(record.afterText!, file).oxygen).toStrictEqual(neutralAtom);
       });
 
-      it.fails(`cancel-normalizes-legacy-charge-marks | text commit flip | ${angle}° | known limit (1.3)`, () => {
+      it(`cancel-normalizes-legacy-charge-marks | text commit flip | ${angle}° | fixed in 1.2.7`, () => {
         expect(views.flipActual).toStrictEqual(views.flipExpected);
       });
     });
@@ -1873,8 +1894,6 @@ function workflowPaste(angle: ElectronMarkAngle, sign: SignVariant) {
   return { drawing, payload, warnings, next, ...funnel(drawing.document, next, "paste") };
 }
 
-const DUPLICATE_REFUSAL = 'Cannot duplicate molecule "B" without changing chemistry: the copy\'s atom "b0" would have charge 1 and 0 radical marks instead of 0 and 0.';
-
 function workflowDuplicate(angle: ElectronMarkAngle, sign: SignVariant, destination: "target" | "clear" = "target") {
   const [b0, b1] = destination === "target"
     ? [{ x: 176, y: 173 }, { x: 198, y: 173 }] : [{ x: 400, y: 400 }, { x: 422, y: 400 }];
@@ -1930,16 +1949,10 @@ describe("loose-mark-charges-neighbor: workflow Paste and Duplicate with the sam
         expect(storedMoleculeRecord(outcome.after, "B")).toStrictEqual(storedMoleculeRecord(outcome.drawing.document, "B"));
       });
 
-      // The stage 4 flip removes this temporary defect pin.
-      it(`loose-mark-charges-neighbor | workflow Paste | ${angle}° | stage 4 defect, pinned`, () => {
-        const added = insertedMolecules(outcome.drawing.document, outcome.after)[0]!;
-        expect({ owner: signView(outcome.after, outcome.drawing.markId!).owner, charges: added.atoms.map(atom => atom.formalCharge) })
-          .toStrictEqual({ owner: { objectId: added.id, atomId: "b0" }, charges: [1, 0] });
-      });
-
       const flip: { observed?: unknown; expected?: unknown } = {};
       beforeAll(() => { Object.assign(flip, faithfulCopyComparison(outcome.drawing.document, outcome.after, outcome.drawing.markId!, angle)); });
-      it.fails(`loose-mark-charges-neighbor | workflow Paste | flip stage 4 | ${angle}°`, () => {
+      // 1.2.7 (stage 4): the tool's sign is explicit, so the defect pinned here before is gone and the flip holds.
+      it(`loose-mark-charges-neighbor | workflow Paste | flip stage 4 | ${angle}°`, () => {
         expect(flip.observed).toStrictEqual(flip.expected);
       });
     });
@@ -1952,16 +1965,10 @@ describe("loose-mark-charges-neighbor: workflow Paste and Duplicate with the sam
         expect(outcome.drawing.document.selection.objectIds).toStrictEqual(["B"]);
       });
 
-      // Retire this characterization when the faithful copy succeeds (stage 4).
-      it(`loose-mark-charges-neighbor | workflow Duplicate refusal | ${angle}° | stage 4 defect, pinned`, () => {
-        expect(outcome.warnings).toStrictEqual([DUPLICATE_REFUSAL]);
-        expect(outcome.next).toBe(outcome.drawing.document);
-        expect(insertedMolecules(outcome.drawing.document, outcome.after)).toStrictEqual([]);
-      });
-
       const flip: { observed?: unknown; expected?: unknown } = {};
       beforeAll(() => { Object.assign(flip, faithfulCopyComparison(outcome.drawing.document, outcome.after, outcome.drawing.markId!, angle)); });
-      it.fails(`loose-mark-charges-neighbor | workflow Duplicate | flip stage 4 | ${angle}°`, () => {
+      // 1.2.7 (stage 4): the tool's sign is explicit, so the defect pinned here before is gone and the flip holds.
+      it(`loose-mark-charges-neighbor | workflow Duplicate | flip stage 4 | ${angle}°`, () => {
         expect(flip.observed).toStrictEqual(flip.expected);
       });
     });
@@ -2118,13 +2125,8 @@ describe.each(reportPlatforms)("loose-mark-charges-neighbor: mounted Paste and D
             expect(signView(record.installed!.document, drawing.markId!)).toStrictEqual(freeSignAt(SIGN_T));
           });
 
-          // The stage 4 flip removes this temporary defect pin.
-          it(`loose-mark-charges-neighbor | mounted Paste | ${angle}° | stage 4 defect, pinned`, () => {
-            expect({ owner: signView(record.after!, drawing.markId!).owner, charges: record.added![0]!.atoms.map(atom => atom.formalCharge) })
-              .toStrictEqual({ owner: { objectId: record.added![0]!.id, atomId: "b0" }, charges: [1, 0] });
-          });
-
-          it.fails(`loose-mark-charges-neighbor | mounted Paste | flip stage 4 | ${angle}°`, () => {
+          // 1.2.7 (stage 4): the tool's sign is explicit, so the defect pinned here before is gone and the flip holds.
+          it(`loose-mark-charges-neighbor | mounted Paste | flip stage 4 | ${angle}°`, () => {
             expect(record.flip!.observed).toStrictEqual(record.flip!.expected);
           });
         }
@@ -2156,15 +2158,8 @@ describe.each(reportPlatforms)("loose-mark-charges-neighbor: mounted Paste and D
         });
 
         if (sign === "tool") {
-          // Retire this characterization when the faithful copy succeeds (stage 4).
-          it(`loose-mark-charges-neighbor | mounted Duplicate refusal | ${angle}° | stage 4 defect, pinned`, () => {
-            expect(record.status).toContain(DUPLICATE_REFUSAL);
-            expect(record.added).toStrictEqual([]);
-            expect(record.history).toStrictEqual({ canUndo: "false", canRedo: "false" });
-            expect(record.after!.pages[0]!.objects).toStrictEqual(record.installed!.document.pages[0]!.objects);
-          });
-
-          it.fails(`loose-mark-charges-neighbor | mounted Duplicate | flip stage 4 | ${angle}°`, () => {
+          // 1.2.7 (stage 4): the tool's sign is explicit, so the defect pinned here before is gone and the flip holds.
+          it(`loose-mark-charges-neighbor | mounted Duplicate | flip stage 4 | ${angle}°`, () => {
             expect(record.flip!.observed).toStrictEqual(record.flip!.expected);
           });
         } else {
@@ -2314,13 +2309,8 @@ describe.each(reportPlatforms)("loose-mark-charges-neighbor: mounted bond, chain
               expect(record.flip!.observed).toStrictEqual(record.flip!.expected);
             });
           } else {
-            // The stage 4 flip removes this temporary defect pin.
-            it(`loose-mark-charges-neighbor | mounted ${kind} placement | ${angle}° | stage 4 defect, pinned`, () => {
-              expect({ owner: signView(record.after!, drawing.markId!).owner, firstCharge: record.added![0]!.atoms[0]!.formalCharge })
-                .toStrictEqual({ owner: { objectId: record.added![0]!.id, atomId: "atom_001" }, firstCharge: 1 });
-            });
-
-            it.fails(`loose-mark-charges-neighbor | mounted ${kind} placement | flip stage 4 | ${angle}°`, () => {
+            // 1.2.7 (stage 4): the tool's sign is explicit, so the defect pinned here before is gone and the flip holds.
+            it(`loose-mark-charges-neighbor | mounted ${kind} placement | flip stage 4 | ${angle}°`, () => {
               expect(record.flip!.observed).toStrictEqual(record.flip!.expected);
             });
           }
@@ -2472,12 +2462,8 @@ describe.each(reportPlatforms)("unanchored-mark-rotated-molecule: first marks pl
         });
 
         if (angle === 0 && markName !== "lone pair") {
-          // The stage 4 flip removes this temporary defect pin.
-          it(`unanchored-mark-rotated-molecule | first ${markName} | 0° | stage 4 defect, pinned`, () => {
-            expect(record.flag).toBeUndefined();
-          });
-
-          it.fails(`unanchored-mark-rotated-molecule | first ${markName} | flip stage 4 | 0°`, () => {
+          // 1.2.7 (stage 4): the tool's sign is explicit, so the defect pinned here before is gone and the flip holds.
+          it(`unanchored-mark-rotated-molecule | first ${markName} | flip stage 4 | 0°`, () => {
             expect(record.flag).toBe("explicit");
           });
         } else {
@@ -2625,8 +2611,10 @@ describe.each(reportPlatforms)("unanchored-mark-rotated-molecule: the rotated ol
           expect([atomById(host, "c").formalCharge, atomById(host, "c").markCharge ?? 0]).toStrictEqual([0, 0]);
           const mark = storedMarkFields(record.installed!.document, "m");
           expect(mark.anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "o" });
-          expect(mark.atomAssociation).toStrictEqual(link === "explicit" ? "explicit" : undefined);
-          expect(mark.hasAtomAssociation).toBe(link === "explicit");
+          // 1.2.7: the file omits the flag, and opening decides it once: O's stored −1 covers the minus, so it is
+          // recorded explicit on O, like the control.
+          expect(mark.atomAssociation).toStrictEqual("explicit");
+          expect(mark.hasAtomAssociation).toBe(true);
           expect(Object.hasOwn(serializedNativeObject(file.contents, "m", "electron-mark"), "atomAssociation")).toBe(link === "explicit");
           expect([mark.markKind, mark.charge]).toStrictEqual(["charge", -1]);
           expect(pointDistance(markCenterOf(markById(record.installed!.document, "m")), file.center)).toBeLessThan(1e-9);

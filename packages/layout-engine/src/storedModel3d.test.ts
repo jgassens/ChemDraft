@@ -292,7 +292,9 @@ it("leaves out the electron marks of a hidden drawing and ends mechanism arrows 
   expect(drawn(planPageSvgRender(filtered, { anchorResolutionPage: full }))).toEqual(["free"]);
 });
 
-it("leaves out the marks that belong to a hidden atom by distance alone", () => {
+// Was "leaves out the marks that belong to a hidden atom by distance alone": 1.2.7 owns nothing by distance, so only
+// the mark linked to the hidden atom goes with it; a loose mark beside it stays drawn, wherever its link once pointed.
+it("leaves out only the marks a hidden atom owns, never one beside it by distance", () => {
   const hidden = stored("caffeine"), shown = stored("alanine", { id: "other", x: 480, show: "both" });
   const near = (molecule: MoleculeObject, atomId: string) => molecule.atoms.find(atom => atom.id === atomId)!;
   const beside = (id: string, at: LayoutPoint, anchor: ElectronMarkObject["anchor"], more: Partial<ElectronMarkObject> = {}) =>
@@ -303,9 +305,9 @@ it("leaves out the marks that belong to a hidden atom by distance alone", () => 
     beside("pair", a, point(a)),
     beside("charge", a, point(a), { markKind: "charge", charge: 1 }),
     beside("dot", a, point(a), { markKind: "radical-dot" }),
-    // Linked to an atom of the shown molecule, but carried out of its reach, next to the hidden one.
+    // Linked to an atom of the shown molecule, but carried next to the hidden one: the link decides, so it is drawn.
     beside("moved", a, { kind: "atom", objectId: "other", atomId: "a2" }),
-    // Linked to the hidden molecule, but carried next to the shown one, which a commit gives it to.
+    // Linked to the hidden molecule, but carried next to the shown one: the link decides, so it is left out.
     beside("moved-away", b, { kind: "atom", objectId: "caffeine", atomId: "a3" }),
     beside("floating", a, point(a), { atomAssociation: "explicit" }),
     beside("elsewhere", far, point(far)),
@@ -313,7 +315,7 @@ it("leaves out the marks that belong to a hidden atom by distance alone", () => 
   ];
   const drawn = (show: "2d" | "3d" | "both") => [...new Set(planPageSvgRender(pageOf([stored("caffeine", { show }), shown, ...marks]))
     .fragments.map(f => String(f.attrs["data-object-id"])))].slice(2);
-  expect(drawn("3d")).toEqual(["moved-away", "floating", "elsewhere", "on-shown"]);
+  expect(drawn("3d")).toEqual(marks.map(m => m.id).filter(id => id !== "moved-away"));
   for (const show of ["2d", "both"] as const) expect(drawn(show)).toEqual(marks.map(m => m.id));
 });
 

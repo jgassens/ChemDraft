@@ -173,7 +173,8 @@ describe.each(SESSION_PLATFORMS)("formatting in an open text box never changes c
           expect(outsideTheBox(document), step).toEqual(outsideTheBox(opened));
           expect(ring(document).atoms.every(atom => atom.formalCharge === 0), step).toBe(true);
           expect(marks(document)[0], step).toMatchObject({ markKind: "charge", charge: 1, anchor: { kind: "point" } });
-          expect(marks(document)[0]?.atomAssociation, step).toBeUndefined();
+          // 1.2.7: opening decided the loose sign once and, with no charged atom to own it, recorded it unresolved.
+          expect(marks(document)[0]?.atomAssociation, step).toBe("unresolved");
         };
 
         if (ending === "Escape") await host.key("Escape");
@@ -307,7 +308,9 @@ describe.each(SESSION_PLATFORMS)("closing a formatted text box exempts only that
       expect(before.atoms).toEqual([
         { id: "c1", formalCharge: 0, markCharge: undefined }, { id: "c2", formalCharge: 0, markCharge: undefined }
       ]);
-      expect(before.mark?.anchor).toMatchObject({ kind: "bond", objectId: SHARED_ID });
+      // 1.2.7: opening decided the legacy bond-anchored sign once; neither neutral end has a charge for it, so it was
+      // recorded unresolved at its place, and it must stay so through the close, Undo and Redo.
+      expect(before.mark).toMatchObject({ anchor: { kind: "point" }, atomAssociation: "unresolved" });
 
       await openEditor(host);
       const original = textObject(host);

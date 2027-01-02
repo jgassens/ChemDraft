@@ -74,7 +74,7 @@ describe("double bond with one dashed line (bondStyle dashed-second-line)", () =
   it("raises the saved file's minimum version to 1.2.6, which this reader opens without a notice", () => {
     expect(NativeDocumentFeatureVersions['value:pages.*.objects.*[type=molecule].bonds.*.display.bondStyle="dashed-second-line"'])
       .toEqual({ introducedIn: "1.2.6", kind: "feature", ignorable: false });
-    expect(NativeDocumentReaderVersion).toBe("1.2.6");
+    expect(NativeDocumentReaderVersion).toBe("1.2.7"); // 1.2.7 reads unresolved signs and uncovered-share flags
     const document = parseDocument(documentWith([{ id: "ab", fromAtomId: "a", toAtomId: "b", order: "double", display: { bondStyle: style } }]));
     expect(minimumAppVersionForDocument(document)).toBe("1.2.6");
     const contents = serializeDocument(document);
