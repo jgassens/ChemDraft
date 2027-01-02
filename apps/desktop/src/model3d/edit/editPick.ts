@@ -48,8 +48,11 @@ export function bondAt(layout: Pick<Model3DLayout, "atoms">, atoms: readonly Mod
   return layout.atoms.some(atom => !ends.includes(atom) && frontAt(atom, pointer) > depth) ? undefined : best.id;
 }
 
-/** The depth of `atom`'s drawn ball where it covers `point` (its front surface), or -Infinity where it does not. */
-function frontAt(atom: ProjectedModel3DAtom, point: LivePoint): number {
+/**
+ * The depth of `atom`'s drawn ball where it covers `point` (its front surface), or -Infinity where it does not. The bond pick and
+ * the drop on an atom (`snap`) both say what the eye sees there with it.
+ */
+export function frontAt(atom: ProjectedModel3DAtom, point: LivePoint): number {
   const [dx, dy] = [point.x - atom.x, point.y - atom.y];
   let k: number;
   if (atom.minorRadius === undefined) {

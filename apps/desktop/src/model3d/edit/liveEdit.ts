@@ -26,7 +26,6 @@ import {
 import {
   layoutLiveRecord, liveFrameRecord, liveTopology, recordCoords, type LivePlace, type LiveShape, type LiveTopology
 } from "../liveFrame";
-import { liveModelBox } from "../liveBox";
 import { pageVectorInMoleculeFrame, smootherstep, type LivePoint } from "../liveGeometry";
 import {
   sameAtoms, sameRecord, type LiveModel3dAtRest, type LiveModel3dEditHost, type LiveModel3dEditor, type LiveModel3dHit, type LiveModel3dKeyTarget,
@@ -45,7 +44,7 @@ import { bracketsHold, exchangedAtoms, onlyExchanged, referredIn } from "./excha
 import { add, at, bondLength, dot, norm, sub, unit, type Vec3 } from "./geometry";
 import { dativeGrowthRefusal, defaultGrowPlace, growCarbon, NO_ROOM_ON_PAGE, pastPage, sketchGrowth } from "./growCarbon";
 import { cameraProjection, frozenLayout, holdCamera, type EditCamera } from "./liveEditView";
-import { bondAt } from "./editPick";
+import { bondAt, frontAt } from "./editPick";
 import {
   asStatusSentence, bondClickWords, bondRefusal, changedNote, dativeClickWords, dativeWords, dropNoteWords, editStatus, elementName, elementWords,
   ALREADY_ERASING, erasedLastWords, erasedWords, HYDROGENS_FOLLOW, KEY_PART_NOT_LIT, letterGone, PRESS_PART_NOT_LIT, STILL_MOVING_ERASE, toCarbonWords, GROWN_NOTE, JOIN_DROPPED, JOIN_DROPPED_CHANGED, joinedDativeWords, joinedWords, joinRefusal, MAKING_OTHER_SHAPE, MARK_GONE, NO_SHAPE_FOR_OTHER,
@@ -60,14 +59,12 @@ import { moveAtom } from "./moveAtom";
 import { movedPieceMarks, piecesOf } from "./pieces";
 import { dativePlan, mirrorProblem, nextBondOrder, setBondOrder, type BondOrderValue } from "./setBondOrder";
 import { typedAtom } from "./typedAtom";
-import { snap, SNAP_ON_PX, type SnapAtom, type SnapState } from "./snap";
+import { atomOver, snap, SNAP_ON_PX, type SnapAtom, type SnapState } from "./snap";
 import { dativeDrop, zincEditProblem, zincKept } from "./zincEdit";
 
 /** Screen pixels a press may wander and still be a click, as in the flat drawing. */
 export const EDIT_CLICK_PX = 6;
 const SNAP_MS = 100;
-const SNAP_UNSEEN = "The ring was not closed: hold the atom over the other one until it snaps, then let go.";
-const JOIN_UNSEEN = "The molecules were not joined: hold the atom over the other one until it snaps, then let go.";
 /** Milliseconds a drop waits for a shape of the molecule dropped on before the status line says that one is being made. */
 const MAKING_SAID_MS = 300;
 const BACK_MS = 200;
@@ -184,7 +181,7 @@ const onBond = (click: Queued): click is BondClick => "bondId" in click;
 const keyOnAtom = (click: Click) => click.element !== undefined && !click.onHydrogen;
 interface Drag {
   picture: Picture; projection: Model3DProjection; index: number; moving: number[]; depth: number; from: Vec3; grab: LivePoint;
-  others: { index: number; x: number; y: number }[]; possible: Map<number, string | undefined>; snap: SnapState;
+  possible: Map<number, string | undefined>; snap: SnapState;
   /** The atom whose refusal the status line says now. */
   told?: number;
   follow: Vec3; anim?: { from: Vec3; start: number };
@@ -195,8 +192,11 @@ interface Drag {
    * the pair lit and the pair the ring closes with, at any moment of the ease onto it.
    */
   snapPair?: readonly number[];
-  /** The snap target drawn in a frame since the snap last changed: only a snap that was seen closes a ring. */
-  shownSnap?: number;
+  /**
+   * The layout of the newest frame drawn of this drag: the atoms a drop is on are those as the screen shows them, never a list made
+   * at the press. Before any frame, the model's own at rest.
+   */
+  shown?: Model3DLayout;
   /**
    * The page's other models, worked out the first time the pointer left the held model's own box (null: none there). Their
    * atoms are snap targets past the held model's own (`JoinTargets`).
@@ -204,8 +204,6 @@ interface Drag {
   far?: JoinTargets | null;
   /** The held atom's offset from where it was pressed while snapped onto an atom of another model. */
   farGoal?: Vec3;
-  /** The atom of another model under the pointer at its last move, where the held atom is not snapped: a drop there is never a pull. */
-  farOver?: FarAtom;
   /** Where the pointer was at its last move. */
   last?: LivePoint;
 }
@@ -558,10 +556,9 @@ export class LiveEdit3d implements LiveModel3dEditor {
     } else if (drag) {
       const { offset } = this.offsetAt(drag, this.host.clock());
       drag.picture.shape = moved(drag.picture.shape, drag.moving, offset);
+      // Where the pointer is let go decides, never whether a frame was painted: the snap is the drop's, the same answer.
       if (drag.snap.target === undefined) this.dropOrPull(drag, drag.last);
-      else if (drag.shownSnap === drag.snap.target) this.close(drag);
-      // A snap first made by the release itself was never seen: nothing is bonded, and the atom goes back.
-      else this.refuse(undefined, this.farAtom(drag, drag.snap.target) ? JOIN_UNSEEN : SNAP_UNSEEN, true);
+      else this.close(drag);
     }
     this.host.redraw();
   }
@@ -733,7 +730,6 @@ export class LiveEdit3d implements LiveModel3dEditor {
       const at = this.offsetAt(drag, now);
       shape = moved(shape, drag.moving, at.offset);
       moving = at.moving;
-      drag.shownSnap = drag.snap.target;
     }
     let coords = recordCoords(shape, picture.topology);
     if (picture.back) {
@@ -747,6 +743,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       moving = true;
     }
     const layout = layoutOf(picture, coords);
+    if (typeof drag === "object" && drag.picture === picture) drag.shown = layout;
     const job = this.job;
     if (job && !job.framed && picture.molecule !== job.molecule) {
       job.framed = true;
@@ -1304,7 +1301,7 @@ export class LiveEdit3d implements LiveModel3dEditor {
       this.land(job, rest, {
         label: plan.cuts ? "Cut in two" : "Erase", structure: true, molecule: result.molecule, shape: live(result.settled ?? result.shape),
         from: live(result.shape), anchors: [], settleOn: result.settleOn, gone: result.gone, declared: result.declared, erased,
-        done: erasedWords(molecule, target, plan.cuts, result.declared), ...(note ? { note } : {})
+        done: erasedWords(molecule, target, plan.cuts, result.declared, result.molecule), ...(note ? { note } : {})
       });
     }).catch(error => this.failed(job, "erase", error));
   }
@@ -1553,16 +1550,15 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const full = whole(rest.shape);
     const from = at(full, index);
     const page = projection.project(point(from));
-    const others = rest.layout.atoms.flatMap(atom => Number(atom.id) < n && Number(atom.id) !== index ? [{ index: Number(atom.id), x: atom.x, y: atom.y }] : []);
     const picture: Picture = { rest, camera, molecule: rest.molecule, topology: rest.topology, shape: rest.shape };
     this.picture = picture;
     return {
       picture, projection, index, moving: [index, ...own(rest.shape, index).map(h => n + h)], depth: projection.toView(point(from)).z, from,
-      grab: { x: page.x - held.press.x, y: page.y - held.press.y }, others, possible: new Map(), snap: {}, follow: [0, 0, 0]
+      grab: { x: page.x - held.press.x, y: page.y - held.press.y }, possible: new Map(), snap: {}, follow: [0, 0, 0]
     };
   }
 
-  /** The held atom follows the pointer in the plane of the screen; near another atom that can take a bond, it snaps. */
+  /** The held atom follows the pointer in the plane of the screen; over another atom that can take a bond, it snaps. */
   private follow(drag: Drag, pointer: LivePoint): void {
     const to = drag.projection.unproject({ x: pointer.x + drag.grab.x, y: pointer.y + drag.grab.y }, drag.depth);
     drag.last = { x: pointer.x, y: pointer.y };
@@ -1570,51 +1566,71 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const before = this.offsetAt(drag, now).offset;
     drag.follow = sub([to.x, to.y, to.z], drag.from);
     const px = this.host.px();
-    const near = (x: number, y: number) => Math.hypot(x - pointer.x, y - pointer.y) / px <= 3 * SNAP_ON_PX;
-    const atoms: SnapAtom[] = drag.others.map(other => ({ index: other.index, x: other.x / px, y: other.y / px,
-      possible: near(other.x, other.y) && this.possible(drag, other.index) }));
-    // Atoms of the model in front under the pointer, where none of the held model's own is.
-    const far = this.farAtoms(drag, pointer);
-    // One that can't take the bond is still the atom meant where it is nearest the pointer: no snap to a neighbor then (`snap`).
-    for (const atom of far) {
-      const cannot = near(atom.x, atom.y) && this.farRefusal(drag, atom) !== undefined;
-      atoms.push({ index: atom.snap, x: atom.x / px, y: atom.y / px, possible: near(atom.x, atom.y) && !cannot, blocking: cannot });
-    }
+    const { atoms } = this.candidates(drag, pointer);
     const next = snap(drag.snap, { x: pointer.x / px, y: pointer.y / px }, atoms);
-    if (next.reason && next.reason !== drag.snap.reason) this.tell(asStatusSentence(next.reason));
-    if (next.target === undefined && !next.reason) this.tellRefused(drag, pointer);
+    if (next.target === undefined) this.tellRefused(drag, pointer, atoms);
+    this.snapTo(drag, next, now, before);
+  }
+
+  /** The snap is `next` now: the held atom eases to its new goal, and the two hydrogens the bond takes are worked out where it changed. */
+  private snapTo(drag: Drag, next: SnapState, now: number, before: Vec3): void {
     const changed = next.target !== drag.snap.target;
     drag.snap = next;
-    drag.farOver = next.target === undefined ? underPointer(far, pointer, px) : undefined;
-    if (changed) {
-      drag.anim = { from: before, start: now };
-      drag.shownSnap = undefined;
-      const snapped = next.target === undefined ? undefined : this.farAtom(drag, next.target);
-      if (snapped) return this.snapFar(drag, snapped);
-      drag.snapDir = next.target === undefined ? undefined : this.approach(drag, next.target);
-      // One on each atom that gives one: none for a dative bond, the donor's for an ordinary bond to the zinc.
-      drag.snapPair = next.target === undefined ? undefined
-        : givingHydrogens(drag.picture.rest.molecule, edit(moved(drag.picture.rest.shape, drag.moving, snapGoal(drag, next.target))), drag.index, next.target,
-          this.tool === "dative");
-    }
+    if (!changed) return;
+    drag.anim = { from: before, start: now };
+    const snapped = next.target === undefined ? undefined : this.farAtom(drag, next.target);
+    if (snapped) return this.snapFar(drag, snapped);
+    drag.snapDir = next.target === undefined ? undefined : this.approach(drag, next.target);
+    // One on each atom that gives one: none for a dative bond, the donor's for an ordinary bond to the zinc.
+    drag.snapPair = next.target === undefined ? undefined
+      : givingHydrogens(drag.picture.rest.molecule, edit(moved(drag.picture.rest.shape, drag.moving, snapGoal(drag, next.target))), drag.index, next.target,
+        this.tool === "dative");
   }
 
   /**
-   * The atoms of another model that count under the pointer: none while it is over the held model's own atoms, which are
-   * in front while held, or snapped onto one of them. The other models are found once a drag, the first time the pointer
-   * leaves the held model's box: a drag within one model costs nothing more.
+   * Every atom a drop at `pointer` could be on, as the frame on the screen draws them (`drag.shown`), for the one function that
+   * says which atom is meant (`snap`, `atomOver`), with `possible` and `blocking` as the held atom can or can't take the bond.
+   * The atoms of the held model's own, and, where the pointer is over none of them (`farAtoms`), those of another molecule.
    */
-  private farAtoms(drag: Drag, pointer: LivePoint): readonly FarAtom[] {
+  private candidates(drag: Drag, pointer: LivePoint): { atoms: SnapAtom[]; far: readonly FarAtom[] } {
     const px = this.host.px();
     const n = drag.picture.rest.topology.drawnCount;
-    if (drag.far === undefined) {
-      const { x, y, width, height } = liveModelBox(drag.picture.rest.layout.bounds, px);
-      if (pointer.x >= x && pointer.x <= x + width && pointer.y >= y && pointer.y <= y + height) return [];
-      drag.far = this.joinTargets(drag);
+    const layout = drag.shown ?? drag.picture.rest.layout;
+    const atoms: SnapAtom[] = [];
+    let over = false;
+    for (const ball of layout.atoms) {
+      const index = Number(ball.id);
+      if (!(index < n) || index === drag.index) continue;
+      const [away, front] = [Math.hypot(ball.x - pointer.x, ball.y - pointer.y) / px, frontAt(ball, pointer)];
+      const covered = front > -Infinity;
+      if (away <= SNAP_ON_PX || covered) over = true;
+      atoms.push({ index, x: ball.x / px, y: ball.y / px, possible: (away <= 3 * SNAP_ON_PX || covered) && this.possible(drag, index),
+        ...(covered ? { front } : {}) });
     }
+    const far = this.farAtoms(drag, pointer, over);
+    // One that can't take the bond is still the atom meant where it is nearest the pointer: no snap to a neighbor then (`snap`).
+    for (const atom of far) {
+      const front = atom.ball ? frontAt(atom.ball, pointer) : -Infinity;
+      const [covered, near] = [front > -Infinity, Math.hypot(atom.x - pointer.x, atom.y - pointer.y) / px <= 3 * SNAP_ON_PX];
+      const cannot = (near || covered) && this.farRefusal(drag, atom) !== undefined;
+      atoms.push({ index: atom.snap, x: atom.x / px, y: atom.y / px, possible: (near || covered) && !cannot, blocking: cannot,
+        ...(covered ? { front } : {}) });
+    }
+    return { atoms, far };
+  }
+
+  /**
+   * The atoms of another molecule that count under the pointer: none while it is over one of the held model's own atoms (`over`),
+   * which are in front while held, or snapped onto one of them. The other molecules are looked for once a drag, the first time
+   * the pointer is over none of the held model's own atoms, wherever in the held model's box that is: a drag within one model costs
+   * nothing more.
+   */
+  private farAtoms(drag: Drag, pointer: LivePoint, over: boolean): readonly FarAtom[] {
+    if (over) return [];
+    const n = drag.picture.rest.topology.drawnCount;
+    drag.far ??= this.joinTargets(drag);
     if (!drag.far || (drag.snap.target !== undefined && drag.snap.target < n)) return [];
-    if (drag.others.some(other => Math.hypot(other.x - pointer.x, other.y - pointer.y) / px <= SNAP_ON_PX)) return [];
-    return drag.far.atomsAt(pointer, px, drag.snap.target);
+    return drag.far.atomsAt(pointer, this.host.px(), drag.snap.target);
   }
 
   /** The page's other models for this drag, from the document the edit belongs to; null when there are none. */
@@ -1677,30 +1693,28 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   /** Over an atom it can't snap to, the status line says why once; its own neighbors need no words. */
-  private tellRefused(drag: Drag, pointer: LivePoint): void {
+  private tellRefused(drag: Drag, pointer: LivePoint, atoms: readonly SnapAtom[]): void {
     const px = this.host.px();
-    const over = drag.others.find(other => Math.hypot(other.x - pointer.x, other.y - pointer.y) / px <= SNAP_ON_PX);
-    if (!over && drag.far) return this.tellFar(drag, pointer);
+    const over = atomOver({ x: pointer.x / px, y: pointer.y / px }, atoms);
     if (over?.index === drag.told) return;
     drag.told = over?.index;
-    const reason = over && this.partnerRefusal(drag, over.index);
-    if (!over || !reason || reason === "the two atoms are bonded already") return;
-    const { molecule } = drag.picture.rest;
-    this.tell(closeStatus(molecule, drag.index, over.index, reason));
+    const reason = over && this.refusalOf(drag, over.index);
+    if (over && reason && reason.text !== "the two atoms are bonded already") this.tell(reason.words);
   }
 
-  /** Over an atom of another molecule the held atom can't bond to, the line says why once. */
-  private tellFar(drag: Drag, pointer: LivePoint): void {
-    const px = this.host.px();
-    const over = underPointer(this.farAtoms(drag, pointer), pointer, px);
-    if (!over) {
-      drag.told = undefined;
-      return;
+  /**
+   * Why the held atom can't be bonded to the atom of the snap's index `index` (its own model's or another molecule's), and the
+   * status line's words for it; undefined where it can.
+   */
+  private refusalOf(drag: Drag, index: number): { text: string; words: string } | undefined {
+    const { molecule } = drag.picture.rest;
+    const far = this.farAtom(drag, index);
+    if (far) {
+      const text = this.farRefusal(drag, far);
+      return text === undefined ? undefined : { text, words: farWords(molecule, drag.index, far, text) };
     }
-    if (over.snap === drag.told) return;
-    drag.told = over.snap;
-    const reason = this.farRefusal(drag, over);
-    if (reason) this.tell(farWords(drag.picture.rest.molecule, drag.index, over, reason));
+    const text = this.partnerRefusal(drag, index);
+    return text === undefined ? undefined : { text, words: closeStatus(molecule, drag.index, index, text) };
   }
 
   /** From the target to where the held atom was followed when it snapped: the side it came from. */
@@ -1744,23 +1758,21 @@ export class LiveEdit3d implements LiveModel3dEditor {
   }
 
   /**
-   * A release where the held atom is not snapped: a pull, but never on an atom, of its own model or of another molecule. A drop
-   * on an atom never silently becomes a pull: the atom goes back at once, and why no bond was made is the last word.
+   * A release where the held atom is not snapped: a pull, but never on an atom, of its own model or of another molecule. The atom
+   * meant at the release is the one the snap asks for (`atomOver`); a drop on one that can take the bond is that bond, and on one that
+   * can't never silently becomes a pull: the atom goes back at once, and why no bond was made is the last word.
    */
   private dropOrPull(drag: Drag, pointer: LivePoint | undefined): void {
-    const { molecule } = drag.picture.rest;
-    const over = drag.farOver;
-    if (over) {
-      const reason = this.farRefusal(drag, over);
-      return this.refuse(undefined, reason ? farWords(molecule, drag.index, over, reason) : JOIN_UNSEEN, true);
-    }
     const px = this.host.px();
-    const own = pointer && drag.others
-      .filter(other => Math.hypot(other.x - pointer.x, other.y - pointer.y) / px <= SNAP_ON_PX)
-      .sort((a, b) => Math.hypot(a.x - pointer.x, a.y - pointer.y) - Math.hypot(b.x - pointer.x, b.y - pointer.y))[0];
-    if (own) {
-      const reason = this.partnerRefusal(drag, own.index);
-      return this.refuse(undefined, reason ? closeStatus(molecule, drag.index, own.index, reason) : SNAP_UNSEEN, true);
+    const { atoms } = pointer ? this.candidates(drag, pointer) : { atoms: [] };
+    const over = pointer && atomOver({ x: pointer.x / px, y: pointer.y / px }, atoms);
+    if (over) {
+      const reason = this.refusalOf(drag, over.index);
+      if (reason) return this.refuse(undefined, reason.words, true);
+      // Nothing refuses it: the release is on it, and the bond is made.
+      const now = this.host.clock();
+      this.snapTo(drag, { target: over.index }, now, this.offsetAt(drag, now).offset);
+      return this.close(drag);
     }
     this.moveTo(drag, add(drag.from, drag.follow));
   }
@@ -1824,11 +1836,13 @@ export class LiveEdit3d implements LiveModel3dEditor {
       // An exchanged atom has no mark (`referred`), and its place is no part of the piece's move.
       const swapped = result.status === "joined" && result.from ? exchangedAtoms(rest.molecule, result.from) : new Set<string>();
       this.land(job, rest, {
-        label: dative ? "Add dative bond in 3D" : "Close ring in 3D", structure: true, molecule: result.molecule, shape: live(result.shape), from,
+        // Two pieces of one drawing joined have the name that joining two molecules has: the line says "Joined C2 to C4."
+        label: dative ? "Add dative bond in 3D" : result.status === "joined" ? "Join molecules" : "Close ring in 3D", structure: true, molecule: result.molecule, shape: live(result.shape), from,
         // A settle on the page takes every piece along: with more than one left it does not go on, as the other edits don't. One
-        // the engine could not settle is landed as it is, as a grown atom is, and does not go on settling into something else.
+        // the engine could not settle is landed as it is, as a grown atom is, and does not go on settling into something else. The
+        // function's own answer (`settleOn`) is honored: the page may only say no as well, never yes instead.
         anchors: rest.molecule.atoms.flatMap((_, i) => i === drag.index ? [] : [i]),
-        settleOn: !result.resting && piecesOf(result.molecule).length === 1 && note?.shape !== "unsettled",
+        settleOn: (result.settleOn ?? !result.resting) && piecesOf(result.molecule).length === 1 && note?.shape !== "unsettled",
         gone: result.gone, declared: result.declared,
         ...(result.status === "joined" && result.from ? { grownFrom: result.from } : {}),
         ...(piece ? { movedPiece: [...piece].filter(atom => !swapped.has(atom)) } : {}),
@@ -1918,7 +1932,8 @@ export class LiveEdit3d implements LiveModel3dEditor {
     }
     const shape = live(result.shape);
     // A shape the engine could not settle is landed as it is, and does not go on settling into something else.
-    const { settleOn, zinc } = zincHeld(molecule, shape, !result.resting && noteOf(result)?.shape !== "unsettled");
+    // The function's own answer is honored; the page may only say no as well.
+    const { settleOn, zinc } = zincHeld(molecule, shape, (result.settleOn ?? !result.resting) && noteOf(result)?.shape !== "unsettled");
     let record, from, stored;
     try {
       const topology = liveTopology(molecule, shape, result.place);
@@ -2142,7 +2157,10 @@ export class LiveEdit3d implements LiveModel3dEditor {
     const { settleOn, zinc } = zincHeld(molecule, change.shape, change.settleOn);
     try {
       const topology = liveTopology(molecule, change.shape, rest.place);
-      from = recordCoords(change.from, topology);
+      // A picture with other hydrogens than the new model (the flat drawing gave an atom one with the new bond) has nothing to ease
+      // from: the model is shown as it is, as after a join of two models.
+      const sameAtoms = change.from.hydrogenParents.length === change.shape.hydrogenParents.length && change.from.drawn.length === change.shape.drawn.length;
+      from = recordCoords(sameAtoms ? change.from : change.shape, topology);
       const place = change.erased ? this.erasedPlace(molecule, topology, from, rest, change.from) : this.landingPlace(molecule, topology, from, rest, change.anchors);
       const attached = attachModel3d(withObject(document, molecule), id, this.host.recordFor(molecule, change.shape, place))
         .pages.flatMap(candidate => candidate.objects).find(object => object.id === id) as MoleculeObject;
@@ -2307,12 +2325,6 @@ const heldSide = (rest: LiveModel3dAtRest): ModelSide => ({ molecule: rest.molec
 
 /** The ids the document still names for `molecule` beyond its own (newer-version fields): no new atom or bond of an edit takes one. */
 const reservedFor = (job: Job, molecule: MoleculeObject): ReservedPartIds => reservedPartIdsInDocument(job.document, molecule);
-
-/** The atom of another model nearest the pointer within the snap's reach, if any. */
-function underPointer(atoms: readonly FarAtom[], pointer: LivePoint, px: number): FarAtom | undefined {
-  const away = (atom: FarAtom) => Math.hypot(atom.x - pointer.x, atom.y - pointer.y) / px;
-  return atoms.filter(atom => away(atom) <= SNAP_ON_PX).sort((a, b) => away(a) - away(b))[0];
-}
 
 /** An atom of another molecule as the words name it: "C2 of the other molecule". */
 const farName = (far: FarAtom) => `${far.target.molecule.atoms[far.index]!.element}${far.index + 1} of the other molecule`;

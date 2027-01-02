@@ -17,6 +17,7 @@ export function Workshop3dLayer({ controller, pageElement, pxPerUnit }: {
       {models.length ? <style data-workshop3d-hidden="true">{hiddenPaintRules(models)}</style> : null}
       {models.map(model => <Workshop3dModel key={model.id} controller={controller} model={model} />)}
       <Workshop3dKeptPress controller={controller} pageElement={pageElement} pxPerUnit={pxPerUnit} />
+      <Workshop3dFlatJoinEscape controller={controller} />
       <Workshop3dDropTarget controller={controller} pxPerUnit={pxPerUnit} />
       <Workshop3dStoredLight controller={controller} />
       {models.length ? <Workshop3dPointer controller={controller} pageElement={pageElement} pxPerUnit={pxPerUnit} /> : null}
@@ -131,9 +132,14 @@ function Workshop3dKeptPress({ controller, pageElement, pxPerUnit }: {
         if (event.key === "Escape") controller.dropKept();
         done();
       };
+      // The window lost focus: the button may be let go elsewhere, where no let-go is heard; the press ends as a held one does on a blur.
+      const blur = () => {
+        controller.keptBlurred();
+        done();
+      };
       const listeners: [string, EventListener][] = [
         ["pointerdown", down as EventListener], ["pointermove", move as EventListener], ["pointerup", up as EventListener],
-        ["pointercancel", up as EventListener], ["click", click as EventListener], ["keydown", key as EventListener]
+        ["pointercancel", up as EventListener], ["click", click as EventListener], ["keydown", key as EventListener], ["blur", blur]
       ];
       for (const [type, listener] of listeners) view.addEventListener(type, listener, true);
       return () => { for (const [type, listener] of listeners) view.removeEventListener(type, listener, true); };
@@ -143,6 +149,25 @@ function Workshop3dKeptPress({ controller, pageElement, pxPerUnit }: {
       controller.dropKept();
     };
   }, [controller, pageElement]);
+  return null;
+}
+
+/**
+ * Esc while a flat molecule's drop on a model is still being worked out drops that work (`Workshop3dController.cancelFlatJoin`).
+ * Listened to on the window before the page's own keys, and only there is work to drop does it take the key.
+ */
+function Workshop3dFlatJoinEscape({ controller }: { controller: Workshop3dController }) {
+  useEffect(() => {
+    const view = typeof window === "undefined" ? undefined : window;
+    if (!view) return;
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !controller.cancelFlatJoin()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    view.addEventListener("keydown", key, true);
+    return () => view.removeEventListener("keydown", key, true);
+  }, [controller]);
   return null;
 }
 

@@ -2,7 +2,7 @@ import { createEmptyDocument, type DocumentObject } from "@chemdraft/chem-core";
 import { describe, expect, it } from "vitest";
 import { fakeEngineTransport } from "../../atomPull/atomPullTestKit";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
-import { closeRing, nearestHydrogens, raisedEnds, ringPartnerRefusal } from "./closeRing";
+import { closeRing, nearestHydrogens, otherHydrogens, raisedEnds, ringPartnerRefusal } from "./closeRing";
 import { declaredChange } from "./declaredChange";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
 import { bracketsHold } from "./exchange";
@@ -188,5 +188,76 @@ describe("the ends whose hydrogens the drawing raises", () => {
       }
     }
     expect(raised).toEqual(["S3", "S5", "P4"]);
+  });
+});
+
+describe("the other hydrogens a ring closure may give (otherHydrogens)", () => {
+  /** Hexane in a zigzag: C1 and C6 are CH3, the four between them CH2 (two added hydrogens each). */
+  async function hexane() {
+    const molecule = drawn(Array.from({ length: 6 }, (_, i) => ["C", 25 * i, i % 2 ? 15 : 0] as [string, number, number]), [[1, 2], [2, 3], [3, 4], [4, 5], [5, 6]]);
+    const shape = await coneShape(molecule, Array.from({ length: 6 }, (_, i) => [1.26 * i, i % 2 ? 0.75 : 0, 0]).flat());
+    return { molecule, shape };
+  }
+  const own = (shape: { hydrogenParents: readonly number[] }, atom: number) => shape.hydrogenParents.flatMap((parent, h) => parent === atom ? [h] : []);
+
+  it("for two CH2 ends: the three other pairs, one hydrogen of each end, the nearest first, never the pair passed in", async () => {
+    const { molecule, shape } = await hexane();
+    const hydrogens = nearestHydrogens(shape, 1, 4)!;
+    const others = otherHydrogens(molecule, shape, 1, 4, hydrogens, false);
+    expect(others).toHaveLength(3);
+    expect(others.map(pair => pair.join())).not.toContain(hydrogens.join());
+    for (const [x, y] of others) {
+      expect(own(shape, 1)).toContain(x);
+      expect(own(shape, 4)).toContain(y);
+    }
+    const apart = others.map(([x, y]) => Math.hypot(...[0, 1, 2].map(k => shape.hydrogens[3 * x! + k]! - shape.hydrogens[3 * y! + k]!)));
+    expect(apart).toEqual([...apart].sort((p, q) => p - q));
+    expect(new Set(others.map(pair => pair.join())).size).toBe(3);
+  });
+
+  it("for one CH2 end: the other hydrogen of that end with the other end's; for a CH3 end or two: none; never for a dative bond", async () => {
+    const { molecule, shape } = await hexane();
+    const [near] = [nearestHydrogens(shape, 0, 3)!];
+    const one = otherHydrogens(molecule, shape, 0, 3, near, false);
+    expect(one).toHaveLength(1);
+    expect(one[0]![0]).toBe(near[0]);
+    expect(own(shape, 3)).toContain(one[0]![1]);
+    expect(one[0]![1]).not.toBe(near[1]);
+    expect(otherHydrogens(molecule, shape, 0, 5, nearestHydrogens(shape, 0, 5)!, false)).toEqual([]);
+    expect(otherHydrogens(molecule, shape, 1, 4, nearestHydrogens(shape, 1, 4)!, true)).toEqual([]);
+    // Hydrogens that are not one of each end's: nothing is guessed.
+    expect(otherHydrogens(molecule, shape, 1, 4, [own(shape, 0)[0]!, own(shape, 4)[0]!], false)).toEqual([]);
+  });
+
+  it("is tried when the nearest pair gives no settled shape, in the one time limit; the hydrogens that went are named by `gone`", async () => {
+    const { molecule, shape } = await hexane();
+    const sessions = async (a: number, b: number) => {
+      const { tools, fakes } = fakeTools();
+      const refusing = { ...tools, transport: () => {
+        const fake = fakeEngineTransport({ change: (request, messages) => {
+          if (request.type !== "optimizeStep") return;
+          for (const message of messages as { result?: Record<string, unknown> }[]) {
+            if (!message.result?.settled) continue;
+            const { maxForce: _force, ...rest } = message.result;
+            message.result = { ...rest, stopReason: "refused", warning: "Rejected UFF step." };
+          }
+        } });
+        fakes.push(fake);
+        return fake.transport;
+      } };
+      const hydrogens = nearestHydrogens(shape, a, b)!;
+      const started = performance.now();
+      const result = await closeRing({ molecule, shape, fromAtomId: molecule.atoms[a]!.id, toAtomId: molecule.atoms[b]!.id, hydrogens, tools: refusing, timeLimitMs: 5000 });
+      return { result, hydrogens, count: sessionSizes(fakes).length, took: performance.now() - started };
+    };
+    // Where nothing settles, every pair is tried: the CH3 ends' one, the CH2 ends' four (the first and three more); the last resort keeps the first.
+    const [turning, ch2] = [await sessions(0, 5), await sessions(1, 4)];
+    expect(turning.result).toMatchObject({ status: "closed", note: { shape: "unsettled" } });
+    expect(ch2.result).toMatchObject({ status: "closed", note: { shape: "unsettled" } });
+    if (ch2.result.status !== "closed" || turning.result.status !== "closed") throw new Error("not closed");
+    expect(ch2.count).toBeGreaterThan(3 * turning.count / 2);
+    expect(ch2.took).toBeLessThan(5000);
+    // The pair passed in stays the one kept when none is better.
+    expect(ch2.result.gone).toEqual(ch2.hydrogens);
   });
 });

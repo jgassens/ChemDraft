@@ -744,7 +744,7 @@ describe("two pieces of one drawing joined in 3D", () => {
     t.time.frame();
     t.time.frame(200);
     t.live.release(1, false, pointer(target.x + 8, target.y));
-    await until(t, () => t.w.labels.includes("Close ring in 3D"));
+    await until(t, () => t.w.labels.includes("Join molecules"));
     const page = t.w.doc.pages[0]!;
     const moved = page.objects.find(object => object.id === "dot") as ElectronMarkObject;
     const atomNow = t.w.molecule().atoms.find(each => each.id === "xc")!;

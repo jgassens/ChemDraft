@@ -786,12 +786,29 @@ describe("the Eraser's light", () => {
 
 describe("the words of an erase", () => {
   const molecule = chain(["C", "C", "O"]);
+  /** The drawing with atom `id` and its bonds taken out, as an erase leaves it. */
+  const without = (from: MoleculeObject, id: string): MoleculeObject => ({
+    ...from, atoms: from.atoms.filter(atom => atom.id !== id), bonds: from.bonds.filter(bond => bond.fromAtomId !== id && bond.toAtomId !== id)
+  });
   it("names what went and what changed besides", () => {
-    expect(erasedWords(molecule, { atomId: "c" }, false, { erased: { atoms: ["c"], marksGone: [] } })).toBe("Erased O3. Hydrogens fill the gap.");
-    expect(erasedWords(molecule, { bondId: "ab" }, true, { erased: { atoms: [], marksGone: [] } }))
+    expect(erasedWords(molecule, { atomId: "c" }, false, { erased: { atoms: ["c"], marksGone: [] } }, without(molecule, "c"))).toBe("Erased O3. Hydrogens fill the gap.");
+    expect(erasedWords(molecule, { bondId: "ab" }, true, { erased: { atoms: [], marksGone: [] } }, molecule))
       .toBe("Erased the bond C1-C2. Cut in two. Both parts stay in one model.");
-    expect(erasedWords(molecule, { atomId: "b" }, true, { erased: { atoms: ["b"], marksGone: ["x"], opened: ["y"], unstated: ["a"] } }))
+    expect(erasedWords(molecule, { atomId: "b" }, true, { erased: { atoms: ["b"], marksGone: ["x"], opened: ["y"], unstated: ["a"] } }, without(molecule, "b")))
       .toBe("Erased C2. Hydrogens fill the gap. Cut in two. Both parts stay in one model. A wedge or hashed bond mark was removed. " +
         "A double bond is drawn without cis or trans now. The drawing no longer states the stereochemistry at C1; the model keeps its shape.");
+  });
+
+  it("says that hydrogens fill the gap only where an atom that stays has more of them after the erase", () => {
+    // A zinc has no hydrogen to gain, and a stated hydrogen count stays what it says: nothing fills the gap.
+    const complex: MoleculeObject = {
+      ...chain(["Zn", "Cl", "Cl"]),
+      atoms: chain(["Zn", "Cl", "Cl"]).atoms.map(atom => atom.element === "Zn" ? { ...atom, formalCharge: 0 } : atom)
+    };
+    const zinc = { ...complex, bonds: [{ id: "ab", fromAtomId: "a", toAtomId: "b", order: "single" as const }, { id: "ac", fromAtomId: "a", toAtomId: "c", order: "single" as const }] };
+    expect(erasedWords(zinc, { atomId: "b" }, false, { erased: { atoms: ["b"], marksGone: [] } }, without(zinc, "b"))).toBe("Erased Cl2.");
+    // A carbon that stays with a hydrogen count stated: no more of them.
+    const stated = { ...molecule, atoms: molecule.atoms.map(atom => atom.id === "b" ? { ...atom, hydrogenCount: 2 } : atom) };
+    expect(erasedWords(stated, { atomId: "c" }, false, { erased: { atoms: ["c"], marksGone: [] } }, without(stated, "c"))).toBe("Erased O3.");
   });
 });

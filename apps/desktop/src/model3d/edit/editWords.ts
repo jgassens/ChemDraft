@@ -5,6 +5,7 @@
  */
 
 import { chemicalBonds, type MoleculeObject } from "@chemdraft/chem-core";
+import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { pullReasonWords } from "../../atomPull/pullReasons";
 import { NEW_SIDE_UNSEEN } from "./drawingStereo";
 import type { DropNote } from "./dropNote";
@@ -59,6 +60,12 @@ export const NOTHING_LIT = "Point at an atom or a bond of the 3D model to erase 
  */
 export const NOTHING_LIT_EDITED = "Nothing is lit, so nothing was erased. To delete the whole molecule, select it again first.";
 
+/**
+ * Said for a Delete or Backspace with the pointer on the stored picture of a selected 3D model while a tool that edits no 3D model
+ * (Benzene, a shape, an arrow) is picked: no light and no live model stand behind it, so nothing is taken.
+ */
+export const NO_EDIT_TOOL_ERASE = "This tool doesn't edit 3D models, so nothing was erased. Pick the Select arrow to erase an atom or a bond.";
+
 /** Said for a Delete (or the Eraser's click) that would erase, when the model was still moving at its turn: nothing is taken. */
 export const STILL_MOVING_ERASE = (key: boolean) => key ? "The model was still moving. Press Delete again." : "The model was still moving. Click again.";
 
@@ -77,17 +84,20 @@ export const erasedLastWords = (name: string, atom: boolean) => atom ? `Erased $
 /**
  * What an erase did, named as the molecule was before it (`molecule`), and what it changed besides (`declared.erased`): a
  * wedge or hashed mark removed or added, double bonds without cis or trans now, centers the drawing no longer states.
+ * "Hydrogens fill the gap" is said only where an atom that stays has more hydrogens in the drawing after the erase (`after`, the
+ * result's) than before: a zinc, a charged atom or one with a stated count may get none, and no list of elements decides it.
  */
 export function erasedWords(molecule: MoleculeObject, target: { atomId: string } | { bondId: string }, cuts: boolean,
   declared: { erased?: { atoms: readonly string[]; marksGone: readonly string[]; opened?: readonly string[]; marked?: readonly string[];
-    staleSides?: readonly string[]; unstated?: readonly string[] } }): string {
+    staleSides?: readonly string[]; unstated?: readonly string[] } }, after: MoleculeObject): string {
   const name = (id: string) => {
     const index = molecule.atoms.findIndex(atom => atom.id === id);
     return index < 0 ? undefined : `${molecule.atoms[index]!.element}${index + 1}`;
   };
   const sentences: string[] = [];
   if ("atomId" in target) {
-    sentences.push(`Erased ${name(target.atomId) ?? "the atom"}.`, "Hydrogens fill the gap.");
+    sentences.push(`Erased ${name(target.atomId) ?? "the atom"}.`);
+    if (hydrogensRose(molecule, after)) sentences.push("Hydrogens fill the gap.");
   } else {
     const bond = molecule.bonds.find(each => each.id === target.bondId);
     const ends = bond ? [bond.fromAtomId, bond.toAtomId].map(id => ({ id, index: molecule.atoms.findIndex(atom => atom.id === id) }))
@@ -106,6 +116,16 @@ export function erasedWords(molecule: MoleculeObject, target: { atomId: string }
   const unstated = (erased?.unstated ?? []).flatMap(id => name(id) ?? []);
   if (unstated.length) sentences.push(`The drawing no longer states the stereochemistry at ${unstated.join(" and ")}; the model keeps its shape.`);
   return sentences.join(" ");
+}
+
+/** Whether an atom that stays (by id) has more hydrogens in the drawing `after` than in the one `before`. */
+function hydrogensRose(before: MoleculeObject, after: MoleculeObject): boolean {
+  const [was, now] = [drawnHydrogenCounts(before), drawnHydrogenCounts(after)];
+  const counts = new Map(before.atoms.map((atom, i) => [atom.id, was[i]]));
+  return after.atoms.some((atom, i) => {
+    const [old, count] = [counts.get(atom.id), now[i]];
+    return old !== undefined && count !== undefined && count > old;
+  });
 }
 
 /** Said after an element key took a wedge, hashed or wavy mark out of the drawing. */
@@ -383,8 +403,29 @@ export function dropNoteWords(molecule: MoleculeObject, note: DropNote | undefin
   if (opened.length > MOST_NAMED) sentences.push("More double bonds are drawn without cis or trans now.");
 
   const marks = note.marks ?? [];
-  for (const id of marks.slice(0, MOST_NAMED)) sentences.push(markSentence(id, molecule, before, name));
+  // The atoms whose mark a sentence names: a center that is named there is not told again.
+  const marked = new Set<string>();
+  for (const id of marks.slice(0, MOST_NAMED)) {
+    const said = markSentence(id, molecule, before, name);
+    sentences.push(said.text);
+    if (said.atomId) marked.add(said.atomId);
+  }
   if (marks.length > MOST_NAMED) sentences.push("More wedge, hashed or wavy bond marks were removed or turned over.");
+
+  const hydrogens = (note.hydrogens ?? []).filter(id => name(id) !== undefined);
+  if (hydrogens.length > MOST_NAMED) sentences.push(`${capital(NUMBER_WORDS[hydrogens.length] ?? String(hydrogens.length))} atoms have a hydrogen now.`);
+  else for (const id of hydrogens) sentences.push(`${name(id)!} has a hydrogen now.`);
+
+  const centers = (note.centersEnded ?? []).filter(id => !marked.has(id) && name(id) !== undefined);
+  if (centers.length > MOST_NAMED) sentences.push(`${capital(NUMBER_WORDS[centers.length] ?? String(centers.length))} atoms are no longer stereocenters.`);
+  else for (const id of centers) sentences.push(`${name(id)!} is no longer a stereocenter.`);
+
+  const ended = (note.sidesEnded ?? []).flatMap(id => bondOf(id) ?? []);
+  for (const bond of ended.slice(0, MOST_NAMED)) {
+    const named = bondName(bond);
+    sentences.push(`${named ? `The double bond ${named}` : "A double bond"} no longer has cis or trans.`);
+  }
+  if (ended.length > MOST_NAMED) sentences.push("More double bonds no longer have cis or trans.");
   return sentences.join(" ");
 }
 
@@ -426,17 +467,18 @@ function smallestRing(molecule: MoleculeObject, bond: MoleculeObject["bonds"][nu
 }
 
 /** What became of the wedge, hashed or wavy mark of bond `id`: removed, or turned over (another kind, or the other way). */
-function markSentence(id: string, molecule: MoleculeObject, before: MoleculeObject | undefined, name: (atomId: string) => string | undefined): string {
+function markSentence(id: string, molecule: MoleculeObject, before: MoleculeObject | undefined, name: (atomId: string) => string | undefined):
+  { text: string; atomId?: string } {
   const was = before?.bonds.find(bond => bond.id === id);
   const now = molecule.bonds.find(bond => bond.id === id);
   const bond = MARKED(was) ? was! : now;
   const at = bond && name(bond.fromAtomId);
   const kind = bond?.display?.bondStyle && MARK_NAMES[bond.display.bondStyle];
-  if (!at || !kind) return MARK_GONE;
-  const the = `The ${kind} at ${at}`;
-  if (!MARKED(now)) return `${the} was removed.`;
-  if (!was || !MARKED(was)) return `${the} was turned over.`;
+  if (!bond || !at || !kind) return { text: MARK_GONE };
+  const [the, atomId] = [`The ${kind} at ${at}`, bond.fromAtomId];
+  if (!MARKED(now)) return { text: `${the} was removed.`, atomId };
+  if (!was || !MARKED(was)) return { text: `${the} was turned over.`, atomId };
   const style = now!.display!.bondStyle!;
-  if (style !== was.display!.bondStyle) return `${the} is ${MARK_NAMES[style] === "wedge" ? "a wedge" : `a ${MARK_NAMES[style]}`} now.`;
-  return `${the} was turned over.`;
+  if (style !== was.display!.bondStyle) return { text: `${the} is ${MARK_NAMES[style] === "wedge" ? "a wedge" : `a ${MARK_NAMES[style]}`} now.`, atomId };
+  return { text: `${the} was turned over.`, atomId };
 }
