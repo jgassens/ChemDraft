@@ -975,6 +975,92 @@ describe.each(SESSION_PLATFORMS)("the box going in and out of the document never
       unchanged("Redo");
     } finally { await host.dispose(); }
   });
+
+  it("each keystroke sent alone: N, o, everything deleted, click away leaves the ring uncharged and Undo unavailable", async () => {
+    const file = looseSignFile();
+    const host = await mountSessionHost({ document: createPhase4Document("Start"), platform });
+    try {
+      await openFile(host, platform, file.contents, document => document.pages[0].objects.some(object => object.id === file.moleculeId));
+      const opened = host.document().pages[0].objects;
+      const unchanged = (step: string) => {
+        expect(host.document().pages[0].objects.filter(object => object.type !== "text"), step).toEqual(opened);
+        expect(ringOf(host.document()).atoms.every(atom => atom.formalCharge === 0), step).toBe(true);
+      };
+      await clickPlace(host, { x: 120, y: 520 });
+      for (const value of ["N", "No"]) {
+        await type(host, value);
+        unchanged(value);
+      }
+      await type(host, "N", "deleteContentBackward");
+      await type(host, "", "deleteContentBackward");
+      unchanged("deleted");
+      await clickAway(host);
+      expect(editor(host)).toBeNull();
+      expect(texts(host)).toEqual([]);
+      unchanged("clicked away");
+      expect(host.canUndo()).toBe(false);
+    } finally { await host.dispose(); }
+  });
+
+  it("each keystroke sent alone into a box already in the document keeps the stored sign loose", async () => {
+    const file = looseSignFile();
+    const host = await mountSessionHost({ document: createPhase4Document("Start"), platform });
+    try {
+      await openFile(host, platform, file.contents, document => document.pages[0].objects.some(object => object.id === file.moleculeId));
+      await clickPlace(host, { x: 120, y: 520 });
+      await type(host, "Note");
+      await host.key("Escape");
+      const opened = host.document().pages[0].objects.filter(object => object.type !== "text");
+      await openExisting(host, onlyText(host));
+      for (const value of ["Note1", "Note12", "Note123"]) {
+        await type(host, value);
+        expect(host.document().pages[0].objects.filter(object => object.type !== "text"), value).toEqual(opened);
+      }
+      await host.key("Escape");
+      expect(onlyText(host).text).toBe("Note123");
+      expect(host.document().pages[0].objects.filter(object => object.type !== "text")).toEqual(opened);
+      expect(ringOf(host.document()).atoms.every(atom => atom.formalCharge === 0)).toBe(true);
+    } finally { await host.dispose(); }
+  });
+});
+
+// The commands and keys that act on the selection reach the new box while it is open (or nothing), never the objects that
+// were selected before it was placed.
+describe.each(SESSION_PLATFORMS)("an untouched new box open beside a selection leaves that selection alone (%s)", platform => {
+  const COMMANDS = ["style.formulaText", "object.color.red", "text.color.red", "style.color", "tool.settings", "clipboard.cut",
+    "clipboard.copy", "layout.duplicate", "layout.group", "layout.alignLeft", "layout.alignCenter", "layout.alignTop",
+    "layout.bringToFront", "layout.flipHorizontal", "edit.selectAll"];
+  const KEYS = ["Delete", "Backspace", "ArrowRight", "ArrowUp"];
+  async function withSelectionAndBox() {
+    const two = withTexts({ at: { x: 100, y: 100 }, text: "H2O" }, { at: { x: 100, y: 300 }, text: "CO2" });
+    const ids = textsIn(two).map(box => box.id);
+    const initial = selectDocumentObjects(two, two.pages[0].id, ids);
+    const host = await mountSessionHost({ document: initial, platform });
+    await clickPlace(host, { x: 400, y: 600 });
+    expectUntouched(host);
+    return { host, initial };
+  }
+  it.each(COMMANDS)("%s leaves the selected objects as they were", async commandId => {
+    const { host, initial } = await withSelectionAndBox();
+    try {
+      captured.copied.length = 0;
+      await host.command(commandId).catch(() => undefined);
+      await host.flushFrames();
+      const before = initial.pages[0].objects;
+      const now = host.document().pages[0].objects.filter(object => object.type === "text" && object.text !== "Text");
+      expect(now.map(box => box.id), commandId).toEqual(before.map(box => box.id));
+      expect(now, commandId).toEqual(before);
+      expect(captured.copied, commandId).toEqual([]);
+    } finally { await host.dispose(); }
+  });
+  it.each(KEYS)("the %s key leaves the selected objects as they were", async key => {
+    const { host, initial } = await withSelectionAndBox();
+    try {
+      await host.key(key);
+      await host.flushFrames();
+      expect(host.document().pages[0].objects.filter(object => object.type === "text")).toEqual(initial.pages[0].objects);
+    } finally { await host.dispose(); }
+  });
 });
 
 async function registerPlugin(run: (context: PluginCommandContext) => Promise<unknown>) {

@@ -504,27 +504,31 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
   const at = { x: 140, y: 160 };
   const far = { x: at.x + FOUR_INCHES, y: at.y + 30 };
 
-  /** The one box the page shows: an untouched one from its open editor's view, a typed one from the document. */
-  function shownBox(host: SessionHost) {
-    if (texts(host).length === 0) return openBox(host);
+  /**
+   * The one box the page shows, by which case the test is: "untouched" (nothing typed: read from its open editor's view,
+   * and absent from the document) or "typed" (in the document, read from it).
+   */
+  type BoxCase = "untouched" | "typed";
+  function shownBox(host: SessionHost, boxCase: BoxCase) {
+    if (boxCase === "untouched") return untouchedBox(host);
     const box = onlyText(host);
     return { ...frameOf(box), text: box.text };
   }
 
   /** The box as the press placed it: today's default box, as after a click. */
-  function expectPlacedBox(host: SessionHost) {
-    expect(shownBox(host)).toMatchObject({ ...frameOf(defaultBoxAt(at)), sizingMode: "auto" });
+  function expectPlacedBox(host: SessionHost, boxCase: BoxCase = "untouched") {
+    expect(shownBox(host, boxCase)).toMatchObject({ ...frameOf(defaultBoxAt(at)), sizingMode: "auto" });
   }
 
   /** Later moves (button down) and the release change nothing more, and the placement is still one Undo entry. */
-  async function expectEnded(host: SessionHost, box: ReturnType<typeof shownBox>) {
+  async function expectEnded(host: SessionHost, box: ReturnType<typeof shownBox>, boxCase: BoxCase = "untouched") {
     await host.pointerToOwner("pointermove", { x: at.x + 60, y: at.y + 10 }, MOUSE);
     await host.pointerToOwner("pointermove", far, MOUSE);
     await host.flushFrames();
-    expect(shownBox(host)).toEqual(box);
+    expect(shownBox(host, boxCase)).toEqual(box);
     await host.pointerToOwner("pointerup", far, MOUSE);
     await host.flushFrames();
-    expect(shownBox(host)).toEqual(box);
+    expect(shownBox(host, boxCase)).toEqual(box);
     expect(host.captures.owner(MOUSE)).toBeUndefined();
     // An untouched box goes with its editor (emptyTextBox.dom.test.tsx): the placement is checked on a typed one.
     if (editor(host)) {
@@ -634,8 +638,8 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
       await closeEditor(host);
       expect(onlyText(host).text).toBe("Note");
       expect(host.captures.owner(MOUSE)).toBeUndefined();
-      expectPlacedBox(host);
-      await expectEnded(host, shownBox(host));
+      expectPlacedBox(host, "typed");
+      await expectEnded(host, shownBox(host, "typed"), "typed");
     } finally { await host.dispose(); }
   });
 
@@ -668,5 +672,58 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
       for (const method of methods) Reflect.deleteProperty(page, method);
       await host.dispose();
     }
+  });
+});
+
+describe.each(SESSION_PLATFORMS)("an edge resize of an untouched box ends when the box gets input or its editor closes (%s)", platform => {
+  const at = { x: 140, y: 160 };
+  async function grabRightEdge(host: SessionHost) {
+    await host.command("tool.text");
+    host.separatePresses();
+    await host.pointer(host.page(), "pointerdown", at, MOUSE);
+    await host.pointerToOwner("pointerup", at, MOUSE);
+    await host.flushFrames();
+    const box = untouchedBox(host);
+    const handle = host.container.querySelector('[data-text-resize-edge="right"]');
+    if (!handle) throw new Error("Expected the right resize handle.");
+    const edge = { x: box.x + box.width, y: box.y + box.height / 2 };
+    await host.pointer(handle, "pointerdown", edge, MOUSE);
+    await host.pointerToOwner("pointermove", { x: edge.x + 100, y: edge.y }, MOUSE);
+    await host.flushFrames();
+    expect(untouchedBox(host).width).toBe(box.width + 100);
+    return edge;
+  }
+
+  it("typing Note before letting go keeps the text, and the later moves and the release change nothing", async () => {
+    const host = await mountSessionHost({ document: createPhase4Document("Edge resize typing"), platform });
+    try {
+      const edge = await grabRightEdge(host);
+      await type(host, "Note");
+      const typed = onlyText(host);
+      expect(typed.text).toBe("Note");
+      await host.pointerToOwner("pointermove", { x: edge.x + 220, y: edge.y }, MOUSE);
+      await host.pointerToOwner("pointerup", { x: edge.x + 220, y: edge.y }, MOUSE);
+      await host.flushFrames();
+      expect(onlyText(host)).toEqual(typed);
+      expect(host.captures.owner(MOUSE)).toBeUndefined();
+      await closeEditor(host);
+      expect(onlyText(host).text).toBe("Note");
+      await host.historyStacks({ past: 1, future: 0 });
+    } finally { await host.dispose(); }
+  });
+
+  it("the editor closing before the release leaves no box, and the release brings none back", async () => {
+    const host = await mountSessionHost({ document: createPhase4Document("Edge resize close"), platform });
+    try {
+      const edge = await grabRightEdge(host);
+      await closeEditor(host);
+      expect(texts(host)).toEqual([]);
+      await host.pointerToOwner("pointermove", { x: edge.x + 220, y: edge.y }, MOUSE);
+      await host.pointerToOwner("pointerup", { x: edge.x + 220, y: edge.y }, MOUSE);
+      await host.flushFrames();
+      expect(texts(host)).toEqual([]);
+      expect(editor(host)).toBeNull();
+      expect(host.canUndo()).toBe(false);
+    } finally { await host.dispose(); }
   });
 });

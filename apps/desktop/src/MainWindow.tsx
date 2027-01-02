@@ -2346,9 +2346,10 @@ export function MainWindow({
   // nor starts one.
   const disarmedGesturePointerIdsRef = useRef(new Set<number>());
   /**
-   * Ends the Text tool's drag-out of a new box (`startTextDragOut`) where it is, writing nothing: typing or
-   * formatting the box while the press is still held, or anything else writing the document, takes over from it,
-   * so no later preview, release or cancel can put back a frame or text from before that write.
+   * Ends the Text tool's drag-out of a new box (`startTextDragOut`), or an edge drag of the untouched new box
+   * (`pendingStart`), where it is, writing nothing: typing or formatting the box while the press is still held, or
+   * anything else writing the document, takes over from it, so no later preview, release or cancel can put back a
+   * frame or text from before that write.
    */
   const endTextDragOut = useCallback((objectId?: string) => {
     // The drag-out's capture is optional (`startTextDragOut`): a host without pointer capture holds none to release.
@@ -2361,7 +2362,7 @@ export function MainWindow({
       release(press.pointerId);
     }
     const drag = textResizeRef.current;
-    if (!drag?.drawn || (objectId !== undefined && drag.objectId !== objectId)) return;
+    if (!(drag?.drawn || drag?.pendingStart) || (objectId !== undefined && drag.objectId !== objectId)) return;
     textResizeRef.current = null;
     disarmedGesturePointerIdsRef.current.add(drag.pointerId);
     release(drag.pointerId);
@@ -2684,7 +2685,7 @@ export function MainWindow({
   const [activeEditorObjectId, setActiveEditorObjectId] = useState<string | undefined>();
   const [activeTextEditObjectId, setActiveTextEditObjectId] = useState<string | undefined>();
   const textEditHistorySnapshotRef = useRef<{
-    objectId: string; document: ChemDraftDocument; documentIdentity: number;
+    objectId: string; document: ChemDraftDocument; documentIdentity: number; dirtyBefore?: boolean;
   } | undefined>(undefined);
   // Formatting made in the open text editor, which Undo and Redo there step through (`stepTextEditStyle`).
   const textEditStyleHistoryRef = useRef<TextEditStyleHistory | undefined>(undefined);
@@ -3172,10 +3173,10 @@ export function MainWindow({
     return box ? withPendingTextBox(document, box) : document;
   }, []);
   // A drag of the untouched box (an edge, or the Text tool's drag-out) keeps the real document as its `startDocument`, so
-  // no flush, held-drag step or rollback can write the box; its geometry starts from the box as the drag found it, here.
-  const pendingTextDragStartsRef = useRef(new WeakMap<TextResizeState, ChemDraftDocument>());
+  // no flush, held-drag step or rollback can write the box; its geometry starts from the box as the drag found it
+  // (`pendingStart`).
   const textDragStartDocument = useCallback((drag: TextResizeState): ChemDraftDocument =>
-    pendingTextDragStartsRef.current.get(drag) ?? drag.startDocument, []);
+    drag.pendingStart ?? drag.startDocument, []);
   /**
    * The document a Text tool drag-out of a new box (`startTextDragOut`) shows with its pointer at `point`, from the
    * present: past the drag threshold the box spans the press and the pointer, its top-left corner the rectangle's,
@@ -9652,9 +9653,15 @@ export function MainWindow({
       if (box?.type !== "text") return false;
       const present = untouched ? unrecordedBox ? removeDocumentObjectKeepingGroup(documentRef.current, objectId) : undefined : next;
       setPendingNewTextBox(untouched ? { object: box, documentIdentity: documentIdentityRef.current } : undefined);
+      // A tab with no saved document keeps the flag its edits set: the box entering marks it unsaved, now, and leaving
+      // unrecorded gives back the state it had (`dirtyBefore`, kept with the edit's baseline).
+      const dirtyBefore = untouchedBox ? fileStateRef.current.dirty : edit?.dirtyBefore;
       textEditHistorySnapshotRef.current = untouched ? undefined
-        : { objectId, document: atomLabelHistorySnapshot(documentRef.current), documentIdentity: documentIdentityRef.current };
+        : { objectId, document: atomLabelHistorySnapshot(documentRef.current), documentIdentity: documentIdentityRef.current, dirtyBefore };
       if (present) installDocumentHistory((history) => ({ ...history, present }));
+      const file = { ...fileStateRef.current, dirty: untouched ? dirtyBefore ?? fileStateRef.current.dirty : true };
+      fileStateRef.current = file;
+      setFileState(file);
       return present !== undefined;
     };
     const before: TextEditState | undefined = previous?.type === "text" && previousText !== undefined
@@ -15037,7 +15044,7 @@ export function MainWindow({
         // edits. Routing by type matters: the Art inspector styles only graphics and molecules, so
         // sending a text or bracket selection there produced a panel with everything disabled.
         if (tool.id === "tool.settings" || tool.id === "style.color") {
-          const types = selectedDocumentObjectTypes(documentRef.current);
+          const types = selectedDocumentObjectTypes(textDocument());
           if (types.size === 0) {
             void toggleToolset(tool.id === "tool.settings" ? drawnStructureSettingsToolsetId : artToolsetId);
             return;
@@ -15060,9 +15067,11 @@ export function MainWindow({
 
         // One-shot formatting: rewrite the selected text objects' spans as chemical formulas.
         if (tool.id === "style.formulaText") {
-          const nextDocument = applyFormulaTextFormatting(documentRef.current);
-          if (nextDocument !== documentRef.current) {
-            commitDocumentChange(nextDocument);
+          const present = textDocument();
+          const nextDocument = applyFormulaTextFormatting(present);
+          if (nextDocument !== present) {
+            if (pendingNewTextBoxRef.current) replaceTextDocument(nextDocument, true);
+            else commitDocumentChange(nextDocument);
             setStatus("Formatted selected text as formula");
           } else {
             setStatus("Select a text object to format as formula");
@@ -15244,7 +15253,7 @@ export function MainWindow({
 
     return bindings;
   }, [
-    isSnapshotSessionActive, replacePresentDocument, selectedNativeMoleculeParts, tiltMarksOf, tiltMarksVersion,
+    isSnapshotSessionActive, replacePresentDocument, replaceTextDocument, textDocument, selectedNativeMoleculeParts, tiltMarksOf, tiltMarksVersion,
     customSwatchActions, tableActions, activeTableCell, bracketActions, clearScheduledTextEditorFocus,
     activateDocumentTab,
     newDocumentTab,
@@ -16457,6 +16466,13 @@ export function MainWindow({
     }
 
     if (applyTextStyleCommand(commandId)) {
+      return;
+    }
+
+    // The untouched new box is not in the document: arranging and object styling would reach the objects that were
+    // selected before it was placed (the text commands above take the box through `textDocument`). They wait for it.
+    if (pendingNewTextBoxRef.current && /^(layout|object)\./.test(commandId)) {
+      setStatus("Type in the new text box first");
       return;
     }
 
@@ -21462,7 +21478,7 @@ export function MainWindow({
       return false;
     }
     // The untouched new box is resized where it is, as its drag-out is: it records no Undo step.
-    if (pendingTextDragStartsRef.current.has(drag)) return replaceTextDocument(resized, true);
+    if (drag.pendingStart) return replaceTextDocument(resized, true);
     commitDocumentHistoryFrom(drag.startDocument, resized, "Resize text box");
     return true;
   }, [commitDocumentHistoryFrom, replaceTextDocument, resizeTextDocumentFromDrag, textDragOutDocument, textDragStartDocument]);
@@ -21627,6 +21643,7 @@ export function MainWindow({
       objectId,
       edge,
       startDocument: documentRef.current,
+      pendingStart: pendingNewTextBoxRef.current?.object.id === objectId ? textDocument() : undefined,
       previewing: false,
       startPoint: point,
       latestPoint: point,
@@ -21635,7 +21652,6 @@ export function MainWindow({
       startObjectWidth: startFrame.width,
       startObjectHeight: startFrame.height
     };
-    if (pendingNewTextBoxRef.current?.object.id === objectId) pendingTextDragStartsRef.current.set(drag, textDocument());
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId((current) => current === objectId ? current : undefined);
     setActiveAtomLabelEdit(undefined);
@@ -21689,6 +21705,7 @@ export function MainWindow({
       edge: "right",
       drawn: true,
       startDocument: documentRef.current,
+      pendingStart: pendingNewTextBoxRef.current?.object.id === object.id ? textDocument() : undefined,
       previewing: false,
       startPoint: press.startPoint,
       latestPoint: press.startPoint,
@@ -21697,7 +21714,6 @@ export function MainWindow({
       startObjectWidth: object.width,
       startObjectHeight: object.height
     };
-    if (pendingNewTextBoxRef.current?.object.id === object.id) pendingTextDragStartsRef.current.set(drag, textDocument());
     textResizeRef.current = drag;
     return drag;
   }, [endTextDragOut, textDocument]);
