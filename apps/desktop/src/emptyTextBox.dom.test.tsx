@@ -1042,16 +1042,30 @@ describe.each(SESSION_PLATFORMS)("an untouched new box open beside a selection l
   }
   it.each(COMMANDS)("%s leaves the selected objects as they were", async commandId => {
     const { host, initial } = await withSelectionAndBox();
+    // jsdom has no document.execCommand; record the calls and which element was focused when each was made.
+    const calls: { args: unknown[]; focused: Element | null }[] = [];
+    Object.defineProperty(document, "execCommand", { configurable: true, value: (...args: unknown[]) => {
+      calls.push({ args, focused: document.activeElement });
+      return true;
+    } });
     try {
       captured.copied.length = 0;
       await host.command(commandId).catch(() => undefined);
       await host.flushFrames();
+      if (commandId === "clipboard.cut" || commandId === "clipboard.copy") {
+        // The command is handed to the open editor, not to the selected objects.
+        expect(calls.map(call => call.args), commandId).toEqual([[commandId === "clipboard.cut" ? "cut" : "copy"]]);
+        expect(calls[0]!.focused, commandId).toBe(editor(host));
+      }
       const before = initial.pages[0].objects;
       const now = host.document().pages[0].objects.filter(object => object.type === "text" && object.text !== "Text");
       expect(now.map(box => box.id), commandId).toEqual(before.map(box => box.id));
       expect(now, commandId).toEqual(before);
       expect(captured.copied, commandId).toEqual([]);
-    } finally { await host.dispose(); }
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+      await host.dispose();
+    }
   });
   it.each(KEYS)("the %s key leaves the selected objects as they were", async key => {
     const { host, initial } = await withSelectionAndBox();
