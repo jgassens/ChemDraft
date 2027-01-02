@@ -1,4 +1,4 @@
-import { isNightlyBuild } from "../nightlyBuild";
+import { isNightlyBuild } from "../nightlyFlag";
 import { WEB_DEMO } from "../webDemo/flag";
 
 export function shouldEnableArtTransformQaLayer(): boolean {
