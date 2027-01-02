@@ -18,6 +18,7 @@ export function cleanModel3DSettings(value?: unknown): Model3DSettings {
     atomLabels: choice(input.atomLabels, "none", "heteroatoms", "all"),
     depthFade: fraction(input.depthFade, 0.35),
     perspective: fraction(input.perspective, 0.2),
-    background: choice(input.background, "none", "card")
+    background: choice(input.background, "none", "card"),
+    chargeHalo: choice(input.chargeHalo, "on", "off")
   };
 }

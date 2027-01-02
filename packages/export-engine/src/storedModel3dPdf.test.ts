@@ -96,6 +96,30 @@ describe("the PDF holds a stored 3D model", () => {
       expect(lines.includes("0.96 0.96 0.97 rg")).toBe(background === "card");
     });
 
+  it("holds the charge halo, see-through, under the ball, and none with the switch off", async () => {
+    const pdfOf = async (chargeHalo: "on" | "off") => {
+      const { bytes, warnings } = await exportDocumentToPdf(documentOf(stored("sodiumAcetate", { settings: { style: "ball-stick", look: "flat", chargeHalo } })),
+        { compress: false });
+      expect(warnings).toEqual([]);
+      return { pdf: Buffer.from(bytes).toString("latin1"), lines: contentLines(bytes) };
+    };
+    const on = await pdfOf("on"), off = await pdfOf("off");
+    // The halo's 0.28, as the rim group's 0.85 is read: in a graphics state of its own, which the six circles use
+    // (three for the sodium ion, three for the oxygen), each filled in the model's first paintings, before any ball.
+    expect(on.pdf).toMatch(/\/ca 0\.28\b/);
+    expect(off.pdf).not.toMatch(/\/ca 0\.28\b/);
+    const objects = new Map([...on.pdf.matchAll(/(\d+) 0 obj\n([\s\S]*?)\nendobj/g)].map(match => [match[1]!, match[2]!]));
+    const halo = [...on.pdf.matchAll(/\/(GS\d+) (\d+) 0 R/g)].filter(([, , id]) => /\/ca 0\.28\b/.test(objects.get(id!) ?? "")).map(([, name]) => name!);
+    expect(new Set(halo).size).toBe(1);
+    const uses = on.lines.flatMap((line, index) => line === `/${halo[0]} gs` ? [index] : []);
+    expect(uses).toHaveLength(6);
+    for (const use of uses) expect(on.lines.slice(use, use + 12).includes("f")).toBe(true);
+    expect(Math.max(...uses)).toBeLessThan(on.lines.findIndex(line => / sh$/.test(line)));
+    // Switching it off takes exactly the six circles.
+    const painted = (lines: string[]) => lines.filter(line => painting.has(line)).length;
+    expect(painted(on.lines) - painted(off.lines)).toBe(6);
+  });
+
   it("multiplies the molecule's opacity into every part of its model", async () => {
     const { bytes } = await exportDocumentToPdf(documentOf(caffeine({ style: "stick", look: "flat" }, { opacity: 0.5 })), { compress: false });
     const pdf = Buffer.from(bytes).toString("latin1");

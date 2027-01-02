@@ -154,7 +154,7 @@ describe("3D Workshop controller", () => {
     await opened(t);
     const choices = [
       ["style", "stick"], ["look", "glossy"], ["hydrogens", "polar"], ["atomLabels", "heteroatoms"],
-      ["background", "card"]
+      ["background", "card"], ["chargeHalo", "off"]
     ] as const;
     for (const [key, value] of choices) {
       t.controller.panel.setSetting("m", key, value);

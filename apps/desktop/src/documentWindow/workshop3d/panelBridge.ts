@@ -193,7 +193,7 @@ function isAction(payload: unknown): payload is Workshop3dPanelAction {
 }
 
 function isSettingKey(key: unknown): key is keyof Model3dSettings {
-  return ["style", "look", "hydrogens", "atomLabels", "depthFade", "perspective", "background"].includes(String(key));
+  return ["style", "look", "hydrogens", "atomLabels", "depthFade", "perspective", "background", "chargeHalo"].includes(String(key));
 }
 
 function isSettingValue(key: keyof Model3dSettings, value: unknown): boolean {
@@ -202,7 +202,7 @@ function isSettingValue(key: keyof Model3dSettings, value: unknown): boolean {
   }
   const choices: Record<Exclude<keyof Model3dSettings, "depthFade" | "perspective">, readonly unknown[]> = {
     style: ["ball-stick", "stick", "wireframe", "space-filling"], look: ["flat", "glossy"],
-    hydrogens: ["all", "polar", "none"], atomLabels: ["none", "heteroatoms", "all"], background: ["none", "card"]
+    hydrogens: ["all", "polar", "none"], atomLabels: ["none", "heteroatoms", "all"], background: ["none", "card"], chargeHalo: ["on", "off"]
   };
   return choices[key].includes(value);
 }

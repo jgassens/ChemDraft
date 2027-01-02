@@ -20,7 +20,7 @@ file holding it is still a plain 1.1.1 file (see
 | `bonds` | `[index, index, order]`; the order is `single`, `double`, `triple`, `aromatic`, `hydrogen`, `dative` or `ionic` |
 | `coords3d` | Flat `[x, y, z, ...]` in Å, right-handed, y up, z toward the viewer (as in Spin 3D), rounded to 4 decimals |
 | `show` | `2d`, `3d` or `both` |
-| `settings` | `style` (`ball-stick`, `stick`, `wireframe`, `space-filling`), `look` (`flat`, `glossy`), `hydrogens` (`all`, `polar`, `none`), `atomLabels` (`none`, `heteroatoms`, `all`), `depthFade` and `perspective` (0 to 1), `background` (`none`, `card`) |
+| `settings` | `style` (`ball-stick`, `stick`, `wireframe`, `space-filling`), `look` (`flat`, `glossy`), `hydrogens` (`all`, `polar`, `none`), `atomLabels` (`none`, `heteroatoms`, `all`), `depthFade` and `perspective` (0 to 1), `background` (`none`, `card`), and optionally `chargeHalo` (`on`, `off`: the halo behind a charged atom's ball; missing means `on`, so an older model keeps its halo, and a version that does not know the entry skips it) |
 | `view` | How the model sat on the drawing when stored: `rotation` quaternion `{w, x, y, z}` (any length but zero), `unitsPerAngstrom` (page units, positive), `offset` `{x, y}` in page units from the middle of the drawing to the middle of the model, and `drawnAt` |
 | `engine` | Optional `{name, version?, forceField?}` |
 | `updatedAt` | ISO 8601 date and time |

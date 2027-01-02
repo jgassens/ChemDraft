@@ -564,3 +564,10 @@ Labels include supplied formal charges. Label ink and halo depend on the unfaded
 color and the backdrop, so they stay constant as the model turns. A label sorts at its atom's depth,
 raised only above the pieces of that atom's own bond halves that touch its box, so nearer atoms and
 bonds, including the far half of its own bond, still cover it.
+
+Every drawn atom with a charge (`haloCharge`, else `formalCharge`) has a charge halo: three see-through
+circles in flat steps, strongest at the ball's edge, blue for plus and amber for minus, 0.22 Å wide per unit of
+charge up to four units, behind the whole model but its card. It starts at the ball-and-stick radius in every
+style, so its size does not change with the style, and `settings.chargeHalo: "off"` removes it (the sign stays
+on the ball). It widens `bounds`, not the card, and is no target in `atoms`. With the default atom labels a
+charged carbon or hydrogen is labeled too.
