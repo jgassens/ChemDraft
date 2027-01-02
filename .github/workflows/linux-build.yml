@@ -16,6 +16,9 @@ name: Linux package build
 #
 # The production signing key signs only a build whose workflow ref (--ref) and source ref (-f ref=) are
 # both tags. A branch or commit dispatch builds unsigned packages, with a warning.
+#
+# nightly.yml calls it with nightly_version: the same build and repack with the nightly configuration,
+# uploaded unsigned as nightly-linux (nightly-UNSIGNED-linux for a rehearsal).
 
 on:
   workflow_call:
@@ -30,6 +33,15 @@ on:
         description: TEST TAGS ONLY. Build reads this https feed instead of latest-linux.json on main
         required: false
         type: string
+      nightly_version:
+        description: Nightly version to build as ChemDraft Nightly (nightly.yml only; empty is a stable build)
+        required: false
+        type: string
+      nightly_rehearsal:
+        description: The nightly is an unsigned rehearsal, which may have no update keys
+        required: false
+        type: boolean
+        default: false
     secrets:
       TAURI_SIGNING_PRIVATE_KEY:
         required: false
@@ -186,7 +198,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/desktop/src-tauri
-          shared-key: linux-release-${{ matrix.arch }}
+          shared-key: ${{ inputs.nightly_version != '' && 'nightly-linux' || 'linux-release' }}-${{ matrix.arch }}
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
@@ -258,6 +270,19 @@ jobs:
           TOOLS
           echo "LDAI_RUNTIME_FILE=$runtime_dir/runtime-x86_64" >> "$GITHUB_ENV"
 
+      # Outside the checkout, which must stay clean.
+      - name: Write the nightly configuration
+        id: nightly
+        if: inputs.nightly_version != ''
+        env:
+          VERSION: ${{ inputs.nightly_version }}
+          REHEARSAL: ${{ inputs.nightly_rehearsal }}
+        run: |
+          set -euo pipefail
+          config="$RUNNER_TEMP/nightly.conf.json"
+          node tools/nightly/overlay.mjs --platform linux --version "$VERSION" --rehearsal "$REHEARSAL" --out "$config"
+          echo "config=$config" >> "$GITHUB_OUTPUT"
+
       # vite.config.ts stamps the footer "+dirty" from `git status --porcelain` while bundling, so a
       # release must start bundling from a clean tree. No earlier step writes to tracked files: pnpm
       # installs from the frozen lockfile, the OPSIN runtime goes to the ignored resources/opsin/jre, and the AppImage tools go outside the checkout. Cargo.lock
@@ -275,6 +300,7 @@ jobs:
           # No updater signing at bundle time: the AppImage changes after this (repack). scripts/desktop-tauri.mjs
           # turns createUpdaterArtifacts off for every Linux build, and the signing key is not in this step.
           TEST_FEED_CONFIG: ${{ steps.test-feed.outputs.config }}
+          NIGHTLY_CONFIG: ${{ steps.nightly.outputs.config }}
           # GitHub runners have no FUSE; linuxdeploy (itself an AppImage) must extract to run.
           APPIMAGE_EXTRACT_AND_RUN: '1'
           # linuxdeploy's bundled strip predates the .relr.dyn sections newer toolchains emit.
@@ -287,6 +313,10 @@ jobs:
         run: |
           set -euo pipefail
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/apps/desktop/src-tauri/resources/opsin/jre/lib/server"
+          if [ -n "${NIGHTLY_CONFIG:-}" ]; then
+            CHEMDRAFT_NIGHTLY=1 pnpm --filter @chemdraft/desktop build --bundles deb,appimage --config "$NIGHTLY_CONFIG"
+            exit 0
+          fi
           if [ -z "$TEST_FEED_CONFIG" ]; then
             pnpm --filter @chemdraft/desktop build --bundles deb,appimage
           else
@@ -304,6 +334,7 @@ jobs:
         id: bundle
         env:
           ARCH: ${{ matrix.arch }}
+          NIGHTLY_VERSION: ${{ inputs.nightly_version }}
         run: |
           set -euo pipefail
           # tauri-build copies resource targets beside the release executable, as on Windows.
@@ -321,6 +352,14 @@ jobs:
           # made below cover exactly the bytes Tauri wrote (the AppImage after the repack).
           deb="$bundle/deb/ChemDraft_${version}_${ARCH}.deb"
           appimage="$bundle/appimage/ChemDraft_${version}_${ARCH}.AppImage"
+          binary=chemdraft
+          if [ -n "${NIGHTLY_VERSION:-}" ]; then
+            # The checks above read the checked-in configuration; the nightly one gives these names.
+            version=$NIGHTLY_VERSION
+            deb="$bundle/deb/ChemDraft Nightly_${version}_${ARCH}.deb"
+            appimage="$bundle/appimage/ChemDraft Nightly_${version}_${ARCH}.AppImage"
+            binary=chemdraft-nightly
+          fi
           [ -f "$deb" ] || { echo "::error::Missing $deb"; exit 1; }
           [ -f "$appimage" ] || { echo "::error::Missing $appimage"; exit 1; }
           [ "$(dpkg-deb -f "$deb" Version)" = "$version" ] || { echo "::error::$deb does not have Version $version."; exit 1; }
@@ -337,28 +376,41 @@ jobs:
           }
           listing=$(deb_listing "$deb")
           contents=$(awk '{ print $2 }' <<<"$listing")
+          if [ -n "${NIGHTLY_VERSION:-}" ]; then
+            # Its resource folder has a space: read whole paths, under the stable folder name that the
+            # list of required files uses.
+            contents=$(dpkg-deb --fsys-tarfile "$deb" | tar -tf - | sed -E 's#^\./##; s#^usr/lib/ChemDraft Nightly/#usr/lib/ChemDraft/#')
+          fi
           licences=$(node --input-type=module -e "import { requiredLicenseFiles } from './tools/release/required-license-files.mjs'; for (const { target } of requiredLicenseFiles) console.log('usr/lib/ChemDraft/' + target);")
-          for path in usr/bin/chemdraft usr/lib/ChemDraft/resources/opsin/jre/bin/java $licences; do
+          for path in "usr/bin/$binary" usr/lib/ChemDraft/resources/opsin/jre/bin/java $licences; do
             grep -qxF "$path" <<<"$contents" || { echo "::error::$deb lacks $path"; exit 1; }
           done
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "deb=$deb" >> "$GITHUB_OUTPUT"
           echo "appimage=$appimage" >> "$GITHUB_OUTPUT"
-          echo "deb-name=$(basename "$deb")" >> "$GITHUB_OUTPUT"
-          echo "appimage-name=$(basename "$appimage")" >> "$GITHUB_OUTPUT"
+          # Published nightly names have no space.
+          deb_name=$(basename "$deb")
+          appimage_name=$(basename "$appimage")
+          echo "deb-name=${deb_name/ChemDraft Nightly/ChemDraft-Nightly}" >> "$GITHUB_OUTPUT"
+          echo "appimage-name=${appimage_name/ChemDraft Nightly/ChemDraft-Nightly}" >> "$GITHUB_OUTPUT"
 
       # The .deb must be the package the stable app's updater installs (app_update_root.rs): control
       # Package chem-draft (a branch build is chem-draft-dev), debian-binary first and a control member
       # stored as control.tar.gz (the administrator side reads gzip and refuses xz or zstd), and
-      # ChemDraft as the name its desktop entry shows. Read only, before signing.
+      # ChemDraft as the name its desktop entry shows. Read only, before signing. A nightly is checked the
+      # same way, as chem-draft-nightly and ChemDraft Nightly.
       - name: Check the .deb is ChemDraft's stable package
         env:
           DEB: ${{ steps.bundle.outputs.deb }}
+          NIGHTLY_VERSION: ${{ inputs.nightly_version }}
         run: |
           set -euo pipefail
+          id=chem-draft
+          product=ChemDraft
+          if [ -n "${NIGHTLY_VERSION:-}" ]; then id=chem-draft-nightly; product='ChemDraft Nightly'; fi
           oneline() { paste -s -d ' ' - <<<"$1"; }
           package=$(dpkg-deb -f "$DEB" Package)
-          [ "$package" = chem-draft ] || { echo "::error::$DEB has control Package '$package', not chem-draft."; exit 1; }
+          [ "$package" = "$id" ] || { echo "::error::$DEB has control Package '$package', not $id."; exit 1; }
           members=$(ar t "$DEB")
           first=$(sed -n 1p <<<"$members")
           [ "$first" = debian-binary ] || { echo "::error::$DEB starts with the member '$first', not debian-binary."; exit 1; }
@@ -371,8 +423,8 @@ jobs:
           [ -n "$desktop" ] && [ "$(grep -c . <<<"$desktop")" = 1 ] \
             || { echo "::error::$DEB must carry exactly one desktop entry in usr/share/applications, found: $(oneline "${desktop:-none}")"; exit 1; }
           name=$(dpkg-deb --fsys-tarfile "$DEB" | tar -xOf - "$desktop" | sed -n 's/^Name=//p')
-          [ "$name" = ChemDraft ] || { echo "::error::$DEB's desktop entry names the app '$name', not ChemDraft."; exit 1; }
-          echo "$DEB: package chem-draft, control.tar.gz, product ChemDraft."
+          [ "$name" = "$product" ] || { echo "::error::$DEB's desktop entry names the app '$name', not $product."; exit 1; }
+          echo "$DEB: package $id, control.tar.gz, product $product."
 
       # The .deb is final as Tauri wrote it. Sign it now; nothing may change it after this point.
       - name: Sign the .deb for the Tauri updater
@@ -521,8 +573,18 @@ jobs:
           DEB: ${{ steps.bundle.outputs.deb }}
           APPIMAGE: ${{ steps.bundle.outputs.appimage }}
           UPDATER: ${{ steps.signing.outputs.updater }}
+          NIGHTLY_VERSION: ${{ inputs.nightly_version }}
+          DEB_NAME: ${{ steps.bundle.outputs.deb-name }}
+          APPIMAGE_NAME: ${{ steps.bundle.outputs.appimage-name }}
         run: |
           set -euo pipefail
+          if [ -n "${NIGHTLY_VERSION:-}" ]; then
+            # nightly-manifest.json records a nightly's files; build records are for releases.
+            mkdir release-assets
+            cp "$DEB" "release-assets/$DEB_NAME"
+            cp "$APPIMAGE" "release-assets/$APPIMAGE_NAME"
+            exit 0
+          fi
           node tools/release/record-build.mjs --artifact "$DEB" --target x86_64-unknown-linux-gnu
           node tools/release/record-build.mjs --artifact "$APPIMAGE" --target x86_64-unknown-linux-gnu
           mkdir -p release-assets
@@ -589,8 +651,20 @@ jobs:
 
       # A test-feed build gets its own artifact name, so no release or smoke job can pick it up as a release.
       - name: Upload release artifacts
+        if: inputs.nightly_version == ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ inputs.updater_test_feed_url != '' && 'linux-test-feed' || 'linux-release' }}-${{ matrix.arch }}
           path: release-assets/*
           if-no-files-found: error
+
+      - name: Upload nightly packages
+        if: inputs.nightly_version != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.nightly_rehearsal && 'nightly-UNSIGNED-linux' || 'nightly-linux' }}
+          path: |
+            release-assets/*.deb
+            release-assets/*.AppImage
+          if-no-files-found: error
+          overwrite: true

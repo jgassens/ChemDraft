@@ -43,11 +43,24 @@ import { nativePrompt } from "./nativePrompt";
 
 import { updateNotesPlainText } from "./updateNotesText";
 
-/** Only the released app updates itself. A branch build ("ChemDraft (dev)", its own identifier) or a
- *  `pnpm dev` session must never replace itself with a release. The native updater commands refuse
- *  such a build too (Rust's STABLE_APP_IDENTIFIER in src-tauri/src/app_update_install.rs, which a
- *  Rust test checks against this line). */
+/** Stable and nightly update themselves from separate feeds and keys. A branch build or a `pnpm dev`
+ *  session must never replace itself with a release. Native commands refuse that build too. */
 export const STABLE_APP_IDENTIFIER = "org.chemdraft.desktop";
+export const NIGHTLY_APP_IDENTIFIER = "org.chemdraft.desktop.nightly";
+export const DEVELOPMENT_APP_IDENTIFIER = "org.chemdraft.desktop.dev";
+export type BuildChannel = "stable" | "nightly" | "development";
+
+export function buildChannelForIdentifier(identifier: string | undefined): BuildChannel {
+  if (identifier === STABLE_APP_IDENTIFIER) return "stable";
+  if (identifier === NIGHTLY_APP_IDENTIFIER) return "nightly";
+  return "development";
+}
+
+export function productNameForIdentifier(identifier: string | undefined): string {
+  return buildChannelForIdentifier(identifier) === "nightly" ? "ChemDraft Nightly" : "ChemDraft";
+}
+
+export const NIGHTLY_UPDATES_DISABLED_MESSAGE = "Updates are off in this nightly build.";
 /** The native File-menu item's id; macOS answers it with Sparkle, Windows and Linux route it here. */
 export const APP_CHECK_FOR_UPDATES_COMMAND_ID = "app.checkForUpdates";
 export const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -61,6 +74,9 @@ export const LINUX_RELEASES_PAGE_URL = "https://github.com/jgassens/ChemDraft/re
 // src-tauri/src/app_update_install.rs must match (a Rust test reads this file).
 export const LINUX_UNSUPPORTED_UPDATE_MESSAGE =
   "This copy of ChemDraft can't update itself. Get new versions from the releases page: https://github.com/jgassens/ChemDraft/releases";
+/** The same for a nightly. Matches Rust's NIGHTLY_UNSUPPORTED_RUN_MESSAGE. */
+export const LINUX_NIGHTLY_UNSUPPORTED_UPDATE_MESSAGE =
+  "This copy of ChemDraft Nightly can't update itself. Get new versions from the releases page: https://github.com/jgassens/ChemDraft/releases/tag/nightly";
 /** The Linux install's answer when the administrator password prompt was cancelled: information,
  *  not an error. */
 export const UPDATE_CANCELED_MESSAGE = "Update canceled.";
@@ -104,7 +120,7 @@ export function appUpdatesSupported(info: Pick<UpdateBuildInfo, "isDesktop" | "p
 /** Notice for the Windows webview's refused-check status line; also gates automatic checks by build identity. */
 // This text and Rust's DEVELOPMENT_UPDATES_MESSAGE in src-tauri/src/lib.rs must match.
 export function appUpdateChannelNotice(info: Pick<UpdateBuildInfo, "identifier" | "isDevServer">): string | undefined {
-  if (!info.isDevServer && info.identifier === STABLE_APP_IDENTIFIER) {
+  if (!info.isDevServer && buildChannelForIdentifier(info.identifier) !== "development") {
     return undefined;
   }
   return "Updates are off in development builds. Install the released ChemDraft to get updates.";
@@ -146,34 +162,35 @@ export function autoCheckDue(lastCheckedAt: number | undefined, now: number, int
   return now - lastCheckedAt >= intervalMs;
 }
 
-function installStepsText(target: UpdateTarget): string {
+function installStepsText(target: UpdateTarget, productName: string): string {
   if (target.platform === "linux") {
-    return "Download and install it now? ChemDraft installs the update, saves your document, and restarts. Updating the .deb asks for the administrator password.";
+    return `Download and install it now? ${productName} installs the update, saves your document, and restarts. Updating the .deb asks for the administrator password.`;
   }
-  return "Download and install it now? ChemDraft saves your document, closes, and reopens when the update finishes.";
+  return `Download and install it now? ${productName} saves your document, closes, and reopens when the update finishes.`;
 }
 
 export function updatePromptText(
   update: { version: string; currentVersion: string; body?: string },
-  target: UpdateTarget = WINDOWS_TARGET
+  target: UpdateTarget = WINDOWS_TARGET,
+  productName = "ChemDraft"
 ): string {
   const notes = update.body?.trim() ? updateNotesPlainText(update.body) : undefined;
   return [
-    `ChemDraft ${update.version} is available — you have ${update.currentVersion}.`,
+    `${productName} ${update.version} is available — you have ${update.currentVersion}.`,
     notes ? `\n${notes}\n` : "",
-    installStepsText(target)
+    installStepsText(target, productName)
   ]
     .filter((part) => part.length > 0)
     .join("\n");
 }
 
-export function downloadProgressLabel(version: string, received: number, total: number | undefined): string {
+export function downloadProgressLabel(version: string, received: number, total: number | undefined, productName = "ChemDraft"): string {
   const megabytes = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
   if (total && total > 0) {
     const percent = Math.min(100, Math.floor((received / total) * 100));
-    return `Downloading ChemDraft ${version}: ${percent}% (${megabytes(received)} of ${megabytes(total)} MB)`;
+    return `Downloading ${productName} ${version}: ${percent}% (${megabytes(received)} of ${megabytes(total)} MB)`;
   }
-  return `Downloading ChemDraft ${version}: ${megabytes(received)} MB`;
+  return `Downloading ${productName} ${version}: ${megabytes(received)} MB`;
 }
 
 export type UpdateDownloadEvent =
@@ -225,7 +242,7 @@ export type UpdateFlowOutcome =
   | "check-failed"
   | "install-failed";
 
-const DIALOG_TITLE = "ChemDraft Update";
+const dialogTitle = (productName: string) => `${productName} Update`;
 
 /** Runs before a failure is reported; its own failure never stops the report. */
 async function unmarkSession(deps: UpdateFlowDeps): Promise<void> {
@@ -245,7 +262,8 @@ export function updateFailureText(
   error: unknown,
   step: "download" | "save" | "install",
   version: string,
-  target: UpdateTarget = WINDOWS_TARGET
+  target: UpdateTarget = WINDOWS_TARGET,
+  productName = "ChemDraft"
 ): string {
   if (step !== "save" && signedVersionFailure(error)) {
     return SIGNED_VERSION_MESSAGE;
@@ -253,7 +271,7 @@ export function updateFailureText(
   if (target.platform === "linux" && step !== "save") {
     return errorText(error);
   }
-  return `ChemDraft ${version} could not be installed: ${errorText(error)}`;
+  return `${productName} ${version} could not be installed: ${errorText(error)}`;
 }
 
 /**
@@ -264,23 +282,31 @@ export function updateFailureText(
 export async function runUpdateFlow(
   mode: "manual" | "automatic",
   deps: UpdateFlowDeps,
-  target: UpdateTarget = WINDOWS_TARGET
+  target: UpdateTarget = WINDOWS_TARGET,
+  productName = "ChemDraft"
 ): Promise<UpdateFlowOutcome> {
   const linux = target.platform === "linux";
   let update: AvailableUpdate | null;
   try {
     update = await deps.check();
   } catch (error) {
-    if (linux && errorText(error) === LINUX_UNSUPPORTED_UPDATE_MESSAGE) {
+    if (errorText(error) === NIGHTLY_UPDATES_DISABLED_MESSAGE) {
+      if (mode === "manual") {
+        await deps.message(NIGHTLY_UPDATES_DISABLED_MESSAGE, { title: dialogTitle(productName), kind: "info" });
+      }
+      return "unsupported";
+    }
+    const refusal = errorText(error);
+    if (linux && (refusal === LINUX_UNSUPPORTED_UPDATE_MESSAGE || refusal === LINUX_NIGHTLY_UNSUPPORTED_UPDATE_MESSAGE)) {
       // Not a failure: this run (no .deb or AppImage) gets new versions from the releases page.
       if (mode === "manual") {
-        await deps.message(LINUX_UNSUPPORTED_UPDATE_MESSAGE, { title: DIALOG_TITLE, kind: "info" });
+        await deps.message(refusal, { title: dialogTitle(productName), kind: "info" });
       }
       return "unsupported";
     }
     if (mode === "manual") {
       const text = linux ? errorText(error) : `Could not check for updates: ${errorText(error)}`;
-      await deps.message(text, { title: DIALOG_TITLE, kind: "error" });
+      await deps.message(text, { title: dialogTitle(productName), kind: "error" });
     } else {
       console.warn("Automatic update check failed:", error);
     }
@@ -289,15 +315,15 @@ export async function runUpdateFlow(
 
   if (!update) {
     if (mode === "manual") {
-      await deps.message("You're running the latest version of ChemDraft.", { title: DIALOG_TITLE, kind: "info" });
+      await deps.message(`You're running the latest version of ${productName}.`, { title: dialogTitle(productName), kind: "info" });
     }
     return "up-to-date";
   }
 
   let accepted: boolean;
   try {
-    accepted = await deps.confirm(updatePromptText(update, target), {
-      title: DIALOG_TITLE,
+    accepted = await deps.confirm(updatePromptText(update, target, productName), {
+      title: dialogTitle(productName),
       okLabel: "Install and Restart"
     });
   } catch (error) {
@@ -318,22 +344,22 @@ export async function runUpdateFlow(
   try {
     let received = 0;
     let total: number | undefined;
-    deps.setStatus(downloadProgressLabel(update.version, 0, undefined));
+    deps.setStatus(downloadProgressLabel(update.version, 0, undefined, productName));
     await update.download((event) => {
       if (event.event === "Started") {
         total = event.data.contentLength;
       } else if (event.event === "Progress") {
         received += event.data.chunkLength;
-        deps.setStatus(downloadProgressLabel(update.version, received, total));
+        deps.setStatus(downloadProgressLabel(update.version, received, total, productName));
       }
     });
     // The installer ends this process. Anything not on disk now is gone, so a failed save stops the
     // update rather than risking the document. Linux saves again before its restart (finishLinuxInstall).
     step = "save";
-    deps.setStatus(`Saving your document before installing ChemDraft ${update.version}…`);
+    deps.setStatus(`Saving your document before installing ${productName} ${update.version}…`);
     await (linux ? deps.flushSession() : deps.flushSessionForRestart());
     step = "install";
-    deps.setStatus(`Installing ChemDraft ${update.version}…`);
+    deps.setStatus(`Installing ${productName} ${update.version}…`);
     await update.install();
   } catch (error) {
     // The installer did not take over, so this process carries on: make sure its window is there to
@@ -342,10 +368,10 @@ export async function runUpdateFlow(
     await deps.showDocumentWindow().catch((showError: unknown) => {
       console.warn("Could not show the document window after the failed update:", showError);
     });
-    const text = updateFailureText(error, step, update.version, target);
+    const text = updateFailureText(error, step, update.version, target, productName);
     const canceled = linux && step !== "save" && text === UPDATE_CANCELED_MESSAGE;
-    deps.setStatus(canceled ? "Update canceled" : `ChemDraft ${update.version} was not installed`);
-    await deps.message(text, { title: DIALOG_TITLE, kind: canceled ? "info" : "error" });
+    deps.setStatus(canceled ? "Update canceled" : `${productName} ${update.version} was not installed`);
+    await deps.message(text, { title: dialogTitle(productName), kind: canceled ? "info" : "error" });
     await update.close().catch(() => undefined);
     return "install-failed";
   }
@@ -354,37 +380,37 @@ export async function runUpdateFlow(
     // Windows: the installer has taken over and is ending this process.
     return "installing";
   }
-  return finishLinuxInstall(update, deps);
+  return finishLinuxInstall(update, deps, productName);
 }
 
 /** Linux: the install returned with the new version on disk. Save the session again (edits made while
  *  the password prompt was up), then restart into the new version. Neither failure undoes the
  *  install; the user is told how to finish. */
-async function finishLinuxInstall(update: AvailableUpdate, deps: UpdateFlowDeps): Promise<UpdateFlowOutcome> {
+async function finishLinuxInstall(update: AvailableUpdate, deps: UpdateFlowDeps, productName: string): Promise<UpdateFlowOutcome> {
   const version = update.version;
   await update.close().catch(() => undefined);
   try {
-    deps.setStatus(`Saving your document before restarting into ChemDraft ${version}…`);
+    deps.setStatus(`Saving your document before restarting into ${productName} ${version}…`);
     await deps.flushSessionForRestart();
   } catch (error) {
     await unmarkSession(deps);
-    deps.setStatus(`ChemDraft ${version} is installed; restart ChemDraft to use it`);
+    deps.setStatus(`${productName} ${version} is installed; restart ${productName} to use it`);
     await deps.message(
-      `ChemDraft ${version} is installed, but your document couldn't be saved (${errorText(error)}), so ChemDraft didn't restart. Save your work, then quit and reopen ChemDraft.`,
-      { title: DIALOG_TITLE, kind: "error" }
+      `${productName} ${version} is installed, but your document couldn't be saved (${errorText(error)}), so ${productName} didn't restart. Save your work, then quit and reopen ${productName}.`,
+      { title: dialogTitle(productName), kind: "error" }
     );
     return "installed";
   }
   try {
-    deps.setStatus(`Restarting into ChemDraft ${version}…`);
+    deps.setStatus(`Restarting into ${productName} ${version}…`);
     await deps.restart();
     return "restarting";
   } catch (error) {
     await unmarkSession(deps);
-    deps.setStatus(`ChemDraft ${version} is installed; restart ChemDraft to use it`);
+    deps.setStatus(`${productName} ${version} is installed; restart ${productName} to use it`);
     await deps.message(
-      `ChemDraft ${version} is installed, but ChemDraft couldn't restart itself (${errorText(error)}). Quit and reopen ChemDraft to use it.`,
-      { title: DIALOG_TITLE, kind: "error" }
+      `${productName} ${version} is installed, but ${productName} couldn't restart itself (${errorText(error)}). Quit and reopen ${productName} to use it.`,
+      { title: dialogTitle(productName), kind: "error" }
     );
     return "installed";
   }
@@ -408,7 +434,7 @@ export async function runPlannedUpdateCheck(
       deps.setStatus(plan.text);
       return "skipped";
     case "run":
-      return runUpdateFlow(mode, deps, plan.target);
+      return runUpdateFlow(mode, deps, plan.target, productNameForIdentifier(info.identifier));
   }
 }
 

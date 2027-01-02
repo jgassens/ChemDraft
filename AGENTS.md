@@ -55,6 +55,9 @@ Every code change must work on all four. A change that works on only one build i
   `## Linux` sections. See `docs/releasing/`. The Windows installers are
   built only by `.github/workflows/windows-release.yml` on a GitHub-hosted runner (owner rule,
   2026-10-22), never on a local machine or VM; the Windows session tests the installers CI built.
+  The Mac DMGs are built, signed and notarized by `.github/workflows/macos-release.yml` on
+  GitHub-hosted runners (owner rule, 2027-01-02); building them locally on the release Mac is the
+  fallback.
 - **Linux joins the joint release from 1.2.6 (owner rule, 2026-12-13; replaces the 2026-11-25 beta
   rule).** The Linux `.deb` and AppImage are built from the same commit and version as the macOS and
   Windows builds and ship in the same release, with their own `release-notes/linux-X.Y.Z.md` and a

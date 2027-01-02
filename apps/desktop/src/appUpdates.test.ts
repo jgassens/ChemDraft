@@ -8,7 +8,10 @@ import {
   AUTO_CHECK_INTERVAL_MS,
   LAST_AUTO_CHECK_STORAGE_KEY,
   LINUX_RELEASES_PAGE_URL,
+  LINUX_NIGHTLY_UNSUPPORTED_UPDATE_MESSAGE,
   LINUX_UNSUPPORTED_UPDATE_MESSAGE,
+  NIGHTLY_APP_IDENTIFIER,
+  NIGHTLY_UPDATES_DISABLED_MESSAGE,
   SIGNED_VERSION_MESSAGE,
   STABLE_APP_IDENTIFIER,
   UPDATE_CANCELED_MESSAGE,
@@ -16,6 +19,7 @@ import {
   appUpdateChecksAllowed,
   appUpdatesSupported,
   autoCheckDue,
+  buildChannelForIdentifier,
   downloadProgressLabel,
   planUpdateCheck,
   readLastAutoCheck,
@@ -40,6 +44,7 @@ describe("which builds check for updates", () => {
     expect(appUpdateChannelNotice({ ...released, identifier: undefined })).toBe(notice);
     expect(appUpdateChannelNotice({ ...released, isDevServer: true })).toBe(notice);
     expect(appUpdateChannelNotice(released)).toBeUndefined();
+    expect(appUpdateChannelNotice({ ...released, identifier: NIGHTLY_APP_IDENTIFIER })).toBeUndefined();
   });
 
   it("keeps the webview status-line notice equal to the native message", () => {
@@ -47,6 +52,23 @@ describe("which builds check for updates", () => {
     const nativeMessage = nativeSource.match(/const DEVELOPMENT_UPDATES_MESSAGE: &str =\s*"([^"]+)";/)?.[1];
     expect(nativeMessage).toBeDefined();
     expect(appUpdateChannelNotice({ ...released, identifier: "org.chemdraft.desktop.dev" })).toBe(nativeMessage);
+  });
+
+  it("shows a nightly that cannot update itself the native text, as information", async () => {
+    const flow = deps({
+      check: vi.fn(async () => { throw LINUX_NIGHTLY_UNSUPPORTED_UPDATE_MESSAGE; })
+    });
+    expect(await runUpdateFlow("manual", flow, { platform: "linux" }, "ChemDraft Nightly")).toBe("unsupported");
+    expect(flow.message).toHaveBeenCalledWith(
+      LINUX_NIGHTLY_UNSUPPORTED_UPDATE_MESSAGE,
+      { title: "ChemDraft Nightly Update", kind: "info" }
+    );
+  });
+
+  it("keeps the missing-keys nightly notice equal to the native message", () => {
+    const nativeSource = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+    const nativeMessage = nativeSource.match(/const NIGHTLY_UPDATES_DISABLED_MESSAGE: &str =\s*"([^"]+)";/)?.[1];
+    expect(nativeMessage).toBe(NIGHTLY_UPDATES_DISABLED_MESSAGE);
   });
 
   it("offers the channel on Windows and Linux desktop only", () => {
@@ -57,8 +79,17 @@ describe("which builds check for updates", () => {
     expect(appUpdatesSupported({ isDesktop: false, platform: "linux" })).toBe(false);
   });
 
-  it("lets only the released build check — never a branch build or a dev session", () => {
+  it("classifies the three exact build channels", () => {
+    expect(buildChannelForIdentifier(STABLE_APP_IDENTIFIER)).toBe("stable");
+    expect(buildChannelForIdentifier(NIGHTLY_APP_IDENTIFIER)).toBe("nightly");
+    expect(buildChannelForIdentifier("org.chemdraft.desktop.dev")).toBe("development");
+    expect(buildChannelForIdentifier("org.chemdraft.desktop.nightly.dev")).toBe("development");
+    expect(buildChannelForIdentifier(undefined)).toBe("development");
+  });
+
+  it("lets stable and nightly check — never a branch build or a dev session", () => {
     expect(appUpdateChecksAllowed(released)).toBe(true);
+    expect(appUpdateChecksAllowed({ ...released, identifier: NIGHTLY_APP_IDENTIFIER })).toBe(true);
     expect(appUpdateChecksAllowed({ ...released, identifier: "org.chemdraft.desktop.dev.chemdraft" })).toBe(false);
     expect(appUpdateChecksAllowed({ ...released, identifier: undefined })).toBe(false);
     expect(appUpdateChecksAllowed({ ...released, isDevServer: true })).toBe(false);
@@ -109,6 +140,18 @@ describe("prompt and progress text", () => {
     expect(text).toContain("saves your document");
     expect(updatePromptText({ version: "0.3.6", currentVersion: "0.3.5", body: "  " })).not.toContain("\n\n\n");
     expect(updatePromptText({ version: "0.3.6", currentVersion: "0.3.5", body: "**Important.**" })).not.toContain("**");
+  });
+
+  it("names ChemDraft Nightly throughout its update prompt and progress", () => {
+    const text = updatePromptText(
+      { version: "1.2.7-nightly.20270102.2", currentVersion: "1.2.7-nightly.20270102" },
+      { platform: "windows" },
+      "ChemDraft Nightly"
+    );
+    expect(text).toContain("ChemDraft Nightly 1.2.7-nightly.20270102.2 is available");
+    expect(text).toContain("ChemDraft Nightly saves your document");
+    expect(downloadProgressLabel("1.2.7-nightly.20270102.2", 10, 100, "ChemDraft Nightly"))
+      .toContain("Downloading ChemDraft Nightly 1.2.7-nightly.20270102.2");
   });
 
   it("reports percent when the size is known, and megabytes when it is not", () => {
@@ -381,7 +424,8 @@ describe("which Linux builds check for updates", () => {
     expect(nativeSource.match(/const UNSUPPORTED_RUN_MESSAGE: &str = "([^"]+)";/)?.[1]).toBe(LINUX_UNSUPPORTED_UPDATE_MESSAGE);
     expect(nativeSource.match(/const UPDATE_CANCELED_MESSAGE: &str = "([^"]+)";/)?.[1]).toBe(UPDATE_CANCELED_MESSAGE);
     expect(nativeSource.match(/const SIGNED_VERSION_MESSAGE: &str =\s+"([^"]+)";/)?.[1]).toBe(SIGNED_VERSION_MESSAGE);
-    expect(nativeSource.match(/const STABLE_APP_IDENTIFIER: &str = "([^"]+)";/)?.[1]).toBe(STABLE_APP_IDENTIFIER);
+    const channelSource = readFileSync(new URL("../src-tauri/src/build_channel.rs", import.meta.url), "utf8");
+    expect(channelSource.match(/const STABLE_APP_IDENTIFIER: &str = "([^"]+)";/)?.[1]).toBe(STABLE_APP_IDENTIFIER);
   });
 });
 
@@ -530,6 +574,27 @@ describe("runPlannedUpdateCheck", () => {
     expect(await runPlannedUpdateCheck("manual", { ...linux, isDevServer: true }, flow)).toBe("skipped");
     expect(flow.check).not.toHaveBeenCalled();
     expect(flow.setStatus).toHaveBeenCalledWith(expect.stringContaining("Updates are off in development builds"));
+  });
+
+  it("runs nightly with nightly wording and reports missing keys without checking again", async () => {
+    const update = fakeUpdate();
+    const flow = deps({ check: vi.fn(async () => update) });
+    const nightly = { ...released, identifier: NIGHTLY_APP_IDENTIFIER };
+    expect(await runPlannedUpdateCheck("manual", nightly, flow)).toBe("installing");
+    expect(flow.confirm).toHaveBeenCalledWith(
+      expect.stringContaining("ChemDraft Nightly 0.3.6 is available"),
+      expect.objectContaining({ title: "ChemDraft Nightly Update" })
+    );
+
+    const disabled = deps({ check: vi.fn(() => Promise.reject(NIGHTLY_UPDATES_DISABLED_MESSAGE)) });
+    expect(await runPlannedUpdateCheck("manual", nightly, disabled)).toBe("unsupported");
+    expect(disabled.message).toHaveBeenCalledWith(
+      "Updates are off in this nightly build.",
+      expect.objectContaining({ kind: "info", title: "ChemDraft Nightly Update" })
+    );
+    const automatic = deps({ check: vi.fn(() => Promise.reject(NIGHTLY_UPDATES_DISABLED_MESSAGE)) });
+    expect(await runPlannedUpdateCheck("automatic", nightly, automatic)).toBe("unsupported");
+    expect(automatic.message).not.toHaveBeenCalled();
   });
 
   it("does nothing on macOS (Sparkle) or the web build", async () => {

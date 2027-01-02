@@ -50,3 +50,41 @@ export function fatMachO(buffers, { little = false, wide = false } = {}) {
   });
   return result;
 }
+
+// A stored (uncompressed) zip of [{ name, data, link }]; `link` is stored as a symbolic link's target.
+// `localName` gives the local header a name other than the central directory's.
+export function zipBytes(files) {
+  const locals = [];
+  const central = [];
+  let offset = 0;
+  for (const { name, data = "", link, localName = name } of files) {
+    const nameBytes = Buffer.from(name);
+    const localBytes = Buffer.from(localName);
+    const content = Buffer.from(link ?? data);
+    const mode = link !== undefined ? 0o120755 : name.endsWith("/") ? 0o040755 : 0o100644;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt32LE(content.length, 18);
+    local.writeUInt32LE(content.length, 22);
+    local.writeUInt16LE(localBytes.length, 26);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt16LE(0x0314, 4);
+    entry.writeUInt32LE(content.length, 20);
+    entry.writeUInt32LE(content.length, 24);
+    entry.writeUInt16LE(nameBytes.length, 28);
+    entry.writeUInt32LE((mode << 16) >>> 0, 38);
+    entry.writeUInt32LE(offset, 42);
+    locals.push(local, localBytes, content);
+    central.push(entry, nameBytes);
+    offset += local.length + localBytes.length + content.length;
+  }
+  const directory = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
+}

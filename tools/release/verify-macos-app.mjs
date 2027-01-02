@@ -21,13 +21,19 @@ export function feedForTarget(target) {
 }
 
 // Records contain bundle-relative POSIX paths and parsed slices; no filesystem needed by this gate.
-export function verifyInventory({ target, plist, records, commit }) {
+// identifier, productName, publicKey, bundleVersion and noDocumentTypes are for another app built from the
+// same sources (the nightly); each is checked only when given. "" for feedUrl or publicKey means none.
+export function verifyInventory({ target, plist, records, commit, feedUrl = feedForTarget(target), identifier, productName, publicKey, bundleVersion, noDocumentTypes = false }) {
   if (commit !== undefined || plist.ChemDraftSourceCommit !== undefined) {
     verifySourceCommit(plist, commit);
   }
   const expected = targetArchitecture(target);
   const minimum = packedVersion(plist.LSMinimumSystemVersion);
-  if (plist.SUFeedURL !== feedForTarget(target)) throw new Error(`SUFeedURL: expected ${feedForTarget(target)}, found ${plist.SUFeedURL}`);
+  if ((plist.SUFeedURL ?? "") !== feedUrl) throw new Error(`SUFeedURL: expected ${feedUrl || "none"}, found ${plist.SUFeedURL}`);
+  for (const [key, value] of [["CFBundleIdentifier", identifier], ["CFBundleName", productName], ["SUPublicEDKey", publicKey], ["CFBundleVersion", bundleVersion]]) {
+    if (value !== undefined && (plist[key] ?? "") !== value) throw new Error(`${key}: expected ${value || "none"}, found ${plist[key]}`);
+  }
+  if (noDocumentTypes && plist.CFBundleDocumentTypes?.length) throw new Error("CFBundleDocumentTypes: expected no document types");
   if (typeof plist.CFBundleExecutable !== "string" || !/^[^/\\]+$/.test(plist.CFBundleExecutable)) throw new Error("Missing or invalid CFBundleExecutable");
   const required = [
     `Contents/MacOS/${plist.CFBundleExecutable}`,
@@ -57,11 +63,11 @@ export function verifyInventory({ target, plist, records, commit }) {
 }
 
 export function inventoryApp(app) {
-  const root = realpathSync(app);
+  const root = realpathSync.native(app); // native: the OS resolves links such as `up -> here/..` (Node 24 JS realpath does not)
   const visitedDirectories = new Set();
   const records = [];
   function visit(path) {
-    const canonical = realpathSync(path);
+    const canonical = realpathSync.native(path);
     const inside = relative(root, canonical);
     if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw new Error(`Bundle symlink escapes .app: ${path}`);
     const stat = statSync(path);
@@ -102,7 +108,7 @@ export function verifyReleaseTrust(app, dmg, { run = spawnSync, teamId = process
   check("/usr/sbin/spctl", ["--assess", "--type", "open", "--context", "context:primary-signature", dmg]);
 }
 
-export function verifyApp(app, target, { run = spawnSync, inventory = inventoryApp, commit, release = false, dmg, teamId, ...mountOptions } = {}) {
+export function verifyApp(app, target, { run = spawnSync, inventory = inventoryApp, commit, feedUrl, release = false, dmg, teamId, identifier, productName, publicKey, bundleVersion, noDocumentTypes, ...mountOptions } = {}) {
   if (release && (!dmg || !dmg.endsWith(".dmg"))) throw new Error("Release verification requires --dmg <final.dmg> to check the shipped app");
   const checkApp = (payload) => {
     const plist = readAppPlist(payload, run);
@@ -113,7 +119,7 @@ export function verifyApp(app, target, { run = spawnSync, inventory = inventoryA
     if (commit === undefined && plist.ChemDraftSourceCommit !== undefined) {
       commit = gitOutput(fileURLToPath(new URL("../../", import.meta.url)), ["rev-parse", "HEAD"], run);
     }
-    const count = verifyInventory({ target, plist, records: inventory(payload), commit });
+    const count = verifyInventory({ target, plist, records: inventory(payload), commit, feedUrl, identifier, productName, publicKey, bundleVersion, noDocumentTypes });
     if (release) verifyReleaseTrust(payload, dmg, { run, teamId });
     return count;
   };
@@ -121,12 +127,13 @@ export function verifyApp(app, target, { run = spawnSync, inventory = inventoryA
 }
 
 function main() {
-  const { values, positionals } = parseArgs({ options: { target: { type: "string" }, commit: { type: "string" }, release: { type: "boolean", default: false }, dmg: { type: "string" }, "team-id": { type: "string" } }, allowPositionals: true });
+  const { values, positionals } = parseArgs({ options: { target: { type: "string" }, commit: { type: "string" }, release: { type: "boolean", default: false }, dmg: { type: "string" }, "team-id": { type: "string" }, "feed-url": { type: "string" }, identifier: { type: "string" }, "product-name": { type: "string" }, "public-key": { type: "string" }, "bundle-version": { type: "string" }, "no-document-types": { type: "boolean" } }, allowPositionals: true });
   if (values.release && !values.dmg) throw new Error("Release verification requires --dmg <final.dmg> to check the shipped app");
-  if (!values.target || (values.release ? positionals.length > 1 : positionals.length !== 1) || (positionals.length && !positionals[0].endsWith(".app"))) throw new Error("Usage: node tools/release/verify-macos-app.mjs [<built.app>] --target <triple> [--commit <full-sha>] [--release --dmg <final.dmg> --team-id <team-id>]; <built.app> is required except with --release");
+  if (!values.target || (values.release ? positionals.length > 1 : positionals.length !== 1) || (positionals.length && !positionals[0].endsWith(".app"))) throw new Error("Usage: node tools/release/verify-macos-app.mjs [<built.app>] --target <triple> [--commit <full-sha>] [--feed-url <url>] [--identifier <id>] [--product-name <name>] [--public-key <base64>] [--bundle-version <n>] [--no-document-types] [--release --dmg <final.dmg> --team-id <team-id>]; <built.app> is required except with --release");
   targetArchitecture(values.target);
   const app = positionals[0] && resolve(positionals[0]);
-  const count = verifyApp(app, values.target, { commit: values.commit, release: values.release, dmg: values.dmg && resolve(values.dmg), teamId: values["team-id"] });
+  const count = verifyApp(app, values.target, { commit: values.commit, feedUrl: values["feed-url"], release: values.release, dmg: values.dmg && resolve(values.dmg), teamId: values["team-id"],
+    identifier: values.identifier, productName: values["product-name"], publicKey: values["public-key"], bundleVersion: values["bundle-version"], noDocumentTypes: values["no-document-types"] });
   console.log(`Verified ${count} Mach-O files: ${values.target}, minimum macOS, Sparkle feed and bundled licences (${values.release ? `apps inside ${resolve(values.dmg)}` : app})`);
 }
 

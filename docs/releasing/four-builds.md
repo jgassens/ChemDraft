@@ -32,7 +32,9 @@ the checkers refuse both.
 
 Every record contains `commit` (full 40-character SHA), `version`, `target` (target triple),
 `clean: true`, `sha256` (lowercase hexadecimal SHA-256 of the artifact), and `size` (byte count).
-For each Mac DMG, run `node tools/release/record-build.mjs --artifact <final.dmg> --target <triple>`
+The [macOS workflow](macos-updates.md#building-the-macos-release-in-github-actions) records each Mac
+DMG after its final staple. For a DMG from the local fallback build, run
+`node tools/release/record-build.mjs --artifact <final.dmg> --target <triple>`
 **after the final staple**, as shown in [macos-updates.md](macos-updates.md). Recording refuses a
 dirty source tree, including staged changes and untracked files; keep staging outside the source tree.
 Recording a DMG mounts it read-only and refuses an app whose embedded `ChemDraftSourceCommit`
@@ -41,6 +43,14 @@ Recording, feed verification, appcast generation, release body drafting and the 
 gates also refuse an unsigned stamp (`ChemDraftUnsignedBuild` present with a value other than `false`), from
 the [local-only unsigned stable escape](macos-updates.md#local-unsigned-stable-rebuilds-never-publish).
 Those builds must never be published, even if subsequently signed or given matching build records.
+
+The [macOS workflow](macos-updates.md#building-the-macos-release-in-github-actions),
+`.github/workflows/macos-release.yml`, builds both DMGs on native runners, signs, notarizes, staples
+and records them in the `release-signing` environment, and writes both appcasts. Dispatch it from the release
+tag with `upload_to_release=vX.Y.Z`; any other ref stops it before anything is built. It uploads
+exactly the two DMGs and their records to the existing draft. Its `macos-release` artifact also holds
+`appcast.xml`, `appcast-intel.xml` and `SHA256SUMS-macos.txt`; the appcasts are not release assets
+and belong in the staging directory above. Building the DMGs locally on the release Mac is the fallback.
 
 The [Linux workflow](linux.md#releasing) builds, signs and records both packages and writes
 `latest-linux.json`. Dispatch it from the release tag with `upload_to_release=vX.Y.Z`; any other
@@ -69,7 +79,7 @@ record and new updater signatures and feeds.
 The Windows workflow creates and verifies an LF-only `SHA256SUMS.txt` for its staged artifact.
 It uploads the Windows files without that local sums file, then downloads every attached asset,
 regenerates the combined sums and uploads them with `gh release upload --clobber`. The Linux
-workflow does the same after its upload. Recomputing from the attached bytes retains the other
+and macOS workflows do the same after their uploads. Recomputing from the attached bytes retains the other
 builds' entries on reruns and works in any upload order.
 After all Mac, Windows and Linux uploads finish, regenerate and upload the final combined file:
 
@@ -164,7 +174,7 @@ record can substitute for an expected commit. Complete the production signature 
    These updater checks run offline on every platform. It recomputes hashes and sizes, mounts
    every DMG to compare its embedded commit with its record and the expected commit, and checks common
    source identity against the freshly fetched origin tag. It needs macOS, `hdiutil` and `plutil`.
-   Without `--feeds` it needs no npm dependencies (the Windows and Linux upload jobs run it with none
+   Without `--feeds` it needs no npm dependencies (the macOS, Windows and Linux upload jobs run it with none
    installed); with `--feeds` it needs the repository's dependencies installed (`pnpm install`), since
    the appcast checks use `jsdom`. For an already-downloaded complete folder, add `--assets path/to/downloaded`; without
    a tag, folder checks require `--version X.Y.Z --commit <full-sha>` and cannot attest tag identity.
@@ -206,7 +216,7 @@ record can substitute for an expected commit. Complete the production signature 
    replacement. Then land generated feeds (`appcast.xml`, `appcast-intel.xml`, `latest.json`,
    `latest-allusers.json` and `latest-linux.json`) through the normal PR flow once their artifact URLs are publicly reachable.
 
-The Windows and Linux workflows run this checker **inside their upload jobs after uploading**, with
+The macOS, Windows and Linux workflows run this checker **inside their upload jobs after uploading**, with
 their existing `contents: write` token so draft assets are visible. Other jobs retain read access. Their
 `--allow-incomplete` mode permits wholly missing macOS, Windows or Linux artifact/record pairs and lists
 their missing filenames (for Linux, also its `.sig` files and `latest-linux.json`), while fully
@@ -218,7 +228,8 @@ likewise. A partial Linux updater set (one `.sig` without the other, or a `.sig`
 and tag mismatches fail even in incomplete mode. INCOMPLETE is **not permission to un-draft**.
 
 On Linux and Windows, the checker prints that embedded DMG provenance was skipped and requires
-`--skip-dmg-provenance` to proceed; the Windows and Linux workflows pass it. macOS always mounts each DMG.
+`--skip-dmg-provenance` to proceed; the macOS (its upload job runs on Linux), Windows and Linux
+workflows pass it. macOS always mounts each DMG.
 The final manual publishing gate above must run on a Mac **without `--allow-incomplete` or
 `--skip-dmg-provenance`**, including when Mac assets arrive after the Windows or Linux upload.
 
