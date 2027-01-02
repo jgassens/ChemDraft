@@ -8,6 +8,8 @@
  * nearest, unsettled (`DropNote`), losing the least: the marks of the stated centers that came out turned over, and the sides drawn open.
  * A stated center or side that the drawing can't state any more (two equal groups at it) is named in the note, and its wedge stays. The flat
  * drawing keeps its long bond in this try-out: it is not laid out again.
+ * Which hydrogen of a CH2 gives way is the drawing's to say nothing of (the engine added both): where the nearest pair leaves no settled,
+ * sound shape, the pairs in which a CH2 end gives its other hydrogen follow (`otherHydrogens`), in the one time limit.
  *
  * An end without a hydrogen to give (a quaternary carbon, a carbonyl, a fluorine, N+, O-) takes one bond more than its
  * element can have, as in the flat drawing, which badges it; the new bond starts where `fullAtomPlaces` says. A double
@@ -114,6 +116,8 @@ const PULL_SHARE = 8;
 /** A start the engine stopped short in goes on from its last right shape this many times over, at most. */
 const MAX_GOES_ON = 2;
 const MIN_START_MS = 40;
+/** The other pairs of hydrogens a ring closure tries when the nearest pair gives no settled shape (`otherHydrogens`). */
+const MAX_OTHER_PAIRS = 3;
 const FINAL_CHECK_MS = 20;
 /** A new ring of this many atoms or fewer holds no trans double bond, and RDKit reads no side for one in it. */
 const SMALL_RING = 7;
@@ -338,6 +342,61 @@ const placeToward = (shape: Float64Array, end: number, neighbors: readonly numbe
   return fullAtomPlaces(shape, end, neighbors).reduce((best, place) => dot(place, toward) > dot(best, toward) ? place : best);
 };
 
+/**
+ * The pairs of hydrogens, other than `input.hydrogens`, a ring closure may give instead, nearest first and three at most: an end with
+ * exactly two added hydrogens (a CH2) may give either, and which one is the drawing's to say nothing of (they are the same, added by the
+ * engine), while no shape settles with the wrong one, for the two that stay would stand on opposite faces of a small new ring. A CH3 turns,
+ * an end with one hydrogen has no other, and a drawn H, D or T is no added hydrogen. None for a zinc, a dative bond or a join.
+ */
+export function otherHydrogens(molecule: MoleculeObject, shape: EditShape, a: number, b: number, hydrogens: readonly number[], dative: boolean): readonly (readonly number[])[] {
+  if (dative || hasZinc(molecule)) return [];
+  const ends = givingEnds(shape, giversOf(molecule, a, b, false), hydrogens);
+  if (typeof ends === "string") return [];
+  const own = (end: number) => shape.hydrogenParents.flatMap((parent, h) => parent === end ? [h] : []);
+  const choices = [...ends.lost].map(([end, h]) => own(end).length === 2 ? own(end) : [h]);
+  if (choices.every(list => list.length === 1)) return [];
+  const combos = choices.reduce<number[][]>((so, list) => so.flatMap(done => list.map(h => [...done, h])), [[]])
+    .filter(pair => pair.some((h, k) => h !== hydrogens[k]));
+  // Two ends: the hydrogens nearest each other; one: that hydrogen nearest the other atom.
+  const apart = (pair: readonly number[]) => pair.length === 2 ? dist(shape.hydrogens, pair[0]!, pair[1]!)
+    : Math.hypot(...sub(at(shape.hydrogens, pair[0]!), at(shape.drawn, [...ends.lost.keys()][0] === a ? b : a)));
+  return combos.sort((p, q) => apart(p) - apart(q)).slice(0, MAX_OTHER_PAIRS);
+}
+
+/** What a result that landed loses: the marks and sides; a result that did not land is worse than any. */
+const lossOf = (result: CloseRingResult) => result.status === "refused" ? Infinity
+  : (result.note?.marks?.length ?? 0) + (result.note?.opened?.length ?? 0) + (result.note?.sidesGone?.length ?? 0);
+const landsBadly = (result: CloseRingResult): result is Extract<CloseRingResult, { status: "closed" }> =>
+  result.status === "closed" && result.note?.shape !== undefined;
+
+/**
+ * `first`, the drop with the hydrogens the page passed, stays unless it landed unsettled or strained and another pair of hydrogens does better
+ * (`otherHydrogens`): each other pair is tried in turn in the time that is left, and the first that settles, sound, wins; if none does, the result
+ * that loses least: strained before unsettled, then the fewest marks and sides lost, then the pair passed in.
+ */
+async function withOtherHydrogens(first: CloseRingResult, input: CloseRingInput, a: number, b: number, time: Budget, reads: Budget): Promise<CloseRingResult> {
+  if (!landsBadly(first)) return first;
+  const { molecule, shape } = input;
+  let kept: CloseRingResult = first;
+  for (const hydrogens of otherHydrogens(molecule, shape, a, b, input.hydrogens, input.dative === true)) {
+    if (time.canceled) return refused(CANCELED);
+    if (time.left() < MIN_START_MS + FINAL_CHECK_MS) break;
+    let next: CloseRingResult;
+    try {
+      next = await closeOnce({ ...input, hydrogens }, a, b, time, reads);
+    } catch {
+      // A pair that fails is no reason to refuse a drop that landed.
+      if (time.canceled) return refused(CANCELED);
+      break;
+    }
+    if (next.status !== "closed") continue;
+    if (next.note?.shape === undefined) return next;
+    const [rank, now] = [kept.status === "closed" && kept.note?.shape === "strained" ? 0 : 1, next.note.shape === "strained" ? 0 : 1];
+    if (now < rank || (now === rank && lossOf(next) < lossOf(kept))) kept = next;
+  }
+  return kept;
+}
+
 export async function closeRing(input: CloseRingInput): Promise<CloseRingResult> {
   const { molecule, shape, fromAtomId, toAtomId, tools } = input;
   const time = budget(input.timeLimitMs, input.signal);
@@ -354,7 +413,8 @@ export async function closeRing(input: CloseRingInput): Promise<CloseRingResult>
     if (pieces.length > 1 && pieces.findIndex(piece => piece.has(fromAtomId)) !== pieces.findIndex(piece => piece.has(toAtomId))) {
       return await joinPieces(input, a, b, time);
     }
-    return await closeOnce(input, a, b, time, reads);
+    const first = await closeOnce(input, a, b, time, reads);
+    return await withOtherHydrogens(first, input, a, b, time, reads);
   } catch (error) {
     return refused(input.signal?.aborted ? CANCELED : failure(reads, error));
   } finally {

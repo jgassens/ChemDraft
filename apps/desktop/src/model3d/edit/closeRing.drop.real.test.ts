@@ -353,3 +353,46 @@ describe("a bond the drawing and the model must agree on", () => {
     await editedAgain(result, 2, [2, 0]);
   });
 });
+
+describe("a ring closed across a CH2: the hydrogen that gives way is the one that lets the shape settle", () => {
+  // The drawing says nothing of which of a CH2's two hydrogens is which: the engine added them. Where the nearest pair leaves the two that stay
+  // on opposite faces of the new small ring, no shape settles; the CH2's other hydrogen gone, the same drop does.
+  // Each row: the molecule, the two atoms (drawn indices), then a growth and a second drop on the result, as the page makes them.
+  it.each([
+    ["C1CCCCC1", 0, 3, 1, [1, 5]],
+    ["CC1CCCCC1", 0, 3, 4, [4, 0]],
+    ["CC1CCCCC1", 1, 4, 0, [0, 3]],
+    ["CCC1CCCCC1", 0, 5, 7, [7, 3]],
+    ["C1CCC2CCCCC2C1", 0, 5, 1, [1, 7]],
+    ["C1CCNCC1", 1, 4, 0, [0, 2]]
+  ] as const)("settles %s, atom %i on %i, with one hydrogen of each end gone, and the result takes the next edit (case %#)", LIMIT, async (smiles, a, b, grow, again) => {
+    const { model, result } = await dropped(smiles, a, b);
+    if (result.status !== "closed") throw new Error(result.status);
+    expect(result.note?.shape, smiles).toBeUndefined();
+    expect(result.resting || result.settleOn !== undefined).toBe(true);
+    // `gone` names one added hydrogen of the input's shape on each end, in the order of the ends.
+    expect(result.gone).toHaveLength(2);
+    expect(result.gone.map(h => model.shape.hydrogenParents[h])).toEqual([a, b]);
+    // The hydrogens that stay are there once each: every atom has the input's count, but an end, one fewer.
+    const count = (parents: readonly number[], atom: number) => parents.filter(parent => parent === atom).length;
+    model.molecule.atoms.forEach((_, i) => expect(count(result.shape.hydrogenParents, i), `${smiles} atom ${i + 1}`)
+      .toBe(count(model.shape.hydrogenParents, i) - (i === a || i === b ? 1 : 0)));
+    expect(result.shape.hydrogens.length).toBe(model.shape.hydrogens.length - 6);
+    await editedAgain(result, grow, again);
+  });
+
+  it("leaves a drop that settled at once as it was: C1 on C3 of cyclohexane, C1 on C5 of methylcyclohexane, hexane's ends, C1 on C5 of cyclooctane", LIMIT, async () => {
+    for (const [smiles, a, b] of [["C1CCCCC1", 0, 2], ["CC1CCCCC1", 0, 4], ["CCCCCC", 0, 5], ["C1CCCCCCC1", 0, 4]] as const) {
+      const { model, result } = await dropped(smiles, a, b);
+      expect(result.note?.shape, smiles).toBeUndefined();
+      // The nearest pair, as the page passed it.
+      expect(result.gone, smiles).toEqual(givingHydrogens(model.molecule, model.shape, a, b));
+    }
+  });
+
+  it("still lands a bond that no pair of hydrogens settles, unsettled: CCCCc1ccccc1, C1 on C7", LIMIT, async () => {
+    const { result } = await dropped("CCCCc1ccccc1", 0, 6);
+    expect(result.note?.shape).toBe("unsettled");
+    expect(result.settleOn).toBe(false);
+  });
+});
