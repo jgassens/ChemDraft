@@ -74,6 +74,29 @@ it("fades the model toward the page background", () => {
   expect(written(model("#00000080"))).toBe(planned("#7f7f7f", true));
 });
 
+it("writes the charge halos see-through under every ball, and none with the switch off", () => {
+  const halos = (contents: string) => [...contents.matchAll(/<circle [^>]*>/g)].map(match => ({ index: match.index!, tag: match[0]! }))
+    .filter(({ tag }) => / opacity="0\.28"/.test(tag));
+  for (const style of ["ball-stick", "stick", "wireframe", "space-filling"] as const) {
+    const on = exportDocumentToSvg(documentOf(stored("sodiumAcetate", { settings: { style } }))).contents;
+    const found = halos(on);
+    // The sodium ion and the oxygen with its minus, three circles each; the other oxygen is neutral.
+    expect(found, style).toHaveLength(6);
+    for (const { tag } of found) {
+      expect(tag).not.toContain("stroke");
+      expect(tag).toMatch(/fill="#[\da-f]{6}"/);
+    }
+    // Only the page, the model's wrapper, its card and its gradients come first: every ball and bond is over the halos.
+    const before = [...on.slice(0, found[0]!.index).matchAll(/<(\w+)/g)].map(match => match[1]);
+    expect(before.every(tag => ["svg", "rect", "g", "defs", "linearGradient", "radialGradient", "stop"].includes(tag!)), style).toBe(true);
+    expect(on.slice(found[5]!.index).match(/<(circle|path|line)\b/g)!.length, style).toBeGreaterThan(1);
+    const off = exportDocumentToSvg(documentOf(stored("sodiumAcetate", { settings: { style, chargeHalo: "off" } }))).contents;
+    expect(halos(off), style).toHaveLength(0);
+    // The sign stays on the ball.
+    expect(off).toContain(">+<");
+  }
+});
+
 it("writes a page without a model as before, whatever the background", () => {
   const document = documentOf(withoutModel3d(stored("caffeine")));
   const [light, dark] = ["#ffffff", "#202428"].map(background => exportDocumentToSvg(document, { background }).contents);

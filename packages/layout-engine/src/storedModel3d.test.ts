@@ -570,6 +570,27 @@ it("draws the full charge exactly once on a page with a charge mark", () => {
   }
 });
 
+it("gives a charge written as a mark a halo in both and in 3d alone, and a sign only where the page shows none", () => {
+  for (const [label, simulated] of [["O", "O"], ["C", "C"]] as const) for (const show of ["3d", "both"] as const) {
+    const molecule = labelledModel(label, simulated, { charge: 1, markCharge: 1, show, settings: { atomLabels: "all" } });
+    // The halo takes the atom's whole charge from the record; the label's own is taken out when the page shows the mark.
+    expect(inputOf(molecule).atoms[0], `${label} ${show}`).toMatchObject({ haloCharge: 1, formalCharge: show === "3d" ? 1 : 0 });
+    const shapes = shapesOf(layoutStoredModel3d(molecule, record(molecule))!.fragments);
+    expect(shapes.filter(shape => shape.key.includes("atom-0-charge-")), `${label} ${show}`).toHaveLength(3);
+    const text = shapes.filter(shape => shape.key.includes("atom-0-label-ink-"))
+      .map(ink => ink.children[0]?.kind === "text" ? ink.children[0].text : "").join("");
+    expect(text, `${label} ${show}`).toBe(show === "3d" ? `${label}+` : label);
+  }
+  // A cancelling own charge and mark still show the whole charge, which is the record's: none.
+  const cancelled = labelledModel("O", "O", { charge: 0, markCharge: 1, show: "both", settings: { atomLabels: "all" } });
+  expect(inputOf(cancelled).atoms[0]?.haloCharge).toBeUndefined();
+  // Off takes the halo and keeps the sign.
+  const off = labelledModel("O", "O", { charge: 1, show: "3d", settings: { atomLabels: "all", chargeHalo: "off" } });
+  const shapes = shapesOf(layoutStoredModel3d(off, record(off))!.fragments);
+  expect(shapes.some(shape => shape.key.includes("atom-0-charge-"))).toBe(false);
+  expect(shapes.some(shape => shape.key.includes("atom-0-label-ink-"))).toBe(true);
+});
+
 it("freezes the shared layout in tests and returns it unchanged on a cache hit", () => {
   const molecule = stored("caffeine");
   const layout = layoutStoredModel3d(molecule, record(molecule))!;

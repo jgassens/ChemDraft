@@ -17,7 +17,8 @@ const CHOICES: [
   ["style", "Style", [["ball-stick", "Ball and stick"], ["stick", "Stick"], ["wireframe", "Wireframe"], ["space-filling", "Space-filling"]]],
   ["look", "Look", [["flat", "Flat"], ["glossy", "Glossy"]]],
   ["hydrogens", "Hydrogens", [["all", "All"], ["polar", "Polar only"], ["none", "None"]]],
-  ["atomLabels", "Atom labels", [["none", "None"], ["heteroatoms", "All but carbon and hydrogen"], ["all", "All"]]]
+  ["atomLabels", "Atom labels", [["none", "None"], ["heteroatoms", "All but carbon and hydrogen"], ["all", "All"]]],
+  ["chargeHalo", "Charge halo", [["on", "On"], ["off", "Off"]]]
 ];
 const MODES: readonly (readonly [Model3dShow, string])[] = [["2d", "2D"], ["3d", "3D"], ["both", "Both"]];
 const OPTION = detectDesktopShortcutPlatform() === "macos" ? "Option" : "Alt";
@@ -56,7 +57,7 @@ export function Workshop3dPanelControls({ state, onAction }: Workshop3dPanelCont
             {CHOICES.map(([key, title, options]) => (
               <label key={key} className="workshop3d-field">
                 <span>{title}</span>
-                <select className="native-dialog-panel-select" data-setting={key} value={String(state.settings[key])} disabled={!enabled}
+                <select className="native-dialog-panel-select" data-setting={key} value={String(state.settings[key] ?? "on")} disabled={!enabled}
                   onChange={event => send({ kind: "setting", key, value: event.target.value as never })}>
                   {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
                 </select>

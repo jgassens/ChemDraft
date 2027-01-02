@@ -849,7 +849,7 @@ export class LiveModel3d {
       this.freshSettings = { ...this.freshSettings, [key]: value };
       return;
     }
-    if (!this.model || this.model.settings[key] === value) return;
+    if (!this.model || (this.model.settings[key] ?? MISSING_SETTING[key]) === value) return;
     this.model.settings = { ...this.model.settings, [key]: value };
     this.editor?.viewMoved?.();
     this.restIsCommitted = false;
@@ -2532,10 +2532,13 @@ function showLabel(show: Model3dShow): string {
   return show === "3d" ? "Show in 3D" : show === "both" ? "Show 2D and 3D" : "Show in 2D";
 }
 
+/** What a setting that an older record leaves out means, so that choosing it again is no change. */
+const MISSING_SETTING: Partial<Model3dSettings> = { chargeHalo: "on" };
+
 function settingLabel(key: keyof Model3dSettings): string {
   const names: Record<keyof Model3dSettings, string> = {
     style: "style", look: "look", hydrogens: "hydrogens", atomLabels: "atom labels", depthFade: "depth fade",
-    perspective: "perspective", background: "background"
+    perspective: "perspective", background: "background", chargeHalo: "charge halo"
   };
   return `Change 3D ${names[key]}`;
 }
@@ -2617,7 +2620,7 @@ function changedIn(before: Model3dReadonly<Model3dRecordV1>, after: Model3dReado
     case "shape": return !sameValue(before.coords3d, after.coords3d) || !sameValue(before.atoms, after.atoms);
     case "place": return !sameValue(before.view, after.view);
     case "show": return before.show !== after.show;
-    default: return before.settings[aspect] !== after.settings[aspect];
+    default: return (before.settings[aspect] ?? MISSING_SETTING[aspect]) !== (after.settings[aspect] ?? MISSING_SETTING[aspect]);
   }
 }
 
