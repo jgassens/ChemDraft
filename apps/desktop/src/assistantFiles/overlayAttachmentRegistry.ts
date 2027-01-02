@@ -1,6 +1,6 @@
 /** The attachment state of every overlay whose plugin declares `attachments`, for one document window. */
 
-import type { PluginCanvasOverlayContribution } from "@chemdraft/plugin-api";
+import type { PluginCanvasOverlayContribution, PluginOverlayAttachmentContent } from "@chemdraft/plugin-api";
 import { checkAssistantFileTotals, type AssistantFile } from "./assistantFileTypes";
 import { OverlayAttachments, type PrepareAttachment } from "./overlayAttachments";
 
@@ -65,5 +65,15 @@ export class OverlayAttachmentRegistry {
       return files.map(externalToolAttachment);
     }
     throw attachmentRefusal("An attached file is no longer part of a running request. Add it again and send a new request.");
+  }
+
+  /** One file as `overlays.readAttachment` returns it: what `resolve` hands a program, refused with the same sentences. */
+  read(pluginId: string, id: string): PluginOverlayAttachmentContent {
+    const file = this.resolve(pluginId, [id])[0]!;
+    switch (file.kind) {
+      case "image": return { kind: "image", name: file.name, mediaType: file.mediaType, base64: file.data };
+      case "pdf": return { kind: "pdf", name: file.name, base64: file.data };
+      case "text": return file;
+    }
   }
 }

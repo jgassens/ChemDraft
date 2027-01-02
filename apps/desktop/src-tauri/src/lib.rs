@@ -62,6 +62,7 @@ mod plugin_package;
 #[cfg(test)]
 mod plugin_panel_acl_tests;
 mod plugin_starter;
+mod plugin_web;
 mod problem_reports;
 mod resizable_toolset_zoom;
 mod screen_capture;
@@ -1535,6 +1536,7 @@ pub fn run() {
         .manage(panel_full_size::State::default())
         .manage(ocsr_engine::OcsrEngineState::default())
         .manage(external_tools::ExternalToolsState::default())
+        .manage(plugin_web::PluginWebState::default())
         .manage(app_handoff::State::default())
         .manage(naming_engine::NamingEngineState::default())
         .manage(ToolsetWindowDirectory::default())
@@ -1732,6 +1734,7 @@ pub fn run() {
                         panel_full_size::restore_all(window.app_handle());
                         dialog_windows::dismiss_owned(window.app_handle(), "quit");
                         window.state::<ocsr_engine::OcsrEngineState>().shutdown();
+                        plugin_web::shutdown(window.app_handle());
                         external_tools::shutdown(window.app_handle());
                         window.state::<app_handoff::State>().shutdown();
                         assistant_mcp::shutdown();
@@ -2086,6 +2089,17 @@ pub fn run() {
             external_tools::external_tool_run_poll,
             external_tools::external_tool_run_cancel,
             external_tools::external_tool_conversation_clear,
+            plugin_web::plugin_web_describe,
+            plugin_web::plugin_web_allow,
+            plugin_web::plugin_web_allowances,
+            plugin_web::plugin_web_disallow,
+            plugin_web::plugin_web_status,
+            plugin_web::plugin_web_request,
+            plugin_web::plugin_web_poll,
+            plugin_web::plugin_web_cancel,
+            plugin_web::plugin_web_sign_out,
+            plugin_web::plugin_web_open_page,
+            plugin_web::plugin_web_owner_release,
             diagnose_download_host,
             plugin_starter_computer,
             macos_version::macos_product_version,
@@ -2233,6 +2247,7 @@ pub fn run() {
                     APP_QUITTING.store(true, Ordering::SeqCst);
                     panel_full_size::restore_all(app);
                     app.state::<ocsr_engine::OcsrEngineState>().shutdown();
+                    plugin_web::shutdown(app);
                     external_tools::shutdown(app);
                     app.state::<app_handoff::State>().shutdown();
                     assistant_mcp::shutdown();
@@ -2246,6 +2261,7 @@ pub fn run() {
                 macos_single_instance::renderer_exiting(app);
                 panel_full_size::restore_all(app);
                 app.state::<ocsr_engine::OcsrEngineState>().shutdown();
+                plugin_web::shutdown(app);
                 external_tools::shutdown(app);
                 app.state::<app_handoff::State>().shutdown();
                 assistant_mcp::shutdown();
@@ -22804,6 +22820,7 @@ mod tests {
         send_sync::<tauri::AppHandle<tauri::Wry>>();
         send_sync::<ocsr_engine::OcsrEngineState>();
         send_sync::<external_tools::ExternalToolsState>();
+        send_sync::<plugin_web::PluginWebState>();
         send_sync::<naming_engine::NamingEngineState>();
     }
 

@@ -1088,7 +1088,9 @@ textarea:focus-visible,
 .plugin-canvas-overlay .plugin-report-action-primary {
   border-color: var(--cd-accent-strong); color: var(--cd-bg-control); background: var(--cd-accent-strong); font-weight: 600;
 }
-.plugin-canvas-overlay .plugin-report-action-primary:not(:disabled):hover { background: var(--cd-accent-text); }
+.plugin-canvas-overlay .plugin-report-action-primary:not(:disabled):not([aria-disabled="true"]):hover {
+  color: var(--cd-bg-control); background: var(--cd-accent-text);
+}
 .plugin-canvas-overlay .plugin-report-action-primary[aria-disabled="true"],
 .plugin-canvas-overlay .plugin-report-action-primary:disabled {
   border-color: var(--cd-border-subtle); color: var(--cd-text-secondary); background: var(--cd-border-subtle);
@@ -1102,6 +1104,9 @@ textarea:focus-visible,
   min-height: 36px; padding: 8px 12px; border-color: var(--cd-border-subtle); border-radius: 8px; text-align: left;
 }
 .plugin-canvas-overlay .plugin-report-actions-list .plugin-report-action-primary { color: var(--cd-text-primary); background: var(--cd-bg-control); font-weight: 400; }
+.plugin-canvas-overlay .plugin-report-actions-list .plugin-report-action-primary:not(:disabled):not([aria-disabled="true"]):hover {
+  color: var(--cd-text-primary); background: var(--cd-bg-hover);
+}
 .plugin-canvas-overlay-card {
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; min-width: 0;
   padding: 12px; border: 1px solid var(--cd-border); border-radius: 8px; background: var(--cd-bg-control);

@@ -1,0 +1,110 @@
+{
+  "origins": {
+    "good": [
+      "https://api.example.org",
+      "https://example.org",
+      "https://a-b.example.org",
+      "https://xn--bcher-kva.example",
+      "https://api2.example.org",
+      "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org"
+    ],
+    "bad": [
+      "http://api.example.org",
+      "https://API.example.org",
+      "https://api.example.org/",
+      "https://api.example.org/v1",
+      "https://api.example.org:443",
+      "https://api.example.org:8443",
+      "https://api.example.org?x=1",
+      "https://api.example.org#x",
+      "https://user@api.example.org",
+      "https://user:pw@api.example.org",
+      "https://api.example.org.",
+      "https://example",
+      "https://localhost",
+      "https://app.localhost",
+      "https://printer.local",
+      "https://db.internal",
+      "https://nas.home.arpa",
+      "https://127.0.0.1",
+      "https://1.2.3.4",
+      "https://0x7f.0x1",
+      "https://example.0x1",
+      "https://[::1]",
+      "https://-api.example.org",
+      "https://api-.example.org",
+      "https://api..example.org",
+      "https://api_x.example.org",
+      "https://b\u00fccher.example",
+      "api.example.org",
+      "https:///api.example.org",
+      "https://api.example.org ",
+      "",
+      "ftp://api.example.org",
+      "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org"
+    ]
+  },
+  "pages": {
+    "good": [
+      "pay.example.org",
+      "example.org",
+      "a-b.example.org",
+      "xn--bcher-kva.example"
+    ],
+    "bad": [
+      "https://pay.example.org",
+      "pay.example.org/",
+      "pay.example.org:443",
+      "*.example.org",
+      "Pay.example.org",
+      "pay.example.org.",
+      "example",
+      "localhost",
+      "shop.localhost",
+      "printer.local",
+      "db.internal",
+      "nas.home.arpa",
+      "127.0.0.1",
+      "0x7f.0x1",
+      "example.0x1",
+      "[::1]",
+      "-pay.example.org",
+      "pay..example.org",
+      "pay example.org",
+      ""
+    ]
+  },
+  "paths": {
+    "good": [
+      "/",
+      "/v1/things",
+      "/v1/things?x=1",
+      "/v1/things?x=1&y=a%20b",
+      "/v1/a.b/c..d",
+      "/v1/.well",
+      "/v1/things/",
+      "/v1//x",
+      "/v1/%41",
+      "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "bad": [
+      "",
+      "v1/things",
+      "//example.org/x",
+      "/v1/things#top",
+      "/v1\\things",
+      "/v1/../x",
+      "/v1/./x",
+      "/..",
+      "/.",
+      "/v1/..",
+      "/v1/%2e%2e/x",
+      "/v1/%2E/x",
+      "/v1/.%2e/x",
+      "/v1/a b",
+      "/v1/\u00e9",
+      "/v1/\t",
+      "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+  }
+}

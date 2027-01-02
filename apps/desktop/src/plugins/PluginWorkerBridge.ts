@@ -45,6 +45,7 @@ import {
   supportsPluginSecondSelect,
   supportsPluginExtendedEfforts,
   supportsPluginModelCatalog,
+  supportsPluginWeb,
   type HostToWorkerMessage,
   type PluginActiveDocumentChanged,
   type PluginCommandContext,
@@ -94,6 +95,8 @@ export interface PluginWorkerBridgeOptions {
   startupTimeoutMs?: number;
   /** Optional, metadata-only diagnostic sink for plugin 3D chemistry replies. */
   chemistry3dReplyLogger?: PluginChemistry3dReplyLogger;
+  /** The worker stopped by itself (a crash or a failed handshake), so the ids it held are gone. */
+  onWorkerEnded?: () => void;
 }
 
 export type PluginChemistry3dReplyLogger = (reply: {
@@ -119,6 +122,8 @@ type PendingInvocation = (
   | { kind: "command"; context: PluginCommandContext }
 ) & {
   boundRequest?: string;
+  /** A web request id posted to the worker can cross the command's end in transit: its cancel is kept until receipt. */
+  deliveries?: Map<number, () => void>;
   tool: "external" | "request" | undefined;
   aborted: boolean;
   resolve: (value: unknown) => void;
@@ -149,6 +154,7 @@ export class PluginWorkerBridge {
   private readonly hostApiVersion?: string;
   private readonly startupTimeoutMs: number;
   private readonly chemistry3dReplyLogger: PluginChemistry3dReplyLogger | undefined;
+  private readonly onWorkerEnded: (() => void) | undefined;
 
   private worker: PluginWorkerHandle | undefined;
   private readyPromise: Promise<void> | undefined;
@@ -173,6 +179,7 @@ export class PluginWorkerBridge {
     this.hostApiVersion = options.hostApiVersion;
     this.startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
     this.chemistry3dReplyLogger = options.chemistry3dReplyLogger ?? defaultChemistry3dReplyLogger;
+    this.onWorkerEnded = options.onWorkerEnded;
   }
 
   /** Spawn the worker (if needed) and resolve once its startup handshake passes; reject loudly on a
@@ -339,8 +346,10 @@ export class PluginWorkerBridge {
         if (tool?.kind === "invokeTool") this.postToWorker({ kind: "invokeTool", commandRequestId, call: tool.call, ...host,
           ...(!context.hasPermission("document.write") && { readOnly: true as const }) });
         else if (tool) this.postToWorker({ kind: "invokeAssistantTool", commandRequestId, ...tool.call, ...host,
+          ...(offersWeb(context) && { web: true as const }),
           ...(isSharedAssistantHandoffContext(context) && { assistantHandoff: true as const }) });
         else this.postToWorker({ kind: "invokeCommand", commandRequestId, commandId, ...host,
+          ...(offersWeb(context) && { web: true as const }),
           ...(context.input === undefined ? {} : { input: context.input }),
           ...(context.documents?.addConnectionPoints && { addConnectionPoints: true }) });
       } catch (error) {
@@ -386,6 +395,7 @@ export class PluginWorkerBridge {
   /** Cancel capabilities immediately. Tool invocations stay pending until the worker
    *  handler settles, so callers can account for work that ignores its abort signal. */
   abortCommand(commandRequestId: number): void {
+    this.discardDeliveries(commandRequestId);
     const invocation = this.pending.get(commandRequestId);
     if (!invocation || invocation.aborted) {
       return;
@@ -420,6 +430,7 @@ export class PluginWorkerBridge {
     this.rejectStartup = undefined;
     this.readyPromise = undefined;
     const inFlight = [...this.pending.values()];
+    for (const id of this.pending.keys()) this.discardDeliveries(id);
     this.pending.clear();
     try {
       this.worker?.terminate();
@@ -534,6 +545,7 @@ export class PluginWorkerBridge {
     this.assistantToolHandler = false;
     this.clearRequestTransport();
     const inFlight = [...this.pending.values()];
+    for (const id of this.pending.keys()) this.discardDeliveries(id);
     this.pending.clear();
     this.clearStartupTimer();
     const rejectStartup = this.rejectStartup;
@@ -549,6 +561,7 @@ export class PluginWorkerBridge {
     for (const invocation of inFlight) {
       invocation.reject(error);
     }
+    try { this.onWorkerEnded?.(); } catch { /* A listener must not affect teardown. */ }
   }
 
   private clearRequestTransport(): void {
@@ -567,6 +580,13 @@ export class PluginWorkerBridge {
     }
   }
 
+  /** The command ends before the worker confirmed every web request id: those requests are cancelled. */
+  private discardDeliveries(commandRequestId: number): void {
+    const deliveries = this.pending.get(commandRequestId)?.deliveries;
+    deliveries?.forEach(cancel => cancel());
+    deliveries?.clear();
+  }
+
   private handleWorkerMessage(message: WorkerToHostMessage): void {
     if (this.terminated) {
       return;
@@ -575,7 +595,11 @@ export class PluginWorkerBridge {
       case "capabilityRequest":
         this.serviceCapability(message);
         return;
+      case "webHandleReceived":
+        this.pending.get(message.commandRequestId)?.deliveries?.delete(message.requestId);
+        return;
       case "commandSettled": {
+        this.discardDeliveries(message.commandRequestId);
         const invocation = this.pending.get(message.commandRequestId);
         if (!invocation || invocation.tool === "request") {
           return;
@@ -624,7 +648,7 @@ export class PluginWorkerBridge {
   private serviceCapability(message: Extract<WorkerToHostMessage, { kind: "capabilityRequest" }>): void {
     const invocation = this.pending.get(message.commandRequestId);
     if (!invocation || invocation.aborted) {
-      this.sendCapabilityError(message.requestId, {
+      this.sendCapabilityError(message.requestId, isWebCall(message) ? { code: "cancelled", message: "The request was stopped." } : {
         code: PluginWorkerErrorCodes.NoActiveCommand,
         message: `No active command ${message.commandRequestId} for a ${message.namespace}.${message.method} request.`
       });
@@ -659,9 +683,12 @@ export class PluginWorkerBridge {
       return;
     }
 
+    // The host builds `web` and `readAttachment` only for a plugin declaring 0.1.34; refuse them here for any other as well.
     const capability = isSetup
       ? (message.namespace === "storage" ? context.storage : context.apps)
-      : this.resolveCapability(context, message.namespace);
+      : isWebCall(message) && !supportsPluginWeb(this.declaredApiVersion ?? "0.1.0")
+        ? undefined
+        : this.resolveCapability(context, message.namespace);
     if (!capability) {
       // The plugin's manifest does not grant this capability, so the host never built it onto the
       // context. Refuse the request at the bridge (ADR-0029: only declared capabilities are provided).
@@ -753,6 +780,12 @@ export class PluginWorkerBridge {
                 droppedAsStale
               });
             } catch { /* Diagnostics must never affect reply delivery. */ }
+          }
+          if (message.namespace === "web" && message.method === "request" && invocation.kind === "command") {
+            const { requestId } = value as { requestId: string };
+            const cancel = () => { void invocation.context.web?.cancel({ requestId }).catch(() => undefined); };
+            if (droppedAsStale) { cancel(); return; }
+            (invocation.deliveries ??= new Map()).set(message.requestId, cancel);
           }
           if (!droppedAsStale) {
             const answer = message.namespace === "tools" &&
@@ -876,6 +909,8 @@ export class PluginWorkerBridge {
         return context.recognition;
       case "tools":
         return context.tools;
+      case "web":
+        return context.web;
       case "apps":
         return context.apps;
       case "assistant":
@@ -950,6 +985,16 @@ export class PluginWorkerBridgeError extends Error {
     if (payload.reason !== undefined) this.reason = payload.reason;
     if (payload.details !== undefined) this.details = payload.details;
   }
+}
+
+/** Whether the worker is told it may use web access: `context.web` or `overlays.readAttachment` was built. */
+function offersWeb(context: PluginCommandContext): boolean {
+  return context.web !== undefined || context.overlays?.readAttachment !== undefined;
+}
+
+/** The calls a plugin sees refused with `cancelled` once their command has ended. */
+function isWebCall(message: { namespace: string; method: string }): boolean {
+  return message.namespace === "web" || (message.namespace === "overlays" && message.method === "readAttachment");
 }
 
 function hasSecondSelect(value: unknown): boolean {

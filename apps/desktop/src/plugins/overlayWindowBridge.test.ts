@@ -269,6 +269,7 @@ describe("actions", () => {
     expect(opened.map(entry => entry.focus)).toEqual([true, false]);
     // Marked as the plugin's own, which Rust lets take the keyboard only from the document or this chat window.
     expect(opened.map(entry => entry.fromPlugin)).toEqual([true, true]);
+    context.textEditing = false;
     host.openFromIcon(A.pluginId, A.overlayId);
     await flush();
     expect(opened.at(-1)).toMatchObject({ focus: true, fromPlugin: false });
@@ -583,6 +584,39 @@ describe("leftovers of the window's third step", () => {
     release();
     await vi.advanceTimersByTimeAsync(OVERLAY_PUBLISH_TIMEOUT_MS * 2);
     expect(states(published, labelA)).toHaveLength(2);
+    expect(opened).toHaveLength(1);
+    stop();
+  });
+
+  it("retries a lost first state with the newest complete state before opening", async () => {
+    const { host, runtime, clientA, opened, published, labelA, setGate, stop } = setup();
+    setGate(() => new Promise<void>(() => undefined));
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    expect(host.isOpen(A.pluginId, A.overlayId)).toBe(false);
+    setGate(undefined);
+    runtime.setStatus(A.overlayId, "newest");
+    await vi.advanceTimersByTimeAsync(OVERLAY_PUBLISH_TIMEOUT_MS);
+    expect(last(published, labelA)).toMatchObject({ complete: true, revision: 2, parts: { status: "newest" } });
+    expect(clientA.getState()?.status).toBe("newest");
+    expect(opened).toHaveLength(1);
+    stop();
+  });
+
+  it("answers a page that asks for everything while the opening state is on its way", async () => {
+    const { host, startClient, opened, published, labelA, setGate, setDrop, stop } = setupLatePage();
+    let release!: () => void;
+    setDrop(entry => entry.event === OVERLAY_STATE_EVENT && entry.payload.revision === 1);
+    setGate(() => new Promise<void>(resolve => { release = resolve; }));
+    host.openFromIcon(A.pluginId, A.overlayId);
+    await flush();
+    expect(opened).toHaveLength(0);
+    const client = startClient();
+    setGate(undefined);
+    release();
+    await flush();
+    expect(last(published, labelA)).toMatchObject({ complete: true, revision: 2, focus: true });
+    expect(client.getState()?.focusRevision).toBe(2);
     expect(opened).toHaveLength(1);
     stop();
   });

@@ -110,7 +110,7 @@ describe("canvas overlay schemas", () => {
   it("exposes ui.canvas as non-dangerous and whitelists all overlay capabilities", () => {
     expect(pluginPermissions).toContain("ui.canvas");
     expect(dangerousPluginPermissions as readonly string[]).not.toContain("ui.canvas");
-    expect(PLUGIN_WORKER_CAPABILITY_METHODS.overlays).toEqual(["setStatus", "setTranscript", "setContent", "open"]);
+    expect(PLUGIN_WORKER_CAPABILITY_METHODS.overlays).toEqual(["setStatus", "setTranscript", "setContent", "open", "readAttachment"]);
   });
 });
 

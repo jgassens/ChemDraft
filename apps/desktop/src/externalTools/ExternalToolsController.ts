@@ -11,23 +11,15 @@ import type { PluginHostExternalTools } from "@chemdraft/plugin-host";
 import { INSTALL_CHANGED, UNKNOWN_SIGN_IN_MESSAGE, type ExternalToolConsent, type ExternalToolsEngine, type ExternalToolStatus } from "./externalToolsEngine";
 import type { ExternalToolPlugin } from "./toolInstallSnapshot";
 import { attachmentRefusal, type ExternalToolAttachment } from "../assistantFiles/overlayAttachmentRegistry";
+import { assertWanted, fail, nativeError, SharedQuestions, stopped, type PendingQuestion } from "./hostRunSupport";
+import type { WebConsentTarget } from "../pluginWeb/webConsent";
 
 export interface ExternalToolsPresenter {
   consent(plugin: ExternalToolPlugin, status: ExternalToolStatus, signal: AbortSignal): Promise<"granted" | "declined">;
   install(plugin: ExternalToolPlugin, status: ExternalToolStatus, signal: AbortSignal): Promise<ExternalToolStatus>;
+  /** The same question for a plugin's web access (`PluginWebController`); a presenter without it cannot ask, and the request is refused. */
+  consentWeb?(plugin: ExternalToolPlugin, service: WebConsentTarget, signal: AbortSignal): Promise<"granted" | "declined">;
 }
-const fail = (message: string, code = message): Error => Object.assign(new Error(message), { code });
-/**
- * Native refusals arrive as plain sentences, or for runs as plain `{ code, message }` objects, but only an Error's
- * message and code cross to a plugin. Any other failure passes as it is.
- */
-const nativeError = (error: unknown): never => {
-  if (typeof error === "string") throw new Error(error);
-  if (!(error instanceof Error) && typeof error === "object" && error !== null && "code" in error && "message" in error) {
-    throw fail(String(error.message), String(error.code));
-  }
-  throw error;
-};
 /** The one refusal that means a sign-in is over; any other failure may pass. */
 const isUnknownSignIn = (error: unknown): boolean => (error instanceof Error ? error.message : error) === UNKNOWN_SIGN_IN_MESSAGE;
 /** How long a sign-in in a terminal window, whose end nobody reports, keeps `status` from answering from the cache. */
@@ -49,21 +41,6 @@ export function legacySignInResult(result: PluginExternalToolSignInResult, platf
  * them old.
  */
 interface ReadStatus { status: ExternalToolStatus; installId?: string; modelsPending?: boolean; began: number }
-/** One question to the user that several commands of a plugin may wait on; `dialog` is set while it is asked. */
-interface PendingConsent { result: Promise<ExternalToolStatus>; waiting: number; dialog?: AbortController }
-const stopped = (): Error => fail("The request was stopped.", "cancelled");
-/** Refuses the call of a command that has ended or was stopped. */
-const assertWanted = (signal: AbortSignal | undefined): void => { if (signal?.aborted) throw stopped(); };
-/** `result`, unless `signal` aborts first; the work behind it goes on. */
-function unlessAborted<T>(result: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (!signal) return result;
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(stopped());
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
-    result.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-  });
-}
 
 const TOOLS = ["claude", "codex"] as const;
 
@@ -81,7 +58,7 @@ export class ExternalToolsController implements PluginHostExternalTools {
   private readonly oldBefore = new Map<string, number>();
   private readonly generations = new Map<string, number>();
   private readonly pending = new Map<string, Set<AbortController>>();
-  private readonly consents = new Map<string, PendingConsent>();
+  private readonly consents = new SharedQuestions<ExternalToolStatus>();
   /** Browser sign-ins by id, kept until they end so an unload can stop them and `status` can notice the end. */
   private readonly signIns = new Map<string, { pluginId: string; tool: PluginExternalToolId }>();
   /**
@@ -98,6 +75,8 @@ export class ExternalToolsController implements PluginHostExternalTools {
     /** Picks the older sign-in method name (`legacySignInResult`). */
     private readonly platform: ShortcutPlatform = detectDesktopShortcutPlatform()) { this.presenter = presenter; }
   attachPresenter(presenter: ExternalToolsPresenter): () => void { this.presenter = presenter; return () => { if (this.presenter === presenter) this.presenter = undefined; }; }
+  /** The attached presenter, if any: the one place the user is asked, for the programs and for web access. */
+  currentPresenter(): ExternalToolsPresenter | undefined { return this.presenter; }
   installNative(tool: "claude" | "codex", onProgress: (progress: import("./externalToolsEngine").ExternalToolInstallProgress) => void): Promise<unknown> { return this.engine.install(tool, onProgress); }
   cancelNativeInstall(tool: "claude" | "codex"): Promise<void> { return this.engine.cancelInstall(tool); }
   statusNative(tool: "claude" | "codex", pluginId: string): Promise<ExternalToolStatus> { return this.engine.status(tool, true, pluginId); }
@@ -227,7 +206,7 @@ export class ExternalToolsController implements PluginHostExternalTools {
     for (const pending of this.pending.get(pluginId) ?? []) pending.abort(fail("External-tool plugin was unloaded."));
     for (const tool of TOOLS) {
       this.forget(this.key(pluginId, tool));
-      this.consents.delete(this.key(pluginId, tool));
+      this.consents.forget(this.key(pluginId, tool));
     }
     for (const [runId, owner] of this.runs) if (owner === pluginId) {
       this.runs.delete(runId); void this.engine.runCancel(runId).catch(() => undefined);
@@ -330,36 +309,17 @@ export class ExternalToolsController implements PluginHostExternalTools {
     if (read.status.state === "unsupported") throw fail("unsupported");
     if (!this.presenter) throw fail("declined");
     assertWanted(signal);
-    let consent = this.consents.get(key);
-    if (consent) consent.waiting += 1;
-    else {
-      const asked = { waiting: 1 } as PendingConsent;
-      asked.result = this.askConsent(this.presenter, plugin, read, check, asked)
-        .finally(() => { if (this.consents.get(key) === asked) this.consents.delete(key); });
-      this.consents.set(key, consent = asked);
-    }
-    const joined = consent;
-    let left = false;
-    const leave = () => {
-      if (left) return;
-      left = true; joined.waiting -= 1;
-      // Nobody is left to use an answer: the question is withdrawn. An answer already given is still saved.
-      if (!joined.waiting && joined.dialog) {
-        joined.dialog.abort(stopped());
-        if (this.consents.get(key) === joined) this.consents.delete(key);
-      }
-    };
-    // At the abort itself, so that no answer is taken between it and the refusal.
-    signal?.addEventListener("abort", leave, { once: true });
-    try { const status = await unlessAborted(joined.result, signal); check(); return status; }
-    finally { signal?.removeEventListener("abort", leave); leave(); }
+    const presenter = this.presenter;
+    const granted = await this.consents.ask(key, signal, asked => this.askConsent(presenter, plugin, read, check, asked));
+    check();
+    return granted;
   }
   /**
    * A grant is saved for the install its prompt was built from; when that install has changed by the
    * time it is saved, nothing is saved and the user is asked again about the new one.
    */
   private async askConsent(presenter: ExternalToolsPresenter, plugin: ExternalToolPlugin, read: ReadStatus, check: () => void,
-    consent: PendingConsent): Promise<ExternalToolStatus> {
+    consent: PendingQuestion<ExternalToolStatus>): Promise<ExternalToolStatus> {
     const key = this.key(plugin.id, read.status.tool);
     let { status, installId } = read;
     for (;;) {
