@@ -393,6 +393,18 @@ describe("the version a session names (savedByVersion)", () => {
     expect(runningAppVersion()).toBe(installers.version);
   }, 30_000);
 
+  it("is the nightly overlay's full version in a nightly build", async () => {
+    vi.stubEnv("TAURI_CONFIG", JSON.stringify({ identifier: "org.chemdraft.desktop.nightly", version: "1.2.7-nightly.20270102.2" }));
+    vi.resetModules();
+    try {
+      const { default: config } = await import("../vite.config");
+      expect(config.define?.__APP_VERSION__).toBe(JSON.stringify("1.2.7-nightly.20270102.2"));
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  }, 30_000);
+
   it("is in every written session, from the build-time version, with no lookup", () => {
     vi.stubGlobal("__APP_VERSION__", "1.2.6");
     expect(runningAppVersion()).toBe("1.2.6");

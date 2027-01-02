@@ -75,11 +75,27 @@ function worktreeLabel(): string {
  * the session rule that brings an older session back once after an update would otherwise run blind.
  */
 function appVersion(): string {
+  // A nightly's version is its overlay's, so each nightly sees the one before it as another version.
+  const nightly = nightlyOverlayVersion();
+  if (nightly) return nightly;
   const config = JSON.parse(readFileSync(workspacePackage("./src-tauri/tauri.conf.json"), "utf8")) as { version?: unknown };
   if (typeof config.version !== "string" || !config.version.trim()) {
     throw new Error("src-tauri/tauri.conf.json has no \"version\" string");
   }
   return config.version.trim();
+}
+
+/** The full version in the nightly overlay Tauri passes to the build, else undefined. */
+function nightlyOverlayVersion(): string | undefined {
+  try {
+    const overlay = JSON.parse(process.env.TAURI_CONFIG ?? "{}") as { identifier?: unknown; version?: unknown };
+    if (overlay.identifier === "org.chemdraft.desktop.nightly" && typeof overlay.version === "string") {
+      return overlay.version.trim() || undefined;
+    }
+  } catch {
+    // A malformed overlay is rejected by Tauri.
+  }
+  return undefined;
 }
 
 // Computed once per `vite build` / `vite dev` start, so the on-screen stamp always reflects
@@ -98,6 +114,8 @@ function buildStamp(): string {
   } catch {
     // Not a git checkout, git unavailable, or a damaged shared object store. Keep dev startup moving.
   }
+  const nightly = nightlyOverlayVersion();
+  if (nightly) return `${nightly} · ${when} ${sha}${dirty}`;
   const label = worktreeLabel();
   return `${label ? `${label} · ` : ""}${when} ${sha}${dirty}`;
 }

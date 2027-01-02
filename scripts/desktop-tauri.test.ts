@@ -89,6 +89,21 @@ describe("desktop updater signing", () => {
   });
 });
 
+describe("deferred macOS signing", () => {
+  it("refuses a DMG bundle before Sparkle, OPSIN signing or Tauri run", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    vi.spyOn(process, "arch", "get").mockReturnValue("arm64");
+    vi.spyOn(process, "argv", "get").mockReturnValue(["node", "desktop-tauri.mjs", "--package-build", "--bundles", "app,dmg"]);
+    vi.spyOn(process, "exit").mockImplementation(() => { throw new Error("test exit"); });
+    vi.stubEnv("CHEMDRAFT_STABLE_BUILD", "1");
+    vi.stubEnv("CHEMDRAFT_DEFER_MACOS_SIGNING", "1");
+    vi.stubEnv("APPLE_SIGNING_IDENTITY", undefined);
+    vi.stubEnv("CHEMDRAFT_ALLOW_UNSIGNED_STABLE", undefined);
+    await expect(import("./desktop-tauri.mjs")).rejects.toThrow(/CHEMDRAFT_DEFER_MACOS_SIGNING=1 is only for a stable macOS package build/);
+    expect(spawnSync).not.toHaveBeenCalled();
+  });
+});
+
 describe("Linux updater artifacts", () => {
   const optOut = JSON.stringify({ bundle: { createUpdaterArtifacts: false } });
 
@@ -235,5 +250,31 @@ describe("the Tauri CLI that signs updates", () => {
     expect(exact, `@tauri-apps/cli must be an exact version, not "${pin}"`).not.toBeNull();
     const [major, minor, patch] = exact!.slice(1).map(Number);
     expect(major * 1_000_000 + minor * 1_000 + patch).toBeGreaterThanOrEqual(2_011_005);
+  });
+});
+
+describe("nightly updater signing", () => {
+  const overlay = JSON.stringify({ identifier: "org.chemdraft.desktop.nightly" });
+  const artifacts = (on: boolean) => JSON.stringify({ bundle: { createUpdaterArtifacts: on } });
+  const nightly = ["--package-build", "--bundles", "nsis", "--config", overlay];
+
+  it.each([true, false])("never looks for or reads the stable key (stable build %s)", async (stable) => {
+    vi.stubEnv("TAURI_SIGNING_PRIVATE_KEY", undefined);
+    vi.stubEnv("CHEMDRAFT_SKIP_UPDATER_SIGNING", undefined);
+    vi.mocked(existsSync).mockImplementation((path) => String(path).endsWith("chemdraft-updater.key"));
+    const { args, env } = await launch(nightly, "win32", stable);
+    expect(args).toContain(artifacts(false));
+    expect(args).not.toContain(artifacts(true));
+    expect(env.TAURI_SIGNING_PRIVATE_KEY).toBeUndefined();
+    expect(vi.mocked(existsSync).mock.calls.filter(([path]) => String(path).endsWith(".key"))).toEqual([]);
+    expect(vi.mocked(readFileSync).mock.calls.filter(([path]) => String(path).endsWith(".key"))).toEqual([]);
+  });
+
+  it("signs with an explicitly given key", async () => {
+    vi.stubEnv("TAURI_SIGNING_PRIVATE_KEY", "test-only-nightly-key");
+    vi.stubEnv("CHEMDRAFT_SKIP_UPDATER_SIGNING", undefined);
+    const { args, env } = await launch(nightly, "win32", true);
+    expect(args).toContain(artifacts(true));
+    expect(env.TAURI_SIGNING_PRIVATE_KEY).toBe("test-only-nightly-key");
   });
 });

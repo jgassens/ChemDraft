@@ -6,6 +6,7 @@ export interface DesktopPreferences {
   shortcutScheme?: StoredKeybindingScheme;
   shortcutOverrides?: StoredShortcutOverrides;
   guidedTourSeen?: true;
+  nightlyNoticeSeen?: true;
 }
 
 /** The native settings file is shared by the document window and Preferences. */

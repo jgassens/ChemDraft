@@ -25,7 +25,11 @@ use tauri::utils::acl::{
     Value as AclValue,
 };
 
-const BUNDLE_IDENTIFIERS: [&str; 2] = ["org.chemdraft.desktop", "org.chemdraft.desktop.dev"];
+const BUNDLE_IDENTIFIERS: [&str; 3] = [
+    "org.chemdraft.desktop",
+    "org.chemdraft.desktop.dev",
+    "org.chemdraft.desktop.nightly",
+];
 
 /// Filesystem permissions that carry no path scope (they act on an already open handle).
 const HANDLE_ONLY_PERMISSIONS: [&str; 1] = ["allow-read"];
@@ -262,8 +266,10 @@ fn every_scoped_fs_block_names_the_external_tools_deny_entries() {
         "$APPDATA",
         "$LOCALDATA/org.chemdraft.desktop",
         "$LOCALDATA/org.chemdraft.desktop.dev",
+        "$LOCALDATA/org.chemdraft.desktop.nightly",
         "$DATA/org.chemdraft.desktop",
         "$DATA/org.chemdraft.desktop.dev",
+        "$DATA/org.chemdraft.desktop.nightly",
     ];
     for block in scoped_fs_blocks() {
         for root in required {

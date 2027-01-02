@@ -63,6 +63,27 @@ it("renders release metadata, sourced credits and licenses and copies the versio
   }
 });
 
+it("identifies a nightly and shows its full version and build stamp", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("__ABOUT_PROVENANCE__", { components: [], licenseTexts: { LICENSE: "Apache License" } });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<AboutWindow channel="nightly" version="1.2.7-nightly.20270102.2"
+      buildStamp="1.2.7-nightly.20270102.2 · 2027-01-02 23:00:00 abc1234" onCopy={async () => {}} />));
+    expect(container.querySelector("h1")?.textContent).toBe("ChemDraft Nightly");
+    expect(container.textContent).toContain("Version 1.2.7-nightly.20270102.2");
+    expect(container.textContent).toContain("1.2.7-nightly.20270102.2 · 2027-01-02 23:00:00 abc1234");
+    expect(container.textContent).toContain("This is a nightly build, made automatically from the day's changes.");
+    expect(container.querySelector("main")?.getAttribute("aria-label")).toBe("About ChemDraft Nightly");
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("lists only the components the chosen platform ships, from one test host", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const component = (name: string, platforms?: "all" | Array<"macos" | "windows" | "linux">) => ({

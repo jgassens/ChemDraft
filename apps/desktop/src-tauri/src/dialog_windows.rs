@@ -1141,6 +1141,8 @@ struct AboutSnapshot {
     title: String,
     version: String,
     build_stamp: String,
+    /// Sent only by a nightly.
+    channel: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1306,7 +1308,12 @@ impl Message {
             }),
             "snapshot" if self.dialog_kind == "about" => {
                 serde_json::from_value::<AboutSnapshot>(self.data.clone()).is_ok_and(|s| {
-                    s.title == "About ChemDraft"
+                    let title = match s.channel.as_deref() {
+                        None => "About ChemDraft",
+                        Some("nightly") => "About ChemDraft Nightly",
+                        Some(_) => return false,
+                    };
+                    s.title == title
                         && [&s.version, &s.build_stamp].into_iter().all(|text| {
                             !text.is_empty()
                                 && text.encode_utf16().count() <= 128
@@ -2344,8 +2351,11 @@ pub(crate) async fn dialog_send(
                 // Copy only these fields from the trusted owner snapshot. No host-supplied text
                 // reaches the system clipboard, and copying does not reserve a terminal action.
                 // The version is copied as the About box shows it ("1.2.3" on every platform).
+                let product =
+                    super::build_channel::BuildChannel::from_identifier(&app.config().identifier)
+                        .product_name();
                 let text = format!(
-                    "ChemDraft {} (build {})",
+                    "{product} {} (build {})",
                     super::display_version(
                         session.snapshot.data["version"]
                             .as_str()
@@ -6401,6 +6411,13 @@ mod tests {
             native_window_title("about", spec.title, snapshot_title),
             "About ChemDraft"
         );
+        message.data["channel"] = json!("nightly");
+        assert!(message.validate().is_err());
+        message.data["title"] = json!("About ChemDraft Nightly");
+        assert!(message.validate().is_ok());
+        message.data["channel"] = json!("stable");
+        assert!(message.validate().is_err());
+        message.data["channel"] = json!("nightly");
         message.data["buildStamp"] = json!("any\ntext");
         assert!(message.validate().is_err());
 

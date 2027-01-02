@@ -7,6 +7,9 @@ mod appimage_dialogs;
 #[cfg(target_os = "linux")]
 mod appimage_single_instance;
 mod assistant_mcp;
+mod build_channel;
+#[cfg(test)]
+mod build_identity;
 mod canvas_context_menu;
 mod canvas_occlusion;
 mod clipboard_files;
@@ -1484,13 +1487,16 @@ pub fn run() {
     };
     #[cfg(target_os = "macos")]
     let builder = if let Some(guard) = primary_lock {
-        builder
-            .plugin(macos_single_instance::plugin(
-                guard,
-                handle_macos_second_launch,
-            ))
-            .plugin(tauri_plugin_sparkle_updater::init())
-            .menu(create_app_menu)
+        let builder = builder.plugin(macos_single_instance::plugin(
+            guard,
+            handle_macos_second_launch,
+        ));
+        let builder = if sparkle_configured(&context.config().identifier) {
+            builder.plugin(tauri_plugin_sparkle_updater::init())
+        } else {
+            builder
+        };
+        builder.menu(create_app_menu)
     } else {
         builder.enable_macos_default_menu(false)
     };
@@ -2302,7 +2308,9 @@ fn start_macos_primary(
         guard,
         handle_macos_second_launch,
     ))?;
-    app.plugin(tauri_plugin_sparkle_updater::init())?;
+    if sparkle_configured(&app.config().identifier) {
+        app.plugin(tauri_plugin_sparkle_updater::init())?;
+    }
     install_app_menu(app, create_app_menu(app)?)?;
 
     create_main_window(app)?;
@@ -2413,21 +2421,55 @@ fn setup_primary_app(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::E
 // every updater command on such a build (app_update_install::route).
 const DEVELOPMENT_UPDATES_MESSAGE: &str =
     "Updates are off in development builds. Install the released ChemDraft to get updates.";
+// Must match NIGHTLY_UPDATES_DISABLED_MESSAGE in apps/desktop/src/appUpdates.ts.
+const NIGHTLY_UPDATES_DISABLED_MESSAGE: &str = "Updates are off in this nightly build.";
 
 fn update_channel_available(identifier: &str, feed_url: Option<&str>) -> bool {
-    app_update_install::is_stable_build(identifier)
+    build_channel::BuildChannel::from_identifier(identifier).may_update()
         && feed_url.is_some_and(|url| !url.trim().is_empty())
+}
+
+/// Whether Sparkle starts and its menu item exists: always, except for a nightly without both a
+/// feed and a key.
+#[cfg(any(test, target_os = "macos"))]
+fn sparkle_offered(identifier: &str, feed_url: Option<&str>, public_key: Option<&str>) -> bool {
+    build_channel::BuildChannel::from_identifier(identifier) != build_channel::BuildChannel::Nightly
+        || [feed_url, public_key]
+            .iter()
+            .all(|value| value.is_some_and(|value| !value.trim().is_empty()))
+}
+
+#[cfg(target_os = "macos")]
+fn sparkle_configured(identifier: &str) -> bool {
+    sparkle_offered(
+        identifier,
+        info_plist_string("SUFeedURL").as_deref(),
+        info_plist_string("SUPublicEDKey").as_deref(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn info_plist_string(key: &str) -> Option<String> {
+    objc2_foundation::NSBundle::mainBundle()
+        .objectForInfoDictionaryKey(&NSString::from_str(key))?
+        .downcast_ref::<NSString>()
+        .map(|value| value.to_string())
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum UpdateCheckRoute {
     DevelopmentNotice,
+    NightlyDisabledNotice,
     RunUpdater,
 }
 
 fn update_check_route(identifier: &str, feed_url: Option<&str>) -> UpdateCheckRoute {
     if update_channel_available(identifier, feed_url) {
         UpdateCheckRoute::RunUpdater
+    } else if build_channel::BuildChannel::from_identifier(identifier)
+        == build_channel::BuildChannel::Nightly
+    {
+        UpdateCheckRoute::NightlyDisabledNotice
     } else {
         UpdateCheckRoute::DevelopmentNotice
     }
@@ -2435,10 +2477,7 @@ fn update_check_route(identifier: &str, feed_url: Option<&str>) -> UpdateCheckRo
 
 #[cfg(target_os = "macos")]
 fn update_feed_url<R: Runtime>(_app: &tauri::AppHandle<R>) -> Option<String> {
-    objc2_foundation::NSBundle::mainBundle()
-        .objectForInfoDictionaryKey(&NSString::from_str("SUFeedURL"))?
-        .downcast_ref::<NSString>()
-        .map(|url| url.to_string())
+    info_plist_string("SUFeedURL")
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -2457,24 +2496,21 @@ fn update_feed_url<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<String> {
 
 fn check_for_updates<R: Runtime>(app: &tauri::AppHandle<R>) {
     let feed_url = update_feed_url(app);
-    if update_check_route(&app.config().identifier, feed_url.as_deref())
-        == UpdateCheckRoute::DevelopmentNotice
-    {
+    let route = update_check_route(&app.config().identifier, feed_url.as_deref());
+    if route != UpdateCheckRoute::RunUpdater {
+        let (product, text) = if route == UpdateCheckRoute::NightlyDisabledNotice {
+            ("ChemDraft Nightly", NIGHTLY_UPDATES_DISABLED_MESSAGE)
+        } else {
+            ("ChemDraft", DEVELOPMENT_UPDATES_MESSAGE)
+        };
+        let title = format!("{product} Update");
         // Linux shows every prompt through the GTK-safe path, which also keeps it above the
         // document window.
         #[cfg(target_os = "linux")]
-        let message = appimage_dialogs::prompt(
-            app,
-            None,
-            Some("ChemDraft Update"),
-            DEVELOPMENT_UPDATES_MESSAGE,
-        );
+        let message = appimage_dialogs::prompt(app, None, Some(&title), text);
         #[cfg(not(target_os = "linux"))]
         let message = {
-            let mut message = app
-                .dialog()
-                .message(DEVELOPMENT_UPDATES_MESSAGE)
-                .title("ChemDraft Update");
+            let mut message = app.dialog().message(text).title(&title);
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 message = message.parent(&window);
             }
@@ -2933,9 +2969,12 @@ pub(crate) fn display_version(version: &str) -> String {
 /// empty label and gets plain "ChemDraft"; there is no git fallback here. See AGENTS.md §21.1.
 /// The Linux build also names its version ("ChemDraft 1.2.3"), as the document title does.
 fn main_window_title() -> String {
-    window_title_for(
-        option_env!("CHEMDRAFT_WORKTREE_LABEL"),
-        cfg!(target_os = "linux").then(|| display_version(env!("CARGO_PKG_VERSION"))),
+    let product = env!("CHEMDRAFT_PRODUCT_NAME");
+    let label = option_env!("CHEMDRAFT_WORKTREE_LABEL").filter(|_| product != "ChemDraft Nightly");
+    window_title_for_product(
+        product,
+        label,
+        cfg!(target_os = "linux").then(|| display_version(env!("CHEMDRAFT_APP_VERSION"))),
     )
 }
 
@@ -2947,14 +2986,23 @@ fn set_startup_title<R: Runtime>(window: &tauri::Window<R>) -> tauri::Result<()>
 }
 
 fn needs_initial_main_window_title(current_title: &str) -> bool {
-    matches!(current_title, "" | "ChemDraft")
+    matches!(current_title, "" | "ChemDraft" | "ChemDraft Nightly")
 }
 
 /// `version` is the label to show after the product name, or `None` for the plain "ChemDraft".
+#[cfg(test)]
 fn window_title_for(label: Option<&str>, version: Option<String>) -> String {
+    window_title_for_product("ChemDraft", label, version)
+}
+
+fn window_title_for_product(
+    product_name: &str,
+    label: Option<&str>,
+    version: Option<String>,
+) -> String {
     let product = match version {
-        Some(version) => format!("ChemDraft {version}"),
-        None => "ChemDraft".to_string(),
+        Some(version) => format!("{product_name} {version}"),
+        None => product_name.to_string(),
     };
     match label {
         Some(label) if !label.trim().is_empty() => format!("{product} — {}", label.trim()),
@@ -2966,6 +3014,7 @@ fn window_title_for(label: Option<&str>, version: Option<String>) -> String {
 mod window_title_tests {
     use super::{
         display_version, main_window_title, needs_initial_main_window_title, window_title_for,
+        window_title_for_product,
     };
 
     #[test]
@@ -3013,6 +3062,23 @@ mod window_title_tests {
         } else {
             assert_eq!(main_window_title(), plain);
         }
+    }
+
+    #[test]
+    fn nightly_titles_use_the_product_name_without_a_worktree_label() {
+        assert_eq!(
+            window_title_for_product("ChemDraft Nightly", None, None),
+            "ChemDraft Nightly"
+        );
+        assert_eq!(
+            window_title_for_product(
+                "ChemDraft Nightly",
+                None,
+                Some("1.2.7-nightly.20270102".into())
+            ),
+            "ChemDraft Nightly 1.2.7-nightly.20270102"
+        );
+        assert!(needs_initial_main_window_title("ChemDraft Nightly"));
     }
 
     #[test]
@@ -11440,17 +11506,25 @@ struct QuitMenuItem {
     accelerator: Option<&'static str>,
 }
 
-fn quit_menu_item_spec(is_macos: bool) -> QuitMenuItem {
+fn quit_menu_item_spec(is_macos: bool, channel: build_channel::BuildChannel) -> QuitMenuItem {
+    let label = match (is_macos, channel) {
+        (false, _) => "Exit",
+        (true, build_channel::BuildChannel::Nightly) => "Quit ChemDraft Nightly",
+        (true, _) => "Quit ChemDraft",
+    };
     QuitMenuItem {
         command_id: APP_QUIT_COMMAND_ID,
-        label: if is_macos { "Quit ChemDraft" } else { "Exit" },
+        label,
         accelerator: if is_macos { Some("CmdOrCtrl+Q") } else { None },
     }
 }
 
 /// Custom on both platforms: predefined Quit ends the loop before the webview can flush.
 fn quit_menu_item<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<MenuItem<R>> {
-    let item = quit_menu_item_spec(cfg!(target_os = "macos"));
+    let item = quit_menu_item_spec(
+        cfg!(target_os = "macos"),
+        build_channel::BuildChannel::from_identifier(&app.config().identifier),
+    );
     MenuItem::with_id(app, item.command_id, item.label, true, item.accelerator)
 }
 
@@ -12384,6 +12458,8 @@ struct DesktopPreferences {
         Option<std::collections::BTreeMap<StoredShortcutSetId, ShortcutScopeOverrides>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     guided_tour_seen: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nightly_notice_seen: Option<bool>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -12409,6 +12485,9 @@ impl DesktopPreferences {
         }
         if patch.guided_tour_seen == Some(true) {
             self.guided_tour_seen = Some(true);
+        }
+        if patch.nightly_notice_seen == Some(true) {
+            self.nightly_notice_seen = Some(true);
         }
     }
 }
@@ -12447,9 +12526,9 @@ async fn desktop_preferences(
 ) -> Result<DesktopPreferences, String> {
     if !matches!(window.label(), MAIN_WINDOW_LABEL | PREFERENCES_WINDOW_LABEL)
         || (window.label() != MAIN_WINDOW_LABEL
-            && patch
-                .as_ref()
-                .is_some_and(|patch| patch.guided_tour_seen.is_some()))
+            && patch.as_ref().is_some_and(|patch| {
+                patch.guided_tour_seen.is_some() || patch.nightly_notice_seen.is_some()
+            }))
     {
         return Err("This window cannot access the requested preferences".into());
     }
@@ -13051,6 +13130,20 @@ fn create_app_menu_for_toolsets<R: Runtime>(
         let previous = state.0.lock().unwrap().replace(fullscreen);
         drop(previous);
     }
+    #[cfg(target_os = "macos")]
+    if !sparkle_configured(&app.config().identifier) {
+        for submenu in menu.items()?.iter().filter_map(|item| item.as_submenu()) {
+            if let Some(index) = submenu
+                .items()?
+                .iter()
+                .position(|item| item.id() == CHECK_FOR_UPDATES_COMMAND_ID)
+            {
+                // The item and the separator after it.
+                submenu.remove_at(index)?;
+                submenu.remove_at(index)?;
+            }
+        }
+    }
     Ok(menu)
 }
 
@@ -13280,8 +13373,15 @@ fn close_key_window<R: Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
+fn about_menu_label(channel: build_channel::BuildChannel) -> String {
+    format!("About {}", channel.product_name())
+}
+
 fn about_menu_item<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<MenuItem<R>> {
-    MenuItem::with_id(app, ABOUT_COMMAND_ID, "About ChemDraft", true, None::<&str>)
+    let label = about_menu_label(build_channel::BuildChannel::from_identifier(
+        &app.config().identifier,
+    ));
+    MenuItem::with_id(app, ABOUT_COMMAND_ID, label, true, None::<&str>)
 }
 
 #[cfg(target_os = "macos")]
@@ -17355,15 +17455,50 @@ mod tests {
     }
 
     #[test]
+    fn only_a_nightly_missing_its_feed_or_key_goes_without_sparkle() {
+        let nightly = "org.chemdraft.desktop.nightly";
+        assert!(super::sparkle_offered(nightly, Some("feed"), Some("key")));
+        for (feed, key) in [
+            (Some(""), Some("")),
+            (Some("feed"), Some(" ")),
+            (None, Some("key")),
+        ] {
+            assert!(!super::sparkle_offered(nightly, feed, key));
+            assert!(super::sparkle_offered("org.chemdraft.desktop", feed, key));
+            assert!(super::sparkle_offered(
+                "org.chemdraft.desktop.dev",
+                feed,
+                key
+            ));
+        }
+    }
+
+    #[test]
+    fn empty_nightly_updater_config_is_valid_and_has_no_channel() {
+        let config = serde_json::json!({
+            "pubkey": "",
+            "endpoints": [],
+            "requireSignedVersion": true
+        });
+        let parsed: tauri_plugin_updater::Config = serde_json::from_value(config)
+            .expect("the updater plugin accepts an empty key and no endpoints");
+        assert!(parsed.endpoints.is_empty());
+        assert!(parsed.pubkey.is_empty());
+        assert!(!update_channel_available(
+            "org.chemdraft.desktop.nightly",
+            None
+        ));
+    }
+
+    #[test]
     fn update_channel_requires_release_identifier_and_feed_on_both_platforms() {
         for feed in [
             "https://chemdraft.ai/appcast.xml",
             "https://chemdraft.ai/latest.json",
         ] {
-            assert!(update_channel_available(
-                "org.chemdraft.desktop",
-                Some(feed)
-            ));
+            for identifier in ["org.chemdraft.desktop", "org.chemdraft.desktop.nightly"] {
+                assert!(update_channel_available(identifier, Some(feed)));
+            }
             assert!(!update_channel_available(
                 "org.chemdraft.desktop.dev",
                 Some(feed)
@@ -17372,6 +17507,10 @@ mod tests {
         }
         for feed in [None, Some(""), Some("  ")] {
             assert!(!update_channel_available("org.chemdraft.desktop", feed));
+            assert_eq!(
+                update_check_route("org.chemdraft.desktop.nightly", feed),
+                UpdateCheckRoute::NightlyDisabledNotice
+            );
         }
     }
 
@@ -23970,11 +24109,22 @@ mod tests {
 
     #[test]
     fn quit_menu_preserves_each_platforms_label_and_accelerator() {
-        let mac = quit_menu_item_spec(true);
+        use super::build_channel::BuildChannel;
+        let nightly = quit_menu_item_spec(true, BuildChannel::Nightly);
+        assert_eq!(nightly.label, "Quit ChemDraft Nightly");
+        assert_eq!(
+            super::about_menu_label(BuildChannel::Nightly),
+            "About ChemDraft Nightly"
+        );
+        assert_eq!(
+            super::about_menu_label(BuildChannel::Development),
+            "About ChemDraft"
+        );
+        let mac = quit_menu_item_spec(true, BuildChannel::Stable);
         assert_eq!(mac.command_id, APP_QUIT_COMMAND_ID);
         assert_eq!(mac.label, "Quit ChemDraft");
         assert_eq!(mac.accelerator, Some("CmdOrCtrl+Q"));
-        let windows = quit_menu_item_spec(false);
+        let windows = quit_menu_item_spec(false, BuildChannel::Stable);
         assert_eq!(windows.command_id, APP_QUIT_COMMAND_ID);
         assert_eq!(windows.label, "Exit");
         assert_eq!(windows.accelerator, None);
