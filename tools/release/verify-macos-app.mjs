@@ -63,11 +63,11 @@ export function verifyInventory({ target, plist, records, commit, feedUrl = feed
 }
 
 export function inventoryApp(app) {
-  const root = realpathSync(app);
+  const root = realpathSync.native(app); // native: the OS resolves links such as `up -> here/..` (Node 24 JS realpath does not)
   const visitedDirectories = new Set();
   const records = [];
   function visit(path) {
-    const canonical = realpathSync(path);
+    const canonical = realpathSync.native(path);
     const inside = relative(root, canonical);
     if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw new Error(`Bundle symlink escapes .app: ${path}`);
     const stat = statSync(path);
