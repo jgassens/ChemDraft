@@ -5,9 +5,9 @@
  * overfull atom RDKit reads as it stands (a sulfoxonium's S+ with five lines) is left exactly as drawn.
  */
 import type { MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
-import { nativeAtomValidationState } from "@chemdraft/document-workflow-core";
+import { nativeAtomChargeSupportsValence, nativeAtomValidationState } from "@chemdraft/document-workflow-core";
 import {
-  nativeAtomMaxValence, nativeAtomValenceForCharge, nativeBondOrderResolution, nativeBondValenceContribution, type NativeElementSymbol
+  nativeAtomMaxValence, nativeBondOrderResolution, nativeBondValenceContribution, type NativeElementSymbol
 } from "@chemdraft/layout-engine";
 import type { RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { placeholderIdentity } from "../interaction/spin3dStereo";
@@ -26,7 +26,7 @@ export function overfullAtoms(molecule: MoleculeObject): ReadonlyMap<string, num
     const lines = resolution.bondOrderUsage.get(atom.id) ?? 0;
     // The badge's own rule decides; only an atom that uses more than its charge leaves room for is asked.
     if (nativeAtomMaxValence[element] === undefined ||
-        lines + (atom.markRadicals ?? 0) <= nativeAtomValenceForCharge(element, atom.formalCharge)) continue;
+        nativeAtomChargeSupportsValence(element, lines + (atom.markRadicals ?? 0), atom.formalCharge)) continue;
     const state = nativeAtomValidationState(atom, molecule.bonds, atom.formalCharge, molecule.atoms, resolution);
     if (state.valid || state.element !== atom.element || state.unresolvedAromatic || state.tautomerGuessed ||
         state.statedHydrogens || state.unrecognizedLabel) continue;

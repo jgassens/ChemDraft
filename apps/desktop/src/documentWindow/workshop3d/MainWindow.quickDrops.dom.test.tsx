@@ -417,6 +417,45 @@ describe("drops in 3D, in the window (try-out)", () => {
       expect(status()).toBe("Joined C2 to C1 of the other molecule.");
     });
 
+    it("draws the bond of the last preview when it is let go at another point far from the model: one Undo step", async () => {
+      await mount(drawing([ethane(F, 120, 160), await modeled(chain(B, 230, 85))]));
+      await menuCommand("tool.bond");
+      const from = flatAtom(F, 1);
+      const last = { x: from.x - 10, y: from.y + 60 };
+      const drawn = async (release: { x: number; y: number }) => {
+        await act(async () => onFlat(F, "pointerdown", from));
+        await act(async () => onFlat(F, "pointermove", last));
+        await act(async () => onFlat(F, "pointerup", release));
+        await idle();
+        expect(molecule(F)!.atoms).toHaveLength(3);
+        const end = molecule(F)!.atoms[2]!;
+        return { x: end.x, y: end.y };
+      };
+      const control = await drawn(last);
+      await command("edit.undo");
+      expect(molecule(F)!.atoms).toHaveLength(2);
+      const released = await drawn({ x: last.x - 70, y: last.y + 25 });
+      expect(released).toEqual(control);
+      expect(molecule(B)!.atoms).toHaveLength(3);
+      expect(host.joinCalls).toHaveLength(0);
+      await command("edit.undo");
+      expect(molecule(F)!.atoms).toHaveLength(2);
+    });
+
+    it("joins once when it is let go on the same atom of the model at another point than the last move's", async () => {
+      await mount(drawing([ethane(F, 120, 160), await modeled(chain(B, 230, 85))]));
+      await menuCommand("tool.bond");
+      const [from, to] = [flatAtom(F, 1), storedAtom(F, B, 0)];
+      await act(async () => onFlat(F, "pointerdown", from));
+      await act(async () => onFlat(F, "pointermove", { x: from.x + 30, y: from.y - 20 }));
+      await act(async () => onFlat(F, "pointermove", { x: to.x + 4, y: to.y + 3 }));
+      await act(async () => onFlat(F, "pointerup", { x: to.x + 1, y: to.y - 2 }));
+      await until(() => molecule(B) === undefined);
+      expect(host.joinCalls).toHaveLength(1);
+      expect(molecule(F)!.atoms).toHaveLength(5);
+      expect(status()).toBe("Joined C2 to C1 of the other molecule.");
+    });
+
     it("drops its work at Esc: nothing is joined afterwards, and the words say so", async () => {
       await mount(drawing([ethane(F, 120, 160), await modeled(chain(B, 230, 85))]));
       await menuCommand("tool.bond");
