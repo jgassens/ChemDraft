@@ -6,13 +6,14 @@
 import type { MoleculeObject } from "@chemdraft/chem-core";
 import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
 import { zincShapeNote } from "../zinc";
 import { changeElement } from "./changeElement";
 import { closeRing, givingHydrogens } from "./closeRing";
 import { drawingStereo } from "./drawingStereo";
-import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
+import * as engine from "./editEngine";
+import { engineMolecule, NotSettled, whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, workshopModel } from "./editTestKit";
 import { dist, soundShape } from "./geometry";
 import { growCarbon } from "./growCarbon";
@@ -30,6 +31,7 @@ beforeAll(async () => {
   ({ tools, rdkit } = await realTools());
 }, 120_000);
 afterAll(() => resetRdkitForTesting());
+afterEach(() => vi.restoreAllMocks());
 
 const index = (molecule: MoleculeObject, id: string) => molecule.atoms.findIndex(atom => atom.id === id);
 const partnersOf = (molecule: MoleculeObject, i: number) => molecule.bonds.flatMap(({ fromAtomId, toAtomId }) => {
@@ -132,16 +134,16 @@ describe("donors dropped on a zinc up to six partners", () => {
 
   // The sixth partner, given a time limit no clock reaches: each start runs until the engine stops it ("Rejected UFF step because it
   // would change which ligands lie opposite each other"), which a fast computer meets at the normal limit too. The shape a start last
-  // showed is what is kept, not at rest, and the page settles on from it. The fifth partner goes in at the normal limit, as in the
-  // tests around it: at 20 s it comes out another shape, from which this Mac's sixth partner comes to rest.
+  // showed is then kept, and the page settles on from it unless the partner comes to rest. Whether it does depends on the computer (its
+  // speed and rounding), so this asks only that the two agree: `settleOn` is `!resting`. The fifth partner goes in at the normal limit,
+  // as in the tests around it.
   it("pentaethylenehexamine: the last nitrogen, then the fifth, the sixth given a time limit no clock reaches", async () => {
     const start = await hexamine();
     const zinc = zincOf(start.molecule);
     const fifth = await dropped(start, nitrogens(start.molecule)[5]!);
     const sixth = await dropped(fifth, nitrogens(fifth.molecule)[4]!, { timeLimitMs: 20_000 });
     expect(partnersOf(sixth.molecule, zinc)).toHaveLength(6);
-    expect(sixth.resting).toBe(false);
-    expect(sixth.settleOn).toBe(true);
+    expect(sixth.settleOn).toBe(!sixth.resting);
   }, LIMIT);
 
   it("pentaethylenehexamine: the zinc dragged onto the fifth and the sixth", async () => {
@@ -184,5 +186,59 @@ describe("donors dropped on a zinc up to six partners", () => {
     const now = await zincOn("NCCCCCCCN", 0);
     const closed = await dropped(now, nitrogens(now.molecule)[1]!);
     expect(closed.ringSize).toBe(10);
+  }, LIMIT);
+});
+
+describe("a drop the engine always stops, as the test decides", () => {
+  const settle = engine.engineShape;
+  const SOON = 10 * LIMIT;
+
+  /** The last donor of a small amine dropped on its zinc; each start runs as it does, hands on its frames, then ends with the engine's refusal. */
+  async function stopping(spoil?: (frame: Float64Array) => Float64Array) {
+    const now = await zincOn("NCCNCCN", 0);
+    const donor = nitrogens(now.molecule)[1]!;
+    const zinc = zincOf(now.molecule);
+    const ends: { energy: number; shape: Float64Array; graph: engine.EngineMolecule["graph"] }[] = [];
+    vi.spyOn(engine, "engineShape").mockImplementation(async (given, molecule, shape, time, settles, accepted, frame, piece) => {
+      let last: { energy: number; shape: Float64Array } | undefined;
+      try {
+        await settle(given, molecule, shape, time, settles, accepted, (each, energy) => {
+          const handed = spoil ? spoil(each) : each.slice();
+          last = { energy, shape: handed };
+          frame?.(handed, energy);
+        }, piece);
+      } catch { /* the refusal below is the answer either way */ }
+      if (last) ends.push({ ...last, graph: molecule.graph });
+      throw new NotSettled("refused");
+    });
+    const result = await closeRing({
+      ...now, fromAtomId: now.molecule.atoms[donor]!.id, toAtomId: now.molecule.atoms[zinc]!.id,
+      hydrogens: givingHydrogens(now.molecule, now.shape, donor, zinc, true)!, dative: true, tools, timeLimitMs: SOON
+    });
+    return { now, result, ends };
+  }
+
+  it("the lowest of the last right shapes is kept, not at rest, and the page settles on from it", async () => {
+    const { now, result, ends } = await stopping();
+    if (result.status !== "closed") throw new Error(result.status === "refused" ? result.reason : "joined");
+    const right = ends.filter(({ shape, graph }) => soundShape(graph, shape) === undefined && Number.isFinite(shape[0]!));
+    expect(right.length).toBeGreaterThan(0);
+    expect(result.resting).toBe(false);
+    expect(result.settleOn).toBe(true);
+    expect(result.energy).toBeCloseTo(Math.min(...right.map(({ energy }) => energy)), 6);
+    sound({ molecule: result.molecule, shape: result.shape }, "stopped");
+    expect(partnersOf(result.molecule, zincOf(result.molecule))).toHaveLength(partnersOf(now.molecule, zincOf(now.molecule)).length + 1);
+  }, LIMIT);
+
+  it("no frame was ever right: the drop is refused", async () => {
+    // Two atoms on one another in every frame handed on.
+    const { result, ends } = await stopping(frame => {
+      const out = frame.slice();
+      out.set(frame.slice(3, 6), 0);
+      return out;
+    });
+    expect(ends.length).toBeGreaterThan(0);
+    expect(result.status).toBe("refused");
+    if (result.status === "refused") expect(result.reason).toContain("no sound shape came out for the zinc with this partner");
   }, LIMIT);
 });
