@@ -6174,8 +6174,9 @@ export function nativeTextObjectIon(
   return { label: typed.label, formalCharge: typed.charge };
 }
 
-function nativeTextObjectHasReactionAttachment(document: ChemDraftDocument, object: TextObject): boolean {
-  return object.arrowAttachment !== undefined || firstPage(document).objects.some(candidate =>
+/** Whether a reaction uses the text as its conditions: attached to its arrow, or named by a reaction on the text's page. */
+export function nativeTextObjectHasReactionAttachment(document: ChemDraftDocument, object: TextObject): boolean {
+  return object.arrowAttachment !== undefined || (pageContainingObject(document, object.id)?.objects ?? []).some(candidate =>
     candidate.type === "reaction" && candidate.conditionsTextObjectIds.includes(object.id));
 }
 
@@ -7733,6 +7734,21 @@ export function insertNativeTextObject(
     newNativeTextBoxIdentities.add(objectIdentity(inserted));
   }
   return next;
+}
+
+/**
+ * `document` with `box`, a new text box the Text tool placed that is not in it (nothing typed yet), on the first page and
+ * selected, as the canvas and the text tools see it. The box keeps its identity, so it stays new (H3). `document` itself
+ * when it already holds an object with the box's id.
+ */
+export function withPendingTextBox(document: ChemDraftDocument, box: TextObject): ChemDraftDocument {
+  if (document.pages.some(page => page.objects.some(object => object.id === box.id))) return document;
+  const page = firstPage(document);
+  return adoptDerivedDocument(document, {
+    ...document,
+    pages: document.pages.map(candidate => candidate === page ? { ...page, objects: [...page.objects, box] } : candidate),
+    selection: { pageId: page.id, objectIds: [box.id] }
+  });
 }
 
 /** Whether `object` is a text box the user placed in this session (H3). */

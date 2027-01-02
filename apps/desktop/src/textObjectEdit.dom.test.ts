@@ -312,17 +312,21 @@ describe.each(["macos", "windows"] as const)("existing text editing (%s)", platf
     const newEditor = editor()!;
     expect(newEditor).not.toBeNull();
     expect(newEditor.value).toBe("Text");
-    const texts = snapshot().document.pages[0].objects.filter(object => object.type === "text");
-    expect(texts).toHaveLength(2);
-    expect(texts.find(object => object.id === objectId)).toEqual(originalText);
-    const newText = texts.find(object => object.id !== objectId)!;
-    expect(newText).toMatchObject({ type: "text", text: "Text" });
-    expect(newEditor.closest("[data-object-id]")?.getAttribute("data-object-id")).toBe(newText.id);
+    // The new box is open in its own editor; untouched, it is not in the document yet (emptyTextBox.dom.test.tsx).
+    const newId = newEditor.closest("[data-object-id]")?.getAttribute("data-object-id");
+    expect(newId).toBeTruthy();
+    expect(newId).not.toBe(objectId);
+    expect(snapshot().document.pages[0].objects.filter(object => object.type === "text")).toEqual([originalText]);
     expect(document.activeElement).toBe(newEditor);
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(newEditor, "New conditions");
       newEditor.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    const texts = snapshot().document.pages[0].objects.filter(object => object.type === "text");
+    expect(texts).toHaveLength(2);
+    expect(texts.find(object => object.id === objectId)).toEqual(originalText);
+    expect(texts.find(object => object.id !== objectId)).toMatchObject({ type: "text", id: newId, text: "New conditions" });
+    expect(editor()).toBe(newEditor);
     await act(async () => { newEditor.blur(); });
     const objects = snapshot().document.pages[0].objects;
     expect(objects).toHaveLength(2);

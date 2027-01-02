@@ -12,6 +12,9 @@
 // no longer the user's to drag with: a capture that fails (the press is a click), a lost capture, the window losing
 // focus and Escape in the box (all cancel it: the box as its press placed it), and a move with no button down after
 // a missed release (it ends at its last frame). A host with no pointer capture at all still drags over the page.
+//
+// A new box nothing is typed in yet is not in the document (emptyTextBox.dom.test.tsx): until the typing, the box is read
+// from its open editor's view (`openBox`), and the document is checked to hold no text.
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -44,6 +47,33 @@ function onlyText(host: SessionHost): TextObject {
 
 function editor(host: SessionHost): HTMLTextAreaElement | null {
   return host.container.querySelector<HTMLTextAreaElement>(".text-object-editor");
+}
+
+const rounded = (value: number) => Math.round(value * 1e6) / 1e6;
+
+/** A box's frame and sizing mode, in page units to 1e-6, as `openBox` reads them from a view. */
+function frameOf(box: TextObject) {
+  return { x: rounded(box.x), y: rounded(box.y), width: rounded(box.width), height: rounded(box.height),
+    sizingMode: box.style.textBoxSizingMode ?? "auto" };
+}
+
+/** The box open in the editor, as its view places it: frame, sizing mode and text. */
+function openBox(host: SessionHost): ReturnType<typeof frameOf> & { text: string } {
+  const textarea = editor(host);
+  if (!textarea) throw new Error("Expected the text editor.");
+  const id = textarea.closest("[data-object-id]")?.getAttribute("data-object-id");
+  const view = host.container.querySelector<HTMLElement>(`.text-object[data-object-id="${id}"]`);
+  if (!view) throw new Error("Expected the open box's view.");
+  const page = host.document().pages[0];
+  const at = (value: string, size: number) => rounded(parseFloat(value) * size / 100);
+  return { x: at(view.style.left, page.width), y: at(view.style.top, page.height), width: at(view.style.width, page.width),
+    height: at(view.style.height, page.height), sizingMode: view.dataset.textSizingMode ?? "", text: textarea.value };
+}
+
+/** The untouched new box: open in its editor, and not in the document. */
+function untouchedBox(host: SessionHost) {
+  expect(texts(host)).toEqual([]);
+  return openBox(host);
 }
 
 /** The box a click with the Text tool places at `point`, as the document builder makes it. */
@@ -90,9 +120,8 @@ describe.each(SESSION_PLATFORMS)("dragging out a text box with the Text tool (%s
       const from = { x: 100, y: 120 };
       const to = { x: from.x + FOUR_INCHES, y: 170 };
       await drag(host, from, [{ x: 160, y: 140 }, to]);
-      const box = onlyText(host);
-      expect(box).toMatchObject({ x: from.x, y: from.y, width: FOUR_INCHES, text: "Text" });
-      expect(box.style.textBoxSizingMode).toBe("fixed-width");
+      const box = untouchedBox(host);
+      expect(box).toMatchObject({ x: from.x, y: from.y, width: FOUR_INCHES, text: "Text", sizingMode: "fixed-width" });
       // The new box is open for typing, its placeholder pending, as after a click.
       expect(editor(host)).not.toBeNull();
       expect(host.status()).toBe(INSERTED_STATUS);
@@ -119,11 +148,10 @@ describe.each(SESSION_PLATFORMS)("dragging out a text box with the Text tool (%s
     const host = await mount();
     try {
       await drag(host, { x: 500, y: 300 }, [{ x: 400, y: 280 }, { x: 200, y: 250 }]);
-      const box = onlyText(host);
-      expect(box).toMatchObject({ x: 200, y: 250, width: 300 });
-      expect(box.style.textBoxSizingMode).toBe("fixed-width");
-      // An untouched box would go with its editor (emptyTextBox.dom.test.tsx): the placement is checked on a typed one.
+      expect(untouchedBox(host)).toMatchObject({ x: 200, y: 250, width: 300, sizingMode: "fixed-width" });
+      // An untouched box would go with its editor (emptyTextBox.dom.test.tsx): the Undo entry is checked on a typed one.
       await type(host, "Note");
+      expect(onlyText(host)).toMatchObject({ x: 200, y: 250, width: 300, text: "Note" });
       await closeEditor(host);
       await host.historyStacks({ past: 1, future: 0 });
     } finally { await host.dispose(); }
@@ -134,10 +162,7 @@ describe.each(SESSION_PLATFORMS)("dragging out a text box with the Text tool (%s
     try {
       const at = { x: 140, y: 160 };
       await drag(host, at, []);
-      const box = onlyText(host);
-      const expected = defaultBoxAt(at);
-      expect(box).toMatchObject({ x: expected.x, y: expected.y, width: expected.width, height: expected.height, text: "Text" });
-      expect(box.style.textBoxSizingMode).toBe("auto");
+      expect(untouchedBox(host)).toEqual({ ...frameOf(defaultBoxAt(at)), text: "Text", sizingMode: "auto" });
       expect(editor(host)).not.toBeNull();
       expect(host.status()).toBe(INSERTED_STATUS);
       await type(host, "Note");
@@ -151,9 +176,7 @@ describe.each(SESSION_PLATFORMS)("dragging out a text box with the Text tool (%s
     try {
       const at = { x: 140, y: 160 };
       await drag(host, at, [{ x: 142, y: 161 }]);
-      const expected = defaultBoxAt(at);
-      expect(onlyText(host)).toMatchObject({ x: expected.x, y: expected.y, width: expected.width });
-      expect(onlyText(host).style.textBoxSizingMode).toBe("auto");
+      expect(untouchedBox(host)).toEqual({ ...frameOf(defaultBoxAt(at)), text: "Text", sizingMode: "auto" });
     } finally { await host.dispose(); }
   });
 
@@ -162,10 +185,11 @@ describe.each(SESSION_PLATFORMS)("dragging out a text box with the Text tool (%s
     try {
       await host.command("tool.text");
       await host.pointer(host.page(), "pointerdown", { x: 140, y: 160 }, MOUSE);
-      expect(texts(host)).toHaveLength(1);
+      expect(untouchedBox(host).text).toBe("Text");
       // Nothing typed and the press still held: Undo, pressed in a palette or the menu (the editor has the keys, so its
-      // own Undo key would step the text), takes back the placement, as it does after a click.
+      // own Undo key would step the text), takes the box away, as it does after a click; it was never an Undo step.
       await host.command(forceDocumentHistoryCommandId("edit.undo"));
+      expect(editor(host)).toBeNull();
       expect(texts(host)).toEqual([]);
       expect(host.canUndo()).toBe(false);
       await host.pointerToOwner("pointerup", { x: 140, y: 160 }, MOUSE);
@@ -182,7 +206,7 @@ describe.each(SESSION_PLATFORMS)("dragging out a text box with the Text tool (%s
       await host.command("tool.text");
       await host.pointer(host.page(), "pointerdown", from, MOUSE);
       await host.pointerToOwner("pointermove", { x: from.x + FOUR_INCHES, y: 150 }, MOUSE);
-      expect(onlyText(host).width).toBe(FOUR_INCHES);
+      expect(untouchedBox(host).width).toBe(FOUR_INCHES);
       await type(host, "Hello");
       expect(onlyText(host)).toMatchObject({ text: "Hello", width: FOUR_INCHES });
       // Later moves, the release and a cancel write nothing over the typing.
@@ -204,11 +228,10 @@ describe.each(SESSION_PLATFORMS)("dragging out a text box with the Text tool (%s
       await host.command("tool.text");
       await host.pointer(host.page(), "pointerdown", at, MOUSE);
       await host.pointerToOwner("pointermove", { x: at.x + FOUR_INCHES, y: at.y + 30 }, MOUSE);
-      expect(onlyText(host).width).toBe(FOUR_INCHES);
+      expect(untouchedBox(host).width).toBe(FOUR_INCHES);
       await host.pointerToOwner("pointercancel", { x: at.x + FOUR_INCHES, y: at.y + 30 }, MOUSE);
       await host.flushFrames();
-      const expected = defaultBoxAt(at);
-      expect(onlyText(host)).toMatchObject({ x: expected.x, y: expected.y, width: expected.width });
+      expect(untouchedBox(host)).toEqual({ ...frameOf(defaultBoxAt(at)), text: "Text", sizingMode: "auto" });
       await type(host, "Note");
       await closeEditor(host);
       await host.historyStacks({ past: 1, future: 0 });
@@ -314,13 +337,12 @@ async function pressAndDragOut(host: SessionHost, scene: DragOutScene) {
   await host.command("tool.text");
   host.separatePresses();
   await host.pointer(scene.target(host), "pointerdown", scene.press, MOUSE);
-  expect(texts(host)).toHaveLength(1);
-  expect(editor(host)).not.toBeNull();
+  expect(untouchedBox(host).text).toBe("Text");
   for (const point of scene.moves) {
     await host.pointerToOwner("pointermove", point, MOUSE);
     await host.flushFrames();
   }
-  expect(onlyText(host).style.textBoxSizingMode).toBe("fixed-width");
+  expect(untouchedBox(host).sizingMode).toBe("fixed-width");
 }
 
 /** A press and release on bare page far from everything, with the Text tool still active: it closes the box. */
@@ -431,9 +453,7 @@ describe.each(SESSION_PLATFORMS)("a dragged-out text box stays plain text when i
       await host.pointerToOwner("pointermove", shape.press, MOUSE);
       await host.pointerToOwner("pointerup", shape.press, MOUSE);
       await host.flushFrames();
-      const expected = defaultBoxAt(shape.press);
-      expect(onlyText(host)).toMatchObject({ x: expected.x, y: expected.y, width: expected.width });
-      expect(onlyText(host).style.textBoxSizingMode).toBe("auto");
+      expect(untouchedBox(host)).toEqual({ ...frameOf(defaultBoxAt(shape.press)), text: "Text", sizingMode: "auto" });
       await type(host, value);
       await host.command("tool.select");
       expectStayedText(host, value, outside);
@@ -447,9 +467,7 @@ describe.each(SESSION_PLATFORMS)("a dragged-out text box stays plain text when i
       await pressAndDragOut(host, shape);
       await host.pointerToOwner("pointercancel", shape.moves.at(-1)!, MOUSE);
       await host.flushFrames();
-      const expected = defaultBoxAt(shape.press);
-      expect(onlyText(host)).toMatchObject({ x: expected.x, y: expected.y, width: expected.width });
-      expect(editor(host)).not.toBeNull();
+      expect(untouchedBox(host)).toEqual({ ...frameOf(defaultBoxAt(shape.press)), text: "Text", sizingMode: "auto" });
       await type(host, value);
       await host.command("tool.select");
       expectStayedText(host, value, outside);
@@ -467,7 +485,7 @@ describe.each(SESSION_PLATFORMS)("a click-placed text box keeps main's conversio
       await host.pointer(scene.target(host), "pointerdown", scene.press, MOUSE);
       await host.pointerToOwner("pointerup", scene.press, MOUSE);
       await host.flushFrames();
-      expect(onlyText(host).style.textBoxSizingMode).toBe("auto");
+      expect(untouchedBox(host).sizingMode).toBe("auto");
       await type(host, "OH");
       await host.command("tool.select");
       expect(editor(host)).toBeNull();
@@ -486,22 +504,27 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
   const at = { x: 140, y: 160 };
   const far = { x: at.x + FOUR_INCHES, y: at.y + 30 };
 
+  /** The one box the page shows: an untouched one from its open editor's view, a typed one from the document. */
+  function shownBox(host: SessionHost) {
+    if (texts(host).length === 0) return openBox(host);
+    const box = onlyText(host);
+    return { ...frameOf(box), text: box.text };
+  }
+
   /** The box as the press placed it: today's default box, as after a click. */
   function expectPlacedBox(host: SessionHost) {
-    const expected = defaultBoxAt(at);
-    expect(onlyText(host)).toMatchObject({ x: expected.x, y: expected.y, width: expected.width, height: expected.height });
-    expect(onlyText(host).style.textBoxSizingMode).toBe("auto");
+    expect(shownBox(host)).toMatchObject({ ...frameOf(defaultBoxAt(at)), sizingMode: "auto" });
   }
 
   /** Later moves (button down) and the release change nothing more, and the placement is still one Undo entry. */
-  async function expectEnded(host: SessionHost, box: TextObject) {
+  async function expectEnded(host: SessionHost, box: ReturnType<typeof shownBox>) {
     await host.pointerToOwner("pointermove", { x: at.x + 60, y: at.y + 10 }, MOUSE);
     await host.pointerToOwner("pointermove", far, MOUSE);
     await host.flushFrames();
-    expect(onlyText(host)).toEqual(box);
+    expect(shownBox(host)).toEqual(box);
     await host.pointerToOwner("pointerup", far, MOUSE);
     await host.flushFrames();
-    expect(onlyText(host)).toEqual(box);
+    expect(shownBox(host)).toEqual(box);
     expect(host.captures.owner(MOUSE)).toBeUndefined();
     // An untouched box goes with its editor (emptyTextBox.dom.test.tsx): the placement is checked on a typed one.
     if (editor(host)) {
@@ -517,7 +540,7 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
     await host.pointer(host.page(), "pointerdown", at, MOUSE);
     await host.pointerToOwner("pointermove", far, MOUSE);
     await host.flushFrames();
-    expect(onlyText(host).width).toBe(FOUR_INCHES);
+    expect(untouchedBox(host).width).toBe(FOUR_INCHES);
   }
 
   it("a press whose pointer cannot be captured is a click: no later move drags the box", async () => {
@@ -531,8 +554,7 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
       host.separatePresses();
       await host.pointer(page, "pointerdown", at, MOUSE);
       expectPlacedBox(host);
-      const placed = onlyText(host);
-      await expectEnded(host, placed);
+      await expectEnded(host, untouchedBox(host));
     } finally {
       Reflect.deleteProperty(page, "setPointerCapture");
       await host.dispose();
@@ -547,7 +569,7 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
       await host.pointer(host.page(), "pointerdown", at, MOUSE);
       await host.loseCapture(MOUSE);
       expectPlacedBox(host);
-      await expectEnded(host, onlyText(host));
+      await expectEnded(host, untouchedBox(host));
     } finally { await host.dispose(); }
 
     const dragged = await mount();
@@ -556,7 +578,7 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
       await dragged.loseCapture(MOUSE);
       await dragged.flushFrames();
       expectPlacedBox(dragged);
-      await expectEnded(dragged, onlyText(dragged));
+      await expectEnded(dragged, untouchedBox(dragged));
     } finally { await dragged.dispose(); }
   });
 
@@ -568,7 +590,7 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
       await host.pointer(host.page(), "pointerdown", at, MOUSE);
       await act(async () => { window.dispatchEvent(new Event("blur")); });
       expectPlacedBox(host);
-      await expectEnded(host, onlyText(host));
+      await expectEnded(host, untouchedBox(host));
     } finally { await host.dispose(); }
 
     const dragged = await mount();
@@ -578,7 +600,7 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
       await dragged.flushFrames();
       expectPlacedBox(dragged);
       expect(dragged.captures.owner(MOUSE)).toBeUndefined();
-      await expectEnded(dragged, onlyText(dragged));
+      await expectEnded(dragged, untouchedBox(dragged));
     } finally { await dragged.dispose(); }
   });
 
@@ -613,7 +635,7 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
       expect(onlyText(host).text).toBe("Note");
       expect(host.captures.owner(MOUSE)).toBeUndefined();
       expectPlacedBox(host);
-      await expectEnded(host, onlyText(host));
+      await expectEnded(host, shownBox(host));
     } finally { await host.dispose(); }
   });
 
@@ -621,10 +643,10 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
     const host = await mount();
     try {
       await pressAndDrag(host);
-      const dragged = onlyText(host);
+      const dragged = untouchedBox(host);
       await host.pointerToOwner("pointermove", { x: at.x + 40, y: at.y + 5 }, MOUSE, { buttons: 0 });
       await host.flushFrames();
-      expect(onlyText(host)).toEqual(dragged);
+      expect(untouchedBox(host)).toEqual(dragged);
       expect(host.captures.owner(MOUSE)).toBeUndefined();
       await expectEnded(host, dragged);
       expect(onlyText(host)).toMatchObject({ x: at.x, y: at.y, width: FOUR_INCHES });
@@ -638,8 +660,7 @@ describe.each(SESSION_PLATFORMS)("a drag-out ends when its pointer is no longer 
     for (const method of methods) Object.defineProperty(page, method, { configurable: true, value: undefined });
     try {
       await drag(host, at, [{ x: at.x + 60, y: at.y + 10 }, far]);
-      expect(onlyText(host)).toMatchObject({ x: at.x, y: at.y, width: FOUR_INCHES });
-      expect(onlyText(host).style.textBoxSizingMode).toBe("fixed-width");
+      expect(untouchedBox(host)).toMatchObject({ x: at.x, y: at.y, width: FOUR_INCHES, sizingMode: "fixed-width" });
       await type(host, "Note");
       await closeEditor(host);
       await host.historyStacks({ past: 1, future: 0 });

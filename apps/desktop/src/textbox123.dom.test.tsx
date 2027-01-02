@@ -241,7 +241,8 @@ describe.each(["macos", "windows"] as const)("text box 1.2.3 (%s)", platform => 
     }
   }, TEXTBOX_TYPING_TEST_TIMEOUT);
 
-  /** Place a new box with a real Text-tool click on empty page, beside an opened box (H3). */
+  /** Place a new box with a real Text-tool click on empty page, beside an opened box (H3). Untouched, it is open in its
+   *  editor and not in the document yet (emptyTextBox.dom.test.tsx): the first typing puts it there. */
   const placeNewBox = async () => {
     // An opened box far below, so the page renders; the new box is placed on empty page with a click.
     await h.mount("x", { width: 36, mode: "auto", x: 100, y: 500 });
@@ -250,15 +251,18 @@ describe.each(["macos", "windows"] as const)("text box 1.2.3 (%s)", platform => 
     const textBoxes = () => window.__CHEMDRAFT_AGENT__!.snapshot().document.pages[0]!.objects
       .filter((candidate): candidate is TextObject => candidate.type === "text");
     const placedBox = () => textBoxes().find(candidate => candidate.id !== openedId);
+    const openId = () => h.container.querySelector(".text-object-editor")?.closest("[data-object-id]")?.getAttribute("data-object-id");
     // The first click away may only close the open editor; the next one places the new box.
-    for (let attempt = 0; attempt < 2 && !placedBox(); attempt += 1) {
+    for (let attempt = 0; attempt < 2 && (!openId() || openId() === openedId); attempt += 1) {
       await h.click(pageElement, { x: 300 * h.scale(), y: 150 * h.scale() }, { timeGap: 1000 });
       await h.settle(100);
     }
-    const placed = placedBox();
-    expect(placed, "the Text tool placed a new box").toBeDefined();
-    expect(placed!.style.textBoxSizingMode).toBe("auto");
-    return { placed: placed!, placedBox };
+    const placedId = openId();
+    expect(placedId, "the Text tool placed a new box").toBeTruthy();
+    expect(placedId).not.toBe(openedId);
+    expect(placedBox(), "untouched, the new box is not in the document").toBeUndefined();
+    expect(h.container.querySelector(`.text-object[data-object-id="${placedId}"]`)?.getAttribute("data-text-sizing-mode")).toBe("auto");
+    return { placedBox };
   };
 
   it("H3: a box placed with the Text tool wraps at the page's right margin once typed past it", async () => {

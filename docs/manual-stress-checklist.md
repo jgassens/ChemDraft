@@ -36,13 +36,19 @@ authored lines. Repeat at different zoom/display scales on Windows and both macO
 
 Empty text boxes: with the Text tool click a box and click elsewhere without typing (again with Escape, and with
 a drag-out): the box is gone, Undo has nothing new and the title shows no unsaved mark. Click into the
-placeholder, or select it, then leave: still gone. Type the word "Text" and leave: it stays. Empty an older
-box and click away: it goes in one Undo step that brings it back; Redo removes it. Pick a size from the Text
-toolbar with a new box still untouched: it stays open, and what you type takes the size. Group two boxes, empty one and
-click away: only that one goes, the other stays ungrouped where it was, and Undo brings back the box and the group. Change
-the page to landscape while a new box is untouched, then click away: the page change keeps its Undo step and no step shows
-the box; Redo that was there before the box is still there. With an input method, Escape that only dismisses the
-composition leaves the editor open. Repeat on Windows and both macOS builds.
+placeholder, or select it, then leave: still gone. Type or paste the word "Text" and leave: it stays. Type a letter,
+undo it in the box back to the placeholder and leave: gone. Type only spaces and leave: it stays. Type in a new box,
+delete everything and leave: gone, with no Undo step. Empty an older box and click away: it goes in one Undo step that
+brings it back; Redo removes it. An emptied reaction conditions text stays. Pick a size or a colour from the Text
+toolbar with a new box still untouched: it stays open, and what you type takes them. Save, export and Copy As with a
+new box untouched, or an older box emptied and still open: neither is in the file or on the clipboard. Group two
+boxes, empty one and click away: only that one goes, the other stays ungrouped where it was, and Undo brings back the
+box and the group. With a new box untouched, Undo from the menu only takes the box away. Redo comes back only if
+nothing else was recorded: Redo that was there before the box is still there after it goes, but change the page to
+landscape while the box is untouched and click away, and the page change keeps its Undo step, no step shows the box,
+and the earlier Redo is gone. Type Note, change the page to landscape, empty the box and click away: Undo brings Note
+back on the landscape page, then on the portrait page, then no box. With an input method, Escape that only dismisses
+the composition leaves the editor open. Repeat on Windows, Linux and both macOS builds.
 
 The standing hands-on checklist for interactive surfaces. It moved here from `AGENTS.md` §20 when that
 file was consolidated (2026-10-04); `AGENTS.md` §14 still requires it. Run every item on **macOS and
