@@ -25,10 +25,11 @@ print_dependencies() {
 }
 
 record_profile() {
+  local channel=${program#chemdraft} # The identifier ends in .nightly for chemdraft-nightly.
   diagnostic_timeout 30s find "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" -maxdepth 3 -ls || true
   diagnostic_timeout 30s dbus-send --session --print-reply --dest=org.freedesktop.DBus \
     /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
-    string:org.chemdraft.desktop.SingleInstance || true
+    "string:org.chemdraft.desktop${channel/-/.}.SingleInstance" || true
 }
 
 prepare_diagnostics() {
@@ -51,25 +52,25 @@ prepare_diagnostics() {
     echo '::warning::Could not extract a diagnostic copy of the AppImage'
     return
   fi
-  if [[ ! -x "$appdir/usr/bin/chemdraft" ]]; then
+  if [[ ! -x "$appdir/usr/bin/$program" ]]; then
     echo '::warning::Could not locate the AppImage executable for diagnostics'
     return
   fi
-  mv "$appdir/usr/bin/chemdraft" "$appdir/usr/bin/chemdraft.real"
-  cat > "$appdir/usr/bin/chemdraft" <<'DEBUG'
+  mv "$appdir/usr/bin/$program" "$appdir/usr/bin/$program.real"
+  cat > "$appdir/usr/bin/$program" <<'DEBUG'
 #!/bin/bash
 set -euo pipefail
 source "$CHEMDRAFT_SMOKE_DIAGNOSTICS"
 appimage_diagnostics "$@"
 DEBUG
-  chmod +x "$appdir/usr/bin/chemdraft"
+  chmod +x "$appdir/usr/bin/$program"
   apprun=(env "APPDIR=$appdir" "APPIMAGE=$bundle" "CHEMDRAFT_SMOKE_DIAGNOSTICS=$action_path/diagnostics.sh"
-    "CHEMDRAFT_SMOKE_WORK=$work" "$appdir/AppRun")
+    "CHEMDRAFT_SMOKE_WORK=$work" "CHEMDRAFT_SMOKE_PROGRAM=$program" "$appdir/AppRun")
   timeout --kill-after=5s 60s "${apprun[@]}" > "$logs/ldd.log" 2>&1 || true
 }
 
 appimage_diagnostics() {
-  local binary="$APPDIR/usr/bin/chemdraft.real" variable environment_script
+  local binary="$APPDIR/usr/bin/$CHEMDRAFT_SMOKE_PROGRAM.real" variable environment_script
   if [[ -z "${CHEMDRAFT_SMOKE_GDB_SCRIPT:-}" ]]; then
     local -a helpers
     mapfile -d '' -t helpers < <(diagnostic_timeout 30s find "$APPDIR" \

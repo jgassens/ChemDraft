@@ -141,6 +141,30 @@ test("non-release macOS builds need no source record or generated plist", () => 
   ]) assert.equal(macosReleasePlist(args, { stable }), undefined);
 });
 
+test("deferred app-only builds embed the same source commit as a stable DMG, with no unsigned stamp", (t) => {
+  const { rootDir, tauriDir, commit } = fixture(t);
+  for (const target of ["aarch64-apple-darwin", "x86_64-apple-darwin"]) {
+    const args = ["build", "--target", target, "--bundles", "app"];
+    const prepared = macosReleasePlist(args, { rootDir, target, stable: true, deferSigning: true });
+    const file = JSON.parse(prepared.args[prepared.args.indexOf("--config") + 1]).bundle.macOS.infoPlist;
+    try {
+      const plist = readFileSync(file, "utf8");
+      const base = readFileSync(join(tauriDir, target.startsWith("x86_64") ? "Info.intel.plist" : "Info.plist"), "utf8");
+      assert.equal(plist.replace(`  <key>ChemDraftSourceCommit</key>\n  <string>${commit}</string>\n`, ""), base);
+      assert.doesNotMatch(plist, /ChemDraftUnsignedBuild/);
+    } finally { prepared.cleanup(); }
+    assert.equal(existsSync(file), false);
+  }
+  // Without the flag an app-only build is unchanged; with it, nothing but app-only changes.
+  assert.equal(macosReleasePlist(["build", "--bundles", "app"], { rootDir, stable: true }), undefined);
+  for (const args of [["build", "--bundles", "nsis"], ["build", "--bundles", "app", "--debug"], ["build", "--no-bundle"], ["dev"]]) {
+    assert.equal(macosReleasePlist(args, { rootDir, stable: true, deferSigning: true }), undefined);
+  }
+  assert.equal(macosReleasePlist(["build", "--bundles", "app"], { rootDir, stable: false, deferSigning: true }), undefined);
+  writeFileSync(join(rootDir, "untracked"), "dirty");
+  assert.throws(() => macosReleasePlist(["build", "--bundles", "app"], { rootDir, stable: true, deferSigning: true }), /tree is dirty/);
+});
+
 test("unsigned stable DMGs merge a boolean unsigned stamp alongside the commit for both targets", (t) => {
   const { rootDir, tauriDir, commit } = fixture(t);
   for (const target of ["aarch64-apple-darwin", "x86_64-apple-darwin"]) {
@@ -176,4 +200,30 @@ test("Windows records before staging and carries the record through installer up
   assert.ok(finalRecord < workflow.indexOf("node tools/release/release-checksums.mjs --assets release-assets"));
   assert.match(workflow, /\$record\.sha256 = \(Get-FileHash -LiteralPath \$installer -Algorithm SHA256\)/);
   assert.match(workflow, /\$record\.size = \(Get-Item -LiteralPath \$installer\)\.Length/);
+});
+
+test("a DMG built elsewhere records the given commit and the version in its app", (t) => {
+  const { rootDir, commit } = fixture(t);
+  const built = "d".repeat(40);
+  assert.notEqual(built, commit);
+  for (const [filePrefix, version] of [[undefined, "1.2.4"], ["ChemDraft-Nightly", "1.2.4-nightly.20270102"]]) {
+    const artifact = join(rootDir, "assets", `${filePrefix ?? "ChemDraft"}_${version}_aarch64.dmg`);
+    writeFileSync(artifact, "fixture");
+    const run = recordRunner({ embeddedCommit: built, appVersion: version });
+    recordBuild({ artifact, target: "aarch64-apple-darwin", rootDir, commit: built, filePrefix }, { run });
+    assert.deepEqual(JSON.parse(readFileSync(`${artifact}.build.json`, "utf8")),
+      { commit: built, version, target: "aarch64-apple-darwin", clean: true, ...artifactDigest(artifact) });
+  }
+  const artifact = join(rootDir, "assets", "ChemDraft_1.2.5_aarch64.dmg");
+  writeFileSync(artifact, "fixture");
+  const record = (options, runner = { embeddedCommit: built, appVersion: "1.2.5" }) =>
+    recordBuild({ artifact, target: "aarch64-apple-darwin", rootDir, commit: built, ...options }, { run: recordRunner(runner) });
+  assert.throws(() => record({}, { embeddedCommit: commit, appVersion: "1.2.5" }), /ChemDraftSourceCommit: expected/);
+  assert.throws(() => record({}, { embeddedCommit: built, appVersion: "1.2.4" }), /Expected release artifact ChemDraft_1\.2\.4_aarch64\.dmg/);
+  assert.throws(() => record({}, { embeddedCommit: built }), /CFBundleShortVersionString/);
+  assert.throws(() => record({ commit: "abc" }), /--commit: expected a full 40-character/);
+  assert.throws(() => record({ artifact: join(rootDir, "assets", deb), target: "x86_64-unknown-linux-gnu" }), /--commit is for a \.dmg/);
+  assert.equal(existsSync(`${artifact}.build.json`), false);
+  writeFileSync(join(rootDir, "untracked"), "dirty");
+  assert.throws(() => record({}), /tree is dirty/);
 });

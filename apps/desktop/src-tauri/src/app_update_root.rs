@@ -43,7 +43,7 @@ pub const INSTALL_UPDATE_FLAG: &str = "--chemdraft-install-update";
 
 /// The binary the `.deb` installs (Tauri's deb bundler puts the main binary, Cargo package
 /// `chemdraft`, at `/usr/bin/<name>`), and the path the polkit action names.
-pub const PACKAGED_BINARY: &str = "/usr/bin/chemdraft";
+pub const PACKAGED_BINARY: &str = env!("CHEMDRAFT_PACKAGED_BINARY");
 
 /// This build's effective product name, the CLI's `--config` overlays included, as build.rs read
 /// it; empty when it could not.
@@ -67,7 +67,11 @@ pub fn expected_deb_package_name() -> Option<&'static str> {
 }
 
 /// The polkit action for the password prompt (apps/desktop/src-tauri/linux/org.chemdraft.update.policy).
-pub const POLKIT_ACTION_ID: &str = "org.chemdraft.update";
+pub const POLKIT_ACTION_ID: &str = env!("CHEMDRAFT_POLKIT_ACTION_ID");
+
+/// Whether this build was compiled as ChemDraft Nightly.
+pub(crate) const NIGHTLY_BUILD: bool =
+    matches!(POLKIT_ACTION_ID.as_bytes(), b"org.chemdraft.nightly.update");
 
 /// System tools, always by absolute path.
 pub const PKEXEC: &str = "/usr/bin/pkexec";
@@ -93,7 +97,7 @@ const MAX_SIGNATURE_CHARS: usize = 4096;
 /// The updater's minisign public key (base64 of the key file, as Tauri's config holds it). Kept
 /// equal to `plugins.updater.pubkey` in tauri.linux.conf.json and tauri.windows.conf.json by
 /// `the_compiled_in_key_is_the_updater_key`.
-pub const UPDATER_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU5MkUwNjVEQTNDRjA3NzcKUldSM0I4K2pYUVl1V1g1MjJGa1NNTmZMUWFrTDRaMkM3STZyREZvN1ZCbWR2ZkQ4VGVPbEZCN1QK";
+pub const UPDATER_PUBLIC_KEY: &str = env!("CHEMDRAFT_UPDATER_PUBLIC_KEY");
 
 /// Why the administrator side refused or failed. Each has its own exit code, none of which is
 /// pkexec's own (126 dismissed, 127 not authorized) or 0.
@@ -767,6 +771,9 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build_identity::{
+        packaged_binary, polkit_action_id, updater_key_bytes, STABLE_UPDATER_PUBLIC_KEY,
+    };
 
     use base64::Engine;
 
@@ -798,35 +805,65 @@ mod tests {
                     .unwrap();
             assert_eq!(
                 config["plugins"]["updater"]["pubkey"].as_str(),
-                Some(UPDATER_PUBLIC_KEY),
+                Some(STABLE_UPDATER_PUBLIC_KEY),
                 "{file}"
             );
+        }
+        if NIGHTLY_BUILD {
+            // Empty in a keyless nightly; otherwise a key of its own.
+            assert!(
+                UPDATER_PUBLIC_KEY.is_empty()
+                    || updater_key_bytes(UPDATER_PUBLIC_KEY)
+                        != updater_key_bytes(STABLE_UPDATER_PUBLIC_KEY)
+            );
+        } else {
+            assert_eq!(UPDATER_PUBLIC_KEY, STABLE_UPDATER_PUBLIC_KEY);
         }
     }
 
     #[test]
     fn the_polkit_action_names_the_packaged_binary_and_the_flag() {
         let config_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (identifier, binary_name, source) in [
+            (
+                "org.chemdraft.desktop",
+                None,
+                "linux/org.chemdraft.update.policy",
+            ),
+            (
+                "org.chemdraft.desktop.nightly",
+                Some("chemdraft-nightly"),
+                "linux/org.chemdraft.nightly.update.policy",
+            ),
+        ] {
+            let binary = packaged_binary(identifier, binary_name).unwrap();
+            let action = polkit_action_id(identifier);
+            if NIGHTLY_BUILD == binary_name.is_some() {
+                assert_eq!((PACKAGED_BINARY, POLKIT_ACTION_ID), (&*binary, action));
+            }
+            let policy = std::fs::read_to_string(config_dir.join(source)).unwrap();
+            for expected in [
+                format!("<action id=\"{action}\">"),
+                format!(
+                    "<annotate key=\"org.freedesktop.policykit.exec.path\">{binary}</annotate>"
+                ),
+                format!(
+                    "<annotate key=\"org.freedesktop.policykit.exec.argv1\">{INSTALL_UPDATE_FLAG}</annotate>"
+                ),
+            ] {
+                assert!(policy.contains(&expected), "{expected}");
+            }
+        }
+        // The stable .deb installs the stable policy.
         let linux: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(config_dir.join("tauri.linux.conf.json")).unwrap(),
         )
         .unwrap();
-        let source = linux["bundle"]["linux"]["deb"]["files"]
-            ["/usr/share/polkit-1/actions/org.chemdraft.update.policy"]
-            .as_str()
-            .expect("the .deb installs the polkit action");
-        let policy = std::fs::read_to_string(config_dir.join(source)).unwrap();
-        for expected in [
-            format!("<action id=\"{POLKIT_ACTION_ID}\">"),
-            format!(
-                "<annotate key=\"org.freedesktop.policykit.exec.path\">{PACKAGED_BINARY}</annotate>"
-            ),
-            format!(
-                "<annotate key=\"org.freedesktop.policykit.exec.argv1\">{INSTALL_UPDATE_FLAG}</annotate>"
-            ),
-        ] {
-            assert!(policy.contains(&expected), "{expected}");
-        }
+        assert_eq!(
+            linux["bundle"]["linux"]["deb"]["files"]
+                ["/usr/share/polkit-1/actions/org.chemdraft.update.policy"],
+            "linux/org.chemdraft.update.policy"
+        );
     }
 
     #[test]
@@ -916,11 +953,16 @@ mod tests {
 
     const STABLE: &str = "chem-draft";
     const DEV: &str = "chem-draft-dev";
+    const NIGHTLY: &str = "chem-draft-nightly";
 
     #[test]
     fn the_package_name_is_the_kebab_case_of_the_product_name() {
         assert_eq!(deb_package_name("ChemDraft").as_deref(), Some(STABLE));
         assert_eq!(deb_package_name("ChemDraft (dev)").as_deref(), Some(DEV));
+        assert_eq!(
+            deb_package_name("ChemDraft Nightly").as_deref(),
+            Some(NIGHTLY)
+        );
         // Nothing to name a package after: fails closed.
         for product in ["", "   ", "()", "Ü"] {
             assert_eq!(deb_package_name(product), None, "{product:?}");
@@ -955,7 +997,7 @@ mod tests {
             deb_package_name(BUILD_PRODUCT_NAME)
         );
         assert!(
-            matches!(expected_deb_package_name(), Some(STABLE | DEV)),
+            matches!(expected_deb_package_name(), Some(STABLE | DEV | NIGHTLY)),
             "{BUILD_PRODUCT_NAME:?}"
         );
     }
@@ -971,7 +1013,7 @@ mod tests {
             Some(STABLE)
         )
         .is_ok());
-        for expected in [Some(DEV), None] {
+        for expected in [Some(DEV), Some(NIGHTLY), None] {
             assert_eq!(
                 verify_package(
                     &bytes(GOOD_DEB),
@@ -997,11 +1039,24 @@ mod tests {
         assert_eq!(package_is_expected(&dev_control, Some(DEV)), Ok(()));
         let stable_control = read_deb_control(&bytes(GOOD_DEB)).unwrap();
         assert_eq!(package_is_expected(&stable_control, Some(STABLE)), Ok(()));
+        let nightly_control = read_deb_control(&deb(
+            "control.tar.gz",
+            &gzip(&tar(&[(
+                "./control",
+                control_file(NIGHTLY, "1.2.7-nightly.20270102").as_bytes(),
+            )])),
+        ))
+        .unwrap();
+        assert_eq!(package_is_expected(&nightly_control, Some(NIGHTLY)), Ok(()));
         for (control, expected) in [
             (&dev_control, Some(STABLE)),
             (&dev_control, None),
             (&stable_control, Some(DEV)),
+            (&stable_control, Some(NIGHTLY)),
             (&stable_control, None),
+            (&nightly_control, Some(STABLE)),
+            (&nightly_control, Some(DEV)),
+            (&nightly_control, None),
         ] {
             assert_eq!(
                 package_is_expected(control, expected),
@@ -1034,7 +1089,7 @@ mod tests {
             verify_package(
                 &bytes(GOOD_DEB),
                 GOOD_DEB_SIGNATURE,
-                UPDATER_PUBLIC_KEY,
+                STABLE_UPDATER_PUBLIC_KEY,
                 Some(STABLE)
             ),
             Err(RootRefusal::BadSignature)
@@ -1222,7 +1277,7 @@ mod tests {
             arguments,
             args(&[
                 "--disable-internal-agent",
-                "/usr/bin/chemdraft",
+                PACKAGED_BINARY,
                 "--chemdraft-install-update",
                 "/tmp/chemdraft-update-0011/chemdraft-update.deb",
                 GOOD_DEB_SIGNATURE,

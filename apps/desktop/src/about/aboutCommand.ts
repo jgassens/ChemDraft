@@ -1,3 +1,4 @@
+import { buildChannelForIdentifier } from "../appUpdates";
 import type { DialogCoordinator } from "../dialogs/DialogCoordinator";
 
 export const aboutCommand = {
@@ -12,6 +13,7 @@ export async function openAbout(coordinator: Pick<DialogCoordinator, "openAbout"
     return;
   }
   if (!coordinator) throw new Error("The native dialog host is starting. Try again in a moment.");
-  const { getVersion } = await import("@tauri-apps/api/app");
-  await coordinator.openAbout(await getVersion(), buildStamp);
+  const { getIdentifier, getVersion } = await import("@tauri-apps/api/app");
+  const nightly = buildChannelForIdentifier(await getIdentifier().catch(() => undefined)) === "nightly";
+  await coordinator.openAbout(await getVersion(), buildStamp, ...(nightly ? ["nightly" as const] : []));
 }

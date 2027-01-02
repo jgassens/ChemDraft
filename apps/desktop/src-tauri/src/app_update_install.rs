@@ -60,11 +60,11 @@
 //! then saves the document session and restarts ChemDraft through `relaunch_app`. See
 //! docs/releasing/linux.md.
 //!
-//! ## Both: stable builds only, and signatures bound to their version
+//! ## Both: release channels only, and signatures bound to their version
 //!
-//! Only the released app (identifier [`STABLE_APP_IDENTIFIER`]) updates itself. The webview never
-//! starts a check on any other build, and the wrapper refuses every updater command natively there
-//! too ([`route`]), so a branch build cannot check, download or install whatever the webview asks.
+//! Stable and nightly update from their own feeds and keys. The webview never starts a check on a
+//! development build, and the wrapper refuses every updater command natively there too ([`route`]),
+//! so a branch build cannot check, download or install whatever the webview asks.
 //!
 //! `plugins.updater.requireSignedVersion` is on (tauri.windows.conf.json, tauri.linux.conf.json):
 //! the plugin's download accepts a package only when its signature's trusted comment carries
@@ -92,14 +92,7 @@ pub(crate) const WINDOWS_OVERRIDDEN_COMMANDS: &[&str] = &["check"];
 pub(crate) const LINUX_OVERRIDDEN_COMMANDS: &[&str] =
     &["check", "download", "install", "download_and_install"];
 
-/// The released app's bundle identifier; a branch build ("ChemDraft (dev)") and `pnpm dev` have
-/// another. Must match `STABLE_APP_IDENTIFIER` in apps/desktop/src/appUpdates.ts.
-pub(crate) const STABLE_APP_IDENTIFIER: &str = "org.chemdraft.desktop";
-
-/// Whether a build with this identifier is the released app, the only build that updates itself.
-pub(crate) fn is_stable_build(identifier: &str) -> bool {
-    identifier == STABLE_APP_IDENTIFIER
-}
+pub(crate) use crate::build_channel::BuildChannel;
 
 /// Who answers an IPC command addressed to the wrapped plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,16 +102,15 @@ pub(crate) enum Route {
     Override,
     /// The wrapped plugin's `extend_api`, with the invoke unchanged.
     Plugin,
-    /// Refused with `DEVELOPMENT_UPDATES_MESSAGE`: this build is not the released app.
+    /// Refused with the channel's updates-disabled message.
     Refuse,
 }
 
-/// The routing decision [`CommandOverride::extend_api`] acts on: on a build that is not the
-/// released app every command is refused; otherwise only an exact overridden command name goes to
-/// the override.
+/// The routing decision [`CommandOverride::extend_api`] acts on: with updates disabled every
+/// command is refused; otherwise only an exact overridden command name goes to the override.
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
-pub(crate) fn route(command: &str, overridden: &[&str], stable: bool) -> Route {
-    if !stable {
+pub(crate) fn route(command: &str, overridden: &[&str], updates: bool) -> Route {
+    if !updates {
         Route::Refuse
     } else if overridden.contains(&command) {
         Route::Override
@@ -142,9 +134,10 @@ pub(crate) struct CommandOverride<P, H> {
     inner: P,
     commands: &'static [&'static str],
     handler: H,
-    /// Set from the app's identifier when the plugin is initialized, before any command can
-    /// arrive; until then every command is refused.
-    stable: bool,
+    /// Set from the app's identifier and updater configuration before any command can arrive;
+    /// until then every command is refused.
+    updates: bool,
+    nightly: bool,
 }
 
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
@@ -161,13 +154,30 @@ impl<P, H> CommandOverride<P, H> {
             inner,
             commands,
             handler,
-            stable: false,
+            updates: false,
+            nightly: false,
         }
     }
 
-    /// Records whether this build is the released app (see [`route`]).
     pub(crate) fn set_identifier(&mut self, identifier: &str) {
-        self.stable = is_stable_build(identifier);
+        let channel = BuildChannel::from_identifier(identifier);
+        self.updates = channel.may_update();
+        self.nightly = channel == BuildChannel::Nightly;
+    }
+
+    fn set_feed_available(&mut self, config: &serde_json::Value) {
+        let available = config
+            .get("endpoints")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|endpoints| {
+                endpoints
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .any(|url| !url.trim().is_empty())
+            });
+        if self.nightly && !available {
+            self.updates = false;
+        }
     }
 }
 
@@ -187,6 +197,7 @@ where
         config: serde_json::Value,
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.set_identifier(&app.config().identifier);
+        self.set_feed_available(&config);
         self.inner.initialize(app, config)
     }
 
@@ -217,9 +228,13 @@ where
     }
 
     fn extend_api(&mut self, invoke: Invoke<R>) -> bool {
-        match route(invoke.message.command(), self.commands, self.stable) {
+        match route(invoke.message.command(), self.commands, self.updates) {
             Route::Refuse => {
-                invoke.resolver.reject(crate::DEVELOPMENT_UPDATES_MESSAGE);
+                invoke.resolver.reject(if self.nightly {
+                    crate::NIGHTLY_UPDATES_DISABLED_MESSAGE
+                } else {
+                    crate::DEVELOPMENT_UPDATES_MESSAGE
+                });
                 true
             }
             Route::Override => (self.handler)(invoke),
@@ -359,10 +374,26 @@ async fn check_update<R: Runtime>(
 
 /// Where every Linux update message that cannot install sends the user.
 pub(crate) const RELEASES_PAGE_URL: &str = "https://github.com/jgassens/ChemDraft/releases";
+/// Where every such message sends a nightly's user.
+pub(crate) const NIGHTLY_RELEASE_URL: &str =
+    "https://github.com/jgassens/ChemDraft/releases/tag/nightly";
+
+/// The name a failure message uses.
+fn product_name(nightly: bool) -> &'static str {
+    if nightly {
+        "ChemDraft Nightly"
+    } else {
+        "ChemDraft"
+    }
+}
 
 /// A run that cannot update itself. Must match `LINUX_UNSUPPORTED_UPDATE_MESSAGE` in
 /// apps/desktop/src/appUpdates.ts.
 pub(crate) const UNSUPPORTED_RUN_MESSAGE: &str = "This copy of ChemDraft can't update itself. Get new versions from the releases page: https://github.com/jgassens/ChemDraft/releases";
+
+/// [`UNSUPPORTED_RUN_MESSAGE`] for a nightly. Must match `LINUX_NIGHTLY_UNSUPPORTED_UPDATE_MESSAGE`
+/// in apps/desktop/src/appUpdates.ts.
+pub(crate) const NIGHTLY_UNSUPPORTED_RUN_MESSAGE: &str = "This copy of ChemDraft Nightly can't update itself. Get new versions from the releases page: https://github.com/jgassens/ChemDraft/releases/tag/nightly";
 
 /// The cancelled password prompt. Must match `UPDATE_CANCELED_MESSAGE` in
 /// apps/desktop/src/appUpdates.ts, which shows it as information, not as an error.
@@ -374,7 +405,7 @@ pub(crate) const UPDATE_CANCELED_MESSAGE: &str = "Update canceled.";
 pub(crate) const SIGNED_VERSION_MESSAGE: &str =
     "This update's signature doesn't match its version. Nothing was installed.";
 
-use crate::app_update_root::{RootRefusal, DPKG_QUERY, PACKAGED_BINARY};
+use crate::app_update_root::{RootRefusal, DPKG_QUERY, NIGHTLY_BUILD, PACKAGED_BINARY};
 
 /// Which package the running Linux app is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -544,13 +575,29 @@ pub(crate) enum UpdateFailure {
 /// The message the user reads for `failure`. `version` is the update's version, once known.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn failure_message(failure: &UpdateFailure, version: Option<&str>) -> String {
+    failure_message_for(NIGHTLY_BUILD, failure, version)
+}
+
+/// [`failure_message`] for either channel, so one test host checks both.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn failure_message_for(nightly: bool, failure: &UpdateFailure, version: Option<&str>) -> String {
+    let product = product_name(nightly);
     let named = version.map_or_else(
         || "the update".to_owned(),
-        |version| format!("ChemDraft {version}"),
+        |version| format!("{product} {version}"),
     );
-    let release = release_page_url(version);
+    let release = if nightly {
+        NIGHTLY_RELEASE_URL.to_owned()
+    } else {
+        release_page_url(version)
+    };
     match failure {
-        UpdateFailure::UnsupportedRun => UNSUPPORTED_RUN_MESSAGE.to_owned(),
+        UpdateFailure::UnsupportedRun => if nightly {
+            NIGHTLY_UNSUPPORTED_RUN_MESSAGE
+        } else {
+            UNSUPPORTED_RUN_MESSAGE
+        }
+        .to_owned(),
         UpdateFailure::FeedUnreachable(reason) => format!("Couldn't check for updates: {reason}."),
         UpdateFailure::FeedNotFound => {
             "Couldn't check for updates: the update feed wasn't found on the server.".to_owned()
@@ -568,13 +615,13 @@ pub(crate) fn failure_message(failure: &UpdateFailure, version: Option<&str>) ->
         }
         UpdateFailure::SignatureRejected => format!(
             "{named} wasn't installed: the download failed its signature check, so it may be \
-             damaged or not from ChemDraft. Nothing was installed."
+             damaged or not from {product}. Nothing was installed."
         ),
         UpdateFailure::SignedVersionRejected => SIGNED_VERSION_MESSAGE.to_owned(),
         UpdateFailure::Canceled => UPDATE_CANCELED_MESSAGE.to_owned(),
-        UpdateFailure::Refused(refusal) => refusal_message(*refusal, version),
+        UpdateFailure::Refused(refusal) => refusal_message(nightly, *refusal, version),
         UpdateFailure::NoAdminPrompt => format!(
-            "ChemDraft couldn't ask for the administrator password on this desktop, so {named} \
+            "{product} couldn't ask for the administrator password on this desktop, so {named} \
              wasn't installed. Install the .deb by hand from the releases page: {release}"
         ),
         UpdateFailure::PackageInstallFailed(code) => {
@@ -591,7 +638,7 @@ pub(crate) fn failure_message(failure: &UpdateFailure, version: Option<&str>) ->
             format!("{named} wasn't installed: the download isn't a Debian package.")
         }
         UpdateFailure::FolderNotWritable(path) => format!(
-            "ChemDraft couldn't replace {}: the folder isn't writable. Download {} from the \
+            "{product} couldn't replace {}: the folder isn't writable. Download {} from the \
              releases page: {release}",
             path.display(),
             version.unwrap_or("the update"),
@@ -602,47 +649,55 @@ pub(crate) fn failure_message(failure: &UpdateFailure, version: Option<&str>) ->
 
 /// The message for a refusal of ChemDraft's administrator side. ([`pkexec_outcome`] already turns
 /// a bad signature and dpkg's own failures into their ordinary failures; they read the same here.)
-fn refusal_message(refusal: RootRefusal, version: Option<&str>) -> String {
+fn refusal_message(nightly: bool, refusal: RootRefusal, version: Option<&str>) -> String {
+    let product = product_name(nightly);
     let named = version.map_or_else(
         || "the update".to_owned(),
-        |version| format!("ChemDraft {version}"),
+        |version| format!("{product} {version}"),
     );
-    let release = release_page_url(version);
+    let release = if nightly {
+        NIGHTLY_RELEASE_URL.to_owned()
+    } else {
+        release_page_url(version)
+    };
     match refusal {
-        RootRefusal::BadSignature => failure_message(&UpdateFailure::SignatureRejected, version),
+        RootRefusal::BadSignature => {
+            failure_message_for(nightly, &UpdateFailure::SignatureRejected, version)
+        }
         RootRefusal::NotChemDraftPackage => format!(
-            "{named} wasn't installed: the download isn't ChemDraft's Debian package. Nothing was \
+            "{named} wasn't installed: the download isn't {product}'s Debian package. Nothing was \
              installed."
         ),
         RootRefusal::NotNewer => format!(
-            "{named} wasn't installed: it isn't newer than the ChemDraft already installed. \
+            "{named} wasn't installed: it isn't newer than the {product} already installed. \
              Nothing was installed."
         ),
         RootRefusal::InstalledVersionUnknown => format!(
-            "{named} wasn't installed: dpkg couldn't say which version of ChemDraft is installed. \
+            "{named} wasn't installed: dpkg couldn't say which version of {product} is installed. \
              Install the .deb by hand from the releases page: {release}"
         ),
         RootRefusal::Usage => format!(
-            "{named} couldn't be installed: ChemDraft's installer was started with the wrong \
+            "{named} couldn't be installed: {product}'s installer was started with the wrong \
              arguments. Nothing was installed."
         ),
         RootRefusal::NotAuthorized => format!(
-            "{named} couldn't be installed: ChemDraft's installer runs only as administrator, \
+            "{named} couldn't be installed: {product}'s installer runs only as administrator, \
              through pkexec. Nothing was installed."
         ),
         RootRefusal::Unreadable => format!(
-            "{named} couldn't be installed: ChemDraft's installer couldn't read the downloaded \
+            "{named} couldn't be installed: {product}'s installer couldn't read the downloaded \
              package. Nothing was installed."
         ),
         RootRefusal::StagingFailed => format!(
-            "{named} couldn't be installed: ChemDraft's installer couldn't copy the package to \
+            "{named} couldn't be installed: {product}'s installer couldn't copy the package to \
              /var/cache. Nothing was installed."
         ),
         RootRefusal::DpkgStopped => {
-            failure_message(&UpdateFailure::PackageInstallFailed(None), version)
+            failure_message_for(nightly, &UpdateFailure::PackageInstallFailed(None), version)
         }
         RootRefusal::DpkgFailed(code) => {
-            failure_message(&UpdateFailure::PackageInstallFailed(Some(code)), version)
+            let failure = UpdateFailure::PackageInstallFailed(Some(code));
+            failure_message_for(nightly, &failure, version)
         }
     }
 }
@@ -1027,8 +1082,9 @@ mod linux {
         let key = linux_feed_key(std::env::consts::ARCH, package).ok_or_else(|| {
             failure_message(
                 &UpdateFailure::CheckFailed(format!(
-                    "this processor ({}) has no ChemDraft updates",
-                    std::env::consts::ARCH
+                    "this processor ({}) has no {} updates",
+                    std::env::consts::ARCH,
+                    super::product_name(crate::app_update_root::NIGHTLY_BUILD)
                 )),
                 None,
             )
@@ -1237,6 +1293,7 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build_channel::{NIGHTLY_APP_IDENTIFIER, STABLE_APP_IDENTIFIER};
 
     use std::sync::{Arc, Mutex};
 
@@ -1328,35 +1385,27 @@ mod tests {
     }
 
     #[test]
-    fn only_the_release_identifier_is_a_stable_build() {
-        assert!(is_stable_build("org.chemdraft.desktop"));
-        for identifier in [
-            "org.chemdraft.desktop.dev",
-            "org.chemdraft.desktop ",
-            "Org.chemdraft.desktop",
-            "org.chemdraft",
-            "",
-        ] {
-            assert!(!is_stable_build(identifier), "{identifier:?}");
-        }
-        // The webview's gate reads the same identifier.
-        let typescript = include_str!("../../src/appUpdates.ts");
-        assert!(typescript.contains(&format!(
-            "export const STABLE_APP_IDENTIFIER = \"{STABLE_APP_IDENTIFIER}\";"
-        )));
+    fn release_channels_may_update_and_development_may_not() {
+        assert!(BuildChannel::from_identifier(STABLE_APP_IDENTIFIER).may_update());
+        assert!(BuildChannel::from_identifier(NIGHTLY_APP_IDENTIFIER).may_update());
+        assert!(!BuildChannel::from_identifier("org.chemdraft.desktop.dev").may_update());
     }
 
     #[test]
-    fn the_wrapper_refuses_everything_until_it_knows_this_is_the_released_app() {
+    fn the_wrapper_refuses_everything_until_it_knows_the_release_channel() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut wrapper = wrapped(&calls);
-        assert!(!wrapper.stable, "refused before initialize");
+        assert!(!wrapper.updates, "refused before initialize");
         wrapper.set_identifier("org.chemdraft.desktop.dev");
-        assert!(!wrapper.stable);
+        assert!(!wrapper.updates);
         wrapper.set_identifier("org.chemdraft.desktop");
-        assert!(wrapper.stable);
+        assert!(wrapper.updates);
+        wrapper.set_identifier("org.chemdraft.desktop.nightly");
+        assert!(wrapper.updates);
+        wrapper.set_feed_available(&serde_json::json!({}));
+        assert!(!wrapper.updates);
         wrapper.set_identifier("org.chemdraft.desktop.dev");
-        assert!(!wrapper.stable);
+        assert!(!wrapper.updates);
     }
 
     /// A stand-in for the wrapped plugin that records which of its hooks were called and returns
@@ -1709,6 +1758,31 @@ mod tests {
         ] {
             assert_eq!(updater_arch(arch), name, "{arch}");
         }
+    }
+
+    #[test]
+    fn a_nightlys_failures_use_its_name_and_release() {
+        assert_eq!(
+            failure_message_for(true, &UpdateFailure::NoAdminPrompt, Some("1.2.7")),
+            "ChemDraft Nightly couldn't ask for the administrator password on this desktop, so \
+             ChemDraft Nightly 1.2.7 wasn't installed. Install the .deb by hand from the releases \
+             page: https://github.com/jgassens/ChemDraft/releases/tag/nightly"
+        );
+        assert_eq!(
+            failure_message_for(
+                true,
+                &UpdateFailure::Refused(RootRefusal::NotChemDraftPackage),
+                Some("1.2.7")
+            ),
+            "ChemDraft Nightly 1.2.7 wasn't installed: the download isn't ChemDraft Nightly's \
+             Debian package. Nothing was installed."
+        );
+        assert_eq!(
+            failure_message_for(true, &UpdateFailure::UnsupportedRun, None),
+            NIGHTLY_UNSUPPORTED_RUN_MESSAGE
+        );
+        assert!(NIGHTLY_UNSUPPORTED_RUN_MESSAGE.ends_with(NIGHTLY_RELEASE_URL));
+        assert!(include_str!("../../src/appUpdates.ts").contains(NIGHTLY_UNSUPPORTED_RUN_MESSAGE));
     }
 
     #[test]

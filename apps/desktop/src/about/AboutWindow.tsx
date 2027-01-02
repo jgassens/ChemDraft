@@ -15,7 +15,7 @@ declare const __ABOUT_PROVENANCE__: AboutProvenance;
 const contributors: AboutContributor[] = contributorData;
 const testers: AboutTesters = testerData;
 const repository = "https://github.com/jgassens/ChemDraft";
-const sections = ["ChemDraft", "Contributors", "Open-source components and provenance"] as const;
+const sectionTitles = ["Contributors", "Open-source components and provenance"] as const;
 
 function ExternalLink({ href, className, children }: { href: string; className?: string; children: ReactNode }) {
   return <a href={href} className={className} target="_blank" rel="noopener noreferrer">{children}</a>;
@@ -29,12 +29,17 @@ interface AboutWindowProps {
   platform?: AboutPlatform;
   /** The browser build shows the plain version whatever the user agent. */
   web?: boolean;
+  /** From the owner's validated snapshot. */
+  channel?: "nightly";
   onReady?: () => void;
   onCopy: () => Promise<void>;
   onClose?: () => void;
 }
 
-export function AboutWindow({ version, buildStamp, error, platform, web, onReady, onCopy, onClose }: AboutWindowProps) {
+export function AboutWindow({ version, buildStamp, error, platform, web, channel, onReady, onCopy, onClose }: AboutWindowProps) {
+  const nightlyBuild = channel === "nightly";
+  const productName = nightlyBuild ? "ChemDraft Nightly" : "ChemDraft";
+  const sections = [productName, ...sectionTitles];
   const [copyMessage, setCopyMessage] = useState("");
   const [copying, setCopying] = useState(false);
   const [license, setLicense] = useState<{ path: string; heading: string }>();
@@ -58,14 +63,14 @@ export function AboutWindow({ version, buildStamp, error, platform, web, onReady
     }
   }
 
-  return <main className="about-window" aria-label="About ChemDraft" onKeyDown={event => {
+  return <main className="about-window" aria-label={`About ${productName}`} onKeyDown={event => {
     if (event.key === "Escape") {
       if (license) setLicense(undefined);
       else onClose?.();
     }
   }}>
     {license ? <section className="about-license">
-      <button autoFocus type="button" onClick={() => setLicense(undefined)}>Back to About ChemDraft</button>
+      <button autoFocus type="button" onClick={() => setLicense(undefined)}>Back to About {productName}</button>
       <h1>{license.heading}</h1>
       <pre tabIndex={0}>{licenseTexts[license.path]}</pre>
     </section> : <>
@@ -74,12 +79,13 @@ export function AboutWindow({ version, buildStamp, error, platform, web, onReady
       </nav>
       <div className="about-sections">
         <section aria-labelledby="about-section-0">
-          <h1 id="about-section-0" tabIndex={-1}>ChemDraft</h1>
+          <h1 id="about-section-0" tabIndex={-1}>{productName}</h1>
           {WEB_DEMO ? <p className="about-version">{buildStamp}</p>
             : <p className="about-version">Version {web ? version : versionLabel(version)} <span>Build {buildStamp}</span></p>}
           <p><button type="button" disabled={copying} onClick={() => void copyVersion()}>Copy Version</button>{" "}
             <span role="status">{copyMessage}</span>
           </p>
+          {nightlyBuild && <p>This is a nightly build, made automatically from the day's changes.</p>}
           <p>Free and open source under the Apache License 2.0.</p>
           <p className="about-links">
             <ExternalLink href="https://chemdraft.ai">ChemDraft website</ExternalLink>

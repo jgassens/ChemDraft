@@ -1100,6 +1100,7 @@ import { availableTourPluginCommands, SHOW_TOUR_COMMAND, TOUR_NAME_COMMAND, TOUR
 import type { TourMode } from "./tour/tourState";
 import { buildTourSample } from "./tour/tourSample";
 import { useGuidedTour } from "./tour/useGuidedTour";
+import { useNightlyBuild } from "./nightlyBuild";
 import { saveDrawingSettings } from "./drawingSettings";
 import { listenForDrawingSettings } from "./window-manager";
 import { rasterizeSvgNative } from "./nativeRasterExport";
@@ -13988,15 +13989,20 @@ export function MainWindow({
     []
   );
 
+  const startupReadyAndIdle = () => sessionStartupFinishedRef.current
+    && (!isDesktopRuntime() || (!nativeOpenDrainBusyRef.current && (!effectiveNativePalette || nativeToolsetStartupReady)))
+    && queuedDocumentOpensRef.current === 0 && !keptDrawingsPromptRef.current
+    && !nativeDocumentNoticeOpenRef.current && !closeTabPromptRef.current
+    && !quitInteractionRef.current && !isSnapshotSessionActive()
+    && !activeAtomLabelEditRef.current && !activeTextEditObjectIdRef.current
+    && !tableCellEditorRef.current && !bracketLabelEditorRef.current
+    && !dialogCoordinatorRef.current?.hasOpenDialog()
+    && !globalThis.document.querySelector('[role="dialog"]:not([hidden]), [aria-modal="true"]:not([hidden])');
+  const nightlyBuild = useNightlyBuild(packageInfo.version, startupReadyAndIdle);
   const tour = useGuidedTour({
     coordinator: () => dialogCoordinatorRef.current,
-    readyAndIdle: () => sessionStartupFinishedRef.current
-      && (!isDesktopRuntime() || (!nativeOpenDrainBusyRef.current && (!effectiveNativePalette || nativeToolsetStartupReady)))
-      && queuedDocumentOpensRef.current === 0 && !keptDrawingsPromptRef.current
-      && !nativeDocumentNoticeOpenRef.current && !closeTabPromptRef.current
-      && !quitInteractionRef.current && !isSnapshotSessionActive()
-      && !activeAtomLabelEditRef.current && !activeTextEditObjectIdRef.current
-      && !tableCellEditorRef.current && !bracketLabelEditorRef.current,
+    readyAndIdle: () => !nightlyBuild.noticePendingRef.current && !nightlyBuild.noticeOpenRef.current
+      && startupReadyAndIdle(),
     shortcutOverrides: shortcutSettings.overrides,
     platform: shortcutPlatform,
     plugins: () => tourPluginCommandsRef.current,
@@ -18932,8 +18938,9 @@ export function MainWindow({
   const nativeTitleWriteRef = useRef(Promise.resolve());
   useEffect(() => {
     // The Linux desktop build shows its version in the title ("ChemDraft 1.2.3"); the browser build shows none.
-    const title = documentWindowTitle(activeDocumentName, fileState.dirty, __WORKTREE_LABEL__, packageInfo.version,
-      isDesktopRuntime() ? shortcutPlatform ?? detectDesktopShortcutPlatform() : "web");
+    const title = documentWindowTitle(activeDocumentName, fileState.dirty,
+      nightlyBuild.nightly ? "" : __WORKTREE_LABEL__, nightlyBuild.version,
+      isDesktopRuntime() ? shortcutPlatform ?? detectDesktopShortcutPlatform() : "web", nightlyBuild.productName);
     window.document.title = title;
     if (!isDesktopRuntime()) return;
     let current = true;
@@ -18943,7 +18950,7 @@ export function MainWindow({
       if (current) await invoke("plugin:window|set_title", { value: title });
     }).catch((error: unknown) => console.warn("Could not update the document window title", error));
     return () => { current = false; };
-  }, [activeDocumentName, fileState.dirty, shortcutPlatform]);
+  }, [activeDocumentName, fileState.dirty, shortcutPlatform, nightlyBuild.productName, nightlyBuild.version, nightlyBuild.nightly]);
 
   const handleOpenFile = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];

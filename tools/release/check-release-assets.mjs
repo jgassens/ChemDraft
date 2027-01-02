@@ -12,7 +12,7 @@ import { canonicalOutputPath, verifyReleaseChecksums } from "./release-checksums
 
 const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 
-// Only node: built-ins and these sibling modules load at startup: the Windows and Linux release
+// Only node: built-ins and these sibling modules load at startup: the macOS, Windows and Linux release
 // upload jobs run this checker with no npm dependencies installed. The feed check reaches jsdom
 // (macos-appcast.mjs), so it loads on demand, only for --feeds.
 export async function loadReleaseFeeds() {

@@ -10,6 +10,8 @@
 // §21.1) for dev and branch builds, and the EMPTY string for a stable package build (on main, or with
 // CHEMDRAFT_STABLE_BUILD=1), so a release is titled plain "ChemDraft" and does not fall back to git.
 // The explicit local-only CHEMDRAFT_ALLOW_UNSIGNED_STABLE=1 escape labels a stable DMG "UNSIGNED".
+// CHEMDRAFT_DEFER_MACOS_SIGNING=1 is for CI (.github/workflows/macos-release.yml): a stable, app-only
+// package build that embeds ChemDraftSourceCommit and leaves all signing to a later job.
 //
 //   node scripts/desktop-tauri.mjs --package-build [tauri build args…]   (the package `build` script)
 //   node scripts/desktop-tauri.mjs <any tauri subcommand…>               (the package `tauri` script)
@@ -24,8 +26,9 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEV_PRODUCT_NAME, isStableBuild, prependToPath, worktreeIdentity, worktreeLabelFor } from "./worktree-identity.mjs";
 import { macosBuildArgs, macosBuildTarget } from "./macos-build-target.mjs";
+import { nightlyOverlay } from "./nightly-overlay.mjs";
 import { preflightReleaseOpsinRuntime } from "./check-release-opsin-runtime.mjs";
-import { isStableDmgBuild, macosReleasePlist } from "../tools/release/macos-build-plist.mjs";
+import { isStableAppOnlyBuild, isStableDmgBuild, macosReleasePlist } from "../tools/release/macos-build-plist.mjs";
 
 const ROOT_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 const APP_DIR = join(ROOT_DIR, "apps", "desktop");
@@ -57,8 +60,18 @@ export function buildMacosDesktop(args, { env, stable, isPackageBuild }, {
   run = spawnSync, preflight = preflightReleaseOpsinRuntime, preparePlist = macosReleasePlist, warn = console.warn
 } = {}) {
   const allowUnsigned = env.CHEMDRAFT_ALLOW_UNSIGNED_STABLE === "1";
+  const deferSigning = env.CHEMDRAFT_DEFER_MACOS_SIGNING === "1";
   if (allowUnsigned && env.APPLE_SIGNING_IDENTITY) {
     throw new Error("CHEMDRAFT_ALLOW_UNSIGNED_STABLE=1 and APPLE_SIGNING_IDENTITY cannot be used together. Pick one: unset the flag to sign, or unset the identity for a local UNSIGNED build.");
+  }
+  if (deferSigning) {
+    if (env.APPLE_SIGNING_IDENTITY) throw new Error("CHEMDRAFT_DEFER_MACOS_SIGNING=1 and APPLE_SIGNING_IDENTITY cannot be used together: a deferred build is signed later, by tools/release/sign-macos-app.mjs.");
+    if (allowUnsigned) throw new Error("CHEMDRAFT_DEFER_MACOS_SIGNING=1 and CHEMDRAFT_ALLOW_UNSIGNED_STABLE=1 cannot be used together.");
+    if (!isPackageBuild || !isStableAppOnlyBuild(args, stable)) {
+      throw new Error("CHEMDRAFT_DEFER_MACOS_SIGNING=1 is only for a stable macOS package build of the app bundle alone (CHEMDRAFT_STABLE_BUILD=1 pnpm --filter @chemdraft/desktop build --bundles app); a DMG is made after signing.");
+    }
+    // A stable build is already unlabelled; state it so no inherited label reaches the release.
+    env.CHEMDRAFT_WORKTREE_LABEL = "";
   }
   const unsigned = isStableDmgBuild(args, stable) && allowUnsigned;
   const warning = "WARNING: This stable macOS build is UNSIGNED.\nCHEMDRAFT_ALLOW_UNSIGNED_STABLE=1 is a local-only escape.\nThis build must NEVER be published.";
@@ -79,7 +92,8 @@ export function buildMacosDesktop(args, { env, stable, isPackageBuild }, {
       rootDir: ROOT_DIR,
       target: args[0] === "build" ? macosBuildTarget(args) : undefined,
       stable,
-      unsigned
+      unsigned,
+      deferSigning
     });
     const prep = isPackageBuild ? "pnpm prepare:sparkle && pnpm sign:opsin-runtime && " : "";
     return run("bash", ["-c", `${prep}PATH="$HOME/.cargo/bin:$PATH" tauri "$@"`, "tauri", ...(releasePlist?.args ?? args)], {
@@ -168,7 +182,13 @@ function main() {
   // explicit opt-out also overrides createUpdaterArtifacts in a checked-in config; VM defaults stay.
   // The bundler's signature carries the app version in its trusted comment (Tauri CLI 2.11.5, pinned
   // in apps/desktop/package.json), as requireSignedVersion in tauri.windows.conf.json requires.
-  if (args[0] === "build" && !isBranchBuild && process.platform === "win32") {
+  // A nightly signs only with a key given in TAURI_SIGNING_PRIVATE_KEY; the stable key file is never read.
+  const nightly = args[0] === "build" && process.platform === "win32" && nightlyOverlay(args, APP_DIR);
+  if (nightly) {
+    const sign = Boolean(env.TAURI_SIGNING_PRIVATE_KEY) && env.CHEMDRAFT_SKIP_UPDATER_SIGNING !== "1";
+    if (sign) env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ??= "";
+    args.splice(1, 0, "--config", JSON.stringify({ bundle: { createUpdaterArtifacts: sign } }));
+  } else if (args[0] === "build" && !isBranchBuild && process.platform === "win32") {
     const keyPath = env.CHEMDRAFT_UPDATER_KEY_PATH ?? join(homedir(), ".tauri", "chemdraft-updater.key");
     if (env.CHEMDRAFT_SKIP_UPDATER_SIGNING === "1") {
       args.splice(1, 0, "--config", JSON.stringify({ bundle: { createUpdaterArtifacts: false } }));
