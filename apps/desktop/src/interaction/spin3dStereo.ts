@@ -171,7 +171,7 @@ function spin3dExportGraph(source: MoleculeObject, omitBondId?: string) {
 
 /** What tells one placeholder label from another: its text and every atom value the drawing stores. RDKit's
  * numbered reading keeps only a number, so the number must stand for all of these, not for the text alone. */
-function placeholderIdentity(atom: MoleculeObject["atoms"][number]): string {
+export function placeholderIdentity(atom: MoleculeObject["atoms"][number]): string {
   const signed = (value: number) => `${value > 0 ? "+" : ""}${value}`;
   const values = [
     ...(atom.isotope !== undefined ? [`isotope ${atom.isotope}`] : []),

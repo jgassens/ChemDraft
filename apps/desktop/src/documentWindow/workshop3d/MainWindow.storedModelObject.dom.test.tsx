@@ -15,9 +15,9 @@ import { MainWindow } from "../../MainWindow";
 import { type LiveModel3dOptions } from "../../model3d";
 import { FakeSession, fakeFirstShape, fakeOpenPull, manualTime } from "../../model3d/liveModelTestKit";
 import { DOM_COMMAND_EVENT } from "../../window-manager";
-import { MODEL_ONLY_EDIT_STATUS } from "./useWorkshop3d";
+import { MODEL_ONLY_EDIT_STATUS, NOT_FINISHED_STATUS } from "./useWorkshop3d";
 
-const host = vi.hoisted(() => ({ sessions: [] as FakeSession[] }));
+const host = vi.hoisted(() => ({ sessions: [] as FakeSession[], times: [] as ReturnType<typeof manualTime>[] }));
 
 vi.mock("../../model3d", async original => {
   const actual = await original<typeof import("../../model3d")>();
@@ -26,6 +26,7 @@ vi.mock("../../model3d", async original => {
     LiveModel3d: class extends actual.LiveModel3d {
       constructor(options: LiveModel3dOptions) {
         const time = manualTime();
+        host.times.push(time);
         super({
           ...options, clock: time.clock, scheduleFrame: time.schedule,
           firstShape: fakeFirstShape(), openPull: fakeOpenPull(host.sessions), stereoCheck: async () => () => undefined
@@ -98,7 +99,7 @@ describe("a molecule shown as its 3D model on the page", () => {
   };
 
   beforeEach(() => {
-    host.sessions.length = 0;
+    host.sessions.length = host.times.length = 0;
     actEnvironment = { had: "IS_REACT_ACT_ENVIRONMENT" in globalThis, value: (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT };
     (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = true;
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
@@ -354,5 +355,93 @@ describe("a molecule shown as its 3D model on the page", () => {
     await vi.waitFor(() => expect(objects()).toHaveLength(2));
     const copy = objects().find(object => object.id !== molecule.id) as MoleculeObject;
     expect(readModel3d(copy).status).toBe("current");
+  });
+
+  const unmodeled = () => withoutModel3d(stored("caffeine", { settings: { hydrogens: "none" } })) as MoleculeObject;
+
+  /** A selection box around the lower half of a molecule's atoms: a part, not the molecule. With Shift, added. */
+  async function box(molecule: MoleculeObject, shiftKey = false) {
+    const xs = molecule.atoms.map(atom => atom.x), ys = molecule.atoms.map(atom => atom.y).sort((a, b) => a - b);
+    await act(async () => { await bridge().drag({
+      from: { page: { x: Math.min(...xs) - 30, y: ys[ys.length >> 1]! + 3 } },
+      to: { page: { x: Math.max(...xs) + 30, y: ys.at(-1)! + 30 } }, steps: 6, shiftKey
+    }); });
+    expect(snapshot().selectedNativeMoleculePart).toBeDefined();
+  }
+
+  /** Draws the live model's frames; its shape stops moving only when `converge` is set. */
+  async function animate(converge = true) {
+    for (let n = 0; n < 6; n += 1) await act(async () => {
+      host.times.forEach(time => time.frame(n * 1000));
+      if (converge && n === 3) host.sessions.forEach(session => session.converge());
+      await new Promise(resolve => setTimeout(resolve, 5));
+    });
+  }
+
+  it.each(["structure.openInteractive3d", "structure.model3d.showBoth"])(
+    "takes the whole molecule of a boxed part for %s", async commandId => {
+      const molecule = unmodeled();
+      await mount(pageOf([molecule]));
+      await box(molecule);
+      expect(selected()).toEqual([]);
+      await command(commandId);
+      await animate();
+      expect(readModel3d(objects()[0] as MoleculeObject).status).toBe("current");
+      // In Both the drawing stays on the page, so its boxed part stays selected.
+      if (commandId === "structure.model3d.showBoth") {
+        expect(snapshot().selectedNativeMoleculePart).toBeDefined();
+      } else {
+        expect(selected()).toEqual([molecule.id]);
+        expect(snapshot().selectedNativeMoleculePart).toBeUndefined();
+      }
+    });
+
+  it.each(["structure.openInteractive3d", "structure.model3d.showBoth"])(
+    "refuses parts of two molecules for %s", async commandId => {
+      const first = unmodeled();
+      const second = { ...first, id: "other", x: first.x + 200,
+        atoms: first.atoms.map(atom => ({ ...atom, x: atom.x + 200 })) };
+      await mount(pageOf([first, second]));
+      await box(first);
+      await box(second, true);
+      // Both hold a part: each molecule has its own highlighted atoms.
+      for (const { id } of [first, second]) {
+        expect(container.querySelector(`[data-object-chrome="${id}"] [data-selected-atom-id]`)).not.toBeNull();
+      }
+      await command(commandId);
+      await animate();
+      expect(status()).toBe("Select a single structure for 3D Workshop");
+      expect(container.querySelector("[data-live-model3d='model']")).toBeNull();
+      expect(objects().map(object => readModel3d(object as MoleculeObject).status)).toEqual(["none", "none"]);
+    });
+
+  it("ends a boxed part's unfinished model at a click on empty paper", async () => {
+    const molecule = unmodeled();
+    await mount(pageOf([molecule]));
+    await box(molecule);
+    await command("structure.openInteractive3d");
+    await animate(false);
+    expect(selected()).toEqual([molecule.id]);
+    await click({ x: 10, y: 10 });
+    expect(status()).toContain(NOT_FINISHED_STATUS);
+    expect(readModel3d(objects()[0] as MoleculeObject).status).toBe("none");
+  });
+
+  it("offers 3D Workshop in the first menu on one of two molecules whose parts were selected", async () => {
+    const first = unmodeled();
+    const second = { ...first, id: "other", x: first.x + 200,
+      atoms: first.atoms.map(atom => ({ ...atom, x: atom.x + 200 })) };
+    await mount(pageOf([first, second]));
+    await box(first);
+    await box(second, true);
+    const rightClick = (at: { x: number; y: number }) => act(async () => {
+      container.querySelector(`[data-object-id="${first.id}"]`)!.dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles: true, cancelable: true, clientX: at.x, clientY: at.y, button: 2
+      }));
+    });
+    const menu = () => container.querySelector("[aria-label='Object layer options']")?.textContent;
+    // The topmost atom is outside the boxed lower half.
+    await rightClick(first.atoms.reduce((top, atom) => atom.y < top.y ? atom : top));
+    expect(menu()).toContain("3D Workshop");
   });
 });

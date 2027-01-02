@@ -6735,11 +6735,13 @@ export function MainWindow({
     const before = new Set<DocumentObject>(document.pages[0].objects);
     return gesturePagePreview.page.objects.filter(object => !before.has(object)).map(object => object.id);
   }, [gesturePagePreview, document]);
+  // Held, not shown: a model's first picture hides the drawing before its parts have become the whole molecule.
+  const workshop3dPartObjectIds = heldNativeMoleculeParts.map(part => part.objectId);
   const { layer: workshop3dLayer, workshop: workshop3d, standInKey: workshop3dStandIns,
     hiddenDrawingKey: workshop3dHiddenDrawings, unsettledKey: workshop3dUnsettled,
     gestureEnded: workshop3dGestureEnded } = useWorkshop3d({
     tabId: activeDocumentTabId, document, page: activePage, paper: model3dPaper,
-    nativePartObjectId: selectedNativeMoleculePart?.objectId,
+    nativePartObjectIds: workshop3dPartObjectIds,
     selectToolActive: activeToolState.activeCommandId === "tool.select",
     editToolActive: edit3dTryout && activeToolState.activeCommandId === "tool.bond",
     pageElement: pageRef, pxPerUnit: viewport.scale,
@@ -7037,7 +7039,7 @@ export function MainWindow({
   drawModel3dViewHostRef.current = {
     tabId: () => activeDocumentTabIdRef.current,
     document: () => documentRef.current,
-    nativePartObjectId: () => selectedNativeMoleculePartsRef.current.at(-1)?.objectId,
+    nativePartObjectIds: () => selectedNativeMoleculePartsRef.current.map(part => part.objectId),
     drawingHeld: () => drawModel3dViewDrawingHeld,
     loadedEngines: () => spin3dRdkit && cachedOclAdapter ? { rdkit: spin3dRdkit, ocl: cachedOclAdapter } : undefined,
     // As Spin 3D loads them (§13: on first use, never at startup).
@@ -14778,7 +14780,7 @@ export function MainWindow({
       register({ id, title, icon: "style", source: "core" }, () => { workshop3d.invoke(id); });
     }
     const drawViewDisabledReason =
-      drawModel3dViewDisabledReason(document, selectedNativeMoleculePart?.objectId, workshop3d.unsettled);
+      drawModel3dViewDisabledReason(document, selectedNativeMoleculeParts.map(part => part.objectId), workshop3d.unsettled);
     register({
       id: structureDrawModel3dViewCommandId, title: DRAW_MODEL3D_VIEW_LABEL, icon: "style", source: "core",
       enabled: drawViewDisabledReason === undefined, disabledReason: drawViewDisabledReason
@@ -26345,7 +26347,7 @@ export function MainWindow({
         canConvertTextToAtomLabel: quickActions.find((action) => action.id === convertTextToAtomLabelCommandId)?.enabled === true,
         canClearIsotope: clearSelectedAtomIsotopesDisabledReason(document, nativeMoleculeFragmentSelections(selectedNativeMoleculeParts)) === undefined,
         canDrawModel3dView:
-          drawModel3dViewDisabledReason(document, selectedNativeMoleculePart?.objectId, workshop3d.unsettled) === undefined,
+          drawModel3dViewDisabledReason(document, selectedNativeMoleculeParts.map(part => part.objectId), workshop3d.unsettled) === undefined,
         toolbars: getToolbarsMenuModel(visibleToolsetIds, toolsetRegistry),
         pluginMenuItems: [...bracketMenuItems, ...pluginRuntime.pluginMenuItems],
         availablePluginUpdateCount,
@@ -27707,7 +27709,8 @@ export function MainWindow({
         }} /> : null}
       {objectContextMenu ? (
         <ObjectLayerContextMenu
-          model3dActions={workshop3d.contextCommands(objectContextMenu.objectId)}
+          model3dActions={workshop3d.contextCommands(objectContextMenu.objectId,
+            { document, nativePartObjectIds: workshop3dPartObjectIds })}
           rotateMoleculeAction={objectContextMenu.targetKind === "object" && selectedNativeMoleculeParts.length === 0
             ? layerActions.find(action => action.id === "layout.rotateMolecule") : undefined}
           bracketActions={findDocumentObject(document, objectContextMenu.objectId)?.type === "bracket" ? bracketActions

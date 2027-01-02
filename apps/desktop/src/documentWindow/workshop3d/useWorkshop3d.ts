@@ -15,9 +15,7 @@ import {
   type RefObject
 } from "react";
 import { engine3dMoleculeSizeLimitReason } from "../../engine3dSidecar";
-import {
-  formatElementList, nativeMoleculeUnmodeledMetalElements, singleMoleculeSelection, uncarriedMarksRefusal
-} from "../../documentWorkflow";
+import { nativeMoleculeUnmodeledMetalElements, singleMoleculeSelection, uncarriedMarksRefusal } from "../../documentWorkflow";
 import {
   LiveModel3d, createSvgLiveModel3dSurface, model3dSessionSeed,
   type LiveModel3dMemory, type LiveModel3dOptions, type LiveModel3dState, type LiveRect
@@ -25,6 +23,8 @@ import {
 import { LiveEdit3d } from "../../model3d/edit/liveEdit";
 import { pageEditTools } from "../../model3d/edit/pageTools";
 import { canvasPointCoveredAbove, hitToleranceForScale } from "../../interaction/hitTest";
+import { model3dDrawViewMetalReason } from "../../model3d/drawView";
+import { model3dMetalRefusal, zincShapeNote } from "../../model3d/zinc";
 import { structureDrawModel3dViewCommandId, type CommandSpec } from "../../commands";
 import { isNativeMoleculeGraph } from "../documentLookup";
 import {
@@ -74,6 +74,8 @@ export interface Workshop3dPanelState {
   selectToolActive: boolean;
   /** Why Draw 3D View is disabled: the command's own reason. */
   drawViewReason?: string;
+  /** A quiet note while the model is shown: its shape around zinc is the force field's estimate (`zincShapeNote`). */
+  shapeNote?: string;
 }
 
 /** What a panel uses. Its state is worked out only when a subscriber reads it. */
@@ -97,7 +99,8 @@ export interface Workshop3dPanel {
 export interface Workshop3dSync {
   document: ChemDraftDocument;
   page: DocumentPage;
-  nativePartObjectId?: string;
+  /** The molecules of the selected parts. */
+  nativePartObjectIds?: readonly string[];
   selectToolActive: boolean;
   /**
    * The 3D editing try-out is switched on and its tool (Bond) is chosen: the model stays live and takes presses on
@@ -163,6 +166,8 @@ export class Workshop3dController {
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
   private readonly menus = new WeakMap<MoleculeObject, Model3dReadResult>();
+  /** `zincShapeNote` per molecule object, worked out once. */
+  private readonly shapeNotes = new WeakMap<MoleculeObject, { note?: string }>();
   /** What each molecule with a record read last time, to say once that an edit left its model out of date. */
   private readonly readsSeen = new Map<string, { molecule: MoleculeObject; status: Model3dReadResult["status"]; seen: boolean }>();
   private statusSeen?: number;
@@ -393,8 +398,7 @@ export class Workshop3dController {
   readonly open = (): void => {
     const sync = this.syncState;
     if (!sync) return;
-    const selection = singleMoleculeSelection(sync.document,
-      sync.nativePartObjectId ? [sync.nativePartObjectId] : []);
+    const selection = singleMoleculeSelection(sync.document, sync.nativePartObjectIds);
     if (selection.objectIds.length === 0) {
       this.say(sync, "Select a structure before opening 3D Workshop");
       return;
@@ -484,13 +488,19 @@ export class Workshop3dController {
     if (shown) this.syncState?.clearStatus?.(shown.text);
   };
 
-  /** The choices for the molecule that was right-clicked; none with several objects selected. */
-  readonly contextCommands = (id: string): readonly CommandSpec[] => {
+  /**
+   * The choices for the molecule that was right-clicked; none with several objects selected. The window passes the
+   * selection of the render that builds the menu, which the last sync does not hold yet.
+   */
+  readonly contextCommands = (
+    id: string, selection?: Pick<Workshop3dSync, "document" | "nativePartObjectIds">
+  ): readonly CommandSpec[] => {
     const sync = this.syncState;
     const object = sync?.page.objects.find(candidate => candidate.id === id);
     if (!sync || object?.type !== "molecule") return [];
-    if (sync.document.selection.objectIds.length > 1) {
-      const single = singleMoleculeSelection(sync.document, sync.nativePartObjectId ? [sync.nativePartObjectId] : []);
+    const { document, nativePartObjectIds } = selection ?? sync;
+    if (new Set([...document.selection.objectIds, ...nativePartObjectIds ?? []]).size > 1) {
+      const single = singleMoleculeSelection(document, nativePartObjectIds);
       if (single.objectIds.length !== 1 || single.objectIds[0] !== id || single.uncarriedMarkIds.length > 0) return [];
     }
     const read = this.readOf(object);
@@ -504,7 +514,7 @@ export class Workshop3dController {
       action(WORKSHOP3D_SHOW_2D_COMMAND_ID, "2D", "2d"),
       action(WORKSHOP3D_SHOW_3D_COMMAND_ID, "3D", "3d"),
       action(WORKSHOP3D_SHOW_BOTH_COMMAND_ID, "Both", "both"),
-      drawViewAction(read, this.unsettled(id)),
+      drawViewAction(object, read, this.unsettled(id)),
       ...(read.status === "outdated" || read.status === "unreadable" || this.displayOnly(id, object, read) ? [{
         id: WORKSHOP3D_RENEW_COMMAND_ID, title: "Make a new 3D model", icon: "style" as const, source: "core" as const
       }] : [])
@@ -572,10 +582,14 @@ export class Workshop3dController {
     const status = this.panelStatus;
     const sync = this.syncState;
     const drawViewReason = id && sync
-      ? drawModel3dViewDisabledReason(sync.document, sync.nativePartObjectId, this.unsettled, molecule => this.readOf(molecule)) : undefined;
+      ? drawModel3dViewDisabledReason(sync.document, sync.nativePartObjectIds, this.unsettled, molecule => this.readOf(molecule)) : undefined;
+    const phase = live?.state().phase;
+    const shown = molecule && show !== "2d" && (phase === "opening" || phase === "settling" || phase === "rest");
+    const shapeNote = shown ? this.shapeNoteOf(molecule) : undefined;
     return {
       ...(id ? { selectedId: id } : {}),
       ...(drawViewReason ? { drawViewReason } : {}),
+      ...(shapeNote ? { shapeNote } : {}),
       live: live?.state() ?? IDLE,
       settings: live?.settings() ?? (read?.status === "current" || read?.status === "outdated"
         ? { ...read.model.settings } : { ...defaultModel3dSettings }),
@@ -586,6 +600,12 @@ export class Workshop3dController {
       status: status !== undefined && status.molecule === molecule && status.show === show && status.selectToolActive === selectToolActive ? status.text : "",
       selectToolActive
     };
+  }
+
+  private shapeNoteOf(molecule: MoleculeObject): string | undefined {
+    let known = this.shapeNotes.get(molecule);
+    if (!known) this.shapeNotes.set(molecule, known = { note: zincShapeNote(molecule) });
+    return known.note;
   }
 
   private showOf(molecule: MoleculeObject, read = this.readOf(molecule)): Model3dShow {
@@ -1074,8 +1094,8 @@ export const MODEL_ONLY_EDIT_STATUS = "This molecule is shown as its 3D model. T
 export const MODEL_COVERS_STATUS = "A 3D model lies over the drawing here. Move the model to edit what is under it.";
 
 /** Draw 3D View in the molecule's menu: enabled for a current model on show and at rest, else disabled with the reason. */
-function drawViewAction(read: Model3dReadResult, unsettled: boolean): CommandSpec {
-  const disabledReason = unsettled ? DRAW_MODEL3D_VIEW_SETTLING : model3dDrawViewReason(read);
+function drawViewAction(molecule: MoleculeObject, read: Model3dReadResult, unsettled: boolean): CommandSpec {
+  const disabledReason = unsettled ? DRAW_MODEL3D_VIEW_SETTLING : model3dDrawViewReason(read) ?? model3dDrawViewMetalReason(molecule);
   return {
     id: structureDrawModel3dViewCommandId, title: DRAW_MODEL3D_VIEW_LABEL, icon: "style", source: "core",
     enabled: disabledReason === undefined, ...(disabledReason ? { disabledReason } : {})
@@ -1086,15 +1106,14 @@ function drawViewAction(read: Model3dReadResult, unsettled: boolean): CommandSpe
 function refusal(object: ChemDraftDocument["pages"][number]["objects"][number] | undefined): string | undefined {
   if (object?.type !== "molecule" || !isNativeMoleculeGraph(object) || object.atoms.length < 2) return NOT_EDITABLE;
   const metals = nativeMoleculeUnmodeledMetalElements(object);
-  if (metals.length) {
-    return `3D Workshop can't model ${formatElementList(metals)}: UFF has no usable parameters for coordination geometry`;
-  }
+  const metal = metals.length ? model3dMetalRefusal(object, metals) : undefined;
+  if (metal) return metal;
   const tooLarge = engine3dMoleculeSizeLimitReason(object);
   return tooLarge ? workshop3dSizeLimitStatus(tooLarge) : undefined;
 }
 
 function selectedMolecule(sync: Workshop3dSync): MoleculeObject | undefined {
-  const selection = singleMoleculeSelection(sync.document, sync.nativePartObjectId ? [sync.nativePartObjectId] : []);
+  const selection = singleMoleculeSelection(sync.document, sync.nativePartObjectIds);
   if (selection.objectIds.length !== 1) return undefined;
   const object = sync.page.objects.find(candidate => candidate.id === selection.objectIds[0]);
   return object?.type === "molecule" ? object : undefined;
@@ -1199,12 +1218,12 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
     };
   }, [gestureEnded]);
   useLayoutEffect(() => {
-    const { document, page, nativePartObjectId, selectToolActive, editToolActive, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
+    const { document, page, nativePartObjectIds, selectToolActive, editToolActive, paper, pxPerUnit, drawingHeld, movingIds } = latest.current;
     // A controller is made for each tab: what it says goes to its own tab, also once another is shown, so that words
     // about a shape made here never land on the tab shown next.
     const tab = latest.current.tabId;
     controller.sync({
-      document, page, nativePartObjectId, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds,
+      document, page, nativePartObjectIds, selectToolActive, paper, pxPerUnit, drawingHeld, movingIds,
       ...(editToolActive ? { editToolActive } : {}),
       // Never into another tab's document.
       commit: (update, label) => latest.current.tabId === tab && latest.current.commit(update, label),
@@ -1225,7 +1244,7 @@ export function useWorkshop3d(options: UseWorkshop3dOptions): {
       selectTool: () => latest.current.selectTool(),
       modalDialogOpen: () => latest.current.modalDialogOpen()
     });
-  }, [controller, options.document, options.page, options.nativePartObjectId, options.selectToolActive, options.editToolActive, options.paper,
+  }, [controller, options.document, options.page, JSON.stringify(options.nativePartObjectIds), options.selectToolActive, options.editToolActive, options.paper,
     options.pxPerUnit, options.drawingHeld, options.movingIds, gesturesEnded]);
   // Every render, after the sync: see `documentSeen`. Nothing runs with the try-out's tool not chosen.
   useLayoutEffect(() => {

@@ -7,6 +7,16 @@ import type { Spin3dTraceEvent } from "./conformerDebug";
 import { qualityRefineIterationsFor } from "./spin3dRefineCaps";
 import type { HydrogenPlacement } from "./chemistry3d/hydrogens";
 
+/** What a request may carry besides the engines' options. */
+export type ConformerWorkOptions = RdkitGenerate3DConformerOptions & {
+  /**
+   * `false`: only RDKit may make the shape. A failed RDKit embed is answered as failed at once, as is a request
+   * when RDKit is unavailable or OpenChemLib is forced, and a cached shape OpenChemLib made after RDKit failed
+   * does not serve it. Left out, a failed RDKit embed falls back to OpenChemLib.
+   */
+  fallback?: boolean;
+};
+
 export interface ConformerWorkRequest {
   kind: "generate" | "prefetch" | "warmup" | "cancel" | "place-hydrogens";
   id: number;
@@ -16,7 +26,7 @@ export interface ConformerWorkRequest {
   /** Conformer refinement options for this request (Spin 3D mode → engine options).
    *  Embedding ignores these (it is force-field-independent and cached by molfile);
    *  only the refinement stage reads `optimize` / `maxMinimiseIterations`. */
-  options?: RdkitGenerate3DConformerOptions;
+  options?: ConformerWorkOptions;
   /** Which embed engine to use (Spin 3D Engine setting). Default "auto". */
   enginePreference?: Spin3dEnginePreference;
   /** `place-hydrogens`: x, y, z of every atom of `molfile`, in Angstrom. They are read, never moved. */
