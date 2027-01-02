@@ -3,6 +3,7 @@ import type { DialogCoordinator } from "../dialogs/DialogCoordinator";
 import { ExternalToolsController, type ExternalToolsPresenter } from "./ExternalToolsController";
 import type { ExternalToolStatus } from "./externalToolsEngine";
 import { toolInstallSnapshot } from "./toolInstallSnapshot";
+import { webConsentSnapshot } from "../pluginWeb/webConsent";
 
 export interface ExternalToolsDialogContext { coordinator: () => DialogCoordinator | undefined; documentTabId: () => string | undefined }
 const errorText = (error: unknown) => error instanceof Error ? error.message : typeof error === "object" && error && "message" in error ? String((error as { message: unknown }).message) : "Installation failed.";
@@ -38,6 +39,12 @@ export function presentExternalToolInstall(controller: ExternalToolsController, 
       return enqueue(signal, (coordinator, id, closed) => showDialog<"granted" | "declined">(coordinator, id, toolInstallSnapshot(status, plugin, { status: "consent" }), signal, closed, dialog => ({
         action: action => { if (action === "allow") dialog.close(undefined, "granted"); },
         closeError: () => new Error("declined")
+      })));
+    },
+    consentWeb(plugin, service, signal) {
+      return enqueue(signal, (coordinator, id, closed) => showDialog<"granted" | "declined">(coordinator, id, webConsentSnapshot(plugin, service), signal, closed, dialog => ({
+        action: action => { if (action === "allow") dialog.close(undefined, "granted"); },
+        closeError: () => Object.assign(new Error("Permission to contact this service was declined."), { code: "notAllowed" })
       })));
     },
     install(plugin, status, signal) {

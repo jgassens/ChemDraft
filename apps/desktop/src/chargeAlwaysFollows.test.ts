@@ -5,7 +5,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { applyPatch, applyPatches, type ChemDraftDocument, type ElectronMarkObject, type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { transformPointForObject } from "@chemdraft/layout-engine";
-import { nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp } from "@chemdraft/document-workflow-core";
+import { applySignOpeningDecisions, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp } from "@chemdraft/document-workflow-core";
 import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
 import { depictSmiles2D, ensureOclResources, perceiveDoubleBondStereoFromMolfile, relayoutMolfile2D } from "@chemdraft/ocl-adapter";
 import * as workflow from "./documentWorkflow";
@@ -17,7 +17,10 @@ import { drawnAtomPoint, expectMarkGaveWayToLetter, meetsLetter } from "./testSu
 
 type Point = { x: number; y: number };
 
-/** Boc-glycine N+ with its tool-placed mark, atom-anchored or re-stored as a legacy bond-anchored mark below N. */
+/**
+ * Boc-glycine N+ with its tool-placed mark, atom-anchored or re-stored as a legacy bond-anchored mark below N. The legacy
+ * file is read as the app reads one (1.2.7): opening gives the sign its N once (`applySignOpeningDecisions`).
+ */
 function chargedNitrogen(kind: "atom" | "bond") {
   const { document, nitrogen } = electronMarkDropFixture();
   if (kind === "atom") return { document, nitrogenId: nitrogen.id };
@@ -26,10 +29,11 @@ function chargedNitrogen(kind: "atom" | "bond") {
   const toolCenter = workflow.nativeChargeMarkCenter(mark);
   const atom = transformPointForObject(molecule, nitrogen);
   const center = { x: atom.x, y: atom.y + Math.hypot(toolCenter.x - atom.x, toolCenter.y - atom.y) };
-  const legacy = workflow.normalizeCommittedDocument(applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
+  const legacy = applySignOpeningDecisions(applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
     x: center.x - mark.width / 2, y: center.y - mark.height / 2,
     anchor: { kind: "bond", objectId: molecule.id, bondId: bond.id }, atomAssociation: undefined
-  } }, { now: phase4Timestamp }));
+  } }, { now: phase4Timestamp })).document;
+  expect(dropMark(legacy)).toMatchObject({ anchor: { kind: "atom", atomId: nitrogen.id }, atomAssociation: "explicit" });
   return { document: legacy, nitrogenId: nitrogen.id };
 }
 
@@ -343,7 +347,8 @@ describe("charge always follows: a structure-editor (Ketcher) save", () => {
       x: center.x - mark.width / 2, y: center.y - mark.height / 2, anchor: { kind: "point", point: center }, atomAssociation: undefined
     } }, { now: phase4Timestamp });
     expect(dropMark(loose).anchor.kind).toBe("point");
-    expect(owner(loose, mark.id)).toEqual({ objectId: dropMolecule(loose).id, atomId: nitrogen.id });
+    // Since 1.2.7 a sign with no record counts toward no atom until it is opened or committed (no owner by distance).
+    expect(owner(loose, mark.id)).toBeUndefined();
     return { document: loose, nitrogenId: nitrogen.id };
   }
 
@@ -369,12 +374,16 @@ describe("charge always follows: a structure-editor (Ketcher) save", () => {
     const policy = structureEditorChemistry(dropMolecule(document).id);
     expect(marksFollowAtoms(policy)).toBe(false);
     const committed = workflow.normalizeCommittedDocument(workflow.carryElectronMarksWithMovedAtoms(document, edited, policy));
-    // The mark stays where it was, and normal association gives it to the nitrogen it sits beside.
+    // The mark stays where it was. Since 1.2.7 the commit gives an undecided sign no owner by distance: it is recorded
+    // unresolved, and the nitrogen keeps its charge exactly as it was (commit normalization never changes chemistry or
+    // share flags since the 1.2.7 redesign; it flagged the share uncovered before).
     expect(markCenter(committed)).toEqual(markCenter(document));
-    const markOwner = owner(committed, dropMark(document).id)!;
-    const ownerAtom = dropMolecule(committed).atoms.find(atom => atom.id === markOwner.atomId)!;
-    expect(ownerAtom.element).toBe("N");
-    expect(ownerAtom).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    expect(owner(committed, dropMark(document).id)).toBeUndefined();
+    expect(dropMark(committed).atomAssociation).toBe("unresolved");
+    const nitrogens = dropMolecule(committed).atoms.filter(atom => atom.element === "N");
+    expect(nitrogens).toHaveLength(1);
+    expect(nitrogens[0]).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    expect(nitrogens[0]!.markShareUncovered).toBeUndefined();
     expect(dropMolecule(committed).atoms.find(atom => atom.id === nitrogenId)).toMatchObject({ element: "C", formalCharge: 0 });
     expect(dropMark(committed).anchor).not.toMatchObject({ kind: "atom", atomId: nitrogenId });
   });

@@ -1,3 +1,4 @@
+import type { z } from "zod";
 import { sameDocumentValue } from "./documentValue";
 // `applyPatch` (and its `ApplyPatchOptions`) are the chem-core RUNTIME the host calls; the SDK build bundles them
 // into this package's dist so no `@chemdraft/chem-core` dependency ships (ADR-0031). `ChemDraftDocument`,
@@ -777,6 +778,19 @@ import type {
   PluginRecognitionAPI,
   PluginRecognitionResult,
   PluginToolsAPI,
+  PluginWebAPI,
+  PluginWebStatusRequest,
+  PluginWebStatusResult,
+  PluginWebRequest,
+  PluginWebRequestHandle,
+  PluginWebPollRequest,
+  PluginWebPoll,
+  PluginWebCancelRequest,
+  PluginWebSignOutRequest,
+  PluginWebSignOutResult,
+  PluginWebOpenPageRequest,
+  PluginOverlayReadAttachmentRequest,
+  PluginOverlayAttachmentContent,
   PluginExternalToolStatus,
   PluginExternalToolRunRequest,
   PluginExternalToolRunHandle,
@@ -865,6 +879,20 @@ import {
   supportsPluginSecondSelect,
   supportsPluginExtendedEfforts,
   supportsPluginModelCatalog,
+  supportsPluginWeb,
+  PluginWebStatusRequestSchema,
+  PluginWebStatusResultSchema,
+  PluginWebRequestSchema,
+  PluginWebRequestHandleSchema,
+  PluginWebPollRequestSchema,
+  PluginWebPollSchema,
+  PluginWebCancelRequestSchema,
+  PluginWebSignOutRequestSchema,
+  PluginWebSignOutResultSchema,
+  PluginWebOpenPageRequestSchema,
+  PluginWebErrorCodeSchema,
+  PluginOverlayReadAttachmentRequestSchema,
+  PluginOverlayAttachmentContentSchema,
   PluginExternalToolPollRequestSchema,
   PluginExternalToolCancelRequestSchema,
   PluginExternalToolClearConversationRequestSchema,
@@ -1183,6 +1211,39 @@ export interface PluginHostExternalTools {
   cancelAllForPlugin(pluginId: string): void;
 }
 
+/** Private to the host and embedder. Each registration gets a fresh owner, so a plugin id that is registered again
+ * never inherits what the old registration started. */
+export interface PluginWebOwner { readonly id: string; readonly name: string; readonly ownerId: string }
+
+/**
+ * Web access (API 0.1.34), served by the embedder: the desktop app. The host has already checked the permission, the
+ * declared API version and the schema of every request, and checks every answer against its schema; the embedder
+ * decides which services and pages the manifest names, asks the user, keeps sign-ins and does the network work. A
+ * plugin is never given an address, a sign-in or a header, so none of them appears in any type here.
+ */
+export interface PluginHostWeb {
+  status(plugin: PluginWebOwner, request: PluginWebStatusRequest, signal?: AbortSignal): PluginWebStatusResult | Promise<PluginWebStatusResult>;
+  /** Asks the user the first time. The embedder stops any start that cannot return a valid id, including when the
+   * signal aborts (the command ended or was stopped); it never starts a request after that. */
+  request(plugin: PluginWebOwner, request: PluginWebRequest, signal: AbortSignal): PluginWebRequestHandle | Promise<PluginWebRequestHandle>;
+  /** Refuses an id that is unknown or that another plugin or window started. */
+  poll(plugin: PluginWebOwner, request: PluginWebPollRequest, signal?: AbortSignal): PluginWebPoll | Promise<PluginWebPoll>;
+  cancel(plugin: PluginWebOwner, request: PluginWebCancelRequest, signal?: AbortSignal): void | Promise<void>;
+  signOut(plugin: PluginWebOwner, request: PluginWebSignOutRequest, signal?: AbortSignal): PluginWebSignOutResult | Promise<PluginWebSignOutResult>;
+  openPage(plugin: PluginWebOwner, request: PluginWebOpenPageRequest, signal?: AbortSignal): void | Promise<void>;
+  /** The plugin was unregistered: end its running requests (`pluginUnregistered`) and release what they hold. */
+  cancelAllForPlugin(plugin: PluginWebOwner): void | Promise<void>;
+}
+
+/**
+ * Reads a file the user added to the plugin's prompt, as `tools.run` would hand it to a program. The host has
+ * checked that the id belongs to the command now running. An embedder refuses what `tools.run` refuses, with the
+ * same sentence, and an `Error` whose `code` is `invalidArgs`. `signal` aborts when the command ends or is stopped.
+ */
+export type PluginHostAttachmentReader = (
+  plugin: PluginWebOwner, request: PluginOverlayReadAttachmentRequest, signal: AbortSignal
+) => PluginOverlayAttachmentContent | Promise<PluginOverlayAttachmentContent>;
+
 /**
  * What a plugin command's Send captured for a legacy assistant request: the document instance and
  * its snapshot, and the selection, all read when the command started. `beginRequest` binds to these,
@@ -1317,6 +1378,10 @@ export interface PluginHostOptions {
   ) => PluginPromptTextResult | Promise<PluginPromptTextResult>;
   /** Host-managed AI command-line tools. Plugins never supply argv or environment variables. */
   externalTools?: PluginHostExternalTools;
+  /** Web access (API 0.1.34). Without it a plugin's `context.web` is absent. */
+  web?: PluginHostWeb;
+  /** Without it a plugin's `overlays.readAttachment` is absent. */
+  readAttachment?: PluginHostAttachmentReader;
   appHandoffProvenance?: PluginAppHandoffProvenanceProvider;
   /** Mirrors the native build policy for the renderer's provenance precheck. */
   appHandoffAllowSideload?: boolean;
@@ -1488,6 +1553,9 @@ export class PluginHost {
   private readonly showPanelReport?: PluginHostOptions["showPanelReport"];
   private readonly promptText?: PluginHostOptions["promptText"];
   private readonly externalTools?: PluginHostOptions["externalTools"];
+  private readonly webOwners = new Map<string, PluginWebOwner>();
+  private readonly web?: PluginHostOptions["web"];
+  private readonly attachmentReader?: PluginHostOptions["readAttachment"];
   private readonly appHandoffProvenance?: PluginAppHandoffProvenanceProvider;
   private readonly appHandoffAllowSideload: boolean;
   private readonly appHandoffTransport?: PluginAppHandoffTransport;
@@ -1562,6 +1630,8 @@ export class PluginHost {
     this.showPanelReport = options.showPanelReport;
     this.promptText = options.promptText;
     this.externalTools = options.externalTools;
+    this.web = options.web;
+    this.attachmentReader = options.readAttachment;
     this.appHandoffProvenance = options.appHandoffProvenance;
     this.appHandoffAllowSideload = options.appHandoffAllowSideload === true;
     this.appHandoffTransport = options.appHandoffTransport;
@@ -1619,7 +1689,10 @@ export class PluginHost {
       manifest,
       permissions: new Set(manifest.permissions)
     };
+    const webOwner = (this.web || this.attachmentReader) &&
+      Object.freeze({ id: manifest.id, name: manifest.name, ownerId: crypto.randomUUID() });
     this.registerManifestCommands(manifest, options.commandHandlers ?? {});
+    if (webOwner) this.webOwners.set(manifest.id, webOwner);
     // Commit host-visible plugin state only after every shared-registry mutation succeeds. Command
     // handlers cannot be invoked synchronously during registration, so they will always observe the
     // committed plugin once registerPlugin returns.
@@ -1649,6 +1722,11 @@ export class PluginHost {
     this.cancelOpenTextPrompt(pluginId);
     this.cancelOpenImageRequests(pluginId);
     this.externalTools?.cancelAllForPlugin(pluginId);
+    const webOwner = this.webOwners.get(pluginId);
+    if (webOwner) {
+      this.webOwners.delete(pluginId);
+      this.stopWebOwner(webOwner);
+    }
     this.assistant?.closeAllForPlugin(pluginId);
     for (const [token, invocation] of this.#activeCommandInvocations) {
       if (invocation.pluginId === pluginId) this.finishCommandInvocation(token);
@@ -1660,6 +1738,23 @@ export class PluginHost {
     this.panelClosedHandlers.delete(pluginId);
     this.toolAndDocumentHandlers.delete(pluginId);
     this.notifySubscribers();
+  }
+
+  /**
+   * The worker of the registration made with `registration` ended by itself. Its web owner ends, so its running
+   * commands stop, and the plugin's next command starts under a new owner. Does nothing unless `registration` is the
+   * options object the plugin is registered with now: a worker that never became the registration changes nothing.
+   */
+  renewWebOwner(pluginId: string, registration: RegisterPluginOptions): void {
+    const ended = this.webOwners.get(pluginId);
+    if (!ended || this.toolAndDocumentHandlers.get(pluginId) !== registration) return;
+    this.webOwners.set(pluginId, Object.freeze({ id: ended.id, name: ended.name, ownerId: crypto.randomUUID() }));
+    this.stopWebOwner(ended);
+  }
+
+  private stopWebOwner(owner: PluginWebOwner): void {
+    try { void Promise.resolve(this.web?.cancelAllForPlugin(owner)).catch(reportWebStopFailure); }
+    catch { reportWebStopFailure(); }
   }
 
   /** Desktop lifecycle entry for an enabled installed plugin. */
@@ -1928,7 +2023,7 @@ export class PluginHost {
     this.#activeCommandInvocations.set(token, {
       pluginId, commandId: call.name, commandTitle: call.name, documentKey,
       writeScope: new Set(writeSelection), writeScopePages: writeScopePages && new Map(writeScopePages),
-      recognized: false, recognizedImages: [],
+      recognized: false, recognizedImages: [], webOwner: this.webOwners.get(pluginId), webSignal: signal,
       writeStop: new AbortController(), onAppliedPatch, repeatUnitCleanup, tool: true, ...(requestBase && { requestBase })
     });
     const cancel = () => this.finishCommandInvocation(token);
@@ -1968,7 +2063,8 @@ export class PluginHost {
     const invocation: ActiveCommandInvocation = {
       pluginId, commandId: call.name, commandTitle: call.name, documentKey: binding.document.key,
       tool: true, sharedAssistant: binding, assistantHandoff, writeScope: new Set(),
-      recognized: false, recognizedImages: [], writeStop: new AbortController()
+      recognized: false, recognizedImages: [], writeStop: new AbortController(),
+      webOwner: this.webOwners.get(pluginId), webSignal: signal
     };
     const finishUse = this.setup.beginUse(pluginId);
     this.#activeCommandInvocations.set(token, invocation);
@@ -2001,15 +2097,19 @@ export class PluginHost {
     const handler = execution?.handler ?? this.getToolHandler(pluginId);
     if (!handler) throw new RequestWriteError("missingHandler", "This plugin registered no tool handler.");
     const token = Symbol(call.name);
+    const webStop = new AbortController();
+    if (request.stop.signal.aborted) webStop.abort();
     const invocation: ActiveCommandInvocation = {
       pluginId, commandId: call.name, commandTitle: call.name, tool: true, readOnly, requestId, execution,
       documentKey: request.document.key, writeScope: new Set(), recognized: false, recognizedImages: [],
-      writeStop: new AbortController()
+      writeStop: new AbortController(), webOwner: this.webOwners.get(pluginId),
+      // The tool stops with its own signal or with its request's (the `stop` listener aborts this), and either one cancels its web requests.
+      webSignal: webStop.signal
     };
     const finishUse = this.setup.beginUse(pluginId);
     this.#activeCommandInvocations.set(token, invocation);
     let context: PluginCommandContext | undefined;
-    const stop = () => this.finishCommandInvocation(token);
+    const stop = () => { webStop.abort(); this.finishCommandInvocation(token); };
     signal.addEventListener("abort", stop, { once: true });
     request.stop.signal.addEventListener("abort", stop, { once: true });
     try {
@@ -2465,6 +2565,8 @@ export class PluginHost {
         } else if (section.kind === "actions") section.buttons.forEach(button => requireOwnCommand(button.commandId));
       }
     };
+    // The registration the command started under: reusing a plugin id never hands its facades to a new owner.
+    const webOwner = contextInvocation?.webOwner ?? this.webOwners.get(pluginId);
     const overlays: PluginOverlaysAPI | undefined = this.hasPermission(pluginId, "ui.canvas")
       ? {
           setStatus: async request => {
@@ -2550,7 +2652,10 @@ export class PluginHost {
             }
             if (!this.overlays?.open) throw new PluginHostError("This host cannot open canvas overlays.");
             await this.overlays.open(pluginId, parsed.overlayId, parsed.focus === true);
-          }
+          },
+          ...(webOwner && this.attachmentReader && readAttachmentPermissions.every(has) && supportsPluginWeb(plugin.manifest.apiVersion)
+            ? { readAttachment: (request: PluginOverlayReadAttachmentRequest) => this.readAttachmentForPlugin(webOwner, invocationToken, request) }
+            : {})
         }
       : undefined;
     const panels: PluginPanelAPI | undefined =
@@ -2607,6 +2712,8 @@ export class PluginHost {
           clearConversation: (request) => this.externalToolClearConversationForPlugin(pluginId, request)
         }
       : undefined;
+    const web = webOwner && this.web && this.hasPermission(pluginId, "network.fetch") &&
+      supportsPluginWeb(plugin.manifest.apiVersion) ? this.webFacade(webOwner, invocationToken) : undefined;
     const apps: PluginAppsAPI | undefined = contextInvocation && contextInvocation.pluginId === pluginId &&
         (!contextInvocation.tool || contextInvocation.assistantHandoff) && PluginAppHandoffPermissions.every(has)
       ? {
@@ -2845,6 +2952,7 @@ export class PluginHost {
       images,
       recognition,
       tools,
+      ...(web ? { web } : {}),
       ...(apps ? { apps } : {}),
       assistant,
       analysis,
@@ -3581,6 +3689,7 @@ export class PluginHost {
             }
 
             const input = this.parseCommandInput(manifest.id, invocationContext.input);
+            const webOwner = this.webOwners.get(manifest.id);
             const createContext = this.captureCommandContext();
             const invocationToken = Symbol(command.id);
             const documentKey = this.getActiveDocumentKey?.();
@@ -3633,6 +3742,7 @@ export class PluginHost {
             const ordinaryStop = new AbortController();
             this.#activeCommandInvocations.set(invocationToken, {
               pluginId: manifest.id,
+              webOwner,
               commandId: command.id,
               commandTitle: command.title,
               menuInvocation,
@@ -3761,13 +3871,15 @@ export class PluginHost {
   }
 
   /**
-   * The user pressed Stop on the request `commandId` is running: its open `tools.run` and `tools.install`
-   * requests abort at once, and one it sends after this is refused. The command itself goes on.
+   * The user pressed Stop on the request `commandId` is running: its open `tools.run`, `tools.install` and
+   * `context.web` calls abort at once, a web request it started is cancelled, and a call it sends after this is
+   * refused. The command itself goes on.
    */
   stopExternalToolRequests(commandId: string): void {
     for (const [invocationToken, invocation] of this.#activeCommandInvocations) {
       if (invocation.commandId !== commandId) continue;
       invocation.externalToolsStopped = true;
+      invocation.webStop?.abort(requestStopped());
       for (const controller of this.openExternalToolRequests.get(invocationToken) ?? []) controller.abort(requestStopped());
     }
   }
@@ -3898,6 +4010,113 @@ export class PluginHost {
   ): Promise<void> {
     const plugin = this.externalToolsFor(pluginId);
     await this.externalTools!.clearConversation(plugin, PluginExternalToolClearConversationRequestSchema.parse(request));
+  }
+
+  /**
+   * The command's web call is allowed while its plugin is still the registration that owns `owner`, still declares
+   * the permission and an API with web access, and its command has neither ended nor been stopped.
+   * Without a command (`token` unset) there is nothing to end, and no request may start.
+   */
+  private webInvocation(owner: PluginWebOwner, token: symbol | undefined): ActiveCommandInvocation | undefined {
+    const plugin = this.plugins.get(owner.id);
+    if (!plugin || this.webOwners.get(owner.id) !== owner) throw requestStopped();
+    if (!this.hasPermission(owner.id, "network.fetch") || !supportsPluginWeb(plugin.manifest.apiVersion)) throw webError("notAllowed");
+    if (token === undefined) return undefined;
+    const invocation = this.#activeCommandInvocations.get(token);
+    if (!invocation || invocation.pluginId !== owner.id || webStopped(invocation)) throw requestStopped();
+    return invocation;
+  }
+
+  /** Capture the registration once. Reusing a plugin id never transfers a facade to the new owner. */
+  private webFacade(owner: PluginWebOwner, token?: symbol): PluginWebAPI {
+    const service = this.web!;
+    const call = async <Schema extends z.ZodTypeAny, Result>(
+      schema: Schema, input: unknown, send: (request: z.output<Schema>, signal?: AbortSignal) => Result | Promise<Result>
+    ): Promise<Result> => {
+      const invocation = this.webInvocation(owner, token);
+      const signal = invocation && (invocation.webStop ??= new AbortController()).signal;
+      let parsed: z.output<Schema>;
+      try { parsed = schema.parse(input); }
+      catch { throw webError("invalidArgs"); }
+      try {
+        const result = await waitForWebStart(send(parsed, signal), signal);
+        if (signal?.aborted) throw requestStopped();
+        return result;
+      } catch (error) {
+        if (signal?.aborted) throw requestStopped();
+        throw webEmbedderError(error);
+      }
+    };
+    return {
+      status: request => call(PluginWebStatusRequestSchema, request, async (parsed, signal) =>
+        PluginWebStatusResultSchema.parse(await service.status(owner, parsed, signal))),
+      request: request => this.webRequest(owner, token, request),
+      poll: request => call(PluginWebPollRequestSchema, request, async (parsed, signal) => {
+        const answer = await service.poll(owner, parsed, signal);
+        if (signal?.aborted) throw requestStopped();
+        const poll = PluginWebPollSchema.safeParse(answer);
+        if (poll.success) return poll.data;
+        await service.cancel(owner, { requestId: parsed.requestId }, signal);
+        return failedWebPoll(parsed.cursor);
+      }),
+      cancel: request => call(PluginWebCancelRequestSchema, request, (parsed, signal) => service.cancel(owner, parsed, signal)),
+      signOut: request => call(PluginWebSignOutRequestSchema, request, async (parsed, signal) =>
+        PluginWebSignOutResultSchema.parse(await service.signOut(owner, parsed, signal))),
+      openPage: request => call(PluginWebOpenPageRequestSchema, request, (parsed, signal) => service.openPage(owner, parsed, signal))
+    };
+  }
+
+  private async webRequest(owner: PluginWebOwner, token: symbol | undefined, request: PluginWebRequest): Promise<PluginWebRequestHandle> {
+    const invocation = this.webInvocation(owner, token);
+    if (!invocation) throw requestStopped();
+    const signal = (invocation.webStop ??= new AbortController()).signal;
+    let parsed: PluginWebRequest;
+    try { parsed = PluginWebRequestSchema.parse(request); }
+    catch { throw webError("invalidArgs"); }
+    if (signal.aborted) throw requestStopped();
+    const service = this.web!;
+    const cancel = async (handle: PluginWebRequestHandle) => {
+      try { await service.cancel(owner, { requestId: handle.requestId }); }
+      catch { /* The request may already have ended. */ }
+    };
+    try {
+      const start = Promise.resolve(service.request(owner, parsed, signal)).then(answer => PluginWebRequestHandleSchema.parse(answer));
+      const handle = await waitForWebStart(start, signal, cancel);
+      if (signal.aborted) {
+        void cancel(handle);
+        throw requestStopped();
+      }
+      // The command's end matters only until the id is out; a request goes on after it, as a `tools.run` does.
+      // Stop cancels it.
+      signal.addEventListener("abort", () => {
+        if (webStopped(invocation)) void cancel(handle);
+      }, { once: true });
+      return handle;
+    } catch (error) {
+      if (signal.aborted) throw requestStopped();
+      throw webEmbedderError(error);
+    }
+  }
+
+  /** `overlays.readAttachment`: an id this command's own input gave, read by the embedder while the command runs. */
+  private async readAttachmentForPlugin(owner: PluginWebOwner, token: symbol | undefined,
+    request: PluginOverlayReadAttachmentRequest): Promise<PluginOverlayAttachmentContent> {
+    const plugin = this.plugins.get(owner.id);
+    const invocation = token && this.#activeCommandInvocations.get(token);
+    if (!plugin || this.webOwners.get(owner.id) !== owner || !invocation || invocation.pluginId !== owner.id ||
+        webStopped(invocation)) throw requestStopped();
+    if (!readAttachmentPermissions.every(permission => this.hasPermission(owner.id, permission)) ||
+        !supportsPluginWeb(plugin.manifest.apiVersion)) throw webError("notAllowed");
+    const parsed = PluginOverlayReadAttachmentRequestSchema.safeParse(request);
+    if (!parsed.success) throw webError("invalidArgs");
+    if (!invocation.attachmentIds?.has(parsed.data.attachmentId)) {
+      throw invalidAttachments("An attached file is not part of the request that is running. Add it again and send a new request.");
+    }
+    const reader = this.attachmentReader!;
+    const content = await this.whileCommandRuns(token, signal => waitForWebStart(reader(owner, parsed.data, signal), signal));
+    const file = PluginOverlayAttachmentContentSchema.safeParse(content);
+    if (!file.success) throw webError("notReady");
+    return file.data;
   }
 
   protected observeAppHandoffCall(
@@ -4273,6 +4492,7 @@ export class PluginHost {
     // A command's remembered label refusal ends with it, however it ended (`commandFailure`).
     const finished = this.#activeCommandInvocations.get(invocationToken);
     if (finished) finished.labelEditRefusal = undefined;
+    finished?.webStop?.abort(requestStopped());
     this.#activeCommandInvocations.get(invocationToken)?.ordinaryStop?.abort();
     this.#activeCommandInvocations.get(invocationToken)?.writeStop.abort();
     const pluginId = this.#activeCommandInvocations.get(invocationToken)?.pluginId;
@@ -4361,6 +4581,58 @@ function requestStopped(): Error {
   return Object.assign(new PluginHostError("The request was stopped."), { code: "cancelled" });
 }
 
+/** A late result of a call the command's end or Stop already answered still needs undoing: `late` gets it. */
+function waitForWebStart<T>(result: T | Promise<T>, signal?: AbortSignal, late?: (value: T) => void): Promise<T> {
+  if (!signal) return Promise.resolve(result);
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(requestStopped());
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+    Promise.resolve(result).then(value => {
+      if (signal.aborted) late?.(value);
+      else resolve(value);
+    }, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
+/** The only sentences a plugin gets from a refused web call; the embedder's own text never passes. */
+const webMessages = {
+  notAllowed: "This plugin is not allowed to contact this service.",
+  signedOut: "There is no saved sign-in for this service.",
+  busy: "Wait for a request to finish before starting another.",
+  invalidArgs: "Check the request and try again.",
+  unknownRequest: "ChemDraft could not find this request.",
+  cancelled: "The request was stopped.",
+  notReady: "Web access is not ready to use.",
+  passwordStore: "ChemDraft could not use the computer's password store."
+} as const satisfies Record<z.infer<typeof PluginWebErrorCodeSchema>, string>;
+
+function webError(code: keyof typeof webMessages): Error {
+  return Object.assign(new PluginHostError(webMessages[code]), { code });
+}
+
+function webEmbedderError(error: unknown): Error {
+  const code = PluginWebErrorCodeSchema.safeParse(error && typeof error === "object" && "code" in error ? error.code : undefined);
+  return webError(code.success ? code.data : "notReady");
+}
+
+function reportWebStopFailure(): void {
+  console.error("ChemDraft could not confirm that the web requests stopped.");
+}
+
+/** What a plugin reads when the answer to a poll is not one it can use. */
+export function failedWebPoll(cursor: number): PluginWebPoll {
+  return { text: "", nextCursor: cursor, status: { state: "failed", code: "badReply", message: "ChemDraft could not use the answer to this request." } };
+}
+
+/** The user stopped the command, or the signal it was started with (a command's, or an assistant tool's) aborted. */
+function webStopped(invocation: ActiveCommandInvocation): boolean {
+  return Boolean(invocation.externalToolsStopped || invocation.cancelSignal?.aborted || invocation.webSignal?.aborted);
+}
+
+/** What `overlays.readAttachment` needs besides `ui.canvas`. */
+const readAttachmentPermissions = ["network.fetch", "assistant.run", "native.execute"] as const satisfies readonly PluginPermission[];
+
 /** A `tools.run` refusal with the native runner's own code for bad arguments. */
 function invalidAttachments(message: string): Error {
   return Object.assign(new PluginHostError(message), { code: "invalidArgs" });
@@ -4378,8 +4650,13 @@ interface ActiveCommandInvocation {
   /** This command's latest write, refused because the user was typing an atom label (`noteWriteOutcome`). */
   labelEditRefusal?: LabelEditWriteRefusal;
   writeStop: AbortController;
-  /** The user stopped this command's request: no further `tools.run` or `tools.install` is taken. */
+  /** The user stopped this command's request: no further `tools.run`, `tools.install` or `context.web` call is taken. */
   externalToolsStopped?: boolean;
+  /** The registration's web owner when the command started, and the signal that ends this command's open web calls. */
+  webOwner?: PluginWebOwner;
+  webStop?: AbortController;
+  /** An assistant tool's own abort signal: when it aborts, the tool's web requests are cancelled (`webStopped`). */
+  webSignal?: AbortSignal;
   menuInvocation?: AppHandoffMenuInvocation;
   assistantHandoff?: AssistantAppHandoffInvocation;
   sharedAssistant?: SharedAssistantRequestBinding;

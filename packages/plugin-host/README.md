@@ -2,6 +2,12 @@
 
 Owns plugin manifest handling, command registration, permission enforcement, plugin storage scoping, and lifecycle behavior.
 
+API 0.1.34 serves `context.web` and `overlays.readAttachment` over the embedder's `web` and `readAttachment` options
+(`PluginHostWeb`, `PluginHostAttachmentReader`), which the web build leaves out. The host checks the permission, the declared
+API and a strict schema on every call and every answer; passes the embedder the plugin's owner and a signal; and gives a plugin
+only its documented error codes. A call from an ended or stopped command rejects with `cancelled`. See
+`docs/architecture/plugin-web-access.md`.
+
 API 0.1.19 rejects oversized or non-finite panel reports through the existing `showReport` schema
 validation failure path, before forwarding any content to the panel. See the SDK's
 `PluginPanelReportLimits` and `docs/plugin-architecture/AUTHORING.md` for the complete limits.

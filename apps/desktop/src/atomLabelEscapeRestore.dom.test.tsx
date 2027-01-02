@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 // Escape in the atom label editor on an older file whose charge mark lies beside an atom but is tied to
-// none. Each keystroke's preview attaches the stray mark (commit normalization); Escape must put back
+// none. Each keystroke's preview attached the stray mark (commit normalization); Escape must put back
 // the document the edit started on, untouched, when nothing but the edit's own keys wrote since.
+// 1.2.7: opening decides the stray mark once (no charged atom owns it, so it is recorded unresolved), and no
+// preview or commit attaches it later: the oxygen stays neutral throughout, and Escape still restores exactly.
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Molecule } from "openchemlib";
@@ -210,10 +212,11 @@ describe.each(["macos", "windows"] as const)("atom-label Escape restores the sta
       expect(before.chemistry.formalCharges[file.oxygenId]).toBe(0);
       await openLabelEditor(host, file, 42);
       await typeLabel(host, "N");
-      // The keystroke's preview is normalized: the stray mark now charges the oxygen.
-      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
+      // The keystroke's preview is normalized, but the stray mark, decided unresolved on opening, charges nothing.
+      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(0);
       expect(marks(before.document).length).toBeGreaterThan(0);
-      expect(marks(host.document())).not.toEqual(marks(before.document));
+      expect(marks(before.document)[0]).toMatchObject({ anchor: { kind: "point" }, atomAssociation: "unresolved" });
+      expect(host.document()).not.toBe(before.document);
 
       await host.key("Escape", { code: "Escape" });
       expect(editorElement(host)).toBeNull();
@@ -247,8 +250,8 @@ describe.each(["macos", "windows"] as const)("atom-label Escape restores the sta
 
   // Another write while the editor is open (here a color command, which leaves the editor open) means
   // the present document is no longer the keystroke's: Escape takes the ordinary draft restore, which
-  // keeps that write and strips only the draft label, and the attached mark stays where the write
-  // normalized it. This pins the behaviour from before the fix, unchanged.
+  // keeps that write and strips only the draft label. This pins the behaviour from before the fix; since 1.2.7
+  // the unresolved mark attaches to nothing, so the oxygen stays neutral.
   it("a write by something else during the edit keeps the ordinary Escape: the other write stays", async () => {
     await withOpenedFile(platform, {}, async (host, file) => {
       const before = await baseline(host, file);
@@ -271,7 +274,7 @@ describe.each(["macos", "windows"] as const)("atom-label Escape restores the sta
       expect(labelColor(before.document)).toBeUndefined();
       expect(labelColor(colored)).toBeDefined();
       expect(labelColor(after)).toBe(labelColor(colored));
-      expect(chemistry(after, file).formalCharges).toEqual({ ...before.chemistry.formalCharges, [file.oxygenId]: 1 });
+      expect(chemistry(after, file).formalCharges).toEqual(before.chemistry.formalCharges);
       expect(host.canUndo()).toBe(true);
     });
   });
@@ -283,7 +286,7 @@ describe.each(["macos", "windows"] as const)("atom-label Escape restores the sta
       const before = await baseline(host, file);
       const atomId = await openLabelEditor(host, file, 46);
       await typeLabel(host, "N");
-      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
+      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(0);
       const drafted = host.document();
       const object = molecule(host.document(), file.moleculeId);
       const target = object.atoms.find(candidate => candidate.id === atomId)!;
@@ -322,9 +325,11 @@ describe.each(["macos", "windows"] as const)("atom-label Escape restores the sta
         expect(editorElement(host)).not.toBeNull();
         expect(host.dirty()).toBe(false);
         const before = await baseline(host, file);
-        expect(saved(before.document)).toBe(saved(openChemDraftDocument(await downloads[0]!.text())));
+        // Compared as read back, not as text: opening rebuilt the signs it decided, so their keys serialize in a
+        // different order from the saved file's, with the same content.
+        expect(openChemDraftDocument(saved(before.document))).toEqual(openChemDraftDocument(await downloads[0]!.text()));
         await typeLabel(host, "N");
-        expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
+        expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(0);
 
         await host.key("Escape", { code: "Escape" });
         expect(editorElement(host)).toBeNull();
@@ -354,7 +359,8 @@ describe.each(["macos", "windows"] as const)("atom-label Escape restores the sta
       expect(host.status()).toBe("Labeled atom N");
       expect(host.canUndo()).toBe(true);
       expect(host.dirty()).toBe(true);
-      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
+      // 1.2.7: the unresolved stray mark is not attached by the commit.
+      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(0);
       expect(await host.historyStacks({ past: before.stacks.past.length + 1, future: 0 }))
         .toMatchObject({ past: [...before.stacks.past, expect.anything()], future: [] });
       const committed = host.document();
@@ -366,10 +372,10 @@ describe.each(["macos", "windows"] as const)("atom-label Escape restores the sta
       expect(chemistry(host.document(), file)).toEqual(before.chemistry);
       expect(marks(host.document())).toEqual(marks(before.document));
       expect(host.canUndo()).toBe(before.canUndo);
-      // Redo gives back exactly the committed label and its attached charge.
+      // Redo gives back exactly the committed label, the oxygen still neutral.
       await host.command("edit.redo");
       expect(host.document().pages).toEqual(committed.pages);
-      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
+      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(0);
     });
   });
 });

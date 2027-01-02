@@ -1120,6 +1120,94 @@
     "returnType": "Result<StarterComputer, String>"
   },
   {
+    "file": "plugin_web/mod.rs",
+    "name": "plugin_web_describe",
+    "async": true,
+    "generics": "<R: Runtime>",
+    "parameters": "app: AppHandle<R>, request: PluginRequest,",
+    "returnType": "Result<Description, WebError>"
+  },
+  {
+    "file": "plugin_web/mod.rs",
+    "name": "plugin_web_allow",
+    "async": true,
+    "generics": "<R: Runtime>",
+    "parameters": "app: AppHandle<R>, request: AllowRequest,",
+    "returnType": "Result<(), WebError>"
+  },
+  {
+    "file": "plugin_web/mod.rs",
+    "name": "plugin_web_allowances",
+    "async": true,
+    "generics": "<R: Runtime>",
+    "parameters": "app: AppHandle<R>, request: EmptyRequest,",
+    "returnType": "Result<Vec<Allowance>, WebError>"
+  },
+  {
+    "file": "plugin_web/mod.rs",
+    "name": "plugin_web_disallow",
+    "async": true,
+    "generics": "<R: Runtime>",
+    "parameters": "app: AppHandle<R>, request: DisallowRequest,",
+    "returnType": "Result<(), WebError>"
+  },
+  {
+    "file": "plugin_web/mod.rs",
+    "name": "plugin_web_status",
+    "async": true,
+    "generics": "<R: Runtime>",
+    "parameters": "app: AppHandle<R>, request: StatusRequest,",
+    "returnType": "Result<WebStatus, WebError>"
+  },
+  {
+    "file": "plugin_web/mod.rs",
+    "name": "plugin_web_request",
+    "async": true,
+    "generics": "<R: Runtime>",
+    "parameters": "app: AppHandle<R>, request: SendRequest,",
+    "returnType": "Result<Sent, WebError>"
+  },
+  {
+    "file": "plugin_web/mod.rs",
+    "name": "plugin_web_poll",
+    "async": true,
+    "generics": "",
+    "parameters": "state: tauri::State<'_, PluginWebState>, request: PollRequest,",
+    "returnType": "Result<Poll, WebError>"
+  },
+  {
+    "file": "plugin_web/mod.rs",
+    "name": "plugin_web_cancel",
+    "async": true,
+    "generics": "",
+    "parameters": "state: tauri::State<'_, PluginWebState>, request: CancelRequest,",
+    "returnType": "Result<(), WebError>"
+  },
+  {
+    "file": "plugin_web/mod.rs",
+    "name": "plugin_web_sign_out",
+    "async": true,
+    "generics": "<R: Runtime>",
+    "parameters": "app: AppHandle<R>, request: SignOutRequest,",
+    "returnType": "Result<SignedOut, WebError>"
+  },
+  {
+    "file": "plugin_web/mod.rs",
+    "name": "plugin_web_open_page",
+    "async": true,
+    "generics": "<R: Runtime>",
+    "parameters": "app: AppHandle<R>, request: OpenPageRequest,",
+    "returnType": "Result<(), WebError>"
+  },
+  {
+    "file": "plugin_web/mod.rs",
+    "name": "plugin_web_owner_release",
+    "async": true,
+    "generics": "",
+    "parameters": "state: tauri::State<'_, PluginWebState>, request: OwnerRequest,",
+    "returnType": "Result<(), WebError>"
+  },
+  {
     "file": "problem_reports.rs",
     "name": "open_problem_report_email",
     "async": false,

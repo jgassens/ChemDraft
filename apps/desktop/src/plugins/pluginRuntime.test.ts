@@ -130,7 +130,7 @@ function makeRuntime(overrides: Partial<DesktopPluginRuntimeOptions> = {}) {
 }
 
 describe("desktop plugin runtime", () => {
-  it("rejects reserved desktop permissions before registration, so hasPermission never reports a false grant", () => {
+  it("rejects network.fetch without webAccess before registration, so hasPermission never reports a false grant", () => {
     const runtime = makeRuntime();
     const candidate = {
       id: "org.test.network",
@@ -141,9 +141,28 @@ describe("desktop plugin runtime", () => {
       permissions: ["network.fetch"]
     };
 
-    expect(() => runtime.registerPlugin(candidate)).toThrow(/network\.fetch.*unavailable/i);
+    expect(() => runtime.registerPlugin(candidate)).toThrow(
+      'Plugin "org.test.network" declares network.fetch without webAccess: ChemDraft grants network.fetch only to a plugin ' +
+      "that needs plugin API 0.1.34 or later and names the services it contacts in webAccess.");
     expect(runtime.host.getPlugin(candidate.id)).toBeUndefined();
     expect(runtime.host.hasPermission(candidate.id, "network.fetch")).toBe(false);
+  });
+
+  it("grants network.fetch to a plugin declaring 0.1.34 that names its services in webAccess", () => {
+    const runtime = makeRuntime();
+    const candidate = {
+      id: "org.example.lab",
+      name: "Lab",
+      version: "0.0.1",
+      apiVersion: "^0.1.34",
+      entry: "dist/plugin.js",
+      permissions: ["network.fetch"],
+      webAccess: { services: [{ id: "main", label: "Example service", origin: "https://api.example.org" }] }
+    };
+
+    runtime.registerPlugin(candidate);
+    expect(runtime.host.hasPermission(candidate.id, "network.fetch")).toBe(true);
+    runtime.unregisterPlugin(candidate.id);
   });
 
   it("bundles no image recognizer: MolScribe OCSR arrives only by installing it", () => {

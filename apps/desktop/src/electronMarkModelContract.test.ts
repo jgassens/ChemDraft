@@ -16,6 +16,7 @@ import {
   type TextObject
 } from "@chemdraft/chem-core";
 import {
+  applySignOpeningDecisions,
   createNativeTextObject,
   nativeElectronMarkAssignments,
   nativeElectronMarkAtomKey,
@@ -154,7 +155,7 @@ function markAt(id: string, center: Point, fields: Partial<ElectronMarkObject> =
 }
 
 function commit(before: ChemDraftDocument, next: ChemDraftDocument, policy: CommitChemistryPolicy) {
-  const after = workflow.normalizeCommittedDocument(workflow.carryElectronMarksWithMovedAtoms(before, next, policy));
+  const after = workflow.normalizeCommittedDocument(workflow.carryElectronMarksWithMovedAtoms(before, next, policy), { before });
   const refusals = policyChemistryRefusals(policy, {
     before, next, after, normalize: workflow.committedNormalForm, markAtoms: workflow.committedElectronMarkAtoms
   });
@@ -410,13 +411,22 @@ describe("marks-one-ownership-rule: stage 4 literal-link contract", () => {
       expect(result.refusals).toStrictEqual([]);
     });
 
-    // The stage 4 flip removes this temporary defect pin.
-    it(`marks-one-ownership-rule | distant text insertion | ${item.id} | ${angle}° | stage 4 defect, pinned`, () => {
-      expect(observation.ownership.anchorKind).toBe(item.id.startsWith("bond") ? "bond" : "object");
+    // Was: a temporary pin of the legacy anchor surviving the commit, and an it.fails flip to an explicit O. 1.2.7 sign
+    // rule: a commit that meets the undecided mark records it unresolved and keeps O's saved -1; only opening
+    // (`applySignOpeningDecisions`) adopts it, once. Commit normalization never changes chemistry or the share flags, so
+    // O's fields are installed exactly as they were (the flag was set by normalization before the 1.2.7 redesign).
+    it(`marks-one-ownership-rule | distant text insertion | ${item.id} | ${angle}° | the commit records the mark unresolved`, () => {
+      expect(observation.ownership).toMatchObject({ anchorKind: "point", atomAssociation: "unresolved",
+        storedCharge: -1, literalCharge: 0 });
+      const oxygen = (document: typeof result.after) => objectOf<MoleculeObject>(document, "A").atoms.find(atom => atom.id === "o")!;
+      expect(oxygen(result.after)).toEqual(oxygen(result.before));
     });
 
-    it.fails(`marks-one-ownership-rule | distant text insertion | flip stage 4 | ${item.id} | ${angle}°`, () => {
-      expect(observation.ownership).toStrictEqual(expectedOwnershipObservation());
+    it(`marks-one-ownership-rule | opening adopts the mark once | ${item.id} | ${angle}°`, () => {
+      const opened = applySignOpeningDecisions(result.before).document;
+      const committed = commit(opened, addDistantText(opened), PRESERVE_CHEMISTRY);
+      expect(ownershipObservation(committed.after)).toStrictEqual(expectedOwnershipObservation());
+      expect(committed.refusals).toStrictEqual([]);
     });
   }
 
@@ -496,6 +506,8 @@ function lonePairPage(item: LegacyOwnerCase): DocumentPage {
   return { ...item.page, objects };
 }
 
+// Was: the committed legacy owners by distance and by a turned molecule's stored-share proof. 1.2.7 sign rule: every
+// legacy bond or object anchor has no owner and adds nothing at every angle; only an explicit atom record owns.
 describe("committed four-angle truth table", () => {
   for (const angle of angles) {
     describe(`${angle}°`, () => {
@@ -503,103 +515,59 @@ describe("committed four-angle truth table", () => {
         it(`${item.id}: committed map and both totals`, () => {
           const before = structuredClone(item.page);
           expectActualCaseMeasurement(item, angle);
-          expectAssignments(workflow.committedElectronMarkAssignments(item.page), item.expectedCommitted);
+          expectAssignments(workflow.committedElectronMarkAssignments(item.page), {
+            anchorByMarkId: new Map([["m", undefined]]), assignedChargeByAtomKey: new Map(), assignedRadicalsByAtomKey: new Map()
+          });
           expect(item.page).toEqual(before);
-          expect(workflow.committedElectronMarkAssignments(item.page).assignedChargeByAtomKey.has(cKey)).toBe(false);
-          expect(workflow.committedElectronMarkAssignments(item.page).assignedRadicalsByAtomKey.has(cKey)).toBe(false);
         });
       }
     });
   }
 
-  it("per-call suppression records undefined and no totals, then the unsuppressed committed owner returns", () => {
+  it("per-call suppression records undefined and no totals, then the unsuppressed explicit owner returns", () => {
     const item = legacyOwnerCases(37).find(candidate => candidate.id === "bond-far-proven")!;
-    const suppressed = workflow.committedElectronMarkAssignments(item.page, { floatingElectronMarkIds: new Set(["m"]) });
-    expect(suppressed.anchorByMarkId.has("m")).toBe(true);
+    const page = { ...item.page, objects: item.page.objects.map(object => object.id === "m" && object.type === "electron-mark"
+      ? { ...object, anchor: { kind: "atom" as const, objectId: "A", atomId: "o" }, atomAssociation: "explicit" as const } : object) };
+    const suppressed = workflow.committedElectronMarkAssignments(page, { floatingElectronMarkIds: new Set(["m"]) });
     expect(suppressed.anchorByMarkId).toStrictEqual(new Map([["m", undefined]]));
     expect(suppressed.assignedChargeByAtomKey.size).toBe(0);
-    expect(suppressed.assignedRadicalsByAtomKey.size).toBe(0);
-    expectAssignments(workflow.committedElectronMarkAssignments(item.page), item.expectedCommitted);
+    const owned = workflow.committedElectronMarkAssignments(page);
+    expect(owned.anchorByMarkId).toStrictEqual(new Map([["m", o]]));
+    expect(owned.assignedChargeByAtomKey).toStrictEqual(new Map([[oKey, -1]]));
   });
 
-  it("two turned legacy charges with one stored share admit only the first in page order", () => {
-    const item = legacyOwnerCases(37).find(candidate => candidate.id === "bond-far-proven")!;
-    const second = { ...objectOf<ElectronMarkObject>(documentOf([...item.page.objects]), "m"), id: "m2" };
-    const page = { ...item.page, objects: [...item.page.objects, second] };
-    const result = workflow.committedElectronMarkAssignments(page);
-    expect(result.anchorByMarkId).toStrictEqual(new Map([["m", o], ["m2", undefined]]));
-    expect(result.assignedChargeByAtomKey).toStrictEqual(new Map([[oKey, -1]]));
-    expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[oKey, 0]]));
-  });
-
-  it("a separate explicit charge consumes the stored share before the legacy mark", () => {
+  it("a separate explicit charge owns its atom and the legacy mark beside it owns nothing", () => {
     const item = legacyOwnerCases(37).find(candidate => candidate.id === "bond-far-proven")!;
     const explicit = markAt("explicit", { x: 230, y: 201 }, {
       charge: -1, anchor: { kind: "atom", objectId: "A", atomId: "o" }, atomAssociation: "explicit"
     });
-    const page = { ...item.page, objects: [...item.page.objects, explicit] };
-    const result = workflow.committedElectronMarkAssignments(page);
-    expect(result.anchorByMarkId.has("explicit")).toBe(true);
-    expect(result.anchorByMarkId.get("explicit")).toEqual(o);
-    expect(result.anchorByMarkId.has("m")).toBe(true);
-    expect(result.anchorByMarkId.get("m")).toBeUndefined();
+    const result = workflow.committedElectronMarkAssignments({ ...item.page, objects: [...item.page.objects, explicit] });
     expect(result.anchorByMarkId).toStrictEqual(new Map([["m", undefined], ["explicit", o]]));
     expect(result.assignedChargeByAtomKey).toStrictEqual(new Map([[oKey, -1]]));
     expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[oKey, 0]]));
   });
 
-  it.each([
-    { charge: 1, radicals: 1, proven: true },
-    { charge: 2, radicals: 2, proven: true },
-    { charge: 1, radicals: 0, proven: false },
-    { charge: 0, radicals: 1, proven: false },
-    { charge: -1, radicals: 1, proven: false }
-  ])("positive radical ion requires both remainders: stored $charge/$radicals", ({ charge, radicals, proven }) => {
-    const item = legacyOwnerCases(37).find(candidate => candidate.id === "bond-far-unproven")!;
-    const result = workflow.committedElectronMarkAssignments(positiveRadicalIonPage(item, charge, radicals));
-    expect(result.anchorByMarkId).toStrictEqual(new Map([["m", proven ? o : undefined]]));
-    expect(result.assignedChargeByAtomKey).toStrictEqual(new Map([[oKey, proven ? 1 : 0]]));
-    expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[oKey, proven ? 1 : 0]]));
-  });
-
-  it("an unproven positive radical ion inside the drawn radius uses the drawn fallback at 37°", () => {
-    const item = legacyOwnerCases(37).find(candidate => candidate.id === "bond-near-unproven")!;
-    const result = workflow.committedElectronMarkAssignments(positiveRadicalIonPage(item, 1, 0));
-    // "Apply the drawn-radius fallback in the unproven cases" gives A/o inside the radius even without both proof remainders.
+  it.each([0, 37, 90, 180] as const)("an explicit positive radical ion counts both parts at any distance at %s°", angle => {
+    const item = legacyOwnerCases(angle).find(candidate => candidate.id === "bond-far-unproven")!;
+    const page = positiveRadicalIonPage(item, 0, 0);
+    const explicitPage = { ...page, objects: page.objects.map(object => object.id === "m" && object.type === "electron-mark"
+      ? { ...object, anchor: { kind: "atom" as const, objectId: "A", atomId: "o" }, atomAssociation: "explicit" as const } : object) };
+    expect(workflow.committedElectronMarkAssignments(page).anchorByMarkId).toStrictEqual(new Map([["m", undefined]]));
+    const result = workflow.committedElectronMarkAssignments(explicitPage);
     expect(result.anchorByMarkId).toStrictEqual(new Map([["m", o]]));
     expect(result.assignedChargeByAtomKey).toStrictEqual(new Map([[oKey, 1]]));
     expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[oKey, 1]]));
   });
 
-  it("a lone pair needs no stored proof when it can reach the drawn atom", () => {
-    const item = legacyOwnerCases(37).find(candidate => candidate.id === "bond-near-unproven")!;
-    const result = workflow.committedElectronMarkAssignments(lonePairPage(item));
-    expect(result.anchorByMarkId).toStrictEqual(new Map([["m", o]]));
-    expect(result.assignedChargeByAtomKey).toStrictEqual(new Map([[oKey, 0]]));
-    expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[oKey, 0]]));
-  });
-
-  it("a lone pair outside the drawn radius gets no proof from zero stored fields", () => {
-    const item = legacyOwnerCases(180).find(candidate => candidate.id === "bond-far-unproven")!;
-    const result = workflow.committedElectronMarkAssignments(lonePairPage(item));
-    // "A lone pair gets no proof from zero fields but can still reach the drawn atom" leaves this out-of-radius pair unowned.
-    expect(result.anchorByMarkId).toStrictEqual(new Map([["m", undefined]]));
-    expect(result.assignedChargeByAtomKey).toStrictEqual(new Map([[oKey, 0]]));
-    expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[oKey, 0]]));
-    expect(result.assignedChargeByAtomKey.has(cKey)).toBe(false);
-    expect(result.assignedRadicalsByAtomKey.has(cKey)).toBe(false);
-  });
-
-  it("a veto at 180° does not start a second search at the drawn carbon", () => {
-    const item = legacyOwnerCases(180).find(candidate => candidate.id === "bond-far-unproven")!;
-    const result = workflow.committedElectronMarkAssignments(item.page);
-    expect(result.anchorByMarkId.has("m")).toBe(true);
-    expect(result.anchorByMarkId.get("m")).toBeUndefined();
-    expect(result.anchorByMarkId).toStrictEqual(new Map([["m", undefined]]));
-    expect(result.assignedChargeByAtomKey).toStrictEqual(new Map([[oKey, 0]]));
-    expect(result.assignedRadicalsByAtomKey).toStrictEqual(new Map([[oKey, 0]]));
-    expect(result.assignedChargeByAtomKey.has(cKey)).toBe(false);
-    expect(result.assignedRadicalsByAtomKey.has(cKey)).toBe(false);
+  it("a bond-anchored lone pair has no owner at any distance; one linked to O is O's", () => {
+    for (const id of ["bond-near-unproven", "bond-far-unproven"]) {
+      const item = legacyOwnerCases(180).find(candidate => candidate.id === id)!;
+      const page = lonePairPage(item);
+      expect(workflow.committedElectronMarkAssignments(page).anchorByMarkId).toStrictEqual(new Map([["m", undefined]]));
+      const linked = { ...page, objects: page.objects.map(object => object.id === "m" && object.type === "electron-mark"
+        ? { ...object, anchor: { kind: "atom" as const, objectId: "A", atomId: "o" } } : object) };
+      expect(workflow.committedElectronMarkAssignments(linked).anchorByMarkId).toStrictEqual(new Map([["m", o]]));
+    }
   });
 });
 
@@ -614,10 +582,14 @@ function cachePage(angle: ElectronMarkAngle, pageId: string, options: { pointM?:
     { id: "b0", element: "C", x: 600, y: 500, formalCharge: 0 },
     { id: "b1", element: "C", x: 622, y: 500, formalCharge: 0 }
   ], [{ id: "bb", fromAtomId: "b0", toAtomId: "b1", order: "single" }]);
+  // 1.2.7: page A's m is recorded explicitly on O (it was a legacy bond mark owned by distance); the zero-proof page keeps
+  // the legacy bond mark, which owns nothing now.
   const m = options.pointM
     ? markAt("m", { x: 540, y: 430 }, {
       charge: -1, anchor: { kind: "point", point: { x: 540, y: 430 } }, atomAssociation: "explicit" })
-    : markAt("m", { x: 242, y: 195 }, { charge: -1, anchor: { kind: "bond", objectId: "A", bondId: "co" } });
+    : options.zeroProof
+      ? markAt("m", { x: 242, y: 195 }, { charge: -1, anchor: { kind: "bond", objectId: "A", bondId: "co" } })
+      : markAt("m", { x: 242, y: 195 }, { charge: -1, anchor: { kind: "atom", objectId: "A", atomId: "o" }, atomAssociation: "explicit" });
   const lp = markAt("lp", { x: 230, y: 201 }, {
     markKind: "lone-pair", charge: undefined, anchor: { kind: "atom", objectId: "A", atomId: "o" }
   });
@@ -642,15 +614,15 @@ describe("page-identity cache control", () => {
       expect([ownerPresent(A), ownerPresent(B), ownerPresent(A)]).toStrictEqual([true, true, true]);
       const cachedAtoms = [A, B, A].map(page => workflow.committedElectronMarkAtoms(page,
         page.objects.find((object): object is ElectronMarkObject => object.type === "electron-mark" && object.id === "m")!));
-      expect(cachedAtoms).toEqual([[o], [], [o]]);
+      expect(cachedAtoms).toEqual([[o, o], [], [o, o]]);
       expect([A, B]).toEqual(copies);
 
       const zero = cachePage(angle, "zero-proof-A", { zeroProof: true });
       const zeroCopy = structuredClone(zero);
       expect(rawOwnerPresent(zero)).toBe(true);
-      expect(rawOwner(zero)).toEqual(o);
+      expect(rawOwner(zero)).toBeUndefined();
       expect(ownerPresent(zero)).toBe(true);
-      expect(owner(zero)).toEqual(angle === 0 ? o : undefined);
+      expect(owner(zero)).toBeUndefined();
       expect(zero).toEqual(zeroCopy);
     });
   }

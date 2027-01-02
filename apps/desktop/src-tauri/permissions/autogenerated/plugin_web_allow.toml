@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plugin-web-allow"
+description = "Enables the plugin_web_allow command without any pre-configured scope."
+commands.allow = ["plugin_web_allow"]
+
+[[permission]]
+identifier = "deny-plugin-web-allow"
+description = "Denies the plugin_web_allow command without any pre-configured scope."
+commands.deny = ["plugin_web_allow"]

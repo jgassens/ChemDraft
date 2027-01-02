@@ -1,5 +1,5 @@
 // One drawing for the desktop, command-line and MCP native saves: a turned C–O whose bond-anchored
-// −1 mark the raw pass gives to oxygen and the commit rule floats, an explicit lone pair on that
+// −1 mark belongs to no atom (until 1.2.7 the raw pass gave it to oxygen), an explicit lone pair on that
 // oxygen, and an ethane on each of two pages.
 import {
   createEmptyDocument,
@@ -51,9 +51,10 @@ export function electronMarkSurfaceDocument(): ChemDraftDocument {
 }
 
 export const electronMarkSurfacePageIds = ["p1", "p2"] as const;
-/** The raw pass on page p1. */
+/** The raw pass on page p1. Was `m` → oxygen by distance; since 1.2.7 the raw pass counts explicit links only, as the
+ * commit rule does, so `m` (bond-anchored, no recorded association) has no owner in either. */
 export const electronMarkSurfaceRawOwners: ReadonlyMap<string, Owner> = new Map<string, Owner>([
-  ["m", { objectId: "A", atomId: "o" }], ["lp", { objectId: "A", atomId: "o" }]
+  ["m", undefined], ["lp", { objectId: "A", atomId: "o" }]
 ]);
 /** The commit rule on page p1: the turned molecule's oxygen is out of reach and unproven for `m`. */
 export const electronMarkSurfaceCommittedOwners: ReadonlyMap<string, Owner> = new Map<string, Owner>([

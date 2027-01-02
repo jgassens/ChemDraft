@@ -7,10 +7,12 @@
     "packages/*/src",
     "tools/plugin-extract",
     "tools/chemistry-agreement",
+    "tools/bond-visibility",
     "tools/agent-skill",
     "tools/architecture",
     "tools/plugin-package",
     "tools/engine3d-module",
+    "tools/sign-opening-report",
     "vitest.config.ts",
     "vitest.setup.ts"
   ]

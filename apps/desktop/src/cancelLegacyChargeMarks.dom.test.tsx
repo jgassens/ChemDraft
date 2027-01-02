@@ -44,9 +44,13 @@ type LegacyOptions = { graphic?: "line" | "arrow" | "rectangle"; selection?: "mo
 function legacyFile(options: LegacyOptions = {}) {
   const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
   const plus = dropMark(fixture.document);
-  const detached = workflow.normalizeCommittedDocument(
-    workflow.moveDocumentObject(fixture.document, plus.id, { x: 560, y: 110 })
-  );
+  // Was: moving the + away freed it (N lost its charge). 1.2.7: a move keeps a sign's owner, so the + is freed on
+  // purpose, as an explicit point (N loses its charge), and is then saved below as a legacy loose sign beside neutral O.
+  const moved = workflow.moveDocumentObject(fixture.document, plus.id, { x: 560, y: 110 });
+  const away = dropMark(moved);
+  const detached = workflow.normalizeCommittedDocument(applyPatches(moved, [{ op: "updateObject", objectId: away.id, changes: {
+    anchor: { kind: "point", point: workflow.nativeChargeMarkCenter(away) }, atomAssociation: "explicit" } }], { now: phase4Timestamp }),
+  { before: fixture.document });
   const molecule = dropMolecule(detached);
   const withGraphic = options.graphic
     ? workflow.insertNativeArtGraphicObject(detached, options.graphic === "arrow" ? { x: 250, y: 240 } : { x: 440, y: 390 },
@@ -352,7 +356,8 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
     await withOpenedFile(platform, { graphic: "rectangle", selection: "graphic" }, async (host, file) => {
       const before = await baseline(host, file);
       const gesture = await beginRectangleResizeWithRefusedSelectAll(host);
-      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
+      // Was 1: the held preview gave the loose + to O by distance. 1.2.7: the + is unresolved, so O stays neutral.
+      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(0);
       await host.key("Escape", { code: "Escape" });
       await host.flushFrames();
       expect(host.captures.owner(gesture.pointerId)).toBeUndefined();
@@ -370,7 +375,8 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
     await withOpenedFile(platform, { graphic: "rectangle", selection: "graphic" }, async (host, file) => {
       const opened = await baseline(host, file);
       const gesture = await beginRectangleResizeWithRefusedSelectAll(host);
-      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(1);
+      // Was 1: the held preview gave the loose + to O by distance. 1.2.7: the + is unresolved, so O stays neutral.
+      expect(chemistry(host.document(), file).formalCharges[file.oxygenId]).toBe(0);
       await host.pointerToOwner("pointerup", gesture.end, gesture.pointerId);
       await host.flushFrames();
       expect(host.canUndo()).toBe(true);
@@ -588,8 +594,10 @@ describe.each(["macos", "windows"] as const)("cancel-normalizes-legacy-charge-ma
         expect(resized.height).toBeGreaterThan(object.height);
         expect(afterKeep.pages[0]!.layout).toEqual(before.document.pages[0]!.layout);
         const afterChemistry = chemistry(afterKeep, file);
-        expect(afterChemistry.formalCharges).toEqual({ ...before.chemistry.formalCharges, [file.oxygenId]: 1 });
-        expect(afterChemistry.canonicalSmiles).not.toBe(before.chemistry.canonicalSmiles);
+        // Was: the first commit gave the loose + to O by distance, so keep charged O. 1.2.7: opening records the +
+        // unresolved (O's saved share is 0), and keep changes no chemistry.
+        expect(before.chemistry.formalCharges[file.oxygenId]).toBe(0);
+        expect(afterChemistry).toEqual(before.chemistry);
         expect({ canUndo: host.canUndo(), canRedo: host.canRedo(), dirty: host.dirty() }).toEqual({
           canUndo: true, canRedo: false, dirty: true
         });
