@@ -70,6 +70,10 @@ Until both public values are present, a build requires the explicit `--allow-mis
 
 Automatic checks retain the same daily settings as stable. Sparkle's `SUAutomaticallyUpdate` and `SUAllowsAutomaticUpdates` are `false`, and the Windows and Linux flows ask before every install. The Linux administrator side accepts only `chem-draft-nightly` packages signed by the nightly minisign key, and runs only `/usr/bin/chemdraft-nightly` through `org.chemdraft.nightly.update`.
 
+## Release page notes
+
+The release page opens with a request to test the build, then the warning, the version and source lines, and the contents of `release-notes/nightly.md` (trimmed, at most 20,000 characters, omitted when blank). The publisher reads that file from the commit that was built, so a branch updates the notes together with its fixes; a commit without the file uses the copy on `main`, and an empty file means no notes. Any other read error stops the publish before the release changes.
+
 ## Nothing is shared with stable
 
 Nightly has separate preferences, sessions, installed plugins, external-tool state, locks, WebView storage, saved sign-ins, and update keys. It never reads or writes stable's copies. Development-only performance logging, practice configuration, and hand-installed app-handoff provenance remain off in nightly.

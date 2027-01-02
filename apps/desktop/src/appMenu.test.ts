@@ -555,7 +555,7 @@ describe("native Window and full-screen menus", () => {
 
   it("excludes secondary windows from AppKit's list when they are created", () => {
     const run = source.split("pub fn run() {")[1]!.split("fn start_macos_primary(")[0]!;
-    const primaryArm = run.split("let builder = if let Some(guard) = primary_lock {")[1]!.split("} else {")[0]!;
+    const primaryArm = run.split("let builder = if let Some(guard) = primary_lock {")[1]!.split("\n    } else {")[0]!;
     expect(run).toMatch(/#\[cfg\(target_os = "macos"\)\]\s*let builder = if let Some\(guard\) = primary_lock/);
     const collectorArm = run.split(primaryArm)[1]!.split("};")[0]!;
     expect(collectorArm).toContain("builder.enable_macos_default_menu(false)");

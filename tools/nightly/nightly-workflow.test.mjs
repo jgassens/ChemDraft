@@ -388,6 +388,16 @@ test("signing covers exactly the packages that are not held, for their version",
 test("the release page warns, names the source and says how to install and remove each build", () => {
   const manifest = { version: VERSION, branch: "main", commit: sha(1), held: [], platforms: Object.fromEntries(PLATFORMS.map((platform) => [platform, { version: VERSION }])) };
   const body = releaseBody({ manifest, repo: "jgassens/ChemDraft" });
-  assert.ok(body.startsWith("These builds are made automatically from the day's changes. They can be broken. Keep copies of your files, and use the regular ChemDraft for work that matters."));
+  assert.ok(body.includes("\n\nThese builds are made automatically from the day's changes. They can be broken. Keep copies of your files, and use the regular ChemDraft for work that matters."));
+  assert.ok(body.startsWith("**Help test this build.** Nobody has tried this exact build by hand yet. Automatic tests passed, but they don't catch everything. If you have a few minutes, draw something you'd normally draw. If something goes wrong, choose **Help > Report a Bug…** in the app. It opens an email with the version and system already filled in.\n\nThese builds are made automatically"));
+  const withNotes = releaseBody({ manifest, repo: "jgassens/ChemDraft", notes: "Known problem." });
+  assert.ok(withNotes.indexOf("**Source:**") < withNotes.indexOf("Known problem.") && withNotes.indexOf("Known problem.") < withNotes.indexOf("## Installing"));
   for (const text of [VERSION, "`main` branch", sha(1), "More info", "Run anyway", "installs beside ChemDraft", "only to other nightlies", "## Removing it", ...Object.values(nightlyFiles(VERSION))]) assert.ok(body.includes(text), text);
+});
+
+test("the publish job checks out the whole workflow commit, which holds the notes file", () => {
+  assert.ok(existsSync(new URL("../../release-notes/nightly.md", import.meta.url)));
+  const body = code(jobs.get("publish"));
+  assert.match(body, /ref: \$\{\{ github\.workflow_sha \}\}/);
+  assert.doesNotMatch(body, /sparse-checkout/);
 });

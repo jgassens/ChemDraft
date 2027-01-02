@@ -26,7 +26,7 @@
 //   and only last are the files the new manifest does not name deleted. A rerun picks up where a failed
 //   run stopped: files already in place with the right bytes are kept.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { createRequest, GitHubError, repoPath, UPLOADS } from "./github.mjs";
@@ -36,6 +36,8 @@ import { compareNightlyVersions } from "./nightly-version.mjs";
 import { releaseBody } from "./release-body.mjs";
 
 export const WORKFLOW_PATH = ".github/workflows/nightly.yml";
+export const NOTES_PATH = "release-notes/nightly.md";
+const NOTES_LIMIT = 20000;
 const RENAME_TRIES = 3;
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -155,6 +157,25 @@ export function nightlyClient(request, repo) {
   };
 }
 
+/** Trims the notes text; a blank one is no notes, and one over the limit is refused. */
+function checkNotes(text, source) {
+  const notes = text.trim();
+  if (notes.length > NOTES_LIMIT) throw new Error(`${NOTES_PATH} (${source}) is ${notes.length} characters; the limit is ${NOTES_LIMIT}.`);
+  return notes;
+}
+
+/**
+ * The notes for the release page: the file of the commit that was built, so that a fix and its notes travel
+ * together; only when that commit has none, `fallback` (the workflow checkout's copy). An empty file in the
+ * built commit means no notes. An error other than 404 is thrown.
+ */
+export async function readNotes({ request, repo, commit, fallback }) {
+  const { status, bytes } = await request({ url: `${repoPath(repo)}/contents/${NOTES_PATH}?ref=${commit}`,
+    accept: "application/vnd.github.raw", allow404: true });
+  if (status !== 404) return checkNotes(bytes.toString("utf8"), `commit ${commit.slice(0, 12)}`);
+  return checkNotes(fallback ?? "", "workflow checkout");
+}
+
 const expected = (bytes) => ({ size: bytes.length, sha256: sha256(bytes) });
 
 /** Whether a release asset holds exactly the file described: fully uploaded, same size, same SHA-256. */
@@ -253,9 +274,11 @@ async function swap(client, name, bytes, log) {
  * they come from must already have passed verifyRelease. `workflowCommit` is the commit on main that the
  * publishing workflow runs at.
  */
-export async function publishNightly({ request, repo, manifest, files, workflowCommit, hold = [], log = console.log,
+export async function publishNightly({ request, repo, manifest, files, workflowCommit, hold = [], workflowNotes, log = console.log,
   warn = (message) => console.log(`::warning::${message}`) }) {
   if (!/^[0-9a-f]{40}$/.test(workflowCommit ?? "")) throw new Error(`The workflow commit "${workflowCommit}" is not a commit SHA.`);
+  // Before the first write, so a notes error leaves the release as it was.
+  const notes = await readNotes({ request, repo, commit: manifest.commit, fallback: workflowNotes });
   const client = nightlyClient(request, repo);
   const release = await client.find();
   const first = !release || release.draft;
@@ -269,7 +292,7 @@ export async function publishNightly({ request, repo, manifest, files, workflowC
   const text = manifestText(final);
   const last = [[MANIFEST_NAME, Buffer.from(text)], [CHECKSUMS_NAME, Buffer.from(checksumsText(final, text))]];
   const names = [...final.files.map((file) => file.name), ...last.map(([name]) => name)];
-  const body = releaseBody({ manifest: final, repo });
+  const body = releaseBody({ manifest: final, repo, notes });
   const described = (list) => list.map((file) => [file.name, file]);
 
   if (first) {
@@ -346,7 +369,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const manifest = verifyRelease({ dir: values.dir, keys: readNightlyKeys(), stableKeys: loadStableKeys() });
     if (manifest.runId !== values["run-id"]) throw new Error(`The release files were made by run ${manifest.runId}, not ${values["run-id"]}.`);
     const files = new Map(manifest.files.map(({ name }) => [name, readFileSync(join(values.dir, name))]));
-    await publishNightly({ request, repo, manifest, files, workflowCommit: values["workflow-commit"], hold: parseHold(values.hold) });
+    await publishNightly({ request, repo, manifest, files, workflowCommit: values["workflow-commit"], hold: parseHold(values.hold),
+      workflowNotes: existsSync(NOTES_PATH) ? readFileSync(NOTES_PATH, "utf8") : undefined });
   } else {
     throw new Error("Usage: publish.mjs check-run --run-id <id> | publish --dir <dir> --run-id <id> --workflow-commit <sha> [--hold <platforms>]");
   }

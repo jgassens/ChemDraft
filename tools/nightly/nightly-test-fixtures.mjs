@@ -76,6 +76,9 @@ export class FakeGitHub {
   releases = [];
   tags = {};
   writes = [];
+  /** File contents by "<ref>:<path>", for the contents API. */
+  contents = {};
+  contentsStatus = undefined;
   nextId = 100;
   failAt = undefined;
   failWhen = "before";
@@ -121,6 +124,11 @@ export class FakeGitHub {
     const path = pathname.replace(`/repos/${REPO}`, "");
     const view = ({ assets, ...release }) => ({ ...release, assets: assets.map(({ bytes, ...asset }) => asset) });
     let match;
+    if ((match = /^\/contents\/(.+)$/.exec(path))) {
+      if (this.contentsStatus) return answer(this.contentsStatus, { message: "injected" });
+      const text = this.contents[`${query.get("ref")}:${match[1]}`];
+      return text === undefined ? answer(404, {}) : answer(200, Buffer.from(text));
+    }
     if (path === "/releases" && method === "GET") return answer(200, Number(query.get("page")) > 1 ? [] : this.releases.map(view));
     if (path === "/releases" && method === "POST") return answer(201, view(this.addRelease(body.tag_name, {}, body)));
     if ((match = /^\/releases\/tags\/(.+)$/.exec(path))) {
