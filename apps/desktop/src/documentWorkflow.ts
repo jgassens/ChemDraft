@@ -11911,27 +11911,6 @@ export function nativeRingHotkeyFuseAtBondTarget(
   }
 }
 
-/**
- * Asked only of a mark the present action makes, or moves by itself: its new anchor when commit would give it to an atom
- * of a drawing shown as its 3D model alone that it did not belong to before (`belonged`). The user cannot see that atom,
- * so the mark goes to a shown atom in reach, as if the hidden drawing were not there, or else floats for good.
- */
-export function electronMarkAnchorOffHiddenDrawing(
-  page: DocumentPage, markId: string, belonged?: { objectId: string; atomId: string }
-): Pick<ElectronMarkObject, "anchor" | "atomAssociation"> | undefined {
-  const hidden = hiddenDrawingMoleculeIds(page.objects);
-  if (!hidden.size) return undefined;
-  const owner = committedElectronMarkAssignments(page).anchorByMarkId.get(markId);
-  if (!owner || !hidden.has(owner.objectId) || (owner.objectId === belonged?.objectId && owner.atomId === belonged.atomId)) {
-    return undefined;
-  }
-  const shown = committedElectronMarkAssignments({ ...page, objects: page.objects.filter((object) => !hidden.has(object.id)) })
-    .anchorByMarkId.get(markId);
-  if (shown) return { anchor: { kind: "atom", ...shown }, atomAssociation: undefined };
-  const mark = page.objects.find((object) => object.id === markId) as ElectronMarkObject;
-  return { anchor: { kind: "point", point: nativeChargeMarkCenter(mark) }, atomAssociation: "explicit" };
-}
-
 function addChargeMarkAtPoint(
   document: ChemDraftDocument,
   pageId: string,
@@ -11970,7 +11949,9 @@ function addChargeMarkAtPoint(
     markKind: spec.kind === "charge" ? "charge" as const : spec.kind,
     // An atom anchor makes the reconciliation sticky to the intended atom even when a crowded
     // placement lands the mark marginally closer to a neighbor.
-    anchor: anchorAtom
+    // A sign made for an atom of a drawing shown as its 3D model alone floats where it is placed (explicitly, below):
+    // the user cannot see that atom, so it never takes the sign.
+    anchor: anchorAtom && !hiddenDrawingMoleculeIds(page.objects).has(anchorAtom.objectId)
       ? { kind: "atom" as const, objectId: anchorAtom.objectId, atomId: anchorAtom.atomId }
       : { kind: "point" as const, point: center },
     // Every placed mark records its decision: on the clicked atom, at any distance, or free where it was dropped
@@ -11985,11 +11966,10 @@ function addChargeMarkAtPoint(
       : {})
   } satisfies ElectronMarkObject;
 
-  const offHidden = electronMarkAnchorOffHiddenDrawing({ ...page, objects: [...page.objects, chargeMark] }, chargeMark.id);
   return applyPatches(
     document,
     [
-      { op: "addObject", pageId, object: { ...chargeMark, ...offHidden } },
+      { op: "addObject", pageId, object: chargeMark },
       { op: "setSelection", pageId, objectIds: [chargeMark.id] }
     ],
     { now: phase4Timestamp }
