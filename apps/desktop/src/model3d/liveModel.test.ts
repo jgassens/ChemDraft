@@ -23,6 +23,7 @@ import {
 } from "./liveModelTestKit";
 import { MODEL3D_ENGINE, model3dSessionSeed } from "./record";
 import { storedModel3dView } from "./view";
+import { zincWithFourWaters } from "./zincTestKit";
 
 const LIMIT = { timeout: 60_000 };
 /** What a slider only previews on `live`: drawn, and never reported by `settings()`. */
@@ -1353,6 +1354,40 @@ describe("a record shown but not changed", () => {
 });
 
 describe("renewals and openings", () => {
+  it("records nothing, and says why, when the engine takes no new shape of a zinc complex", LIMIT, async () => {
+    const t = setup({ molecule: zincWithFourWaters(), refuse: "the starting energy is too high", refuseCode: "start-failed" });
+    t.live.setShow("3d");
+    await settle();
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS + 10);
+    expect(t.owner.records).toEqual([]);
+    expect(t.owner.statuses).toContain("No 3D model: the starting energy is too high.");
+    expect(t.live.state()).toMatchObject({ phase: "2d", show: "2d" });
+    expect(t.live.settings()).toBeUndefined();
+  });
+
+  it("records a molecule without zinc as before when the engine takes no new shape", LIMIT, async () => {
+    const t = setup({ refuse: "the starting energy is too high", refuseCode: "start-failed" });
+    await opened(t);
+    expect(t.owner.records).toHaveLength(1);
+    expect(t.owner.statuses).not.toContain("No 3D model: the starting energy is too high.");
+    expect(t.live.state().pullRefused).toBe("the starting energy is too high");
+  });
+
+  it("still shows a stored zinc model when the engine isn't there", LIMIT, async () => {
+    const made = setup({ molecule: zincWithFourWaters() });
+    const stored = withModel3d(made.molecule, await opened(made));
+    expect(readModel3d(stored).status).toBe("current");
+    const t = setup({ molecule: stored, refuse: "this build has no 3D engine" });
+    t.live.setShow("3d");
+    await settle();
+    t.time.frame(0);
+    t.time.frame(LIVE_OPEN_MS + 10);
+    expect(t.live.state().phase).toBe("rest");
+    expect(t.owner.statuses.filter(status => status.startsWith("No 3D model"))).toEqual([]);
+    expect(t.firstCalls).toHaveLength(0);
+  });
+
   it.each(["the conformer worker is busy", "the conformer worker is busy."])("No 3D model, with %j, ends in one full stop", LIMIT, async reason => {
     const t = setup({ firstShape: async () => ({ status: "unavailable", reason }) });
     t.live.renew();
@@ -2373,6 +2408,77 @@ describe("an editor and the bonds of the model", () => {
     expect(t.owner.records.slice(before).map(each => each.label)).toEqual(["Turn 3D model"]);
   });
 
+  it("hands the editor the pointer's place where a turn ends, holds its keys meanwhile, and knows no place for a lost one", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const hovers: (LiveModel3dPointer | undefined)[] = [];
+    t.live.setEditor(() => ({
+      press: () => false, move: () => {}, release: () => {}, cancel: () => false, documentChanged: () => {},
+      hover: asked => { hovers.push(asked); }, moleculeChanged: () => {}, dispose: () => {}, frame: () => undefined, marks: () => undefined,
+      keyTarget: () => ({ kind: "atom", atomId: "a" })
+    }));
+    t.time.frame();
+    const from = emptySpot(t);
+    t.live.hoverAt(pointer(from.x, from.y));
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "a" });
+    expect(t.live.press(pointer(from.x, from.y))).toBe("held");
+    const end = pointer(from.x + 30, from.y + 20);
+    t.live.move(end);
+    // The place the turn began is old, and no key goes to a part or on to the page while the model turns.
+    expect(t.live.editTarget()).toEqual({ kind: "held" });
+    t.live.release(1, false, end);
+    expect(hovers.at(-1)).toEqual(end);
+    expect(t.live.editTarget()).toEqual({ kind: "atom", atomId: "a" });
+    // A turn that was lost, not let go: where the pointer is is not known. (The model turned: a place of it is found again.)
+    const again = emptySpot(t);
+    expect(t.live.press(pointer(again.x, again.y))).toBe("held");
+    t.live.move(pointer(again.x + 30, again.y + 20));
+    t.live.release(1, true);
+    expect(hovers.at(-1)).toBeUndefined();
+    // A finger has no hover.
+    const finger = emptySpot(t);
+    expect(t.live.press(pointer(finger.x, finger.y))).toBe("held");
+    t.live.move(pointer(finger.x + 30, finger.y + 20));
+    t.live.release(1, false, { ...end, pointerType: "touch" });
+    expect(hovers.at(-1)).toBeUndefined();
+  });
+
+  it("lets an editor that has accepted work finish it when another one is set, the last one set taking its place, and ends it at no editor", LIMIT, async () => {
+    const t = setup();
+    await opened(t);
+    const log: string[] = [];
+    let busy = true;
+    /** An editor that has accepted work while `busy`; the first tells its host when it has finished. */
+    const editor = (name: string) => (given: LiveModel3dEditHost) => {
+      log.push(`${name} made`);
+      return {
+        press: () => false, move: () => {}, release: () => {}, cancel: () => false, documentChanged: () => {}, hover: () => {},
+        moleculeChanged: () => {}, frame: () => undefined, marks: () => undefined,
+        dispose: () => { log.push(`${name} disposed`); },
+        retire: () => { if (!busy) return false; log.push(`${name} retiring`); return true; },
+        // What the host is told by the editor, once it has finished.
+        ...(name === "first" ? { finish: () => given.retired() } : {})
+      };
+    };
+    let first!: ReturnType<ReturnType<typeof editor>>;
+    t.live.setEditor(given => first = editor("first")(given));
+    // Another tool while it works: it stays, and the last tool chosen waits.
+    t.live.setEditor(editor("second"));
+    t.live.setEditor(editor("third"));
+    expect(log).toEqual(["first made", "first retiring", "first retiring"]);
+    busy = false;
+    (first as unknown as { finish(): void }).finish();
+    await settle();
+    expect(log.slice(3)).toEqual(["first disposed", "third made"]);
+    // No tool: ended at once, work or not, and nothing waits behind it.
+    busy = true;
+    t.live.setEditor(editor("fourth"));
+    t.live.setEditor(undefined);
+    expect(log.slice(5)).toEqual(["third retiring", "third disposed"]);
+    t.live.setEditor(editor("fifth"));
+    expect(log.at(-1)).toBe("fifth made");
+  });
+
   const gates = [
     ["pulling was refused", (live: LiveModel3d) => { (live as unknown as { pullRefused: string }).pullRefused = "not this molecule"; }],
     ["this build has no engine", (live: LiveModel3d) => { (live as unknown as { engineMissing: boolean }).engineMissing = true; }]
@@ -2471,5 +2577,52 @@ describe("an engine idle for the editor's spare", () => {
     shown.time.frame();
     expect(shown.live.state()).toMatchObject({ phase: "rest", show: "3d" });
     expect(idle(shown.live)).toBe(false);
+  });
+});
+
+describe("a settle that goes on after an edit, and the zinc", () => {
+  const BROKEN = "the atoms around the zinc would change";
+  /** A landing of `record` with the zinc check `zinc`, stored as the window would, and the pull it opens to settle on. */
+  async function landed(zinc?: (drawn: Float64Array) => string | undefined) {
+    const t = setup();
+    const record = await opened(t);
+    let host!: LiveModel3dEditHost;
+    t.live.setEditor(given => {
+      host = given;
+      return {
+        press: () => false, move: () => {}, release: () => {}, cancel: () => false, documentChanged: () => {}, hover: () => {},
+        moleculeChanged: () => {}, dispose: () => {}, frame: () => undefined, marks: () => undefined
+      };
+    });
+    t.time.frame();
+    const count = t.pulls.length;
+    // A record from elsewhere: the first atom 0.05 Å along x, as the editor's own edit would have it.
+    const edited = structuredClone(record);
+    edited.coords3d[0] = Math.round((edited.coords3d[0]! + 0.05) * 1e4) / 1e4;
+    edited.updatedAt = "2026-12-27T09:00:00.000Z";
+    host.land({ record: edited, from: new Float64Array(0), settleOn: true, ...(zinc ? { zinc } : {}) });
+    store(t, edited);
+    await settle();
+    expect(t.pulls).toHaveLength(count + 1);
+    const session = t.sessions.at(-1)!;
+    expect(session.calls).toContain("optimize");
+    const sound = Float64Array.from(t.pulls.at(-1)!.coords);
+    return { t, session, check: t.pulls.at(-1)!.checkStereo, sound, broken: sound.map((value, i) => i === 0 ? value + 99 : value) };
+  }
+
+  it("holds every frame of it to the zinc the edit kept, until it ends", LIMIT, async () => {
+    const { t, session, check, sound, broken } = await landed(drawn => drawn[0]! > 50 ? BROKEN : undefined);
+    expect(check(sound)).toBeUndefined();
+    expect(check(broken)).toBe(BROKEN);
+    session.converge();
+    t.time.frame();
+    await settle();
+    // The settle is over: a later pull is the drawing's to hold, and no more.
+    expect(check(broken)).toBeUndefined();
+  });
+
+  it("asks nothing more of a settle where the edit had no zinc to keep", LIMIT, async () => {
+    const { check, broken } = await landed();
+    expect(check(broken)).toBeUndefined();
   });
 });

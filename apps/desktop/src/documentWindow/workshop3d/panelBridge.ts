@@ -173,7 +173,8 @@ function isSnapshot(payload: unknown): payload is Workshop3dPanelSnapshot {
     (state.size === undefined || typeof state.size === "number") && typeof state.status === "string" &&
     typeof state.selectToolActive === "boolean" && (state.opened === undefined || Number.isInteger(state.opened)) &&
     (state.handled === undefined || Number.isInteger(state.handled)) &&
-    (state.drawViewReason === undefined || typeof state.drawViewReason === "string");
+    (state.drawViewReason === undefined || typeof state.drawViewReason === "string") &&
+    (state.shapeNote === undefined || typeof state.shapeNote === "string");
 }
 
 function isAction(payload: unknown): payload is Workshop3dPanelAction {

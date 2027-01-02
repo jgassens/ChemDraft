@@ -3,7 +3,9 @@ import type { RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { atomPullStandIns } from "../../atomPull/engineInput";
 import { stereoGraph, unspecifiedDoubleBondIndices } from "../../chemistry3d/stereo";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
-import { Spin3dStereoReference } from "../../interaction/spin3dStereo";
+import { overfullChange, withReadableValences } from "../fullAtoms";
+import { withoutZincDativeBonds } from "../zinc";
+import { model3dStereoReference } from "../zincStereo";
 
 export interface DrawingStereo {
   check: (drawn: Float64Array) => string | undefined;
@@ -15,8 +17,10 @@ export interface DrawingStereo {
   differs?: (molecule: MoleculeObject) => string | undefined;
 }
 
-export function drawingStereo(rdkit: RdkitMinimalModule, molecule: MoleculeObject): DrawingStereo {
-  const reference = new Spin3dStereoReference(rdkit, molecule);
+export function drawingStereo(rdkit: RdkitMinimalModule, drawn: MoleculeObject): DrawingStereo {
+  const reference = model3dStereoReference(rdkit, drawn);
+  // A zinc complex as the reference reads it, everywhere below: without its dative bonds to zinc; an overfull atom RDKit refuses as its stand-in.
+  const molecule = reference.source;
   // Removing wedges reveals which ones actually stated a side.
   const bonds = molecule.bonds.map(bond => ["wedge", "hashed"].includes(bond.display?.bondStyle ?? "")
     ? { ...bond, display: { ...bond.display, bondStyle: undefined } } : bond);
@@ -30,11 +34,12 @@ export function drawingStereo(rdkit: RdkitMinimalModule, molecule: MoleculeObjec
   return {
     check: drawn => reference.checkGeometry(drawn, true), centers, doubles: reference.specifiedDoubleBondIds,
     possibleDoubles: () => possible ??= new Set([...reference.specifiedDoubleBondIds, ...openDoubles(rdkit, molecule)]),
-    differs: other => reference.compare(other)[0]?.message
+    differs: other => overfullChange(drawn, other) ?? reference.compare(withoutZincDativeBonds(withReadableValences(rdkit, other)))[0]?.message
   };
 }
 
-/** The ids of the double bonds RDKit finds could carry E/Z but the drawing does not state. */
+/** The ids of the double bonds RDKit finds could carry E/Z but the drawing does not state. `molecule` is the reference's
+ * reading: an overfull atom RDKit refuses is its stand-in already. */
 function openDoubles(rdkit: RdkitMinimalModule, molecule: MoleculeObject): string[] {
   const mol = rdkit.get_mol(atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, [])).molfile, JSON.stringify({ removeHs: false }));
   if (!mol) throw new Error("RDKit couldn't read the drawing's double bonds");
@@ -70,6 +75,21 @@ export function drawingChange(before: DrawingStereo, after: DrawingStereo,
   }
   for (const id of grown?.can ?? []) if (!could.has(id) && !after.doubles.has(id)) return NEW_SIDE_UNSEEN;
   return undefined;
+}
+
+/**
+ * What a drop's drawing no longer states, for its note: `centersEnded`, the centers stated before (`before`, the reading of the drawing
+ * then) that the final drawing (`after`) does not state, and `sidesEnded`, the double bonds whose side was stated and can't be E or Z now
+ * (two equal groups). Not named here: a center whose own mark went (`marked`, by atom: the note names that mark), and the sides in
+ * `except` (opened, turned cis, or cis in a new small ring: they have words of their own).
+ */
+export function statedEnded(before: DrawingStereo, after: DrawingStereo, marked: ReadonlySet<string>, except: ReadonlySet<string>):
+  { centersEnded: string[]; sidesEnded: string[] } {
+  const possible = after.possibleDoubles?.() ?? after.doubles;
+  return {
+    centersEnded: [...before.centers].filter(id => !after.centers.has(id) && !marked.has(id)),
+    sidesEnded: [...before.doubles].filter(id => !except.has(id) && !after.doubles.has(id) && !possible.has(id))
+  };
 }
 
 export const NEW_SIDE_UNSEEN = "the new double bond's side would not show in the drawing";

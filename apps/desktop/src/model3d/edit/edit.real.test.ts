@@ -14,6 +14,7 @@ import { nearestHydrogens, closeRing } from "./closeRing";
 import { engineMolecule, split, whole, type EditShape, type EditTools } from "./editEngine";
 import { realTools, ringConformation, stretched, workshopModel } from "./editTestKit";
 import { amideSides, angleFloor, at, bondsAway, cross, dihedral, dist, dot, norm, sideOf, soundShape, sub, turned, unit, VDW, type Vec3 } from "./geometry";
+import * as ledger from "./ledger";
 import { sides, ledgerChange } from "./ledger";
 import * as grow from "./growCarbon";
 import { growCarbon } from "./growCarbon";
@@ -26,6 +27,8 @@ import { LIVE_OPEN_MS, LiveModel3d } from "../liveModel";
 import { type FakeSession, fakeOpenPull, manualTime, recordingOwner, recordingSurface, settle } from "../liveModelTestKit";
 import { model3dDrawingView } from "../view";
 import { moveAtom, REST_LIMIT_ANGSTROM } from "./moveAtom";
+import { READING_LIMIT_MS } from "./editShape";
+import { setBondOrder } from "./setBondOrder";
 
 vi.mock("../../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
 
@@ -42,6 +45,8 @@ beforeAll(async () => {
 }, 60_000);
 // Check the very same mapped atoms independently, including candidates that lost on energy.
 const comparisons = vi.spyOn(engine, "stereoChange");
+// A ring closure keeps a shape only where the ledger of the double bonds and centers is kept (`closeRing`'s `sidesKept`): its passes.
+const ledgerChecks = vi.spyOn(ledger, "ledgerChange");
 afterEach(() => {
   const passes = comparisons.mock.calls.filter((_, i) => comparisons.mock.results[i]?.value === undefined);
   comparisons.mockClear();
@@ -54,6 +59,7 @@ afterEach(() => {
 });
 afterAll(() => {
   comparisons.mockRestore();
+  ledgerChecks.mockRestore();
   resetRdkitForTesting();
   console.log("UFF minima", minima);
 });
@@ -500,9 +506,11 @@ it("cancellation after a sound candidate wins over both searches", async () => {
   const atomId = molecule.atoms[0]!.id;
   for (const move of [true, false]) {
     const abort = new AbortController();
-    const first = comparisons.mock.calls.length;
+    // The move asks the engine's stereo comparison, the ring closure the ledger: each is canceled at the first of them that passed.
+    const passes = move ? comparisons : ledgerChecks;
+    const first = passes.mock.calls.length;
     const canceling = { ...tools, transport: () => {
-      if (comparisons.mock.results.slice(first).some(r => r.value === undefined)) abort.abort();
+      if (passes.mock.results.slice(first).some(r => r.value === undefined)) abort.abort();
       return tools.transport!();
     } };
     const input = { molecule, shape, atomId, tools: canceling, signal: abort.signal };
@@ -737,7 +745,8 @@ it("gives the first of at most 16 starts a quarter of the remaining time on a lo
       fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[59]!.id });
     const elapsed = performance.now() - start;
     expect(["closed", "refused"]).toContain(result.status);
-    const limits = spy.mock.calls.slice(1).map(([limit]) => limit!);
+    // The edit's own clock first; the readings of the drawing have one of their own, which no start takes.
+    const limits = spy.mock.calls.slice(1).map(([limit]) => limit!).filter(limit => limit !== READING_LIMIT_MS);
     expect(limits[0]).toBeGreaterThan(200);
     expect(limits[0]).toBeLessThanOrEqual(engine.DEFAULT_TIME_LIMIT_MS / 4);
     expect(Math.min(...limits)).toBeGreaterThanOrEqual(40);
@@ -750,19 +759,25 @@ it("gives the first of at most 16 starts a quarter of the remaining time on a lo
   }
 });
 
-it("closes a ring that gives an old wedge a meaning only where the model shows what it says", async () => {
+it("closes a ring that gives an old wedge a meaning, the mark turned over where it says other than the model", async () => {
   const model = await workshopModel(tools, rdkit, "CC(C)(O)COCC");
   const { shape } = model;
-  const results = [];
+  const styles = [];
   for (const bondStyle of ["wedge", "hashed"] as const) {
     const molecule: MoleculeObject = { ...model.molecule, bonds: model.molecule.bonds.map((bond, j) =>
       j === 2 ? { ...bond, display: { bondStyle } } : bond) };
     const result = await closeRing({ molecule, shape, tools, hydrogens: nearestHydrogens(shape, 0, 7)!,
       fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[7]!.id });
-    if (result.status === "closed") expect(result.molecule.bonds[2]!.display?.bondStyle).toBe(bondStyle);
-    results.push(result.status === "closed" ? "closed" : result.reason);
+    if (result.status !== "closed") throw new Error(result.reason);
+    const now = result.molecule.bonds[2]!.display?.bondStyle;
+    styles.push(now);
+    // Turned, it is named; as drawn, nothing is said of it.
+    expect(result.note?.marks ?? []).toEqual(now === bondStyle ? [] : [molecule.bonds[2]!.id]);
+    expect(result.declared.dropped?.marksTurned ?? []).toEqual(now === bondStyle ? [] : [molecule.bonds[2]!.id]);
+    expect(drawingStereo(rdkit, result.molecule).check(result.shape.drawn)).toBeUndefined();
   }
-  expect(results.sort()).toEqual(["closed", expect.stringMatching(/^the model doesn't match the new drawing: the stereocenter/)]);
+  // The same mark both times: the one the model shows.
+  expect(new Set(styles).size).toBe(1);
 });
 
 it.each([
@@ -783,7 +798,7 @@ it.each([
   expect(result.settled).toBeDefined();
 });
 
-it.each(["C1/C=C/CCCCC1", "C1/C=C/CC2CCCCC2CC1"])("refuses trans-cyclooctene %s", LIMIT, async smiles => {
+it.each(["C1/C=C/CCCCC1", "C1/C=C/CC2CCCCC2CC1"])("no longer refuses trans-cyclooctene %s for its trans ring, but for a drawing that shows it cis", LIMIT, async smiles => {
   // The flat drawing can lose the trans geometry. Seed opposite sides before UFF settles the ring.
   const { molecule, shape } = await workshopModel(tools, rdkit, smiles, m => Float64Array.from([
     -1.4, 1.2, 0, -0.67, 0, 0, 0.67, 0, 0, 1.4, -1.2, 0, 1.8, -1, 1.45,
@@ -792,7 +807,9 @@ it.each(["C1/C=C/CCCCC1", "C1/C=C/CC2CCCCC2CC1"])("refuses trans-cyclooctene %s"
   ]));
   expect(Math.abs(dihedral(shape.drawn, 0, 1, 2, 3))).toBeGreaterThan(Math.PI / 2);
   const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[0]!.id, tools, timeLimitMs: SLOW });
-  expect(result).toMatchObject({ status: "refused", reason: "a trans double bond in a small ring can't be edited in 3D" });
+  // Not "a trans double bond in a small ring can't be edited": a model that exists can be edited. What is left is the drawing's side, Z.
+  expect(result).toMatchObject({ status: "refused", reason: expect.stringContaining("the model doesn't match the drawing") });
+  if (result.status === "refused") expect(result.reason).not.toMatch(/small ring/);
 });
 
 it("grows the N-methyl group of 2-azetidinone", LIMIT, async () => {
@@ -800,4 +817,22 @@ it("grows the N-methyl group of 2-azetidinone", LIMIT, async () => {
   const result = await growCarbon({ molecule, shape, atomId: molecule.atoms[0]!.id, tools, timeLimitMs: SLOW });
   if (result.status !== "grown") throw new Error(result.reason);
   expect(result.status).toBe("grown");
+});
+
+it("leaves an allene in another piece exactly as it is, a little off 90 degrees, when ethane beside it becomes ethene", { timeout: 60_000 }, async () => {
+  const { molecule, shape } = await workshopModel(tools, rdkit, "C=C=C.CC");
+  // The allene's far CH2 turned 12 degrees about its axis: off the 90 degrees a squared run would give it.
+  const full = whole(shape);
+  const n = molecule.atoms.length;
+  const far = shape.hydrogenParents.flatMap((parent, h) => parent === 2 ? [n + h] : []);
+  const off = split(turned(full, { axis: [1, 2], moving: far }, 12 * Math.PI / 180), n, shape.hydrogenParents);
+  const allene = (s: EditShape) => {
+    const atoms = whole(s);
+    const hydrogens = s.hydrogenParents.flatMap((parent, h) => parent <= 2 ? [h] : []);
+    return [...atoms.slice(0, 9), ...hydrogens.flatMap(h => [...at(atoms, n + h)])];
+  };
+  const ethane = molecule.bonds.find(bond => bond.fromAtomId === molecule.atoms[3]!.id || bond.toAtomId === molecule.atoms[3]!.id)!;
+  const result = await setBondOrder({ molecule, shape: off, bondId: ethane.id, order: "double", tools, settle: true, timeLimitMs: SLOW });
+  if (result.status !== "set") throw new Error(result.reason);
+  for (const s of [result.shape, result.settled!]) expect(allene(s)).toEqual(allene(off));
 });

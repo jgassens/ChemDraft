@@ -1,0 +1,173 @@
+// Donors dropped on a zinc by the Dative Bond tool, on the real engine module and RDKit, at the edit's own time limit: a
+// fifth and a sixth partner in either order and with the zinc dragged onto the donor, a pyridine ligand with water up to
+// five partners, and a ring of ten. After each drop the model is read back here, not by the code under test: the zinc's partners
+// and their lengths, nothing else as near, the donor's hydrogens and every other bond as they were, the drawing's stereo
+// in the shape, and a note that says nothing of the charge.
+import type { MoleculeObject } from "@chemdraft/chem-core";
+import { resetRdkitForTesting, type RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
+import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { drawnHydrogenCounts } from "../../atomPull/engineInput";
+import { zincShapeNote } from "../zinc";
+import { changeElement } from "./changeElement";
+import { closeRing, givingHydrogens } from "./closeRing";
+import { drawingStereo } from "./drawingStereo";
+import { engineMolecule, whole, type EditShape, type EditTools } from "./editEngine";
+import { realTools, workshopModel } from "./editTestKit";
+import { dist, soundShape } from "./geometry";
+import { growCarbon } from "./growCarbon";
+import { setBondOrder } from "./setBondOrder";
+import { zincBondRange } from "./zincEdit";
+
+vi.mock("../../rdkitWasmLoader", () => ({ registerRdkitWasmLoader: () => undefined }));
+
+const LIMIT = 120_000;
+type Model = { molecule: MoleculeObject; shape: EditShape };
+let tools: EditTools;
+let rdkit: RdkitMinimalModule;
+beforeAll(async () => {
+  installNodeRdkitModuleLoader();
+  ({ tools, rdkit } = await realTools());
+}, 120_000);
+afterAll(() => resetRdkitForTesting());
+
+const index = (molecule: MoleculeObject, id: string) => molecule.atoms.findIndex(atom => atom.id === id);
+const partnersOf = (molecule: MoleculeObject, i: number) => molecule.bonds.flatMap(({ fromAtomId, toAtomId }) => {
+  const [a, b] = [index(molecule, fromAtomId), index(molecule, toAtomId)];
+  return a === i ? [b] : b === i ? [a] : [];
+}).sort((p, q) => p - q);
+const zincOf = (molecule: MoleculeObject) => molecule.atoms.findIndex(atom => atom.element === "Zn");
+const nitrogens = (molecule: MoleculeObject) => molecule.atoms.flatMap((atom, i) => atom.element === "N" ? [i] : []);
+const hydrogensOn = ({ shape }: Model, i: number) => shape.hydrogenParents.filter(parent => parent === i).length;
+const bondsOf = (molecule: MoleculeObject) => molecule.bonds.map(({ id, fromAtomId, toAtomId, order }) => `${id} ${fromAtomId} ${toAtomId} ${order}`);
+
+/** The model is sound, as the drawing says, and the zinc holds its partners at their lengths: read here. */
+function sound({ molecule, shape }: Model, step: string) {
+  expect(soundShape(engineMolecule(molecule, shape.hydrogenParents).graph, whole(shape)), step).toBeUndefined();
+  expect(drawingStereo(rdkit, molecule).check(shape.drawn), step).toBeUndefined();
+  expect(molecule.atoms.map((_, i) => shape.hydrogenParents.filter(parent => parent === i).length), step)
+    .toEqual(drawnHydrogenCounts(molecule).map(count => count ?? 0));
+  const full = [...shape.drawn, ...shape.hydrogens];
+  const n = molecule.atoms.length;
+  const zinc = zincOf(molecule);
+  const partners = partnersOf(molecule, zinc);
+  for (const partner of partners) {
+    const [least, most] = zincBondRange("Zn", molecule.atoms[partner]!.element)!;
+    const length = dist(full, zinc, partner);
+    expect(length, `${step}: Zn–${molecule.atoms[partner]!.element}${partner + 1}`).toBeGreaterThanOrEqual(least);
+    expect(length, `${step}: Zn–${molecule.atoms[partner]!.element}${partner + 1}`).toBeLessThanOrEqual(most);
+  }
+  // As near as zincEdit lets an atom come that the zinc does not hold: 2 Å for a hydrogen or an atom bonded to a partner.
+  const beside = (i: number) => i >= n || partners.some(p => partnersOf(molecule, p).includes(i));
+  const near = Array.from({ length: full.length / 3 }, (_, i) => i)
+    .filter(i => i !== zinc && !partners.includes(i) && dist(full, zinc, i) < (beside(i) ? 2 : 2.42));
+  expect(near, `${step}: atoms as near the zinc as a partner`).toEqual([]);
+  expect(zincShapeNote(molecule) ?? "", step).not.toMatch(/charge/i);
+}
+
+async function zincOn(smiles: string, nitrogen: number): Promise<Model> {
+  const drawn = await workshopModel(tools, rdkit, smiles);
+  const result = await growCarbon({ ...drawn, atomId: drawn.molecule.atoms[nitrogens(drawn.molecule)[nitrogen]!]!.id, element: "Zn", dative: true, tools, settle: true });
+  if (result.status !== "grown") throw new Error(`zinc on N: ${result.reason}`);
+  const now = { molecule: result.molecule, shape: result.settled! };
+  sound(now, "zinc grown");
+  return now;
+}
+
+/** `donor` dropped on the zinc by the Dative Bond tool, or the zinc on it: at the default time limit. */
+async function dropped(now: Model, donor: number, { zincDragged = false } = {}): Promise<Model & { ringSize: number }> {
+  const zinc = zincOf(now.molecule);
+  const [from, to] = zincDragged ? [zinc, donor] : [donor, zinc];
+  const step = `${zincDragged ? "zinc on" : "drop"} N${donor + 1}`;
+  const result = await closeRing({
+    ...now, fromAtomId: now.molecule.atoms[from]!.id, toAtomId: now.molecule.atoms[to]!.id,
+    hydrogens: givingHydrogens(now.molecule, now.shape, from, to, true)!, dative: true, tools
+  });
+  if (result.status !== "closed") throw new Error(`${step}: ${result.status === "refused" ? result.reason : "joined"}`);
+  const after = { molecule: result.molecule, shape: result.shape };
+  expect(partnersOf(after.molecule, zinc), step).toEqual([...partnersOf(now.molecule, zinc), donor].sort((p, q) => p - q));
+  expect(hydrogensOn(after, donor), step).toBe(hydrogensOn(now, donor));
+  // One bond more, the dative one from the donor; every other as it was.
+  const added = after.molecule.bonds.filter(bond => !now.molecule.bonds.some(old => old.id === bond.id));
+  expect(added, step).toHaveLength(1);
+  expect(added[0], step).toMatchObject({ fromAtomId: now.molecule.atoms[donor]!.id, toAtomId: now.molecule.atoms[zinc]!.id, display: { dativeArrow: true } });
+  expect(bondsOf(after.molecule).filter(bond => !bond.startsWith(`${added[0]!.id} `)), step).toEqual(bondsOf(now.molecule));
+  sound(after, step);
+  return { ...after, ringSize: result.ringSize };
+}
+
+/** Each chain's zinc on its middle nitrogen with the drops before the last two shared, once, by the tests after it. */
+function shared(smiles: string, before: readonly number[]): () => Promise<Model> {
+  let made: Promise<Model> | undefined;
+  return () => made ??= (async () => {
+    let now = await zincOn(smiles, 2);
+    for (const k of before) now = await dropped(now, nitrogens(now.molecule)[k]!);
+    return now;
+  })();
+}
+const pentamine = shared("NCCNCCNCCNCCN", [1, 3]);
+const hexamine = shared("NCCNCCNCCNCCNCCN", [1, 3, 0]);
+
+describe("donors dropped on a zinc up to six partners", () => {
+  async function last(start: () => Promise<Model>, order: readonly number[], zincDragged = false) {
+    let now = await start();
+    for (const k of order) now = await dropped(now, nitrogens(now.molecule)[k]!, { zincDragged });
+    return partnersOf(now.molecule, zincOf(now.molecule)).length;
+  }
+
+  it("tetraethylenepentamine: the fourth and the fifth, either order", async () => {
+    expect(await last(pentamine, [0, 4])).toBe(5);
+    expect(await last(pentamine, [4, 0])).toBe(5);
+  }, LIMIT);
+
+  it("tetraethylenepentamine: the zinc dragged onto the fourth and the fifth", async () => {
+    expect(await last(pentamine, [0, 4], true)).toBe(5);
+  }, LIMIT);
+
+  it("pentaethylenehexamine: the fifth and the sixth, either order", async () => {
+    expect(await last(hexamine, [4, 5])).toBe(6);
+    expect(await last(hexamine, [5, 4])).toBe(6);
+  }, LIMIT);
+
+  it("pentaethylenehexamine: the zinc dragged onto the fifth and the sixth", async () => {
+    expect(await last(hexamine, [4, 5], true)).toBe(6);
+  }, LIMIT);
+
+  it("a pyridine ligand with water, its other donors dropped up to the fifth partner", async () => {
+    // Water first, made as a user makes it: on a zinc with four partners a carbon is refused by the zinc rules, and the
+    // O key on the zinc would change the zinc itself.
+    let now = await zincOn("CN(Cc1ccccn1)CCN(C)Cc1ccccn1", 0);
+    const zinc = zincOf(now.molecule);
+    const carbon = await growCarbon({ ...now, atomId: now.molecule.atoms[zinc]!.id, tools, settle: true });
+    if (carbon.status !== "grown") throw new Error(`carbon on the zinc: ${carbon.reason}`);
+    const oxygen = carbon.molecule.atoms.length - 1;
+    const keyed = await changeElement({ molecule: carbon.molecule, shape: carbon.settled!, atomId: carbon.molecule.atoms[oxygen]!.id, element: "O", tools, settle: true });
+    if (keyed.status !== "changed") throw new Error(`O key: ${keyed.reason}`);
+    const bond = keyed.molecule.bonds.find(each => [each.fromAtomId, each.toAtomId].includes(keyed.molecule.atoms[oxygen]!.id))!;
+    const water = await setBondOrder({ molecule: keyed.molecule, shape: keyed.settled!, bondId: bond.id, order: "dative", tools, settle: true });
+    if (water.status !== "set") throw new Error(`dative to O: ${water.reason}`);
+    now = { molecule: water.molecule, shape: water.settled! };
+    expect(hydrogensOn(now, oxygen)).toBe(2);
+    sound(now, "water");
+    for (const k of [1, 2, 3]) now = await dropped(now, nitrogens(now.molecule)[k]!);
+    expect(partnersOf(now.molecule, zinc)).toHaveLength(5);
+    expect(hydrogensOn(now, oxygen)).toBe(2);
+  }, LIMIT);
+
+  // TODO(edit3d-zinc): water as the fifth partner after four drops. A carbon on a zinc with four partners is refused
+  // ("zinc bound to C isn't supported yet": only a zinc with fewer may hold one), and the O key on the zinc would change
+  // the zinc ("Zn21 would hold a dative bond without a metal at its end"), so no tool grows the water there yet.
+  it.skip("a pyridine ligand by four drops, then water grown on the zinc as its fifth partner", async () => {
+    let now = await zincOn("CN(Cc1ccccn1)CCN(C)Cc1ccccn1", 0);
+    const zinc = zincOf(now.molecule);
+    for (const k of [1, 2, 3]) now = await dropped(now, nitrogens(now.molecule)[k]!);
+    const carbon = await growCarbon({ ...now, atomId: now.molecule.atoms[zinc]!.id, tools, settle: true });
+    expect(carbon.status).toBe("grown");
+  }, LIMIT);
+
+  it("a long chain closes a ring of ten", async () => {
+    const now = await zincOn("NCCCCCCCN", 0);
+    const closed = await dropped(now, nitrogens(now.molecule)[1]!);
+    expect(closed.ringSize).toBe(10);
+  }, LIMIT);
+});

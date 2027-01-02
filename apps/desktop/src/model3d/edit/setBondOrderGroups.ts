@@ -5,6 +5,7 @@
  */
 import type { MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { drawnHydrogenCounts } from "../../atomPull/engineInput";
+import { withoutZincDativeBonds } from "../zinc";
 import { atomClasses, editGraph, ringThrough, type EditGraph } from "./geometry";
 import { doubleBondRuns } from "./ledger";
 import { STRAIGHT_RING } from "./setBondOrderShape";
@@ -17,6 +18,7 @@ const MARKS = ["wedge", "hashed"];
  * A molecule's graph with every hydrogen as an atom, drawn or not, and each atom's class: equal groups are in one class.
  * With `stereo`, an atom that holds a stated center (the narrow end of a wedge or hashed bond, on an atom with no two equal
  * groups) or a stated double bond is told from every other: such groups may differ in their stereo whatever their atoms are.
+ * The dative bonds to zinc are left out, as RDKit reads the drawing (`drawingStereo.ts`).
  */
 export function classedGraph(molecule: MoleculeObject, stereo = false): Classed {
   const own = ({ element, formalCharge, isotope, markRadicals }: Partial<MoleculeObject["atoms"][number]>) =>
@@ -24,7 +26,7 @@ export function classedGraph(molecule: MoleculeObject, stereo = false): Classed 
   const parents = drawnHydrogenCounts(molecule).flatMap((count, i) => Array<number>(count ?? 0).fill(i));
   const index = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
   const graph = editGraph([...molecule.atoms.map(atom => atom.element), ...parents.map(() => "H")], [
-    ...molecule.bonds.filter(bond => bond.order !== "hydrogen").map(bond => ({ a: index.get(bond.fromAtomId)!, b: index.get(bond.toAtomId)!, order: bond.order })),
+    ...withoutZincDativeBonds(molecule).bonds.filter(bond => bond.order !== "hydrogen").map(bond => ({ a: index.get(bond.fromAtomId)!, b: index.get(bond.toAtomId)!, order: bond.order })),
     ...parents.map((a, h) => ({ a, b: molecule.atoms.length + h, order: "single" }))
   ]);
   const seeds = [...molecule.atoms.map(own), ...parents.map(() => own({ element: "H" }))];
@@ -62,6 +64,26 @@ export function bondSided(molecule: MoleculeObject, read: Classed, a: number, b:
     const { element, formalCharge } = molecule.atoms[end]!;
     return element === "C" ? twoGroups(read, end, other) : element === "N" && !formalCharge && read.graph.neighbors[end]!.length === 2;
   });
+}
+
+const HANDED_RUN = "a chain of double bonds whose two ends give it a side can't be edited in 3D";
+
+/** The runs of two or more double bonds whose two ends give them a side. */
+export function handedRuns(molecule: MoleculeObject): number[][] {
+  // Two groups of the same atoms are different when either holds a stated center or double bond: nothing here reads which.
+  const read = classedGraph(molecule, true);
+  return doubleBondRuns(read.graph).filter(run => run.length > 2 && twoGroups(read, run[0]!, run[1]!) && twoGroups(read, run.at(-1)!, run.at(-2)!));
+}
+
+/**
+ * Why a run of two or more double bonds stands in the way, or undefined: nothing here can read which side it has, in the
+ * drawing or across a change. One that has a side, before or after, may not hold the changed `atoms` (a bond's two ends, or
+ * one atom), nor get or lose it.
+ */
+export function handedRun(before: MoleculeObject, after: MoleculeObject, atoms: readonly number[]): string | undefined {
+  const [was, now] = [handedRuns(before), handedRuns(after)];
+  const same = JSON.stringify(was) === JSON.stringify(now);
+  return same && !now.some(run => atoms.every(i => run.includes(i))) ? undefined : HANDED_RUN;
 }
 
 /**
