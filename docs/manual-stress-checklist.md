@@ -48,7 +48,11 @@ nothing else was recorded: Redo that was there before the box is still there aft
 landscape while the box is untouched and click away, and the page change keeps its Undo step, no step shows the box,
 and the earlier Redo is gone. Type Note, change the page to landscape, empty the box and click away: Undo brings Note
 back on the landscape page, then on the portrait page, then no box. With an input method, Escape that only dismisses
-the composition leaves the editor open. Repeat on Windows, Linux and both macOS builds.
+the composition leaves the editor open. In a new, never-saved tab type Note in a new box and leave the editor open:
+the tab is unsaved (close or quit asks); type and clear it, click away: the tab is clean again. Select an existing text
+object, place a new box and choose Formula Text Style, Color Controls, Object Settings, Duplicate or an Align: the old
+object does not change. Drag the new box's right edge handle, type Note before letting go, let go: Note stays.
+Repeat on Windows, Linux and both macOS builds.
 
 The standing hands-on checklist for interactive surfaces. It moved here from `AGENTS.md` §20 when that
 file was consolidated (2026-10-04); `AGENTS.md` §14 still requires it. Run every item on **macOS and

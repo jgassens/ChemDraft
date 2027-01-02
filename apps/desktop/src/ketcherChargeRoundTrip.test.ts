@@ -8,13 +8,13 @@ import {
   type MoleculeObject
 } from "@chemdraft/chem-core";
 import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
-import { nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
+import { applySignOpeningDecisions, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
 import {
   applyChargeToolAtNativeAtom,
   applyEditorSaveResultWithLabelWarnings,
   createPhase4Document,
   EDITOR_SAVE_MARKED_MOLECULE_REFUSAL,
-  normalizeCommittedDocument
+  normalizeCommittedDocument, applyOwnedSignEdit
 } from "./documentWorkflow";
 
 /**
@@ -221,7 +221,12 @@ function looseChargeOnNitrogen(plain: ChemDraftDocument, nitrogenId: string): Ch
   expect(marksOf(loose)[0]!.atomAssociation).toBeUndefined();
   expect(chargeState(loose, nitrogenId)).toEqual({ formalCharge: 1, markCharge: 1, marks: 1 });
   expect(chargeState(normalizeCommittedDocument(loose), nitrogenId)).toEqual({ formalCharge: 1, markCharge: 1, marks: 1 });
-  return loose;
+  // Read as the app reads the older file (1.2.7): opening gives the loose + to N once, recorded explicit where it stands.
+  const opened = applySignOpeningDecisions(loose).document;
+  expect(marksOf(opened)[0]).toMatchObject({ anchor: { kind: "atom", atomId: nitrogenId }, atomAssociation: "explicit",
+    x: mark.x, y: mark.y });
+  expect(chargeState(opened, nitrogenId)).toEqual({ formalCharge: 1, markCharge: 1, marks: 1 });
+  return opened;
 }
 
 // 1.2.2: an unchanged save of a molecule with a charge or radical mark is refused, and what it
@@ -252,7 +257,7 @@ describe("unchanged Ketcher save of a marked molecule is refused and keeps charg
     expect(marksOf(committed)[0]).toMatchObject({ markKind: "charge", charge: 1 });
   });
 
-  it("(b) the same with a legacy loose + mark that only associates by distance", () => {
+  it("(b) the same with a legacy loose + mark that associated by distance, as opened (1.2.7)", () => {
     const { document: plain, nitrogenId } = methylamine();
     const loose = looseChargeOnNitrogen(plain, nitrogenId);
 
@@ -338,8 +343,10 @@ describe("unchanged Ketcher save of a marked molecule is refused and keeps charg
     // reachable by a palette drop or a file. Add the +1 mark the tool draws on a plain N.
     const mark = marksOf(chargedByTool(plain, nitrogenId, [1]))[0]!;
     expect(mark).toMatchObject({ markKind: "charge", charge: 1, anchor: { kind: "atom", atomId: nitrogenId } });
-    const charged = normalizeCommittedDocument(applyPatch(intrinsic,
-      { op: "addObject", pageId: intrinsic.pages[0].id, object: mark }));
+    // Adding the sign is a sign edit (`applyOwnedSignEdit`, as a drop onto N commits it); commit normalization no
+    // longer counts it (1.2.7).
+    const charged = normalizeCommittedDocument(applyOwnedSignEdit(intrinsic, applyPatch(intrinsic,
+      { op: "addObject", pageId: intrinsic.pages[0].id, object: mark })));
     // Precondition: own +1, exactly one + mark, total 2.
     expect(nitrogenOf(intrinsic, nitrogenId).formalCharge).toBe(1);
     expect(marksOf(charged)).toHaveLength(1);
@@ -417,8 +424,9 @@ describe("unchanged Ketcher save of a marked molecule is refused and keeps charg
     const first = marksOf(once)[0];
     // The tool stacks rather than placing a second mark, so the second + is a copy of the first
     // (as a paste or an older file would leave it), anchored to the same N.
-    const twice = normalizeCommittedDocument(applyPatch(once, { op: "addObject", pageId: once.pages[0].id,
-      object: { ...first, id: `${first.id}_second`, y: first.y + first.height } }));
+    // Adding the copy is a sign edit (`applyOwnedSignEdit`); commit normalization no longer counts it (1.2.7).
+    const twice = normalizeCommittedDocument(applyOwnedSignEdit(once, applyPatch(once, { op: "addObject", pageId: once.pages[0].id,
+      object: { ...first, id: `${first.id}_second`, y: first.y + first.height } })));
     expect(chargeState(twice, nitrogenId)).toEqual({ formalCharge: 2, markCharge: 2, marks: 2 });
 
     const { v3000, refusal, committed } = unchangedKetcherSave(twice);
@@ -497,20 +505,21 @@ describe("a coordinate-only Ketcher save on a marked molecule is refused and lea
       { kind: "atom", objectId, atomId: nitrogenId, distanceToPointer: 0 }));
     const mark = marksOf(anchored)[0]!;
     const bond = moleculeOf(anchored).bonds[0]!;
-    // A legacy bond-anchored radical: normalization resolves it to N by distance.
-    const radical = normalizeCommittedDocument(applyPatch(anchored, { op: "updateObject", objectId: mark.id,
-      changes: { anchor: { kind: "bond", objectId, bondId: bond.id }, atomAssociation: undefined } }));
-    expect(marksOf(radical)[0]!.anchor).toMatchObject({ kind: "bond", bondId: bond.id });
+    // A legacy bond-anchored radical, read as the app reads the older file (1.2.7): opening gives it to N, the bond end
+    // that stores the radical, recorded explicit.
+    const radical = normalizeCommittedDocument(applySignOpeningDecisions(applyPatch(anchored, { op: "updateObject", objectId: mark.id,
+      changes: { anchor: { kind: "bond", objectId, bondId: bond.id }, atomAssociation: undefined } })).document);
+    expect(marksOf(radical)[0]!).toMatchObject({ anchor: { kind: "atom", atomId: nitrogenId }, atomAssociation: "explicit" });
     expect(nitrogenOf(radical, nitrogenId)).toMatchObject({ formalCharge: 0, markRadicals: 1 });
 
     const { selected, refusal, applied } = editedKetcherSave(radical, swapAtomPositions(1, 2));
     expect(refusal).toBe(EDITOR_SAVE_MARKED_MOLECULE_REFUSAL);
     expect(applied).toBe(selected);
-    expect(marksOf(applied)[0]!.anchor).toMatchObject({ kind: "bond", bondId: bond.id });
+    expect(marksOf(applied)[0]!).toEqual(marksOf(radical)[0]!);
     expect(nitrogenOf(applied, nitrogenId)).toMatchObject({ formalCharge: 0, markRadicals: 1 });
   });
 
-  it("a legacy loose + mark on N: C and N trading places in Ketcher is refused, the mark stays loose", () => {
+  it("a legacy loose + mark on N, as opened: C and N trading places in Ketcher is refused, the mark stays as it was", () => {
     const { document: plain, nitrogenId } = methylamine();
     const loose = looseChargeOnNitrogen(plain, nitrogenId);
 
@@ -518,7 +527,7 @@ describe("a coordinate-only Ketcher save on a marked molecule is refused and lea
     expect(nitrogenLine(v3000)).toContain("CHG=1");
     expect(refusal).toBe(EDITOR_SAVE_MARKED_MOLECULE_REFUSAL);
     expect(applied).toBe(selected);
-    expect(marksOf(applied)[0]!.anchor.kind).toBe("point");
+    expect(marksOf(applied)[0]!).toEqual(marksOf(loose)[0]!);
     expect(chargeState(applied, nitrogenId)).toEqual({ formalCharge: 1, markCharge: 1, marks: 1 });
   });
 });
@@ -578,8 +587,10 @@ describe("an unchanged charge under a mark is still refused (1.2.2)", () => {
     // the tool draws on a plain N, added to the intrinsic -1 document as an atom-anchored object.
     const mark = marksOf(chargedByTool(plain, nitrogenId, [1]))[0]!;
     expect(mark).toMatchObject({ markKind: "charge", charge: 1, anchor: { kind: "atom", atomId: nitrogenId } });
-    const charged = normalizeCommittedDocument(applyPatch(intrinsic,
-      { op: "addObject", pageId: intrinsic.pages[0].id, object: mark }));
+    // Adding the sign is a sign edit (`applyOwnedSignEdit`, as a drop onto N commits it); commit normalization no
+    // longer counts it (1.2.7).
+    const charged = normalizeCommittedDocument(applyOwnedSignEdit(intrinsic, applyPatch(intrinsic,
+      { op: "addObject", pageId: intrinsic.pages[0].id, object: mark })));
     // Precondition: own charge -1 (total 0 = -1 + the mark's +1), exactly one + mark, nothing else.
     expect(nitrogenOf(intrinsic, nitrogenId).formalCharge).toBe(-1);
     expect(marksOf(charged)).toHaveLength(1);

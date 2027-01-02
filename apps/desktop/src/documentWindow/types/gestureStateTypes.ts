@@ -413,6 +413,8 @@ export type TextResizeState = {
   /** The box as the drag-out last left it (as placed, then each preview): anything else writing it ends the drag-out. */
   drawnBox?: TextObject;
   startDocument: ChemDraftDocument;
+  /** A drag of the untouched new box: `textDocument()` as the drag found it (the box is not in `startDocument`). */
+  pendingStart?: ChemDraftDocument;
   /** The first move installed its preview; a bare press shows nothing (the preview registry). */
   previewing?: boolean;
   startPoint: ClientPoint;

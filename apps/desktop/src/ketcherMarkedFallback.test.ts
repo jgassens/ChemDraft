@@ -14,7 +14,7 @@ import {
   type MoleculeObject
 } from "@chemdraft/chem-core";
 import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
-import { nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
+import { applySignOpeningDecisions, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles } from "@chemdraft/document-workflow-core";
 import {
   applyChargeToolAtNativeAtom,
   applyEditorSaveResultWithLabelWarnings,
@@ -177,13 +177,15 @@ describe("1.2.2 fallback: a marked molecule's editor save", () => {
     expect(onCharged.applied.refusal).toBe(REFUSAL);
   });
 
-  it("treats a legacy loose mark that normalization assigns to an atom as a mark", () => {
+  // Since 1.2.7 normalization assigns nothing by distance; the older file's loose mark gets its atom once, on opening.
+  it("treats a legacy loose mark that opening assigns to an atom as a mark", () => {
     const { document: plain, nitrogenId } = methylamine();
     const anchored = withChargeMark(plain, nitrogenId);
     const mark = marksOf(anchored)[0]!;
-    const loose = applyPatch(anchored, { op: "updateObject", objectId: mark.id, changes: {
+    const loose = applySignOpeningDecisions(applyPatch(anchored, { op: "updateObject", objectId: mark.id, changes: {
       anchor: { kind: "point", point: { x: mark.x + mark.width / 2, y: mark.y + mark.height / 2 } }, atomAssociation: undefined
-    } });
+    } })).document;
+    expect(marksOf(loose)[0]).toMatchObject({ anchor: { kind: "atom", atomId: nitrogenId }, atomAssociation: "explicit" });
     expect(moleculeHasElectronMarks(loose.pages[0], moleculeOf(loose))).toBe(true);
     const same = save(loose);
     expect(same.applied.refusal).toBe(REFUSAL);

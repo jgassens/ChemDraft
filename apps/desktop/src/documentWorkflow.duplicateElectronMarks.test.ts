@@ -13,7 +13,8 @@ describe("copying tool-created atom marks with their molecule", () => {
         if (marks === "both") document = workflow.normalizeCommittedDocument(workflow.applyChargeToolAtNativeAtom(document,
           { kind: "radical-dot" }, { kind: "atom", objectId: sourceId, atomId: fixture.nitrogen.id, distanceToPointer: 0 }));
         const originals = structuredClone(document.pages[0].objects);
-        for (const mark of originals.filter(o => o.type === "electron-mark")) expect(mark.atomAssociation).toBeUndefined();
+        // 1.2.7: the charge and radical tools record their sign explicitly on the atom (was: no association).
+        for (const mark of originals.filter(o => o.type === "electron-mark")) expect(mark.atomAssociation).toBe("explicit");
         document = workflow.selectDocumentObjects(document, document.pages[0].id, originals.map(o => o.id));
         document = { ...document, pages: [{ ...document.pages[0], objects: [...document.pages[0].objects].reverse() }] };
         const before = serializeDocument(document);

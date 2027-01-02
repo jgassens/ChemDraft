@@ -49,7 +49,7 @@ async function fixture() {
   document.pages[0]!.objects.push({
     id: "radical-mark", type: "electron-mark", x: radical.atoms[0]!.x - 6,
     y: radical.atoms[0]!.y - 16, width: 12, height: 12, rotation: 0, style: {},
-    markKind: "radical-dot", anchor: { kind: "atom", objectId: radical.id, atomId: radical.atoms[0]!.id }
+    markKind: "radical-dot", anchor: { kind: "atom", objectId: radical.id, atomId: radical.atoms[0]!.id }, atomAssociation: "explicit"
   });
   return ChemDraftDocumentSchema.parse(document);
 }
@@ -60,7 +60,7 @@ function apply(document: ChemDraftDocument, presetId: string, scope: "document" 
   return applyPatches(document, batch.patches, { now: document.updatedAt });
 }
 
-/** Exact reported coordinates and legacy anchor (no separate association metadata). */
+/** Exact reported coordinates; the − is a0's own (1.2.7: only an explicit atom link counts, as opening records it). */
 function markedChain() {
   const document = createEmptyDocument();
   const molecule: MoleculeObject = {
@@ -76,7 +76,7 @@ function markedChain() {
   };
   document.pages[0]!.objects = [molecule, {
     id: "negative", type: "electron-mark", x: 74, y: 94, width: 12, height: 12, rotation: 0,
-    style: {}, markKind: "charge", charge: -1, anchor: { kind: "atom", objectId: "chain", atomId: "a0" }
+    style: {}, markKind: "charge", charge: -1, anchor: { kind: "atom", objectId: "chain", atomId: "a0" }, atomAssociation: "explicit"
   }];
   document.selection.objectIds = [molecule.id];
   return document;
@@ -148,7 +148,9 @@ describe("applyNativeStylePreset", () => {
     expect(applyNativeStylePreset(result, preset.id, "selection", warnings).patches).toEqual([]);
   });
 
-  it("resolves point-anchored marks before scaling and leaves out-of-range floating marks unchanged", () => {
+  // Was "resolves point-anchored marks before scaling": 1.2.7 owns nothing by distance, so a point-anchored sign (near a0
+  // or far away) belongs to no atom: the preset leaves it where it is and changes no charge.
+  it("leaves point-anchored marks where they are, near an atom or not, and changes no charge", () => {
     const document = markedChain();
     electronMark(document).anchor = { kind: "point", point: { x: 80, y: 100 } };
     const floating: ElectronMarkObject = {
@@ -157,11 +159,9 @@ describe("applyNativeStylePreset", () => {
     };
     document.pages[0]!.objects.push(floating);
     const result = commitPreset(document, Acs1996StylePreset.id);
+    expect(chain(result).style.stylePresetId).toBe(Acs1996StylePreset.id);
     expect(atomChemistry(chain(result))).toEqual(atomChemistry(chain(document)));
-    // ACS now scales 40-unit bonds to 19.2 page units: centre 200 maps atom 100 to 152,
-    // and the mark's -20-unit offset scales to -9.6.
-    expect(electronMark(result).x + electronMark(result).width / 2).toBe(142.4);
-    expect(electronMark(result).anchor).toEqual({ kind: "atom", objectId: "chain", atomId: "a0" });
+    expect(electronMark(result)).toEqual(electronMark(document));
     expect(electronMark(result, floating.id)).toEqual(floating);
   });
 
@@ -214,27 +214,26 @@ describe("applyNativeStylePreset", () => {
     expectAssignedChemistry(result, chain(result));
   });
 
-  it("refuses a molecule when scaled offsets would lose charge at commit and warns with the atom and field", () => {
+  // Was "refuses a molecule when scaled offsets would lose charge at commit": a sign then belonged to an atom only within
+  // a radius. 1.2.7: a0's own − stays its own at any distance, so the upscale is carried out and no charge changes.
+  it("carries an atom's own mark through an upscale that puts it far from its atom, and changes no charge", () => {
     const document = markedChain();
     const molecule = chain(document);
-    // The stored style admits this mark, but the actual short bonds require an upscale that
-    // would put its scaled offset outside the new style's association radius.
     molecule.atoms.forEach((atom, index) => { atom.x = 100 + index * 10; });
-    electronMark(document).x = 54; // centre 60: 40 px from a0, within the old 46 px radius.
+    electronMark(document).x = 54; // centre 60: 40 px from a0.
     expectAssignedChemistry(document, molecule);
     const warnings: CompatibilityWarning[] = [];
-    const patch = applyNativeStylePreset(document, Acs1996StylePreset.id, "selection", warnings);
-    expect(patch.patches).toEqual([]);
-    expect(warnings).toEqual([{
-      code: "style_preset.chemistry_change_refused", objectId: molecule.id,
-      message: "Skipped a structure because it would change a charge."
-    }]);
-    const result = applyPatches(document, patch.patches);
-    expect(chain(result)).toEqual(molecule);
-    expect(electronMark(result)).toEqual(electronMark(document));
+    const result = commitPreset(document, Acs1996StylePreset.id, warnings);
+    expect(warnings).toEqual([]);
+    expect(chain(result).style.stylePresetId).toBe(Acs1996StylePreset.id);
+    expect(atomChemistry(chain(result))).toEqual(atomChemistry(molecule));
+    expect(electronMark(result).anchor).toEqual({ kind: "atom", objectId: "chain", atomId: "a0" });
+    expectAssignedChemistry(result, chain(result));
   });
 
-  it("refuses a resize that would give an initially floating mark a chemical contribution", () => {
+  // Was "refuses a resize that would give an initially floating mark a chemical contribution": a resize brought atoms
+  // within its radius. 1.2.7: a point-anchored sign belongs to no atom however near, so the resize changes no charge.
+  it("resizes beside an initially floating mark without giving it a chemical contribution", () => {
     const document = markedChain();
     const molecule = chain(document);
     molecule.atoms[0]!.formalCharge = 0;
@@ -243,13 +242,14 @@ describe("applyNativeStylePreset", () => {
     molecule.style.bondLengthPx = 10;
     const warnings: CompatibilityWarning[] = [];
     molecule.atoms.forEach((atom, index) => { atom.x = 270 + index * 2; });
-    electronMark(document).x = 329; // centre 335, outside old radius and inside resized radius.
+    electronMark(document).x = 329; // centre 335, beside where the right atom lands.
     electronMark(document).anchor = { kind: "point", point: { x: 335, y: 100 } };
     const result = commitPreset(document, Acs1996StylePreset.id, warnings);
-    expect(warnings).toHaveLength(1);
-    expect(chain(result)).toEqual(molecule);
+    expect(warnings).toEqual([]);
+    expect(chain(result).style.stylePresetId).toBe(Acs1996StylePreset.id);
     expect(electronMark(result)).toEqual(electronMark(document));
     expect(atomChemistry(chain(result))).toEqual(atomChemistry(molecule));
+    expect(nativeElectronMarkAssignments(result.pages[0]!).anchorByMarkId.get("negative")).toBeUndefined();
   });
 
   it.each([Acs1996StylePreset, RscJournalStylePreset, SketchStylePreset])("preserves chemistry and scales uniformly about each centre: $id", async preset => {

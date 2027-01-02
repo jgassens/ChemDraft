@@ -172,7 +172,9 @@ describe.each(["macos", "windows"] as const)("mounted plugin electron-mark delet
 
   it(`delete-leaves-charge-mark | plugin command write (${platform}) | MK-09 defect, pinned`, () => {
     expect(outcome.error).toBeInstanceOf(Error);
-    expect((outcome.error as Error).message).toBe('Plugin write refused: molecule "eth" was changed at atom "e0" (formal charge, mark charge), but was not selected when the command started.');
+    // Was: the orphaned + was captured by e0 by distance, so eth changed. 1.2.7: nothing is owned by distance; the
+    // commit would record the orphaned + unresolved where it stands, which changes that unselected mark instead.
+    expect((outcome.error as Error).message).toBe('Plugin write refused: electron-mark "plus" was changed (anchor, atomAssociation), but was not selected when the command started.');
     expect(outcome.receipt).toBeUndefined();
     expect(outcome.after).toEqual(outcome.before);
     expect(outcome.undone).toEqual(outcome.before);

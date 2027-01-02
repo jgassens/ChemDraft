@@ -3,8 +3,8 @@ import { applyPatch, applyPatches, type ElectronMarkObject, type MoleculeObject 
 import { transformPointForObject } from "@chemdraft/layout-engine";
 import { phase4Timestamp } from "@chemdraft/document-workflow-core";
 import {
-  committedElectronMarkAssignments, committedNormalForm, createNativeTemplateMolecule, normalizeCommittedDocument, selectDocumentObjects,
-  type NativeElectronMarkSpec
+  committedElectronMarkAssignments, committedNormalForm, createNativeTemplateMolecule, electronMarkAtomContribution, normalizeCommittedDocument,
+  selectDocumentObjects, type NativeElectronMarkSpec
 } from "../documentWorkflow";
 import { electronMarkDropFixture } from "./electronMarkDropFixture";
 
@@ -37,12 +37,15 @@ export function staleAnchorDrawing(spec: NativeElectronMarkSpec, place: (benzene
     { now: phase4Timestamp }), { preserveElectronMarks: true });
   let opened = preserved;
   if (options.consistent) {
-    const derived = normalizeCommittedDocument(preserved).pages[0].objects;
-    opened = applyPatches(preserved, [moleculeId, benzene.id].map(objectId => {
-      const { id: _id, type: _type, ...changes } = derived.find(object => object.id === objectId) as MoleculeObject;
-      return { op: "updateObject" as const, objectId, changes };
-    }), { now: phase4Timestamp });
+    // The file as a commit under the 1.2.7 rule saved it: the stale sign is no atom's, and N keeps its saved share flagged
+    // uncovered. Commit normalization wrote that flag before the 1.2.7 redesign; it never changes share flags now, so the
+    // fixture records it, as the saved file holds it.
     const nitrogenId = sourceMolecule.atoms[7].id;
+    const contribution = electronMarkAtomContribution(sourceMark);
+    const flag = { ...(contribution.charge ? { charge: true as const } : {}), ...(contribution.radicals ? { radicals: true as const } : {}) };
+    const molecule = preserved.pages[0].objects.find(object => object.id === moleculeId) as MoleculeObject;
+    opened = applyPatches(preserved, [{ op: "updateObject" as const, objectId: moleculeId, changes: {
+      atoms: molecule.atoms.map(atom => atom.id === nitrogenId ? { ...atom, markShareUncovered: flag } : atom) } }], { now: phase4Timestamp });
     expect(sourceMark.anchor).toMatchObject({ atomId: nitrogenId });
     const kept = opened.pages[0].objects.find(object => object.id === markId) as ElectronMarkObject;
     expect(kept).toEqual(preserved.pages[0].objects.find(object => object.id === markId));

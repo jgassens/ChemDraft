@@ -111,7 +111,7 @@ const shownAt = (point: LayoutPoint): LayoutPoint => ({ x: clamp(point.x, 9, 792
 function chargeMark(molecule: MoleculeObject, point: LayoutPoint): ElectronMarkObject {
   return { id: "existing_charge", type: "electron-mark", markKind: "charge", charge: 1, chargeStyle: "circled",
     x: point.x - 9, y: point.y - 9, width: 18, height: 18, rotation: 0, style: {},
-    anchor: { kind: "atom", objectId: molecule.id, atomId: molecule.atoms[0].id } };
+    anchor: { kind: "atom", objectId: molecule.id, atomId: molecule.atoms[0].id }, atomAssociation: "explicit" };
 }
 
 /** The own-atom lead of a spot: the distance to the nearest other atom less the distance to `atom_0`. */
@@ -120,7 +120,8 @@ function ownLead(molecule: MoleculeObject, point: LayoutPoint): number {
   return Math.min(...others) - own!;
 }
 
-/** The charge commit normalization gives `atom_0` from the tool's sign shown at `point` (the real commit rule). */
+/** The charge commit normalization gives `atom_0` from the tool's sign shown at `point` (the real commit rule), recorded
+ * explicit on atom_0 as the tool records it since 1.2.7. */
 function committedChargeAt(molecule: MoleculeObject, point: LayoutPoint): number | undefined {
   const sheet = { ...createEmptyDocument({ title: "reach" }).pages[0]!, width: 792, height: 612,
     objects: [molecule, { ...chargeMark(molecule, point), id: "sign" }] };
@@ -135,7 +136,8 @@ function committedChargeAt(molecule: MoleculeObject, point: LayoutPoint): number
 // ee50d782's, bit for bit. The counts pin how many moved for each reason (of 648 per shape).
 //
 // No spot may leave the association radius (`electronMarkAssociationRadiusPx`, 25.3 px at the 22 px bond),
-// beyond which commit normalization floats the sign and leaves atom_0 neutral. For 162 spots whose old ink
+// beyond which the opening rule reads a sign that lost its record as no atom's (before 1.2.7, commit normalization
+// floated the sign there and left atom_0 neutral; since 1.2.7 the tool's explicit sign counts at any distance). For 162 spots whose old ink
 // met a label (153 ring, 3 saturated, 6 growth-limit, all at page edges and corners) every label-clear spot
 // the charge tool found lay 28.5-34 px out, so taking it would have floated the charge. There the tool now
 // keeps ee50d782's spot, inside the radius, touching the label (`reach`): touching beats a silent change
