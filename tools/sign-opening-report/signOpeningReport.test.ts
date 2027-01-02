@@ -213,7 +213,9 @@ describe("collect and report with this checkout as the decoder", () => {
     }));
     const before = await snapshot();
     const reported = await cli(["report", "--out", out]);
-    expect(reported.code).toBe(0);
+    // Shown when the command fails (it exited 1 once on Windows CI, and passed in the runs around it): the tool's streams hold
+    // fixed codes and counts, never a path or content (the marker test below checks that), so they are safe to print.
+    expect(reported.code, `report exited ${reported.code}\nstdout: ${reported.stdout}\nstderr: ${reported.stderr}`).toBe(0);
     expect(await snapshot()).toEqual(before);
   }, LONG);
 

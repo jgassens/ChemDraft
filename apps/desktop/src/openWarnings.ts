@@ -94,12 +94,18 @@ function readOnlyWarnings(report: OpenWarningsReport | undefined): OpenWarningsR
   return report && warnings.length ? { ...report, warnings } : undefined;
 }
 
-/** The same warning: its code and what it names (molecule, atoms, bonds), or its words when it names nothing. */
+/**
+ * The same warning: its code and what it names (molecule, atoms, bonds), or its words when it names nothing. A sign opening
+ * warning also keeps its words: one atom can carry several (excess charge and excess radicals) under one code and target.
+ * Their words are the decision's reason in plain text and do not change between a save and a restore.
+ */
 function openWarningKey(warning: OpenWarning): string {
   const ids = (list: readonly string[] | undefined) => [...list ?? []].sort().join(",");
-  return warning.sourceObjectId === undefined && !warning.atomIds?.length && !warning.bondIds?.length
-    ? JSON.stringify([warning.code, warning.message])
-    : JSON.stringify([warning.code, warning.sourceObjectId ?? "", ids(warning.atomIds), ids(warning.bondIds), warning.message]);
+  if (warning.sourceObjectId === undefined && !warning.atomIds?.length && !warning.bondIds?.length) {
+    return JSON.stringify([warning.code, warning.message]);
+  }
+  const key = [warning.code, warning.sourceObjectId ?? "", ids(warning.atomIds), ids(warning.bondIds)];
+  return JSON.stringify(warning.code === SIGN_OPENING_REPORT_CODE ? [...key, warning.message] : key);
 }
 
 function mergeOpenWarnings(report: OpenWarningsReport, added: readonly OpenWarning[]): OpenWarningsReport {

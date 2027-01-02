@@ -4893,16 +4893,19 @@ export function MainWindow({
       if (warnings.length === 0 || !readHistory(tabId)) return;
       if (tabId === activeDocumentTabIdRef.current) { keepSignOpeningNotices(warnings); return; }
       const snapshot = documentTabSnapshotsRef.current.get(tabId);
-      if (!snapshot) return;
+      if (!snapshot || quitMutationFrozenRef.current) return;
       const entries: OpenWarning[] = warnings.map(warning => ({ ...warning, edit: true }));
       const title = documentTabsRef.current.find(tab => tab.id === tabId)?.title ?? "Untitled";
-      documentTabSnapshotsRef.current.set(tabId, { ...snapshot, warnings: snapshot.warnings
+      // Through `install`, the one place a parked tab's history is written. The history object is renewed with its content as it
+      // was (the primitive writes only a changed history); the warnings list is the field that changes.
+      install(tabId, history => ({ ...history }), false, false, { warnings: snapshot.warnings
         ? { ...snapshot.warnings, warnings: [...snapshot.warnings.warnings, ...entries] }
         : { displayName: title, sourceLabel: "ChemDraft document", warnings: entries } });
     };
     // `amending`: the write replaces the present in place (`amend`, an amending `commitRequest`).
+    // `parkedFields`: a parked tab's other fields to write with no history change (`keepSignNotices`).
     const install = (tabId: string, update: (history: DocumentHistory) => DocumentHistory, requestWrite = false,
-      amending = false) => {
+      amending = false, parkedFields?: { warnings: OpenWarningsReport }) => {
       if (quitMutationFrozenRef.current) throw new Error("Quit is completing; the assistant edit was refused.");
       if (!readHistory(tabId)) throw new Error("The assistant's document tab is closed; write refused.");
       if (tabId === activeDocumentTabIdRef.current) {
@@ -4954,7 +4957,7 @@ export function MainWindow({
         setFileState(fileStateRef.current);
         setSelectedNativeMoleculePart(undefined);
       } else {
-        requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { update }, { parts: [] }, ASSISTANT_PARKED_WRITE));
+        requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { update }, { parts: [], ...parkedFields }, ASSISTANT_PARKED_WRITE));
       }
     };
     // The commit check of every write the port lands (request-bound, shared-assistant and legacy assistant
