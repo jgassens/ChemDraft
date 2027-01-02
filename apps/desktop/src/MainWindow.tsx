@@ -5564,10 +5564,10 @@ export function MainWindow({
         return current;
       }
 
-      return findDocumentObject(document, current)?.type === "text" || current === pendingNewTextBoxRef.current?.object.id
+      return findDocumentObject(document, current)?.type === "text" || current === pendingNewTextBox?.object.id
         ? current : undefined;
     });
-  }, [document]);
+  }, [document, pendingNewTextBox]);
 
   useEffect(() => {
     setActiveAtomLabelEdit((current) => {
@@ -9940,7 +9940,7 @@ export function MainWindow({
   // an object written into this one under the box's id (a plugin's insert), ends its edit, and the box goes.
   useEffect(() => {
     const pending = pendingNewTextBoxRef.current;
-    if (pending && (pending.documentIdentity !== documentIdentityRef.current || findDocumentObject(document, pending.object.id))) {
+    if (pending && (pending.documentIdentity !== documentIdentityRef.current || findDocumentObject(documentRef.current, pending.object.id))) {
       finishActiveNativeTextEdit(pending.object.id);
     }
   }, [document, finishActiveNativeTextEdit]);

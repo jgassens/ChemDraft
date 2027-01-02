@@ -104,6 +104,14 @@ function setValue(textarea: HTMLTextAreaElement, value: string) {
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, value);
 }
 
+function input(textarea: HTMLTextAreaElement, value: string, inputType: string) {
+  setValue(textarea, value);
+  textarea.setSelectionRange(value.length, value.length);
+  textarea.dispatchEvent(new InputEvent("input", {
+    bubbles: true, inputType, data: value, isComposing: inputType !== "insertFromComposition"
+  }));
+}
+
 async function type(host: SessionHost, value: string, inputType = "insertText") {
   const textarea = editor(host);
   if (!textarea) throw new Error("Expected the text editor.");
@@ -806,6 +814,67 @@ describe.each(SESSION_PLATFORMS)("no Undo entry is rewritten (%s)", platform => 
       await host.command("edit.redo");
       expect(texts(host)).toEqual([]);
       expect(host.document().pages[0].layout).toEqual(landscape);
+    } finally { await host.dispose(); }
+  });
+});
+
+describe.each(SESSION_PLATFORMS)("composition as the first input in a new box (%s)", platform => {
+  it.each([
+    { name: "an accent", drafts: [] as string[], lastDraft: "´", committed: "é", batchEnd: false },
+    { name: "an accent", drafts: [] as string[], lastDraft: "´", committed: "é", batchEnd: true },
+    { name: "Japanese after several updates", drafts: ["n", "ni"], lastDraft: "に", committed: "日", batchEnd: false },
+    { name: "Japanese after several updates", drafts: ["n", "ni"], lastDraft: "に", committed: "日", batchEnd: true }
+  ])("$name keeps the editor open through WebKit's three ending inputs (batched ending: $batchEnd)", async ({ drafts, lastDraft, committed, batchEnd }) => {
+    const host = await mountSessionHost({ document: createPhase4Document("First-input composition"), platform });
+    try {
+      await clickPlace(host);
+      const textarea = editor(host)!;
+      await act(async () => { textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+      for (const draft of drafts) await act(async () => { input(textarea, draft, "insertCompositionText"); });
+      await act(async () => { input(textarea, lastDraft, "insertCompositionText"); });
+      if (batchEnd) {
+        await act(async () => {
+          input(textarea, "", "deleteCompositionText");
+          expect(textarea.value).toBe("");
+          textarea.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: committed }));
+          input(textarea, committed, "insertFromComposition");
+        });
+      } else {
+        await act(async () => {
+          input(textarea, "", "deleteCompositionText");
+          expect(textarea.value).toBe("");
+        });
+        await act(async () => { textarea.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: committed })); });
+        await act(async () => { input(textarea, committed, "insertFromComposition"); });
+      }
+      expect(editor(host)).toBe(textarea);
+      expect(textarea).toBe(document.activeElement);
+      expect(textarea.value).toBe(committed);
+      expect(textarea.selectionStart).toBe(committed.length);
+      expect(textarea.selectionEnd).toBe(committed.length);
+      await type(host, `${committed}!`);
+      expect(onlyText(host).text).toBe(`${committed}!`);
+      await clickAway(host);
+      expect(onlyText(host).text).toBe(`${committed}!`);
+      await host.command("edit.undo");
+      expect(texts(host)).toEqual([]);
+      expect(host.canUndo()).toBe(false);
+    } finally { await host.dispose(); }
+  });
+
+  it("stays open when one letter is deleted and another is typed", async () => {
+    const host = await mountSessionHost({ document: createPhase4Document("Delete and retype"), platform });
+    try {
+      await clickPlace(host);
+      const textarea = editor(host)!;
+      await type(host, "a");
+      await type(host, "", "deleteContentBackward");
+      expect(editor(host)).toBe(textarea);
+      expect(textarea).toBe(document.activeElement);
+      await type(host, "b");
+      expect(editor(host)).toBe(textarea);
+      expect(textarea).toBe(document.activeElement);
+      expect(onlyText(host).text).toBe("b");
     } finally { await host.dispose(); }
   });
 });
