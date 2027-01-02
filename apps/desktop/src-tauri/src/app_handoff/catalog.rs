@@ -65,7 +65,7 @@ pub(super) const OFFICIAL_COMPANION_PLUGINS: &[(&str, &str)] = &[(
 )];
 
 pub(super) fn is_development_build(identifier: &str) -> bool {
-    identifier == "org.chemdraft.desktop.dev"
+    crate::build_channel::is_development_identifier(identifier)
 }
 
 #[derive(Deserialize)]

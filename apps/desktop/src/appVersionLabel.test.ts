@@ -17,6 +17,13 @@ describe("documentWindowTitle", () => {
     expect(documentWindowTitle("A.chemdraft", true, "tree [branch]", "1.2.3", platform)).toBe("A.chemdraft • — ChemDraft — tree [branch]");
   });
 
+  it("names ChemDraft Nightly and its full version without a worktree label", () => {
+    expect(documentWindowTitle("Untitled", false, "", "1.2.7-nightly.20270102", "macos", "ChemDraft Nightly"))
+      .toBe("Untitled — ChemDraft Nightly");
+    expect(documentWindowTitle("Untitled", false, "", "1.2.7-nightly.20270102", "linux", "ChemDraft Nightly"))
+      .toBe("Untitled — ChemDraft Nightly 1.2.7-nightly.20270102");
+  });
+
   it("names the plain Linux version in the title", () => {
     expect(documentWindowTitle("Untitled", false, "", "1.2.3", "linux")).toBe("Untitled — ChemDraft 1.2.3");
     expect(documentWindowTitle("A.chemdraft", true, "tree [branch]", "1.2.3", "linux")).toBe("A.chemdraft • — ChemDraft 1.2.3 — tree [branch]");

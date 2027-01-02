@@ -242,3 +242,33 @@ test("both macOS final app gates require every licence in Contents/Resources/lic
     }
   } finally { rmSync(temp, { recursive: true, force: true }); }
 });
+
+test("another app's feed URL is accepted only when it is the one asked for", () => {
+  const bundle = validBundle("arm64");
+  const feedUrl = "https://github.com/jgassens/ChemDraft/releases/download/nightly/nightly-appcast.xml";
+  assert.throws(() => verifyInventory({ ...bundle, feedUrl }), /SUFeedURL: expected/);
+  bundle.plist.SUFeedURL = feedUrl;
+  assert.equal(verifyInventory({ ...bundle, feedUrl }), 3);
+  assert.throws(() => verifyInventory(bundle), /SUFeedURL: expected/);
+});
+
+test("another app's identity, version, key and lack of document types are checked only when asked for", () => {
+  const bundle = validBundle("arm64");
+  const expected = { identifier: "org.chemdraft.desktop.nightly", productName: "ChemDraft Nightly", publicKey: "bmlnaHRseQ==",
+    bundleVersion: "20270102.1", noDocumentTypes: true, feedUrl: "https://github.com/jgassens/ChemDraft/releases/download/nightly/nightly-appcast.xml" };
+  Object.assign(bundle.plist, { SUFeedURL: expected.feedUrl, CFBundleIdentifier: expected.identifier, CFBundleName: expected.productName,
+    SUPublicEDKey: expected.publicKey, CFBundleVersion: expected.bundleVersion });
+  const verify = (plist, options = expected) => verifyApp("app", bundle.target, { ...options, inventory: () => bundle.records,
+    run: () => ({ status: 0, stdout: JSON.stringify(plist) }) });
+  assert.equal(verify(bundle.plist), 3);
+  for (const key of ["CFBundleIdentifier", "CFBundleName", "SUPublicEDKey", "CFBundleVersion", "SUFeedURL"]) {
+    assert.throws(() => verify({ ...bundle.plist, [key]: "other" }), new RegExp(`${key}: expected`));
+    assert.throws(() => verify({ ...bundle.plist, [key]: undefined }), new RegExp(`${key}: expected`));
+  }
+  assert.throws(() => verify({ ...bundle.plist, CFBundleDocumentTypes: [{}] }), /no document types/);
+  // A rehearsal has no feed and no key: empty or absent.
+  const none = { ...expected, feedUrl: "", publicKey: "" };
+  for (const value of ["", undefined]) assert.equal(verify({ ...bundle.plist, SUFeedURL: value, SUPublicEDKey: value }, none), 3);
+  assert.throws(() => verify(bundle.plist, none), /SUFeedURL: expected none/);
+  assert.equal(verify({ ...bundle.plist, CFBundleDocumentTypes: [{}], CFBundleVersion: "other", SUFeedURL: feedForTarget(bundle.target) }, {}), 3);
+});

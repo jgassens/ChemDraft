@@ -163,7 +163,8 @@ test("the updater test feed is an input for test tags only and never reaches a p
   const bundleBuild = stepOf(build, "Build stable .deb and AppImage");
   assert.match(bundleBuild, /TEST_FEED_CONFIG: \$\{\{ steps\.test-feed\.outputs\.config \}\}/);
   assert.match(bundleBuild, /if \[ -z "\$TEST_FEED_CONFIG" \]; then\n\s+pnpm --filter @chemdraft\/desktop build --bundles deb,appimage\n\s+else\n\s+pnpm --filter @chemdraft\/desktop build --bundles deb,appimage --config "\$TEST_FEED_CONFIG"\n\s+fi/);
-  assert.equal(build.match(/--config/g).length, 2);
+  // The two --config uses above, and the nightly configuration (below).
+  assert.equal(build.match(/--config/g).length, 3);
   // A test build gets no feed and is never marked publishable.
   const verify = stepOf(build, "Verify updater signatures over the bytes being uploaded");
   assert.match(verify, /if \[ -n "\$TEST_FEED_CONFIG" \]; then\n\s+\[ ! -e release-assets\/latest-linux\.json \][^\n]+\n\s+echo '::warning::TEST BUILD[^\n]+\n\s+exit 0\n\s+fi/);
@@ -291,7 +292,10 @@ test("a test-feed build uploads under its own artifact name, never linux-release
   const build = read(".github/workflows/linux-build.yml");
   const upload = build.slice(build.indexOf("      - name: Upload release artifacts\n"));
   assert.match(upload, /\n {10}name: \$\{\{ inputs\.updater_test_feed_url != '' && 'linux-test-feed' \|\| 'linux-release' \}\}-\$\{\{ matrix\.arch \}\}\n/);
-  assert.equal(build.match(/upload-artifact@/g).length, 1);
+  // The second upload is the nightly's, and exactly one of the two runs.
+  assert.equal(build.match(/upload-artifact@/g).length, 2);
+  assert.match(upload, /^ {6}- name: Upload release artifacts\n {8}if: inputs\.nightly_version == ''\n/);
+  assert.match(stepOf(build, "Upload nightly packages"), /\n {8}if: inputs\.nightly_version != ''\n[\s\S]*\n {10}name: \$\{\{ inputs\.nightly_rehearsal && 'nightly-UNSIGNED-linux' \|\| 'nightly-linux' \}\}\n/);
 });
 
 test("no workflow but linux-build.yml passes or mentions updater_test_feed_url", () => {
@@ -650,9 +654,49 @@ function arArchive(members) {
   return Buffer.concat([Buffer.from("!<arch>\n"), ...members.map(member)]);
 }
 
+// ---- The nightly mode -----------------------------------------------------------------------------
+
+test("only nightly.yml builds a nightly, without secrets, and a dispatch cannot", () => {
+  const build = read(".github/workflows/linux-build.yml");
+  const [call, dispatch] = build.split("\npermissions:")[0].split("\n  workflow_call:\n")[1].split("\n  workflow_dispatch:\n");
+  assert.match(call, /\n {6}nightly_version:\n/);
+  assert.doesNotMatch(dispatch, /nightly/);
+  assert.doesNotMatch(read(".github/workflows/linux-release.yml"), /nightly/);
+  assert.match(stepOf(build, "Write the nightly configuration"), /\n {8}if: inputs\.nightly_version != ''\n/);
+  // A nightly build never fills the cache a release build reads.
+  assert.match(build, /shared-key: \$\{\{ inputs\.nightly_version != '' && 'nightly-linux' \|\| 'linux-release' \}\}-\$\{\{ matrix\.arch \}\}\n/);
+});
+
+test("the bundle build takes the nightly configuration only when there is one", { skip: process.platform === "win32" && "needs bash" }, (t) => {
+  const script = scriptOf(stepOf(read(".github/workflows/linux-build.yml"), "Build stable .deb and AppImage"));
+  const root = mkdtempSync(join(tmpdir(), "chemdraft-linux-nightly-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "pnpm"), "#!/bin/bash\necho \"nightly=${CHEMDRAFT_NIGHTLY:-} $*\"\n", { mode: 0o755 });
+  const run = (env) => spawnSync("bash", ["-c", script], { encoding: "utf8", env: { PATH: `${root}:${process.env.PATH}`, GITHUB_WORKSPACE: root, TEST_FEED_CONFIG: "", ...env } });
+  assert.equal(run({}).stdout, "nightly= --filter @chemdraft/desktop build --bundles deb,appimage\n");
+  assert.equal(run({ NIGHTLY_CONFIG: "" }).stdout, "nightly= --filter @chemdraft/desktop build --bundles deb,appimage\n");
+  assert.equal(run({ NIGHTLY_CONFIG: "/tmp/n.json" }).stdout, "nightly=1 --filter @chemdraft/desktop build --bundles deb,appimage --config /tmp/n.json\n");
+});
+
+test("nightly packages are staged under names without a space and get no build record", { skip: process.platform === "win32" && "needs bash" }, (t) => {
+  const script = scriptOf(stepOf(read(".github/workflows/linux-build.yml"), "Record and stage the final packages"));
+  const root = mkdtempSync(join(tmpdir(), "chemdraft-linux-nightly-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const version = "1.2.7-nightly.20270102";
+  const env = { PATH: process.env.PATH, UPDATER: "", NIGHTLY_VERSION: version };
+  for (const [variable, suffix] of [["DEB", "amd64.deb"], ["APPIMAGE", "amd64.AppImage"]]) {
+    env[variable] = `ChemDraft Nightly_${version}_${suffix}`;
+    env[`${variable}_NAME`] = `ChemDraft-Nightly_${version}_${suffix}`;
+    writeFileSync(join(root, env[variable]), suffix);
+  }
+  const result = spawnSync("bash", ["-c", script], { cwd: root, encoding: "utf8", env });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readdirSync(join(root, "release-assets")).sort(), [env.APPIMAGE_NAME, env.DEB_NAME]);
+});
+
 // Runs the .deb identity step against a .deb whose control, members and desktop entry are given; a
 // stand-in dpkg-deb answers -f, -c and --fsys-tarfile from them, and the real ar and tar read the rest.
-function runDebCheck(t, { packageName = "chem-draft", members = ["debian-binary", "control.tar.gz", "data.tar.gz"], desktop = { "./usr/share/applications/ChemDraft.desktop": "[Desktop Entry]\nName=ChemDraft\nName[de]=ChemDraft\nExec=chemdraft\n" } } = {}) {
+function runDebCheck(t, { nightly = "", packageName = "chem-draft", members = ["debian-binary", "control.tar.gz", "data.tar.gz"], desktop = { "./usr/share/applications/ChemDraft.desktop": "[Desktop Entry]\nName=ChemDraft\nName[de]=ChemDraft\nExec=chemdraft\n" } } = {}) {
   const script = scriptOf(stepOf(read(".github/workflows/linux-build.yml"), "Check the .deb is ChemDraft's stable package"));
   const root = mkdtempSync(join(tmpdir(), "chemdraft-linux-deb-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -681,7 +725,7 @@ case "$1" in
   *) echo "unexpected dpkg-deb $*" >&2; exit 2 ;;
 esac
 `, { mode: 0o755 });
-  return spawnSync("bash", ["-c", script], { encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, DEB: deb } });
+  return spawnSync("bash", ["-c", script], { encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, DEB: deb, NIGHTLY_VERSION: nightly } });
 }
 
 const hasAr = process.platform !== "win32" && spawnSync("ar", ["--version"]).error === undefined;
@@ -727,5 +771,15 @@ test("the stable .deb check refuses another package, control member or product n
     const result = runDebCheck(t, options);
     assert.notEqual(result.status, 0, label);
     assert.ok(result.stdout.includes(message), `${label}: ${result.stdout}${result.stderr}`);
+  }
+});
+
+test("a nightly .deb must be chem-draft-nightly with the ChemDraft Nightly desktop entry", { skip: !hasAr && "needs bash and ar" }, (t) => {
+  const nightly = "1.2.7-nightly.20270102";
+  const desktop = { "./usr/share/applications/ChemDraft Nightly.desktop": "[Desktop Entry]\nName=ChemDraft Nightly\n" };
+  const result = runDebCheck(t, { nightly, packageName: "chem-draft-nightly", desktop });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  for (const options of [{ nightly }, { nightly, desktop }, { nightly, packageName: "chem-draft-nightly" }, { packageName: "chem-draft-nightly", desktop }]) {
+    assert.notEqual(runDebCheck(t, options).status, 0);
   }
 });

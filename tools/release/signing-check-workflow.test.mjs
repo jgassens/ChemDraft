@@ -167,7 +167,9 @@ test("the Sparkle version and checksum equal the ones in scripts/prepare-sparkle
   }
 });
 
-test("every run block passes bash -n, and shellcheck when it is installed", () => {
+const noBash = spawnSync("bash", ["--version"]).status !== 0 && "bash cannot be started";
+
+test("every run block passes bash -n, and shellcheck when it is installed", { skip: noBash }, () => {
   const withScripts = steps.filter(({ script }) => script);
   assert.ok(withScripts.length >= 8);
   const shellcheck = spawnSync("shellcheck", ["--version"], { encoding: "utf8" });
@@ -220,6 +222,15 @@ function runBash(script, env = {}, fakes = {}) {
 }
 
 const posixOnly = { skip: process.platform === "win32" && "needs a POSIX shell" };
+
+test("cleanup fails while the disk image is mounted, however long the mount list is", posixOnly, () => {
+  const script = step("Remove everything made").script;
+  // The image is on the first line; a reader that stops there must not hide it.
+  const mount = 'echo "/dev/disk9 on $SC_WORK/mount (apfs)"\nhead -c 1000000 /dev/zero | tr "\\0" x\n';
+  const result = runBash(script, {}, { mount, hdiutil: "exit 0\n" });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /The disk image is still mounted/);
+});
 
 test("the identity check wants exactly one Developer ID Application identity of the team", posixOnly, () => {
   const script = step("Import the certificate into a temporary keychain").script;

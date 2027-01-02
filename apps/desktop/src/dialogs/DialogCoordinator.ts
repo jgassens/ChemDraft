@@ -157,8 +157,8 @@ export class DialogCoordinator {
       snapshot.documentTabId === tabId && DIALOG_HOLDS_DOCUMENT[snapshot.dialogKind]);
   }
 
-  async openAbout(version: string, buildStamp: string): Promise<void> {
-    return this.open("about", "about", { title: aboutCommand.title, version, buildStamp });
+  async openAbout(version: string, buildStamp: string, channel?: "nightly"): Promise<void> {
+    return this.open("about", "about", { title: channel ? `${aboutCommand.title} Nightly` : aboutCommand.title, version, buildStamp, ...(channel ? { channel } : {}) });
   }
 
   /** `plugins` is the tour's plugin commands the menus offer now; the tour window has no plugin runtime of its own. */

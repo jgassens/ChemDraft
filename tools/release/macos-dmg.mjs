@@ -73,5 +73,6 @@ export function verifyDmgSourceCommit(dmg, commit, { run = spawnSync, recordComm
     refuseUnsignedBuild(plist);
     verifySourceCommit(plist, commit);
     if (recordCommit !== undefined) verifySourceCommit(plist, recordCommit);
+    return plist;
   }, { ...options, run });
 }

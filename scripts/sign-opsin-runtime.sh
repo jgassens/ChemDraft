@@ -24,9 +24,9 @@ set -euo pipefail
 # every nested file must be signed before anything that encloses it. This script only handles the
 # JRE's flat contents, so it must run BEFORE the .app is signed.
 #
-# NOT YET EXERCISED AGAINST THE NOTARY SERVICE. This closes the gap the review identified and follows
-# the documented flow, but no signed submission has been made with it — the first release build is
-# what proves it. Treat a green run here as "the files are signed", not as "notarization will pass".
+# Releases have been notarized with the runtime signed this way. The GitHub release workflow signs
+# the same files in the same order with tools/release/sign-macos-app.mjs; this script serves the local
+# build.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TAURI_DIR="$ROOT_DIR/apps/desktop/src-tauri"

@@ -17,6 +17,8 @@ tauri-build = { version = "2", features = [] }
 tauri-utils = "=2.9.2"
 json-patch = "=3.0.1"
 serde_json = "1"
+# Already locked. build.rs compares updater public keys by their key bytes (build_identity.rs).
+base64 = "0.22"
 
 [dependencies]
 # Already locked through Tauri; permanent, opt-in native activation diagnostics.

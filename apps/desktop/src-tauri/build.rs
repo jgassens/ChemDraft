@@ -1,3 +1,6 @@
+#[path = "src/build_identity.rs"]
+mod build_identity;
+
 fn main() {
     // Bake the worktree label (exported by run-app) into the crate as a tracked compile input, so
     // main_window_title()'s option_env! reads it AND cargo recompiles lib.rs when it changes. A bare
@@ -12,6 +15,8 @@ fn main() {
     stage_sparkle_framework_for_cargo_executables();
     ensure_opsin_runtime_dir();
     emit_product_name();
+    emit_app_version();
+    emit_linux_updater_identity();
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "window_first_paint",
@@ -218,7 +223,34 @@ fn emit_product_name() {
     println!("cargo:rustc-env=CHEMDRAFT_PRODUCT_NAME={product_name}");
 }
 
+fn emit_app_version() {
+    let version = effective_config().ok().and_then(|config| {
+        config
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .filter(|version| !version.trim().is_empty() && !version.chars().any(char::is_control))
+            .map(str::to_owned)
+    });
+    println!(
+        "cargo:rustc-env=CHEMDRAFT_APP_VERSION={}",
+        version.unwrap_or_default()
+    );
+}
+
 fn effective_product_name() -> Result<String, String> {
+    let config = effective_config()?;
+    match config.get("productName") {
+        // A control character could end the `cargo:` line and start another directive.
+        Some(serde_json::Value::String(name))
+            if !name.trim().is_empty() && !name.chars().any(char::is_control) =>
+        {
+            Ok(name.clone())
+        }
+        _ => Err("productName is missing or not a plain name".into()),
+    }
+}
+
+fn effective_config() -> Result<serde_json::Value, String> {
     let triple = std::env::var("TARGET").map_err(|error| format!("TARGET: {error}"))?;
     let target = tauri_utils::platform::Target::from_triple(&triple);
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -229,15 +261,53 @@ fn effective_product_name() -> Result<String, String> {
             serde_json::from_str(&overlay).map_err(|error| format!("TAURI_CONFIG: {error}"))?;
         json_patch::merge(&mut config, &overlay);
     }
-    match config.get("productName") {
-        // A control character could end the `cargo:` line and start another directive.
-        Some(serde_json::Value::String(name))
-            if !name.trim().is_empty() && !name.chars().any(char::is_control) =>
-        {
-            Ok(name.clone())
+    Ok(config)
+}
+
+fn emit_linux_updater_identity() {
+    let identity = effective_config().map(|config| {
+        let identifier = config.get("identifier").and_then(serde_json::Value::as_str);
+        let binary = identifier.and_then(|identifier| {
+            build_identity::packaged_binary(
+                identifier,
+                config
+                    .get("mainBinaryName")
+                    .and_then(serde_json::Value::as_str),
+            )
+        });
+        let polkit = identifier.map(build_identity::polkit_action_id);
+        let updater_key = identifier.and_then(|identifier| {
+            build_identity::updater_public_key(
+                identifier,
+                config
+                    .pointer("/plugins/updater/pubkey")
+                    .and_then(serde_json::Value::as_str),
+                build_identity::STABLE_UPDATER_PUBLIC_KEY,
+            )
+        });
+        (binary, polkit, updater_key)
+    });
+    let (binary, polkit, updater_key) = match identity {
+        Ok((binary, polkit, key)) => (binary, polkit, key),
+        Err(error) => {
+            println!(
+                "cargo:warning=no Linux updater identity ({error}); this build refuses every .deb update"
+            );
+            (None, None, None)
         }
-        _ => Err("productName is missing or not a plain name".into()),
-    }
+    };
+    println!(
+        "cargo:rustc-env=CHEMDRAFT_PACKAGED_BINARY={}",
+        binary.unwrap_or_default()
+    );
+    println!(
+        "cargo:rustc-env=CHEMDRAFT_POLKIT_ACTION_ID={}",
+        polkit.unwrap_or_default()
+    );
+    println!(
+        "cargo:rustc-env=CHEMDRAFT_UPDATER_PUBLIC_KEY={}",
+        updater_key.unwrap_or_default()
+    );
 }
 
 /// Make the OPSIN Java runtime path exist so `tauri_build` can resolve it, even when the runtime has

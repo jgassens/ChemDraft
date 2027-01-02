@@ -166,3 +166,76 @@ test("dev, branch, debug and app-only smoke builds keep their existing release e
     assert.equal(result.status, 0);
   }
 });
+
+for (const target of ["aarch64-apple-darwin", "x86_64-apple-darwin"]) {
+  test(`deferred ${target} signing builds the stable app bundle alone, with the source commit plist and no signing or label`, () => {
+    for (const bundles of [["--bundles", "app"], ["--bundles=app"], ["-b", "app"]]) {
+      const args = ["build", "--target", target, ...bundles, "--ci"];
+      const env = { CHEMDRAFT_DEFER_MACOS_SIGNING: "1", CHEMDRAFT_WORKTREE_LABEL: "checkout [branch]" };
+      const calls = [];
+      const result = buildMacosDesktop(args, { env, stable: true, isPackageBuild: true }, {
+        warn: () => assert.fail("a deferred build prints no unsigned warning"),
+        preflight: () => calls.push("preflight"),
+        preparePlist: (actual, config) => {
+          calls.push("plist");
+          assert.deepEqual(actual, args);
+          assert.equal(config.deferSigning, true);
+          assert.equal(config.unsigned, false);
+          assert.equal(config.stable, true);
+          assert.equal(config.target, target);
+          return { args: [...args, "--config", "deferred-plist"], cleanup: () => calls.push("cleanup") };
+        },
+        run: (command, actual, config) => {
+          calls.push("run");
+          assert.equal(command, "bash");
+          assert.deepEqual(actual, ["-c", 'pnpm prepare:sparkle && pnpm sign:opsin-runtime && PATH="$HOME/.cargo/bin:$PATH" tauri "$@"', "tauri", ...args, "--config", "deferred-plist"]);
+          assert.equal(config.env.CHEMDRAFT_RELEASE_BUILD, undefined);
+          assert.equal(config.env.APPLE_SIGNING_IDENTITY, undefined);
+          assert.equal(config.env.CHEMDRAFT_WORKTREE_LABEL, "");
+          return { status: 0 };
+        }
+      });
+      assert.equal(result.status, 0);
+      assert.deepEqual(calls, ["preflight", "plist", "run", "cleanup"]);
+    }
+  });
+}
+
+test("deferred signing refuses an identity, the unsigned escape, a DMG, or anything but a stable app-only package build", () => {
+  const refused = (args, { env = {}, stable = true, isPackageBuild = true } = {}) => assert.throws(() => buildMacosDesktop(args, {
+    env: { CHEMDRAFT_DEFER_MACOS_SIGNING: "1", ...env }, stable, isPackageBuild
+  }, {
+    preflight: () => assert.fail("must fail before preparation"), warn: () => assert.fail("must not warn"),
+    run: () => assert.fail("must not build")
+  }), /CHEMDRAFT_DEFER_MACOS_SIGNING=1/);
+  refused(["build", "--bundles", "app"], { env: { APPLE_SIGNING_IDENTITY: "fixture identity" } });
+  refused(["build", "--bundles", "app"], { env: { CHEMDRAFT_ALLOW_UNSIGNED_STABLE: "1" } });
+  for (const args of [["build"], ["build", "--bundles", "app,dmg"], ["build", "--bundles", "dmg"], ["build", "-b", "all"], ["build", "--bundles=app,dmg"],
+    ["build", "--bundles", "app", "--debug"], ["build", "--no-bundle"], ["dev"], ["build", "--bundles", "app,nsis"],
+    // Tauri also takes a space-separated list, a repeated option and attached short forms.
+    ["build", "--bundles", "app", "dmg"], ["build", "-b", "app", "-b", "dmg"], ["build", "--bundles", "app", "--bundles=dmg"],
+    ["build", "--bundles=app", "dmg"], ["build", "--bundles", "app", "-bdmg"], ["build", "--bundles"]]) refused(args);
+  refused(["build", "--bundles", "app"], { stable: false });
+  refused(["build", "--bundles", "app"], { isPackageBuild: false });
+});
+
+test("only the exact value 1 defers signing; other values leave the app-only build unchanged", () => {
+  for (const value of [undefined, "", "0", "true", " 1", "1 "]) {
+    const env = { CHEMDRAFT_DEFER_MACOS_SIGNING: value, CHEMDRAFT_WORKTREE_LABEL: "kept" };
+    buildMacosDesktop(["build", "--bundles", "app"], { env, stable: true, isPackageBuild: true }, {
+      preflight: () => {},
+      preparePlist: (_args, config) => { assert.equal(config.deferSigning, false); return undefined; },
+      run: (_command, _args, config) => { assert.equal(config.env.CHEMDRAFT_WORKTREE_LABEL, "kept"); return { status: 0 }; }
+    });
+  }
+});
+
+test("deferred signing accepts the app bundle named more than once", () => {
+  for (const args of [["build", "--bundles", "app", "app"], ["build", "-b", "app", "--bundles=app", "--ci"]]) {
+    let built = false;
+    buildMacosDesktop(args, { env: { CHEMDRAFT_DEFER_MACOS_SIGNING: "1" }, stable: true, isPackageBuild: true }, {
+      preflight: () => {}, preparePlist: () => undefined, run: () => { built = true; return { status: 0 }; }
+    });
+    assert.equal(built, true);
+  }
+});
