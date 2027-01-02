@@ -340,7 +340,7 @@ test("a wait that ends without a result waits or asks about the same ID, and nev
   assert.equal(existsSync(run.dmg), false);
 });
 
-test("the rehearsal stamps the app first, signs ad hoc in the same order, and no release gate accepts it", (t) => {
+test("the rehearsal stamps the app first, signs ad hoc without the hardened runtime in the same order, and no release gate accepts it", (t) => {
   const { app, out } = fakeApp(t);
   const { run, calls, info } = fakeRun({ app });
   const dmg = signAndPackage({ app, target: "x86_64-apple-darwin", version: "1.2.7", commit: COMMIT, out, rehearsal: true }, { run, ...quiet });
@@ -353,6 +353,8 @@ test("the rehearsal stamps the app first, signs ad hoc in the same order, and no
   for (const { args } of signs) {
     assert.equal(args[args.indexOf("--sign") + 1], "-");
     assert.ok(args.includes("--timestamp=none"));
+    assert.equal(args.includes("--options"), false);
+    assert.equal(args.includes("runtime"), false);
     assert.equal(args.includes("--timestamp"), false);
     assert.equal(args.includes("--keychain"), false);
   }

@@ -11,7 +11,7 @@
 //   sign-macos-app.mjs sign --app <ChemDraft.app> --target <triple> --version X.Y.Z --commit <sha> --out <dir>
 //       (--identity <sha1> --keychain <path> --team-id <team> --notary-key <AuthKey.p8> | --rehearsal)
 //       Release mode reads APPLE_NOTARY_KEY_ID and APPLE_NOTARY_ISSUER_ID from the environment.
-//       --rehearsal signs ad hoc, stamps ChemDraftUnsignedBuild and names the DMG ..._UNSIGNED.dmg.
+//       --rehearsal signs ad hoc without the hardened runtime, stamps ChemDraftUnsignedBuild and names the DMG ..._UNSIGNED.dmg.
 //       --product-name, --file-prefix and --volume-name rename the app, the DMG and its volume
 //       (defaults: ChemDraft, ChemDraft, the product name).
 //   sign-macos-app.mjs sparkle --dmg <final.dmg> --sign-update <path to sign_update> [--public-key <base64>]
@@ -117,7 +117,8 @@ export function jarFiles(app) {
 
 function codesignArgs({ rehearsal, identity, keychain, entitlements, preserveEntitlements, runtime = true }) {
   const args = ["--force"];
-  if (runtime) args.push("--options", "runtime");
+  // An ad-hoc signature has no team, and the hardened runtime loads frameworks of the app's team only.
+  if (runtime && !rehearsal) args.push("--options", "runtime");
   args.push(rehearsal ? "--timestamp=none" : "--timestamp");
   if (entitlements) args.push("--entitlements", ENTITLEMENTS);
   if (preserveEntitlements) args.push("--preserve-metadata=entitlements");

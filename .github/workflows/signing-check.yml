@@ -1,0 +1,456 @@
+name: Signing check
+
+# Proves that the macOS signing secrets of one environment work, using a tiny throwaway app.
+# It builds nothing from ChemDraft, checks out nothing, and publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment whose secrets are checked
+        required: true
+        type: choice
+        options:
+          - nightly-signing
+          - release-signing
+        default: nightly-signing
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signing-check-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    # No fork runs.
+    if: github.repository == 'jgassens/ChemDraft' && !github.event.repository.fork
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require the main branch
+        id: branch
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::The signing check runs only from refs/heads/main (this run: $REF)."
+            exit 1
+          fi
+
+      - name: Require every secret and variable
+        id: present
+        env:
+          ENVIRONMENT_NAME: ${{ inputs.environment }}
+          HAS_APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 != '' }}
+          HAS_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+          HAS_APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 != '' }}
+          HAS_APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID != '' }}
+          HAS_APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID != '' }}
+          HAS_SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY != '' }}
+          HAS_APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID != '' }}
+          HAS_NIGHTLY_TAURI_PRIVATE_KEY: ${{ secrets.NIGHTLY_TAURI_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          names="APPLE_CERTIFICATE_P12 APPLE_CERTIFICATE_PASSWORD APPLE_NOTARY_KEY_P8 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID SPARKLE_PRIVATE_KEY APPLE_TEAM_ID"
+          if [ "$ENVIRONMENT_NAME" = "nightly-signing" ]; then
+            names="$names NIGHTLY_TAURI_PRIVATE_KEY"
+          fi
+          missing=""
+          for name in $names; do
+            flag="HAS_$name"
+            if [ "${!flag}" != "true" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing in environment $ENVIRONMENT_NAME:$missing"
+            exit 1
+          fi
+          echo "All secrets and variables are set in $ENVIRONMENT_NAME."
+
+      - name: Report the macOS state and make sure Gatekeeper is on
+        id: gatekeeper
+        run: |
+          set -euo pipefail
+          sw_vers
+          xcodebuild -version
+          status="$(spctl --status 2>&1 || true)"
+          echo "spctl --status: $status"
+          case "$status" in
+            *"assessments enabled"*) exit 0 ;;
+          esac
+          echo "Gatekeeper assessments are off; trying to turn them on."
+          for flag in --global-enable --master-enable; do
+            sudo spctl "$flag" || true
+            status="$(spctl --status 2>&1 || true)"
+            echo "spctl --status after $flag: $status"
+            case "$status" in
+              *"assessments enabled"*) exit 0 ;;
+            esac
+          done
+          echo "::error::Gatekeeper assessments stay off, so spctl would accept anything. The check cannot prove signing."
+          exit 1
+
+      - name: Import the certificate into a temporary keychain
+        id: keychain
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/signing-check.XXXXXX")"
+          keychain="$work/signing-check.keychain-db"
+          echo "SC_WORK=$work" >> "$GITHUB_ENV"
+          echo "SC_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
+          echo "::add-mask::$APPLE_CERTIFICATE_PASSWORD"
+          keychain_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$keychain_password"
+
+          # Remember the search list before changing it (one path per line).
+          security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//' > "$work/search-list.txt"
+          echo "SC_SEARCH_LIST=$work/search-list.txt" >> "$GITHUB_ENV"
+
+          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$work/certificate.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$work/certificate.p12" -k "$keychain" -f pkcs12 -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign > /dev/null
+          rm -f "$work/certificate.p12"
+
+          # Apple's Developer ID G2 intermediate, so the identity's chain is complete. The SHA-256 is the
+          # fingerprint shown by openssl for the file on apple.com/certificateauthority (subject CN=Developer ID
+          # Certification Authority, OU=G2; issuer Apple Root CA). An identity issued by the older intermediate is unaffected.
+          G2_SHA256="f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a"
+          g2="$work/DeveloperIDG2CA.cer"
+          curl --fail --location --retry 3 --silent --show-error "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" --output "$g2"
+          if [ "$(shasum -a 256 "$g2" | awk '{print $1}')" != "$G2_SHA256" ]; then
+            echo "::error::The Developer ID G2 certificate does not match the pinned checksum."
+            exit 1
+          fi
+          security import "$g2" -k "$keychain" > /dev/null
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+
+          existing=()
+          while IFS= read -r line; do
+            [ -n "$line" ] && existing+=("$line")
+          done < "$work/search-list.txt"
+          security list-keychains -d user -s "$keychain" ${existing[@]+"${existing[@]}"}
+
+          all="$(security find-identity "$keychain" | grep -E '^ +[0-9]+\) ' || true)"
+          # find-identity lists an identity again under "Valid identities only", so count distinct hashes.
+          count="$(printf '%s\n' "$all" | sed -n 's/^ *[0-9]*) \([0-9A-Fa-f]*\) .*/\1/p' | sort -u | grep -c . || true)"
+          if [ "$count" != "1" ]; then
+            echo "::error::The keychain must hold exactly one identity, found $count."
+            exit 1
+          fi
+          valid="$(security find-identity -v -p codesigning "$keychain" | grep -E '^ +[0-9]+\) ' || true)"
+          if [ -z "$valid" ]; then
+            echo "::error::The identity is not valid for code signing (expired, revoked, or its Apple intermediate certificate is missing)."
+            exit 1
+          fi
+          hash="$(printf '%s\n' "$valid" | sed -n 's/^ *[0-9]*) \([0-9A-Fa-f]*\) ".*"$/\1/p')"
+          name="$(printf '%s\n' "$valid" | sed -n 's/^ *[0-9]*) [0-9A-Fa-f]* "\(.*\)"$/\1/p')"
+          case "$name" in
+            "Developer ID Application: "*" ($APPLE_TEAM_ID)") ;;
+            *)
+              echo "::error::The identity is not a Developer ID Application certificate of team $APPLE_TEAM_ID: $name"
+              exit 1
+              ;;
+          esac
+          echo "SC_IDENTITY=$hash" >> "$GITHUB_ENV"
+          echo "Identity: $name"
+          security find-certificate -c "$name" -p "$keychain" | openssl x509 -noout -enddate | sed 's/^notAfter=/Certificate expires: /'
+
+      - name: Sign a tiny app
+        id: app
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          app="$SC_WORK/SigningCheck.app"
+          mkdir -p "$app/Contents/MacOS"
+          cat > "$SC_WORK/main.c" <<'EOF'
+          #include <stdio.h>
+          int main(void) {
+            puts("signing check");
+            return 0;
+          }
+          EOF
+          clang -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 -o "$app/Contents/MacOS/signingcheck" "$SC_WORK/main.c"
+          cat > "$app/Contents/Info.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>signingcheck</string>
+            <key>CFBundleIdentifier</key><string>org.chemdraft.signingcheck</string>
+            <key>CFBundleName</key><string>SigningCheck</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>1.0</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+          </dict>
+          </plist>
+          EOF
+          codesign --force --options runtime --timestamp --sign "$SC_IDENTITY" --keychain "$SC_KEYCHAIN" "$app"
+          codesign --verify --strict --verbose=2 "$app"
+          team="$(codesign -d --verbose=4 "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+          if [ "$team" != "$APPLE_TEAM_ID" ]; then
+            echo "::error::The app's TeamIdentifier is '$team', expected $APPLE_TEAM_ID."
+            exit 1
+          fi
+          echo "The app is signed by team $team."
+
+      - name: Notarize and check the disk image
+        id: notarize
+        env:
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          echo "::add-mask::$APPLE_NOTARY_KEY_ID"
+          echo "::add-mask::$APPLE_NOTARY_ISSUER_ID"
+          mount_point="$SC_WORK/mount"
+          cleanup() {
+            hdiutil detach "$mount_point" -force > /dev/null 2>&1 || true
+            rm -f "$SC_WORK/notary-key.p8"
+          }
+          trap cleanup EXIT
+
+          mkdir "$SC_WORK/stage"
+          cp -R "$SC_WORK/SigningCheck.app" "$SC_WORK/stage/"
+          dmg="$SC_WORK/SigningCheck.dmg"
+          hdiutil create -quiet -volname SigningCheck -srcfolder "$SC_WORK/stage" -format UDZO -ov "$dmg"
+          codesign --force --timestamp --sign "$SC_IDENTITY" --keychain "$SC_KEYCHAIN" "$dmg"
+          codesign --verify --strict --verbose=2 "$dmg"
+
+          printf '%s\n' "$APPLE_NOTARY_KEY_P8" > "$SC_WORK/notary-key.p8"
+          auth=(--key "$SC_WORK/notary-key.p8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID")
+          result="$SC_WORK/notary-result.json"
+          started="$(date +%s)"
+          xcrun notarytool submit "$dmg" "${auth[@]}" --wait --timeout 60m --output-format json > "$result" || true
+          elapsed="$(( $(date +%s) - started ))"
+          echo "Notarization took $(( elapsed / 60 )) min $(( elapsed % 60 )) s."
+          status="$(plutil -extract status raw -o - "$result" 2>/dev/null || true)"
+          id="$(plutil -extract id raw -o - "$result" 2>/dev/null || true)"
+          echo "Notarization status: ${status:-none} (submission ${id:-none})"
+          if [ "$status" != "Accepted" ]; then
+            if [ -n "$id" ]; then
+              xcrun notarytool log "$id" "${auth[@]}" || true
+            else
+              cat "$result" || true
+            fi
+            echo "::error::Notarization was not accepted."
+            exit 1
+          fi
+
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          mkdir "$mount_point"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount_point" "$dmg" > /dev/null
+          spctl --assess --type execute --verbose=4 "$mount_point/SigningCheck.app"
+          spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg"
+          echo "Gatekeeper accepts the app and the disk image."
+
+      - name: Remove the temporary keychain
+        id: unkeychain
+        run: |
+          set -euo pipefail
+          original=()
+          while IFS= read -r line; do
+            [ -n "$line" ] && original+=("$line")
+          done < "$SC_SEARCH_LIST"
+          if [ "${#original[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "${original[@]}"
+          fi
+          security delete-keychain "$SC_KEYCHAIN"
+          echo "SC_KEYCHAIN=" >> "$GITHUB_ENV"
+          echo "The temporary keychain is removed and the search list is restored."
+
+      - name: Check the Sparkle key
+        id: sparkle
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          ENVIRONMENT_NAME: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          # Keep these two constants equal to scripts/prepare-sparkle.sh.
+          SPARKLE_VERSION="2.9.4"
+          SPARKLE_SHA256="ce89daf967db1e1893ed3ebd67575ed82d3902563e3191ca92aaec9164fbdef9"
+          # Keep this equal to SUPublicEDKey in apps/desktop/src-tauri/Info.plist.
+          RELEASE_SPARKLE_PUBLIC_KEY="HK2FMFt1/JlsEm52nLZ7X4cXo1nmLLJpAoRzB3y7tYQ="
+          dir="$SC_WORK/sparkle"
+          mkdir "$dir"
+
+          # The key is 32 bytes (a seed) or 96 bytes (the last 32 are the public key), base64 encoded.
+          cat > "$dir/public-key.swift" <<'EOF'
+          import CryptoKit
+          import Foundation
+          let text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+          guard let raw = Data(base64Encoded: text.trimmingCharacters(in: .whitespacesAndNewlines)) else { exit(1) }
+          var publicKey = Data()
+          if raw.count == 32 {
+            guard let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) else { exit(1) }
+            publicKey = key.publicKey.rawRepresentation
+          } else if raw.count == 96 {
+            publicKey = raw.suffix(32)
+          } else {
+            exit(1)
+          }
+          print(publicKey.base64EncodedString())
+          EOF
+          if ! public_key="$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | swift "$dir/public-key.swift")" || [ -z "$public_key" ]; then
+            echo "::error::The Sparkle key is not base64 of a 32-byte seed or a 96-byte key."
+            exit 1
+          fi
+          echo "Sparkle public key: $public_key"
+          if [ "$ENVIRONMENT_NAME" = "release-signing" ]; then
+            if [ "$public_key" != "$RELEASE_SPARKLE_PUBLIC_KEY" ]; then
+              echo "::error::The Sparkle key does not match SUPublicEDKey."
+              exit 1
+            fi
+          elif [ "$public_key" = "$RELEASE_SPARKLE_PUBLIC_KEY" ]; then
+            echo "::error::The nightly environment holds the release Sparkle key."
+            exit 1
+          fi
+          archive="$dir/Sparkle-${SPARKLE_VERSION}.tar.xz"
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz" \
+            --output "$archive"
+          actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
+          if [ "$actual" != "$SPARKLE_SHA256" ]; then
+            echo "::error::The Sparkle archive checksum does not match the pinned value."
+            exit 1
+          fi
+          tar -xf "$archive" -C "$dir" ./bin/sign_update
+          dmg="$SC_WORK/SigningCheck.dmg"
+          # sign_update prints to stdout on failure, so its output is never shown.
+          if ! signature="$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$dir/bin/sign_update" -p --ed-key-file - "$dmg")"; then
+            echo "::error::sign_update could not sign with the Sparkle key."
+            exit 1
+          fi
+          if ! printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$dir/bin/sign_update" --verify --ed-key-file - "$dmg" "$signature" > /dev/null; then
+            echo "::error::sign_update could not verify the signature it made."
+            exit 1
+          fi
+          echo "Sparkle key works"
+
+      - name: Check the nightly updater key
+        id: nightly
+        if: inputs.environment == 'nightly-signing'
+        env:
+          NIGHTLY_TAURI_PRIVATE_KEY: ${{ secrets.NIGHTLY_TAURI_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trimmed="$(printf '%s' "$NIGHTLY_TAURI_PRIVATE_KEY" | tr -d '[:space:]')"
+          decoded="$SC_WORK/nightly-key.txt"
+          record="$SC_WORK/nightly-record.bin"
+          ok=no
+          # Line 2 is base64 of a minisign secret-key record: 158 bytes starting with "Ed", "Sc", "B2".
+          if printf '%s' "$trimmed" | base64 --decode > "$decoded" 2>/dev/null \
+            && [ "$(grep -c . "$decoded")" = "2" ] \
+            && [ "$(head -n 1 "$decoded" | cut -c1-18)" = "untrusted comment:" ] \
+            && sed -n 2p "$decoded" | base64 --decode > "$record" 2>/dev/null \
+            && [ "$(wc -c < "$record" | tr -d ' ')" = "158" ] \
+            && [ "$(head -c 6 "$record" | od -An -tx1 | tr -d ' \n')" = "456453634232" ]; then
+            ok=yes
+          fi
+          echo "Nightly updater key is a minisign secret key file: $ok"
+          [ "$ok" = "yes" ]
+
+      - name: Remove everything made
+        id: cleanup
+        if: always()
+        run: |
+          set -euo pipefail
+          # Every removal runs even when an earlier one fails; the step fails at the end.
+          set +e
+          failed=0
+          if [ -n "${SC_SEARCH_LIST:-}" ] && [ -f "$SC_SEARCH_LIST" ]; then
+            original=()
+            while IFS= read -r line; do
+              [ -n "$line" ] && original+=("$line")
+            done < "$SC_SEARCH_LIST"
+            if [ "${#original[@]}" -gt 0 ]; then
+              security list-keychains -d user -s "${original[@]}" || failed=1
+            fi
+          fi
+          if [ -n "${SC_WORK:-}" ]; then
+            hdiutil detach "$SC_WORK/mount" -force > /dev/null 2>&1
+            mounts="$(mount)"
+            if grep -qF "$SC_WORK/mount" <<< "$mounts"; then
+              echo "::error::The disk image is still mounted."
+              failed=1
+            fi
+          fi
+          if [ -n "${SC_KEYCHAIN:-}" ]; then
+            security delete-keychain "$SC_KEYCHAIN" > /dev/null 2>&1
+            if [ -e "$SC_KEYCHAIN" ]; then
+              echo "::error::The temporary keychain still exists."
+              failed=1
+            fi
+          fi
+          if [ -n "${SC_WORK:-}" ]; then
+            rm -f "$SC_WORK/certificate.p12" "$SC_WORK/notary-key.p8"
+            rm -rf "$SC_WORK"
+            if [ -e "$SC_WORK" ]; then
+              echo "::error::The work folder still exists."
+              failed=1
+            fi
+          fi
+          exit "$failed"
+
+      - name: Summary
+        if: always()
+        env:
+          BRANCH: ${{ steps.branch.outcome }}
+          PRESENT: ${{ steps.present.outcome }}
+          GATEKEEPER: ${{ steps.gatekeeper.outcome }}
+          KEYCHAIN: ${{ steps.keychain.outcome }}
+          APP: ${{ steps.app.outcome }}
+          NOTARIZE: ${{ steps.notarize.outcome }}
+          UNKEYCHAIN: ${{ steps.unkeychain.outcome }}
+          SPARKLE: ${{ steps.sparkle.outcome }}
+          NIGHTLY: ${{ steps.nightly.outcome }}
+          CLEANUP: ${{ steps.cleanup.outcome }}
+          ENVIRONMENT_NAME: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          words() {
+            case "$1" in
+              success) echo "passed" ;;
+              failure) echo "failed" ;;
+              skipped) echo "not run" ;;
+              *) echo "$1" ;;
+            esac
+          }
+          {
+            echo "## Signing check: $ENVIRONMENT_NAME"
+            echo
+            echo "- Ran from the main branch: $(words "$BRANCH")"
+            echo "- All secrets and variables are set: $(words "$PRESENT")"
+            echo "- Gatekeeper is on: $(words "$GATEKEEPER")"
+            echo "- Certificate imported, one valid Developer ID Application identity of the team: $(words "$KEYCHAIN")"
+            echo "- Tiny app signed and verified: $(words "$APP")"
+            echo "- Disk image notarized, stapled, and accepted by Gatekeeper: $(words "$NOTARIZE")"
+            echo "- Temporary keychain removed before the Sparkle check: $(words "$UNKEYCHAIN")"
+            echo "- Sparkle key signs and verifies: $(words "$SPARKLE")"
+            if [ "$ENVIRONMENT_NAME" = "nightly-signing" ]; then
+              echo "- Nightly updater key has the right form: $(words "$NIGHTLY")"
+            fi
+            echo "- Temporary keychain and files removed: $(words "$CLEANUP")"
+          } >> "$GITHUB_STEP_SUMMARY"

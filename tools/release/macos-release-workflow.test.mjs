@@ -39,9 +39,9 @@ test("the workflow is dispatched by hand only, guarded against forks, and read-o
   assert.doesNotMatch(workflow, /pull_request|push:|schedule:|workflow_run|workflow_call|repository_dispatch/);
   assert.match(workflow, /\npermissions:\n {2}contents: read\n\n/);
   assert.match(on, /\n {6}sign:\n {8}description: [^\n]+UNSIGNED rehearsal[^\n]*\n {8}required: false\n {8}type: boolean\n {8}default: true\n/);
-  assert.deepEqual(Object.keys(jobs), ["release-ref", "build", "sign", "rehearse", "feed", "upload"]);
+  assert.deepEqual(Object.keys(jobs), ["release-ref", "web", "build", "sign", "rehearse", "open", "feed", "upload"]);
   for (const [name, text] of Object.entries(jobs)) {
-    assert.match(text, /\n {4}if: github\.repository == 'jgassens\/ChemDraft' && !github\.event\.repository\.fork/, `${name} lacks the repository guard`);
+    assert.match(text, /\n {4}if: (?:>-\n {6})?github\.repository == 'jgassens\/ChemDraft' && !github\.event\.repository\.fork/, `${name} lacks the repository guard`);
     const permissions = text.match(/\n {4}permissions:\n((?: {6}[^\n]+\n)+)/)?.[1];
     assert.equal(permissions, name === "upload" ? "      contents: write # Upload and validate draft assets here; every other job stays read-only.\n" : undefined, name);
   }
@@ -293,7 +293,7 @@ test("the build job has no secrets, defers signing, and archives the app with di
   assert.match(build, /node scripts\/build-opsin-runtime\.mjs --arch "\$OPSIN_ARCH"/);
   const bundle = stepOf("build", "Build the stable app without signing");
   assert.match(bundle, /CHEMDRAFT_STABLE_BUILD: '1'\n\s+CHEMDRAFT_DEFER_MACOS_SIGNING: '1'\n\s+NODE_OPTIONS: --max-old-space-size=\$\{\{ matrix\.heap \}\}/);
-  assert.match(bundle, /pnpm --filter @chemdraft\/desktop build --target "\$TARGET" --bundles app --ci/);
+  assert.match(bundle, /pnpm --filter @chemdraft\/desktop build --target "\$TARGET" --bundles app --ci \$\{web\[@\]\+"\$\{web\[@\]\}"\}/);
   assert.doesNotMatch(build, /APPLE_SIGNING_IDENTITY|CHEMDRAFT_ALLOW_UNSIGNED_STABLE|--release/);
   assert.match(stepOf("build", "Inspect the app's architecture, minimum OS, runtime, feed and source commit"), /verify-macos-app\.mjs \\\n[^\n]+ChemDraft\.app" \\\n\s+--target "\$TARGET" --commit "\$COMMIT"/);
   assert.match(stepOf("build", "Archive the app with its symlinks and file modes"), /ditto -c -k --keepParent /);
@@ -320,8 +320,25 @@ test("the rehearsal has no environment or secret, signs with the same script ad 
   // The two unpack steps are the same script.
   assert.equal(stepOf("rehearse", "Unpack the unsigned app and check its source"), stepOf("sign", "Unpack the unsigned app and check its source"));
   // No feed and no upload follow a rehearsal.
-  assert.match(jobs.feed, /\n {4}needs: \[build, sign\]\n[^\n]+&& inputs\.sign\n/);
-  assert.match(jobs.upload, /\n {4}needs: \[build, sign, feed\]\n/);
+  assert.match(jobs.feed, /\n {4}needs: \[build, sign, open\]\n {4}if: >-\n[^\n]+&& inputs\.sign &&\n/);
+  assert.match(jobs.upload, /\n {4}needs: \[build, sign, open, feed\]\n/);
+});
+
+test("both apps must open and stay open, and a signed run writes no feed and uploads nothing before that", () => {
+  const open = jobs.open;
+  assert.match(open, /\n {4}needs: \[build, sign, rehearse\]\n/);
+  assert.match(open, /!failure\(\) && !cancelled\(\) &&\n {6}\(needs\.sign\.result == 'success' \|\| needs\.rehearse\.result == 'success'\)\n/);
+  assert.match(open, /- arch: aarch64\n\s+runner: macos-15\n\s+- arch: x86_64\n\s+runner: macos-15-intel\n/);
+  assert.doesNotMatch(open, /secrets\.|vars\.|environment:|: write\b|github\.token/);
+  assert.match(stepsOf("open")[0], /actions\/checkout@[^\n]+\n {8}with:\n {10}ref: \$\{\{ github\.sha \}\}\n {10}persist-credentials: false/);
+  assert.match(open, /name: \$\{\{ inputs\.sign && 'macos-signed-' \|\| 'macos-UNSIGNED-' \}\}\$\{\{ matrix\.arch \}\}\n/);
+  assert.match(stepOf("open", "Require Gatekeeper assessments"), /\n {8}if: inputs\.sign\n[\s\S]+'assessments enabled'/);
+  const check = stepOf("open", "Check that the app opens and stays open");
+  assert.match(check, /open-check\.mjs --dmg "\$dmg\.dmg" --signed\n/);
+  assert.match(check, /open-check\.mjs --dmg "\$\{dmg\}_UNSIGNED\.dmg"\n/);
+  // A status function replaces the default success(), so each job names the results it needs.
+  assert.match(jobs.feed, /!failure\(\) && !cancelled\(\) && needs\.open\.result == 'success'\n/);
+  assert.match(jobs.upload, /!failure\(\) && !cancelled\(\) && needs\.open\.result == 'success' && needs\.feed\.result == 'success'\n/);
 });
 
 test("sign: false with a release upload fails before anything is built", { skip: process.platform === "win32" && "needs bash" }, () => {
@@ -337,7 +354,23 @@ test("sign: false with a release upload fails before anything is built", { skip:
     assert.notEqual(result.status, 0);
     assert.match(result.stdout, message);
   }
-  assert.match(jobs.build, /\n {4}needs: release-ref\n/);
+  assert.match(jobs.web, /\n {4}needs: release-ref\n/);
+  assert.match(jobs.build, /\n {4}needs: \[release-ref, web\]\n/);
+});
+
+test("the aarch64 web build is a stable one made on Linux, and only that architecture's build takes it", () => {
+  const web = jobs.web;
+  assert.match(web, /\n {4}runs-on: ubuntu-latest\n/);
+  assert.doesNotMatch(web, /secrets\.|vars\.|environment:|github\.token|: write\b|TAURI_CONFIG|CHEMDRAFT_NIGHTLY/);
+  assert.match(web, /ref: \$\{\{ inputs\.ref \}\}\n {10}fetch-depth: 0\n {10}persist-credentials: false/);
+  assert.match(stepOf("web", "Build the web app"), /CHEMDRAFT_STABLE_BUILD: '1'\n {10}CHEMDRAFT_WORKTREE_LABEL: ''[^\n]*\n {10}NODE_OPTIONS: --max-old-space-size=6144[^\n]*\n {8}run: pnpm --filter @chemdraft\/desktop build:web\n/);
+  assert.match(web, /name: macos-web-dist\n {10}path: \$\{\{ runner\.temp \}\}\/macos-web\/dist\.tar\n/);
+  assert.match(jobs.build, /download-artifact@[^\n]+\n {8}if: matrix\.arch == 'aarch64'\n {8}with:\n {10}name: macos-web-dist\n/);
+  const unpack = stepOf("build", "Unpack the web build and check its commit");
+  assert.match(unpack, /\n {8}if: matrix\.arch == 'aarch64'\n/);
+  assert.match(unpack, /dist\/index\.html/);
+  assert.match(unpack, /\$short" apps\/desktop\/dist\/assets\/\*\.js/);
+  assert.match(stepOf("build", "Build the stable app without signing"), /if \[ "\$ARCH" = aarch64 \]; then web=\(--config '\{"build":\{"beforeBuildCommand":""\}\}'\); fi\n/);
 });
 
 test("the feed job has no secrets and writes both appcasts against main's current feeds", () => {

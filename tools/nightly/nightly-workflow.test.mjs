@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import test from "node:test";
+import { nightlyOverlay } from "../../scripts/nightly-overlay.mjs";
+import { isStableAppOnlyBuild } from "../release/macos-build-plist.mjs";
 import { releaseBody } from "./release-body.mjs";
+import { MAC_BUILDS } from "./select.mjs";
 import { nightlyKeys, sha, temporaryFolder } from "./nightly-test-fixtures.mjs";
 import { nightlyFiles, PLATFORMS } from "./nightly-files.mjs";
 import { checkOverlay, main as overlay } from "./overlay.mjs";
@@ -21,8 +25,37 @@ test("the nightly runs at 22:00 in Chicago, by hand, or for a pushed rehearsal, 
   assert.match(on, /- cron: '0 22 \* \* \*'\n\s+timezone: "America\/Chicago"/);
   assert.match(on, /push:\n\s+branches: \[nightly-rehearsal\]\n/);
   assert.doesNotMatch(code(workflow), /pull_request|secrets: inherit/);
-  assert.match(workflow, /\nconcurrency:\n  group: nightly\n  cancel-in-progress: false\n/);
+  assert.match(workflow, /\nconcurrency:\n  group: \$\{\{[^\n]+\}\}\n  cancel-in-progress: false\n/);
   assert.match(jobs.get("select"), /if: github\.repository == 'jgassens\/ChemDraft' && !github\.event\.repository\.fork\n/);
+});
+
+test("rehearsals have their own concurrency group, so they never replace a waiting nightly", () => {
+  const expression = /\n {2}group: \$\{\{ (.+) \}\}\n/.exec(workflow)[1];
+  // The expression's operators mean the same in JavaScript.
+  const group = (event_name, rehearsal) => new Function("github", "inputs", `return ${expression}`)({ event_name }, { rehearsal });
+  assert.equal(group("schedule", undefined), "nightly");
+  assert.equal(group("workflow_dispatch", false), "nightly");
+  assert.equal(group("workflow_dispatch", true), "nightly-rehearsal");
+  assert.equal(group("push", undefined), "nightly-rehearsal");
+});
+
+test("each Mac app must open and stay open, signed or rehearsed, before any feed is written", () => {
+  const open = code(jobs.get("macos-open"));
+  assert.match(open, /^ {4}needs: \[select, macos-sign, macos-rehearse\]\n/);
+  const condition = /^ {4}if: >-\n((?: {6}.*\n)+)/m.exec(open)[1].replace(/\s+/g, " ").trim();
+  assert.equal(condition, "!failure() && !cancelled() && contains(needs.select.outputs.build, 'macos') && " +
+    "(needs.macos-sign.result == 'success' || needs.macos-rehearse.result == 'success')");
+  assert.match(open, /\n {8}include: \$\{\{ fromJSON\(needs\.select\.outputs\.mac_matrix\) \}\}\n/);
+  assert.match(open, /\n {4}runs-on: \$\{\{ matrix\.runner \}\}\n/);
+  assert.deepEqual(MAC_BUILDS.map(({ arch, runner }) => [arch, runner]), [["aarch64", "macos-15"], ["x86_64", "macos-15-intel"]]);
+  assert.doesNotMatch(open, /secrets\.|environment:|: write\b|github\.token/);
+  assert.match(open, /name: \$\{\{ needs\.select\.outputs\.rehearsal == 'true' && 'nightly-UNSIGNED-' \|\| 'nightly-' \}\}\$\{\{ matrix\.platform \}\}\n/);
+  assert.match(open, /open-check\.mjs --dmg "\$\{dmg\}_UNSIGNED\.dmg"\n/);
+  assert.match(open, /open-check\.mjs --dmg "\$dmg\.dmg" --signed\n/);
+  assert.match(open, /if: needs\.select\.outputs\.rehearsal == 'false'\n[\s\S]+'assessments enabled'/);
+  const feeds = code(jobs.get("feeds"));
+  assert.match(feeds, /needs: \[[^\]]*\bmacos-open\]/);
+  assert.match(feeds, /\(needs\.macos-open\.result == 'success' \|\| !contains\(needs\.select\.outputs\.build, 'macos'\)\)\n/);
 });
 
 test("only the signing jobs read a secret, in their signing steps only, and they run only the workflow commit's code", () => {
@@ -72,12 +105,114 @@ test("the Mac apps are built without secrets, signed only on main outside a rehe
   assert.doesNotMatch(rehearse, /secrets\.|environment:|notarytool|--identity|sparkle/);
 });
 
+// The script of a job's step, dedented, as the runner's bash receives it.
+const scriptOf = (job, name) => {
+  const step = jobs.get(job).split("\n      - ").find((text) => text.startsWith(`name: ${name}\n`));
+  assert.ok(step, `${job} lacks the step "${name}"`);
+  return step.split("\n        run: |\n")[1].split("\n").filter((line) => line === "" || line.startsWith("          ")).map((line) => line.slice(10)).join("\n");
+};
+const posix = { skip: process.platform === "win32" && "needs a POSIX shell" };
+// Runs a step's script in `cwd` as the runner's default shell does, with a pnpm that records its arguments and environment.
+function runStep(cwd, script, env) {
+  writeFileSync(join(cwd, "pnpm"), `#!/usr/bin/env node
+require("node:fs").writeFileSync("pnpm.json", JSON.stringify({ args: process.argv.slice(2), env: process.env }));\n`);
+  chmodSync(join(cwd, "pnpm"), 0o755);
+  return spawnSync("bash", ["-e", "-c", script], { cwd, encoding: "utf8", env: { ...process.env, PATH: `${cwd}${delimiter}${process.env.PATH}`, ...env } });
+}
+const pnpmCall = (cwd) => JSON.parse(readFileSync(join(cwd, "pnpm.json"), "utf8"));
+
+test("the aarch64 web build runs on Linux without secrets, only when that app is built", () => {
+  const web = code(jobs.get("macos-web"));
+  assert.match(web, /^ {4}needs: select\n {4}if: contains\(needs\.select\.outputs\.build, 'macos-arm64'\)\n {4}runs-on: ubuntu-latest\n/);
+  assert.match(web, /\n {4}permissions:\n {6}contents: read\n {4}steps:\n/);
+  assert.doesNotMatch(web, /secrets\.|environment:|github\.token|: write\b/);
+  assert.match(web, /ref: \$\{\{ needs\.select\.outputs\.commit \}\}\n {10}fetch-depth: 0\n/);
+  assert.match(web, /overlay\.mjs --platform macos --arch arm64 --version "\$VERSION" --rehearsal "\$REHEARSAL"/);
+  assert.match(web, /CHEMDRAFT_NIGHTLY: '1'\n {10}CHEMDRAFT_WORKTREE_LABEL: ''[^\n]*\n {10}NODE_OPTIONS: --max-old-space-size=6144/);
+  // The feeds job downloads nightly-*.
+  const artifact = /upload-artifact@[^\n]+\n {8}with:\n {10}name: ([^\n]+)\n/.exec(web)[1];
+  assert.doesNotMatch(artifact, /^nightly-/);
+  const build = code(jobs.get("macos-build"));
+  assert.match(build, /^ {4}needs: \[select, macos-web\]\n {4}if: >-\n {6}!failure\(\) && !cancelled\(\) && contains\(needs\.select\.outputs\.build, 'macos'\)\n/);
+  assert.match(build, new RegExp(`download-artifact@[^\\n]+\\n {8}if: matrix\\.arch == 'aarch64'\\n {8}with:\\n {10}name: ${artifact}\\n`));
+  assert.match(build, /name: Unpack the web build and check its commit\n {8}if: matrix\.arch == 'aarch64'\n/);
+});
+
+test("the web build gets the overlay as TAURI_CONFIG and an empty worktree label", posix, (t) => {
+  const root = temporaryFolder(t);
+  const overlayText = JSON.stringify({ identifier: "org.chemdraft.desktop.nightly", version: VERSION }, null, 2);
+  writeFileSync(join(root, "nightly.conf.json"), `${overlayText}\n`);
+  const env = { RUNNER_TEMP: root, CHEMDRAFT_WORKTREE_LABEL: "", CHEMDRAFT_NIGHTLY: "1" };
+  const result = runStep(root, scriptOf("macos-web", "Build the web app"), env);
+  assert.equal(result.status, 0, result.stderr);
+  const call = pnpmCall(root);
+  assert.deepEqual(call.args, ["--filter", "@chemdraft/desktop", "build:web"]);
+  assert.equal(call.env.TAURI_CONFIG, overlayText);
+  assert.equal(call.env.CHEMDRAFT_WORKTREE_LABEL, "");
+});
+
+test("the web archive unpacks into an ignored dist and must be this commit's and this nightly's", posix, (t) => {
+  const root = temporaryFolder(t);
+  const repo = join(root, "repo");
+  const git = (...args) => {
+    const result = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  mkdirSync(join(repo, "apps", "desktop", "dist", "assets"), { recursive: true });
+  writeFileSync(join(repo, ".gitignore"), read(".gitignore"));
+  git("init", "-q");
+  git("add", ".gitignore");
+  git("commit", "-q", "-m", "c");
+  const short = git("rev-parse", "--short", "HEAD");
+  const build = ({ stamp = `${VERSION} - 2027-01-02 22:00:00 ${short}`, index = true } = {}) => {
+    const runner = temporaryFolder(t);
+    const dist = join(repo, "apps", "desktop", "dist");
+    spawnSync("rm", ["-rf", dist]);
+    mkdirSync(join(dist, "assets"), { recursive: true });
+    writeFileSync(join(dist, "assets", "index.js"), `const stamp="${stamp}";\n`);
+    writeFileSync(join(dist, ".dotfile"), "x");
+    if (index) writeFileSync(join(dist, "index.html"), "<html>");
+    const archived = spawnSync("bash", ["-c", scriptOf("macos-web", "Check the source tree and archive the web build")], { cwd: repo, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: runner } });
+    assert.equal(archived.status, 0, archived.stdout + archived.stderr);
+    spawnSync("rm", ["-rf", dist]);
+    const result = spawnSync("bash", ["-c", scriptOf("macos-build", "Unpack the web build and check its commit")], { cwd: repo, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: runner, VERSION } });
+    return { ...result, dist };
+  };
+  const good = build();
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  assert.equal(readFileSync(join(good.dist, ".dotfile"), "utf8"), "x");
+  // The wrapper refuses a dirty tree.
+  assert.equal(git("status", "--porcelain", "--untracked-files=normal"), "");
+  for (const [options, message] of [[{ index: false }, /no index\.html/], [{ stamp: `${VERSION} - 2027-01-02 22:00:00 0000000` }, /build stamp of this commit/],
+    [{ stamp: `1.2.6 - 2027-01-02 22:00:00 ${short}` }, /nightly version/]]) {
+    const result = build(options);
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, message);
+  }
+});
+
+test("only the aarch64 package build turns Tauri's web build off, and the wrapper still sees the nightly overlay", posix, (t) => {
+  for (const arch of ["aarch64", "x86_64"]) {
+    const root = temporaryFolder(t);
+    writeFileSync(join(root, "nightly.conf.json"), JSON.stringify({ identifier: "org.chemdraft.desktop.nightly", bundle: { macOS: { infoPlist: join(root, "Info.plist") } } }));
+    const result = runStep(root, scriptOf("macos-build", "Build the nightly app without signing"), { RUNNER_TEMP: root, ARCH: arch, TARGET: `${arch}-apple-darwin` });
+    assert.equal(result.status, 0, result.stderr);
+    // The arguments after `pnpm --filter @chemdraft/desktop`, as scripts/desktop-tauri.mjs gets them.
+    const args = pnpmCall(root).args.slice(2);
+    const expected = ["build", "--target", `${arch}-apple-darwin`, "--bundles", "app", "--ci", "--config", join(root, "nightly.conf.json")];
+    assert.deepEqual(args, arch === "aarch64" ? [...expected, "--config", '{"build":{"beforeBuildCommand":""}}'] : expected);
+    assert.equal(nightlyOverlay(args, root).infoPlist, join(root, "Info.plist"));
+    assert.equal(isStableAppOnlyBuild(args, true), true);
+  }
+});
+
 test("the jobs with a secret or write access install nothing and check out the workflow commit", () => {
-  for (const name of ["select", "linux-smoke", "macos-sign", "macos-rehearse", "sign-updates", "feeds", "publish"]) {
+  for (const name of ["select", "linux-smoke", "macos-sign", "macos-rehearse", "macos-open", "sign-updates", "feeds", "publish"]) {
     const body = code(jobs.get(name));
     assert.deepEqual([...body.matchAll(/^ {10}ref: (.+)$/gm)].map(([, ref]) => ref), ["${{ github.workflow_sha }}"], name);
   }
-  for (const name of ["select", "macos-sign", "macos-rehearse", "sign-updates", "feeds", "publish"]) {
+  for (const name of ["select", "macos-sign", "macos-rehearse", "macos-open", "sign-updates", "feeds", "publish"]) {
     assert.doesNotMatch(code(jobs.get(name)), /\b(?:pnpm|npm|npx|yarn|corepack|cargo|rustup|apt-get)\b|cache:/, name);
   }
   for (const [name, body] of jobs) assert.equal((body.match(/actions\/checkout@/g) ?? []).length, (body.match(/persist-credentials: false/g) ?? []).length, name);
@@ -101,7 +236,7 @@ test("only publish can write, and a rehearsal reaches neither signing nor publis
   assert.match(jobs.get("publish"), /--workflow-commit "\$WORKFLOW_COMMIT"/);
   assert.doesNotMatch(code(jobs.get("publish")), /outputs\.commit/);
   // A build or smoke failure stops the feeds.
-  assert.match(jobs.get("feeds"), /needs: \[select, windows, linux, linux-smoke, sign-updates, macos-sign\]/);
+  assert.match(jobs.get("feeds"), /needs: \[select, windows, linux, linux-smoke, sign-updates, macos-sign, macos-open\]/);
   for (const line of code(workflow).split("\n").filter((candidate) => /name: .*'nightly-(?:windows|linux)'/.test(candidate))) assert.match(line, /rehearsal == 'true' && 'nightly-UNSIGNED-/);
 });
 

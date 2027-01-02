@@ -158,10 +158,17 @@ gh workflow run macos-release.yml --ref vX.Y.Z -f ref=vX.Y.Z -f upload_to_releas
 It runs in stages, so that package-manager and compiler code never runs in a job that can read a
 signing secret:
 
+The **web** job (no secrets, no environment) first makes the Apple silicon web build on
+`ubuntu-latest`, which has more memory than the Apple silicon runner, and uploads `apps/desktop/dist`
+as a tar in the artifact `macos-web-dist`. The nightly workflow's `macos-web` job does the same with the
+nightly overlay as `TAURI_CONFIG`.
+
 1. **build** (no secrets, no environment), one native runner per architecture: `macos-15` for
    `aarch64-apple-darwin` and `macos-15-intel` for `x86_64-apple-darwin`. It checks the ref as the
    Windows and Linux release workflows do, installs dependencies, builds the OPSIN runtime with the
-   matching Temurin 21 JDK, and builds the app only with `CHEMDRAFT_STABLE_BUILD=1` and
+   matching Temurin 21 JDK. For `aarch64` it unpacks the web build, requires `index.html` and this
+   commit's build stamp, and turns Tauri's `beforeBuildCommand` off; `x86_64` builds its own.
+   It builds the app only with `CHEMDRAFT_STABLE_BUILD=1` and
    `CHEMDRAFT_DEFER_MACOS_SIGNING=1`. That flag (exact value `1`) is accepted only for a stable,
    app-only package build: it embeds `ChemDraftSourceCommit` as a stable DMG build does, refuses a
    dirty tree, signs nothing and adds no worktree label, and it fails together with
@@ -192,6 +199,11 @@ signing secret:
    appeared. The job then runs `verify-macos-app.mjs --release`, `record-build.mjs`, and signs the
    final DMG for Sparkle with the pinned `sign_update` (the key goes on standard input). Nothing
    changes a DMG after its staple.
+
+Before **feed**, the **open** job (no secrets) starts each app from its DMG on a runner of its
+architecture. The app must still be running after 30 seconds with no new crash report, and a signed one
+must also pass Gatekeeper. A signed run writes no feed and uploads nothing unless both apps pass.
+
 3. **feed** (no secrets, no environment) adds one new item to each of `main`'s current
    `appcast.xml` and `appcast-intel.xml` through the same merge the local generator uses, so older
    signed items stay byte-identical, and verifies each Sparkle signature over the DMG with the
@@ -247,7 +259,8 @@ signed with it. Replace the notary key secrets the same way if the API key chang
 
 Dispatch with `-f sign=false` (and no `upload_to_release`, which fails at once) to exercise the whole
 path without the environment or any secret. A separate job signs with the same script, in the same
-order and with the same DMG code, using ad-hoc signatures without timestamps and no notarization. It
+order and with the same DMG code, using ad-hoc signatures without timestamps or the hardened runtime, and
+no notarization. It
 first writes `ChemDraftUnsignedBuild = true` into the app's `Info.plist`, so `verify-macos-app.mjs
 --release`, `record-build.mjs`, the feed tools and `check-release-assets.mjs` all refuse it; the DMGs
 are named `ChemDraft_X.Y.Z_<arch>_UNSIGNED.dmg` and uploaded as `macos-UNSIGNED-<arch>`. Their app
