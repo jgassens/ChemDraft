@@ -7,7 +7,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { moleculeBeforeTilt } from "@chemdraft/document-workflow-core";
 import { overfilledSpelledLabels } from "./interaction/overfilledSpelledLabels";
 import { serializeSpin3dStoredMolfile } from "./interaction/spin3dStereo";
-import { withoutZincDativeBonds, zincDativeBonds } from "./model3d/zinc";
 import { Engine3DProtocolVersion, type Engine3DCoordinate } from "@chemdraft/engine3d-api";
 // The module host only: it imports no adapter, loader, glue or wasm. Those are reached only from
 // the worker it starts (engine3dWasm/engine3dWorker.ts), so nothing heavy loads at startup.
@@ -213,11 +212,6 @@ export function engine3dMoleculeSizeLimitReason(molecule: Pick<MoleculeObject, "
  * always gives the same text (the conformer worker caches by it). Unknown-order bonds are refused,
  * never written, and so is a molecule past 999 atoms or bonds (`engine3dMoleculeSizeLimitReason`):
  * the text is always V2000. A tilted molecule is written from the drawing before the tilt, which is what it means.
- *
- * Dative bonds to zinc are written as CTfile coordination bonds (type 9, donor first, zinc second), which RDKit reads
- * as dative, so a pyridine or amine N keeps its three bonds and its hydrogens: the molecule is written without them,
- * exactly as any other, and they are added at the end of the bond block. The engine's own input reads them as plain
- * bonds (`atomPullEngineInput`). Every other molecule's text is as it always was.
  */
 export function serializeEngine3dMolfile(drawn: MoleculeObject, warnings?: string[]): string {
   const molecule = moleculeBeforeTilt(drawn);
@@ -225,13 +219,6 @@ export function serializeEngine3dMolfile(drawn: MoleculeObject, warnings?: strin
   if (unknownBondIds.length > 0) throw new UnknownBondOrderError(unknownBondIds);
   const tooLarge = engine3dMoleculeSizeLimitReason(molecule);
   if (tooLarge) throw new Error(tooLarge);
-  const bare = withoutZincDativeBonds(molecule);
-  return bare === molecule ? engine3dMolfileText(molecule, warnings)
-    : withCoordinationBonds(molecule, engine3dMolfileText(bare, warnings));
-}
-
-/** The molfile of `molecule` as the 3D views write it, once the checks above have passed. */
-function engine3dMolfileText(molecule: MoleculeObject, warnings?: string[]): string {
   const overfilled = overfilledSpelledLabels(molecule);
   if (overfilled.size === 0) return numberLabelDummies(molecule, serializeSpin3dStoredMolfile(molecule, warnings));
   warnings?.push(...overfilled.values());
@@ -242,26 +229,6 @@ function engine3dMolfileText(molecule: MoleculeObject, warnings?: string[]): str
     atoms: molecule.atoms.map((atom) => overfilled.has(atom.id) ? { ...atom, element: "*", hydrogenCount: undefined } : atom)
   };
   return numberLabelDummies(molecule, serializeSpin3dStoredMolfile(sent, warnings));
-}
-
-/** `molfile` (written for `molecule` without its dative bonds to zinc) with those bonds added as type 9, the counts line updated. */
-function withCoordinationBonds(molecule: MoleculeObject, molfile: string): string {
-  const lines = molfile.split("\n");
-  const atomCount = Number(lines[3]?.slice(0, 3));
-  const bondCount = Number(lines[3]?.slice(3, 6));
-  if (!lines[3]?.endsWith(" V2000") || atomCount !== molecule.atoms.length) throw new Error("the 3D molfile doesn't list the drawn atoms");
-  const indexById = new Map(molecule.atoms.map((atom, index) => [atom.id, index + 1]));
-  const n3 = (value: number) => String(value).padStart(3);
-  const added = zincDativeBonds(molecule).map(({ donorAtomId, zincAtomId }) =>
-    `${n3(indexById.get(donorAtomId)!)}${n3(indexById.get(zincAtomId)!)}  9  0  0  0  0`);
-  const bondEnd = 4 + atomCount + bondCount;
-  return [
-    ...lines.slice(0, 3),
-    `${lines[3].slice(0, 3)}${n3(bondCount + added.length)}${lines[3].slice(6)}`,
-    ...lines.slice(4, bondEnd),
-    ...added,
-    ...lines.slice(bondEnd)
-  ].join("\n");
 }
 
 /**

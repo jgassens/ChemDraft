@@ -8,13 +8,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { applyPatch, applyPatches, type ChemDraftDocument, type ElectronMarkObject, type MoleculeAtom } from "@chemdraft/chem-core";
 import { exportDocumentToSvg } from "@chemdraft/export-engine";
 import { atomDerivedHydrogenCount, atomDisplayLabel, lonePairPlacementPlanForAtom, moleculeLayoutLabelBoxes, transformPointForObject } from "@chemdraft/layout-engine";
-import { applySignOpeningDecisions, createNativeTextObject, documentDrawingDefaults,
+import { createNativeTextObject, documentDrawingDefaults,
   normalizeNativeMoleculeGeometry, phase4Timestamp, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { ensureRdkit, resetRdkitForTesting, setRdkitModuleLoader } from "../../../packages/rdkit-adapter/src/conformer";
 import { inspectStructureInWorker } from "./depiction2d/identityInspect";
 import { MainWindow } from "./MainWindow";
 import * as workflow from "./documentWorkflow";
-import { dropElectronMark, resolveElectronMarksAfterMoleculePartMove } from "./electronMarkDrop";
+import { resolveElectronMarksAfterMoleculePartMove } from "./electronMarkDrop";
 import { DOM_COMMAND_EVENT } from "./window-manager";
 import { saveDirectElectronMarkEditing } from "./electronMarkEditingSettings";
 import { ammoniumElectronMarkDropFixture, distantAttachedElectronMarkFixture, dropMark, dropMolecule,
@@ -264,9 +264,6 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
   async function selectedMark(zoom: number, rotation: number, size = 18) {
     let initial = electronMarkDropFixture().document;
     const mark = dropMark(initial);
-    // Dragged off N by hand first (1.2.7: a low-level move keeps N's explicit link), so the mark is free, N neutral.
-    initial = dropElectronMark(initial, mark.id, { x: 450, y: 350 },
-      { x: 450 + mark.width / 2, y: 350 + mark.height / 2 }).document;
     initial = applyPatch(initial, { op: "updateObject", objectId: mark.id,
       changes: { x: 450, y: 350, width: size, height: size, rotation, chargeStyle: "circled" } }, { now: phase4Timestamp });
     initial = workflow.selectDocumentObjects(initial, initial.pages[0].id, [mark.id]);
@@ -736,18 +733,13 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     const anchor: ElectronMarkObject["anchor"] = anchorKind === "bond"
       ? { kind: "bond", objectId: molecule.id, bondId: bond.id }
       : { kind: "object", objectId: molecule.id };
-    const stored = applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
+    const drawing = applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
       anchor, atomAssociation: undefined, x: nitrogen.x - mark.width / 2, y: nitrogen.y - mark.height / 2
     } }, { now: phase4Timestamp });
-    // 1.2.7: a file's legacy anchor is decided once, on opening: N's stored share covers the mark, so opening records
-    // it explicit on N. The tests start from the drawing as opened.
-    const drawing = applySignOpeningDecisions(stored).document;
-    const opened = { kind: "atom" as const, objectId: molecule.id, atomId: nitrogen.id };
-    expect(dropMark(drawing)).toMatchObject({ anchor: opened, atomAssociation: "explicit" });
-    return { drawing, legacyAnchor: anchor, anchor: opened, molecule, mark, nitrogen, saturatedCarbon };
+    return { drawing, anchor, molecule, mark, nitrogen, saturatedCarbon };
   }
 
-  it.each(legacyAnchorCases)("keeps the opened $anchorKind-anchored $name on N through a text insertion and native save/reopen",
+  it.each(legacyAnchorCases)("keeps the $anchorKind anchor and $name through a text insertion and native save/reopen",
     ({ anchorKind, fixture, chemistry }) => {
       const { drawing, anchor, molecule, mark, nitrogen } = legacyNitrogenMark(anchorKind, fixture);
       const edited = workflow.normalizeCommittedDocument(workflow.insertNativeTextObject(drawing, { x: 400, y: 400 }, "Caption"));
@@ -812,11 +804,9 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     const { document, nitrogen } = ammoniumElectronMarkDropFixture();
     const molecule = dropMolecule(document), mark = dropMark(document);
     const anchor = { kind: "object", objectId: molecule.id } as const;
-    // Opened as a file is (1.2.7): N's stored share covers the legacy mark, so opening records it explicit on N.
-    const drawing = applySignOpeningDecisions(applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
+    const drawing = applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
       anchor, atomAssociation: undefined, x: nitrogen.x - mark.width / 2, y: nitrogen.y - mark.height / 2
-    } }, { now: phase4Timestamp })).document;
-    expect(dropMark(drawing)).toMatchObject({ anchor: { kind: "atom", objectId: molecule.id, atomId: nitrogen.id }, atomAssociation: "explicit" });
+    } }, { now: phase4Timestamp });
     await mount(drawing);
     const { before } = await dragAtom(molecule.id, nitrogen, { x: nitrogen.x + 100, y: nitrogen.y + 100 });
     const after = snapshot();
@@ -837,23 +827,20 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     const bonds = hydrogens.map(atom => ({
       id: `bond_${atom.id}`, fromAtomId: nitrogen.id, toAtomId: atom.id, order: "single" as const
     }));
-    // 1.2.7: both marks are N's own, explicit on N as the charge and radical tools record them (a legacy object or
-    // bond anchor no longer counts until opening decides it, and opening adopts only what N's stored share covers).
-    const placement = { x: nitrogen.x - mark.width / 2, y: nitrogen.y - mark.height / 2, atomAssociation: "explicit" as const };
-    const onNitrogen = { kind: "atom" as const, objectId: molecule.id, atomId: nitrogen.id };
+    const placement = { x: nitrogen.x - mark.width / 2, y: nitrogen.y - mark.height / 2, atomAssociation: undefined };
     const secondMark: ElectronMarkObject = { ...mark, ...placement, id: "legacy_second_mark",
-      markKind: secondCharge === undefined ? "radical-dot" : "charge", charge: secondCharge, anchor: onNitrogen };
-    // The signs are placed as a sign edit (`applyOwnedSignEdit`): commit normalization no longer counts them into N.
-    const drawing = workflow.normalizeCommittedDocument(workflow.applyOwnedSignEdit(document, applyPatches(document, [
+      markKind: secondCharge === undefined ? "radical-dot" : "charge", charge: secondCharge,
+      anchor: { kind: "bond", objectId: molecule.id, bondId: bonds[0].id } };
+    const drawing = workflow.normalizeCommittedDocument(applyPatches(document, [
       { op: "updateObject", objectId: molecule.id, changes: {
         x: nitrogen.x - 56, y: nitrogen.y - 56, width: 112, height: bondCount === 4 ? 112 : 56,
         atoms: [...molecule.atoms, ...hydrogens], bonds
       } },
       { op: "updateObject", objectId: mark.id, changes: {
-        ...placement, charge, anchor: onNitrogen
+        ...placement, charge, anchor: { kind: "object", objectId: molecule.id }
       } },
       { op: "addObject", pageId, object: secondMark }
-    ], { now: phase4Timestamp })));
+    ], { now: phase4Timestamp }));
     return { drawing, molecule, nitrogen, marks: [mark.id, secondMark.id] };
   }
 
@@ -920,7 +907,7 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     await exactUndoRedo(before, after, operation === "part drag" ? "Move" : "Rotate selection");
   });
 
-  it.each(["point", "bond", "object"] as const)("keeps the opened decision for a %s-anchored mark when only a rotated carbon's raw coordinates reach it", async kind => {
+  it.each(["point", "bond", "object"] as const)("preserves the %s anchor when only a rotated carbon's raw coordinates reach the mark", async kind => {
     // A part drag now moves the drawn atom to the pointer (CodeRabbit #422 item I), so no drop leaves
     // the raw coordinates on the mark while the drawing misses it. That legacy geometry is set
     // directly here, before and after, and run through the resolver and commit normalization the
@@ -936,15 +923,8 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     const anchor: ElectronMarkObject["anchor"] = kind === "point"
       ? { kind, point: center }
       : { kind, objectId: molecule.id, ...(kind === "bond" ? { bondId: molecule.bonds[0].id } : {}) };
-    // 1.2.7: the legacy anchor is decided once, on opening. A point or bond anchor names no atom whose share covers the
-    // + (N holds it, far away), so it is recorded unresolved at its place; an object anchor names N, which adopts it.
-    // That decision, not the legacy anchor, is what the carbon's raw coordinates must not change.
-    const before = applySignOpeningDecisions(rotatedMoleculeWithCharge(drawing, center, anchor)).document;
-    const opened = kind === "object"
-      ? { kind: "atom" as const, objectId: molecule.id, atomId: molecule.atoms[7].id }
-      : { kind: "point" as const, point: center };
-    expect(dropMark(before)).toMatchObject({ anchor: opened, atomAssociation: kind === "object" ? "explicit" : "unresolved" });
-    expect(molecule.atoms[7].element).toBe("N");
+    const before = rotatedMoleculeWithCharge(drawing, center, anchor);
+    expect(dropMark(before).anchor).toEqual(anchor);
     const rotated = dropMolecule(before);
     const geometry = normalizeNativeMoleculeGeometry({ ...rotated,
       atoms: rotated.atoms.map(atom => atom.id === saturatedCarbon.id ? { ...atom, ...center } : atom) });
@@ -956,12 +936,12 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     expect(Math.hypot(carbon.x - center.x, carbon.y - center.y)).toBeLessThan(1);
     const drawn = transformPointForObject(dropMolecule(after), carbon);
     expect(Math.hypot(drawn.x - center.x, drawn.y - center.y)).toBeGreaterThan(26);
-    expect(dropMark(after).anchor).toEqual(opened);
+    expect(dropMark(after).anchor).toEqual(anchor);
     expect(carbon.formalCharge).toBe(0);
     const saved = workflow.createNativeSavePayload(after);
     const reopened = workflow.openNativeDocument(saved.contents).document!;
-    expect(dropMark(reopened).anchor).toEqual(opened);
-    expect(dropMark(workflow.normalizeCommittedDocument(reopened)).anchor).toEqual(opened);
+    expect(dropMark(reopened).anchor).toEqual(anchor);
+    expect(dropMark(workflow.normalizeCommittedDocument(reopened)).anchor).toEqual(anchor);
 
     // Undo and Redo through the real commit path: the app's own part-drag commit is handed the
     // direct-geometry result above (the drag itself can no longer produce it), so Undo must return
@@ -972,7 +952,7 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     const committed = snapshot();
     expect(status()).toBe("Moved selected molecule part");
     expect(committed).toEqual(after);
-    expect(dropMark(committed).anchor).toEqual(opened);
+    expect(dropMark(committed).anchor).toEqual(anchor);
     await exactUndoRedo(dragged.before, committed, "Move");
   });
 
@@ -1017,12 +997,8 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     { molecule: "four-bond N+", fixture: fourBondNitrogenElectronMarkDropFixture, refused: true },
     { molecule: "NH4+", fixture: ammoniumElectronMarkDropFixture, refused: false }
   ];
-  // 1.2.7 sign rule: a selection transform (resize, rotate, flip, align, distribute, nudge) never changes which atom a
-  // sign belongs to. Before 1.2.7 these tests expected a transform that took the charge out of N's radius to remove N's
-  // charge ("Charge removed from N"), or to be refused on the four-bond N; now the charge stays N's, explicit, at any
-  // distance, and N keeps its +1. Only a deliberate pointer drop moves a charge between atoms.
   it.each(nitrogenFixtures.flatMap(example => selectionTransforms.map(transform => ({ ...example, transform }))))(
-    "keeps the $molecule charge on N through a $transform with a text box, as one edit", async ({ fixture, transform }) => {
+    "checks a $transform of the $molecule charge and a text box as one edit", async ({ fixture, refused, transform }) => {
       const { document, nitrogen } = fixture();
       const original = dropMark(document);
       const drawing = transform === "nudge" ? applyPatch(document, { op: "updateObject", objectId: original.id, changes: {
@@ -1030,8 +1006,7 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
       } }, { now: phase4Timestamp }) : document;
       const { before, mark, text } = await mountMarkAndTextSelection(drawing, transform === "distribute");
       expect(dropMark(before).anchor.atomId).toBe(nitrogen.id);
-      const nitrogenIn = (document: ChemDraftDocument) => dropMolecule(document).atoms.find(atom => atom.id === nitrogen.id)!;
-      expect(nitrogenIn(before)).toMatchObject({ formalCharge: 1 });
+      let undoLabel: string | undefined;
       if (transform === "resize" || transform === "rotate handle") {
         const frame = container.querySelector<HTMLElement>("[data-group-selection]")!;
         const frameNumber = (key: "left" | "top" | "width" | "height") => Number(/calc\(([-\d.]+)px/.exec(frame.style[key])![1]);
@@ -1043,24 +1018,36 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
         const end = resize ? { x: center.x + width, y: center.y - height } : { x: center.x + height, y: center.y };
         await act(async () => pointer(handle, "pointerdown", start));
         await move(page(), end);
+        if (refused) expect(snapshot()).toEqual(before);
         await act(async () => pointer(page(), "pointerup", end));
+        undoLabel = resize ? "Resize selection and Remove Charge" : "Rotate selection and Remove Charge";
       } else if (transform === "nudge") {
         await act(async () => page().dispatchEvent(new KeyboardEvent("keydown", {
           key: "ArrowDown", shiftKey: true, bubbles: true, cancelable: true
         })));
+        undoLabel = "Move and Remove Charge";
       } else {
         await command(selectionCommands[transform]);
+        if (transform === "align") undoLabel = "Align Left and Remove Charge";
+        if (transform === "distribute") undoLabel = "Distribute Horizontally and Remove Charge";
       }
 
       const after = snapshot();
-      expect(status() ?? "").not.toMatch(/Charge|Cannot/);
-      expect(dropMark(after)).toMatchObject({ id: mark.id, anchor: { kind: "atom", atomId: nitrogen.id }, atomAssociation: "explicit" });
-      expect(nitrogenIn(after)).toMatchObject({ formalCharge: 1 });
-      expect(nitrogenIn(after).markCharge ?? 0).toBe(nitrogenIn(before).markCharge ?? 0);
-      if (transform !== "align" && transform !== "distribute") expect(workflow.findDocumentObject(after, text.id)).not.toEqual(text);
-      if (after !== before) {
-        await command("edit.undo"); expect(snapshot()).toEqual(before);
-        await command("edit.redo"); expect(snapshot()).toEqual(after);
+      if (refused) {
+        expect(status()).toBe("Cannot move Charge from N: N cannot carry formal charge 0 with bond/radical valence 4");
+        expect(after).toEqual(before);
+        expect(container.querySelector("main")?.getAttribute("data-can-undo")).toBe("false");
+      } else {
+        expect(dropMark(after)).toMatchObject({ id: mark.id, anchor: { kind: "point" }, atomAssociation: "explicit" });
+        expect(dropMolecule(after).atoms[0]).toMatchObject({ formalCharge: 0 });
+        expect(labels()[0]).toBe("NH3");
+        expect(status()).toBe("Charge removed from N (N now NH3)");
+        if (transform !== "align" && transform !== "distribute") expect(workflow.findDocumentObject(after, text.id)).not.toEqual(text);
+        if (undoLabel) await exactUndoRedo(before, after, undoLabel);
+        else {
+          await command("edit.undo"); expect(snapshot()).toEqual(before);
+          await command("edit.redo"); expect(snapshot()).toEqual(after);
+        }
       }
     }
   );
@@ -1162,16 +1149,10 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
     await command("edit.redo"); expect(snapshot()).toEqual(after);
   });
 
-  /** The fixture with N's + dragged off by hand to (591, 491): free, N neutral (1.2.7: a low-level move keeps N's link). */
-  function parkedFreeCharge(fixture: ReturnType<typeof electronMarkDropFixture>) {
-    const mark = dropMark(fixture.document);
-    return workflow.normalizeCommittedDocument(dropElectronMark(fixture.document, mark.id, { x: 591, y: 491 },
-      { x: 591 + mark.width / 2, y: 491 + mark.height / 2 }).document);
-  }
-
   it.each([20, 8])("commits a floating charge released %s px from O with accurate status", async separation => {
     const fixture = electronMarkDropFixture();
-    const document = parkedFreeCharge(fixture);
+    const document = workflow.normalizeCommittedDocument(workflow.moveDocumentObject(fixture.document,
+      dropMark(fixture.document).id, { x: 591, y: 491 }));
     await mount(document);
     const before = snapshot(), drag = await start();
     const point = { x: fixture.carbonylOxygen.x, y: fixture.carbonylOxygen.y - separation };
@@ -1195,7 +1176,8 @@ describe.each([false, true])("electron-mark drop interaction with direct editing
 
   it.each(["Select All", "selection click"])("keeps a deliberately floating drop neutral after %s", async action => {
     const fixture = electronMarkDropFixture();
-    await mount(parkedFreeCharge(fixture));
+    await mount(workflow.normalizeCommittedDocument(workflow.moveDocumentObject(fixture.document,
+      dropMark(fixture.document).id, { x: 591, y: 491 })));
     const drag = await start();
     const point = { x: fixture.carbonylOxygen.x, y: fixture.carbonylOxygen.y - 20 };
     await move(drag.target, point);

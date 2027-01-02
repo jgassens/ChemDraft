@@ -119,7 +119,7 @@ describe("desktop figure plan providers", () => {
       .toMatchObject({ atoms: [{ element: "Na", formalCharge: 1 }, { element: "O", formalCharge: -1 }] });
   });
 
-  it("scales beside a floating lone pair without capturing it", async () => {
+  it("refuses a style scale that would capture a floating lone pair", async () => {
     const { document, page, molecule } = fixture();
     const right = molecule.atoms.reduce((a, b) => a.x > b.x ? a : b);
     const point = { x: right.x + 40, y: right.y };
@@ -128,12 +128,7 @@ describe("desktop figure plan providers", () => {
     const plan = await createFigurePlanProviders().planStyle({
       requestId: "request", pageId: page.id, objectIds: [molecule.id], targetBondLength: 44
     }, { document, signal: new AbortController().signal, revision: () => "revision", check: vi.fn() });
-    // Before 1.2.7 the scaled atom would capture the point lone pair by distance, so the scale was refused. Nothing is owned
-    // by distance now: the scale is planned for the molecule alone, the floating pair is left where it is.
-    expect(plan).toMatchObject({ ok: true, value: { affectedObjectIds: [molecule.id], movedMarkIds: [], warnings: [] } });
-    if (!plan.ok) throw new Error(plan.error.message);
-    expect(plan.value.updates.map(update => update.op === "updateObject" ? update.objectId : update.op)).toEqual([molecule.id]);
-    expect(plan.value.updates[0]).toMatchObject({ changes: { style: { bondLengthPx: 44 } } });
+    expect(plan).toMatchObject({ ok: true, value: { updates: [], warnings: [expect.stringContaining("floating")] } });
   });
 
   it("builds new SMILES with pinned defaults and exposes shared local references for preview and commit", async () => {

@@ -4,8 +4,8 @@
 // Spin 3D's flatten carries (marks, mechanism arrows, brackets, crossings, the page's edge), each through `drawModel3dView`.
 import { openChemDraftPayload } from "@chemdraft/cdx-compat";
 import {
-  MODEL3D_KEY, applyPatch, buildModel3dRecord, isDativeBond, readModel3d, removeModel3d, resolveRepeatUnitAtomMembership,
-  type ChemDraftDocument, type MechanismArrowObject, type Model3dBond, type Model3dRecordV1, type MoleculeObject
+  MODEL3D_KEY, applyPatch, readModel3d, removeModel3d, resolveRepeatUnitAtomMembership, type ChemDraftDocument,
+  type MechanismArrowObject, type Model3dRecordV1, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { flatDrawingKey, isTilted, moleculeBeforeTilt, moleculeGeometryFromAtoms, stereoPerceptionMolfile, withFlatDrawingOfTilt } from "@chemdraft/document-workflow-core";
 import { atomDisplayLabel, layoutStoredModel3d, transformPointForObject } from "@chemdraft/layout-engine";
@@ -28,9 +28,7 @@ import {
   OCL, UPDATED_AT, axisTurn, documentWith, mirroredShape, moleculeIn, readCompound, recordFor, reversedRecord, storedDocument,
   storedShape, withRecord, type StoredShape
 } from "./drawViewTestKit";
-import { fakeShape } from "./liveModelTestKit";
 import { model3dSessionSeed } from "./record";
-import { twoZincCore } from "./zincTestKit";
 
 const LIMIT = { timeout: 120_000 };
 /** A picture to measure: every atom drawn, no perspective, no balls to hide one behind another. */
@@ -488,28 +486,6 @@ describe("refusals leave the document as it was", () => {
       if (result.status !== "refused") throw new Error("drawn");
       expect(result.document).toBe(document);
       expect(result.reason).toMatch(/^The 3D model doesn't match the drawing \(the stereocenter at C\d+ .*\)\. A new 3D model can be made/);
-    }
-  });
-
-  it("a molecule with a metal: its model is shown, and no view of it is drawn", LIMIT, async () => {
-    const zinc = twoZincCore();
-    const copper = { ...zinc, atoms: zinc.atoms.map(atom => atom.element === "Zn" ? { ...atom, element: "Cu" } : atom) };
-    for (const [drawing, metal] of [[zinc, "Zn"], [copper, "Cu"]] as const) {
-      const placed = documentWith(drawing);
-      const molecule = moleculeIn(placed, drawing.id);
-      const index = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
-      const document = withRecord(placed, molecule.id, buildModel3dRecord({
-        molecule, coords3d: Array.from(fakeShape(molecule)),
-        atoms: molecule.atoms.map(atom => ({ id: atom.id, element: atom.element === "NH3" ? "N" : atom.element,
-          ...(atom.formalCharge ? { formalCharge: atom.formalCharge } : {}) })),
-        bonds: molecule.bonds.map(bond => [index.get(bond.fromAtomId)!, index.get(bond.toAtomId)!, isDativeBond(bond) ? "dative" : bond.order] as Model3dBond),
-        view: { rotation: { w: 1, x: 0, y: 0, z: 0 }, unitsPerAngstrom: 20, offset: { x: 0, y: 0 } }
-      }));
-      expect(readModel3d(moleculeIn(document, molecule.id)).status).toBe("current");
-      const result = await draw(document, molecule.id);
-      expect(result).toMatchObject({ status: "refused",
-        reason: `The 3D view could not be drawn: a new drawing of a molecule with ${metal} isn't supported yet.` });
-      expect(result.document).toBe(document);
     }
   });
 

@@ -75,10 +75,7 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
   const layers: { depth: number; priority: number; shape: Shape }[] = [];
   // Pieces of each atom's own bond halves that sort nearer than the atom.
   const owned = new Map<Ball, { p: LayoutPoint; q: LayoutPoint; r: number; depth: number }[]>();
-  // Charge halos lie under everything but the card, far to near; they widen the bounds, not the card.
-  const halos: { depth: number; shapes: Shape[] }[] = [];
   const prefix = gradientPrefix(idPrefix);
-  let haloLeft = Infinity, haloTop = Infinity, haloRight = -Infinity, haloBottom = -Infinity;
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
 
   function include(p: LayoutPoint, rx: number, ry = rx) {
@@ -110,14 +107,6 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
   function add(shape: Shape, depth: number, priority: number, opacity: number) {
     if (opacity < 1) shape.attrs.opacity = opacity;
     layers.push({ shape, depth, priority });
-  }
-
-  function halo(shapes: Shape[], depth: number, p: LayoutPoint, r: number) {
-    halos.push({ depth, shapes });
-    haloLeft = Math.min(haloLeft, p.x - r);
-    haloTop = Math.min(haloTop, p.y - r);
-    haloRight = Math.max(haloRight, p.x + r);
-    haloBottom = Math.max(haloBottom, p.y + r);
   }
 
   function own(ball: Ball | undefined, p: LayoutPoint, q: LayoutPoint, r: number, depth: number) {
@@ -156,15 +145,6 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
       }));
     }
     if (definitions.length) fragments.push(svg("defs", "defs", {}, definitions));
-    halos.sort((a, b) => a.depth - b.depth);
-    for (const { shapes } of halos) fragments.push(...shapes);
-    if (halos.length) {
-      const x = Math.min(bounds.x, haloLeft), y = Math.min(bounds.y, haloTop);
-      bounds.width = Math.max(bounds.x + bounds.width, haloRight) - x;
-      bounds.height = Math.max(bounds.y + bounds.height, haloBottom) - y;
-      bounds.x = x;
-      bounds.y = y;
-    }
     if (contour.length) fragments.push(svg("rim", "g", { stroke: hex(rim), "stroke-width": line * 2,
       "stroke-linejoin": "round", fill: "none", opacity: alpha }, contour));
     layers.sort((a, b) => a.depth - b.depth || a.priority - b.priority);
@@ -172,7 +152,7 @@ export function createPaint(camera: Model3DProjection, settings: Model3DSettings
     return { fragments, bounds };
   }
 
-  return { camera, settings, dark: !!dark, backdrop, line, rim: hex(rim), alpha, contour, include, base, gradient, add, halo, own, above, finish };
+  return { camera, settings, backdrop, line, rim: hex(rim), alpha, contour, include, base, gradient, add, own, above, finish };
 }
 
 export type Paint = ReturnType<typeof createPaint>;

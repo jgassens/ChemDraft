@@ -530,11 +530,9 @@ function lonePairTests(id: ElectronMarkModelProducerId, name: string, angle: Ele
   if (LONE_PAIR_PINNED_BY_ROTATE.has(label)) {
     // rotate-rotated-molecule-atoms-leave-marks: the move step pins lp to its stored link A/o, which makes
     // that link explicit (the fixture's lp leaves atomAssociation out). Every other field stays as it was.
-    // Was: the rotate wrote atomAssociation "explicit" to pin lp to A/o. 1.2.7: a lone pair's atom link is its owner
-    // whatever its association, so the rotate needs to write nothing and lp keeps every field.
-    it(`${label} | lp keeps its own fields (all but placement and anchor; its link A/o is its owner)`, () => {
+    it(`${label} | lp keeps its own fields (all but placement, anchor; atomAssociation becomes explicit, pinning A/o)`, () => {
       expect("atomAssociation" in seen().fieldsBefore).toBe(false);
-      expect(seen().fieldsAfter).toStrictEqual(seen().fieldsBefore);
+      expect(seen().fieldsAfter).toStrictEqual({ ...seen().fieldsBefore, atomAssociation: "explicit" });
     });
   } else {
     it(`${label} | lp keeps its own fields (all but placement, anchor${rewritten.length ? ` and the ${rewritten.join(" and ")} this row rewrites on every mark` : ""})`, () => {
@@ -1262,11 +1260,15 @@ describe("place-atom / place-point", () => {
     });
 
     if (angle === 0) {
-      // Stage 4 flipped (1.2.7 sign rule, every producer records its sign): the defect pin is gone and the flips pass.
-      it("unanchored-mark-rotated-molecule | place-atom charge | flip stage 4 | 0°", () => {
+      // The stage 4 flip removes this temporary defect pin: a charge or dot first placed on an unturned atom is not explicit.
+      it("unanchored-mark-rotated-molecule | place-atom | 0° | stage 4 defect, pinned", () => {
+        expect("atomAssociation" in seen().placed).toBe(false);
+        expect("atomAssociation" in seen().placedDot).toBe(false);
+      });
+      it.fails("unanchored-mark-rotated-molecule | place-atom charge | flip stage 4 | 0°", () => {
         expect(seen().placed.atomAssociation).toBe("explicit");
       });
-      it("unanchored-mark-rotated-molecule | place-atom dot | flip stage 4 | 0°", () => {
+      it.fails("unanchored-mark-rotated-molecule | place-atom dot | flip stage 4 | 0°", () => {
         expect(seen().placedDot.atomAssociation).toBe("explicit");
       });
     } else {

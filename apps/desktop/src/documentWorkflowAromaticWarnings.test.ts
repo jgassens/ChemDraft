@@ -11,7 +11,6 @@ import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
 import { describe, expect, it, vi } from "vitest";
 import { MainWindow, nativeMoleculeRingSelectionFromPointerTarget, spin3dHydrogenWarnings, spin3dPrefetchMolfile } from "./MainWindow";
 import { nativeMoleculeInvalidAtomStates } from "./documentWorkflow";
-import { serializeEngine3dMolfile } from "./engine3dSidecar";
 import { AtomProblemMarker } from "./AtomProblemMarker";
 import { atomProblemCommandId } from "./atomProblemCommands";
 import { buildPluginSelectionSnapshot } from "./plugins/selectionSnapshot";
@@ -111,7 +110,7 @@ describe("Spin 3D speculative structure reliability", () => {
     ["guessed tautomer", "c1cncn1", false],
     ["declined purine N–H", "O=c1nc(=O)c2ncnc2n1", false],
     ["stated hydrogen", "c1cc[nH]c1", true],
-    ["dative flattening", "N->[Cu]", true],
+    ["dative flattening", "N->[Zn]", true],
     ["settled aromatic ring", "c1ccccc1", true]
   ] as const)("%s: prefetch eligibility follows chemistry, not generic writer warnings", (_name, smiles, eligible) => {
     const molecule: MoleculeObject = { id: "prefetch", type: "molecule", x: 0, y: 0, width: 100,
@@ -122,15 +121,6 @@ describe("Spin 3D speculative structure reliability", () => {
     });
     if (smiles.includes("->")) expect(written.warnings.length).toBeGreaterThan(0);
     expect(spin3dPrefetchMolfile(molecule)).toBe(eligible ? written.contents : undefined);
-  });
-
-  it("a dative bond to zinc is still prefetched, written as a coordination bond", () => {
-    const molecule: MoleculeObject = { id: "zinc", type: "molecule", x: 0, y: 0, width: 100,
-      height: 100, rotation: 0, style: {}, structureFormat: "molfile-v2000", structure: "",
-      superatoms: [], rGroups: [], ...testMoleculeFromSmiles("N->[Zn]") };
-    const text = spin3dPrefetchMolfile(molecule);
-    expect(text).toBe(serializeEngine3dMolfile(molecule));
-    expect(text).toMatch(/^\s*1\s+2\s+9(\s+\d+)+\s*$/m);
   });
 
   it.each([

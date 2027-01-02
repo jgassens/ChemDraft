@@ -74,8 +74,7 @@ describe("complete molecule carried with its distant explicit charge", () => {
       const movedMark = committed.pages[0].objects.find(object => object.id === mark.id)! as typeof mark;
       const dx = moved.x - molecule.x, dy = moved.y - molecule.y;
       expect(movedMark.anchor, name).toEqual(mark.anchor);
-      // The tools record every mark explicit since 1.2.7, and the layout keeps that record.
-      expect(movedMark.atomAssociation, name).toBe("explicit");
+      expect(movedMark.atomAssociation, name).toBe(spec.kind === "lone-pair" ? "explicit" : undefined);
       for (const id of [mark.id, captionId]) {
         const original = document.pages[0].objects.find(object => object.id === id)!;
         const next = committed.pages[0].objects.find(object => object.id === id)!;
@@ -98,11 +97,9 @@ describe("complete molecule carried with its distant explicit charge", () => {
     const warnings: string[] = [];
     const edited = workflow.alignSelectedDocumentObjects(document, "left", warnings);
     const committed = workflow.normalizeCommittedDocument(edited);
-    // Since 1.2.7 moving the mark alone no longer detaches it: it keeps its explicit record on N at any distance,
-    // so N keeps its charge (only a drag of the mark itself decides a new owner).
-    expect(dropMark(edited)).toMatchObject({ atomAssociation: "explicit", anchor: dropMark(document).anchor });
-    expect(dropMark(committed)).toMatchObject({ atomAssociation: "explicit", anchor: dropMark(document).anchor });
-    expect(dropMolecule(committed).atoms.find(atom => atom.element === "N")).toMatchObject({ formalCharge: 1, markCharge: 1 });
+    expect(dropMark(edited).atomAssociation).toBeUndefined();
+    expect(dropMark(committed).anchor.kind).toBe("point");
+    expect(dropMolecule(committed).atoms.find(atom => atom.element === "N")?.formalCharge).toBe(0);
     expect(warnings).toEqual([
       `Cannot preserve explicit electron mark "${dropMark(document).id}" association: the mark is moving independently of molecule "${dropMolecule(document).id}".`
     ]);
@@ -243,9 +240,9 @@ describe("complete molecule carried with its distant explicit charge", () => {
   it("keeps the existing mark-only move policy and duplicates a molecule with its marks", () => {
     const document = distantAttachedCharge(), mark = dropMark(document), molecule = dropMolecule(document);
     const moved = workflow.normalizeCommittedDocument(workflow.moveDocumentObjects(document, [mark.id], 24, 24));
-    // Since 1.2.7 a low-level move of the mark alone keeps its explicit record on N, and N its charge.
-    expect(dropMolecule(moved).atoms.find(atom => atom.element === "N")).toMatchObject({ formalCharge: 1, markCharge: 1 });
-    expect(dropMark(moved)).toMatchObject({ anchor: mark.anchor, atomAssociation: "explicit", x: mark.x + 24, y: mark.y + 24 });
+    expect(dropMolecule(moved).atoms.find(atom => atom.element === "N")?.formalCharge).toBe(0);
+    expect(dropMark(moved).anchor.kind).toBe("point");
+    expect(dropMark(moved).atomAssociation).toBeUndefined();
     const selected = workflow.selectDocumentObjects(document, document.pages[0].id, [molecule.id]);
     const duplicated = workflow.normalizeCommittedDocument(workflow.duplicateSelectedDocumentObjects(selected));
     // Duplicating a molecule copies the charge mark it carries, so the copy keeps its charge.

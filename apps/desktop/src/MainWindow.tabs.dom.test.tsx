@@ -35,7 +35,7 @@ import { runningAppVersion } from "./appVersion";
 import { createPluginRuntime, type DesktopPluginRuntime } from "./plugins/createPluginRuntime";
 import { applyPatches, type DocumentPatch, type MoleculeObject } from "@chemdraft/chem-core";
 import { AssistantCapabilityPermissions, type PluginCommandContext } from "@chemdraft/plugin-api";
-import { applySignOpeningDecisions, buildTableObject } from "@chemdraft/document-workflow-core";
+import { buildTableObject } from "@chemdraft/document-workflow-core";
 import { planTableLayout } from "@chemdraft/layout-engine";
 import {
   ANALYSIS_WINDOW_ACTION_EVENT, ANALYSIS_WINDOW_OWNER_ID, PATCH_REVIEW_WINDOW_ID,
@@ -1354,14 +1354,9 @@ describe("documents in one window", () => {
     const payload = createNativeSavePayload(before);
     const contents = legacy ? JSON.stringify(before) : payload.contents;
     const path = "/tmp/electron-mark.chemdraft";
-    // Since 1.2.7 a file's undecided sign (the distant bond-anchored one) gets its owner once on opening, recorded explicit
-    // on N, the bond end that holds its share; everything else, N's chemistry included, is kept exactly.
-    const decided = applySignOpeningDecisions(before).document;
-    if (distant) expect(dropMark(decided)).toMatchObject({ anchor: { kind: "atom", atomId: nitrogen.id }, atomAssociation: "explicit" });
     const expectPreserved = () => {
       const opened = bridge().snapshot().document;
-      expect(opened.pages[0].objects).toEqual(decided.pages[0].objects);
-      expect(dropMolecule(opened)).toEqual(source);
+      expect(opened.pages[0].objects).toEqual(before.pages[0].objects);
       expect(Molecule.fromSmiles(dropMolecule(opened).structure).toIsomericSmiles()).toBe(smiles);
     };
 

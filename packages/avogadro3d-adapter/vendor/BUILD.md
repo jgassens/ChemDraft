@@ -25,26 +25,25 @@ module lazily, in a worker per Interactive 3D session (AGENTS.md section 13).
 
 ## Vendored artifact
 
-The committed bytes are the `avogadro3d-wasm` artifact from `wasm-build` run **53315613943**,
+The committed bytes are the `avogadro3d-wasm` artifact from `wasm-build` run **52317872890**,
 built with `-sDYNAMIC_EXECUTION=0 -sEMBIND_AOT=1`. Its build manifest names the ChemDraft source and
 the avogadrolibs, image and Eigen pins below. This run used the two-build check: its
 `"reproducible": true` compared two whole builds in fresh containers. The manifest's ChemDraft
-source, `c442bee6a2a234902ad8165aa48c75ef96693508`, is GitHub's merge of `56f004e06` into `main`;
+source, `f57edbf7b26bec06d89a7ec4792e0e2b02f226e5`, is GitHub's merge of `74704d6ef` into `main`;
 its session source is the one committed here. It builds the protocol 3 session: kept seeds,
-`optimizeStep`, and, in kept-seed sessions, pulls that hold the stereochemistry. SessionUFF's terms
-keep small flat rings and trivalent cations flat, give rings of three and four atoms their own
-angles, and settle the ring area after a release. New in this build are terms that hold the bonds
-of a zinc with four to six partners at lengths taken from open crystal structures: O, N, Cl, S and
-I, with few structures for ammonia and amine N. A molecule without such a zinc gets no new term.
+`optimizeStep`, and, in kept-seed sessions, pulls that hold the stereochemistry. New in this build
+are SessionUFF's terms, which keep small flat rings and trivalent cations flat and give rings of
+three and four atoms their own angles, and the settling of the ring area that goes on after a
+release.
 
-Against the last vendored module (run 52317872890), only the wasm changed: the js glue and the link
-map are the same bytes, so the license texts stay. `link-map.txt` is the artifact of a run byte for
-byte; runs 52317872890 and 53315613943 give the same bytes.
+Against the last vendored module (run 51684825261), only the wasm changed: the js glue and the link
+map are the same bytes, so the component set and the license texts stay. `link-map.txt` is the
+artifact of a run byte for byte; runs 51684825261 and 52317872890 give the same bytes.
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
 | `avogadro3d.js` | 48,886 | `291ce5cc5d1930325b49608f7c562d672cf27215374de27ec9b007eea0f4b2bd` |
-| `avogadro3d.wasm` | 967,341 | `7be966e28e69f5de1b7c5c7cc2d4d267adac7b16de7f94564c590e74e0878a95` |
+| `avogadro3d.wasm` | 964,399 | `40678d2d9f9ae02fa2a59dd9821f1c0b81d3618ed9e42a76a27516404b10230f` |
 
 `link-map.txt` lists the objects in the module's link.
 `licenses/` carries the corresponding texts:

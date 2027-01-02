@@ -383,11 +383,6 @@ export const MoleculeAtomSchema = z
      * implicit hydrogen count drops by one per radical.
      */
     markRadicals: z.number().int().nonnegative().optional(),
-    /** A remaining mark share accepted without a sign; never draw or adopt a sign for that part. */
-    markShareUncovered: z.object({
-      charge: z.literal(true).optional(),
-      radicals: z.literal(true).optional()
-    }).strict().optional(),
     /** Explicit scheme abbreviation; typed labels never acquire this chemical meaning. */
     schemeAbbreviation: z.enum(["NaOH"]).optional(),
     labelVisible: z.boolean().optional(),
@@ -606,9 +601,8 @@ export const ElectronMarkObjectSchema = objectReferenceField(BaseObjectSchema.ex
   markKind: z.enum(["lone-pair", "radical-dot", "charge", "unknown"]),
   anchor: AnchorSchema,
   /** A direct drop's decision is durable: an atom anchor stays bound; a point anchor stays floating.
-   * "unresolved" records an opening decision that the sign belongs to no atom. Omission preserves
-   * legacy distance-based association (no migration/backfill). */
-  atomAssociation: z.enum(["explicit", "unresolved"]).optional(),
+   * Omission preserves legacy distance-based association (no migration/backfill). */
+  atomAssociation: z.literal("explicit").optional(),
   charge: z.number().int().optional(),
   /** Charge marks draw circled (⊕/⊖) by default; "plain" renders the bare +/− glyph. */
   chargeStyle: z.enum(["circled", "plain"]).optional(),

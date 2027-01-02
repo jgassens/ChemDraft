@@ -211,16 +211,6 @@ function standInPieces(paint: Paint, key: string, ball: Ball, a: Point, b: Point
   });
 }
 
-/**
- * The depth of the point a fraction `t` of the way from `a` to `b` on the screen. With perspective the near half of a bond
- * is drawn longer than the far half, so the depth is not straight along the screen line: a depth is along the bond in
- * space, and the screen fraction maps to it through the two scales.
- */
-export function depthAlongBond(a: { depth: number; scale: number }, b: { depth: number; scale: number }, t: number): number {
-  const scale = a.scale + t * (b.scale - a.scale);
-  return a.depth + (b.depth - a.depth) * t * b.scale / scale;
-}
-
 function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candidates: Occluders,
   start: Point, end: Point, opacity: number) {
   const dx = end.x - start.x, dy = end.y - start.y, length = Math.hypot(dx, dy);
@@ -232,7 +222,8 @@ function dashes(paint: Paint, key: string, a: Ball, b: Ball, rail: Rail, candida
   function at(distance: number): Point {
     const t = distance / length;
     const scale = start.scale + t * (end.scale - start.scale);
-    return { x: start.x + ux * distance, y: start.y + uy * distance, scale, depth: depthAlongBond(start, end, t) };
+    return { x: start.x + ux * distance, y: start.y + uy * distance, scale,
+      depth: start.depth + (end.depth - start.depth) * t * end.scale / scale };
   }
   let from = 0, to = length;
   const blocked: [number, number][] = [];

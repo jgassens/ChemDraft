@@ -21,15 +21,6 @@ apps/desktop/src/interaction/spin3dStereo.ts moleculeToMolfileV2000 4
 apps/desktop/src/interaction/spin3dStereo.ts moleculeToMolfileV3000 6
 apps/desktop/src/interaction/spin3dStereo.ts nativeElementFromAtomLabel 3
 apps/desktop/src/interaction/spin3dStereo.ts nativeSingleHeavyElementLabelValence 4
-apps/desktop/src/model3d/edit/growCarbon.ts nativeElementFromAtomLabel 1
-apps/desktop/src/model3d/edit/typedAtom.ts nativeAtomLabelReading 1
-apps/desktop/src/model3d/edit/zincEdit.ts nativeAtomValenceForCharge 1
-apps/desktop/src/model3d/edit/zincEdit.ts nativeElementFromAtomLabel 1
-apps/desktop/src/model3d/zinc.ts nativeElementFromAtomLabel 4
-apps/desktop/src/model3d/zinc.ts nativeSingleHeavyElementLabelValence 2
-apps/desktop/src/model3d/zincStereo.ts moleculeToMolfileV3000 2
-apps/desktop/src/model3d/zincStereo.ts nativeElementFromAtomLabel 1
-apps/desktop/src/model3d/zincStereo.ts nativeSingleHeavyElementLabelValence 2
 apps/desktop/src/plugins/applyPluginDocumentPatch.ts nativeElementFromAtomLabel 1
 apps/desktop/src/plugins/connectionPointEdit.ts nativeElementFromAtomLabel 1
 apps/desktop/src/plugins/handoffGraph.ts moleculeToMolfileV2000 1

@@ -9,7 +9,6 @@ import { declaredChange } from "./declaredChange";
 import { budget, engineMolecule, engineShape, whole } from "./editEngine";
 import { coneShape, drawn, fakeTools } from "./editTestKit";
 import type { DrawingStereo } from "./drawingStereo";
-import { openingEngine, transRing, transRings, TRANS_RING } from "./editInput";
 import { editStatus } from "./editWords";
 import { add, at, bondLength, cross, dihedral, dist, dot, editGraph, soundShape, turnSearch, sub, turnableBonds, unit, type Vec3 } from "./geometry";
 import { defaultGrowPlace, flatChoices, growCarbon, NO_ROOM_ON_PAGE, pastPage } from "./growCarbon";
@@ -116,35 +115,19 @@ describe("snap", () => {
     expect(snap({ target: 5 }, { x: 21.01, y: 0 }, one)).toEqual({});
   });
 
-  it("reaches the whole 14 px of each possible atom, the nearest first, never an atom that is not possible, and refuses nothing", () => {
+  it("reaches half the way to the next possible atom, never an atom that is not possible, and refuses two on top of each other", () => {
     const two: SnapAtom[] = [...one, { index: 6, x: 20, y: 0, possible: true }];
+    expect(snap({}, { x: 10, y: 0 }, two)).toEqual({ target: 5 });
     expect(snap({}, { x: 10.01, y: 0 }, two)).toEqual({ target: 6 });
-    expect(snap({}, { x: 9.99, y: 0 }, two)).toEqual({ target: 5 });
-    expect(snap({}, { x: -14, y: 0 }, two)).toEqual({ target: 5 });
-    expect(snap({}, { x: -14.5, y: 0 }, two)).toEqual({});
+    expect(snap({}, { x: -10.5, y: 0 }, two)).toEqual({});
     expect(snap({ target: 5 }, { x: -15, y: 0 }, two)).toEqual({ target: 5 });
     expect(snap({}, { x: 0, y: 0 }, [{ ...one[0]!, possible: false }])).toEqual({});
-    // Two atoms 2 px apart: the nearer one is snapped to, from either side, and neither ever refuses.
-    const close: SnapAtom[] = [...one, { index: 7, x: 2, y: 0, possible: true }];
-    expect(snap({}, { x: -3, y: 0 }, close)).toEqual({ target: 5 });
-    expect(snap({}, { x: 5, y: 0 }, close)).toEqual({ target: 7 });
+    expect(snap({}, { x: 1, y: 0 }, [...one, { index: 7, x: 3, y: 0, possible: true }]).reason).toMatch(/on top of each other/);
     expect(snap({}, { x: 1, y: 0 }, [...one, { index: 7, x: 3, y: 0, possible: false }])).toEqual({ target: 5 });
   });
 });
 
 describe("growCarbon on a fake engine", () => {
-  it("takes a double bond stated as unknown (`stereo: \"either\"`) for no reason against the edit of either end", async () => {
-    // A crossed double bond states its side as unknown: that is nothing the edit could change, at either atom.
-    const base = drawn([["C", 0, 0], ["C", 27, 0]], [[1, 2, 2]]);
-    const molecule: MoleculeObject = { ...base, bonds: base.bonds.map(bond => ({ ...bond, stereo: "either" as const })) };
-    const shape = await coneShape(molecule, [0, 0, 0, 1.34, 0, 0]);
-    const { tools } = fakeTools();
-    for (const atom of molecule.atoms) {
-      const result = await growCarbon({ molecule, shape, atomId: atom.id, tools, settle: true });
-      expect(result.status, result.status === "refused" ? result.reason : "").toBe("grown");
-    }
-  });
-
   it("keeps every old coordinate, puts the carbon in the hydrogen's place, and closes its session", async () => {
     const molecule = ethane();
     const shape = await coneShape(molecule, [0, 0, 0, 1.54, 0, 0]);
@@ -254,7 +237,7 @@ describe("closeRing and moveAtom on a fake engine", () => {
     }
   });
 
-  it("refuses what it can't bond, and calls a stretched bond the engine calls settled strained", async () => {
+  it("refuses what it can't bond, and never a stretched bond the engine calls settled", async () => {
     const molecule = butane();
     const shape = await coneShape(molecule, zigzag(4));
     const [a, b, c, d] = ids(molecule);
@@ -264,16 +247,13 @@ describe("closeRing and moveAtom on a fake engine", () => {
     const full = await coneShape(neopentane, [0, 0, 0, 1.54, 0, 0, -1.54, 0, 0, 0, 1.54, 0, 0, -1.54, 0]);
     expect(ringPartnerRefusal(neopentane, full, ids(neopentane)[0]!, ids(neopentane)[1]!)).toMatch(/bonded already|no free place/);
     const pieces = drawn([["C", 0, 0], ["C", 20, 0], ["C", 60, 0]], [[1, 2]]);
-    expect(ringPartnerRefusal(pieces, await coneShape(pieces, [0, 0, 0, 1.54, 0, 0, 5, 0, 0]), ids(pieces)[0]!, ids(pieces)[2]!)).toBeUndefined();
+    expect(ringPartnerRefusal(pieces, await coneShape(pieces, [0, 0, 0, 1.54, 0, 0, 5, 0, 0]), ids(pieces)[0]!, ids(pieces)[2]!)).toMatch(/several pieces/);
     void c;
-    // The fake engine settles without moving the ends together: every shape keeps a long bond, so none is sound. The bond
-    // stays all the same, with the settled shape, which keeps the chemistry: strained.
+    // The fake engine settles without moving the ends together: every shape keeps a long bond, so none is taken.
     const { tools, fakes } = fakeTools();
     const result = await closeRing({ molecule, shape, hydrogens: nearestHydrogens(shape, 0, 3)!, fromAtomId: a!, toAtomId: d!, tools });
-    expect(result).toMatchObject({ status: "closed", note: { shape: "strained" } });
-    if (result.status !== "closed") throw new Error("not closed");
-    expect(result.sound).toBe(0);
-    expect(result.molecule.bonds).toHaveLength(molecule.bonds.length + 1);
+    expect(result.status).toBe("refused");
+    expect(result.status === "refused" && result.reason).toMatch(/no sound ring came out.*Å long/);
     expect(fakes.length).toBeGreaterThan(1);
     expect(fakes.every(fake => fake.stopped)).toBe(true);
   });
@@ -339,13 +319,14 @@ it("keeps a new flat carbon away from the middle of an existing bond", () => {
   expect(Math.hypot(point.x - last.x, point.y - last.y)).toBeGreaterThan(5);
 });
 
-it("refuses a missing hydrogen, duplicate ids and unresolved aromatic bonds at every door", async () => {
+it("refuses a missing hydrogen, disconnected pieces, duplicate ids and unresolved aromatic bonds at every door", async () => {
   const base = butane();
   const model = await coneShape(base, zigzag(4));
   const [a, , , d] = ids(base);
   const { tools, fakes } = fakeTools();
   for (const [molecule, shape, pattern] of [
     [base, { ...model, hydrogens: model.hydrogens.slice(3), hydrogenParents: model.hydrogenParents.slice(1) }, /hydrogen/],
+    [{ ...base, bonds: base.bonds.map((b, i) => i === 1 ? { ...b, order: "hydrogen" } : b) }, model, /several pieces/],
     [{ ...base, atoms: [...base.atoms, base.atoms[0]!] }, model, /duplicate/],
     [{ ...base, bonds: base.bonds.map(b => ({ ...b, order: "aromatic" })) }, model, /Kekulé/]
   ] as [MoleculeObject, typeof model, RegExp][]) {
@@ -505,28 +486,13 @@ it("picks the nearest hydrogen pair in the release picture", () => {
   expect(nearestHydrogens(picture(4), 1, 2)).toBeUndefined();
 });
 
-it.each([8, 12, 13])("lets a trans bond in a ring of %i atoms through the door: a model that exists can be edited", async size => {
+it.each([8, 12, 13])("checks a trans bond in a ring of %i atoms at the door", async size => {
   const molecule = drawn(Array.from({ length: size }, (_, i) => ["C", i * 20, i % 2 * 10]),
     Array.from({ length: size }, (_, i) => [i + 1, (i + 1) % size + 1, i === 1 ? 2 : 1]));
   const shape = await coneShape(molecule, zigzag(size));
-  // The zigzag holds the double bond trans (seen in a ring of up to 12), whatever the size of the ring: no size refuses it any more.
-  expect(ringPartnerRefusal(molecule, shape, ids(molecule)[0]!, ids(molecule)[4]!)).toBeUndefined();
-  const { graph } = openingEngine(molecule, shape, true);
-  expect([...transRings(graph, whole(shape))]).toEqual(size <= 12 ? ["1-2"] : []);
-});
-
-it("names a trans double bond in a ring only as the fault of a new shape, and not where the shape before held it already", async () => {
-  const size = 8;
-  const molecule = drawn(Array.from({ length: size }, (_, i) => ["C", i * 20, i % 2 * 10]),
-    Array.from({ length: size }, (_, i) => [i + 1, (i + 1) % size + 1, i === 1 ? 2 : 1]));
-  const shape = await coneShape(molecule, zigzag(size));
-  const graph = openingEngine(molecule, shape, true).graph;
-  const held = whole(shape);
-  const already = transRings(graph, held);
-  expect(already.size).toBe(1);
-  expect(transRing(graph, held)).toBe(TRANS_RING);
-  expect(transRing(graph, held, already)).toBeUndefined();
-  expect(transRing(graph, held, new Set(["3-4"]))).toBe(TRANS_RING);
+  const reason = ringPartnerRefusal(molecule, shape, ids(molecule)[0]!, ids(molecule)[4]!);
+  if (size <= 12) expect(reason).toMatch(/trans double bond/);
+  else expect(reason).toBeUndefined();
 });
 
 it("accepts bent sulfur dioxide but rejects bent allene", () => {
@@ -902,9 +868,7 @@ describe("growCarbon after review", () => {
     const started = performance.now();
     const result = grown(await grownAt({ tools, timeLimitMs: 300 }));
     expect(result).toMatchObject({ note: "engine", settleOn: false });
-    // The edit may use its whole 300 ms and the code after its last step costs a few ms more; a slow machine needs
-    // room, so this only catches a look-back that runs away. The count of checks below tests the rest.
-    expect(performance.now() - started).toBeLessThan(300 + 1000);
+    expect(performance.now() - started).toBeLessThan(300 + 150);
     expect(calls).toBeLessThan(2 + 16);
   });
 });

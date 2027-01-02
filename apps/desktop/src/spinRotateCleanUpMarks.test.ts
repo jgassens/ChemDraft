@@ -4,15 +4,9 @@
 // clean-up carry it. Before, Spin followed the stored link at any distance: it carried a mark the commit
 // gives to benzene (or to no atom) with Boc-glycine's N, so the same selection was admitted by one
 // command and refused by another, and Spin refused edits that Rotate commits.
-//
-// 1.2.7: no sign is owned by distance, and a file's undecided signs get their owner once, when it is opened
-// (`applySignOpeningDecisions`). The stale-anchored drawings below are read that way. Saved after the mark was moved (the
-// consistent file), the sign is no atom's: opening records it unresolved and N keeps what it stored as an uncovered
-// share; the three commands must still agree, carrying it with nothing and changing no chemistry. The older,
-// inconsistent file (N still stores the mark) gets it back on N, explicitly.
 import { applyPatch, applyPatches, type ChemDraftDocument, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
 import { transformPointForObject } from "@chemdraft/layout-engine";
-import { applySignOpeningDecisions, phase4Timestamp, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
+import { phase4Timestamp, stereoPerceptionMolfile } from "@chemdraft/document-workflow-core";
 import { perceiveStereoCentersFromMolfile, relayoutMolfile2D } from "@chemdraft/ocl-adapter";
 import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
@@ -132,21 +126,22 @@ function identity(document: ChemDraftDocument): MoleculeIdentity[] {
   });
 }
 
+const atomStatesOnly = ({ canonicalSmiles: _smiles, formula: _formula, ...entry }: MoleculeIdentity) => entry;
+
 const specs: Array<[string, NativeElectronMarkSpec]> = [
   ["+1 charge", { kind: "charge", charge: 1 }],
   ["radical dot", { kind: "radical-dot" }]
 ];
 const places: Array<"near" | "far"> = ["near", "far"];
 
-/** The consistent (or older, inconsistent) stale-anchor drawing, read as the app reads the file (1.2.7), with its objects bound. */
+/** The consistent (or older, inconsistent) stale-anchor drawing with its objects bound. */
 function drawing(spec: NativeElectronMarkSpec, near: boolean, consistent: boolean) {
   const stale = staleAnchorDrawing(spec, near ? nearBenzeneAtom : farFromEveryAtom, undefined, { consistent });
-  const document = applySignOpeningDecisions(stale.document).document;
-  const select = (ids: string[]) => selectDocumentObjects(document, document.pages[0].id, ids);
+  const { document } = stale;
   const A = moleculeById(document, stale.moleculeId), B = moleculeById(document, stale.benzeneId);
   const mark = markById(document, stale.markId);
   const N = A.atoms[7];
-  return { ...stale, document, select, A, B, mark, N };
+  return { ...stale, A, B, mark, N };
 }
 
 describe("Spin, Rotate and clean-up carry the same plain atom anchor beyond its radius", () => {
@@ -157,24 +152,23 @@ describe("Spin, Rotate and clean-up carry the same plain atom anchor beyond its 
       const opened = identity(document);
       const radical = spec.kind === "radical-dot";
 
-      // The opened chemistry (1.2.7): the sign is no atom's, recorded unresolved where it stands; A's N keeps what the
-      // file stored, flagged uncovered, and benzene, near the sign or not, carries nothing.
-      expect(mark).toMatchObject({ atomAssociation: "unresolved", anchor: { kind: "point" } });
+      // The opened chemistry: A's N carries nothing; near, benzene's first atom carries the mark.
       expect(N.element).toBe("N");
-      expect([N.formalCharge, N.markCharge ?? 0, N.markRadicals ?? 0]).toEqual(radical ? [0, 0, 1] : [1, 1, 0]);
-      expect(N.markShareUncovered).toEqual(radical ? { radicals: true } : { charge: true });
-      for (const atom of B.atoms) {
-        expect([atom.formalCharge, atom.markCharge, atom.markRadicals]).toEqual([0, undefined, undefined]);
+      expect([N.formalCharge, N.markCharge ?? 0, N.markRadicals ?? 0]).toEqual([0, 0, 0]);
+      if (near) {
+        const first = B.atoms[0];
+        expect(radical ? [first.formalCharge, first.markRadicals] : [first.formalCharge, first.markCharge])
+          .toEqual(radical ? [0, 1] : [1, 1]);
+      } else {
+        for (const atom of B.atoms) {
+          expect([atom.formalCharge, atom.markCharge, atom.markRadicals]).toEqual([0, undefined, undefined]);
+        }
       }
-      const openedA = opened.find(entry => entry.id === A.id)!;
-      const openedB = opened.find(entry => entry.id === B.id)!;
-      // Independent identity of the corrected fixture, not a second reading of the composition the commands produced.
-      expect([openedA.canonicalSmiles, openedA.formula]).toEqual(radical
-        ? ["CC(C)(C)OC(=O)[N]CC(=O)O", "C7H12NO4"]
-        : ["CC(C)(C)OC(=O)[NH2+]CC(=O)O", "C7H14NO4"]);
-      expect([openedB.canonicalSmiles, openedB.formula]).toEqual(["c1ccccc1", "C6H6"]);
-      const view = (entries: MoleculeIdentity[]) => entries;
-      const owner = undefined;
+      const [openedA, openedB] = [opened.find(entry => entry.id === A.id)!, opened.find(entry => entry.id === B.id)!];
+      expect([openedA.canonicalSmiles, openedA.formula]).toEqual(["CC(C)(C)OC(=O)NCC(=O)O", "C7H13NO4"]);
+      if (!near) expect([openedB.canonicalSmiles, openedB.formula]).toEqual(["c1ccccc1", "C6H6"]);
+      const view = (entries: MoleculeIdentity[]) => entries.map(entry => near && entry.id === B.id ? atomStatesOnly(entry) : entry);
+      const owner = near ? { objectId: B.id, atomId: B.atoms[0].id } : undefined;
       expect(committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(mark.id)).toEqual(owner);
 
       const results: Array<[string, ChemDraftDocument]> = [
@@ -193,17 +187,13 @@ describe("Spin, Rotate and clean-up carry the same plain atom anchor beyond its 
   });
 });
 
-// Was "positive control: Spin and Rotate of benzene carry the near mark it owns": benzene owned the sign 12 px below its
-// first atom by distance. 1.2.7: the sign is no atom's (opening records it unresolved), so both commands leave it where
-// it is and give benzene nothing.
-describe("positive control: Spin and Rotate of benzene leave the near sign it does not own", () => {
+describe("positive control: Spin and Rotate of benzene carry the near mark it owns", () => {
   it.each(specs)("%s", (_name, spec) => {
-    const { document, B, mark } = drawing(spec, true, true);
-    expect(mark).toMatchObject({ atomAssociation: "unresolved", anchor: { kind: "point" } });
+    const { document, A, B, mark, N } = drawing(spec, true, true);
+    expect(mark.anchor).toEqual({ kind: "atom", objectId: A.id, atomId: N.id });
+    expect(mark.atomAssociation).toBeUndefined();
     const first = B.atoms[0];
-    const atom = transformPointForObject(B, first);
-    expect(Math.hypot(nativeChargeMarkCenter(mark).x - atom.x, nativeChargeMarkCenter(mark).y - atom.y)).toBeCloseTo(12, 6);
-    expect(committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(mark.id)).toBeUndefined();
+    expect(committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(mark.id)).toEqual({ objectId: B.id, atomId: first.id });
 
     const results: Array<[string, ChemDraftDocument]> = [
       ["spin", committedSpin(spin(document, B.id))],
@@ -212,9 +202,12 @@ describe("positive control: Spin and Rotate of benzene leave the near sign it do
     for (const [command, after] of results) {
       const benzene = moleculeById(after, B.id);
       expect(benzene.atoms.map(atom => [atom.x, atom.y]), command).not.toEqual(B.atoms.map(atom => [atom.x, atom.y]));
-      expect(markById(after, mark.id), command).toEqual(mark);
-      expect(committedElectronMarkAssignments(after.pages[0]).anchorByMarkId.get(mark.id), command).toBeUndefined();
-      for (const next of benzene.atoms) expect([next.formalCharge, next.markCharge, next.markRadicals], command).toEqual([0, undefined, undefined]);
+      const carried = markById(after, mark.id);
+      expect(carried.anchor, command).toMatchObject({ kind: "atom", objectId: B.id, atomId: first.id });
+      if (command === "spin") expect(carried.atomAssociation).toBe("explicit");
+      const atom = transformPointForObject(benzene, benzene.atoms.find(candidate => candidate.id === first.id)!);
+      const center = nativeChargeMarkCenter(carried);
+      expect(Math.hypot(center.x - atom.x, center.y - atom.y), command).toBeCloseTo(12, 6);
     }
   });
 });
@@ -230,12 +223,10 @@ describe("Spin and Rotate fold a selection with the stale-anchored mark the same
       const alone = select([A.id]);
       expect(singleMoleculeSelection(alone)).toEqual({ objectIds: [A.id], uncarriedMarkIds: [] });
       expect(singleMoleculeTransformSelection(alone)).toEqual({ objectIds: [A.id], uncarriedMarkIds: [] });
-      // Near, benzene owned the sign by distance before 1.2.7 and folded it in; it is no atom's now, so both readers name
-      // it uncarried with benzene as with A.
       if (near) {
         const benzene = select([B.id, mark.id]);
-        expect(singleMoleculeSelection(benzene)).toEqual({ objectIds: [B.id, mark.id], uncarriedMarkIds: [mark.id] });
-        expect(singleMoleculeTransformSelection(benzene)).toEqual({ objectIds: [B.id, mark.id], uncarriedMarkIds: [mark.id] });
+        expect(singleMoleculeSelection(benzene)).toEqual({ objectIds: [B.id], uncarriedMarkIds: [] });
+        expect(singleMoleculeTransformSelection(benzene)).toEqual({ objectIds: [B.id], uncarriedMarkIds: [] });
       }
     });
   });
@@ -266,17 +257,12 @@ describe("a plain link to a missing atom keeps today's Spin answer", () => {
   });
 });
 
-// Before 1.2.7 Spin refused this file (the stale link lost N its charge by distance). Read as the app reads it now, opening
-// gives the sign back to N, explicitly, so all three commands commit and N keeps its +1.
 describe("an inconsistent older file (N still stores the mark) keeps today's outcome", () => {
-  it.each(places)("%s: Spin, Rotate and clean-up commit, N keeping its +1", (where) => {
-    const { document, A, N, mark } = drawing({ kind: "charge", charge: 1 }, where === "near", false);
+  it.each(places)("%s: Spin refuses after a committed flatten; Rotate and clean-up commit", (where) => {
+    const { document, A, N } = drawing({ kind: "charge", charge: 1 }, where === "near", false);
     expect(N).toMatchObject({ element: "N", formalCharge: 1, markCharge: 1 });
-    expect(mark).toMatchObject({ anchor: { kind: "atom", objectId: A.id, atomId: N.id }, atomAssociation: "explicit" });
     const kept = structuredClone(document);
-    const spun = committedSpin(spin(document, A.id));
-    expect(moleculeById(spun, A.id).atoms.find(atom => atom.id === N.id)).toMatchObject({ formalCharge: 1, markCharge: 1 });
-    expect(committedElectronMarkAssignments(spun.pages[0]).anchorByMarkId.get(mark.id)).toEqual({ objectId: A.id, atomId: N.id });
+    expect(spin(document, A.id)).toEqual({ flatten: "committed", refused: `the formal charge on atom ${N.id} would change`, by: "identity" });
     expect(document).toEqual(kept);
     // rotate() and cleanUp() assert no refusal and no guard refusal; here the commit must also move A.
     const center = nativeMoleculeCenter(A);
@@ -300,9 +286,7 @@ describe("an inconsistent older file (N still stores the mark) keeps today's out
 });
 
 describe("kept on purpose: a point lone pair and an explicit link to a missing atom", () => {
-  // Was "lists a point lone pair with N for Spin": Spin then took it by distance. 1.2.7 owns nothing by distance, so Spin
-  // lists only N's own charge, and Rotate leaves the pair uncarried as before.
-  it("lists only N's own charge for Spin, not a point lone pair beside it; Rotate leaves the pair uncarried", () => {
+  it("lists a point lone pair with N for Spin; Rotate leaves it uncarried", () => {
     const fixture = electronMarkDropFixture();
     const A = moleculeById(fixture.document, "boc_glycine");
     const N = fixture.nitrogen;
@@ -316,7 +300,7 @@ describe("kept on purpose: a point lone pair and an explicit link to a missing a
     const select = (ids: string[]) => selectDocumentObjects(document, page.id, ids);
     const charge = page.objects.find(object => object.type === "electron-mark" && object.id !== pair.id) as ElectronMarkObject;
     expect(charge.anchor).toEqual({ kind: "atom", objectId: A.id, atomId: N.id });
-    expect(spin3dCarriedElectronMarks(page, A.id)).toEqual([{ mark: charge, atomId: N.id }]);
+    expect(spin3dCarriedElectronMarks(page, A.id)).toEqual([{ mark: charge, atomId: N.id }, { mark: pair, atomId: N.id }]);
     expect(singleMoleculeTransformSelection(select([A.id, pair.id])))
       .toEqual({ objectIds: [A.id, pair.id], uncarriedMarkIds: [pair.id] });
   });

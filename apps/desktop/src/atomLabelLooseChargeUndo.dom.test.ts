@@ -5,9 +5,6 @@
 // second Undo said "Nothing to undo", because the editor took the drawing it had written while typing, with the sign
 // already attached, as the Undo step's "before" state. One Undo must give back the drawing as it was when the edit
 // began: label C, charge 0, and the sign loose where it was; Redo gives back exactly the committed OMe and +1.
-// 1.2.7: opening decides the loose sign once (no charged atom owns it, so it is recorded unresolved) and nothing attaches
-// it later, so the committed OMe stays neutral; one Undo still gives back the drawing the edit began on, and Redo the
-// committed one, exactly.
 // Events go through the mounted main window (sessionDrivers), on every platform's Undo and Redo keys.
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -102,8 +99,8 @@ async function typeLabel(host: SessionHost, value: string) {
   }
 }
 
-describe.each(SESSION_PLATFORMS)("one Undo of a label edit beside a loose sign (%s)", platform => {
-  it("restores label C, charge 0 and the loose sign; Redo gives back OMe, still neutral", async () => {
+describe.each(SESSION_PLATFORMS)("one Undo of a label edit that attached a loose sign (%s)", platform => {
+  it("restores label C, charge 0 and the loose sign; Redo gives back OMe and +1", async () => {
     const file = looseSignFile();
     const host = await mountSessionHost({ document: createPhase4Document("Start"), platform, nativePalette: false });
     try {
@@ -114,7 +111,7 @@ describe.each(SESSION_PLATFORMS)("one Undo of a label edit beside a loose sign (
       expect(carbon).toMatchObject({ element: "C", formalCharge: 0 });
       expect(totalCharge(start)).toBe(0);
       const looseSign = sign(start);
-      expect(looseSign).toMatchObject({ markKind: "charge", charge: 1, anchor: { kind: "point" }, atomAssociation: "unresolved" });
+      expect(looseSign).toMatchObject({ markKind: "charge", charge: 1, anchor: { kind: "point" } });
 
       await host.pointer(host.objectElement(ring(start).id), "pointerdown", { x: carbon.x, y: carbon.y }, MOUSE);
       await host.pointerToOwner("pointerup", { x: carbon.x, y: carbon.y }, MOUSE);
@@ -123,12 +120,10 @@ describe.each(SESSION_PLATFORMS)("one Undo of a label edit beside a loose sign (
       await host.key("Enter");
       expect(editor(host)).toBeNull();
 
-      // The committed edit: OMe; the unresolved sign stays loose and charges nothing.
+      // The committed edit: OMe, and the sign attached to it by the known rule (+1).
       const committed = host.document();
-      // (The label's atom is matched by place, not id: the edit may commit OMe as a new top atom on that carbon.)
-      expect(topAtom(committed)).toMatchObject({ element: "OMe", formalCharge: 0 });
-      expect(totalCharge(committed)).toBe(0);
-      expect(sign(committed)).toEqual(looseSign);
+      expect(topAtom(committed)).toMatchObject({ id: carbon.id, element: "OMe", formalCharge: 1 });
+      expect(totalCharge(committed)).toBe(1);
       await host.historyStacks({ past: 1, future: 0 });
 
       // One Undo: the drawing from before the edit began.
@@ -145,7 +140,7 @@ describe.each(SESSION_PLATFORMS)("one Undo of a label edit beside a loose sign (
       // Redo: exactly the committed state, never a re-derived one.
       await host.redoKey();
       expect(host.document().pages).toEqual(committed.pages);
-      expect(topAtom(host.document())).toMatchObject({ element: "OMe", formalCharge: 0 });
+      expect(topAtom(host.document())).toMatchObject({ element: "OMe", formalCharge: 1 });
       if (platform !== "macos") {
         await host.commandKey("z");
         expect(topAtom(host.document())).toEqual(carbon);

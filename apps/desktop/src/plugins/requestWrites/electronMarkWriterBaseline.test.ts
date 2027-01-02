@@ -165,9 +165,7 @@ describe("electron mark request writer baselines", () => {
     } finally { await f.finish(); }
   });
 
-  // Was "refused, pinned": desktop normalization then gave the point lone pair to the ethane carbon beside it by distance, so
-  // the write was refused. 1.2.7 owns nothing by distance: the pair is added where it is, no atom's, and the write lands.
-  it("marks-one-ownership-rule | request-bound write | a point lone pair beside an atom, accepted, pinned", async () => {
+  it("marks-one-ownership-rule | request-bound write | refused, pinned", async () => {
     const f = setup(["t1"]);
     try {
       const before = f.pinned();
@@ -180,16 +178,10 @@ describe("electron mark request writer baselines", () => {
       const result = await f.context.documents.applyRequestPatch!({ requestId, patch: {
         op: "addObject", pageId: f.pageId, object: p
       } });
-      expect(result).toMatchObject({ ok: true });
-      expect(f.history).toHaveLength(1);
-      const after = f.history[0]!.after;
-      expect(after.pages[0]!.objects.find(object => object.id === "p")).toMatchObject({ anchor: { kind: "point", point: { x: 248, y: 214 } } });
-      expect(after.pages[0]!.objects.filter(object => object.id !== "p")).toEqual(before!.pages[0]!.objects);
-      for (const molecule of after.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule")) {
-        expect(molecule.atoms.map(atom => [atom.formalCharge, atom.markCharge ?? 0, atom.markRadicals ?? 0]))
-          .toEqual((before!.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject).atoms
-            .map(atom => [atom.formalCharge, atom.markCharge ?? 0, atom.markRadicals ?? 0]));
-      }
+      expect(result).toEqual({ ok: false, error: { code: "chemistry",
+        message: 'Desktop normalization would change the atom associated with electron mark "p".' } });
+      expect(f.history).toHaveLength(0);
+      expect(f.pinned()).toBe(before);
     } finally { await f.finish(); }
   });
 });

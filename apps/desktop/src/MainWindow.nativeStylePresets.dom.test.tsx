@@ -38,7 +38,7 @@ describe.each(["macos", "windows"] as const)("MainWindow native style presets (%
   }
   const read = () => getAssistantHistoryPort().read("initial")!;
 
-  it("keeps an opened charge mark through desktop commit normalization", () => {
+  it("keeps a legacy charge mark through desktop commit normalization", () => {
     const initial = createEmptyDocument();
     const molecule: MoleculeObject = {
       id: "chain", type: "molecule", x: 100, y: 100, width: 200, height: 0, rotation: 0,
@@ -50,8 +50,7 @@ describe.each(["macos", "windows"] as const)("MainWindow native style presets (%
     };
     initial.pages[0]!.objects = [molecule, { id: "negative", type: "electron-mark", x: 74, y: 94,
       width: 12, height: 12, rotation: 0, style: {}, markKind: "charge", charge: -1,
-      // a0's own −, recorded explicit as opening records it (1.2.7: only an explicit atom link counts).
-      anchor: { kind: "atom", objectId: "chain", atomId: "a0" }, atomAssociation: "explicit" }];
+      anchor: { kind: "atom", objectId: "chain", atomId: "a0" } }];
     initial.selection.objectIds = [molecule.id];
     expect(normalizeCommittedDocument(initial)).toBe(initial);
     const patch = nativeStylePresetPatchForSelection(initial, Acs1996StylePreset.id, []);
@@ -62,8 +61,8 @@ describe.each(["macos", "windows"] as const)("MainWindow native style presets (%
     const a0x = 200 - 100 * scale;
     expect(styled.atoms[0]).toMatchObject({ x: a0x, y: 100, formalCharge: -1, markCharge: -1 });
     // CodeRabbit #422 follow-up O: the scaled mark (x 74 scaled about the centre) would sit on the wide H₂C label, so it is
-    // pushed out along its direction, but never past 0.95 of the association radius, so it stays beside a0 (the
-    // explicit mark would count for a0 at any distance; the cap keeps it where a reader looks for it).
+    // pushed out along its direction, but never past 0.95 of the association radius, where this
+    // legacy (non-explicit) mark would stop counting for a0 and the style would change chemistry.
     const mark = committed.pages[0]!.objects[1]!;
     expect(mark).toMatchObject({ y: 94, anchor: { kind: "atom", objectId: "chain", atomId: "a0" } });
     // The radius never drops below the fixed association radius, which the shorter ACS bond no longer exceeds.
@@ -71,10 +70,7 @@ describe.each(["macos", "windows"] as const)("MainWindow native style presets (%
     expect(mark.x).toBeCloseTo(a0x - 0.95 * radius - 6, 9);
   });
 
-  // Was "shows the chemistry refusal and leaves the molecule and mark unchanged": the upscale carried a sign past the
-  // radius that made it the atom's. 1.2.7: the atom's own (explicit) sign stays its own at any distance, so the preset
-  // applies in one entry and the charge does not change.
-  it("applies the preset to a charged atom whose sign the upscale carries far out", async () => {
+  it("shows the chemistry refusal and leaves the molecule and mark unchanged", async () => {
     const initial = createEmptyDocument();
     const molecule = createSmilesMolecule(initial, { x: 180, y: 180 }, {
       atoms: [{ element: "C", x: 0, y: 0, charge: -1 }, { element: "C", x: 1, y: 0, charge: 0 }],
@@ -86,62 +82,60 @@ describe.each(["macos", "windows"] as const)("MainWindow native style presets (%
     initial.pages[0]!.objects.push(molecule, {
       id: "negative", type: "electron-mark", x: atom.x - 46, y: atom.y - 6,
       width: 12, height: 12, rotation: 0, style: {}, markKind: "charge", charge: -1,
-      anchor: { kind: "atom", objectId: molecule.id, atomId: atom.id }, atomAssociation: "explicit"
+      anchor: { kind: "atom", objectId: molecule.id, atomId: atom.id }
     });
     initial.selection.objectIds = [molecule.id];
     const warnings: CompatibilityWarning[] = [];
-    expect(nativeStylePresetPatchForSelection(initial, Acs1996StylePreset.id, [], warnings).patches.length).toBeGreaterThan(0);
-    expect(warnings).toEqual([]);
+    expect(nativeStylePresetPatchForSelection(initial, Acs1996StylePreset.id, [], warnings).patches).toEqual([]);
+    expect(warnings).toEqual([{
+      code: "style_preset.chemistry_change_refused", objectId: molecule.id,
+      message: "Skipped a structure because it would change a charge."
+    }]);
     await act(async () => root.render(<MainWindow initialDocument={initial} initialActiveToolCommandId="tool.select"
       initialPaletteMode="hidden" initialRulersVisible={false} nativePalette={false} shortcutPlatform={platform} />));
+    const before = structuredClone(read());
     await command(nativeStylePresetCommandId(Acs1996StylePreset.id));
-    const objects = read().pages[0]!.objects;
-    const styled = objects.find(object => object.id === molecule.id) as MoleculeObject;
-    expect(styled.style.stylePresetId).toBe(Acs1996StylePreset.id);
-    expect(styled.atoms.map(({ formalCharge }) => formalCharge)).toEqual([-1, 0]);
-    expect(styled.atoms[0]).toMatchObject({ markCharge: -1 });
-    expect(objects.find(object => object.id === "negative"))
-      .toMatchObject({ anchor: { kind: "atom", objectId: molecule.id, atomId: atom.id }, atomAssociation: "explicit" });
-    expect(container.querySelector('[role="status"]')?.textContent ?? "").not.toMatch(/Skipped/);
+    expect(read()).toEqual(before);
+    const status = container.querySelector('[role="status"]')?.textContent;
+    expect(status).toBe("Skipped 1 structure because it would change a charge.");
   });
 
-  // Was "reports applied and skipped structures together": the far sign made the first structure a refusal. 1.2.7: an
-  // explicit sign counts at any distance, so both structures take the preset and neither charge changes.
-  it("applies the preset to both structures when one carries a far explicit sign", async () => {
+  it("reports applied and skipped structures together", async () => {
     const initial = createEmptyDocument();
     const makeMolecule = (x: number) => createSmilesMolecule(initial, { x, y: 180 }, {
       atoms: [{ element: "C", x: 0, y: 0, charge: -1 }, { element: "C", x: 1, y: 0, charge: 0 }],
       bonds: [{ from: 0, to: 1, order: "single", wedge: null }]
     }, "[CH2-]C", undefined, { bondLengthPx: 10 });
-    const marked = makeMolecule(180);
+    const refused = makeMolecule(180);
     // IDs are allocated from inserted objects, so insert the first before creating the second.
-    initial.pages[0]!.objects.push(marked);
-    const plain = makeMolecule(400);
-    expect(plain.id).not.toBe(marked.id);
-    marked.style.bondLengthPx = 40;
-    const atom = marked.atoms[0]!;
+    initial.pages[0]!.objects.push(refused);
+    const applied = makeMolecule(400);
+    expect(applied.id).not.toBe(refused.id);
+    refused.style.bondLengthPx = 40;
+    const atom = refused.atoms[0]!;
     atom.markCharge = -1;
-    initial.pages[0]!.objects.push(plain, {
+    initial.pages[0]!.objects.push(applied, {
       id: "negative", type: "electron-mark", x: atom.x - 46, y: atom.y - 6,
       width: 12, height: 12, rotation: 0, style: {}, markKind: "charge", charge: -1,
-      anchor: { kind: "atom", objectId: marked.id, atomId: atom.id }, atomAssociation: "explicit"
+      anchor: { kind: "atom", objectId: refused.id, atomId: atom.id }
     });
-    initial.selection.objectIds = [marked.id, plain.id];
+    initial.selection.objectIds = [refused.id, applied.id];
     const warnings: CompatibilityWarning[] = [];
     const planned = nativeStylePresetPatchForSelection(initial, Acs1996StylePreset.id, [], warnings);
-    expect(warnings).toEqual([]);
+    expect(warnings).toEqual([{
+      code: "style_preset.chemistry_change_refused", objectId: refused.id,
+      message: "Skipped a structure because it would change a charge."
+    }]);
     expect(planned.patches.filter(patch => patch.op === "updateObject").map(patch => patch.objectId))
-      .toEqual(expect.arrayContaining([marked.id, plain.id]));
+      .toEqual([applied.id]);
     await act(async () => root.render(<MainWindow initialDocument={initial} initialActiveToolCommandId="tool.select"
       initialPaletteMode="hidden" initialRulersVisible={false} nativePalette={false} shortcutPlatform={platform} />));
     await command(nativeStylePresetCommandId(Acs1996StylePreset.id));
-    expect(container.querySelector('[role="status"]')?.textContent ?? "").not.toMatch(/skipped/i);
+    expect(container.querySelector('[role="status"]')?.textContent)
+      .toBe(`Applied ${Acs1996StylePreset.name} to 1 structure; skipped 1 structure because it would change a charge.`);
     const objects = read().pages[0]!.objects;
-    for (const id of [marked.id, plain.id]) {
-      const styled = objects.find(object => object.id === id) as MoleculeObject;
-      expect(styled.style.stylePresetId).toBe(Acs1996StylePreset.id);
-      expect(styled.atoms.map(({ formalCharge }) => formalCharge)).toEqual([-1, 0]);
-    }
+    expect(objects.find(object => object.id === refused.id)).toEqual(refused);
+    expect(objects.find(object => object.id === applied.id)?.style.stylePresetId).toBe(Acs1996StylePreset.id);
   });
 
   it.each([Acs1996StylePreset, RscJournalStylePreset, SketchStylePreset])("applies $name in one labelled entry and restores exact undo/redo snapshots", async preset => {

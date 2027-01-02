@@ -2,8 +2,7 @@ import { readModel3d, type ChemDraftDocument, type Model3dReadResult, type Molec
 import type { RdkitMinimalModule } from "@chemdraft/rdkit-adapter";
 import { singleMoleculeSelection } from "../../documentWorkflow";
 import {
-  DRAW_MODEL3D_VIEW_LABEL, drawModel3dView, model3dDrawViewMetalReason, readableModel3dReason, unexpectedError,
-  type Spin3dFlattenOcl
+  DRAW_MODEL3D_VIEW_LABEL, drawModel3dView, readableModel3dReason, unexpectedError, type Spin3dFlattenOcl
 } from "../../model3d/drawView";
 import { engineFailureSentence } from "../../engineFailureStatus";
 
@@ -45,29 +44,29 @@ type Unsettled = (id: string) => boolean;
 type ReadRecord = (molecule: MoleculeObject) => Model3dReadResult;
 
 /** The one molecule selected, or undefined. */
-function selectedMoleculeId(document: ChemDraftDocument, nativePartObjectIds?: readonly string[]): string | undefined {
-  const selection = singleMoleculeSelection(document, nativePartObjectIds);
+function selectedMoleculeId(document: ChemDraftDocument, nativePartObjectId?: string): string | undefined {
+  const selection = singleMoleculeSelection(document, nativePartObjectId ? [nativePartObjectId] : []);
   return selection.objectIds.length === 1 ? selection.objectIds[0] : undefined;
 }
 
 /** The molecule Draw 3D View acts on: the one selected, or `target` (the molecule right-clicked). */
 export function drawModel3dViewTarget(
-  document: ChemDraftDocument, nativePartObjectIds?: readonly string[], target?: string, unsettled?: Unsettled, read: ReadRecord = readModel3d
+  document: ChemDraftDocument, nativePartObjectId?: string, target?: string, unsettled?: Unsettled, read: ReadRecord = readModel3d
 ): { molecule: MoleculeObject } | { reason: string } {
-  const id = target ?? selectedMoleculeId(document, nativePartObjectIds);
+  const id = target ?? selectedMoleculeId(document, nativePartObjectId);
   const molecule = id === undefined ? undefined : moleculeIn(document, id);
   if (!molecule) return { reason: DRAW_MODEL3D_VIEW_SELECT };
   // Before the record: a first model that is still opening has none yet.
   if (unsettled?.(molecule.id)) return { reason: DRAW_MODEL3D_VIEW_SETTLING };
-  const reason = model3dDrawViewReason(read(molecule)) ?? model3dDrawViewMetalReason(molecule);
+  const reason = model3dDrawViewReason(read(molecule));
   return reason ? { reason } : { molecule };
 }
 
 /** Why Draw 3D View is disabled for the selection now, or undefined when it is enabled. */
 export function drawModel3dViewDisabledReason(
-  document: ChemDraftDocument, nativePartObjectIds?: readonly string[], unsettled?: Unsettled, read?: ReadRecord
+  document: ChemDraftDocument, nativePartObjectId?: string, unsettled?: Unsettled, read?: ReadRecord
 ): string | undefined {
-  const target = drawModel3dViewTarget(document, nativePartObjectIds, undefined, unsettled, read);
+  const target = drawModel3dViewTarget(document, nativePartObjectId, undefined, unsettled, read);
   return "reason" in target ? target.reason : undefined;
 }
 
@@ -89,7 +88,7 @@ export interface Model3dViewDrawerHost {
   /** The tab whose document `document()` is. */
   tabId(): string;
   document(): ChemDraftDocument;
-  nativePartObjectIds(): readonly string[];
+  nativePartObjectId(): string | undefined;
   /** A drawing's handle is held, or its Rotate or stretch box is open. */
   drawingHeld(): boolean;
   /** The readers when both are loaded already, so that nothing waits. */
@@ -146,9 +145,9 @@ export class Model3dViewDrawer {
     const host = this.host();
     // As the panel's own check: a click meant for another tab or molecule is not taken; the panel shows the new one.
     if (selectedIn && (host.tabId() !== selectedIn.tabId ||
-      selectedMoleculeId(host.document(), host.nativePartObjectIds()) !== target)) return;
+      selectedMoleculeId(host.document(), host.nativePartObjectId()) !== target)) return;
     const unsettled: Unsettled = id => this.host().workshop()?.unsettled(id) === true;
-    const first = drawModel3dViewTarget(host.document(), host.nativePartObjectIds(), target, unsettled);
+    const first = drawModel3dViewTarget(host.document(), host.nativePartObjectId(), target, unsettled);
     if ("reason" in first) return host.setStatus(first.reason);
     const id = first.molecule.id;
     if (host.drawingHeld()) return host.setStatus(DRAW_MODEL3D_VIEW_DRAWING_HELD);

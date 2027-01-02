@@ -1,6 +1,6 @@
 import type { ChemDraftDocument, DocumentObject } from "@chemdraft/chem-core";
 import type { DocumentSessionEnvelope } from "./documentSession";
-import { FLAT_DRAWING_DROPPED_CODE, IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, SIGN_OPENING_REPORT_CODE } from "@chemdraft/document-workflow-core";
+import { FLAT_DRAWING_DROPPED_CODE, IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE } from "@chemdraft/document-workflow-core";
 
 /**
  * The open report's code for a molecule whose lone-H (H•) cache the refresh
@@ -82,11 +82,10 @@ export function withoutEditWarnings(report: OpenWarningsReport | undefined): Ope
 
 /**
  * Warnings only a read of the document reports, which a save report never carries: the lone-H
- * refresh, the check of a tilted structure's flat drawing and the sign opening rule (what it left unresolved, drew or
- * recorded for a charge or radical sign) run on open and restore, never on save, so their warnings exist only in the
- * read's report.
+ * refresh and the check of a tilted structure's flat drawing run on open and restore, never on save,
+ * so their warnings exist only in the read's report.
  */
-const readOnlyWarningCodes: ReadonlySet<string> = new Set([IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, FLAT_DRAWING_DROPPED_CODE, SIGN_OPENING_REPORT_CODE]);
+const readOnlyWarningCodes: ReadonlySet<string> = new Set([IMPLIED_RADICAL_CACHE_NOT_REFRESHED_CODE, FLAT_DRAWING_DROPPED_CODE]);
 
 /** `report` limited to `readOnlyWarningCodes`, or nothing when none is left. */
 function readOnlyWarnings(report: OpenWarningsReport | undefined): OpenWarningsReport | undefined {
@@ -94,18 +93,12 @@ function readOnlyWarnings(report: OpenWarningsReport | undefined): OpenWarningsR
   return report && warnings.length ? { ...report, warnings } : undefined;
 }
 
-/**
- * The same warning: its code and what it names (molecule, atoms, bonds), or its words when it names nothing. A sign opening
- * warning also keeps its words: one atom can carry several (excess charge and excess radicals) under one code and target.
- * Their words are the decision's reason in plain text and do not change between a save and a restore.
- */
+/** The same warning: its code and what it names (molecule, atoms, bonds), or its words when it names nothing. */
 function openWarningKey(warning: OpenWarning): string {
   const ids = (list: readonly string[] | undefined) => [...list ?? []].sort().join(",");
-  if (warning.sourceObjectId === undefined && !warning.atomIds?.length && !warning.bondIds?.length) {
-    return JSON.stringify([warning.code, warning.message]);
-  }
-  const key = [warning.code, warning.sourceObjectId ?? "", ids(warning.atomIds), ids(warning.bondIds)];
-  return JSON.stringify(warning.code === SIGN_OPENING_REPORT_CODE ? [...key, warning.message] : key);
+  return warning.sourceObjectId === undefined && !warning.atomIds?.length && !warning.bondIds?.length
+    ? JSON.stringify([warning.code, warning.message])
+    : JSON.stringify([warning.code, warning.sourceObjectId ?? "", ids(warning.atomIds), ids(warning.bondIds)]);
 }
 
 function mergeOpenWarnings(report: OpenWarningsReport, added: readonly OpenWarning[]): OpenWarningsReport {

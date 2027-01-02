@@ -53,17 +53,4 @@ describe("the SVG surface", () => {
     surface.clear();
     expect(group.childNodes).toHaveLength(0);
   });
-
-  it("draws a bond a click takes in the lit ring's color, and the bond a release would make in the held one", () => {
-    const group = document.createElementNS(NS, "g") as SVGGElement;
-    const surface = createSvgLiveModel3dSurface(group);
-    surface.draw({ ...frame(10), edit: { bond: { from: { x: 10, y: 10 }, to: { x: 40, y: 10 }, lit: true }, rings: [] } });
-    const lit = group.querySelector("[data-live-model3d-bond=lit]");
-    expect(lit?.getAttribute("stroke")).toBe("var(--cd-accent, #1d7f68)");
-    expect(lit?.getAttribute("x2")).toBe("40");
-    expect(group.querySelector("[data-live-model3d-lit]")).toBeNull();
-    surface.draw({ ...frame(10), edit: { bond: { from: { x: 10, y: 10 }, to: { x: 40, y: 10 } } } });
-    expect(group.querySelector("[data-live-model3d-bond=lit]")).toBeNull();
-    expect(group.querySelector("[data-live-model3d-bond=true]")?.getAttribute("stroke")).toBe("#f08a24");
-  });
 });

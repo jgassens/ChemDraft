@@ -6,11 +6,11 @@ import { applyPatch, applyPatches, type ChemDraftDocument, type ElectronMarkObje
   type MoleculeObject } from "@chemdraft/chem-core";
 import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
 import { moleculeLayoutLabelBoxes, transformPointForObject } from "@chemdraft/layout-engine";
-import { applySignOpeningDecisions, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp } from "@chemdraft/document-workflow-core";
+import { nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp } from "@chemdraft/document-workflow-core";
 import { moleculeToMolfileV3000 } from "@chemdraft/chem-core";
 import { chemistryEditOf, commitChemistryRefusals, moleculeAtomChemistryChanges, policyChemistryRefusals,
-  preexistingMoleculeChemistryChanges, preserveChemistry, selectionTransformChemistry, signOwnershipRefusals, structureEditChemistry,
-  structureEditorChemistry, type CommitChemistryPolicy } from "./commitChemistryGuard";
+  preexistingMoleculeChemistryChanges, selectionTransformChemistry, structureEditChemistry, structureEditorChemistry,
+  type CommitChemistryPolicy } from "./commitChemistryGuard";
 import * as workflow from "./documentWorkflow";
 import { resolveElectronMarksAfterMoleculePartMove, resolveElectronMarksInSelectionTransform } from "./electronMarkDrop";
 import { nativeStylePresetPatchForSelection } from "./nativeStylePresetCommand";
@@ -231,10 +231,8 @@ describe("R5: a scoped edit names one molecule, on one page", () => {
 describe("B: moved selected mark exemption", () => {
   /**
    * A's N carries a selected explicit + and a stationary legacy object-anchored + (N is +2; 1.2.2 keeps
-   * object anchors), read as the app reads the file (1.2.7): opening records the legacy + explicit on N. The
-   * transform nudges the explicit + (it stays on N) and moves selected B so B's atom sits on the legacy +.
-   * Before 1.2.7 commit normalization then handed that + to B by distance; now nothing owns by distance, so
-   * `next` re-records it on B's atom (a collateral change the transform did not ask for): N goes +2 -> +1.
+   * object anchors). The transform nudges the explicit + (it stays on N) and moves selected B so B's
+   * atom sits on the legacy +, which commit normalization then hands to B: N goes +2 -> +1.
    */
   function legacyPlusTakenByMovedB() {
     const { document, nitrogen } = electronMarkDropFixture();
@@ -244,43 +242,32 @@ describe("B: moved selected mark exemption", () => {
       anchor: { kind: "object", objectId: a.id }, x: legacyCenter.x - explicit.width / 2, y: legacyCenter.y - explicit.height / 2 };
     let drawing = applyPatches(document, [
       { op: "updateObject", objectId: explicit.id, changes: { atomAssociation: "explicit" } },
-      { op: "updateObject", objectId: a.id, changes: { atoms: a.atoms.map(atom => atom.id === nitrogen.id
-        ? { ...atom, formalCharge: 2, markCharge: 2 } : atom) } },
       { op: "addObject", pageId: document.pages[0].id, object: legacy }
     ], { now: phase4Timestamp });
-    drawing = normalize(applySignOpeningDecisions(withMolecule(drawing, ethane("b_mol", { x: 420, y: 400 }))).document);
-    expect(markById(drawing, legacy.id)).toMatchObject({ anchor: { kind: "atom", atomId: nitrogen.id }, atomAssociation: "explicit" });
+    drawing = normalize(withMolecule(drawing, ethane("b_mol", { x: 420, y: 400 })));
     expect(atomOf(drawing, a.id, nitrogen.id)).toMatchObject({ formalCharge: 2, markCharge: 2 });
     const before = workflow.selectDocumentObjects(drawing, drawing.pages[0].id, [explicit.id, "b_mol"]);
     const b = moleculeById(before, "b_mol");
-    const moved = applyPatches(before, [
+    const next = applyPatches(before, [
       { op: "updateObject", objectId: explicit.id, changes: { x: markById(before, explicit.id).x + 2 } },
       { op: "updateObject", objectId: "b_mol", changes: translated(b, legacyCenter.x - b.atoms[0].x, legacyCenter.y - b.atoms[0].y) }
     ], { now: phase4Timestamp });
-    const next = applyPatch(moved, { op: "updateObject", objectId: legacy.id,
-      changes: { anchor: { kind: "atom", objectId: "b_mol", atomId: b.atoms[0].id } } }, { now: phase4Timestamp });
-    return { before, moved, next, a, nitrogen };
+    return { before, next, a, nitrogen };
   }
 
-  // 1.2.7 sign rule: commit normalization no longer moves a charge with an owner that changed outside the sign rule, so
-  // N keeps +2 in the normalized document; the commit's sign check (`signOwnershipRefusals`) is what refuses the move,
-  // naming N, whose signs changed without its charge following them. Before the redesign normalization took N to +1 and
-  // the chemistry guard refused that.
-  it("B: the commit refuses A's N losing the stationary legacy + although a different, selected + on N moved", () => {
+  it("B: the guard refuses A's N losing the stationary legacy + although a different, selected + on N moved", () => {
     const { before, next, a, nitrogen } = legacyPlusTakenByMovedB();
     const after = normalize(next);
-    expect(atomOf(after, a.id, nitrogen.id).formalCharge).toBe(2);
-    const index = moleculeById(before, a.id).atoms.findIndex(atom => atom.id === nitrogen.id);
-    expect(signOwnershipRefusals(preserveChemistry("move"), before, after)).toEqual(expect.arrayContaining([
-      `Cannot move: N${index + 1}'s charge or radical signs would change without the matching change to its saved charge and unpaired electrons.`
-    ]));
+    expect(atomOf(after, a.id, nitrogen.id).formalCharge).toBe(1);
+    const refusals = commitChemistryRefusals({ before, next, after, normalize, markAtoms, operation: "move" });
+    // ADAPTED on charge-follows: B's own atom, now carrying the transferred +, is also (correctly) refused.
+    expect(refusals).toEqual(expect.arrayContaining([expect.stringMatching(new RegExp(`molecule "${a.id}": its atom "${nitrogen.id}"`))]));
   });
 
   it("B (app path): the selection-transform resolver every transform runs announces that legacy + transfer", () => {
     // MainWindow passes every selection transform through resolveElectronMarksInSelectionTransform
     // before the commit guard: the legacy anchor's change of owner is validated and named there.
-    // The transform itself (no re-recorded +): the + opening gave N stays N's.
-    const { before, moved: next, a, nitrogen } = legacyPlusTakenByMovedB();
+    const { before, next, a, nitrogen } = legacyPlusTakenByMovedB();
     const resolved = resolveElectronMarksInSelectionTransform(before, next);
     expect(resolved.refused).toBeFalsy();
     // ADAPTED on charge-follows: the resolver now keeps the stationary legacy + on its atom (re-anchored,
@@ -293,11 +280,9 @@ describe("B: moved selected mark exemption", () => {
     const explicitId = dropMark(before).id;
     const unmoved = applyPatch(next, { op: "updateObject", objectId: explicitId,
       changes: { x: markById(before, explicitId).x } }, { now: phase4Timestamp });
-    // 1.2.7: refused by the commit's sign check, as in B (normalization leaves N's +2 as it was).
-    const index = moleculeById(before, a.id).atoms.findIndex(atom => atom.id === nitrogen.id);
-    expect(signOwnershipRefusals(preserveChemistry("move"), before, normalize(unmoved))).toEqual(expect.arrayContaining([
-      `Cannot move: N${index + 1}'s charge or radical signs would change without the matching change to its saved charge and unpaired electrons.`
-    ]));
+    expect(commitChemistryRefusals({ before, next: unmoved, after: normalize(unmoved), normalize, markAtoms, operation: "move" }))
+      // ADAPTED on charge-follows: B's own atom, now carrying the transferred +, is also (correctly) refused.
+      .toEqual(expect.arrayContaining([expect.stringMatching(new RegExp(`molecule "${a.id}": its atom "${nitrogen.id}"`))]));
   });
 });
 
@@ -372,11 +357,10 @@ describe("E: whole-molecule drag with a legacy-anchored charge", () => {
     const molecule = dropMolecule(document), mark = dropMark(document);
     const bond = molecule.bonds.find(candidate => candidate.fromAtomId === nitrogen.id || candidate.toAtomId === nitrogen.id)!;
     const anchor: ElectronMarkObject["anchor"] = kind === "bond" ? { kind, objectId: molecule.id, bondId: bond.id } : { kind, objectId: molecule.id };
-    // As a legacy-anchored mark saved by 1.2.2 is reopened (1.2.7): opening records it explicit on N, the only
-    // atom the anchor names that holds a charge.
-    const drawing = normalize(applySignOpeningDecisions(applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
-      anchor, atomAssociation: undefined, x: nitrogen.x - mark.width / 2, y: nitrogen.y - mark.height / 2 } }, { now: phase4Timestamp })).document);
-    expect(dropMark(drawing)).toMatchObject({ anchor: { kind: "atom", objectId: molecule.id, atomId: nitrogen.id }, atomAssociation: "explicit" });
+    // As legacy-anchored marks are kept by 1.2.2 commit normalization (and so saved and reopened).
+    const drawing = normalize(applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
+      anchor, atomAssociation: undefined, x: nitrogen.x - mark.width / 2, y: nitrogen.y - mark.height / 2 } }, { now: phase4Timestamp }));
+    expect(dropMark(drawing).anchor).toEqual(anchor);
     expect(atomOf(drawing, molecule.id, nitrogen.id)).toMatchObject({ formalCharge: 1, markCharge: 1 });
     // MainWindow.commitObjectDrag for one molecule: moveDocumentObject, committed under selectionTransformChemistry("move").
     const before = workflow.selectDocumentObjects(drawing, drawing.pages[0].id, [molecule.id]);
@@ -394,21 +378,18 @@ describe("E: whole-molecule drag with a legacy-anchored charge", () => {
 // ---------------------------------------------------------------------------------------------
 /**
  * An opened older file: A's N stores +1 from an atom-anchored (non-explicit) +, but the + glyph sits
- * outside N's association radius, beside B's first atom. Before 1.2.7 the committed resolver gave it to B
- * by distance; since 1.2.7 opening decides it once from its anchor (`applySignOpeningDecisions`): N holds
- * the charge, so the + is recorded explicit on N at any distance, and the stored anchor and the owner agree.
+ * outside N's association radius, beside B's first atom. The committed resolver gives it to B.
  */
 function staleAtomAnchorFixture() {
   const { document, nitrogen } = electronMarkDropFixture();
   const a = dropMolecule(document), mark = dropMark(document);
   const withB = normalize(withMolecule(document, ethane("b_mol", { x: 420, y: 350 })));
   const center = { x: 410, y: 350 };
-  const saved = applyPatch(withB, { op: "updateObject", objectId: mark.id, changes: {
-    x: center.x - mark.width / 2, y: center.y - mark.height / 2, atomAssociation: undefined } }, { now: phase4Timestamp });
-  const drawing = applySignOpeningDecisions(saved).document;
-  expect(dropMark(drawing)).toMatchObject({ anchor: { kind: "atom", objectId: a.id, atomId: nitrogen.id }, atomAssociation: "explicit" });
-  expect(workflow.committedElectronMarkAssignments(drawing.pages[0]).anchorByMarkId.get(mark.id)?.objectId).toBe(a.id);
-  expect(atomOf(normalize(drawing), a.id, nitrogen.id).formalCharge).toBe(1);
+  const drawing = applyPatch(withB, { op: "updateObject", objectId: mark.id, changes: {
+    x: center.x - mark.width / 2, y: center.y - mark.height / 2 } }, { now: phase4Timestamp });
+  expect(dropMark(drawing).anchor).toMatchObject({ kind: "atom", objectId: a.id, atomId: nitrogen.id });
+  expect(workflow.committedElectronMarkAssignments(drawing.pages[0]).anchorByMarkId.get(mark.id)?.objectId).toBe("b_mol");
+  expect(atomOf(normalize(drawing), a.id, nitrogen.id).formalCharge).toBe(0);
   return { drawing, a, nitrogen, mark };
 }
 
@@ -423,8 +404,7 @@ describe("F/G: copying a molecule whose stored anchor disagrees with the resolve
     expect(copy).toBeDefined();
     const original = moleculeById(normalize(selected), a.id);
     expect(moleculeAtomChemistryChanges(original, { ...copy, atoms: copy.atoms })).toEqual([]);
-    // N owns its + since opening (1.2.7), so normalized A, and its copy, keep N+.
-    expect(copy.atoms.find(atom => atom.id === nitrogen.id)!.formalCharge).toBe(1);
+    expect(copy.atoms.find(atom => atom.id === nitrogen.id)!.formalCharge).toBe(0);
   });
 
   it("G: Duplicate of A succeeds with a copy faithful to normalized A", () => {
@@ -441,7 +421,6 @@ describe("F/G: copying a molecule whose stored anchor disagrees with the resolve
   });
 });
 
-// Since 1.2.7 the far + is N's (recorded at opening), so the drag carries it with A and leaves it where it is when B moves.
 describe("F/G (drag): a molecule drag carries a stale-anchored mark by the copy resolver's owner", () => {
   /** MainWindow.commitObjectDrag for one molecule, through the commit funnel's follow step. */
   const drag = (drawing: ChemDraftDocument, moleculeId: string, delta: { x: number; y: number }) => {
@@ -454,10 +433,23 @@ describe("F/G (drag): a molecule drag carries a stale-anchored mark by the copy 
     return { before, after, refusals: policyChemistryRefusals(policy, { before, next: moved, after, normalize, markAtoms }) };
   };
 
-  it("dragging A (the stale anchor's molecule, its owner since opening) moves the mark with A", () => {
+  it("dragging A (the stale anchor's molecule) leaves B's mark exactly where it was", () => {
     const { drawing, a } = staleAtomAnchorFixture();
     const mark = dropMark(drawing);
     const { before, after, refusals } = drag(drawing, a.id, { x: 0, y: 120 });
+    expect(refusals).toEqual([]);
+    const kept = dropMark(after);
+    expect({ x: kept.x, y: kept.y }).toEqual({ x: mark.x, y: mark.y });
+    for (const id of [a.id, "b_mol"]) {
+      expect(moleculeAtomChemistryChanges(moleculeById(normalize(before), id), moleculeById(after, id))).toEqual([]);
+    }
+    expect(workflow.committedElectronMarkAssignments(after.pages[0]).anchorByMarkId.get(mark.id)?.objectId).toBe("b_mol");
+  });
+
+  it("dragging B (the committed owner) moves the mark with B", () => {
+    const { drawing, a } = staleAtomAnchorFixture();
+    const mark = dropMark(drawing);
+    const { before, after, refusals } = drag(drawing, "b_mol", { x: 0, y: 120 });
     expect(refusals).toEqual([]);
     const moved = dropMark(after);
     expect(moved.x).toBeCloseTo(mark.x);
@@ -465,20 +457,7 @@ describe("F/G (drag): a molecule drag carries a stale-anchored mark by the copy 
     for (const id of [a.id, "b_mol"]) {
       expect(moleculeAtomChemistryChanges(moleculeById(normalize(before), id), moleculeById(after, id))).toEqual([]);
     }
-    expect(workflow.committedElectronMarkAssignments(after.pages[0]).anchorByMarkId.get(mark.id)?.objectId).toBe(a.id);
-  });
-
-  it("dragging B (beside the mark, not its owner) leaves the mark exactly where it was", () => {
-    const { drawing, a } = staleAtomAnchorFixture();
-    const mark = dropMark(drawing);
-    const { before, after, refusals } = drag(drawing, "b_mol", { x: 0, y: 120 });
-    expect(refusals).toEqual([]);
-    const kept = dropMark(after);
-    expect({ x: kept.x, y: kept.y }).toEqual({ x: mark.x, y: mark.y });
-    for (const id of [a.id, "b_mol"]) {
-      expect(moleculeAtomChemistryChanges(moleculeById(normalize(before), id), moleculeById(after, id))).toEqual([]);
-    }
-    expect(workflow.committedElectronMarkAssignments(after.pages[0]).anchorByMarkId.get(mark.id)?.objectId).toBe(a.id);
+    expect(workflow.committedElectronMarkAssignments(after.pages[0]).anchorByMarkId.get(mark.id)?.objectId).toBe("b_mol");
   });
 });
 
@@ -486,9 +465,7 @@ describe("F/G (drag): a molecule drag carries a stale-anchored mark by the copy 
 // H: documentWorkflow.ts:20314 — an editor save moves a neutral atom onto a loose +
 // ---------------------------------------------------------------------------------------------
 describe("H: structure-editor save that brings a neutral atom to a loose +", () => {
-  // Since 1.2.7 no atom takes a sign by distance, so the save cannot take the loose + and is not refused for it
-  // (EDITOR_SAVE_TAKES_MARK_REFUSAL answered a proximity capture); what stays is that no countercharge is hidden.
-  it("H: the save neither takes the loose + nor hides a countercharge", () => {
+  it("H: the save is refused with EDITOR_SAVE_TAKES_MARK_REFUSAL and no countercharge is hidden", () => {
     // Methylamine C–N, left to right; a loose (unowned) + below the bond's midpoint, out of range of both.
     const graph = testMoleculeFromSmiles("CN");
     const atoms: MoleculeAtom[] = graph.atoms.map((atom, index) => ({ ...atom, x: 100 + index * 30, y: 100 }));
@@ -498,16 +475,14 @@ describe("H: structure-editor save that brings a neutral atom to a loose +", () 
     let document = withMolecule(workflow.createPhase4Document("H"), molecule);
     const plusCenter = { x: 115, y: 130 };
     const nitrogenId = atoms.find(atom => atom.element === "N")!.id;
-    // Seed a + with the charge tool, then make it loose: a free point mark, recorded free (explicit point) as a
-    // drag off the atom records it.
+    // Seed a + with the charge tool, then make it loose: a free point mark, not explicit.
     document = normalize(workflow.applyChargeToolAtNativeAtom(document, { kind: "charge", charge: 1 },
       { kind: "atom", objectId: molecule.id, atomId: nitrogenId, distanceToPointer: 0 }));
     const seeded = document.pages[0].objects.find((object): object is ElectronMarkObject => object.type === "electron-mark")!;
-    // Freeing the + is a sign edit (`applyOwnedSignEdit`), as a drag off the atom commits it.
-    document = normalize(workflow.applyOwnedSignEdit(document, applyPatches(document, [
-      { op: "updateObject", objectId: seeded.id, changes: { anchor: { kind: "point", point: plusCenter }, atomAssociation: "explicit",
+    document = normalize(applyPatches(document, [
+      { op: "updateObject", objectId: seeded.id, changes: { anchor: { kind: "point", point: plusCenter }, atomAssociation: undefined,
         x: plusCenter.x - seeded.width / 2, y: plusCenter.y - seeded.height / 2 } }
-    ], { now: phase4Timestamp })));
+    ], { now: phase4Timestamp }));
     expect(workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(seeded.id)).toBeUndefined();
     expect(moleculeById(document, molecule.id).atoms.every(atom => atom.formalCharge === 0)).toBe(true);
     expect(workflow.moleculeHasElectronMarks(document.pages[0], moleculeById(document, molecule.id))).toBe(false);
@@ -522,8 +497,10 @@ describe("H: structure-editor save that brings a neutral atom to a loose +", () 
     }).join("\n");
     const applied = workflow.applyEditorSaveResultWithLabelWarnings(selected, {
       object: { ...opened, structureFormat: "molfile-v3000", structure: v3000 }, warnings: [] });
-    // The loose + is not this molecule's, and the save does not take it.
-    expect(applied.refusal).toBeUndefined();
+    // The loose + is not this molecule's: the save is refused with exactly that reason, not any
+    // older refusal, and the document is left as it was.
+    expect(applied.refusal).toBe(workflow.EDITOR_SAVE_TAKES_MARK_REFUSAL);
+    expect(applied.document).toBe(selected);
     // No countercharge: N stays neutral with no mark contribution, and the + stays loose.
     const after = normalize(applied.document);
     const keptN = moleculeById(after, molecule.id).atoms.find(atom => atom.element === "N")!;
@@ -541,11 +518,10 @@ describe("J: short part drag of an N carrying a legacy loose +", () => {
     const { document, nitrogen } = ammoniumElectronMarkDropFixture();
     const molecule = dropMolecule(document), mark = dropMark(document);
     const center = { x: nitrogen.x, y: nitrogen.y - 14 };
-    // An older file: a non-explicit point-anchored + by N, N storing formalCharge 1, markCharge 1, read as the app
-    // reads it (1.2.7): opening gives the + to N, the only atom in reach holding the charge.
-    const drawing = applySignOpeningDecisions(applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
+    // An older file: a non-explicit point-anchored + by N, N storing formalCharge 1, markCharge 1.
+    const drawing = applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
       anchor: { kind: "point", point: center }, atomAssociation: undefined,
-      x: center.x - mark.width / 2, y: center.y - mark.height / 2 } }, { now: phase4Timestamp })).document;
+      x: center.x - mark.width / 2, y: center.y - mark.height / 2 } }, { now: phase4Timestamp });
     expect(atomOf(drawing, molecule.id, nitrogen.id)).toMatchObject({ formalCharge: 1, markCharge: 1 });
     expect(workflow.committedElectronMarkAssignments(drawing.pages[0]).anchorByMarkId.get(mark.id)).toEqual({ objectId: molecule.id, atomId: nitrogen.id });
     const moved = workflow.moveNativeMoleculeParts(drawing, { objectId: molecule.id, kind: "atom", atomId: nitrogen.id }, { x: 3, y: 0 });
@@ -586,10 +562,9 @@ describe("K: legacy-anchored marks on a rotated molecule", () => {
     const probe = transformPointForObject(moleculeById(drawing, base.id), { x: pivot.x + 10, y: pivot.y });
     const dir = { x: (probe.x - pivot.x) / 10, y: (probe.y - pivot.y) / 10 };
     const plus = { x: pivot.x + dir.x * 0.9 * r, y: pivot.y + dir.y * 0.9 * r };
-    // As the app reads the older file (1.2.7): opening gives the object-anchored + to N, its only atom holding the charge.
-    drawing = applySignOpeningDecisions(applyPatch(drawing, { op: "updateObject", objectId: mark.id, changes: {
+    drawing = applyPatch(drawing, { op: "updateObject", objectId: mark.id, changes: {
       anchor: { kind: "object", objectId: base.id }, atomAssociation: undefined,
-      x: plus.x - mark.width / 2, y: plus.y - mark.height / 2 } }, { now: phase4Timestamp })).document;
+      x: plus.x - mark.width / 2, y: plus.y - mark.height / 2 } }, { now: phase4Timestamp });
     expect(workflow.committedElectronMarkAssignments(drawing.pages[0]).anchorByMarkId.get(mark.id)).toEqual({ objectId: base.id, atomId: "n" });
     // The move is 0.9 r along raw +x, in the molecule's own frame (the part-drag snap's frame).
     const moved = workflow.moveNativeMoleculeParts(drawing, { objectId: base.id, kind: "atom", atomId: "n" }, { x: 0.9 * r, y: 0 }, "molecule");
@@ -639,9 +614,7 @@ describe("K: legacy-anchored marks on a rotated molecule", () => {
     expect(center).toBeDefined();
     const legacy: ElectronMarkObject = { ...plus, id: "legacy_radical_ion", atomAssociation: undefined, charge: 1, radical: true,
       anchor: { kind: "object", objectId: molecule.id }, x: center.x - plus.width / 2, y: center.y - plus.height / 2 };
-    // Read as the app reads the older file (1.2.7): opening adopts the mark only for an N whose stored share covers it.
-    const drawing = applySignOpeningDecisions(
-      applyPatch(rotated, { op: "addObject", pageId: rotated.pages[0].id, object: legacy }, { now: phase4Timestamp })).document;
+    const drawing = applyPatch(rotated, { op: "addObject", pageId: rotated.pages[0].id, object: legacy }, { now: phase4Timestamp });
     return { drawing, molecule, nitrogen, legacy };
   }
 
@@ -679,9 +652,8 @@ describe("O: a style that shortens the bonds keeps a + clear of its atom's label
     // N's label. Both styles shorten the bonds to 22 px or less and scale the + offset with them.
     const fixture = electronMarkDropFixture();
     const { nitrogen } = fixture;
-    // Deleting the + is a sign edit (`applyOwnedSignEdit`): N is neutral again before the style test places its own +.
-    const plain = workflow.applyOwnedSignEdit(fixture.document, applyPatches(fixture.document,
-      [{ op: "removeObject", objectId: dropMark(fixture.document).id }], { now: phase4Timestamp }));
+    const plain = applyPatches(fixture.document, [{ op: "removeObject", objectId: dropMark(fixture.document).id }],
+      { now: phase4Timestamp });
     const big = workflow.resizeNativeMoleculeObject(plain, dropMolecule(plain).id, { x: 1.5, y: 1.5 });
     const bigN = dropMolecule(big).atoms.find(atom => atom.id === nitrogen.id)!;
     const charged = normalize(workflow.applyChargeToolAtNativeAtom(big, 1,
@@ -720,9 +692,8 @@ describe("O: a style that shortens the bonds keeps a + clear of its atom's label
     // it covers its rotated box, √2 × its stored size, not its stored width and height.
     const fixture = electronMarkDropFixture();
     const { nitrogen } = fixture;
-    // Deleting the + is a sign edit (`applyOwnedSignEdit`): N is neutral again before the style test places its own +.
-    const plain = workflow.applyOwnedSignEdit(fixture.document, applyPatches(fixture.document,
-      [{ op: "removeObject", objectId: dropMark(fixture.document).id }], { now: phase4Timestamp }));
+    const plain = applyPatches(fixture.document, [{ op: "removeObject", objectId: dropMark(fixture.document).id }],
+      { now: phase4Timestamp });
     const big = workflow.resizeNativeMoleculeObject(plain, dropMolecule(plain).id, { x: 1.5, y: 1.5 });
     const bigN = dropMolecule(big).atoms.find(atom => atom.id === nitrogen.id)!;
     const charged = normalize(workflow.applyChargeToolAtNativeAtom(big, 1,

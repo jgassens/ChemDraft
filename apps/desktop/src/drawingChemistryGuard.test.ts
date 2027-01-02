@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyPatch, applyPatches, type ChemDraftDocument, type MoleculeObject } from "@chemdraft/chem-core";
 import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
-import { applySignOpeningDecisions, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp } from "@chemdraft/document-workflow-core";
+import { nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp } from "@chemdraft/document-workflow-core";
 import {
   CHEMISTRY_EDIT, PRESERVE_CHEMISTRY, chemistryEditOf, policyChemistryRefusals, structureEditChemistry, type CommitChemistryPolicy
 } from "./commitChemistryGuard";
@@ -16,8 +16,7 @@ import { dropMark, dropMolecule, electronMarkDropFixture } from "./testSupport/e
 
 const B_ID = "b_mol";
 const B_AT = { x: 420, y: 350 };
-// A legacy loose "+" 10 px left of B's first atom: opening gives it to B (1.2.7; before, commit normalization
-// attributed it to B by distance, on every commit).
+// A legacy loose "+" 10 px left of B's first atom: commit normalization attributes it to B.
 const STEAL_CENTER = { x: B_AT.x - 10, y: B_AT.y };
 
 /** A neutral ethane at B_AT. */
@@ -36,25 +35,16 @@ const moleculeById = (document: ChemDraftDocument, id: string) =>
 
 /**
  * Molecule A (Boc-glycine) and molecule B charged by a legacy loose "+" as an older file stores it:
- * a point anchor, not anchored to B's atom, B's atom storing the +1 and A's N neutral. It is read as
- * the app reads it (1.2.7): opening gives the + to B's atom once, recorded explicit. Nothing is selected.
+ * a point anchor, not anchored to B's atom, unnormalized. Nothing is selected.
  */
 function legacyLooseMarkBesideB() {
   const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
-  const mark = dropMark(fixture.document), a = dropMolecule(fixture.document);
-  const saved = withNeutralB(applyPatches(fixture.document, [
-    { op: "updateObject", objectId: mark.id, changes: {
-      anchor: { kind: "point", point: STEAL_CENTER }, atomAssociation: undefined,
-      x: STEAL_CENTER.x - mark.width / 2, y: STEAL_CENTER.y - mark.height / 2 } },
-    { op: "updateObject", objectId: a.id, changes: { atoms: a.atoms.map(atom => atom.id === fixture.nitrogen.id
-      ? { ...atom, formalCharge: 0, markCharge: undefined } : atom) } }
-  ], { now: phase4Timestamp }));
-  const b = moleculeById(saved, B_ID);
-  const opened = applySignOpeningDecisions(applyPatch(saved, { op: "updateObject", objectId: B_ID, changes: {
-    atoms: b.atoms.map((atom, index) => index === 0 ? { ...atom, formalCharge: 1, markCharge: 1 } : atom) } },
-  { now: phase4Timestamp })).document;
-  const document = workflow.selectDocumentObjects(opened, opened.pages[0].id, []);
-  expect(dropMark(document)).toMatchObject({ atomAssociation: "explicit", anchor: { kind: "atom", objectId: B_ID } });
+  const mark = dropMark(fixture.document);
+  const withB = withNeutralB(applyPatch(fixture.document, { op: "updateObject", objectId: mark.id, changes: {
+    anchor: { kind: "point", point: STEAL_CENTER }, atomAssociation: undefined,
+    x: STEAL_CENTER.x - mark.width / 2, y: STEAL_CENTER.y - mark.height / 2
+  } }, { now: phase4Timestamp }));
+  const document = workflow.selectDocumentObjects(withB, withB.pages[0].id, []);
   expect(workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(mark.id)?.objectId).toBe(B_ID);
   expect(moleculeById(workflow.normalizeCommittedDocument(document), B_ID).atoms[0]).toMatchObject({ formalCharge: 1 });
   return { document, a: dropMolecule(document), nitrogen: fixture.nitrogen, hydroxylOxygen: fixture.hydroxylOxygen };
@@ -91,50 +81,45 @@ function placeWithAnAtomOn(before: ChemDraftDocument, target: { x: number; y: nu
   return next;
 }
 
-/**
- * B keeps its charge under normalization, the new structure's atom on its + notwithstanding. Before 1.2.7 B lost it
- * to the new structure (ownership by distance), the hole the guard closed; B's + is now B's by its record.
- */
-function expectBKeepsItsCharge(next: ChemDraftDocument) {
-  expect(moleculeById(workflow.normalizeCommittedDocument(next), B_ID).atoms[0]).toMatchObject({ formalCharge: 1, markCharge: 1 });
-  expect(workflow.committedElectronMarkAssignments(workflow.normalizeCommittedDocument(next).pages[0]).anchorByMarkId
-    .get(dropMark(next).id)?.objectId).toBe(B_ID);
-  for (const molecule of workflow.normalizeCommittedDocument(next).pages[0].objects) {
-    if (molecule.type === "molecule" && molecule.id !== B_ID) expect(molecule.atoms.every(atom => atom.formalCharge === 0), molecule.id).toBe(true);
-  }
+/** B lost its charge to the new structure under normalization alone: the hole the guard closes. */
+function expectNormalizationTakesBsCharge(next: ChemDraftDocument) {
+  expect(moleculeById(workflow.normalizeCommittedDocument(next), B_ID).atoms[0]).toMatchObject({ formalCharge: 0 });
 }
 
-// Since 1.2.7 a new structure cannot take B's + (it is B's by its record, not by distance), so these placements keep
-// every molecule's chemistry and commit; each still checks the scoped policy names no molecule.
+const refusedFor = (operation: string, moleculeId: string) =>
+  expect.stringMatching(new RegExp(`^Cannot ${operation} without changing the chemistry of molecule "${moleculeId}": `));
+
 describe("standalone bond, chain and template placement beside a legacy loose charge mark", () => {
-  it("a standalone template on B's legacy loose + does not take it", () => {
+  it("refuses a standalone template that would take B's legacy loose +, naming B", () => {
     const { document } = legacyLooseMarkBesideB();
     const next = placeWithAnAtomOn(document, STEAL_CENTER, (before, point) => {
       const { plan } = workflow.nativeTemplatePlacementResult(before, { point }, "cyclohexane");
       expect(plan?.kind).toBe("standalone");
       return workflow.applyNativeTemplatePlacementPlan(before, plan!);
     });
-    expectBKeepsItsCharge(next);
+    expectNormalizationTakesBsCharge(next);
+    // The old document-wide exemption let B silently lose its charge.
     expect(commitRefusals(document, next, CHEMISTRY_EDIT)).toEqual([]);
-    expect(commitRefusals(document, next, structureEditChemistry("place this template"))).toEqual([]);
+    expect(commitRefusals(document, next, structureEditChemistry("place this template")))
+      .toEqual([refusedFor("place this template", B_ID)]);
   });
 
-  it("a standalone bond on B's legacy loose + does not take it", () => {
+  it("refuses a standalone bond that would take B's legacy loose +, naming B", () => {
     const { document } = legacyLooseMarkBesideB();
     const next = placeWithAnAtomOn(document, STEAL_CENTER, (before, point) => {
       const result = workflow.nativeSingleBondToolAtPoint(before, point);
       expect(result.refusal).toBeUndefined();
       return result.document;
     });
-    expectBKeepsItsCharge(next);
-    expect(commitRefusals(document, next, structureEditChemistry("draw this bond"))).toEqual([]);
+    expectNormalizationTakesBsCharge(next);
+    expect(commitRefusals(document, next, structureEditChemistry("draw this bond"))).toEqual([refusedFor("draw this bond", B_ID)]);
   });
 
-  it("a standalone chain on B's legacy loose + does not take it", () => {
+  it("refuses a standalone chain that would take B's legacy loose +, naming B", () => {
     const { document } = legacyLooseMarkBesideB();
     const next = placeWithAnAtomOn(document, STEAL_CENTER, (before, point) => workflow.applyNativeChainTool(before, point));
-    expectBKeepsItsCharge(next);
-    expect(commitRefusals(document, next, structureEditChemistry("draw this chain"))).toEqual([]);
+    expectNormalizationTakesBsCharge(next);
+    expect(commitRefusals(document, next, structureEditChemistry("draw this chain"))).toEqual([refusedFor("draw this chain", B_ID)]);
   });
 
   it("commits a standalone template placed away from every mark", () => {

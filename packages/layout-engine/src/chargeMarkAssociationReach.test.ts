@@ -1,14 +1,12 @@
-// No charge-tool spot and no clearing spot lies farther from its owning atom than
-// `electronMarkAssociationRadiusPx` (25.3 px at the default 22 px bond) less
+// Commit normalization gives a charge mark to an atom only while its centre lies within
+// `electronMarkAssociationRadiusPx` of it (25.3 px at the default 22 px bond); farther out the mark floats
+// and the atom is left neutral, which silently changes the chemistry (AGENTS.md section 7). So no
+// charge-tool spot and no clearing spot lies farther from its owning atom than that radius less
 // `electronMarkAssociationSafetyMarginPx` (`electronMarkPlacementReachPx`), page edges and corners
 // included, where the wider search once reached three bond lengths out.
 //
-// Since 1.2.7 the tool records its sign `atomAssociation: "explicit"` on the atom, and the commit rule
-// (`committedElectronMarkAssignments`, read from document-workflow-core itself) counts such a sign at any
-// distance and reads no radius. The radius is still the one the opening rule gives a loose sign its
-// candidate atoms by (`signOpeningDecisions`), so a sign whose record is lost is still read as its atom's
-// only within it, and versions before 1.2.7 gave a sign its atom by that radius alone. Each test checks
-// the spot against the reach and that the tool's sign, as the tool records it, keeps its atom's charge.
+// The commit rule is read from document-workflow-core itself (`committedElectronMarkAssignments`, the
+// function the app's commit normalization calls), so a change to either side fails here.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -17,7 +15,6 @@ import { createEmptyDocument, type DocumentObject, type ElectronMarkObject, type
 import {
   committedElectronMarkAssignments, nativeChargeAssociationRadiusPx, nativeElectronMarkAtomKey
 } from "../../document-workflow-core/src/electronMarks";
-import { signOpeningDecisions } from "../../document-workflow-core/src/signOpeningRule";
 import {
   electronMarkAssociationRadiusPx, electronMarkAssociationSafetyMarginPx, electronMarkFrameOnPage, electronMarkInkRadius, electronMarkPlacementReachPx,
   electronMarksClearingNewNeighbors, nativeChargeMarkSizePx, nativeChargePlacementPointForAtom, transformPointForObject, type LayoutPoint
@@ -50,23 +47,13 @@ function cyclohexane(at: LayoutPoint, inward: number): MoleculeObject {
 
 /**
  * The charge mark the app's charge tool commits at `point` (`addChargeMarkAtPoint`): its frame kept on the
- * page by the one clamp the app stores through (`electronMarkFrameOnPage`), anchored to the atom and, since
- * 1.2.7, recorded explicit there.
+ * page by the one clamp the app stores through (`electronMarkFrameOnPage`), anchored to the atom.
  */
 function toolMark(point: LayoutPoint, charge: number, atomId: string, sheet: { width: number; height: number } = page): ElectronMarkObject {
   const { x, y } = electronMarkFrameOnPage(point, sheet.width, sheet.height);
   return { id: "charge", type: "electron-mark", markKind: "charge", charge, x, y,
     width: nativeChargeMarkSizePx, height: nativeChargeMarkSizePx, rotation: 0,
-    style: { source: "chemdraft-native-charge" }, anchor: { kind: "atom", objectId: "molecule", atomId }, atomAssociation: "explicit" };
-}
-
-/** The atoms the opening rule considers for a sign with no record standing at `centre` (a loose sign): those within the radius. */
-function openingCandidates(target: MoleculeObject, centre: LayoutPoint, sheet: { width: number; height: number } = page): string[] {
-  const loose: ElectronMarkObject = { id: "loose", type: "electron-mark", markKind: "charge", charge: 1, x: centre.x - 9, y: centre.y - 9,
-    width: 18, height: 18, rotation: 0, style: {}, anchor: { kind: "point", point: centre } };
-  const opened = { ...createEmptyDocument({ title: "reach" }).pages[0]!, width: sheet.width, height: sheet.height,
-    objects: [chargedByMark(target, target.atoms[0]!.id, 1), loose] };
-  return signOpeningDecisions(opened).signs[0]!.candidates.map(candidate => candidate.atomId);
+    style: { source: "chemdraft-native-charge" }, anchor: { kind: "atom", objectId: "molecule", atomId } };
 }
 
 const centreOf = (mark: ElectronMarkObject) => ({ x: mark.x + mark.width / 2, y: mark.y + mark.height / 2 });
@@ -100,22 +87,13 @@ describe("the association radius is the commit rule's", () => {
     expect(electronMarkAssociationRadiusPx()).toBeCloseTo(25.3, 9);
     expect(electronMarkAssociationSafetyMarginPx).toBe(0.5);
     expect(electronMarkPlacementReachPx(molecule([carbon("c", { x: 0, y: 0 })], []))).toBeCloseTo(24.8, 9);
-    // The opening rule reads it: at the radius a loose sign has its atom as a candidate; just beyond it, none.
-    // The commit rule reads no radius since 1.2.7: the tool's explicit sign counts on both sides of it, and a
-    // sign with no record counts on neither.
+    // At the radius the commit rule still gives a mark to its atom; just beyond it, the mark floats.
     for (const style of [{}, { bondLengthPx: 40 }, { bondLengthPx: 10 }] as MoleculeObject["style"][]) {
       const bare = molecule([carbon("c", { x: 300, y: 300 })], [], style);
       const radius = electronMarkAssociationRadiusPx(bare);
       const at = (offset: number) => committedCharge([bare, toolMark({ x: 300 + offset, y: 300 }, 1, "c")], "c");
-      const unrecorded = (offset: number) => {
-        const { atomAssociation: _recorded, ...mark } = toolMark({ x: 300 + offset, y: 300 }, 1, "c");
-        return committedCharge([bare, mark], "c");
-      };
-      expect(openingCandidates(bare, { x: 300 + radius - 1e-6, y: 300 }), JSON.stringify(style)).toEqual(["c"]);
-      expect(openingCandidates(bare, { x: 300 + radius + 1e-3, y: 300 }), JSON.stringify(style)).toEqual([]);
       expect(at(radius - 1e-6), JSON.stringify(style)).toBe(1);
-      expect(at(radius + 1e-3), JSON.stringify(style)).toBe(1);
-      expect(unrecorded(radius - 1e-6), JSON.stringify(style)).toBeUndefined();
+      expect(at(radius + 1e-3), JSON.stringify(style)).toBeUndefined();
     }
   });
 });
@@ -215,9 +193,10 @@ describe("a spot the app's page clamp carries out of reach is never returned", (
       const clamped = centreOf(toolMark(atom, sign.charge, "a0"));
       expect(clamped).toEqual({ x: 9, y: 300 });
       expect(distance(clamped, atom)).toBeGreaterThan(electronMarkAssociationRadiusPx(target));
-      // There the opening rule would not read a sign with no record as the carbon's (it is out of the radius;
-      // before 1.2.7 the commit rule left it floating or gave it to the neighbour).
-      expect(openingCandidates(target, clamped)).not.toContain("a0");
+      // There the commit rule leaves the carbon without the sign: floating, or on the neighbour.
+      const there = committed(target, atom, sign);
+      expect(there.a0).toEqual({ charge: 0, radicals: 0 });
+      if (there.a1) expect(there.a1).toEqual({ charge: sign.charge, radicals: sign.radical ? 1 : 0 });
       // So the tool refuses: no spot at all.
       expect(nativeChargePlacementPointForAtom(target, "a0", [target], page.width, page.height, undefined, sign)).toBeUndefined();
     });

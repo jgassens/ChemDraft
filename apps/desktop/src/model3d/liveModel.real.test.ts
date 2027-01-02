@@ -5,15 +5,13 @@ import { readModel3d, withModel3d, type Model3dRecordV1, type MoleculeObject } f
 import { transformPointForObject } from "@chemdraft/layout-engine";
 import { ensureRdkit, generate3DConformerProgressive, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installNodeRdkitModuleLoader } from "@chemdraft/rdkit-adapter/node";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AtomPullTrace } from "../atomPull/atomPullController";
 import { directHydrogenPlacer, drawSmiles, handedness, moduleTransport, strictStereoCheck } from "../atomPull/atomPullTestKit";
 import { openNativeDocument } from "../documentWorkflow";
 import type { Model3dEmbed } from "./firstShape";
 import { LIVE_OPEN_MS, LiveModel3d } from "./liveModel";
 import { recordingOwner, recordingSurface } from "./liveModelTestKit";
-import { zincComplexIssue } from "./zinc";
-import { ZincDrawing } from "./zincTestKit";
 
 const LIMIT = { timeout: 180_000 };
 let placeHydrogens: Awaited<ReturnType<typeof directHydrogenPlacer>>;
@@ -193,41 +191,6 @@ describe("the live model on the real engine", () => {
       expect(owner.records.map(entry => entry.label)).toEqual(["Show in 3D", "Pull atom in 3D"]);
       expect(readModel3d(withModel3d(molecule, after)).status).toBe("current");
       expect(checkStereo(Float64Array.from(after.coords3d.slice(0, molecule.atoms.length * 3)))).toBeUndefined();
-    } finally {
-      live.dispose();
-    }
-  });
-
-  // The engine refuses this complex's first shape (the second dashed bond, to BH3, takes a hydrogen RDKit places on N);
-  // RDKit's shape alone, without the hydrogens of the drawing, is not a model of zinc and is never recorded.
-  it("records nothing for a zinc complex with a second dashed bond that is not to zinc, and says why", LIMIT, async () => {
-    const d = new ZincDrawing();
-    const zinc = d.atom({ element: "Zn", x: 100, y: 100, formalCharge: 2 });
-    for (const [x, y] of [[70, 100], [100, 130], [100, 70]]) d.dative(d.atom({ element: "O", x: x!, y: y! }), zinc);
-    const donor = d.atom({ element: "N", x: 130, y: 100 });
-    d.dative(donor, zinc);
-    const first = d.atom({ element: "C", x: 156, y: 115 });
-    const second = d.atom({ element: "C", x: 182, y: 100 });
-    const other = d.atom({ element: "N", x: 208, y: 115 });
-    d.bond(donor, first);
-    d.bond(first, second);
-    d.bond(second, other);
-    d.dative(other, d.atom({ element: "BH3", x: 234, y: 100 }));
-    const molecule = d.molecule();
-    expect(zincComplexIssue(molecule)).toBeUndefined();
-    const owner = recordingOwner();
-    const live = new LiveModel3d({
-      molecule, owner: owner.owner, surface: recordingSurface().surface, embed,
-      scheduleFrame: callback => { const id = setTimeout(callback, 8); return () => clearTimeout(id); },
-      stereoCheck: async () => () => undefined,
-      pullOptions: { placeHydrogens, transport: moduleTransport(), engineStatus: async () => undefined }
-    });
-    try {
-      live.setShow("3d");
-      await vi.waitFor(() => expect(owner.statuses.some(status => status.startsWith("No 3D model: "))).toBe(true), { timeout: 60_000 });
-      expect(owner.statuses).toContain("No 3D model: N8 would have 1 hydrogen in 3D where the drawing has 2.");
-      expect(owner.records).toEqual([]);
-      expect(live.state().phase).toBe("2d");
     } finally {
       live.dispose();
     }

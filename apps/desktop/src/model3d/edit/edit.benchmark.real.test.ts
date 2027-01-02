@@ -141,7 +141,7 @@ describe.runIf(RUN)("3D editing try-out measurements", () => {
         const result = await closeRing({ molecule, shape: from, hydrogens: nearestHydrogens(from, 0, size - 1)!, fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[size - 1]!.id, tools });
         const time = performance.now() - started;
         rows.push([size, start, ms(time), result.status === "closed" ? result.tried : "–", result.status === "closed" ? result.sound : "–",
-          result.status === "closed" ? result.energy.toFixed(1) : result.reason ?? "joined",
+          result.status === "closed" ? result.energy.toFixed(1) : result.reason,
           size === 6 && result.status === "closed" ? ringConformation(result.shape.drawn, [0, 1, 2, 3, 4, 5]) : ""]);
       }
     }

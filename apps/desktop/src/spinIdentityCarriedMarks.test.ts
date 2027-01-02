@@ -5,7 +5,7 @@
 // refuses the Spin; a missing mark or a real owner change still does.
 import { applyPatch, applyPatches, type ChemDraftDocument, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
 import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
-import { applySignOpeningDecisions, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp } from "@chemdraft/document-workflow-core";
+import { nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp } from "@chemdraft/document-workflow-core";
 import { perceiveStereoCentersFromMolfile } from "@chemdraft/ocl-adapter";
 import { ensureRdkit, resetRdkitForTesting } from "@chemdraft/rdkit-adapter";
 import { installRealRdkitModuleLoader } from "@chemdraft/rdkit-adapter/testing";
@@ -88,9 +88,7 @@ function drawing(where: "same page" | "second page"): ChemDraftDocument {
       { op: "addObject", pageId, object: legacy }
     ], { now: phase4Timestamp })
     : { ...document, pages: [...document.pages, { ...document.pages[0], id: "page-2", objects: [T, legacy] }] };
-  // Read as the app reads the older file (1.2.7): opening gives the bond-anchored −1 to T's O, the bond end that stores
-  // it, recorded explicit (it was kept bond-anchored before, its owner found again on every commit).
-  return normalizeCommittedDocument(applySignOpeningDecisions(combined).document);
+  return normalizeCommittedDocument(combined, { preserveElectronMarks: true });
 }
 
 const placements = ["same page", "second page"] as const;
@@ -99,8 +97,7 @@ describe("Spin 3D requires the rewritten anchor only for the marks it carries", 
   it.each(placements)("an older proven bond-anchored mark on an untouched turned molecule (%s) does not refuse the Spin", (where) => {
     const opened = drawing(where);
     const legacy = objectById<ElectronMarkObject>(opened, "legacy");
-    expect(legacy).toMatchObject({ anchor: { kind: "atom", objectId: "T", atomId: moleculeById(opened, "T").atoms[1]!.id },
-      atomAssociation: "explicit" });
+    expect(legacy.anchor.kind).toBe("bond");
     const result = spin(opened, "boc_glycine");
     expect("refused" in result ? result : { flatten: result.flatten }).toEqual({ flatten: "committed" });
     const { after, stereoReference } = result as Extract<SpinResult, { after: ChemDraftDocument }>;
@@ -110,15 +107,14 @@ describe("Spin 3D requires the rewritten anchor only for the marks it carries", 
       Math.hypot(spun.atoms[index].x - atom.x, spun.atoms[index].y - atom.y)))).toBeGreaterThan(1);
     expect(moleculeById(after, "T")).toEqual(moleculeById(opened, "T"));
     expect(objectById(after, "legacy")).toEqual(legacy);
+    expect(objectById<ElectronMarkObject>(after, "legacy").anchor.kind).toBe("bond");
     expect(spun.atoms[7]).toMatchObject({ element: "N", formalCharge: 1 });
 
-    // A missing mark, or one given to another atom, still changes its atom association. (Moved out of every atom's
-    // radius it changed its owner before 1.2.7; its explicit record now keeps its owner at any distance.)
+    // A missing mark, or one moved out of every atom's radius, still changes its atom association.
     const removed = applyPatch(after, { op: "removeObject", objectId: "legacy" }, { now: phase4Timestamp });
     expect(() => assertSpin3dDocumentIdentity(opened, removed, stereoReference))
       .toThrow("the atom association of the charge mark legacy would change");
-    const moved = applyPatch(after, { op: "updateObject", objectId: "legacy", changes: {
-      anchor: { kind: "atom", objectId: "T", atomId: moleculeById(after, "T").atoms[0]!.id } } }, { now: phase4Timestamp });
+    const moved = applyPatch(after, { op: "updateObject", objectId: "legacy", changes: { x: 694, y: 94 } }, { now: phase4Timestamp });
     expect(() => assertSpin3dDocumentIdentity(opened, moved, stereoReference))
       .toThrow("the atom association of the charge mark legacy would change");
   });

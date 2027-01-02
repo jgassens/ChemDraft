@@ -50,25 +50,7 @@ export * from "./sourceBondSemantics";
 export * from "./drawingDefaults";
 export * from "./nativeStylePresets";
 export * from "./electronMarks";
-export {
-  SIGN_OPENING_FAR_FRACTION,
-  SIGN_OPENING_SCHEME_PLUS_RADII,
-  signOpeningDecisions,
-  signOpeningLabelCoveredCharge,
-  type SignOpeningAnchorState,
-  type SignOpeningAtomAction,
-  type SignOpeningAtomActionRecord,
-  type SignOpeningAtomDecision,
-  type SignOpeningAtomRef,
-  type SignOpeningContribution,
-  type SignOpeningMaybeFreeTest,
-  type SignOpeningPageDecisions,
-  type SignOpeningPile,
-  type SignOpeningSignDecision,
-  type SignOpeningSignReason
-} from "./signOpeningRule";
-export * from "./signOpeningApply";
-export * from "./ownedSignEdit";
+export * from "./electronMarkResolution";
 export { nativeChargePlacementPointForAtom, nativeChargeMarkSizePx, nativeAtomHitRadiusPx } from "@chemdraft/layout-engine";
 export * from "./tables";
 

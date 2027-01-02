@@ -14,7 +14,7 @@ import { createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule 
 import { createEngine3dModuleTransport } from "../engine3dWasm/engine3dModuleHost";
 import { createEngine3dNodeWorkerFactory } from "../engine3dWasm/engine3dNodeWorker";
 import { serializeEngine3dMolfile, type Engine3dTransport } from "../engine3dSidecar";
-import { model3dStereoReference } from "../model3d/zincStereo";
+import { Spin3dStereoReference } from "../interaction/spin3dStereo";
 import { placeHydrogensOnShape } from "../chemistry3d/hydrogens";
 import type { AtomPullHydrogenPlacer } from "./atomPullController";
 
@@ -59,9 +59,9 @@ export async function spin3dShape(molecule: MoleculeObject, seed = 42): Promise<
   return Float64Array.from(coords);
 }
 
-/** 3D Workshop's stereo check for a drawing: Spin 3D's, with its strict option. */
+/** Spin 3D's stereo check for a drawing, with its strict option. */
 export async function strictStereoCheck(molecule: MoleculeObject): Promise<(drawn: Float64Array) => string | undefined> {
-  const reference = model3dStereoReference(await ensureRdkit(), molecule);
+  const reference = new Spin3dStereoReference(await ensureRdkit(), molecule);
   return drawn => reference.checkGeometry(drawn, true);
 }
 

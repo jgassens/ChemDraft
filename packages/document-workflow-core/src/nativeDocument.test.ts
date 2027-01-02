@@ -104,12 +104,6 @@ describe("a stated count on a typed Ac, Pr or Ts", () => {
   });
 
   describe("a lone Ac at +1 without the acylium marker", () => {
-    /** 1.2.7: these hand-built files save a share on Ac with no sign for it, so opening draws one and reports it too. */
-    const drawnAcSign = {
-      code: "document.sign_opening", message: "Ac1: a sign was drawn for its saved charge +1, which had none.",
-      sourceObjectId: "m", atomIds: ["ac"]
-    };
-
     it("opens as actinium(+1), unchanged, and names the atom in the open report", () => {
       const subject = molecule("m", [
         { id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1, labelLiteral: true }
@@ -156,7 +150,7 @@ describe("a stated count on a typed Ac, Pr or Ts", () => {
         code: "document.typed_ac_read_as_actinium",
         message: "ChemDraft document: atom ac (no bond) is read as the element actinium with isotope 227 and the atom's own charge +1 (total charge +2), as the file stores it; the atom keeps its isotope and charge.",
         sourceObjectId: "m", atomIds: ["ac"]
-      }, drawnAcSign]);
+      }]);
       expect(warnings).not.toContainEqual(expect.objectContaining({ message: expect.stringContaining("Ac+") }));
     });
 
@@ -168,7 +162,7 @@ describe("a stated count on a typed Ac, Pr or Ts", () => {
         code: "document.typed_ac_read_as_actinium",
         message: "ChemDraft document: atom ac (Ac, atom's own charge +1, total charge +2, no bond) is read as actinium with the atom's own charge +1, as the file stores it; if it is the acylium ion, remove the charge mark and type Ac+ on it again, then add the charge mark back if you want it.",
         sourceObjectId: "m", atomIds: ["ac"]
-      }, drawnAcSign]);
+      }]);
     });
 
     it.each([
@@ -177,9 +171,8 @@ describe("a stated count on a typed Ac, Pr or Ts", () => {
       ["untyped", [{ id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1 }], []],
       ["uncharged", [{ id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 0, labelLiteral: true }], []],
       ["charge marked", [{ id: "ac", element: "Ac", x: 0, y: 0, formalCharge: 1, markCharge: 1, labelLiteral: true }], []]
-    ])("reports nothing for the %s atom", (name, atoms, bonds) => {
-      // Nothing about Ac; the charge marked one's saved share has no sign in this file, which opening draws and reports.
-      expect(open(documentWith(molecule("m", atoms, bonds)))).toEqual(name === "charge marked" ? [drawnAcSign] : []);
+    ])("reports nothing for the %s atom", (_name, atoms, bonds) => {
+      expect(open(documentWith(molecule("m", atoms, bonds)))).toEqual([]);
     });
 
     it("reports the older typed Ac interpretation for each candidate of a visible-layer conflict", () => {

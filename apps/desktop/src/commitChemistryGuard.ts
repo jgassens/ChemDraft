@@ -1,7 +1,6 @@
 import type { ChemDraftDocument, DocumentPage, ElectronMarkObject, MoleculeAtom, MoleculeBond, MoleculeObject } from "@chemdraft/chem-core";
 import { chemicalMolecule, isDativeBond } from "@chemdraft/chem-core";
 import { committedElectronMarkAssignments, electronMarkAtomContribution, isTilted, keepsStereoSides, liveStereoPerceptionMolfile, moleculeBeforeTilt,
-  ownedSignEditRefusals,
   nativeElementFromAtomLabel, nativeLabelBondSide, nativeLabelReadingDependsOnBondSide, stereoPerceptionMolfile, withoutFlatDrawing,
   type TiltedPictureMark } from "@chemdraft/document-workflow-core";
 import { moleculeGroupChanges } from "./commitChemistryGroups";
@@ -454,12 +453,13 @@ export interface CommitChemistryCheck {
   /** The normalized document about to be committed: placement and normalization are done. */
   after: ChemDraftDocument;
   /**
-   * Commit normalization. Not used to judge: the operation is judged against `before` itself, the document as
-   * installed before this commit (for the first edit of an opened file, the file as opened, its signs already decided
-   * by `applySignOpeningDecisions`), never a re-normalized or tidied copy of it, so whatever the commit changes is the
-   * commit's own and is checked. Kept for callers that still pass it.
+   * Commit normalization (idempotent). The operation is judged against what a commit of the
+   * UNCHANGED document would hold, `normalize(before)`, not against `before` itself: a file opened
+   * with its stored marks preserved can differ from that, and the first commit of any kind settles
+   * the difference. That settling is not the operation's doing, so it is never blamed on it, while a
+   * change the operation causes is caught even where the stored value happened to match it.
    */
-  normalize?: (document: ChemDraftDocument) => ChemDraftDocument;
+  normalize: (document: ChemDraftDocument) => ChemDraftDocument;
   /** Resolves which atoms a mark's chemistry goes to; see `independentlyMovedMarkAtomKeys`. */
   markAtoms: MarkAtomResolver;
   operation?: string;
@@ -516,8 +516,7 @@ export interface CommitChemistryCheck {
  */
 export function commitChemistryRefusals(check: CommitChemistryCheck): string[] {
   if (check.before === check.after) return [];
-  // The document as installed before this commit (`CommitChemistryCheck.normalize`), never a re-normalized copy.
-  const baseline = check.before;
+  const baseline = check.normalize(check.before);
   let changes = [
     ...preexistingMoleculeChemistryChanges(baseline, check.after,
       { stereoEngine: check.stereoEngine, mirrorIsTheOperation: check.mirrorIsTheOperation, mirrorMoleculeIds: check.mirrorMoleculeIds,
@@ -768,47 +767,6 @@ export function policyChemistryRefusals(
     structureEdit: policy.structureEdit, editedMoleculeIds: policy.editedMoleculeIds,
     independentlyMovedMarkIds: policy.independentlyMovedMarkIds, mirrorIsTheOperation: policy.mirrorIsTheOperation,
     mirrorMoleculeIds: policy.mirrorMoleculeIds, tilt: policy.tilt });
-}
-
-/**
- * The molecules whose signs and chemistry a commit under `policy` declares it may change (1.2.7 sign rule): an exempt
- * chemistry edit or plugin write declares every molecule, a text edit none; a preserving policy declares the molecules it
- * names (`editedMoleculeIds`), the ones it structurally edited (`structureEdit`) and the ones owning a mark it moved itself
- * (`independentlyMovedMarkIds`), never every sign edit.
- */
-function declaredMolecules(
-  policy: CommitChemistryPolicy, before: ChemDraftDocument, after: ChemDraftDocument
-): (pageId: string, moleculeId: string) => boolean {
-  if (policy.kind !== "preserve") return () => policy.reason !== "text edit";
-  const keys = policy.structureEdit ? structurallyEditedMoleculeKeys(before, after) : new Set<string>();
-  for (const key of namedMoleculeKeys(before, policy.editedMoleculeIds)) keys.add(key);
-  if (policy.independentlyMovedMarkIds?.size) {
-    for (const page of [...before.pages, ...after.pages]) {
-      const owners = committedElectronMarkAssignments(page).anchorByMarkId;
-      for (const id of policy.independentlyMovedMarkIds) {
-        const owner = owners.get(id);
-        if (owner) keys.add(moleculeKey(page.id, owner.objectId));
-      }
-    }
-  }
-  return (pageId, moleculeId) => keys.has(moleculeKey(pageId, moleculeId));
-}
-
-/**
- * The fail-closed sign check every commit passes, whatever its policy (1.2.7 sign rule, `ownedSignEditRefusals`), judged
- * against `before`, the document the operation started from: an atom that survives the commit changes which signs it owns only
- * in a molecule the operation declares (`declaredMolecules`) and with exactly the chemistry `applyOwnedSignEdit` gives it, and
- * changes its charge, unpaired electrons or share flags without a sign edit only under a declared chemistry edit. A text
- * edit declares none; a preserving policy declares only what it names, so a move, paste or Duplicate that loses a flag or
- * deletes a sign is refused with the atom named, never committed.
- */
-export function signOwnershipRefusals(
-  policy: CommitChemistryPolicy, before: ChemDraftDocument, after: ChemDraftDocument, operation = "complete this edit"
-): string[] {
-  const rebuiltMoleculeIds = policy.kind === "preserve" ? policy.rebuiltMoleculeIds : undefined;
-  const op = (policy.kind === "preserve" ? policy.operation : undefined) ?? operation;
-  return ownedSignEditRefusals(before, after, { declared: declaredMolecules(policy, before, after), ...(rebuiltMoleculeIds ? { rebuiltMoleculeIds } : {}) })
-    .map(message => `Cannot ${op}: ${message}.`);
 }
 
 /**

@@ -6,7 +6,6 @@ import { expectedPageTranslation, pageContentObjects, pageFitObjectVisualBounds 
 import { nativePrompt } from "./nativePrompt";
 import { PAGE_ENLARGEMENT_MESSAGE } from "./dialogs/dialogProtocol";
 import { translateDocumentPage } from "./documentWorkflow";
-import { attachSignOpeningNotices, signOpeningNoticesOf } from "./assistant/signOpeningNotices";
 
 export type PageEnlargementDecision = "enlarge" | "keep" | "unanswered";
 
@@ -144,9 +143,7 @@ export const planRequestPageFit: RequestPageSpaceProvider["plan"] = (before, pro
       pageId, requiredBounds: requiredBounds.get(pageId)!, width, height, shiftX, shiftY,
       movedObjectIds: shiftX || shiftY ? proposed.pages.find(page => page.id === pageId)!.objects.map(object => object.id).sort() : []
     })),
-    // The fitted drawing is a new document: the lines the opening rule reported for the verified write (a loose sign that
-    // belongs to no atom) travel with it, so they still reach the user when the write enlarges the page.
-    apply: () => attachSignOpeningNotices(applyPageFitDecision(plan, true), signOpeningNoticesOf(proposed)),
+    apply: () => applyPageFitDecision(plan, true),
     project: baseline => projectPageFit(baseline, plan)
   };
 };

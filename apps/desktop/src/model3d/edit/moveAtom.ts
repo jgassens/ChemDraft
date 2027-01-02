@@ -9,9 +9,6 @@ import { openAtomPull } from "../../atomPull/atomPullController";
 import { openingEngine } from "./editInput";
 import { budget, checkTime, drawingCheck, engineShape, failure, split, stereoChange, whole, type Budget, type EditShape, type EditTools } from "./editEngine";
 import { at, bondsAway, norm, soundShape, sub, turnableBonds, turnSearch, type Vec3 } from "./geometry";
-import { noCenterRows } from "./ledger";
-import { movePiece, piecesOf } from "./pieces";
-import { zincChange } from "./zincEdit";
 
 /** How far the far half of the molecule may move for a shape to count as leaving the rest where it was. */
 export const REST_LIMIT_ANGSTROM = 0.5;
@@ -59,21 +56,13 @@ export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
     checkTime(time);
     if (index < 0) return back("the atom is not in this molecule");
     const engine = openingEngine(molecule, shape, false);
-    const { check: strict, centers } = await drawingCheck(tools, molecule, time, shape);
-    if (piecesOf(molecule).length > 1) {
-      const moved = movePiece(molecule, shape, atomId, release);
-      const distance = norm(sub(at(moved.shape.drawn, index), release));
-      const candidate = { name: "turned" as const, ms: 0, distance, restMoved: 0, resting: true, shape: moved.shape };
-      return { status: "moved", winner: "turned", resting: true, shape: moved.shape, startDistance, candidates: [candidate] };
-    }
+    const { check: strict } = await drawingCheck(tools, molecule, time, shape);
     if (engine.standIns.includes(index) || molecule.atoms[index]!.labelLiteral) return back("a typed label can't be moved in 3D yet");
     const { graph } = engine;
-    const noCenters = noCenterRows(molecule, graph, centers);
     const n = molecule.atoms.length;
     const rest = farHalf(bondsAway(graph, index).slice(0, n));
     const judged = (settled: Float64Array): Omit<MoveCandidate, "name" | "ms"> => {
-      const refusal = strict(settled.slice(0, 3 * n)) ?? soundShape(graph, settled) ?? zincChange(graph, settled, full, n, graph) ??
-        stereoChange(engine, full, settled, noCenters);
+      const refusal = strict(settled.slice(0, 3 * n)) ?? soundShape(graph, settled) ?? stereoChange(engine, full, settled);
       if (refusal) return { refusal };
       const restMoved = Math.max(...rest.map(i => norm(sub(at(settled, i), at(full, i)))));
       return { distance: norm(sub(at(settled, index), release)), restMoved, shape: split(settled, n, shape.hydrogenParents) };
@@ -102,7 +91,7 @@ export async function moveAtom(input: MoveAtomInput): Promise<MoveAtomResult> {
       half.end();
     }
     candidates.push(await run("pulled", time, async () => ({
-      shape: await pulled(input, index, release, time, strict), resting: true
+      shape: await pulled(input, index, time, strict), resting: true
     })));
     if (input.signal?.aborted) return back("the edit was canceled", candidates);
     const winner = chooseMove(candidates, startDistance, input.restLimit);
@@ -129,13 +118,9 @@ export function chooseMove(candidates: readonly MoveCandidate[], startDistance: 
   return [...(still.length ? still : nearer)].sort((a, b) => a.distance! - b.distance!)[0];
 }
 
-/**
- * Today's pull of the atom `index` to `release`, in steps that each wait for the engine's answer; the session is closed
- * on every path. The shape it ends on, in the order of `shape`'s atoms. `held`: the last shape with the atom still held,
- * not let go: the start of a donor dropped on a zinc, which the settle of a release would take back from it.
- */
-export async function pulled({ molecule, shape, tools }: Pick<MoveAtomInput, "molecule" | "shape" | "tools">, index: number, release: Vec3,
-  time: Budget, checkStereo: (drawn: Float64Array) => string | undefined, held = false): Promise<Float64Array> {
+/** Today's pull, in steps that each wait for the engine's answer; the session is closed on every path. */
+async function pulled({ molecule, shape, release, tools }: MoveAtomInput, index: number, time: Budget,
+  checkStereo: (drawn: Float64Array) => string | undefined): Promise<Float64Array> {
   const left = time.left();
   const opening = await openAtomPull({
     ...tools.pull, molecule, coords: shape.drawn, checkStereo, signal: time.signal,
@@ -158,8 +143,8 @@ export async function pulled({ molecule, shape, tools }: Pick<MoveAtomInput, "mo
       session.aim([from[0] + (release[0] - from[0]) * t, from[1] + (release[1] - from[1]) * t, from[2] + (release[2] - from[2]) * t]);
       await session.whenQuiet();
     }
-    if (!held) session.release();
-    const state = held ? session.state : await session.whenIdle();
+    session.release();
+    const state = await session.whenIdle();
     if (state.phase === "closed") throw new Error(state.closedReason ?? "the 3D engine stopped");
     if (state.putBack) throw new Error(state.putBack);
     checkTime(time);

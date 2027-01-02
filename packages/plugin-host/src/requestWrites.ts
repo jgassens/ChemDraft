@@ -125,10 +125,6 @@ export interface RequestHistory {
    * Hosts which commit the authored geometry directly can omit this hook. */
   normalize?(document: ChemDraftDocument): ChemDraftDocument;
   checkFinal?(before: ChemDraftDocument, draft: ChemDraftDocument, final: ChemDraftDocument, scope: ReadonlySet<string>): void;
-  /** The draft as the write decides it (the signs it brings in decided once), the document `verify` verifies. The host checks
-   * the verified graph against this, never against the raw draft a legitimate decision has already changed; without it, against
-   * the draft as the patch made it. */
-  decide?(before: ChemDraftDocument, draft: ChemDraftDocument): ChemDraftDocument;
   /** Whether `final`'s stored record is `original`'s carried along by a move or turn of the whole molecule, as the
    * canvas carries it (the desktop's tilted-molecule drawing). Without it every stored record must stay as it was. */
   carriedStoredChemistry?(original: MoleculeObject, final: MoleculeObject): boolean;
@@ -277,8 +273,6 @@ interface WriteOptions {
   expected?: readonly PluginExpectedStructure[];
   /** See RequestHistory.carriedStoredChemistry. */
   carriedStoredChemistry?(original: MoleculeObject, final: MoleculeObject): boolean;
-  /** See RequestHistory.decide. */
-  decide?: RequestHistory["decide"];
 }
 
 /** Pure preflight shared by figure planners and the live write. Keep the preparation
@@ -406,7 +400,7 @@ export async function preflightRequestPatch(before: ChemDraftDocument, proposal:
   try {
     verified = await verify(before, planned.draft, planned.granted, planned.expected, signal);
     inspectedFinal = new Map(entries(verified).map(entry => [entry.objectId, entry]));
-    for (const { object } of entries(options.decide?.(before, planned.draft) ?? planned.draft)) {
+    for (const { object } of entries(planned.draft)) {
       if (object.type !== "molecule") continue;
       const final = inspectedFinal.get(object.id)?.object;
       if (final?.type !== "molecule") throw new RequestWriteError("chemistry",
@@ -442,8 +436,7 @@ export async function commitRequestPatch(binding: BoundRequestWrite, proposal: N
   const { prepare, planned, verified, inspectedFinal } = await preflightRequestPatch(before, proposal, binding.selection,
     (...args) => binding.history.verify(...args), binding.signal,
     { ...options, ...(binding.selectionPins ? { selectionPins: binding.selectionPins } : {}),
-      ...(binding.history.carriedStoredChemistry ? { carriedStoredChemistry: binding.history.carriedStoredChemistry } : {}),
-      ...(binding.history.decide ? { decide: binding.history.decide } : {}) }).catch(error => {
+      ...(binding.history.carriedStoredChemistry ? { carriedStoredChemistry: binding.history.carriedStoredChemistry } : {}) }).catch(error => {
       read(); // Cancellation and lost authorization take priority over verification failures.
       throw error;
     });

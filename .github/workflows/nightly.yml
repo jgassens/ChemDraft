@@ -8,7 +8,7 @@ name: Nightly
 #   linux,
 #   macos-web,    macos-web makes the Apple silicon web build, which macos-build packages
 #   macos-build
-#   linux-smoke   starts both Linux packages
+#   linux-smoke   starts both Linux packages and installs the .deb beside the stable .deb
 #   sign-updates  the nightly-signing environment: signs the Windows and Linux packages for the in-app updater
 #   macos-sign    the nightly-signing environment: signs and notarizes both Mac apps, makes their DMGs and
 #                 signs those for Sparkle
@@ -276,6 +276,18 @@ jobs:
           program: chemdraft-nightly
           logs: ${{ github.workspace }}/smoke-logs/deb
           diagnostics: 'true'
+      # Installs the newest stable .deb, then this Nightly .deb beside it, then removes Nightly; stable's files,
+      # status and file type defaults must not change.
+      - name: Install and remove the .deb beside stable
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          DEB: ${{ needs.linux.outputs.deb }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p smoke-logs "$RUNNER_TEMP/stable-deb"
+          node tools/nightly/deb-coexist.mjs "$PWD/nightly-assets/$DEB" "$RUNNER_TEMP/stable-deb" 2>&1 | tee smoke-logs/deb-coexist.log
       - name: Preserve smoke diagnostics
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -1196,10 +1196,7 @@ describe("cut", () => {
       const result = editAt("cut", angle);
       const cut = clipboardAt("cut", angle).payload;
       expect(result.action).toBe(`Cut ${workflow.serializeSelectionClipboardPayload(cut)}`);
-      // Cut and Copy build separate payloads, so only their wall-clock timestamps may differ.
-      const times = (payload: typeof cut) => ({ ...payload,
-        nativeSource: payload.nativeSource ? { ...payload.nativeSource, createdAt: "", updatedAt: "" } : undefined });
-      expect(times(cut)).toStrictEqual(times(clipboardAt("copy-whole", angle).payload));
+      expect(cut).toStrictEqual(clipboardAt("copy-whole", angle).payload);
       expect(cut.objects.map(object => object.id)).toStrictEqual(["A", "m", "lp"]);
     });
 

@@ -136,8 +136,7 @@ describe("the commit check against commit normalization", () => {
   // A legacy loose "+" 10 px left of B's first atom: commit normalization attributes it to B.
   const stealCenter = { x: B_AT.x - 10, y: B_AT.y };
 
-  /** As an older file stores it: the + is a loose point (not anchored to B's atom), unnormalized. Under the 1.2.7 sign
-   * rule it belongs to no atom, however near B it stands. */
+  /** As an older file stores it: the + is a loose point (not anchored to B's atom), unnormalized. */
   function legacyLooseMarkBesideB() {
     const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
     const mark = dropMark(fixture.document);
@@ -145,41 +144,41 @@ describe("the commit check against commit normalization", () => {
       anchor: { kind: "point", point: stealCenter }, atomAssociation: undefined,
       x: stealCenter.x - mark.width / 2, y: stealCenter.y - mark.height / 2
     } }, { now: phase4Timestamp }));
-    expect(workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(mark.id)).toBeUndefined();
+    expect(workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(mark.id)?.objectId).toBe(B_ID);
     return { document, mark: dropMark(document), a: dropMolecule(document), hydroxylOxygen: fixture.hydroxylOxygen };
   }
 
   /** `independentlyMovedMarkIds`: the marks the operation declares it moved by itself (none when absent). */
   function check(before: ChemDraftDocument, next: ChemDraftDocument, operation?: string,
     independentlyMovedMarkIds?: ReadonlySet<string>): string[] {
-    // As the commit funnel normalizes: from the document the edit started from (`prepareDocumentCommit`).
-    return commitChemistryRefusals({ before, next, after: workflow.normalizeCommittedDocument(next, { before }),
+    return commitChemistryRefusals({ before, next, after: workflow.normalizeCommittedDocument(next),
       normalize: workflow.normalizeCommittedDocument, markAtoms, operation, independentlyMovedMarkIds });
   }
 
-  // Was: "refuses a copy placed where normalization hands B's loose + to it" — no commit hands a loose + to anyone now.
-  it("a copy placed onto B's loose + changes no molecule's chemistry, and the + belongs to no atom", () => {
-    const { document, a, mark, hydroxylOxygen } = legacyLooseMarkBesideB();
+  it("refuses a copy placed where normalization hands B's loose + to it, naming B", () => {
+    const { document, a, hydroxylOxygen } = legacyLooseMarkBesideB();
     const selected = workflow.selectDocumentObjects(document, document.pages[0].id, [a.id]);
     const payload = workflow.createSelectionClipboardPayload(selected)!;
+    // Pasted at the source position, then placed so the copy's hydroxyl O sits on the +.
     const pasted = workflow.pasteSelectionClipboardPayload(selected, payload, { x: payload.bounds.centerX, y: payload.bounds.centerY });
     const insertedIds = pasted.pages[0].objects.filter(object => !selected.pages[0].objects.some(old => old.id === object.id)).map(object => object.id);
     const placed = workflow.translateInsertedDocumentObjects(pasted, insertedIds, stealCenter.x - hydroxylOxygen.x, stealCenter.y - hydroxylOxygen.y);
-    const committed = workflow.normalizeCommittedDocument(placed, { before: selected });
-    expect(moleculeById(committed, B_ID).atoms[0]).toEqual(moleculeById(selected, B_ID).atoms[0]);
-    expect(workflow.committedElectronMarkAssignments(committed.pages[0]).anchorByMarkId.get(mark.id)).toBeUndefined();
-    expect(check(selected, placed, "paste")).toEqual([]);
+    // Without the guard, B would lose its charge.
+    expect(moleculeById(workflow.normalizeCommittedDocument(selected), B_ID).atoms[0]).toMatchObject({ formalCharge: 1 });
+    expect(moleculeById(workflow.normalizeCommittedDocument(placed), B_ID).atoms[0]).toMatchObject({ formalCharge: 0 });
+
+    const refusals = check(selected, placed, "paste");
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]).toMatch(new RegExp(`^Cannot paste without changing the chemistry of molecule "${B_ID}": its atom ` +
+      `"[^"]+" would have charge 0 and 0 radical marks instead of 1 and 0\\.$`));
   });
 
-  // Was: "does not blame an operation for what normalization alone settles" — normalization settles nothing silently now:
-  // the loose + is recorded unresolved and every atom keeps its charge, so there is nothing to blame.
-  it("records an opened file's loose + unresolved on the first commit and changes no atom", () => {
-    const { document, mark } = legacyLooseMarkBesideB();
+  it("does not blame an operation for what normalization alone settles in an opened file", () => {
+    // The fixture's stored charge on A's nitrogen no longer has its mark nearby: any commit settles it.
+    const { document } = legacyLooseMarkBesideB();
     const withText = applyPatch(document, { op: "addObject", pageId: document.pages[0].id,
       object: createNativeTextObject(document, { x: 600, y: 500 }, "Caption") }, { now: phase4Timestamp });
-    const committed = workflow.normalizeCommittedDocument(withText, { before: document });
-    expect(preexistingMoleculeChemistryChanges(document, committed)).toEqual([]);
-    expect(committed.pages[0].objects.find(object => object.id === mark.id)).toMatchObject({ atomAssociation: "unresolved" });
+    expect(preexistingMoleculeChemistryChanges(document, workflow.normalizeCommittedDocument(withText))).not.toEqual([]);
     expect(check(document, withText)).toEqual([]);
   });
 
@@ -187,11 +186,9 @@ describe("the commit check against commit normalization", () => {
     const { document, nitrogen } = electronMarkDropFixture();
     const mark = dropMark(document);
     const pageId = document.pages[0].id;
-    // The drop off N as the drop commits it: a sign edit (`applyOwnedSignEdit`), which takes N's + away (1.2.7: commit
-    // normalization no longer does).
-    const moved = (before: ChemDraftDocument) => workflow.applyOwnedSignEdit(before, applyPatch(before, { op: "updateObject", objectId: mark.id, changes: {
+    const moved = (before: ChemDraftDocument) => applyPatch(before, { op: "updateObject", objectId: mark.id, changes: {
       x: mark.x + 200, y: mark.y + 200, anchor: { kind: "point", point: { x: mark.x + 200, y: mark.y + 200 } }, atomAssociation: "explicit"
-    } }, { now: phase4Timestamp }));
+    } }, { now: phase4Timestamp });
     const selected = workflow.selectDocumentObjects(document, pageId, [mark.id]);
     const unselected = workflow.selectDocumentObjects(document, pageId, []);
     expect(moleculeById(workflow.normalizeCommittedDocument(moved(selected)), dropMolecule(document).id)
@@ -269,13 +266,12 @@ describe("the commit check against commit normalization", () => {
     const molecule = dropMolecule(document), mark = dropMark(document);
     const selected = workflow.selectDocumentObjects(document, document.pages[0].id, [molecule.id, mark.id]);
     const methyl = molecule.atoms[0];
-    // The drop is a sign edit (`applyOwnedSignEdit`), as the drop commits it.
-    const dropped = workflow.applyOwnedSignEdit(selected, applyPatches(selected, [
+    const dropped = applyPatches(selected, [
       { op: "updateObject", objectId: molecule.id, changes: { x: molecule.x - 40, width: molecule.width + 40,
         atoms: molecule.atoms.map(atom => atom.id === methyl.id ? { ...atom, x: atom.x - 40 } : atom) } },
       { op: "updateObject", objectId: mark.id, changes: {
         x: mark.x + 200, y: mark.y + 200, anchor: { kind: "point", point: { x: mark.x + 200, y: mark.y + 200 } }, atomAssociation: "explicit" } }
-    ], { now: phase4Timestamp }));
+    ], { now: phase4Timestamp });
     expect(dropMolecule(dropped).atoms.find(atom => atom.id === nitrogen.id)).toMatchObject({ x: nitrogen.x, y: nitrogen.y });
     expect(moleculeById(workflow.normalizeCommittedDocument(dropped), molecule.id)
       .atoms.find(atom => atom.id === nitrogen.id)).toMatchObject({ formalCharge: 0 });
@@ -300,13 +296,12 @@ describe("the commit check against commit normalization", () => {
     const molecule = dropMolecule(document), mark = dropMark(document);
     const selected = workflow.selectDocumentObjects(document, document.pages[0].id, [mark.id]);
     const turn = turnAbout({ x: nitrogen.x, y: nitrogen.y }, Math.PI / 2);
-    // The drag off N is a sign edit (`applyOwnedSignEdit`), as the drop commits it.
-    const dragged = workflow.applyOwnedSignEdit(selected, applyPatches(selected, [
+    const dragged = applyPatches(selected, [
       { op: "updateObject", objectId: molecule.id, changes: {
         atoms: molecule.atoms.map(atom => atom.id === nitrogen.id ? atom : { ...atom, ...turn(atom) }) } },
       { op: "updateObject", objectId: mark.id, changes: {
         x: mark.x + 200, y: mark.y + 200, anchor: { kind: "point", point: { x: mark.x + 200, y: mark.y + 200 } }, atomAssociation: "explicit" } }
-    ], { now: phase4Timestamp }));
+    ], { now: phase4Timestamp });
     expect(dropMolecule(dragged).atoms.find(atom => atom.id === nitrogen.id)).toMatchObject({ x: nitrogen.x, y: nitrogen.y });
     expect(dropMolecule(dragged).atoms.filter(atom => atom.id !== nitrogen.id)
       .every(atom => { const before = molecule.atoms.find(old => old.id === atom.id)!; return Math.hypot(atom.x - before.x, atom.y - before.y) > 1; }),
@@ -353,9 +348,11 @@ describe("the commit check against commit normalization", () => {
       `^Cannot flip without changing the chemistry of molecule "${molecule.id}": its atom "${nitrogen.id}" would have charge 2 `))]);
   });
 
-  // Was: a move leaving A's + behind, or putting A on B's loose +, changed charges by distance and was refused. The + is
-  // owned by N at any distance and a loose + belongs to no atom, so neither move changes any molecule's chemistry.
-  it("a move changes no molecule's chemistry, whether it leaves a sign behind or lands on a loose one", () => {
+  it("refuses a move that changes any molecule's chemistry, moved or not", () => {
+    // owner ruling 2026-11-21: charge always follows. Moves preserve: the move paths carry every
+    // mark with its atom (`followElectronMarksWithMovedAtoms`), so a move that would leave A's +
+    // behind is refused even when A is selected (1.2.2 exempted the selected molecules a selection
+    // transform moved). A + left beside B must not land on B either.
     const { document, nitrogen } = electronMarkDropFixture();
     const a = dropMolecule(document);
     const pageId = document.pages[0].id;
@@ -365,30 +362,31 @@ describe("the commit check against commit normalization", () => {
     } }, { now: phase4Timestamp });
     const selectedA = workflow.selectDocumentObjects(withB, pageId, [a.id]);
     const away = shiftA(selectedA, 0, 200);
-    expect(moleculeById(workflow.normalizeCommittedDocument(away, { before: selectedA }), a.id).atoms.find(atom => atom.id === nitrogen.id))
-      .toMatchObject({ formalCharge: 1 });
-    expect(check(selectedA, away, "move")).toEqual([]);
+    expect(moleculeById(workflow.normalizeCommittedDocument(away), a.id).atoms.find(atom => atom.id === nitrogen.id))
+      .toMatchObject({ formalCharge: 0 });
+    expect(check(selectedA, away, "move")).toHaveLength(1);
+    const unselected = workflow.selectDocumentObjects(withB, pageId, []);
+    expect(check(unselected, shiftA(unselected, 0, 200), "move")).toHaveLength(1);
+    // The move path's own result carries the + with N, and passes.
     const followed = workflow.followElectronMarksWithMovedAtoms(selectedA, away).document;
+    expect(moleculeById(workflow.normalizeCommittedDocument(followed), a.id).atoms.find(atom => atom.id === nitrogen.id))
+      .toMatchObject({ formalCharge: 1 });
     expect(check(selectedA, followed, "move")).toEqual([]);
-    // A + made loose beside B (as an older file keeps it) belongs to no atom: moving A onto it changes nothing.
+    // B, not moved, is never exempt: put the + beside B's first atom and move A away.
     const mark = dropMark(withB);
-    const besideB = workflow.normalizeCommittedDocument(applyPatch(selectedA, { op: "updateObject", objectId: mark.id, changes: {
+    const besideB = applyPatch(selectedA, { op: "updateObject", objectId: mark.id, changes: {
       anchor: { kind: "point", point: { x: B_AT.x - 10, y: B_AT.y } }, atomAssociation: undefined,
-      x: B_AT.x - 10 - mark.width / 2, y: B_AT.y - mark.height / 2 } }, { now: phase4Timestamp }), { before: selectedA });
-    expect(moleculeById(besideB, B_ID).atoms[0]).toMatchObject({ formalCharge: 0 });
+      x: B_AT.x - 10 - mark.width / 2, y: B_AT.y - mark.height / 2 } }, { now: phase4Timestamp });
+    // Stored as a legacy loose point (as an opened file keeps it), so normalization attributes it by distance.
+    expect(moleculeById(workflow.normalizeCommittedDocument(besideB), B_ID).atoms[0]).toMatchObject({ formalCharge: 1 });
+    // A moved so that its hydroxyl oxygen sits on the +: the + would leave B for A.
     const { hydroxylOxygen } = electronMarkDropFixture();
     const onMark = shiftA(besideB, B_AT.x - 10 - hydroxylOxygen.x, B_AT.y - hydroxylOxygen.y);
-    const committed = workflow.normalizeCommittedDocument(onMark, { before: besideB });
-    expect(moleculeById(committed, B_ID).atoms[0]).toMatchObject({ formalCharge: 0 });
-    const charges = (document: ChemDraftDocument) => moleculeById(document, a.id).atoms
-      .map(atom => [atom.id, atom.formalCharge, atom.markCharge ?? 0, atom.markRadicals ?? 0]);
-    expect(charges(committed)).toEqual(charges(besideB));
-    // N keeps its +1 exactly as it was: commit normalization never changes chemistry or share flags (1.2.7 redesign; it
-    // flagged the share uncovered before), so a sign left undecided by a path that skipped opening changes nothing.
-    const keptN = moleculeById(committed, a.id).atoms.find(atom => atom.id === nitrogen.id)!;
-    expect(keptN).toMatchObject({ formalCharge: 1, markCharge: 1 });
-    expect(keptN.markShareUncovered).toBeUndefined();
-    expect(check(besideB, onMark, "move")).toEqual([]);
+    expect(moleculeById(workflow.normalizeCommittedDocument(onMark), B_ID).atoms[0]).toMatchObject({ formalCharge: 0 });
+    // Both are refused: B would lose its +, and A, moved, would take it.
+    expect(check(besideB, onMark, "move")).toEqual(expect.arrayContaining([expect.stringMatching(
+      new RegExp(`^Cannot move without changing the chemistry of molecule "${B_ID}": `))]));
+    expect(check(besideB, onMark, "move")).toHaveLength(2);
   });
 });
 

@@ -6,7 +6,7 @@ import { createEmptyDocument, readSerializedDocument, serializeDocument } from "
 import { applyPatch } from "./patches";
 import { conformerGraphSignature, doubleBondStereoState, legacyConformerGraphSignature } from "./conformerSignature";
 import {
-  MODEL3D_KEY, MODEL3D_MAX_ATOMS, attachModel3d, buildModel3dRecord, defaultModel3dSettings, model3dDrawingCenter, model3dDrawingTurn, model3dGraphSignature,
+  MODEL3D_KEY, MODEL3D_MAX_ATOMS, attachModel3d, buildModel3dRecord, model3dDrawingCenter, model3dDrawingTurn, model3dGraphSignature,
   parseModel3dRecord, readModel3d, removeModel3d, renameModel3dAtoms, withModel3d, withoutModel3d,
   type Model3dAtom, type Model3dBond, type Model3dRecordV1
 } from "./model3d";
@@ -177,55 +177,6 @@ describe("3D model record", () => {
   });
 });
 
-describe("the charge halo setting", () => {
-  const settingsOf = (record: Model3dRecordV1) => ({ ...record.settings });
-  const without = (record: Model3dRecordV1): Model3dRecordV1 => {
-    const { chargeHalo: _dropped, ...rest } = record.settings;
-    return { ...record, settings: rest };
-  };
-
-  it("is missing from a model built as today's version builds one, which reads as before", () => {
-    const built = methanolModel();
-    expect(Object.hasOwn(built.settings, "chargeHalo")).toBe(false);
-    expect(settingsOf(built)).toEqual(defaultModel3dSettings);
-    // Exactly the record that the version before stored: the same keys, no more.
-    expect(Object.keys(built.settings).sort()).toEqual(["atomLabels", "background", "depthFade", "hydrogens", "look", "perspective", "style"]);
-    const molecule = withModel3d(methanol, built);
-    expect(readModel3d(molecule)).toEqual({ status: "current", model: built });
-    expect(status(withModel3d(methanol, without(built)))).toBe("current");
-  });
-
-  it("keeps on and off as they are stored, through save and open", () => {
-    for (const chargeHalo of ["on", "off"] as const) {
-      const record = buildModel3dRecord({ molecule: methanol, atoms: methanolAtoms, bonds: methanolBonds, coords3d: methanolCoords,
-        view, settings: { chargeHalo }, updatedAt: "2026-12-25T00:00:00.000Z" });
-      expect(record.settings.chargeHalo).toBe(chargeHalo);
-      const saved = serializeDocument(attachModel3d(documentWith(methanol), "mol", record));
-      const opened = readSerializedDocument(saved).document.pages[0]!.objects[0] as MoleculeObject;
-      expect(readModel3d(opened)).toEqual({ status: "current", model: record });
-      expect(parseModel3dRecord(record)).toMatchObject({ ok: true });
-    }
-  });
-
-  it("refuses any other value, and a record that builds with one", () => {
-    const good = methanolModel();
-    for (const chargeHalo of ["auto", "ON", "", true, 1, null, {}]) {
-      const raw = { ...good, settings: { ...good.settings, chargeHalo } };
-      const parsed = parseModel3dRecord(raw);
-      expect(parsed.ok, String(chargeHalo)).toBe(false);
-      expect(!parsed.ok && parsed.reason).toMatch(/charge halo/);
-    }
-    expect(() => buildModel3dRecord({ molecule: methanol, atoms: methanolAtoms, bonds: methanolBonds, coords3d: methanolCoords,
-      view, settings: { chargeHalo: "some" as never } })).toThrow(/charge halo/);
-  });
-
-  it("is skipped, not refused, by a reader that does not know it (checkSettings keeps the entry and checks only its own)", () => {
-    // Today's reader accepts a record with an entry it does not name; this reader is that one with one more check.
-    const later = { ...methanolModel(), settings: { ...methanolModel().settings, chargeHalo: "off", tint: "blue" } };
-    expect(parseModel3dRecord(later).ok).toBe(true);
-  });
-});
-
 describe("damaged records are unreadable, never trusted, never thrown", () => {
   const good = methanolModel();
   const variants: [string, unknown][] = [
@@ -266,9 +217,6 @@ describe("damaged records are unreadable, never trusted, never thrown", () => {
     ["depth fade above 1", { ...good, settings: { ...good.settings, depthFade: 1.5 } }],
     ["perspective NaN", { ...good, settings: { ...good.settings, perspective: Number.NaN } }],
     ["background", { ...good, settings: { ...good.settings, background: "white" } }],
-    ["charge halo", { ...good, settings: { ...good.settings, chargeHalo: "auto" } }],
-    ["charge halo as a flag", { ...good, settings: { ...good.settings, chargeHalo: true } }],
-    ["charge halo null", { ...good, settings: { ...good.settings, chargeHalo: null } }],
     ["zero rotation", { ...good, view: { ...good.view, rotation: { w: 0, x: 0, y: 0, z: 0 } } }],
     ["rotation missing w", { ...good, view: { ...good.view, rotation: { x: 0, y: 0, z: 1 } } }],
     ["negative scale", { ...good, view: { ...good.view, unitsPerAngstrom: -2 } }],

@@ -3,16 +3,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { STORED_MODEL_HIT_SCREEN_PX } from "@chemdraft/document-workflow-core";
-import { applyPatch, applyPatches, nativeDrawingStyleFromObjectStyle, parseDocument, serializeDocument, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
+import { applyPatch, applyPatches, nativeDrawingStyleFromObjectStyle, type MoleculeBond, type MoleculeObject } from "@chemdraft/chem-core";
 import { atomLabelAtPoint, distanceToSegment, nativeAtomLabelPressBoxes, transformPointForObject } from "@chemdraft/layout-engine";
 import { plannedBondStrokes } from "@chemdraft/layout-engine/testing";
 import { nativeMoleculeCanvasHoverTarget } from "./interaction/hitTest";
 import {
   applyNativeChainTool,
   applySingleBondToolAtPoint,
-  copyAsMolfile,
   createPhase4Document,
-  exportPhase4Cdxml,
   getSelectedMolecule,
   insertSmilesMolecule,
   nativeChainOverlapRefusal,
@@ -635,93 +633,11 @@ describe("joining two molecules that hold hydrogen bonds, dashed single bonds an
       expect(held.texts.map(([first]) => first!.structureFormat)).toEqual(["molfile-v2000", "molfile-v2000", "molfile-v2000"]);
       const dashed = { bondStyle: "dashed" } as const;
       // The V2000 refusal names an arrow "dative bond" and an old dashed one "dative (dashed) bond"; all else is alike.
-      // Iron, not zinc: a dative bond to zinc is left out of the stored text on purpose (`withoutZincDativeBonds`), so nothing is refused beside it.
-      const arrow = either(pair(["N", "Fe"], { order: "single", display: { ...dashed, dativeArrow: true } }));
-      const old = either(pair(["N", "Fe"], { order: "single", display: dashed }));
+      const arrow = either(pair(["N", "Zn"], { order: "single", display: { ...dashed, dativeArrow: true } }));
+      const old = either(pair(["N", "Zn"], { order: "single", display: dashed }));
       expect(arrow.texts).toEqual(old.texts);
       expect(arrow.refusals.map(text => text?.replace("1 dative bond", "1 dative (dashed) bond"))).toEqual(old.refusals);
       expect(arrow.refusals[0]).toContain("1 dative bond written as plain single");
-    });
-
-    describe("beside zinc, an arrow and an old dashed bond to it", () => {
-      const dashed = { bondStyle: "dashed" } as const;
-      const variants = [["an arrow", { ...dashed, dativeArrow: true }], ["an old dashed bond", dashed]] as const;
-      // A methane-like chain C-N→Zn-C, its N→Zn bond as given.
-      const nitrogenToZinc = (display: NonNullable<MoleculeBond["display"]>) => built(
-        [["a", "C", 0, 0], ["b", "N", 0, -22], ["c", "Zn", 30, -22], ["d", "C", 30, -44]], [
-          { id: "ab", fromAtomId: "a", toAtomId: "b", order: "single" }, { id: "cd", fromAtomId: "c", toAtomId: "d", order: "single" },
-          { id: "x", fromAtomId: "b", toAtomId: "c", order: "single", display }]);
-      /** The bond between the nitrogen and the zinc of `molecule`, by what it joins, with how it is drawn. */
-      const bondOf = (molecule: MoleculeObject) => {
-        const element = (id: string) => molecule.atoms.find(atom => atom.id === id)!.element;
-        const found = molecule.bonds.filter(bond => [element(bond.fromAtomId), element(bond.toAtomId)].sort().join() === "N,Zn");
-        expect(found).toHaveLength(1);
-        const bond = found[0]!;
-        return { ends: [element(bond.fromAtomId), element(bond.toAtomId)], order: bond.order, display: bond.display };
-      };
-      const documentOf = (objects: MoleculeObject[]) => {
-        const empty = createPhase4Document("zinc"), pageId = empty.pages[0]!.id;
-        return applyPatches(empty, objects.map(object => ({ op: "addObject" as const, pageId, object })));
-      };
-      /** The V2000 or V3000 text's atoms' elements and its bonds as [type, from element, to element], read here. */
-      const v2000 = (text: string) => {
-        const lines = text.split(/\r?\n/), [atoms, bonds] = [Number(lines[3]!.slice(0, 3)), Number(lines[3]!.slice(3, 6))];
-        const elements = lines.slice(4, 4 + atoms).map(line => line.slice(31, 34).trim());
-        return lines.slice(4 + atoms, 4 + atoms + bonds).map(line => {
-          const [from, to, type] = [Number(line.slice(0, 3)), Number(line.slice(3, 6)), Number(line.slice(6, 9))];
-          return { type, ends: [elements[from - 1]!, elements[to - 1]!] };
-        });
-      };
-      const v3000 = (text: string) => {
-        const rows = text.split(/\r?\n/).map(line => line.trim().split(/\s+/));
-        const elements = rows.filter(row => row[0] === "M" && row[1] === "V30" && /^\d+$/.test(row[2]!) && /^[A-Z][a-z]?$/.test(row[3] ?? "")).map(row => row[3]!);
-        const bonds = rows.filter(row => row[0] === "M" && row[1] === "V30" && /^\d+$/.test(row[2]!) && /^\d+$/.test(row[3] ?? "") && /^\d+$/.test(row[4] ?? "") && /^\d+$/.test(row[5] ?? ""));
-        return bonds.map(row => ({ type: Number(row[3]), ends: [elements[Number(row[4]) - 1]!, elements[Number(row[5]) - 1]!] }));
-      };
-      const toZinc = (ends: readonly string[]) => ends.includes("N") && ends.includes("Zn");
-
-      it.each(variants)("%s: nothing is refused, the double bond is open, the bond stays as drawn and the stored V2000 text has no line for it", (_, display) => {
-        const molecule = nitrogenToZinc(display);
-        const drawn = bondOf(molecule);
-        expect(drawn).toEqual({ ends: ["N", "Zn"], order: "single", display });
-        const { molecules, refusals } = drags(molecule, 0, { bondOrder: "double", bondStereo: "either" });
-        expect(refusals).toEqual([undefined, undefined, undefined]);
-        for (const objects of molecules) {
-          const joined = objects.find(object => object.atoms.some(atom => atom.element === "Zn"))!;
-          // The new double bond is open: drawn as of unknown geometry.
-          expect(joined.bonds.filter(bond => bond.order === "double").map(bond => bond.stereo)).toEqual(["either"]);
-          expect(bondOf(joined)).toEqual(drawn);
-          expect(joined.structureFormat).toBe("molfile-v2000");
-          const stored = v2000(joined.structure!);
-          expect(stored.filter(bond => toZinc(bond.ends)), "a line for the bond to zinc").toEqual([]);
-          // Every other bond of the drawing is there.
-          expect(stored).toHaveLength(joined.bonds.length - 1);
-        }
-      });
-
-      it("an arrow: no way out takes the stored text for the drawing, and V2000 says what it wrote plain", () => {
-        const molecule = nitrogenToZinc({ ...dashed, dativeArrow: true });
-        const { molecules } = drags(molecule, 0, { bondOrder: "double", bondStereo: "either" });
-        for (const objects of molecules) {
-          const document = documentOf(objects);
-          const joined = objects.find(object => object.atoms.some(atom => atom.element === "Zn"))!;
-          // MOL V3000: the bond is there as type 9, from the nitrogen to the zinc.
-          const warnings3000: string[] = [];
-          const bonds3000 = v3000(copyAsMolfile(document, "v3000", warnings3000)!);
-          expect(bonds3000.filter(bond => toZinc(bond.ends))).toEqual([{ type: 9, ends: ["N", "Zn"] }]);
-          // CDXML: written as a dative bond.
-          expect(exportPhase4Cdxml(document).contents).toContain('Order="dative"');
-          // Saved and read again: the same bonds.
-          const reread = parseDocument(JSON.parse(serializeDocument(document))).pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
-          expect(reread.map(object => object.bonds)).toEqual(objects.map(object => object.bonds));
-          expect(bondOf(reread.find(object => object.id === joined.id)!)).toEqual(bondOf(joined));
-          // MOL V2000 has no dative bond: written as a plain single one, and said so.
-          const warnings2000: string[] = [];
-          const bonds2000 = v2000(copyAsMolfile(document, "v2000", warnings2000)!);
-          expect(bonds2000.filter(bond => toZinc(bond.ends))).toEqual([{ type: 1, ends: expect.arrayContaining(["N", "Zn"]) }]);
-          expect(warnings2000.some(warning => warning.includes("1 dative bond written as plain single")), warnings2000.join("; ")).toBe(true);
-        }
-      });
     });
   });
 });

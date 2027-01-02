@@ -14,7 +14,7 @@ import {
 import { atomLabelGlyphBoxes, elementFragments } from "@chemdraft/layout-engine/testing";
 import { MainWindow } from "./MainWindow";
 import {
-  applyChargeToolAtNativeAtom, applyChargeToolAtPoint, applyOwnedSignEdit, canAutoConvertNativeTextObjectToAtom, createNativeArtGraphicObject, createNativeSingleBondMolecule, createPhase4Document,
+  applyChargeToolAtNativeAtom, applyChargeToolAtPoint, canAutoConvertNativeTextObjectToAtom, createNativeArtGraphicObject, createNativeSingleBondMolecule, createPhase4Document,
   findNativeMoleculeDeleteHit, insertNativeArtGraphicObject, insertNativeSingleBondMolecule, nativeAtomHitRadiusPx,
   nativeOrbitalAnchorPoint, reconcileNativeChargeMarks, selectDocumentObjects
 } from "./documentWorkflow";
@@ -595,14 +595,9 @@ describe.each(["macos", "windows"] as const)("a Text-tool box typed NH3+ and fin
     const ethane = current.pages[0].objects.find((object): object is MoleculeObject => object.type === "molecule")!;
     const [carbon, neighbor] = ethane.atoms;
     current = applyChargeToolAtNativeAtom(current, 1, { objectId: ethane.id, kind: "atom", atomId: carbon!.id, distanceToPointer: 0 });
-    // A -1 put half a bond out on the side away from the bond, then stored on this carbon explicitly, as a drop onto the
-    // atom records it (since 1.2.7 a sign with no record owns nothing by distance). The drop is a sign edit
-    // (`applyOwnedSignEdit`): since 1.2.7 commit normalization no longer counts the carbon's signs again.
+    // A -1 dropped half a bond out on the side away from the bond: this carbon is the nearest atom.
     const away = { x: carbon!.x + (carbon!.x - neighbor!.x) / 2, y: carbon!.y + (carbon!.y - neighbor!.y) / 2 };
-    const loose = applyChargeToolAtPoint(current, -1, away);
-    const minus = loose.pages[0].objects.find(object => object.type === "electron-mark" && object.charge === -1)!;
-    current = applyOwnedSignEdit(loose, applyPatches(loose, [{ op: "updateObject", objectId: minus.id,
-      changes: { anchor: { kind: "atom", objectId: ethane.id, atomId: carbon!.id }, atomAssociation: "explicit" } }]));
+    current = reconcileNativeChargeMarks(applyChargeToolAtPoint(current, -1, away));
     await mount(selectDocumentObjects(current, current.pages[0].id, []));
     const before = moleculeById(ethane.id);
     expect(before.atoms[0]).toMatchObject({ element: "C", formalCharge: 0 });

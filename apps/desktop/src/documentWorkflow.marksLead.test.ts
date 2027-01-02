@@ -5,7 +5,7 @@
 // owner. At a tie its owner is stored, so the tie can never hand it to the neighbor later.
 import { describe, expect, it } from "vitest";
 import { deserializeDocument, serializeDocument, type ChemDraftDocument, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
-import { applySignOpeningDecisions, committedElectronMarkAssignments, nativeElectronMarkAtomKey } from "@chemdraft/document-workflow-core";
+import { committedElectronMarkAssignments, nativeElectronMarkAtomKey } from "@chemdraft/document-workflow-core";
 import { atomLabelInkBoxes, electronMarkInkRadius, electronMarkOwnLeadMarginPx, planMoleculeAtomLabels, transformPointForObject } from "@chemdraft/layout-engine";
 import { signLabelGlyphInkGap } from "../../../packages/layout-engine/src/chargeSignLabelGlyphInk.fixture";
 import { structureEditChemistry } from "./commitChemistryGuard";
@@ -203,14 +203,13 @@ describe("a moved mark keeps the largest lead", () => {
     return { fixture, owner, result };
   }
 
-  it("benzene Bond tool moves the sign off the tie to lead its own atom at all six positions, keeping its stored owner", () => {
+  it("benzene Bond tool moves the sign off the tie to lead its own atom at all six positions, with no stored owner", () => {
     for (let index = 0; index < 6; index++) {
       const { fixture, owner, result } = bondToolLead(index);
       const moved = markById(result, fixture.mark.id);
       expect(moved.anchor).toEqual({ kind: "atom", ...owner });
-      // Since 1.2.7 the charge tool stores every owner (`explicit`), and the clearing keeps that record.
-      expect(fixture.mark.atomAssociation).toBe("explicit");
-      expect(moved.atomAssociation).toBe("explicit");
+      // A clear lead needs no stored owner.
+      expect(moved.atomAssociation).toBeUndefined();
     }
   });
 
@@ -218,7 +217,7 @@ describe("a moved mark keeps the largest lead", () => {
     const { fixture, owner, result } = bondToolLead(3);
     const moved = markById(result, fixture.mark.id);
     expect(moved.anchor).toEqual({ kind: "atom", ...owner });
-    expect(moved.atomAssociation).toBe("explicit");
+    expect(moved.atomAssociation).toBeUndefined();
     // The neighbor nearest the sign gets a label.
     const c = center(moved);
     const molecule = moleculesOf(result)[0]!;
@@ -237,15 +236,13 @@ describe("a moved mark keeps the largest lead", () => {
     }
   });
 
-  // Since 1.2.7 every tool mark stores its owner, and a mark with no record owns nothing until it is opened, so the
-  // "one without" is that mark as opening records it: the same explicit record (checked), dragged the same way.
   it("a mark with a stored owner is dragged by hand as one without", () => {
-    const { fixture, result: pinned } = bondToolLead(0);
+    const { fixture, result: unpinned } = bondToolLead(0);
+    // The clearing stores no owner here (the sign clearly leads): store one, as it does at a tie.
+    expect(markById(unpinned, fixture.mark.id).atomAssociation).toBeUndefined();
+    const pinned = { ...unpinned, pages: [{ ...unpinned.pages[0], objects: unpinned.pages[0].objects.map(object =>
+      object.id === fixture.mark.id ? { ...object, atomAssociation: "explicit" } : object) }] } as ChemDraftDocument;
     expect(markById(pinned, fixture.mark.id).atomAssociation).toBe("explicit");
-    const bare = { ...pinned, pages: [{ ...pinned.pages[0], objects: pinned.pages[0].objects.map(object =>
-      object.id === fixture.mark.id ? { ...object, atomAssociation: undefined } : object) }] } as ChemDraftDocument;
-    const unpinned = applySignOpeningDecisions(bare).document;
-    expect(markById(unpinned, fixture.mark.id)).toEqual(markById(pinned, fixture.mark.id));
     const molecule = moleculesOf(pinned)[0]!;
     const far = { x: 80, y: 80 };
     const onOther = atomPoint(molecule, molecule.atoms[3]!.id);
@@ -259,9 +256,6 @@ describe("a moved mark keeps the largest lead", () => {
       expect({ ...ma, atomAssociation: undefined }).toEqual({ ...mb, atomAssociation: undefined });
       expect(committedElectronMarkAssignments(a!.document.pages[0]).anchorByMarkId.get(fixture.mark.id))
         .toEqual(committedElectronMarkAssignments(b!.document.pages[0]).anchorByMarkId.get(fixture.mark.id));
-      // The stored owner does not pin it: dropped far away it belongs to no atom, dropped on atom 3 to that atom.
-      expect(committedElectronMarkAssignments(a!.document.pages[0]).anchorByMarkId.get(fixture.mark.id), JSON.stringify(drop))
-        .toEqual(drop === far ? undefined : { objectId: molecule.id, atomId: molecule.atoms[3]!.id });
     }
   });
 });

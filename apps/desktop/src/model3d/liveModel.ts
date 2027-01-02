@@ -44,13 +44,11 @@ import {
   blendPoses, drawingScale, flatPose, layoutLiveRecord, liveFrameRecord, liveTopology, placeOf, recordCoords,
   type LivePlace, type LivePose, type LiveShape, type LiveTopology
 } from "./liveFrame";
-import type { AtomLabelEditorFont } from "../atomLabelEditorWidth";
 import { pageVectorInMoleculeFrame, shownTurn, smootherstep, turnOnScreen, type LivePoint } from "./liveGeometry";
 import type { LiveModel3dEditMarks, LiveModel3dPicture, LiveModel3dSurface } from "./livePaint";
 import { PressedHydrogens, liveAtomAt } from "./livePick";
 import { MODEL3D_ENGINE, buildModel3dRecordFromSession, model3dSessionSeed } from "./record";
 import { model3dDrawingView, storedModel3dView } from "./view";
-import { hasZinc } from "./zinc";
 
 /** At least this long, so that a small molecule does not snap into 3D. */
 export const LIVE_OPEN_MS = 750;
@@ -98,11 +96,6 @@ export interface LiveModel3dState {
   hidesDrawing: boolean;
   /** A pointer holds this model. */
   held: boolean;
-  /**
-   * An editor holds an atom, or a drop on another model is under way: the model is drawn above the page's other models
-   * until it ends.
-   */
-  raised?: true;
   /** Why atoms can't be pulled here, once known. */
   pullRefused?: string;
   /** The stored model is shown as stored and can't be changed here: only a new one ("Make a new 3D model") changes it. */
@@ -190,23 +183,9 @@ export interface LiveModel3dAtRest {
 
 /**
  * What the pointer is on in the frame on the screen, by name: the drawn atom `atomId`, or its `hydrogen`-th added
- * hydrogen, or a drawn bond an editor takes; `frame`: that frame, the atoms of the very record it was drawn from, in that record's
- * order, and the bonds of the molecule it shows. `aimed`: the atom a key took, which stays the target though the model
- * moved it from under the pointer.
+ * hydrogen; `frame`: that frame and the atoms of the very record it was drawn from, in that record's order.
  */
-export type LiveModel3dHit = { frame: { layout: Model3DLayout; atoms: readonly Model3dAtom[]; bonds: MoleculeObject["bonds"] } } &
-  ({ atomId: string; hydrogen?: number; bondId?: undefined; aimed?: true } |
-    { bondId: string; atomId?: undefined; hydrogen?: undefined; aimed?: undefined });
-
-/** What a key would act on in a live model with an editor: an atom (`hydrogen`: one of the hydrogens the model adds to it), a bond, or a held press. */
-export type LiveModel3dKeyTarget = { kind: "atom"; atomId: string; hydrogen?: true } | { kind: "bond"; bondId: string } | { kind: "held" };
-
-/**
- * The label box an editor has open on an atom (Atom Label and Text tools): the name and charge it opened showing (`text`,
- * selected; empty on a plain carbon), where the atom is drawn, in page units, and the font of the drawing's labels. `serial`:
- * one for each opening.
- */
-export interface LiveModel3dLabelBox { serial: number; atomId: string; text: string; at: LivePoint; font: AtomLabelEditorFont }
+export interface LiveModel3dHit { atomId: string; hydrogen?: number; frame: { layout: Model3DLayout; atoms: readonly Model3dAtom[] } }
 
 /** What the live model lets an editor (the 3D editing try-out, `edit/liveEdit.ts`) see and do. */
 export interface LiveModel3dEditHost {
@@ -215,12 +194,8 @@ export interface LiveModel3dEditHost {
   unsaved(): Model3dReadonly<Model3dRecordV1> | undefined;
   /** `molecule` holds that record, on the atoms and bonds of `molecule()`. */
   savedIn(molecule: MoleculeObject): boolean;
-  /**
-   * Undefined while the model opens, closes, is held, pulled or settles on the screen; `settling`: the shape on the screen
-   * while it settles is given (what a press would take once it stops the settle), also while a new model first settles, for
-   * a light that promises it and a press that records what it takes.
-   */
-  atRest(settling?: boolean): LiveModel3dAtRest | undefined;
+  /** Undefined while the model opens, closes, is held, pulled or settles on the screen. */
+  atRest(): LiveModel3dAtRest | undefined;
   /** Ends a settle on the screen (and its ease) where it is, so that an edit starts from what is shown. */
   stopSettling(): void;
   /**
@@ -238,52 +213,16 @@ export interface LiveModel3dEditHost {
   status(message: string): void;
   /** Changes with every status line written by anyone; undefined where the owner does not count them. */
   statusSerial?(): number | undefined;
-  /**
-   * A record of `shape` on `molecule` at `place`, with this model's show, settings and extra keys; `look`: another model's
-   * show and settings in their place (a molecule joined onto that one takes its look).
-   */
-  recordFor(molecule: MoleculeObject, shape: LiveShape, place: LivePlace, look?: { settings: Model3dSettings; show: Model3dShow }): Model3dRecordV1;
-  /**
-   * When `record` comes back in the molecule, the model eases in from `from` (its record order), then settles on if asked.
-   * `zinc`: why a frame of the drawn atoms is not the zinc the edit kept; no frame of that settle may be.
-   */
-  land(landing: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean; zinc?: (drawn: Float64Array) => string | undefined } | undefined): void;
-  /** The press this editor holds turns the model instead, as one beside it does, from where it was pressed to `to`. */
-  turn(from: LiveModel3dPointer, to: LiveModel3dPointer): void;
-  /**
-   * The first 3D shape of another molecule of the page, made as 3D Workshop makes one (`firstModel3dShape` with this model's
-   * own embed and stereo check); `fresh` leaves a stored model aside. For a drop on a molecule with no model to join.
-   */
-  firstShape?(molecule: MoleculeObject, signal: AbortSignal, fresh: boolean): Promise<FirstModel3dShapeResult>;
-  /** What the editor shows beyond the frame (its label box) changed: the owner draws again. */
-  changed(): void;
-  /** An editor that was asked to retire has nothing left to finish: the model hands over to the next tool's editor. */
-  retired(): void;
+  /** A record of `shape` on `molecule` at `place`, with this model's show, settings and extra keys. */
+  recordFor(molecule: MoleculeObject, shape: LiveShape, place: LivePlace): Model3dRecordV1;
+  /** When `record` comes back in the molecule, the model eases in from `from` (its record order), then settles on if asked. */
+  land(landing: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean } | undefined): void;
 }
 
 /** Takes presses on atoms first, and may draw in place of the model. */
 export interface LiveModel3dEditor {
-  /**
-   * Only the keys are this editor's (the Select arrow): a press, a drag, the box and the cursor are the model's own, as
-   * without an editor. What is lit under the pointer is still its key target.
-   */
-  readonly keysOnly?: boolean;
   /** A press on what `hit` names, read in the frame on the screen before anything moved; false: not taken. */
   press(pointer: LiveModel3dPointer, hit: LiveModel3dHit): boolean;
-  /** The drawn bond under the pointer in `frame` that this editor takes, before any atom there. */
-  bondAt?(pointer: LiveModel3dPointer, frame: LiveModel3dHit["frame"]): string | undefined;
-  /** The atom that stays the target here, before anything else under the pointer. */
-  aimedAt?(pointer: LiveModel3dPointer): string | undefined;
-  /** What a key would act on now; none: the key is not the model's. */
-  keyTarget?(): LiveModel3dKeyTarget | undefined;
-  /** A key's command for what `keyTarget` names; `repeat`: a held key's repeat. */
-  command?(commandId: string, repeat?: boolean): void;
-  /** The label box open on an atom, if any; the editor owns what is typed in it until it is taken or given up. */
-  labelBox?(): LiveModel3dLabelBox | undefined;
-  /** The box's text changed: something was typed. */
-  labelDraft?(text: string): void;
-  /** The box ends: `take` the typed name, or give it up. Nothing when no box is open. */
-  finishLabel?(take: boolean): void;
   move(pointer: LiveModel3dPointer): void;
   /** `lost`: the pointer was lost or the window left, not let go: nothing is done. */
   release(lost: boolean): void;
@@ -291,28 +230,13 @@ export interface LiveModel3dEditor {
   cancel(): boolean;
   hover(pointer: LiveModel3dPointer | undefined): void;
   /** What to draw in place of the model, through which topology, and whether it moves on by itself. */
-  frame(now: number): { layout: Model3DLayout; topology: LiveTopology; bonds: MoleculeObject["bonds"]; moving: boolean } | undefined;
-  /** The marks on the frame about to be shown. */
-  marks(frame: LiveModel3dHit["frame"]): LiveModel3dEditMarks | undefined;
-  /** An edit's own picture stands in for the model, which would turn unseen behind it. */
-  showing?(): boolean;
-  /** A drop on another model is under way: the model stays drawn above the others (`LiveModel3dState.raised`). */
-  raised?(): boolean;
-  /** An edit runs, shows its picture or waits for its record: a box moved or resized now would end it, or be stored under it. */
-  working?(): boolean;
-  /** The model on the screen was moved, scaled, turned or shown another way, apart from an edit. */
-  viewMoved?(): void;
+  frame(now: number): { layout: Model3DLayout; topology: LiveTopology; moving: boolean } | undefined;
+  marks(layout: Model3DLayout): LiveModel3dEditMarks | undefined;
   /**
    * The molecule changed; `landed`: into the record this editor stored; `own`: only into a record this model stored
    * itself (a show), with the same atoms, bonds and shape.
    */
   moleculeChanged(landed: boolean, own?: boolean): void;
-  /**
-   * Another tool was chosen. True when the editor has accepted work (a typed name, a click or key, running or waiting): it
-   * lets go of what it has not accepted, takes nothing more, finishes that work and then calls `host.retired`. False: it
-   * has none, and ends now (`dispose`).
-   */
-  retire?(): boolean;
   /** The tab's document may have changed (each sync and render of the window while an editor exists). */
   documentChanged(): void;
   dispose(): void;
@@ -432,8 +356,6 @@ export class LiveModel3d {
   private opening?: AbortController;
   private openingSignature?: string;
   private session?: AtomPullSession;
-  /** The chemistry the session was opened for: one of another bond order or element is never taken up again. */
-  private sessionSignature?: string;
   private unsubscribe?: () => void;
   private sessionOpening?: AbortController;
   /** The session runs the opening's optimization. */
@@ -467,13 +389,9 @@ export class LiveModel3d {
   private displayOnly?: Model3dReadonly<Model3dRecordV1>;
   private preflightChecked?: { molecule: MoleculeObject; refusal: string | undefined };
   private editor?: LiveModel3dEditor;
-  /** The editor of the tool chosen while the one above finishes what it accepted (`retire`); the last tool chosen counts. */
-  private nextEditor?: { create?: (host: LiveModel3dEditHost) => LiveModel3dEditor; done?: () => void };
   /** The pointer holding a press the editor took. */
   private editHeld?: number;
-  private landing?: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean; zinc?: (drawn: Float64Array) => string | undefined };
-  /** Asked of every frame of the settle a landing went on with, until it ends. */
-  private settleZinc?: (drawn: Float64Array) => string | undefined;
+  private landing?: { record: Model3dRecordV1; from: Float64Array; settleOn: boolean };
   private landedNow = false;
   /** The session opening a landing asked to settle on: only that opening optimizes when it opens. */
   private settleWhenOpened?: AbortController;
@@ -507,7 +425,6 @@ export class LiveModel3d {
         : this.model?.show ?? this.displayOnly?.show ?? "2d";
     return {
       phase: this.phase, show, hidesDrawing: this.drawsModel() && show === "3d", held: this.gesture !== undefined || this.editHeld !== undefined,
-      ...(this.editHeld !== undefined || this.editor?.raised?.() ? { raised: true as const } : {}),
       ...(this.pullRefused ? { pullRefused: bareReason(pullReasonWords(this.pullRefused, "refused")) } : {}),
       ...(!this.model && this.displayOnly ? { displayOnly: true as const } : {}),
       ...(this.renewing ? { renewing: true as const } : {})
@@ -549,8 +466,6 @@ export class LiveModel3d {
   preview(key: "depthFade" | "perspective", value: number, from?: number): void {
     if (this.disposed || !this.model || (from !== undefined && this.settings()?.[key] !== from)) return;
     this.previewed = { ...this.previewed, [key]: value };
-    // A preview moves what is drawn (perspective) as a stored setting does.
-    this.editor?.viewMoved?.();
     this.requestDraw();
   }
 
@@ -577,7 +492,6 @@ export class LiveModel3d {
     const center = this.center();
     const resize = { units: model.place.unitsPerAngstrom, center, bounds: { ...this.onScreen.layout.bounds } };
     model.place = this.resizedPlace(placeOf(model.place), resize, full * target, center);
-    this.editor?.viewMoved?.();
     this.restIsCommitted = false;
     if (this.committed && !this.opensFresh) {
       this.due.push({ label: "Resize 3D model", aspect: "place" });
@@ -627,45 +541,19 @@ export class LiveModel3d {
     if (!this.disposed) this.editor?.documentChanged();
   }
 
-  /**
-   * The 3D editing try-out: `create` makes the editor while a drawing tool edits the model; undefined ends it. A new `create`
-   * with an editor that has accepted work (a typed name, a click) lets that finish first, then takes its place.
-   */
+  /** The 3D editing try-out: `create` makes the editor while a drawing tool edits the model; undefined ends it. */
   setEditor(create: ((host: LiveModel3dEditHost) => LiveModel3dEditor) | undefined): void {
-    if (this.disposed || (!create && !this.editor)) return;
-    this.nextEditor = undefined;
-    if (create && this.editor?.retire?.()) {
-      this.nextEditor = { create };
-      return;
-    }
-    if (this.editor) {
-      this.editor.dispose();
+    if (this.disposed || !create === !this.editor) return;
+    if (create) {
+      this.editor = create(this.editHost());
+    } else {
+      this.editor!.dispose();
       this.editor = undefined;
       if (this.editHeld !== undefined && this.hold.holder === this) this.hold.holder = undefined;
       this.editHeld = undefined;
     }
-    if (create) {
-      this.editor = create(this.editHost());
-      // A pointer already resting here lights an atom: a key acts on that one.
-      this.editor.hover(this.hover);
-    }
     this.requestDraw();
     this.report();
-  }
-
-  /**
-   * A tool that edits no model was chosen: what the editor has accepted is finished and stored as any edit is, then the editor
-   * ends and `done` is called. False, with nothing called: it has none, and nothing waits.
-   */
-  finishEdits(done: () => void): boolean {
-    if (this.disposed || !this.editor?.retire?.()) return false;
-    this.nextEditor = { done };
-    return true;
-  }
-
-  /** An edit of the editor runs, shows its picture or waits for its record. */
-  editing(): boolean {
-    return !this.disposed && this.editor?.working?.() === true;
   }
 
   private editHost(): LiveModel3dEditHost {
@@ -673,7 +561,7 @@ export class LiveModel3d {
       molecule: () => this.molecule,
       unsaved: () => this.pending.at(-1),
       savedIn: molecule => this.cameBack(molecule, this.pending.slice(-1)),
-      atRest: settling => this.atRest(settling),
+      atRest: () => this.atRest(),
       stopSettling: () => {
         // A settle asked of a session still opening ends here too: it would start under the press or the edit.
         this.settleWhenOpened = undefined;
@@ -697,37 +585,18 @@ export class LiveModel3d {
       redraw: () => this.requestDraw(),
       status: message => this.sayStatus(message),
       statusSerial: () => this.owner.statusSerial?.(),
-      recordFor: (molecule, shape, place, look) => buildModel3dRecordFromSession({
+      recordFor: (molecule, shape, place) => buildModel3dRecordFromSession({
         molecule, session: { standInAtoms: [], standInHydrogens: shape.hiddenHydrogens }, state: shape,
-        view: model3dDrawingView(placeOf(place)), show: look?.show ?? this.model!.show, settings: look?.settings ?? this.model!.settings,
-        extra: this.model!.extra,
+        view: model3dDrawingView(placeOf(place)), show: this.model!.show, settings: this.model!.settings, extra: this.model!.extra,
         engine: MODEL3D_ENGINE
       }),
-      land: landing => { this.landing = landing; },
-      firstShape: (molecule, signal, fresh) => this.firstShapeOf(molecule, signal, fresh),
-      changed: () => this.owner.changed?.(),
-      // Not inside the editor's own call: it may still be using itself.
-      retired: () => queueMicrotask(() => {
-        const next = this.nextEditor;
-        if (!next || this.disposed) return;
-        this.setEditor(next.create);
-        next.done?.();
-      }),
-      turn: (from, to) => {
-        if (this.editHeld !== undefined) this.release(this.editHeld, true);
-        // About the model's own middle, whatever lies under the pointer.
-        if (this.phase !== "rest" || !this.model || !this.onScreen) return;
-        this.take(from, "space");
-        this.move(to);
-      }
+      land: landing => { this.landing = landing; }
     };
   }
 
-  private atRest(settling = false): LiveModel3dAtRest | undefined {
+  private atRest(): LiveModel3dAtRest | undefined {
     const model = this.model;
-    // A new model's first settle (phase "settling") counts too, when asked with `settling`: the shape on the screen is what a press takes.
-    const there = this.phase === "rest" || (settling && this.phase === "settling");
-    if (this.disposed || !there || !model || this.morph || this.gesture || this.pull !== "none" || (this.optimizing && !settling)) return undefined;
+    if (this.disposed || this.phase !== "rest" || !model || this.morph || this.gesture || this.pull !== "none" || this.optimizing) return undefined;
     const settings = this.shownSettings(model);
     const show = this.shownMode();
     const record = liveFrameRecord(this.molecule, model.topology, { ...placeOf(model.place), coords: recordCoords(model.shape, model.topology) },
@@ -738,19 +607,6 @@ export class LiveModel3d {
       molecule: this.molecule, shape: model.shape, topology: model.topology, place: placeOf(model.place), settings, show,
       center: this.center(), paper, record, layout
     };
-  }
-
-  /**
-   * The first 3D shape of a molecule of the page, made as this model's own is (`firstModel3dShape` with its embed and stereo
-   * check); `fresh` leaves a stored model aside. For the 3D editing try-out's drops on a molecule with no model to join.
-   */
-  async firstShapeOf(molecule: MoleculeObject, signal: AbortSignal, fresh: boolean): Promise<FirstModel3dShapeResult> {
-    try {
-      const checkStereo = await untilAborted(this.stereoCheck(molecule), signal);
-      return await this.firstShape({ molecule, checkStereo, signal, fresh, ...(this.options.embed ? { embed: this.options.embed } : {}) });
-    } catch (error) {
-      return { status: "unavailable", reason: messageOf(error) };
-    }
   }
 
   /** Draws what is waiting for the next frame now: the window moved the drawing and takes its move preview off. */
@@ -849,9 +705,8 @@ export class LiveModel3d {
       this.freshSettings = { ...this.freshSettings, [key]: value };
       return;
     }
-    if (!this.model || (this.model.settings[key] ?? MISSING_SETTING[key]) === value) return;
+    if (!this.model || this.model.settings[key] === value) return;
     this.model.settings = { ...this.model.settings, [key]: value };
-    this.editor?.viewMoved?.();
     this.restIsCommitted = false;
     if (this.opensFresh) this.freshSettings = { ...this.freshSettings, [key]: value };
     // A new shape's opening hands out the whole model; anything else is its own step.
@@ -934,56 +789,10 @@ export class LiveModel3d {
     if (!box) return undefined;
     const atRest = this.phase !== "opening";
     const part = liveBoxPartAt(box, pointer, px, atRest && this.selected, this.options.reachable?.());
-    // Asked before the box: the bond a click took, and the atom a key took, stay the target where the shape has since
-    // drawn back from them.
-    if (!pointer.altKey && (!part || part === "inside") && (this.aimedUnder(pointer) !== undefined || this.bondUnder(pointer))) return "atom";
     if (!part) return undefined;
     if (pointer.altKey) return "space";
     if (part !== "inside") return part;
     return this.atomAt(pointer) !== undefined ? "atom" : "space";
-  }
-
-  /** The 3D editing try-out: what a key would act on here; none while the model is held by its own gesture. */
-  editTarget(): LiveModel3dKeyTarget | undefined {
-    if (this.disposed || !this.editor) return undefined;
-    // The model's own turn, move, resize or pull: what is under the pointer is moving, so a key reaches no part through the
-    // place it had, and none goes on to the page's selection (a Delete would take the drawing).
-    return this.gesture ? { kind: "held" } : this.editor.keyTarget?.();
-  }
-
-  /**
-   * The 3D editing try-out: the pointer is on this model's box, an editor is on, and nothing of the model is lit for a key
-   * (`editTarget`): a Delete there takes nothing, neither a part nor the whole object.
-   */
-  editSpace(): boolean {
-    if (this.disposed || !this.editor || this.gesture || !this.hover) return false;
-    return this.hitTest(this.hover) !== undefined;
-  }
-
-  /** The label box open on an atom of this model, if any. */
-  labelBox(): LiveModel3dLabelBox | undefined {
-    return this.disposed ? undefined : this.editor?.labelBox?.();
-  }
-
-  /** Something was typed in the box. */
-  labelDraft(text: string): void {
-    if (!this.disposed) this.editor?.labelDraft?.(text);
-  }
-
-  /** The box ends: its typed name is taken (an edit that waits its turn), or given up. */
-  finishLabelBox(take: boolean): void {
-    if (this.disposed) return;
-    this.editor?.finishLabel?.(take);
-    this.requestDraw();
-    this.report();
-  }
-
-  /** A key's command for what `editTarget` names; `repeat`: a held key's repeat. */
-  editCommand(commandId: string, repeat = false): void {
-    if (this.disposed) return;
-    this.editor?.command?.(commandId, repeat);
-    this.requestDraw();
-    this.report();
   }
 
   /** The pointer over the page, or undefined when it left: the atom a press would take lights up. */
@@ -993,14 +802,6 @@ export class LiveModel3d {
     this.hover = pointer && pointer.pointerType !== "touch" ? pointer : undefined;
     this.editor?.hover(this.hover);
     if (before || this.hover) this.requestDraw();
-  }
-
-  /**
-   * The page's own pointer, kept by the window where no pointer of this model is known (an Undo, a model just gone live): it
-   * lights what is under it as a move would.
-   */
-  restAt(pointer: LiveModel3dPointer): void {
-    if (!this.disposed && !this.hover) this.hoverAt(pointer);
   }
 
   /** The cursor for the pointer here, or undefined off the model. */
@@ -1044,7 +845,7 @@ export class LiveModel3d {
     if (!part) return undefined;
     const opening = this.phase === "opening" || this.phase === "settling";
     // An editor takes the atom drawn under the pointer, even in the opening's last frame, by name before anything moves.
-    const hit = this.takesPresses() && (part === "atom" || (opening && part === "space" && !pointer.altKey)) ? this.hitAt(pointer) : undefined;
+    const hit = this.editor && (part === "atom" || (opening && part === "space" && !pointer.altKey)) ? this.hitAt(pointer) : undefined;
     // A press during the opening ends it, with the shape Avogadro has reached, and takes hold.
     if (opening) this.endOpening();
     if (this.phase !== "rest" || !this.model || !this.onScreen) return undefined;
@@ -1055,28 +856,23 @@ export class LiveModel3d {
       this.report();
       return "held";
     }
-    return this.take(pointer, part);
-  }
-
-  /** The model's own press on `part`: a pull, a turn, a move or a resize. */
-  private take(pointer: LiveModel3dPointer, part: LiveModel3dPart): "held" {
     const base = {
       pointerId: pointer.pointerId, pointerType: pointer.pointerType, press: { x: pointer.x, y: pointer.y },
       latest: { x: pointer.x, y: pointer.y }, moved: false, cancelled: false
     };
-    const start = placeOf(this.model!.place);
-    const atom = part === "atom" && !this.noPull() ? this.atomAt(pointer) : undefined;
+    const start = placeOf(this.model.place);
+    const atom = part === "atom" ? this.atomAt(pointer) : undefined;
     if (atom !== undefined) {
       this.startPull(base, atom);
     } else if (part === "space" || part === "atom") {
       this.gesture = { ...base, kind: "turn", start, last: base.press, center: this.center(), radius: this.turnRadius() };
     } else if (part === "outline") {
-      this.gesture = { ...base, kind: "move", start, box: liveModelBox(this.onScreen!.layout.bounds, this.px()) };
+      this.gesture = { ...base, kind: "move", start, box: liveModelBox(this.onScreen.layout.bounds, this.px()) };
     } else {
-      const full = drawingScale(this.molecule, this.model!.shape.drawn);
+      const full = drawingScale(this.molecule, this.model.shape.drawn);
       this.gesture = {
         ...base, kind: "resize", start, least: full * LIVE_SMALLEST, most: full * LIVE_LARGEST,
-        resize: { corner: part, units: start.unitsPerAngstrom, center: this.center(), bounds: { ...this.onScreen!.layout.bounds } }
+        resize: { corner: part, units: start.unitsPerAngstrom, center: this.center(), bounds: { ...this.onScreen.layout.bounds } }
       };
     }
     this.hold.holder = this;
@@ -1101,14 +897,7 @@ export class LiveModel3d {
     if (gesture.cancelled || !this.model) return true;
     const by = { x: pointer.x - gesture.press.x, y: pointer.y - gesture.press.y };
     if (!gesture.moved && Math.hypot(by.x, by.y) < DRAG_SLOP_PX * this.px()) return true;
-    // Behind an edit's picture a turn would go unseen: a drag that would begin one does nothing.
-    // A move or resize of the box does the same while any edit works: stored, it would end the edit.
-    if (!gesture.moved && (gesture.kind === "turn" ? this.editor?.showing?.() : gesture.kind !== "pull" && this.editor?.working?.())) {
-      gesture.moved = gesture.cancelled = true;
-      return true;
-    }
     gesture.moved = true;
-    this.editor?.viewMoved?.();
     const model = this.model;
     switch (gesture.kind) {
       case "turn": {
@@ -1146,8 +935,6 @@ export class LiveModel3d {
   release(pointerId: number, lost = false, at?: LiveModel3dPointer): boolean {
     if (!this.disposed && this.editHeld !== undefined && this.editHeld === pointerId) {
       if (at && !lost) this.move(at);
-      // The editor may have handed the press back as a turn on that last move: the turn ends here.
-      if (this.editHeld === undefined) return this.release(pointerId, lost, at);
       this.editHeld = undefined;
       if (this.hold.holder === this) this.hold.holder = undefined;
       this.editor?.release(lost);
@@ -1159,12 +946,6 @@ export class LiveModel3d {
     if (this.disposed || !gesture || gesture.pointerId !== pointerId) return false;
     this.gesture = undefined;
     if (this.hold.holder === this) this.hold.holder = undefined;
-    if (this.editor) {
-      // The pointer is where it was let go, not where the gesture began: a key acts on what is there now, or on nothing.
-      this.hover = at && !lost && at.pointerType !== "touch" ? at : undefined;
-      this.editor.hover(this.hover);
-      this.drawNow();
-    }
     if (gesture.kind === "pull") {
       if (!gesture.cancelled && gesture.grabbed && this.session) {
         this.session.release();
@@ -1226,15 +1007,12 @@ export class LiveModel3d {
     if (this.disposed || this.gesture || this.phase !== "rest" || !this.model || !this.onScreen) return false;
     const part = this.hitTest(pointer);
     if (!part || !LIVE_CORNERS.includes(part as LiveCorner)) return false;
-    // The same as a drag of the corner: while an edit works, nothing is resized.
-    if (this.editor?.working?.()) return true;
     const model = this.model;
     const full = drawingScale(this.molecule, model.shape.drawn);
     if (!(full > 0) || full === model.place.unitsPerAngstrom) return true;
     const start = { corner: part as LiveCorner, units: model.place.unitsPerAngstrom, center: this.center(), bounds: { ...this.onScreen.layout.bounds } };
     const center = centerKeeping(start, full, oppositeCorner(part as LiveCorner), this.px());
     model.place = this.resizedPlace(placeOf(model.place), start, full, center);
-    this.editor?.viewMoved?.();
     this.restIsCommitted = false;
     this.sayStatus("3D model: 100 % of the drawing's size");
     this.due.push({ label: "Resize 3D model", aspect: "place" });
@@ -1257,7 +1035,6 @@ export class LiveModel3d {
     this.storeAtEnd();
     this.editor?.dispose();
     this.editor = undefined;
-    this.nextEditor = undefined;
     this.disposed = true;
     this.previewed = {};
     this.lifetime.abort();
@@ -1339,11 +1116,9 @@ export class LiveModel3d {
       const place = placeOf(shape.view);
       let liveShape: LiveShape;
       if (opening.status === "ready") {
-        this.attachSession(opening.session, molecule);
+        this.attachSession(opening.session);
         liveShape = shapeOfSession(opening.session, opening.session.state);
       } else {
-        // RDKit's first shape alone is no model of zinc: a new one the engine did not take is not recorded.
-        if (shape.source === "embedded" && hasZinc(meant)) throw new Error(opening.reason);
         this.refusePull(opening.reason);
         // Without the engine the record still holds the hydrogens, so that a later opening with one can pull it.
         const own = shape.givenHydrogens ? { placement: shape.givenHydrogens, hidden: [] }
@@ -1508,7 +1283,6 @@ export class LiveModel3d {
 
   private close(abandoning: boolean): void {
     if (!this.model) return;
-    this.editor?.viewMoved?.();
     const leaving = this.phase === "rest" ? this.model.show : this.target;
     if (leaving === "3d") this.aloneOffset = { ...this.model.place.offset };
     if (leaving === "both") this.rememberBeside(this.model);
@@ -1551,7 +1325,6 @@ export class LiveModel3d {
   private changeShow(show: Model3dShow): void {
     const model = this.model!;
     this.cancelGesture();
-    this.editor?.viewMoved?.();
     const before = placeOf(model.place);
     this.target = show;
     this.opensFresh = false;
@@ -1944,7 +1717,7 @@ export class LiveModel3d {
       this.sayStatus(withReason("This 3D model can be shown but not changed here: ", messageOf(error)));
     }
     const session = this.session;
-    if (session && model && this.pull === "none" && session.state.phase === "ready" && this.sessionSignature === model3dGraphSignature(this.molecule) &&
+    if (session && model && this.pull === "none" && session.state.phase === "ready" &&
         sameHeldShape(shapeOfSession(session, session.state), model.shape)) {
       // The engine has this very shape (an undo of a setting, say): it goes on, in its own atom order.
       model.shape = shapeOfSession(session, session.state);
@@ -1981,7 +1754,6 @@ export class LiveModel3d {
     this.displayOnly = model ? undefined : record;
     const landing = this.landing;
     this.landing = undefined;
-    this.settleZinc = undefined;
     if (landing && model && sameRecord(landing.record, record)) {
       // An edit stored this record: the model eases in from what the edit showed, as a settled pull does.
       this.landedNow = true;
@@ -1991,10 +1763,8 @@ export class LiveModel3d {
       }
       if (landing.settleOn) {
         const before = this.sessionOpening;
-        this.settleZinc = landing.zinc;
         this.openSession();
         if (this.sessionOpening !== before) this.settleWhenOpened = this.sessionOpening;
-        else this.settleZinc = undefined;
       }
     }
   }
@@ -2078,31 +1848,27 @@ export class LiveModel3d {
       given.coords.push(shape.hydrogens[3 * h]!, shape.hydrogens[3 * h + 1]!, shape.hydrogens[3 * h + 2]!);
     });
     void (async (): Promise<AtomPullOpening> => {
-      const stereo = await untilAborted(this.stereoCheck(molecule), abort.signal);
-      // A settle that goes on after an edit keeps the zinc the edit kept: a frame that doesn't is none, as for the drawing's stereo.
-      const checkStereo = (drawn: Float64Array) => stereo(drawn) ?? (this.optimizing ? this.settleZinc?.(drawn) : undefined);
+      const checkStereo = await untilAborted(this.stereoCheck(molecule), abort.signal);
       return untilAborted(ownedOpening(this.openPull({
         ...this.options.pullOptions, molecule, coords: shape.drawn, checkStereo, signal: abort.signal, scheduleFrame: this.scheduleFrame,
         givenHydrogens: { coords: Float64Array.from(given.coords), parents: given.parents }
       }), abort.signal), abort.signal);
-    })().then(opening => this.sessionOpened(abort, shape, opening, molecule), error => this.sessionOpened(abort, shape, {
+    })().then(opening => this.sessionOpened(abort, shape, opening), error => this.sessionOpened(abort, shape, {
       status: "unavailable", code: "start-failed", reason: messageOf(error)
-    }, molecule));
+    }));
   }
 
-  private sessionOpened(abort: AbortController, shape: LiveShape, opening: AtomPullOpening, molecule: MoleculeObject): void {
+  private sessionOpened(abort: AbortController, shape: LiveShape, opening: AtomPullOpening): void {
     // A settle asked of this opening ends with it, whether it opened, failed or was dropped.
     const settle = this.settleWhenOpened === abort;
     if (settle) this.settleWhenOpened = undefined;
     const current = this.sessionOpening === abort && !this.disposed && this.model?.shape === shape;
     if (this.sessionOpening === abort) this.sessionOpening = undefined;
     if (!current) {
-      if (settle) this.settleZinc = undefined;
       if (opening.status === "ready") opening.session.close();
       return;
     }
     if (opening.status === "unavailable") {
-      if (settle) this.settleZinc = undefined;
       if (abort.signal.aborted) return;
       // Only a refusal the shape itself causes is kept for it; a passing one is tried again after Undo or Redo.
       this.refusePull(opening.reason, refusalLastsForShape(opening.code, opening.reason) ? shape : undefined);
@@ -2117,7 +1883,7 @@ export class LiveModel3d {
       this.report();
       return;
     }
-    this.attachSession(opening.session, molecule);
+    this.attachSession(opening.session);
     const model = this.model!;
     // The same atoms in the session's order: stand-in hydrogens come after the given ones.
     model.shape = shapeOfSession(opening.session, opening.session.state);
@@ -2128,15 +1894,13 @@ export class LiveModel3d {
       opening.session.optimize();
       this.optimizing = opening.session.state.phase === "optimizing";
     }
-    if (!this.optimizing) this.settleZinc = undefined;
     this.grab();
     this.requestDraw();
   }
 
-  private attachSession(session: AtomPullSession, molecule: MoleculeObject): void {
+  private attachSession(session: AtomPullSession): void {
     this.closeSession();
     this.session = session;
-    this.sessionSignature = model3dGraphSignature(molecule);
     this.endedSeen = session.state.endedPulls ?? 0;
     this.letGoAnswered = false;
     this.unsubscribe = session.subscribe(state => this.sessionState(session, state));
@@ -2241,7 +2005,6 @@ export class LiveModel3d {
   /** The opening's optimization ended (settled, stopped, or the engine went). */
   private optimizingEnded(): void {
     if (!this.optimizing) return;
-    this.settleZinc = undefined;
     this.optimizing = false;
     if (this.waitingToShow) {
       this.waitingToShow = false;
@@ -2326,7 +2089,7 @@ export class LiveModel3d {
     if (edited) {
       // An edit's picture stands in for the model: an ease that was under way ends under it.
       this.ease = undefined;
-      this.onScreen = { layout: edited.layout, atoms: edited.topology.atoms, bonds: edited.bonds };
+      this.onScreen = { layout: edited.layout, atoms: edited.topology.atoms };
       this.surface.draw(this.picture(edited.layout));
       this.report();
       return edited.moving;
@@ -2354,7 +2117,7 @@ export class LiveModel3d {
     if (!model) record = this.displayOnly;
     else if (!record && pose) record = liveFrameRecord(this.molecule, model.topology, pose, this.shownSettings(model), this.shownMode());
     const layout = record ? layoutLiveRecord(this.molecule, record, this.paper ?? WHITE) : undefined;
-    this.onScreen = layout && record ? { layout, atoms: record.atoms, bonds: this.molecule.bonds } : undefined;
+    this.onScreen = layout && record ? { layout, atoms: record.atoms } : undefined;
     this.lastPose = pose;
     if (layout) this.surface.draw(this.picture(layout));
     else this.surface.clear();
@@ -2373,11 +2136,10 @@ export class LiveModel3d {
       // The very squares `hitTest` takes a press on.
       picture.box = { rect, busy: gesture !== undefined, ...(this.selected ? { handles: liveHandles(rect, px, reachable) } : {}) };
     }
-    // An editor for keys alone marks only what a key would act on: not while the model's own gesture is held.
-    const edit = this.editor?.keysOnly && gesture ? undefined : this.editor?.marks(this.onScreen!);
+    const edit = this.editor?.marks(layout);
     if (edit) picture.edit = edit;
     const lit = edit?.rings ? undefined : gesture?.kind === "pull" && !gesture.cancelled ? gesture.atom
-      : !gesture && this.hover && atRest ? this.atomAt(this.hover, false, this.editor?.keysOnly === true) : undefined;
+      : !gesture && this.hover && atRest ? this.atomAt(this.hover) : undefined;
     const drawnAtom = lit === undefined ? undefined : layout.atoms.find(atom => Number(atom.id) === lit);
     if (drawnAtom) {
       picture.lit = { x: drawnAtom.x, y: drawnAtom.y, radius: drawnAtom.radius + 3 * px, held: gesture?.kind === "pull" };
@@ -2410,11 +2172,10 @@ export class LiveModel3d {
   }
 
   /** The record atom under the pointer in the frame on the screen; `opening`: in an opening's frame too. */
-  private atomAt(pointer: LiveModel3dPointer, opening = false, forKeys = false): number | undefined {
+  private atomAt(pointer: LiveModel3dPointer, opening = false): number | undefined {
     const layout = this.onScreen?.layout;
     const model = this.model;
-    // An editor takes the atom all the same: its edit does without the pull engine, or says why not. A key's target too.
-    if (!layout || !model || (!this.takesPresses() && !(forKeys && this.editor) && this.noPull())) return undefined;
+    if (!layout || !model || this.engineMissing || this.pullRefused || this.preflightRefusal() !== undefined) return undefined;
     if (this.phase === "opening" && !opening) return undefined;
     return liveAtomAt(layout.atoms, pointer, 1 / this.px(), model.place.unitsPerAngstrom, spinBondPairs(this.molecule).chemicalBondPairs);
   }
@@ -2422,40 +2183,13 @@ export class LiveModel3d {
   /** The atom under the pointer, named by the record the frame on the screen was drawn from. */
   private hitAt(pointer: LiveModel3dPointer): LiveModel3dHit | undefined {
     const frame = this.onScreen;
-    const aimed = this.aimedUnder(pointer, true);
-    const bondId = aimed === undefined ? this.bondUnder(pointer, true) : undefined;
-    if (frame && bondId) return { bondId, frame };
-    const index = this.atomAt(pointer, true, true);
-    // With the pointer on the aimed atom itself, where it is on it still counts.
-    if (frame && aimed !== undefined && (index === undefined || frame.atoms[index]?.id !== aimed)) {
-      return { atomId: aimed, frame, aimed: true };
-    }
+    const index = this.atomAt(pointer, true);
     const atom = index === undefined ? undefined : frame?.atoms[index];
     if (!frame || !atom) return undefined;
     if (atom.id !== undefined) return { atomId: atom.id, frame };
     const atomId = frame.atoms[atom.parent]?.id;
     return atomId === undefined ? undefined
       : { atomId, hydrogen: frame.atoms.slice(0, index).filter(each => each.parent === atom.parent).length, frame };
-  }
-
-  /** The atom that stays an editor's target under the pointer. */
-  private aimedUnder(pointer: LiveModel3dPointer, forKeys = false): string | undefined {
-    return this.onScreen && (forKeys || this.takesPresses()) ? this.editor?.aimedAt?.(pointer) : undefined;
-  }
-
-  /** The bond an editor takes under the pointer. */
-  private bondUnder(pointer: LiveModel3dPointer, forKeys = false): string | undefined {
-    return this.onScreen && (forKeys || this.takesPresses()) ? this.editor?.bondAt?.(pointer, this.onScreen) : undefined;
-  }
-
-  /** An editor that takes presses: its targets count for the pointer. One for keys alone leaves the pointer to the model. */
-  private takesPresses(): boolean {
-    return this.editor !== undefined && this.editor.keysOnly !== true;
-  }
-
-  /** The model's own pulls can't work here. */
-  private noPull(): boolean {
-    return this.engineMissing || this.pullRefused !== undefined || this.preflightRefusal() !== undefined;
   }
 
   private preflightRefusal(): string | undefined {
@@ -2532,13 +2266,10 @@ function showLabel(show: Model3dShow): string {
   return show === "3d" ? "Show in 3D" : show === "both" ? "Show 2D and 3D" : "Show in 2D";
 }
 
-/** What a setting that an older record leaves out means, so that choosing it again is no change. */
-const MISSING_SETTING: Partial<Model3dSettings> = { chargeHalo: "on" };
-
 function settingLabel(key: keyof Model3dSettings): string {
   const names: Record<keyof Model3dSettings, string> = {
     style: "style", look: "look", hydrogens: "hydrogens", atomLabels: "atom labels", depthFade: "depth fade",
-    perspective: "perspective", background: "background", chargeHalo: "charge halo"
+    perspective: "perspective", background: "background"
   };
   return `Change 3D ${names[key]}`;
 }
@@ -2620,7 +2351,7 @@ function changedIn(before: Model3dReadonly<Model3dRecordV1>, after: Model3dReado
     case "shape": return !sameValue(before.coords3d, after.coords3d) || !sameValue(before.atoms, after.atoms);
     case "place": return !sameValue(before.view, after.view);
     case "show": return before.show !== after.show;
-    default: return (before.settings[aspect] ?? MISSING_SETTING[aspect]) !== (after.settings[aspect] ?? MISSING_SETTING[aspect]);
+    default: return before.settings[aspect] !== after.settings[aspect];
   }
 }
 
@@ -2687,18 +2418,16 @@ function defaultScheduleFrame(callback: () => void): () => void {
 }
 
 // Spin 3D's strict drawing check, one per molecule object as the main window keeps it.
-export const liveModelStereoCheck: LiveModel3dStereoCheck = molecule => defaultStereoCheck(molecule);
 const stereoChecks = new WeakMap<MoleculeObject, Promise<(drawn: Float64Array) => string | undefined>>();
 const defaultStereoCheck: LiveModel3dStereoCheck = molecule => {
   let check = stereoChecks.get(molecule);
   if (!check) {
     check = (async () => {
-      const [{ loadRdkitWithAppLoader }, { model3dStereoReference }] = await Promise.all([
-        import("../plugins/rdkitAppLoader"), import("./zincStereo")
+      const [{ loadRdkitWithAppLoader }, { Spin3dStereoReference }] = await Promise.all([
+        import("../plugins/rdkitAppLoader"), import("../interaction/spin3dStereo")
       ]);
       const { ensureRdkit } = await loadRdkitWithAppLoader(() => import("@chemdraft/rdkit-adapter"));
-      // A zinc complex is read without its dative bonds to zinc, once that is shown to lose no drawn stereo.
-      const reference = model3dStereoReference(await ensureRdkit(), moleculeBeforeTilt(molecule));
+      const reference = new Spin3dStereoReference(await ensureRdkit(), moleculeBeforeTilt(molecule));
       return (drawn: Float64Array) => reference.checkGeometry(drawn, true);
     })();
     check.catch(() => stereoChecks.delete(molecule));

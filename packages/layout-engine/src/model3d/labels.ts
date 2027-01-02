@@ -77,9 +77,8 @@ export function drawLabel(paint: Paint, ball: Ball, key: string, depth = ball.pa
   }
   const { atomLabels, style } = paint.settings;
   const { atom, page, color, opacity } = ball;
+  if (!atom.element || atomLabels === "none" || (atomLabels === "heteroatoms" && (atom.element === "C" || isHydrogen(atom.element)))) return;
   const charge = chargeText(atom.formalCharge);
-  // A charged carbon or hydrogen is labeled too, or its sign would be missing.
-  if (!atom.element || atomLabels === "none" || (atomLabels === "heteroatoms" && !charge && (atom.element === "C" || isHydrogen(atom.element)))) return;
   const small = style === "stick" || style === "wireframe";
   const width = (text: string) => measureTextRun(text, { fontSizePx: 1, fontWeight: 700 });
   const symbolEm = width(atom.element), chargeEm = charge ? ATOM_LABEL_CHARGE_SIGN_SCALE * width(charge) : 0;

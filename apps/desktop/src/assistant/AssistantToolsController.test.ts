@@ -891,7 +891,7 @@ describe("assistant requests and MCP bridge", () => {
   });
   const queuedWrites = ["edit_structure", "style_objects", "delete_objects", "move_objects"].flatMap(name =>
     [true, false].map(targetChanged => ({ name, targetChanged })));
-  it("lands beside a floating charge mark introduced after verification while waiting for a gesture, charging no atom", async () => {
+  it("refuses a floating charge mark introduced after verification while waiting for a gesture", async () => {
     const s = setup();
     try {
       const input = { objectIds: [s.molecule.id], to: { relativeTo: s.text.id, side: "right" as const } };
@@ -912,19 +912,10 @@ describe("assistant requests and MCP bridge", () => {
       s.userEdits.forEach(listener => listener(s.context.tabId));
       s.gesture.active = false;
       s.gate.flush();
-      // Before 1.2.7 the moved atom would have taken the floating + by distance, so the write was refused. The charge tool's
-      // point sign is free on purpose (an explicit point) and no sign is owned by distance now: the move lands, the + stays
-      // no atom's, and no atom is charged.
-      const result = await pending;
-      expect(result).toMatchObject({ structuredContent: { objectIds: [s.molecule.id], summary: "Moved 1 object", warnings: [] } });
-      expect(result).not.toHaveProperty("isError", true);
-      expect(s.history.map(entry => entry.label)).toEqual(["Draw charge", "ChemDraft Assistant: move"]);
-      const after = s.context.getDocument()!;
-      const sign = after.pages[0]!.objects.find(object => object.type === "electron-mark")!;
-      expect(sign).toMatchObject({ anchor: { kind: "point" }, atomAssociation: "explicit" });
-      const molecule = after.pages[0]!.objects.find(object => object.id === s.molecule.id)!;
-      if (molecule.type !== "molecule") throw new Error("Expected molecule");
-      expect(molecule.atoms.map(item => [item.formalCharge, item.markCharge ?? 0])).toEqual(s.molecule.atoms.map(() => [0, 0]));
+      expect(await pending).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("unselected charge mark") }] });
+      expect(s.context.getDocument()).toBe(withMark);
+      expect(s.history).toHaveLength(1);
+      expect(s.history[0]!.label).toBe("Draw charge");
     } finally { await s.finish(); }
   });
   it.each(queuedWrites)("rechecks queued $name after a gesture (target changed: $targetChanged)", async ({ name, targetChanged }) => {

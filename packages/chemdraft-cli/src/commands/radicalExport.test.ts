@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { canonicalVisibleCdxml, openChemDraftPayload } from "@chemdraft/cdx-compat";
 import { createEmptyDocument, moleculeToMolfileV2000, nativeDrawingStyleFromObjectStyle, serializeDocument, type DocumentPage } from "@chemdraft/chem-core";
 import { nativeBondOrderResolution, nativeRadicalDotNearDistancePx, nativeRadicalPlacementPointForAtom, radicalDotOverlapsAtomText } from "@chemdraft/layout-engine";
-import { applySignOpeningDecisions, nativeSingleHeavyElementLabelValence, RADICAL_MARK_DEFAULT_PLACEMENT_CODE, radicalDotOverlapWarning, signOpeningReportWarnings, verifyRadicalMarks } from "@chemdraft/document-workflow-core";
+import { nativeSingleHeavyElementLabelValence, RADICAL_MARK_DEFAULT_PLACEMENT_CODE, radicalDotOverlapWarning, verifyRadicalMarks } from "@chemdraft/document-workflow-core";
 import { metalHydrogenLossCases, preservedRadicalExportCases, radicalExportCases, readAtomStates } from "../../../document-workflow-core/test/radicalExportFixtures";
 import { assertCanonicalIdentity, buildSmilesDocument, canonicalSmiles, compareRadicalAtomCounts, currentMoleculeIdentityMolfile, depictSmilesInWorker, renderSmilesToAssets, type BuiltSmilesDocument } from "../document";
 import { installNodeEngines } from "../engine";
@@ -83,10 +83,7 @@ describe("CLI refuses radical loss before making a canonical source", () => {
     if (!loss && molecule.atoms.every((atom) => (atom.markRadicals ?? 0) <= 2)) {
       expect(status).toBe(0);
       expect(result.ok).toBe(true);
-      // Was []. 1.2.7: reading the file applies the opening rule, which draws the dots this hand-built document's saved
-      // radicals had none of, and the CLI reports each opening line as a warning.
-      const opened = applySignOpeningDecisions(document);
-      expect(result.warnings).toEqual(signOpeningReportWarnings(opened.document, opened.lines).map((warning) => warning.message));
+      expect(result.warnings).toEqual([]);
       expect(await readAtomStates(result.molecules[0]!.canonicalSmiles, true)).toEqual(states);
     } else {
       expect(status).toBe(1);

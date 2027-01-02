@@ -395,6 +395,37 @@ test("the release page warns, names the source and says how to install and remov
   for (const text of [VERSION, "`main` branch", sha(1), "More info", "Run anyway", "installs beside ChemDraft", "only to other nightlies", "## Removing it", ...Object.values(nightlyFiles(VERSION))]) assert.ok(body.includes(text), text);
 });
 
+test("linux-smoke installs and removes the .deb beside stable's, after the .deb smoke steps", () => {
+  const body = code(jobs.get("linux-smoke"));
+  const step = /- name: Install and remove the \.deb beside stable\n([\s\S]*?)(?=\n {6}- |$)/.exec(body)[1];
+  assert.ok(body.indexOf("Smoke test the installed .deb") < body.indexOf("Install and remove the .deb beside stable"));
+  assert.match(step, /if: \$\{\{ !cancelled\(\) && steps\.prepare\.outcome == 'success' \}\}/);
+  assert.match(step, /node tools\/nightly\/deb-coexist\.mjs .*nightly-assets\/\$DEB.* 2>&1 \| tee smoke-logs\/deb-coexist\.log/);
+  assert.doesNotMatch(step, /secrets\./);
+  assert.match(jobs.get("linux-smoke"), /runs-on: ubuntu-22\.04/);
+  assert.doesNotMatch(jobs.get("linux-smoke"), /\n {4}permissions:/);
+});
+
+test("the .deb coexistence check names what differs", async () => {
+  const { assetDigest, claimedTypes, defaultProblems, mimeTypes, sharedFiles, snapshotDifferences } = await import("./deb-coexist.mjs");
+  const base = { verify: "", status: "ii 1.2.6", files: { "/usr/bin/chemdraft": "a", "/usr/lib/x": "b" }, defaults: { "text/x-a": "ChemDraft.desktop" } };
+  assert.deepEqual(snapshotDifferences(base, structuredClone(base)), []);
+  assert.deepEqual(snapshotDifferences(base, { ...base, status: "rc 1.2.6" }), ['package status changed from "ii 1.2.6" to "rc 1.2.6"']);
+  assert.deepEqual(snapshotDifferences(base, { ...base, files: { "/usr/bin/chemdraft": "z", "/usr/new": "c" } }), [
+    "stable file changed: /usr/bin/chemdraft", "stable file missing: /usr/lib/x", "stable file added: /usr/new",
+  ]);
+  assert.deepEqual(snapshotDifferences(base, { ...base, defaults: { "text/x-a": "" } }), ['default application for text/x-a changed from "ChemDraft.desktop" to ""']);
+  assert.match(snapshotDifferences(base, { ...base, verify: "..5...... /usr/bin/chemdraft" })[0], /dpkg -V chem-draft changed/);
+  assert.deepEqual(mimeTypes("MimeType=chemical/x-cdx;text/x-a;\n", '<mime-type type="text/x-a"/><mime-type type="text/x-b">'), ["chemical/x-cdx", "text/x-a", "text/x-b"]);
+  assert.deepEqual(defaultProblems({ "text/x-a": "chem-draft.desktop" }, ["chem-draft.desktop"]), []);
+  assert.deepEqual(defaultProblems({ "text/x-a": "" }, ["chem-draft.desktop"]), ['default application for text/x-a is "", not one of stable\'s chem-draft.desktop']);
+  assert.deepEqual(claimedTypes(["text/x-a"], ["text/x-a", "text/x-n"]), ["the nightly names stable's type text/x-a"]);
+  assert.deepEqual(claimedTypes(["text/x-a"], ["text/x-n"]), []);
+  assert.deepEqual(sharedFiles({ "/a": "1" }, ["/a", "/b"]), ["/a"]);
+  assert.equal(assetDigest({ name: "x", digest: `sha256:${"ab".repeat(32)}` }), "ab".repeat(32));
+  assert.throws(() => assetDigest({ name: "x" }), /no sha256 digest/);
+});
+
 test("the publish job checks out the whole workflow commit, which holds the notes file", () => {
   assert.ok(existsSync(new URL("../../release-notes/nightly.md", import.meta.url)));
   const body = code(jobs.get("publish"));

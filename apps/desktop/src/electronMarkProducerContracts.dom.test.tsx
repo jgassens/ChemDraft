@@ -23,7 +23,6 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   applyPatch, createEmptyDocument, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MoleculeObject
 } from "@chemdraft/chem-core";
-import { applySignOpeningDecisions } from "@chemdraft/document-workflow-core";
 import { transformPointForObject } from "@chemdraft/layout-engine";
 import { depictSmiles2D, ensureOclResources } from "@chemdraft/ocl-adapter";
 import { ensureRdkit, rdkitConformerGenerator, resetRdkitForTesting, setRdkitModuleLoader } from "@chemdraft/rdkit-adapter";
@@ -256,9 +255,7 @@ function retainedFixture(angle: ElectronMarkAngle): RetainedFixture {
   };
   const empty = createEmptyDocument({ pageId: legacy.page.id, now: new Date("2026-01-01T00:00:00.000Z") });
   const document: ChemDraftDocument = { ...empty, pages: [{ ...legacy.page, objects: [...legacy.page.objects, pair] }] };
-  // 1.2.7: a legacy document comes in through opening, which gives the bond-anchored '-' to O (its share covers it),
-  // so the drag starts from the opened form.
-  return { document: withSelection(applySignOpeningDecisions(document).document, ["A"]), hostId: "A", legacyMarkId: "m", pairId: "lp" };
+  return { document: withSelection(document, ["A"]), hostId: "A", legacyMarkId: "m", pairId: "lp" };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -945,14 +942,12 @@ describe.each(ELECTRON_MARK_ANGLES)("retained-preview at %d°: drag the wide C�
     expect(notes.markTransformsAfterRelease).toStrictEqual(notes.markTransformsBeforeDrag);
   });
 
-  // Was: release converted the legacy bond-anchored '-' to an explicit link. 1.2.7: opening already did, so release
-  // carries an explicit '-' and keeps its link.
-  it("release keeps the opened legacy '-' explicitly linked to its owner O (the intended carry)", () => {
+  it("release converts the carried legacy bond-anchored '-' to an explicit link to its owner O (the intended carry)", () => {
     const key = markKey(before.pages[0].id, "m");
     const o = JSON.stringify([before.pages[0].id, "A", "o"]);
-    expect(markOf(before, "m").anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "o" });
-    expect(markOf(before, "m").atomAssociation).toBe("explicit");
-    expect(ownerTriples(before).get(key)).toStrictEqual({ owner: o, link: o });
+    expect(markOf(before, "m").anchor).toStrictEqual({ kind: "bond", objectId: "A", bondId: "co" });
+    expect(markOf(before, "m").atomAssociation).toBeUndefined();
+    expect(ownerTriples(before).get(key)).toStrictEqual({ owner: o, link: null });
     expect(markOf(release, "m").anchor).toStrictEqual({ kind: "atom", objectId: "A", atomId: "o" });
     expect(markOf(release, "m").atomAssociation).toBe("explicit");
     expect(ownerTriples(release).get(key)).toStrictEqual({ owner: o, link: o });
@@ -977,8 +972,7 @@ describe.each(ELECTRON_MARK_ANGLES)("retained-preview at %d°: drag the wide C�
     expect([...run.callbackIds].sort()).toEqual([...DOM_ROW_IDS].sort());
   });
 
-  // Flipped in 1.2.7: the opened '-' is an explicit link, so it is painted where release commits it.
-  it(`marks-one-ownership-rule stage 3 retained-preview at ${angle}°: the legacy bond-anchored '-' is last painted where release commits it`, () => {
+  it.fails(`marks-one-ownership-rule stage 3 retained-preview at ${angle}°: the legacy bond-anchored '-' is last painted where release commits it`, () => {
     expect(legacyPaintedGap).toBeLessThanOrEqual(1e-6);
   });
 });

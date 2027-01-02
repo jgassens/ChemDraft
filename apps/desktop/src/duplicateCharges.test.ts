@@ -4,7 +4,7 @@ import {
   type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MoleculeObject
 } from "@chemdraft/chem-core";
 import { testMoleculeFromSmiles } from "@chemdraft/layout-engine/testing";
-import { applySignOpeningDecisions, nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp } from "@chemdraft/document-workflow-core";
+import { nativeSingleBondGraphMetadata, nativeSingleBondGraphSmiles, phase4Timestamp } from "@chemdraft/document-workflow-core";
 import * as workflow from "./documentWorkflow";
 import { commitChemistryRefusals } from "./commitChemistryGuard";
 import {
@@ -45,10 +45,7 @@ function carbanionFixture() {
   return { document };
 }
 
-/**
- * The Boc-glycine nitrogen's mark rewritten as a legacy mark that is not anchored to an atom, as an older file holds it,
- * and read as the app reads that file (1.2.7): opening gives it its nitrogen once, recorded explicit on that atom.
- */
+/** The Boc-glycine nitrogen's mark rewritten as a legacy mark that is not anchored to an atom. */
 function legacyMarkFixture(kind: "point" | "bond" | "object") {
   const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
   const molecule = dropMolecule(fixture.document), mark = dropMark(fixture.document), nitrogen = fixture.nitrogen;
@@ -59,11 +56,9 @@ function legacyMarkFixture(kind: "point" | "bond" | "object") {
     : kind === "object" ? { kind: "object", objectId: molecule.id }
     : { kind: "point", point: { x: centerX, y: centerY } };
   // Not normalized afterwards: a loose mark inside the association radius is what an older file holds.
-  const saved = applyPatch(fixture.document, { op: "updateObject", objectId: mark.id, changes: {
+  const document = applyPatch(fixture.document, { op: "updateObject", objectId: mark.id, changes: {
     anchor, atomAssociation: undefined, x: centerX - mark.width / 2, y: centerY - mark.height / 2
   } }, { now: phase4Timestamp });
-  const document = applySignOpeningDecisions(saved).document;
-  expect(dropMark(document)).toMatchObject({ atomAssociation: "explicit", anchor: { kind: "atom", objectId: molecule.id, atomId: nitrogen.id } });
   // The mark must really be attributed to the molecule, or these cases would prove nothing.
   const owner = workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(mark.id);
   expect(owner?.objectId).toBe(molecule.id);
@@ -83,12 +78,11 @@ const cases: Array<{ name: string; make: () => { document: ChemDraftDocument }; 
     chemistry: { formalCharge: 1, markCharge: 1, markRadicals: 0 } },
   { name: "radical on a nitrogen", make: () => electronMarkDropFixture({ kind: "radical-dot" }), anchorKind: "atom",
     chemistry: { formalCharge: 0, markCharge: 0, markRadicals: 1 } },
-  // An older file's legacy marks, opened: each is recorded on its atom (1.2.7), so it is copied as an atom-anchored one.
-  { name: "legacy loose plus within association range", make: () => legacyMarkFixture("point"), anchorKind: "atom",
+  { name: "legacy loose plus within association range", make: () => legacyMarkFixture("point"), anchorKind: "point",
     chemistry: { formalCharge: 1, markCharge: 1, markRadicals: 0 } },
-  { name: "bond-anchored plus", make: () => legacyMarkFixture("bond"), anchorKind: "atom",
+  { name: "bond-anchored plus", make: () => legacyMarkFixture("bond"), anchorKind: "bond",
     chemistry: { formalCharge: 1, markCharge: 1, markRadicals: 0 } },
-  { name: "object-anchored plus", make: () => legacyMarkFixture("object"), anchorKind: "atom",
+  { name: "object-anchored plus", make: () => legacyMarkFixture("object"), anchorKind: "object",
     chemistry: { formalCharge: 1, markCharge: 1, markRadicals: 0 } }
 ];
 
@@ -247,23 +241,16 @@ describe("Duplicate keeps the charge and radical marks of the molecule it copies
 });
 
 describe("Duplicate never changes the chemistry of a molecule it copies, neutral ones included", () => {
-  /**
-   * A neutral Boc-glycine with a + mark floating at `center`, attributed to no atom: deliberately floating (`explicit`),
-   * or a sign no atom was found for, recorded unresolved as a commit records one since 1.2.7 (its nitrogen neutral).
-   */
+  /** A neutral Boc-glycine with a + mark floating at `center`, attributed to no atom. */
   function floatingMarkFixture(center: { x: number; y: number }, explicit: boolean) {
     const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
-    const mark = dropMark(fixture.document), a = dropMolecule(fixture.document);
-    // Freeing the sign is a sign edit (`applyOwnedSignEdit`, as a drop off N commits it): commit normalization no longer
-    // takes N's + away (1.2.7).
-    const document = workflow.normalizeCommittedDocument(workflow.applyOwnedSignEdit(fixture.document, applyPatches(fixture.document, [{
+    const mark = dropMark(fixture.document);
+    const document = workflow.normalizeCommittedDocument(applyPatch(fixture.document, {
       op: "updateObject", objectId: mark.id, changes: {
         anchor: { kind: "point", point: center }, atomAssociation: explicit ? "explicit" : undefined,
         x: center.x - mark.width / 2, y: center.y - mark.height / 2
       }
-    }, ...(explicit ? [] : [{ op: "updateObject" as const, objectId: a.id, changes: { atoms: a.atoms.map(atom =>
-      atom.id === fixture.nitrogen.id ? { ...atom, formalCharge: 0, markCharge: undefined } : atom) } }])], { now: phase4Timestamp })));
-    if (!explicit) expect(dropMark(document).atomAssociation).toBe("unresolved");
+    }, { now: phase4Timestamp }));
     // The molecule really is neutral and the mark really floats, or these cases would prove nothing.
     expect(workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(mark.id)).toBeUndefined();
     for (const atom of chemistryOf(dropMolecule(document))) {
@@ -311,18 +298,14 @@ describe("Duplicate never changes the chemistry of a molecule it copies, neutral
     expect(moleculesOf(committed)).toHaveLength(2);
     expect(neutral(committed)).toBe(true);
     const [copiedMark] = marksOf(edited).filter(candidate => !originalIds.has(candidate.id));
-    // F4 of the 1.2.7 review: the source sign is recorded unresolved, and its copy keeps that record (it used to be made an
-    // explicit free point, which lost its export warning). It still belongs to no atom, the original nitrogen included.
-    expect(copiedMark).toMatchObject({ atomAssociation: "unresolved", anchor: { kind: "point" } });
+    expect(copiedMark).toMatchObject({ atomAssociation: "explicit", anchor: { kind: "point" } });
     expect(workflow.committedElectronMarkAssignments(committed.pages[0]).anchorByMarkId.get(copiedMark.id)).toBeUndefined();
   });
 
-  // Before 1.2.7 the copied nitrogen landing under a loose mark took it by distance, so this duplicate was refused. An
-  // unresolved sign now belongs to no atom wherever it stands: the duplicate commits and charges nothing.
   it.each([
     // Not selected; the copied nitrogen lands under it.
     { name: "an unselected loose mark the copy lands under", selectMark: false, at: { x: 0, y: 60 } }
-  ])("a duplicate cannot charge a neutral molecule: $name", ({ selectMark, at }) => {
+  ])("refuses a duplicate that would charge a neutral molecule: $name", ({ selectMark, at }) => {
     const offset = { x: 0, y: 60 };
     const probe = electronMarkDropFixture({ kind: "charge", charge: 1 });
     const { document, mark } = floatingMarkFixture({ x: probe.nitrogen.x + at.x, y: probe.nitrogen.y + at.y }, false);
@@ -330,13 +313,12 @@ describe("Duplicate never changes the chemistry of a molecule it copies, neutral
     const before = serializeDocument(selected);
     const warnings: string[] = [];
     const edited = workflow.duplicateSelectedDocumentObjects(selected, offset, warnings);
-    expect(warnings).toEqual([]);
-    expect(edited).not.toBe(selected);
+    // Refused, not committed with a silently charged molecule.
+    expect(warnings.length).toBeGreaterThan(0);
+    expect(warnings[0]).toMatch(/^Cannot duplicate molecule "boc_glycine" without changing chemistry: the (original|copy)'s atom/);
+    expect(edited).toBe(selected);
     expect(serializeDocument(selected)).toBe(before);
-    const committed = workflow.normalizeCommittedDocument(edited);
-    expect(moleculesOf(committed)).toHaveLength(2);
-    expect(neutral(committed)).toBe(true);
-    expect(workflow.committedElectronMarkAssignments(committed.pages[0]).anchorByMarkId.get(mark.id)).toBeUndefined();
+    expect(() => workflow.duplicateSelectedDocumentObjects(selected, offset)).toThrow(/Cannot duplicate molecule/);
   });
 });
 
@@ -425,22 +407,18 @@ describe("Duplicate and paste never change a molecule that was not copied", () =
     return applyPatches(document, [{ op: "addObject", pageId: document.pages[0].id, object: molecule }], { now: phase4Timestamp });
   }
 
-  /**
-   * Neutral Boc-glycine (A), a + mark floating at `center` (not explicit, attributed to nothing: since 1.2.7 the commit
-   * records such a sign unresolved), and neutral B.
-   */
+  /** Neutral Boc-glycine (A), a + mark floating at `center` (not explicit, attributed to nothing), and neutral B. */
   function looseMarkBesideB(center: { x: number; y: number }) {
     const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
-    const mark = dropMark(fixture.document), a = dropMolecule(fixture.document);
-    const document = workflow.normalizeCommittedDocument(withNeutralMolecule(applyPatches(fixture.document, [{
+    const mark = dropMark(fixture.document);
+    const document = workflow.normalizeCommittedDocument(withNeutralMolecule(applyPatch(fixture.document, {
       op: "updateObject", objectId: mark.id, changes: {
         anchor: { kind: "point", point: center }, atomAssociation: undefined,
         x: center.x - mark.width / 2, y: center.y - mark.height / 2
       }
-    }, { op: "updateObject", objectId: a.id, changes: { atoms: a.atoms.map(atom =>
-      atom.id === fixture.nitrogen.id ? { ...atom, formalCharge: 0, markCharge: undefined } : atom) } }], { now: phase4Timestamp })));
+    }, { now: phase4Timestamp })));
     expect(workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(mark.id)).toBeUndefined();
-    expect(dropMark(document).atomAssociation).toBe("unresolved");
+    expect(dropMark(document).atomAssociation).toBeUndefined();
     for (const molecule of moleculesOf(document)) {
       for (const atom of chemistryOf(molecule)) expect(atom).toMatchObject({ formalCharge: 0, markCharge: 0, markRadicals: 0 });
     }
@@ -453,17 +431,11 @@ describe("Duplicate and paste never change a molecule that was not copied", () =
   // Lands the copied mark exactly on B's first atom.
   const ontoB = { x: 0, y: 100 };
 
-  /**
-   * The copied mark lands on B. Before 1.2.7 it would have charged B by distance had it not been kept loose; now even
-   * with its record taken away it belongs to no atom (no owner by distance), and committing that records it unresolved
-   * and leaves B neutral.
-   */
-  function expectCannotChargeB(edited: ChemDraftDocument, copiedMark: ElectronMarkObject) {
+  /** The copied mark really would have charged B had it not been kept loose, or the case proves nothing. */
+  function expectWouldHaveChargedB(edited: ChemDraftDocument, copiedMark: ElectronMarkObject) {
     const unflagged = applyPatch(edited, { op: "updateObject", objectId: copiedMark.id,
       changes: { atomAssociation: undefined } }, { now: phase4Timestamp });
-    expect(workflow.committedElectronMarkAssignments(unflagged.pages[0]).anchorByMarkId.get(copiedMark.id)).toBeUndefined();
-    const committed = workflow.normalizeCommittedDocument(unflagged);
-    expect(chemistryOf(moleculeB(committed)).every(atom => atom.formalCharge === 0 && atom.markCharge === 0)).toBe(true);
+    expect(workflow.committedElectronMarkAssignments(unflagged.pages[0]).anchorByMarkId.get(copiedMark.id)?.objectId).toBe(B_ID);
   }
 
   function expectCopiedMarkLooseAndBUnchanged(before: ChemDraftDocument, edited: ChemDraftDocument, at: { x: number; y: number }) {
@@ -471,9 +443,7 @@ describe("Duplicate and paste never change a molecule that was not copied", () =
     const copiedMarks = marksOf(edited).filter(candidate => !originalIds.has(candidate.id));
     expect(copiedMarks).toHaveLength(1);
     const [copiedMark] = copiedMarks;
-    // F4 of the 1.2.7 review: the source is recorded unresolved, and a copy keeps its original's record (it used to be made an
-    // explicit free point, which lost the export warning). It belongs to no atom either way, so B stays neutral.
-    expect(copiedMark.atomAssociation).toBe("unresolved");
+    expect(copiedMark.atomAssociation).toBe("explicit");
     expect(copiedMark.anchor.kind).toBe("point");
     const center = workflow.nativeChargeMarkCenter(copiedMark);
     expect(center.x).toBeCloseTo(at.x);
@@ -497,7 +467,7 @@ describe("Duplicate and paste never change a molecule that was not copied", () =
     expect(serializeDocument(selected)).toBe(before);
     expect(moleculesOf(edited)).toHaveLength(3);
     const copiedMark = expectCopiedMarkLooseAndBUnchanged(selected, edited, B_AT);
-    expectCannotChargeB(edited, copiedMark);
+    expectWouldHaveChargedB(edited, copiedMark);
     // Without a warning sink it does not throw either: nothing would change.
     expect(() => workflow.duplicateSelectedDocumentObjects(selected, ontoB)).not.toThrow();
   });
@@ -511,7 +481,7 @@ describe("Duplicate and paste never change a molecule that was not copied", () =
     expect(moleculesOf(edited)).toHaveLength(2);
     expect(marksOf(edited)).toHaveLength(2);
     const copiedMark = expectCopiedMarkLooseAndBUnchanged(selected, edited, B_AT);
-    expectCannotChargeB(edited, copiedMark);
+    expectWouldHaveChargedB(edited, copiedMark);
     expect(edited.selection.objectIds).toEqual([copiedMark.id]);
   });
 
@@ -546,7 +516,7 @@ describe("Duplicate and paste never change a molecule that was not copied", () =
     expect(warnings).toEqual([]);
     expect(moleculesOf(edited)).toHaveLength(3);
     const copiedMark = expectCopiedMarkLooseAndBUnchanged(selected, edited, B_AT);
-    expectCannotChargeB(edited, copiedMark);
+    expectWouldHaveChargedB(edited, copiedMark);
   });
 
   it("pastes a lone loose mark onto B, leaving B neutral", () => {
@@ -558,55 +528,43 @@ describe("Duplicate and paste never change a molecule that was not copied", () =
       { x: payload.bounds.centerX + ontoB.x, y: payload.bounds.centerY + ontoB.y }, warnings);
     expect(warnings).toEqual([]);
     const copiedMark = expectCopiedMarkLooseAndBUnchanged(selected, edited, B_AT);
-    expectCannotChargeB(edited, copiedMark);
+    expectWouldHaveChargedB(edited, copiedMark);
   });
 
-  // Before 1.2.7 a legacy loose + beside B belonged to B by distance, and a copy landing on it would take it, so these
-  // were refused. Read as the app reads the older file, opening records the + explicit on B: no copy can take it, the
-  // operations commit, and B keeps its charge.
-  describe("a copy cannot take a pre-existing loose mark away from unselected B", () => {
-    // A legacy loose + 10 px left of B's first atom, B's atom storing its +1 (an older file), opened. Neutral A's
-    // hydroxyl oxygen (294, 250) is copied exactly onto it.
+  describe("refuses when a copy would take a pre-existing loose mark away from unselected B", () => {
+    // A legacy loose + 10 px left of B's first atom, attributed to B by distance (an older file, not
+    // yet normalized). Neutral A's hydroxyl oxygen (294, 250) is copied exactly onto it.
     const stealCenter = { x: B_AT.x - 10, y: B_AT.y };
     const stealOffset = { x: stealCenter.x - 294, y: stealCenter.y - 250 };
     function legacyChargedB() {
       const fixture = electronMarkDropFixture({ kind: "charge", charge: 1 });
-      const mark = dropMark(fixture.document), source = dropMolecule(fixture.document);
-      const saved = withNeutralMolecule(applyPatches(fixture.document, [{ op: "updateObject", objectId: mark.id, changes: {
+      const mark = dropMark(fixture.document);
+      const document = withNeutralMolecule(applyPatch(fixture.document, { op: "updateObject", objectId: mark.id, changes: {
         anchor: { kind: "point", point: stealCenter }, atomAssociation: undefined,
         x: stealCenter.x - mark.width / 2, y: stealCenter.y - mark.height / 2
-      } }, { op: "updateObject", objectId: source.id, changes: { atoms: source.atoms.map(atom =>
-        atom.id === fixture.nitrogen.id ? { ...atom, formalCharge: 0, markCharge: undefined } : atom) } }], { now: phase4Timestamp }));
-      const b = moleculeB(saved);
-      const document = applySignOpeningDecisions(applyPatch(saved, { op: "updateObject", objectId: B_ID, changes: {
-        atoms: b.atoms.map((atom, index) => index === 0 ? { ...atom, formalCharge: 1, markCharge: 1 } : atom) } },
-      { now: phase4Timestamp })).document;
-      expect(dropMark(document)).toMatchObject({ atomAssociation: "explicit", anchor: { kind: "atom", objectId: B_ID } });
+      } }, { now: phase4Timestamp }));
       expect(workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId.get(mark.id)?.objectId).toBe(B_ID);
       const a = dropMolecule(document);
       expect(a.atoms[11]).toMatchObject({ element: "O", x: 294, y: 250 });
       return { document, a };
     }
 
-    it("on Duplicate, where the copy lands on the +", () => {
+    it("on Duplicate, where the copy itself would take the +", () => {
       const { document, a } = legacyChargedB();
       const selected = select(document, [a.id]);
       const before = serializeDocument(selected);
       const warnings: string[] = [];
       const edited = workflow.duplicateSelectedDocumentObjects(selected, stealOffset, warnings);
-      expect(warnings).toEqual([]);
-      expect(edited).not.toBe(selected);
+      expect(edited).toBe(selected);
       expect(serializeDocument(selected)).toBe(before);
-      const committed = workflow.normalizeCommittedDocument(edited);
-      expect(moleculeB(committed).atoms[0]).toMatchObject({ formalCharge: 1, markCharge: 1 });
-      for (const molecule of moleculesOf(committed).filter(molecule => molecule.id !== B_ID)) {
-        expect(chemistryOf(molecule).every(atom => atom.formalCharge === 0 && atom.markCharge === 0), molecule.id).toBe(true);
-      }
-      expect(commitChemistryRefusals({ before: selected, next: edited, after: committed,
-        normalize: workflow.normalizeCommittedDocument, markAtoms: workflow.committedElectronMarkAtoms, operation: "duplicate" })).toEqual([]);
+      // Duplicate's own check compares each copy with its original; molecules that were not copied,
+      // B included, are checked once for every operation by the commit funnel (below).
+      expect(warnings.some(warning =>
+        warning.startsWith(`Cannot duplicate molecule "${a.id}" without changing chemistry: the copy's atom`))).toBe(true);
+      expect(() => workflow.duplicateSelectedDocumentObjects(selected, stealOffset)).toThrow(/Cannot duplicate/);
     });
 
-    it("on paste then placement: the commit check passes and B keeps its charge", () => {
+    it("on paste then placement: the commit check refuses, naming B", () => {
       const { document, a } = legacyChargedB();
       const selected = select(document, [a.id]);
       const payload = workflow.createSelectionClipboardPayload(selected)!;
@@ -619,20 +577,29 @@ describe("Duplicate and paste never change a molecule that was not copied", () =
         { x: payload.bounds.centerX, y: payload.bounds.centerY }, warnings);
       expect(warnings).toEqual([]);
       expect(serializeDocument(selected)).toBe(before);
+      // At the source position nothing reaches the +: a check there would have passed.
       const committedBefore = workflow.normalizeCommittedDocument(selected);
-      expect(moleculeB(committedBefore).atoms[0]).toMatchObject({ formalCharge: 1 });
+      expect(chemistryOf(moleculeB(workflow.normalizeCommittedDocument(pasted)))).toEqual(chemistryOf(moleculeB(committedBefore)));
 
       const originalIds = new Set(selected.pages[0].objects.map(object => object.id));
       const insertedIds = pasted.pages[0].objects.filter(object => !originalIds.has(object.id)).map(object => object.id);
-      for (const [dx, dy] of [[stealOffset.x, stealOffset.y], [0, -150]] as const) {
-        // Placed with the copy's oxygen on the +, or away from it.
-        const placed = workflow.translateInsertedDocumentObjects(pasted, insertedIds, dx, dy);
-        const committed = workflow.normalizeCommittedDocument(placed);
-        expect(chemistryOf(moleculeB(committed)), `${dx}, ${dy}`).toEqual(chemistryOf(moleculeB(committedBefore)));
-        expect(commitChemistryRefusals({ before: selected, next: placed, after: committed,
-          normalize: workflow.normalizeCommittedDocument, markAtoms: workflow.committedElectronMarkAtoms, operation: "paste" }),
-        `${dx}, ${dy}`).toEqual([]);
-      }
+      const placed = workflow.translateInsertedDocumentObjects(pasted, insertedIds, stealOffset.x, stealOffset.y);
+      const committed = workflow.normalizeCommittedDocument(placed);
+      // Placed, the copy's oxygen sits on the + and normalization would take B's charge.
+      expect(moleculeB(committedBefore).atoms[0]).toMatchObject({ formalCharge: 1 });
+      expect(moleculeB(committed).atoms[0]).toMatchObject({ formalCharge: 0 });
+
+      const refusals = commitChemistryRefusals({ before: selected, next: placed, after: committed,
+        normalize: workflow.normalizeCommittedDocument, markAtoms: workflow.committedElectronMarkAtoms, operation: "paste" });
+      expect(refusals).toHaveLength(1);
+      expect(refusals[0]).toMatch(new RegExp(`^Cannot paste without changing the chemistry of molecule "${B_ID}": its atom ` +
+        `"[^"]+" would have charge 0 and 0 radical marks instead of 1 and 0\\.$`));
+      // A placement away from the + commits, and B keeps its charge.
+      const away = workflow.translateInsertedDocumentObjects(pasted, insertedIds, 0, -150);
+      const awayCommitted = workflow.normalizeCommittedDocument(away);
+      expect(commitChemistryRefusals({ before: selected, next: away, after: awayCommitted,
+        normalize: workflow.normalizeCommittedDocument, markAtoms: workflow.committedElectronMarkAtoms, operation: "paste" })).toEqual([]);
+      expect(chemistryOf(moleculeB(awayCommitted))).toEqual(chemistryOf(moleculeB(committedBefore)));
     });
   });
 });

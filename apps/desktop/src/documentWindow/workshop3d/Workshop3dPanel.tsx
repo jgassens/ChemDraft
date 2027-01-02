@@ -17,8 +17,7 @@ const CHOICES: [
   ["style", "Style", [["ball-stick", "Ball and stick"], ["stick", "Stick"], ["wireframe", "Wireframe"], ["space-filling", "Space-filling"]]],
   ["look", "Look", [["flat", "Flat"], ["glossy", "Glossy"]]],
   ["hydrogens", "Hydrogens", [["all", "All"], ["polar", "Polar only"], ["none", "None"]]],
-  ["atomLabels", "Atom labels", [["none", "None"], ["heteroatoms", "All but carbon and hydrogen"], ["all", "All"]]],
-  ["chargeHalo", "Charge halo", [["on", "On"], ["off", "Off"]]]
+  ["atomLabels", "Atom labels", [["none", "None"], ["heteroatoms", "All but carbon and hydrogen"], ["all", "All"]]]
 ];
 const MODES: readonly (readonly [Model3dShow, string])[] = [["2d", "2D"], ["3d", "3D"], ["both", "Both"]];
 const OPTION = detectDesktopShortcutPlatform() === "macos" ? "Option" : "Alt";
@@ -57,7 +56,7 @@ export function Workshop3dPanelControls({ state, onAction }: Workshop3dPanelCont
             {CHOICES.map(([key, title, options]) => (
               <label key={key} className="workshop3d-field">
                 <span>{title}</span>
-                <select className="native-dialog-panel-select" data-setting={key} value={String(state.settings[key] ?? "on")} disabled={!enabled}
+                <select className="native-dialog-panel-select" data-setting={key} value={String(state.settings[key])} disabled={!enabled}
                   onChange={event => send({ kind: "setting", key, value: event.target.value as never })}>
                   {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
                 </select>
@@ -77,7 +76,6 @@ export function Workshop3dPanelControls({ state, onAction }: Workshop3dPanelCont
             <SizeField size={state.size} enabled={enabled} onAction={send} />
             <DrawViewButton reason={state.drawViewReason} onAction={send} />
             <WorkshopStatus state={state} />
-            {state.shapeNote ? <p className="workshop3d-hint" data-workshop3d-note="true">{state.shapeNote}</p> : null}
           </div>
         </>
       )}
@@ -325,9 +323,7 @@ function SizeField({ size, enabled, onAction }: {
             disabled={!enabled} aria-label="Size in percent" inputMode="decimal"
             onChange={event => { setDraft(event.target.value); setEditing(true); setError(""); }}
             onBlur={commit} onKeyDown={event => {
-              // Return ends the edit, and the blur commits it once: the keyboard goes back to the drawing. The palettes' own release
-              // (`data-palette-return-releases`) is installed only by their windows, and neither this panel nor the page has it.
-              if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
+              if (event.key === "Enter") { event.preventDefault(); commit(); }
               if (event.key === "Escape" && editing) {
                 event.preventDefault();
                 event.stopPropagation();

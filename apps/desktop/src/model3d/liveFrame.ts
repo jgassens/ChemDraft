@@ -68,16 +68,12 @@ export function liveTopology(molecule: MoleculeObject, shape: LiveShape, place: 
   return { drawnCount, atoms: template.atoms, bonds: template.bonds, engineAtom, template };
 }
 
-/**
- * Every record atom's position, in record order. Throws for a shape with fewer atoms than the record has: an atom the shape lacks
- * would be a NaN position, and a model drawn from it is gone.
- */
+/** Every record atom's position, in record order. */
 export function recordCoords(shape: Pick<LiveShape, "drawn" | "hydrogens">, topology: LiveTopology): Float64Array {
   const out = new Float64Array(topology.engineAtom.length * 3);
   topology.engineAtom.forEach((engine, index) => {
     const from = engine < topology.drawnCount ? shape.drawn : shape.hydrogens;
     const at = 3 * (engine < topology.drawnCount ? engine : engine - topology.drawnCount);
-    if (!(at + 2 < from.length)) throw new RangeError(`The 3D shape has no position for atom ${index + 1} of the record (it has ${from.length / 3} ${engine < topology.drawnCount ? "drawn atoms" : "hydrogens"}).`);
     out[3 * index] = from[at]!;
     out[3 * index + 1] = from[at + 1]!;
     out[3 * index + 2] = from[at + 2]!;

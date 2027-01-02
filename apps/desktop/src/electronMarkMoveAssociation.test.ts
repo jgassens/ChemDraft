@@ -16,9 +16,8 @@ import { ensureRdkit, resetRdkitForTesting } from "../../../packages/rdkit-adapt
 import { installRealRdkitModuleLoader } from "../../../packages/rdkit-adapter/src/testing";
 import { inspectStructureInWorker } from "./depiction2d/identityInspect";
 
-// As the commit funnel normalizes an edit: from the document it started from (`prepareDocumentCommit`).
 const normalizeDocumentEdit = (before: ChemDraftDocument, patched: ChemDraftDocument) => {
-  const document = normalizeCommittedDocument(patched, { before });
+  const document = normalizeCommittedDocument(patched);
   return { document, chemistryChanges: electronMarkChemistryChanges(before, document) };
 };
 
@@ -46,8 +45,7 @@ describe.each([false, true])("main's mark association policy with direct editing
       expect(expected, name).toBeDefined();
       // fa5c8c137 makes new lone pairs explicit. a2537ded6 requires stale explicit
       // copies to warn or fail, whereas main's legacy geometric fixture needed neither.
-      // 1.2.7: every tool sign is recorded explicitly (not only lone pairs), so every kind's stale explicit copy warns.
-      expect(warnings, name).toEqual(name === "stale paste missing atom"
+      expect(warnings, name).toEqual(spec.kind === "lone-pair" && name === "stale paste missing atom"
         ? ['Cannot preserve explicit electron mark "charge_003" association: copied atom "atom_001" in molecule "mol_bond_001" is missing.']
         : []);
       if (["alignment", "crowded alignment", "crowded multi molecule group alignment"].includes(name)) {
@@ -92,18 +90,7 @@ describe.each([false, true])("main's mark association policy with direct editing
         const copy = result.document.pages[0].objects.find(o => o.type === "electron-mark" && !before.pages[0].objects.some(old => old.id === o.id))!;
         expect(copy, name).toMatchObject({ anchor: { kind: "point" }, atomAssociation: "explicit" });
         expect(moleculesIn(result.document), name).toEqual(moleculesIn(before));
-      } else {
-        // Was: main's oracle, where a moved, rotated, scaled or flipped mark could be re-matched by distance. 1.2.7 sign
-        // rule: no move or transform decides an owner, so every mark keeps its committed owner and no atom changes.
-        const kept = new Set(before.pages[0].objects.map(object => object.id));
-        const owners = (document: ChemDraftDocument) => [...workflow.committedElectronMarkAssignments(document.pages[0]).anchorByMarkId]
-          .filter(([id]) => kept.has(id));
-        expect(owners(result.document), name).toEqual(owners(before));
-        const charges = (document: ChemDraftDocument) => moleculesIn(document).filter(molecule => kept.has(molecule.id)).map(molecule => [molecule.id,
-          molecule.atoms.map(atom => [atom.id, atom.formalCharge, atom.markCharge ?? 0, atom.markRadicals ?? 0])]);
-        expect(charges(result.document), name).toEqual(charges(before));
-        expect(result.chemistryChanges, name).toEqual([]);
-      }
+      } else expect(associationState(patched, result.document), name).toEqual(expected);
       expect(result.chemistryChanges).toEqual(electronMarkChemistryChanges(before, result.document));
       expect(JSON.stringify(before)).toBe(beforeJson);
       expect(JSON.stringify(patched)).toBe(patchedJson);
@@ -151,8 +138,7 @@ describe.each([false, true])("main's mark association policy with direct editing
       "duplicate large offset": [added(`${prefix}_copy_005`, "mol_copy_004")],
       "duplicate mark only": [existing, added(`${prefix}_copy_004`, "mol_bond_001")],
       "paste": [added(`${prefix}_copy_001`, "mol_copy_002")],
-      // Was: the stale copy went to the nearest copied atom (atom_002) by distance — 1.2.7: it has no owner.
-      "stale paste missing atom": [] as ReturnType<typeof added>[],
+      "stale paste missing atom": [added(`${prefix}_copy_001`, "mol_copy_002", "atom_002")],
       "stale paste missing molecule": []
     };
     // Duplicate no longer attaches a copied loose mark by proximity (section 7), so mark-only
@@ -164,16 +150,20 @@ describe.each([false, true])("main's mark association policy with direct editing
     }
   });
 
-  // Was: a radical's legacy point anchor stayed where it was — 1.2.7: every point anchor moves with its mark, and a move
-  // never decides or drops an owner: an explicit atom anchor stays on its atom at any distance.
-  it.each(specs)("moves point anchors with the mark and keeps an atom anchor for %j", spec => {
+  it.each(specs)("keeps legacy stale point anchors and moves explicit floating anchors for %j", spec => {
     const { document, mark } = fixture(spec);
     const floating = { ...mark, anchor: { kind: "point" as const, point: { x: 600, y: 600 } }, x: 591, y: 591 };
-    for (const atomAssociation of ["explicit", undefined, "unresolved"] as const) {
-      expect(electronMarkMoveAssociation(document, { ...floating, atomAssociation }, { x: 600, y: 600 }, { x: 620, y: 620 }))
-        .toEqual({ anchor: { kind: "point", point: { x: 620, y: 620 } } });
-    }
-    expect(electronMarkMoveAssociation(document, mark, { x: 600, y: 600 }, { x: 900, y: 900 })).toEqual({ anchor: mark.anchor });
+    expect(electronMarkMoveAssociation(document, floating, { x: 600, y: 600 }, { x: 620, y: 620 })).toEqual({
+      // fa5c8c137 makes lone pairs explicit; 2942e07d0 moves explicit floating anchors
+      // with the mark so later normalization cannot silently attach them to an atom.
+      anchor: spec.kind === "charge" || spec.kind === "lone-pair"
+        ? { kind: "point", point: { x: 620, y: 620 } } : floating.anchor
+    });
+    // 2942e07d0 intentionally leaves files without the explicit flag on their legacy policy.
+    expect(electronMarkMoveAssociation(document, { ...floating, atomAssociation: undefined },
+      { x: 600, y: 600 }, { x: 620, y: 620 })).toEqual({
+      anchor: spec.kind === "charge" ? { kind: "point", point: { x: 620, y: 620 } } : floating.anchor
+    });
   });
 });
 
@@ -203,16 +193,18 @@ it("compares atom chemistry even when the mark's association is unchanged", () =
   expect(electronMarkChemistryChanges(document, structuredClone(document))).toEqual([]);
 });
 
-// Was: the moved mark was re-matched to B's equal-id atom by distance — 1.2.7: it stays on its own atom of A.
 it("uses the real multi-molecule reconciled result, even for equal local atom ids", () => {
   const { document, mark, molecule } = associationFixture(workflow, { kind: "charge", charge: 1 }, true);
   const target = moleculesIn(document)[1];
   expect(mark.anchor).toEqual({ kind: "atom", objectId: molecule.id, atomId: molecule.atoms[0].id });
   const patched = workflow.moveDocumentObjects(document, [molecule.id, target.id, mark.id], 80, 100);
-  expect(markIn(patched).anchor).toEqual(mark.anchor);
-  expect(nativeChargeMarkCenter(markIn(patched))).toEqual({
-    x: nativeChargeMarkCenter(mark).x + 80, y: nativeChargeMarkCenter(mark).y + 100 });
-  expect(normalizeDocumentEdit(document, patched).chemistryChanges).toEqual([]);
+  expect(markIn(patched).anchor).toEqual({ ...mark.anchor, kind: "point", point: {
+    x: nativeChargeMarkCenter(mark).x + 80, y: nativeChargeMarkCenter(mark).y + 100
+  } });
+  expect(normalizeDocumentEdit(document, patched).chemistryChanges).toEqual([{
+    markId: mark.id, objectIdBefore: molecule.id, atomIdBefore: molecule.atoms[0].id,
+    objectIdAfter: target.id, atomIdAfter: target.atoms[0].id, chargeDelta: 0, radicalDelta: 0
+  }]);
 });
 
 it.each(specs)("keeps canonical SMILES, formula, charge, radicals and anchors during appearance edits of %j", async spec => {

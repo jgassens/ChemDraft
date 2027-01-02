@@ -1069,9 +1069,7 @@ describe.each(["macos", "windows", "linux"] as const)("parked tab commits (%s)",
       expect(now.anchor).toEqual(was.anchor);
       expect(now.anchor).toMatchObject({ kind: "atom", objectId: ownerId, atomId: nitrogen.id });
       expect(now).toMatchObject({ markKind: "charge", charge: 1 });
-      // The charge tool records its sign explicit (1.2.7), and spacing keeps that record.
-      expect(now.atomAssociation).toBe(fixtureMark.atomAssociation);
-      expect(now.atomAssociation).toBe("explicit");
+      expect(now.atomAssociation).toBeUndefined();
       const owner = moleculeById(after, ownerId);
       const ownerWas = moleculeById(before, ownerId);
       expect(now.x).toBeCloseTo(was.x + (owner.x - ownerWas.x));

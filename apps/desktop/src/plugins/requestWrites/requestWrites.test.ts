@@ -12,7 +12,7 @@ import { admitParsedDocument, applyPatch, BracketObjectSchema, createEmptyDocume
 import { PluginApiVersion, type PluginCommandContext, type PluginPermission, type PluginToolHandler } from "@chemdraft/plugin-api";
 import { PluginHost, type RequestDocument, type PluginPatchApplicationRequest } from "@chemdraft/plugin-host";
 import { describe, expect, it, vi } from "vitest";
-import { committedElectronMarkAssignments, createNativeArtLineGraphicObject, createNativeMolfileMolecule, normalizeCommittedDocument, openNativeDocument, selectionBounds } from "../../documentWorkflow";
+import { createNativeArtLineGraphicObject, createNativeMolfileMolecule, normalizeCommittedDocument, openNativeDocument, selectionBounds } from "../../documentWorkflow";
 import { createPluginWriteGate } from "../applyPluginDocumentPatch";
 import { buildPluginTablePatch } from "../buildPluginTablePatch";
 import { createFigurePlanProviders } from "../figurePlans";
@@ -1175,7 +1175,7 @@ describe("verified request writes", () => {
       expect(f.pinned()).toBe(before);
     } finally { await f.finish(); }
   });
-  it.each([{ charges: [1] }, { charges: [1, -1] }])("lands a move onto legacy marks with charges $charges, charging no atom", async ({ charges }) => {
+  it.each([{ charges: [1] }, { charges: [1, -1] }])("refuses a move onto legacy marks with charges $charges before recording history", async ({ charges }) => {
     const landing = { x: 400, y: 200 };
     const marks = charges.map((charge, index) => ({ ...frame(`mark-${index}`), ...landing, width: 8, height: 8,
       type: "electron-mark" as const, markKind: "charge" as const, charge,
@@ -1190,21 +1190,13 @@ describe("verified request writes", () => {
       const patch = { op: "batch" as const, patches: [move(landing.x - ethane.x),
         ...marks.map(mark => ({ op: "updateObject" as const, objectId: mark.id, changes: { style: { color: "#123456" } } }))
       ] };
-      // Before 1.2.7 normalization gave the legacy signs to the landed atom by distance, so the move was refused. No sign is
-      // owned by distance now: normalization records them unresolved, charges no atom, and the move lands.
       const normalized = normalizeCommittedDocument(applyPatch(before, patch)).pages[0]!.objects;
-      expect(normalized[1]).toMatchObject({ atoms: [{ formalCharge: 0 }, { formalCharge: 0 }] });
-      for (const mark of marks) {
-        expect(normalized.find(object => object.id === mark.id)).toMatchObject({ anchor: { kind: "point" }, atomAssociation: "unresolved" });
-      }
+      expect(normalized[1]).toMatchObject({ atoms: [{ formalCharge: charges.reduce((a, b) => a + b, 0) }, { formalCharge: 0 }] });
+      expect(normalized.at(-1)).toMatchObject({ anchor: { kind: "atom", objectId: "ethane", atomId: "a1" } });
       const apply = f.context.documents.applyRequestPatch!;
-      expect(await apply({ requestId, patch })).toMatchObject({ ok: true });
-      expect(f.history).toHaveLength(1);
-      const landed = f.history[0]!.after.pages[0]!.objects;
-      const moved = landed.find(object => object.id === "ethane") as MoleculeObject;
-      expect(moved.atoms.map(atom => [atom.formalCharge, atom.markCharge ?? 0])).toEqual([[0, 0], [0, 0]]);
-      expect(committedElectronMarkAssignments(f.history[0]!.after.pages[0]!).anchorByMarkId.get(marks[0]!.id)).toBeUndefined();
-      // A second write of the same request joins its one labelled undo entry.
+      expect(await apply({ requestId, patch })).toMatchObject({ ok: false, error: { code: "chemistry" } });
+      expect(f.history).toHaveLength(0);
+      expect(f.pinned()).toBe(before);
       expect(await apply({ requestId, patch: move(50) })).toMatchObject({ ok: true });
       expect(f.history).toHaveLength(1);
     } finally { await f.finish(); }

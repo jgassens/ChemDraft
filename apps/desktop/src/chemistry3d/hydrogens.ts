@@ -45,7 +45,7 @@ export function placeHydrogensOnShape(rdkit: RdkitMinimalModule, molfile: string
   }
   // Columns 21-22 say "3D", so RDKit places hydrogens in space, not in the plane.
   lines[1] = "  ChemDraft         3D";
-  const mol = readWithOverfullAtoms(rdkit, lines, atomCount);
+  const mol = rdkit.get_mol(lines.join("\n"), JSON.stringify({ removeHs: false }));
   if (!mol) throw new Error("RDKit could not read the structure");
   try {
     const withHs = mol as RdkitJsMol & { add_hs_in_place?(): void; get_json(): string };
@@ -83,35 +83,4 @@ export function placeHydrogensOnShape(rdkit: RdkitMinimalModule, molfile: string
   } finally {
     mol.delete();
   }
-}
-
-/**
- * RDKit's reading of the molfile `lines`. When RDKit refuses it, the atoms it refuses on their own (an overfull atom:
- * five lines at a carbon, two at a fluorine) are found by reading the molfile with only some atoms as written and the
- * rest as the dummy atom "*", which takes any bonds; halving keeps that to a few readings. Those atoms are then read as
- * dummies, so they get no hydrogen, and every other atom gets what it had. Undefined when that does not help either.
- */
-function readWithOverfullAtoms(rdkit: RdkitMinimalModule, lines: readonly string[], atomCount: number): RdkitJsMol | undefined {
-  const read = (dummies: (atom: number) => boolean) => rdkit.get_mol(
-    lines.map((line, i) => i >= 4 && i < 4 + atomCount && dummies(i - 4) ? asDummy(line) : line).join("\n"),
-    JSON.stringify({ removeHs: false })) ?? undefined;
-  const whole = read(() => false);
-  if (whole || atomCount === 0) return whole;
-  const refused = new Set<number>();
-  const search = (from: number, to: number) => {
-    const mol = read(atom => atom < from || atom >= to);
-    if (mol) return void mol.delete();
-    if (to - from === 1) return void refused.add(from);
-    const half = (from + to) >> 1;
-    search(from, half);
-    search(half, to);
-  };
-  search(0, atomCount);
-  return refused.size ? read(atom => refused.has(atom)) : undefined;
-}
-
-/** A V2000 atom line as the dummy atom "*", with no valence of its own; place, charge and mass as they were. */
-function asDummy(line: string): string {
-  const dummy = `${line.slice(0, 31)}*  ${line.slice(34)}`;
-  return dummy.length >= 51 ? `${dummy.slice(0, 48)}  0${dummy.slice(51)}` : dummy;
 }

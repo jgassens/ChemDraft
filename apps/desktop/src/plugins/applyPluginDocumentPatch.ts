@@ -53,9 +53,6 @@ export interface AppliedPluginDocumentPatch {
    * with the write's status, as paste does with its `warningsOut` (AGENTS.md section 7).
    */
   warnings: string[];
-  /** The objects the write's own insertions made (its `addObject` and `addAnnotation` operations, after rebasing), a
-   * replacement that reuses an id included: whose signs get their one decision as they come in (`withWriteSignsDecided`). */
-  insertedObjectIds: string[];
 }
 
 /** The fields that carry a molecule's chemistry beside its editable graph, for save and export. */
@@ -385,8 +382,7 @@ export function applyPluginDocumentPatch(
   return {
     document: selected,
     receipt: AppliedPatchReceiptSchema.parse({ applied: true, objectIds }),
-    warnings,
-    insertedObjectIds: [...inserted]
+    warnings
   };
 }
 

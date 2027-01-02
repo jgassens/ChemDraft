@@ -193,25 +193,34 @@ export function planPageStyleUpdates(
   return patches;
 }
 
-/** Check the exact atom fields the commit reconciler will write, including neighbouring molecules: a commit moves an
- * atom's charge only by what changed in the signs it owns (`reconcileNativeChargeMarks`), so a style change must change
- * no atom's charge fields and no owned sign. A pre-existing inconsistency elsewhere stays as it is and never blocks an
- * unrelated molecule's style change. */
-function presetChemistryMismatch(before: DocumentPage, after: DocumentPage, _targetId: string): string | undefined {
+function normalizedAtomChemistry(molecule: MoleculeObject, assignments: NativeElectronMarkAssignments) {
+  return molecule.atoms.map(atom => {
+    const key = nativeElectronMarkAtomKey(molecule.id, atom.id);
+    const charge = assignments.assignedChargeByAtomKey.get(key) ?? 0;
+    return { id: atom.id, formalCharge: atom.formalCharge - (atom.markCharge ?? 0) + charge,
+      markCharge: charge, markRadicals: assignments.assignedRadicalsByAtomKey.get(key) ?? 0 };
+  });
+}
+
+/** Check the exact atom fields the commit reconciler will write, including neighbouring molecules.
+ * A pre-existing inconsistency elsewhere must not block an unrelated molecule's style change. */
+function presetChemistryMismatch(before: DocumentPage, after: DocumentPage, targetId: string): string | undefined {
   const assignments = nativeElectronMarkAssignments(after);
   const beforeAssignments = nativeElectronMarkAssignments(before);
-  const owned = (from: NativeElectronMarkAssignments, key: string) =>
-    ({ charge: from.assignedChargeByAtomKey.get(key) ?? 0, radicals: from.assignedRadicalsByAtomKey.get(key) ?? 0 });
   for (const object of before.objects) {
     if (object.type !== "molecule" || !isEditableNativeMoleculeGraph(object)) continue;
     const next = after.objects.find(candidate => candidate.id === object.id) as MoleculeObject;
-    for (const [index, atom] of object.atoms.entries()) {
-      const changed = next.atoms[index]!;
-      const key = nativeElectronMarkAtomKey(object.id, atom.id);
-      const was = owned(beforeAssignments, key), now = owned(assignments, key);
-      if (changed.formalCharge !== atom.formalCharge || (changed.markCharge ?? 0) !== (atom.markCharge ?? 0) ||
-          was.charge !== now.charge) return "charge";
-      if ((changed.markRadicals ?? 0) !== (atom.markRadicals ?? 0) || was.radicals !== now.radicals) return "radical";
+    const expected = object.id === targetId ? object.atoms.map(atom => ({ id: atom.id,
+      formalCharge: atom.formalCharge, markCharge: atom.markCharge ?? 0, markRadicals: atom.markRadicals ?? 0
+    })) : normalizedAtomChemistry(object, beforeAssignments);
+    const normalized = normalizedAtomChemistry(next, assignments);
+    for (const [index, atom] of expected.entries()) {
+      const changed = normalized[index]!;
+      for (const field of ["formalCharge", "markCharge", "markRadicals"] as const) {
+        if (atom[field] !== changed[field]) {
+          return field === "markRadicals" ? "radical" : "charge";
+        }
+      }
     }
   }
   for (const [markId, anchor] of beforeAssignments.anchorByMarkId) {

@@ -9,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { applyPatch, type ChemDraftDocument, type ElectronMarkObject,
   type MoleculeAtom, type MoleculeObject } from "@chemdraft/chem-core";
 import { nativeMoleculeRings, transformPointForObject } from "@chemdraft/layout-engine";
-import { applySignOpeningDecisions, createNativeTextObject, createSmilesMolecule, phase4Timestamp } from "@chemdraft/document-workflow-core";
+import { createNativeTextObject, createSmilesMolecule, phase4Timestamp } from "@chemdraft/document-workflow-core";
 import { depictSmiles2D, ensureOclResources } from "@chemdraft/ocl-adapter";
 import { MainWindow } from "./MainWindow";
 import * as workflow from "./documentWorkflow";
@@ -53,11 +53,11 @@ function carbanion(): Charged {
 
 /**
  * The tool-placed N⁺ mark re-stored as a legacy loose (point) or bond-anchored mark, at the tool's
- * distance from N but below it, and read as the app reads such a file (1.2.7): opening gives it its
- * atom once (`applySignOpeningDecisions`). A loose legacy mark's candidates are the atoms within the
- * association radius (one bond length × 1.15 = 25.3 px here); below N, N is the only atom in range
- * (C5 and C8 are √2 bond lengths, 31 px, away), and a bond-anchored one's are the bond's two ends,
- * of which only N holds a charge. Either way it is recorded explicit on N.
+ * distance from N but below it. A legacy mark has no atom anchor, so it belongs to the nearest atom
+ * within the association radius (`nativeElectronMarkAssignments` pass 2, ties going to the earlier
+ * atom; one bond length × 1.15 = 25.3 px here). The tool's slot above N is as close to the carbonyl
+ * O (a6, at 206,228) as to N (a7, at 228,250), so a legacy mark left there belongs to O. Below N,
+ * N is the only atom in range: C5 and C8 are √2 bond lengths (31 px) away.
  */
 function legacyNitrogen(kind: "point" | "bond"): Charged {
   const { document, nitrogen } = electronMarkDropFixture();
@@ -69,10 +69,9 @@ function legacyNitrogen(kind: "point" | "bond"): Charged {
   const anchor: ElectronMarkObject["anchor"] = kind === "point"
     ? { kind: "point", point: center }
     : { kind: "bond", objectId: molecule.id, bondId: bond.id };
-  const legacy = applySignOpeningDecisions(applyPatch(document, { op: "updateObject", objectId: mark.id,
+  const legacy = workflow.normalizeCommittedDocument(applyPatch(document, { op: "updateObject", objectId: mark.id,
     changes: { x: center.x - mark.width / 2, y: center.y - mark.height / 2, anchor, atomAssociation: undefined } },
-    { now: phase4Timestamp })).document;
-  expect(dropMark(legacy)).toMatchObject({ anchor: { kind: "atom", atomId: nitrogen.id }, atomAssociation: "explicit" });
+    { now: phase4Timestamp }));
   return chargedFrom(legacy, nitrogen);
 }
 

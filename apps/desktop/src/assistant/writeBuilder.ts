@@ -181,9 +181,7 @@ export async function applyAssistantWrite(context: AssistantToolContext, built: 
     // The host may rebase ids. Its returned ids are authoritative; update-only calls never widen scope.
     recordAssistantInsertions(context, result.objectIds.filter(id => insertedIds.has(id) || !document.pages.some(page => page.objects.some(object => object.id === id))));
   }
-  // The sign rule's lines for this write's signs (a sign beyond its atom's saved share) travel in the tool's result.
-  const signNotices = "signNotices" in result ? result.signNotices ?? [] : [];
-  return { objectIds: result.objectIds, summary, warnings: [...built.warnings, ...signNotices],
+  return { objectIds: result.objectIds, summary, warnings: built.warnings,
     ...(built.alignmentWarnings ? { alignmentWarnings: built.alignmentWarnings } : {}),
     ...(declined.length ? { declined, reason: declineReason } : {}) };
 }

@@ -2,7 +2,6 @@ import { atomIgnoresStatedHydrogenCount, chemicalBonds, type ChemDraftDocument }
 import { nativeTypedLabelIsAcylium } from "@chemdraft/layout-engine";
 import { hydrogenCountNotCountedText, withNativeDocumentLabelBondSides } from "./atoms";
 import { withElectronMarksOffMovedHydrogens } from "./electronMarks";
-import { applySignOpeningDecisions, signOpeningReportWarnings } from "./signOpeningApply";
 
 /** An open warning, shaped like the CDXML importer's (`sourceObjectId` and `atomIds` let Show select it). */
 export interface NativeDocumentOpenWarning {
@@ -115,32 +114,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Options of the shared open path. */
-export interface NativeDocumentReadOptions {
-  /** False reads the file as saved, its signs not yet given owners: only for tools/sign-opening-report, which counts
-   * what the opening rule does to a file. Everything that installs or exports a document leaves it on. */
-  signOpening?: boolean;
-}
-
 /** Shared app/agent open path. The caller injects the container decoder (native JSON or CDXML
  * envelope), which uses chem-core's tolerant reader and retains its warnings/version envelope.
  * Keeping decoding injected avoids coupling pure document workflows to a file-format package. */
 export function readNativeDocumentContents<T extends NativeDocumentPayload>(
   contents: string,
-  readPayload: (contents: string) => T,
-  options: NativeDocumentReadOptions = {}
+  readPayload: (contents: string) => T
 ): T {
   const result = readPayload(contents);
   const { conflict } = result;
-  // Every sign gets its owner here, once (`applySignOpeningDecisions`), before any later step reads owners; what the
-  // rule recorded goes in the open report, each line headed by its candidate in a visible-layer conflict.
-  const signLines: NativeDocumentOpenWarning[] = [];
-  const asRead = (document: ChemDraftDocument, source?: string) => {
-    const sided = withNativeDocumentLabelBondSides(document);
-    const opened = options.signOpening === false ? { document: sided, lines: [] } : applySignOpeningDecisions(sided);
-    signLines.push(...signOpeningReportWarnings(opened.document, opened.lines, source));
-    return withElectronMarksOffMovedHydrogens(opened.document);
-  };
+  const asRead = (document: ChemDraftDocument) => withElectronMarksOffMovedHydrogens(withNativeDocumentLabelBondSides(document));
   // A molecule the CDXML importer already reported (an unknown atom's count it kept for the file) is
   // not reported twice: the importer's warning names the same atoms by the file's node ids.
   const reported = new Set(result.warnings?.flatMap((warning) =>
@@ -156,18 +139,14 @@ export function readNativeDocumentContents<T extends NativeDocumentPayload>(
           ? nativeTypedAcReadAsActiniumWarnings(conflict.visibleDocument, "Edited visible CDXML subset")
           : [])
       ] : [];
-  const read = {
+  return {
+    ...result,
+    ...(notCounted.length || typedAc.length ? { warnings: [...result.warnings!, ...notCounted, ...typedAc] } : {}),
     ...(result.document ? { document: asRead(result.document) } : {}),
     ...(conflict ? { conflict: {
       ...conflict,
-      embeddedDocument: asRead(conflict.embeddedDocument, "Embedded ChemDraft document"),
-      ...(conflict.visibleDocument ? { visibleDocument: asRead(conflict.visibleDocument, "Edited visible CDXML subset") } : {})
+      embeddedDocument: asRead(conflict.embeddedDocument),
+      ...(conflict.visibleDocument ? { visibleDocument: asRead(conflict.visibleDocument) } : {})
     } } : {})
-  };
-  return {
-    ...result,
-    ...(notCounted.length || typedAc.length || signLines.length
-      ? { warnings: [...(result.warnings ?? []), ...notCounted, ...typedAc, ...signLines] } : {}),
-    ...read
   };
 }

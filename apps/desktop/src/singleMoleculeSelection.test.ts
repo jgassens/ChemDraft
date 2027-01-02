@@ -3,7 +3,7 @@
 // marquee around a charged molecule selects both); a selected mark the molecule cannot carry is named.
 import { describe, expect, it } from "vitest";
 import { applyPatch, applyPatches, type ChemDraftDocument } from "@chemdraft/chem-core";
-import { applySignOpeningDecisions, phase4Timestamp } from "@chemdraft/document-workflow-core";
+import { phase4Timestamp } from "@chemdraft/document-workflow-core";
 import * as workflow from "./documentWorkflow";
 import { dropMark, dropMolecule, electronMarkDropFixture } from "./testSupport/electronMarkDropFixture";
 
@@ -34,31 +34,32 @@ describe("singleMoleculeSelection", () => {
     expect(workflow.singleMoleculeSelection(select(document, [molecule.id, mark.id])).objectIds).toEqual([molecule.id]);
   });
 
-  // Since 1.2.7 a mark without an atom anchor is never assigned by proximity after the file is read: opening gives
-  // each legacy loose, bond- or object-anchored sign its atom once (`applySignOpeningDecisions`, the shared open path),
-  // recorded explicit, and Spin 3D reads that record.
+  // A mark without an atom anchor is assigned to an atom by proximity. Opening a file keeps stored
+  // marks as they are (`preserveElectronMarks`, as MainWindow's open path does), so a legacy loose
+  // charge is still point-anchored when Spin 3D reads the selection; a bond- or object-anchored mark
+  // keeps that anchor even through full commit normalization.
   it("counts a legacy loose charge, as an opened file keeps it, that belongs to one of the molecule's atoms", () => {
     const { document, nitrogen } = electronMarkDropFixture();
     const molecule = dropMolecule(document), mark = dropMark(document);
     // A point-anchored mark one bond length below N: N is the only atom within the association radius.
     const center = { x: nitrogen.x, y: nitrogen.y + 22 };
-    const opened = workflow.normalizeCommittedDocument(applySignOpeningDecisions(applyPatch(document, { op: "updateObject", objectId: mark.id,
+    const opened = workflow.normalizeCommittedDocument(applyPatch(document, { op: "updateObject", objectId: mark.id,
       changes: { anchor: { kind: "point", point: center }, atomAssociation: undefined,
-        x: center.x - mark.width / 2, y: center.y - mark.height / 2 } }, { now: phase4Timestamp })).document,
+        x: center.x - mark.width / 2, y: center.y - mark.height / 2 } }, { now: phase4Timestamp }),
       { preserveElectronMarks: true });
-    expect(dropMark(opened)).toMatchObject({ anchor: { kind: "atom", atomId: nitrogen.id }, atomAssociation: "explicit" });
+    expect(dropMark(opened).anchor.kind).toBe("point");
     expect(workflow.singleMoleculeSelection(select(opened, [molecule.id, mark.id])))
       .toEqual({ objectIds: [molecule.id], uncarriedMarkIds: [] });
   });
 
-  it("counts a legacy bond-anchored charge on one of the molecule's atoms, as opened, after commit normalization", () => {
+  it("counts a legacy bond-anchored charge on one of the molecule's atoms after commit normalization", () => {
     const { document, nitrogen } = electronMarkDropFixture();
     const molecule = dropMolecule(document), mark = dropMark(document);
     const bond = molecule.bonds.find(candidate => candidate.fromAtomId === nitrogen.id || candidate.toAtomId === nitrogen.id)!;
-    const legacy = workflow.normalizeCommittedDocument(applySignOpeningDecisions(applyPatch(document, { op: "updateObject", objectId: mark.id,
+    const legacy = workflow.normalizeCommittedDocument(applyPatch(document, { op: "updateObject", objectId: mark.id,
       changes: { anchor: { kind: "bond", objectId: molecule.id, bondId: bond.id }, atomAssociation: undefined,
-        x: nitrogen.x - mark.width / 2, y: nitrogen.y - mark.height / 2 } }, { now: phase4Timestamp })).document);
-    expect(dropMark(legacy)).toMatchObject({ anchor: { kind: "atom", atomId: nitrogen.id }, atomAssociation: "explicit" });
+        x: nitrogen.x - mark.width / 2, y: nitrogen.y - mark.height / 2 } }, { now: phase4Timestamp }));
+    expect(dropMark(legacy).anchor.kind).toBe("bond");
     expect(workflow.singleMoleculeSelection(select(legacy, [molecule.id, mark.id])))
       .toEqual({ objectIds: [molecule.id], uncarriedMarkIds: [] });
   });

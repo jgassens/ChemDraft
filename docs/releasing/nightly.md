@@ -89,6 +89,8 @@ Stable and nightly install no common package-owned path. The Linux comparison is
 | MIME registration | `/usr/share/mime/packages/chemdraft.xml` | None |
 | Polkit policy | `/usr/share/polkit-1/actions/org.chemdraft.update.policy` | `/usr/share/polkit-1/actions/org.chemdraft.nightly.update.policy` |
 
+The linux-smoke job installs the newest stable `.deb`, installs and removes the Nightly `.deb` beside it, and requires that stable's files, package status and file type defaults stay the same (`tools/nightly/deb-coexist.mjs`).
+
 Temporary update staging uses fresh random directories. The root staging package name and polkit policy are channel-specific. No application notification IDs are posted.
 
 ## Removing Nightly
@@ -97,6 +99,6 @@ Quit ChemDraft Nightly first. Removing it does not remove regular ChemDraft or i
 
 - **macOS:** delete `ChemDraft Nightly.app`. Its app data is under `~/Library/Application Support/org.chemdraft.desktop.nightly`. Its saved web sign-ins use service `org.chemdraft.desktop.plugin-web.nightly` in Keychain Access.
 - **Windows:** uninstall `ChemDraft Nightly` from Windows Settings. Its data folders are `%LOCALAPPDATA%\org.chemdraft.desktop.nightly` and `%APPDATA%\org.chemdraft.desktop.nightly`. Its Credential Manager entries use service `org.chemdraft.desktop.plugin-web.nightly`.
-- **Linux:** run `sudo apt remove chem-draft-nightly`. This removes its executable, library folder, desktop entry, icons, and polkit policy. Its application data is under `~/.local/share/org.chemdraft.desktop.nightly` and its preferences may also be under `~/.config/org.chemdraft.desktop.nightly`. Its Secret Service entries use service `org.chemdraft.desktop.plugin-web.nightly`.
+- **Linux:** run `sudo apt remove chem-draft-nightly`. This removes its executable, library folder, desktop entry, icons, and polkit policy. Its application data is under `~/.local/share/org.chemdraft.desktop.nightly` and its preferences may also be under `~/.config/org.chemdraft.desktop.nightly`. Its cache folder `~/.cache/org.chemdraft.desktop.nightly` can stay behind. Its Secret Service entries use service `org.chemdraft.desktop.plugin-web.nightly`.
 
 Delete a channel's data or saved sign-ins only when you no longer want that channel's settings and plugin state.

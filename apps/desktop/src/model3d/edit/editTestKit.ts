@@ -8,7 +8,7 @@ import { drawSmiles, fakeEngineTransport, moduleTransport, spin3dShape } from ".
 import type { AtomPullHydrogenPlacer } from "../../atomPull/atomPullController";
 import { atomPullStandIns } from "../../atomPull/engineInput";
 import { placeHydrogensOnShape } from "../../chemistry3d/hydrogens";
-import { createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule, refreshNativeSingleBondGraph } from "../../documentWorkflow";
+import { createPhase4Document, getSelectedMolecule, insertNativeMolfileMolecule } from "../../documentWorkflow";
 import { serializeEngine3dMolfile } from "../../engine3dSidecar";
 import { drawingStereo } from "./drawingStereo";
 import { budget, engineMolecule, engineShape, split, whole, type EditShape, type EditTools } from "./editEngine";
@@ -25,19 +25,6 @@ export function drawn(atoms: [string, number, number][], bonds: [number, number,
   ];
   const document = insertNativeMolfileMolecule(createPhase4Document(), { x: 400, y: 400 }, lines.join("\n"), "molfile-v2000");
   return getSelectedMolecule(document)!;
-}
-
-/** The molecule with its derived chemical fields made fresh from its atoms and bonds, as every flat graph edit makes them. */
-export const derivedFresh = (molecule: MoleculeObject): MoleculeObject => refreshNativeSingleBondGraph(molecule, molecule.atoms, molecule.bonds);
-
-/**
- * The derived chemical fields (stored text, its format, the chemistry record: formula, charge, mass) of `molecule` that differ
- * from a fresh derivation of its atoms and bonds; none when the stored result is what its graph says. `fields`: a drawing
- * that was imported keeps its source text as it came, so only its chemistry record is asked.
- */
-export function staleFields(molecule: MoleculeObject, fields: readonly ("structureFormat" | "structure" | "chemistry")[] = ["structureFormat", "structure", "chemistry"]): string[] {
-  const fresh = derivedFresh(molecule);
-  return fields.filter(key => JSON.stringify(molecule[key]) !== JSON.stringify(fresh[key]));
 }
 
 /** Hydrogens for every atom that needs some, in a cone opposite its neighbors: enough for a fake engine. */
@@ -99,12 +86,12 @@ export async function realTools(): Promise<{ tools: EditTools; rdkit: RdkitMinim
   };
 }
 
-/** A molecule from SMILES as the Workshop holds it: Spin 3D's shape (of `seed`: other seeds give other conformers), RDKit's hydrogens, settled by UFF. */
+/** A molecule from SMILES as the Workshop holds it: Spin 3D's shape, RDKit's hydrogens, settled by UFF. */
 export async function workshopModel(
-  tools: EditTools, rdkit: RdkitMinimalModule, smiles: string, given?: (molecule: MoleculeObject) => Float64Array, seed?: number
+  tools: EditTools, rdkit: RdkitMinimalModule, smiles: string, given?: (molecule: MoleculeObject) => Float64Array
 ): Promise<{ molecule: MoleculeObject; shape: EditShape }> {
   const molecule = drawSmiles(rdkit, smiles);
-  const coords = given?.(molecule) ?? await spin3dShape(molecule, seed);
+  const coords = given?.(molecule) ?? await spin3dShape(molecule);
   const molfile = atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, [])).molfile;
   const placed = await tools.placeHydrogens!(molfile, coords, new AbortController().signal);
   if (placed.status !== "placed") throw new Error("no hydrogens");

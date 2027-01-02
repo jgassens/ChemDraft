@@ -118,10 +118,7 @@ describe.each(["macos", "windows"] as const)("canvas arrow nudge (%s)", platform
     expectTranslation(before, 0, 10);
     await undo(); expect(current().pages).toEqual(before.pages);
   });
-  // 1.2.7 sign rule: a nudge never changes which atom a sign belongs to. Before the redesign the second press took the +
-  // out of N's radius and removed N's charge ("Charge removed from N"); now every press only moves the sign, N keeps +1,
-  // and the burst is one plain move.
-  it("keeps N's charge through a whole arrow nudge burst that takes its + out of the old radius", async () => {
+  it("labels the whole arrow nudge burst when the second press removes a charge", async () => {
     const { document, nitrogen } = ammoniumElectronMarkDropFixture();
     const mark = dropMark(document);
     const nearEdge = applyPatch(document, { op: "updateObject", objectId: mark.id, changes: {
@@ -136,17 +133,17 @@ describe.each(["macos", "windows"] as const)("canvas arrow nudge (%s)", platform
     expect(molecule().atoms[0].formalCharge).toBe(1);
     await key("ArrowRight", { repeat: true });
     const after = current();
-    expect(dropMark(after).anchor).toEqual(mark.anchor);
-    expect(dropMark(after).atomAssociation).toBe("explicit");
-    expect(molecule().atoms[0].formalCharge).toBe(1);
-    expect(status() ?? "").not.toMatch(/Charge/);
+    expect(dropMark(after).anchor.kind).toBe("point");
+    expect(molecule().atoms[0].formalCharge).toBe(0);
+    expect(status()).toBe("Charge removed from N (N now NH3)");
     await key("ArrowRight", { repeat: true });
     const final = current();
     expect(dropMark(final).x).toBe(dropMark(after).x + 1);
-    expect(molecule().atoms[0].formalCharge).toBe(1);
     await undo();
+    expect(status()).toBe("Undid Move and Remove Charge");
     expect(current()).toEqual(before);
     await redo();
+    expect(status()).toBe("Redid Move and Remove Charge");
     expect(current()).toEqual(final);
   });
   function twoPageDrawing() {
