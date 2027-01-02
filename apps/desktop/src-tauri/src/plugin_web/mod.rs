@@ -49,9 +49,9 @@ pub struct PluginWebState {
     lock: AllowanceLock,
 }
 
-/// The practice entries a build accepts: none in a release or stable build.
-fn practice_config(value: Option<String>, debug_build: bool, stable_build: bool) -> Vec<Practice> {
-    if !debug_build || stable_build {
+/// The practice entries a development build accepts.
+fn practice_config(value: Option<String>, debug_build: bool, identifier: &str) -> Vec<Practice> {
+    if !debug_build || !crate::build_channel::is_development_identifier(identifier) {
         return Vec::new();
     }
     value
@@ -65,11 +65,11 @@ fn web<R: Runtime>(app: &AppHandle<R>) -> Arc<Web> {
     if let Some(web) = slot.as_ref() {
         return web.clone();
     }
-    let stable = crate::app_update_install::is_stable_build(&app.config().identifier);
+    let channel = crate::build_channel::BuildChannel::from_identifier(&app.config().identifier);
     let practice = practice_config(
         std::env::var(PRACTICE_VARIABLE).ok(),
         cfg!(debug_assertions),
-        stable,
+        &app.config().identifier,
     );
     let made = Arc::new(Web {
         allowances: Allowances::new(
@@ -83,7 +83,10 @@ fn web<R: Runtime>(app: &AppHandle<R>) -> Arc<Web> {
             practice,
         ),
         requests: state.requests.clone(),
-        sign_ins: SignIns::new(Arc::new(key_store::SystemKeyStore::new(stable)), STORE_WAIT),
+        sign_ins: SignIns::new(
+            Arc::new(key_store::SystemKeyStore::new(channel)),
+            STORE_WAIT,
+        ),
         open: Arc::new(|page| crate::problem_reports::open_external_address(&page)),
         clients: Default::default(),
     });

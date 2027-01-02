@@ -19,11 +19,13 @@ export const BUILD_TARGETS = {
   "x86_64-pc-windows-msvc": ["x64-setup.exe", "x64-allusers-setup.exe", "x64-allusers-offline-setup.exe"],
   [LINUX_BUILD_TARGET]: ["amd64.deb", "amd64.AppImage"]
 };
+// A stable X.Y.Z, or a nightly X.Y.Z-nightly.YYYYMMDD[.N].
+export const APP_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-nightly\.\d{8}(?:\.[1-9]\d*)?)?$/;
 // Every release file is ChemDraft_<version>_<suffix>, Linux included: the .deb and AppImage are the
 // files Tauri writes (ChemDraft_<version>_amd64.deb / .AppImage), which the updater signatures cover.
 // The target is kept in the signature so callers stay platform-neutral.
-export function buildFileName(version, _target, suffix) {
-  return `ChemDraft_${version}_${suffix}`;
+export function buildFileName(version, _target, suffix, filePrefix = "ChemDraft") {
+  return `${filePrefix}_${version}_${suffix}`;
 }
 
 // Hash in bounded chunks: release installers and DMGs can be hundreds of MB.
@@ -60,14 +62,27 @@ export function buildSource(rootDir = ROOT, { run = spawnSync } = {}) {
   return { commit, version, clean: true };
 }
 
-export function recordBuild({ artifact, target, rootDir = ROOT }, { run = spawnSync } = {}) {
+// The source of a DMG built elsewhere: the checkout supplies only the tools. The app must carry the
+// given commit, and its version names the release.
+function dmgSource(artifact, commit, { run }) {
+  if (!COMMIT_PATTERN.test(commit)) throw new Error("--commit: expected a full 40-character source commit");
+  if (!artifact.endsWith(".dmg")) throw new Error("--commit is for a .dmg, whose app carries its commit and version");
+  const plists = verifyDmgSourceCommit(artifact, commit, { run });
+  const version = plists.length === 1 ? plists[0].CFBundleShortVersionString : undefined;
+  if (!APP_VERSION_PATTERN.test(version ?? "")) throw new Error(`${artifact}: expected one app with a valid CFBundleShortVersionString`);
+  return { commit, version, clean: true };
+}
+
+export function recordBuild({ artifact, target, rootDir = ROOT, commit, filePrefix = "ChemDraft" }, { run = spawnSync } = {}) {
   if (!Object.hasOwn(BUILD_TARGETS, target)) throw new Error(`Unsupported release target: ${target}`);
-  const source = buildSource(rootDir, { run });
-  const expected = BUILD_TARGETS[target].map((suffix) => buildFileName(source.version, target, suffix));
+  // The checkout must be clean either way.
+  let source = buildSource(rootDir, { run });
+  if (commit !== undefined) source = dmgSource(artifact, commit, { run });
+  const expected = BUILD_TARGETS[target].map((suffix) => buildFileName(source.version, target, suffix, filePrefix));
   if (!expected.includes(basename(artifact)) || !statSync(artifact).isFile()) {
     throw new Error(`Expected release artifact ${expected.join(" or ")}`);
   }
-  if (artifact.endsWith(".dmg")) verifyDmgSourceCommit(artifact, source.commit, { run });
+  if (commit === undefined && artifact.endsWith(".dmg")) verifyDmgSourceCommit(artifact, source.commit, { run });
   const record = { ...source, target, ...artifactDigest(artifact) };
   writeFileSync(`${artifact}.build.json`, `${JSON.stringify(record, null, 2)}\n`);
   return record;
@@ -75,9 +90,9 @@ export function recordBuild({ artifact, target, rootDir = ROOT }, { run = spawnS
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const { values } = parseArgs({ options: { artifact: { type: "string" }, target: { type: "string" } } });
-    if (!values.artifact || !values.target) throw new Error("Usage: node tools/release/record-build.mjs --artifact <file> --target <triple>");
-    recordBuild(values);
+    const { values } = parseArgs({ options: { artifact: { type: "string" }, target: { type: "string" }, commit: { type: "string" }, "file-prefix": { type: "string" } } });
+    if (!values.artifact || !values.target) throw new Error("Usage: node tools/release/record-build.mjs --artifact <file> --target <triple> [--commit <full-sha>] [--file-prefix <prefix>]");
+    recordBuild({ artifact: values.artifact, target: values.target, commit: values.commit, filePrefix: values["file-prefix"] });
     console.log(`Recorded ${values.artifact}.build.json`);
   } catch (error) { console.error(`Build record: ${error.message}`); process.exitCode = 1; }
 }

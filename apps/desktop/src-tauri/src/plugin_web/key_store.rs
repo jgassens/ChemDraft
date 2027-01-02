@@ -44,14 +44,14 @@ use super::secret::Secret;
 
 const KEY_SERVICE_STABLE: &str = "org.chemdraft.desktop.plugin-web";
 const KEY_SERVICE_DEV: &str = "org.chemdraft.desktop.plugin-web.dev";
+const KEY_SERVICE_NIGHTLY: &str = "org.chemdraft.desktop.plugin-web.nightly";
 
-/// A stable build and a development build never share an item, so one cannot overwrite or
-/// delete the other's sign-ins.
-pub fn key_service(stable_build: bool) -> &'static str {
-    if stable_build {
-        KEY_SERVICE_STABLE
-    } else {
-        KEY_SERVICE_DEV
+/// Every channel has its own items, so one cannot overwrite or delete another's sign-ins.
+pub fn key_service(channel: crate::build_channel::BuildChannel) -> &'static str {
+    match channel {
+        crate::build_channel::BuildChannel::Stable => KEY_SERVICE_STABLE,
+        crate::build_channel::BuildChannel::Development => KEY_SERVICE_DEV,
+        crate::build_channel::BuildChannel::Nightly => KEY_SERVICE_NIGHTLY,
     }
 }
 
@@ -239,12 +239,10 @@ pub struct SystemKeyStore {
 }
 
 impl SystemKeyStore {
-    /// `stable_build` is the answer of `app_update_install::is_stable_build` for the app
-    /// identifier; it chooses the service name (see [`key_service`]).
-    pub fn new(stable_build: bool) -> Self {
+    pub fn new(channel: crate::build_channel::BuildChannel) -> Self {
         Self {
             backend: Box::new(KeyringBackend {
-                service: key_service(stable_build),
+                service: key_service(channel),
             }),
         }
     }
@@ -557,19 +555,19 @@ mod tests {
     }
 
     #[test]
-    fn stable_and_development_builds_use_different_services() {
-        assert_eq!(key_service(true), "org.chemdraft.desktop.plugin-web");
-        assert_eq!(key_service(false), "org.chemdraft.desktop.plugin-web.dev");
-        assert_ne!(key_service(true), key_service(false));
-        // The answer comes from the program's own rule for a stable build.
-        use crate::app_update_install::is_stable_build;
+    fn every_build_channel_uses_its_own_service() {
+        use crate::build_channel::BuildChannel;
         assert_eq!(
-            key_service(is_stable_build("org.chemdraft.desktop")),
-            key_service(true)
+            key_service(BuildChannel::Stable),
+            "org.chemdraft.desktop.plugin-web"
         );
         assert_eq!(
-            key_service(is_stable_build("org.chemdraft.desktop.dev")),
-            key_service(false)
+            key_service(BuildChannel::Development),
+            "org.chemdraft.desktop.plugin-web.dev"
+        );
+        assert_eq!(
+            key_service(BuildChannel::Nightly),
+            "org.chemdraft.desktop.plugin-web.nightly"
         );
     }
 

@@ -1235,13 +1235,20 @@ async fn a_sign_in_belongs_to_the_origin_it_came_from() {
 }
 
 #[test]
-fn a_practice_address_is_ignored_by_a_stable_or_release_build() {
+fn a_practice_address_is_ignored_outside_a_development_build() {
     let value = || Some(format!("{PLUGIN}/main=http://127.0.0.1:4300"));
-    assert_eq!(super::practice_config(value(), true, false).len(), 1);
-    assert!(super::practice_config(value(), false, false).is_empty());
-    assert!(super::practice_config(value(), true, true).is_empty());
-    assert!(super::practice_config(value(), false, true).is_empty());
-    assert!(super::practice_config(None, true, false).is_empty());
+    let development = "org.chemdraft.desktop.dev";
+    assert_eq!(super::practice_config(value(), true, development).len(), 1);
+    assert!(super::practice_config(value(), false, development).is_empty());
+    for identifier in [
+        "org.chemdraft.desktop",
+        "org.chemdraft.desktop.nightly",
+        "org.chemdraft.desktop.dev.untrusted",
+    ] {
+        assert!(super::practice_config(value(), true, identifier).is_empty());
+        assert!(super::practice_config(value(), false, identifier).is_empty());
+    }
+    assert!(super::practice_config(None, true, development).is_empty());
 }
 
 #[test]

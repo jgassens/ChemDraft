@@ -956,8 +956,10 @@ fn home_file_writes_deny_the_consent_store_and_in_place_catalog_edits() {
             "$APPLOCALDATA",
             "$DATA/org.chemdraft.desktop",
             "$DATA/org.chemdraft.desktop.dev",
+            "$DATA/org.chemdraft.desktop.nightly",
             "$LOCALDATA/org.chemdraft.desktop",
             "$LOCALDATA/org.chemdraft.desktop.dev",
+            "$LOCALDATA/org.chemdraft.desktop.nightly",
         ] {
             let mut protected = vec!["app-handoff", "app-handoff/**", "installed-plugins.json"];
             // pluginStagingFs writes package bytes and the catalog temp file from the renderer.
@@ -987,6 +989,9 @@ fn provenance_follows_the_native_build_identifier() {
     let dev = catalog::is_development_build("org.chemdraft.desktop.dev");
     assert!(!stable);
     assert!(dev);
+    assert!(!catalog::is_development_build(
+        "org.chemdraft.desktop.nightly"
+    ));
     assert!(!catalog::is_development_build("org.other.dev"));
     let package = dir.0.join("installed-plugins").join(PLUGIN);
     fs::create_dir_all(&package).unwrap();

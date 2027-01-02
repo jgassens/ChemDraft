@@ -181,7 +181,8 @@ export type DialogSnapshot = DialogEnvelope & (
   | { dialogKind: "about"; type: "snapshot"; data: AboutSnapshot }
   | { dialogKind: "guidedTour"; type: "snapshot"; data: { title: string; scheme: KeybindingScheme; automatic: boolean; plugins?: TourPluginCommand[]; bondKeys?: TourBondKeys } }
 );
-export interface AboutSnapshot { title: string; version: string; buildStamp: string }
+/** `channel` is sent only by a nightly. */
+export interface AboutSnapshot { title: string; version: string; buildStamp: string; channel?: "nightly" }
 export type DialogMessage = DialogSnapshot | (DialogEnvelope & (
   | { type: "request"; data: Record<string, never> }
   | { type: "ready"; data: Record<string, never> | DialogContentFit }
@@ -266,7 +267,8 @@ export function parseDialogMessage(value: unknown): DialogMessage | undefined {
     if (value.dialogKind === "about") {
       const text = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\r\n\0]/.test(v);
       switch (value.type) {
-        case "snapshot": valid = keys(d, ["title", "version", "buildStamp"]) && d.title === "About ChemDraft" &&
+        case "snapshot": valid = keys(d, ["title", "version", "buildStamp"], ["channel"]) &&
+          (d.channel === undefined && d.title === "About ChemDraft" || d.channel === "nightly" && d.title === "About ChemDraft Nightly") &&
           text(d.version, 128) && text(d.buildStamp, 128); break;
         case "action": valid = keys(d, ["action"]) && (d.action === "copyVersion" || d.action === "cancel"); break;
         case "request": case "ready": valid = keys(d, []); break;

@@ -97,7 +97,7 @@ export function releaseFixture(t, { withLinux = true, linuxUpdater = withLinux }
   return { rootDir, assets, version };
 }
 
-export function fakeReleaseRunner({ taggedCommit = commit, embeddedCommit = commit, unsigned = false, calls = [], downloadFrom } = {}) {
+export function fakeReleaseRunner({ taggedCommit = commit, embeddedCommit = commit, unsigned = false, appVersion, calls = [], downloadFrom } = {}) {
   return (command, args, options) => {
     calls.push({ command, args });
     assert.equal(options.encoding, "utf8");
@@ -122,6 +122,7 @@ export function fakeReleaseRunner({ taggedCommit = commit, embeddedCommit = comm
         mkdirSync(app, { recursive: true });
         writeFileSync(join(app, "Info.plist"), JSON.stringify({
           ChemDraftSourceCommit: typeof embeddedCommit === "function" ? embeddedCommit(args[5]) : embeddedCommit,
+          ...(appVersion === undefined ? {} : { CFBundleShortVersionString: appVersion }),
           ...((typeof unsigned === "function" ? unsigned(args[5]) : unsigned) ? { ChemDraftUnsignedBuild: true } : {})
         }));
       } else assert.deepEqual(args, ["detach", args[1]]);

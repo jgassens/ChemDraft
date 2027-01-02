@@ -1,0 +1,787 @@
+name: Nightly
+
+# Builds ChemDraft Nightly from the day's changes and publishes it as the one prerelease with tag `nightly`.
+# A scheduled run publishes all four platforms or nothing. Logic is in tools/nightly/*.mjs.
+#
+#   select        picks the commit, date, sequence and version, and decides whether this is a rehearsal
+#   windows,      build the chosen commit without secrets
+#   linux,
+#   macos-build
+#   linux-smoke   starts both Linux packages
+#   sign-updates  the nightly-signing environment: signs the Windows and Linux packages for the in-app updater
+#   macos-sign    the nightly-signing environment: signs and notarizes both Mac apps, makes their DMGs and
+#                 signs those for Sparkle
+#   macos-        a rehearsal's ad-hoc signed Mac DMGs, without an environment
+#   rehearse
+#   feeds         verifies every signature with the nightly public keys and writes the release files
+#   publish       updates the `nightly` release, the only job that can write to the repository
+#
+# The jobs that hold a secret or write access check out the workflow commit, never the commit being built,
+# and run no package manager. A held platform is neither built nor signed.
+#
+# By hand, from main:
+#   gh workflow run nightly.yml                          signed files, not published
+#   gh workflow run nightly.yml -f publish=true          signed and published
+#   gh workflow run nightly.yml -f publish_run=<run id>  publishes the files of that earlier run, unchanged
+#   gh workflow run nightly.yml -f rehearsal=true        UNSIGNED files named nightly-UNSIGNED-*, never published
+# A push to the branch nightly-rehearsal also rehearses the pushed commit.
+
+on:
+  schedule:
+    - cron: '0 22 * * *'
+      timezone: "America/Chicago"
+  push:
+    branches: [nightly-rehearsal]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA to build, on the source branch and green (empty chooses the newest green commit)
+        required: false
+        type: string
+      publish:
+        description: Publish the result
+        required: false
+        type: boolean
+        default: false
+      publish_run:
+        description: Run id of an earlier successful run whose signed files to publish without building
+        required: false
+        type: string
+      hold:
+        description: Platforms to leave as they are, from macos-arm64, macos-x86_64, windows, linux (comma list)
+        required: false
+        type: string
+      rehearsal:
+        description: UNSIGNED rehearsal, never published
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  select:
+    if: github.repository == 'jgassens/ChemDraft' && !github.event.repository.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
+      publish: ${{ steps.select.outputs.publish }}
+      publish_run: ${{ steps.select.outputs.publish_run }}
+      rehearsal: ${{ steps.select.outputs.rehearsal }}
+      hold: ${{ steps.select.outputs.hold }}
+      build: ${{ steps.select.outputs.build }}
+      commit: ${{ steps.select.outputs.commit }}
+      branch: ${{ steps.select.outputs.branch }}
+      date: ${{ steps.select.outputs.date }}
+      sequence: ${{ steps.select.outputs.sequence }}
+      version: ${{ steps.select.outputs.version }}
+      build_number: ${{ steps.select.outputs.build_number }}
+      mac_matrix: ${{ steps.select.outputs.mac_matrix }}
+    steps:
+      # Every branch's history, for the engine inputs of earlier commits. Commits and trees are enough.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          token: ''
+      - name: Choose the commit and version
+        id: select
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_REF: ${{ github.ref }}
+          PUSH_SHA: ${{ github.sha }}
+          SOURCE_BRANCH: ${{ vars.NIGHTLY_SOURCE_BRANCH }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_PUBLISH_RUN: ${{ inputs.publish_run }}
+          INPUT_HOLD: ${{ inputs.hold }}
+          INPUT_REHEARSAL: ${{ inputs.rehearsal }}
+        run: node tools/nightly/select.mjs
+
+  windows:
+    needs: select
+    if: contains(needs.select.outputs.build, 'windows')
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.select.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/desktop/src-tauri
+          shared-key: nightly-windows
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '21' # jlink --compress=zip-9 requires JDK 21+.
+      - name: Build host-native OPSIN runtime and smoke test benzene
+        run: node scripts/build-opsin-runtime.mjs
+
+      - name: Write the nightly configuration
+        env:
+          VERSION: ${{ needs.select.outputs.version }}
+          REHEARSAL: ${{ needs.select.outputs.rehearsal }}
+        run: |
+          node tools/nightly/overlay.mjs --platform windows --version $env:VERSION --rehearsal $env:REHEARSAL --out "$env:RUNNER_TEMP/nightly.conf.json"
+          if ($LASTEXITCODE -ne 0) { throw 'The nightly configuration could not be written.' }
+
+      - name: Build the per-user installer without updater signing
+        env:
+          CHEMDRAFT_STABLE_BUILD: '1' # A package build without a worktree label; the overlay gives the nightly identity.
+          CHEMDRAFT_SKIP_UPDATER_SIGNING: '1'
+          CHEMDRAFT_NIGHTLY: '1'
+          NODE_OPTIONS: --max-old-space-size=6144 # 16 GB runner, as in windows-release.yml.
+        run: |
+          $bundleDir = 'apps/desktop/src-tauri/target/release/bundle/nsis'
+          if (Test-Path -LiteralPath $bundleDir) { Remove-Item -LiteralPath $bundleDir -Recurse -Force }
+          pnpm --filter '@chemdraft/desktop' build --bundles nsis --config "$env:RUNNER_TEMP/nightly.conf.json"
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS build failed.' }
+
+      - name: Verify and stage the installer
+        env:
+          VERSION: ${{ needs.select.outputs.version }}
+        run: |
+          if (git status --porcelain --untracked-files=normal) { throw 'The build changed the source tree.' }
+          $release = 'apps/desktop/src-tauri/target/release'
+          node tools/release/verify-bundle-licenses.mjs $release
+          if ($LASTEXITCODE -ne 0) { throw 'Required bundled licences are missing from the release resource staging directory.' }
+          if (-not (Test-Path -LiteralPath "$release/chemdraft-nightly.exe" -PathType Leaf)) { throw 'The build has no chemdraft-nightly.exe.' }
+          # A nightly has no worktree label, and its page carries the commit it was built from.
+          $output = Get-ChildItem "$release/build/chemdraft-*/output" | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+          if (-not $output) { throw 'No native build output to verify.' }
+          $labels = @(Get-Content $output.FullName | Where-Object { $_ -like 'cargo:rustc-env=CHEMDRAFT_WORKTREE_LABEL=*' })
+          if ($labels.Count -ne 1 -or $labels[0] -cne 'cargo:rustc-env=CHEMDRAFT_WORKTREE_LABEL=') { throw 'Native build has a worktree label.' }
+          $shortSha = (git rev-parse --short HEAD).Trim()
+          $assets = (Get-ChildItem apps/desktop/dist/assets/*.js | Get-Content -Raw) -join "`n"
+          if ($assets -notmatch "\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} $shortSha") { throw 'Frontend build stamp missing.' }
+          # The installer registers no file type and no App Paths entry; both belong to the stable app.
+          $nsi = Get-Content "$release/nsis/x64/installer.nsi" -Raw
+          if ($nsi -notmatch 'nightly-installer-hooks\.nsh') { throw 'The installer does not use the nightly hooks.' }
+          if ($nsi -match '!insertmacro APP_ASSOCIATE') { throw 'The installer registers a file type.' }
+          if ((Get-Content apps/desktop/src-tauri/windows/nightly-installer-hooks.nsh -Raw) -match 'WriteReg|CHEMDRAFT_REGISTER_APP_PATHS|APP_ASSOCIATE') {
+            throw 'The nightly installer hooks write to the registry.'
+          }
+          $bundles = @(Get-ChildItem "$release/bundle/nsis" -File)
+          if ($bundles.Count -ne 1 -or $bundles[0].Name -cne "ChemDraft Nightly_${env:VERSION}_x64-setup.exe") {
+            throw "Expected only the unsigned nightly installer, found: $($bundles.Name -join ', ')"
+          }
+          New-Item -ItemType Directory -Path nightly-assets | Out-Null
+          Copy-Item -LiteralPath $bundles[0].FullName -Destination "nightly-assets/ChemDraft-Nightly_${env:VERSION}_x64-setup.exe"
+          Get-FileHash nightly-assets/*.exe -Algorithm SHA256 | Format-List
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ needs.select.outputs.rehearsal == 'true' && 'nightly-UNSIGNED-windows' || 'nightly-windows' }}
+          path: nightly-assets/*
+          if-no-files-found: error
+          overwrite: true
+
+  # Uploads nightly-linux, or nightly-UNSIGNED-linux for a rehearsal. No secrets are passed.
+  linux:
+    needs: select
+    if: contains(needs.select.outputs.build, 'linux')
+    uses: ./.github/workflows/linux-build.yml
+    with:
+      ref: ${{ needs.select.outputs.commit }}
+      nightly_version: ${{ needs.select.outputs.version }}
+      nightly_rehearsal: ${{ needs.select.outputs.rehearsal == 'true' }}
+
+  linux-smoke:
+    needs: [select, linux]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      NEEDRESTART_MODE: a
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.select.outputs.rehearsal == 'true' && 'nightly-UNSIGNED-linux' || 'nightly-linux' }}
+          path: nightly-assets
+      - name: Install smoke test tools
+        id: prepare
+        env:
+          APPIMAGE: ${{ needs.linux.outputs.appimage }}
+        run: |
+          set -euo pipefail
+          mkdir -p smoke-logs
+          exec > >(tee smoke-logs/setup.log) 2>&1
+          sudo apt-get update
+          sudo -E apt-get install -y --no-install-recommends \
+            at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core \
+            dbus-bin dbus-daemon gdb imagemagick openbox strace x11-utils xclip xdotool xvfb \
+            libgtk-3-bin libxdo3 libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri \
+            libwayland-client0 libwayland-egl1 libwayland-cursor0 libwayland-server0
+          chmod +x "nightly-assets/$APPIMAGE"
+      # check-window stays off: its checks expect the stable app's first-launch windows.
+      - name: Smoke test the AppImage
+        uses: ./.github/workflows/linux-package-smoke
+        with:
+          bundle: nightly-assets/${{ needs.linux.outputs.appimage }}
+          package: appimage
+          backend: x11
+          program: chemdraft-nightly
+          logs: ${{ github.workspace }}/smoke-logs/appimage
+          diagnostics: 'true'
+      - name: Install the .deb
+        id: install-deb
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          DEB: ${{ needs.linux.outputs.deb }}
+        run: |
+          set -euo pipefail
+          sudo -E apt-get install -y --no-install-recommends "./nightly-assets/$DEB" 2>&1 | tee smoke-logs/install-deb.log
+      - name: Smoke test the installed .deb
+        if: ${{ !cancelled() && steps.install-deb.outcome == 'success' }}
+        uses: ./.github/workflows/linux-package-smoke
+        with:
+          bundle: /usr/bin/chemdraft-nightly
+          package: deb
+          backend: x11
+          program: chemdraft-nightly
+          logs: ${{ github.workspace }}/smoke-logs/deb
+          diagnostics: 'true'
+      - name: Preserve smoke diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-smoke-nightly
+          path: smoke-logs/
+          if-no-files-found: ignore
+          overwrite: true
+
+  # No secrets and no environment. The same steps as build in macos-release.yml, with the nightly
+  # configuration. Signs nothing; uploads the app as a ditto archive, which keeps symlinks and file modes.
+  macos-build:
+    needs: select
+    if: contains(needs.select.outputs.build, 'macos')
+    strategy:
+      fail-fast: true
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.mac_matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.select.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a native runner
+        env:
+          UNAME: ${{ matrix.uname }}
+        run: |
+          [ "$(uname -m)" = "$UNAME" ] || { echo "::error::Expected a native $UNAME runner, found $(uname -m)."; exit 1; }
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install the repository-pinned Rust toolchain and target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup show
+          rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/desktop/src-tauri
+          shared-key: nightly-macos-${{ matrix.arch }}
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '21' # jlink --compress=zip-9 requires JDK 21+.
+          architecture: ${{ matrix.jdk }}
+      - name: Build the OPSIN runtime and smoke test benzene
+        env:
+          OPSIN_ARCH: ${{ matrix.opsin }}
+        run: node scripts/build-opsin-runtime.mjs --arch "$OPSIN_ARCH"
+
+      - name: Write the nightly configuration
+        env:
+          ARCH: ${{ matrix.opsin }}
+          VERSION: ${{ needs.select.outputs.version }}
+          REHEARSAL: ${{ needs.select.outputs.rehearsal }}
+        run: |
+          node tools/nightly/overlay.mjs --platform macos --arch "$ARCH" --version "$VERSION" --rehearsal "$REHEARSAL" \
+            --out "$RUNNER_TEMP/nightly.conf.json"
+
+      - name: Build the nightly app without signing
+        env:
+          CHEMDRAFT_STABLE_BUILD: '1' # A package build without a worktree label; the overlay gives the nightly identity.
+          CHEMDRAFT_DEFER_MACOS_SIGNING: '1'
+          CHEMDRAFT_NIGHTLY: '1'
+          NODE_OPTIONS: --max-old-space-size=${{ matrix.heap }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          pnpm --filter @chemdraft/desktop build --target "$TARGET" --bundles app --ci --config "$RUNNER_TEMP/nightly.conf.json"
+
+      - name: Check the app's identity, build number, source commit and update channel
+        env:
+          TARGET: ${{ matrix.target }}
+          COMMIT: ${{ needs.select.outputs.commit }}
+          BUILD_NUMBER: ${{ needs.select.outputs.build_number }}
+          REHEARSAL: ${{ needs.select.outputs.rehearsal }}
+          FEED: ${{ matrix.feed }}
+        run: |
+          set -euo pipefail
+          feed='' key=''
+          if [ "$REHEARSAL" != true ]; then
+            feed=$FEED
+            key=$(node -p "require('./apps/desktop/src-tauri/nightly-update-keys.json').sparkle")
+          fi
+          node tools/release/verify-macos-app.mjs \
+            "apps/desktop/src-tauri/target/$TARGET/release/bundle/macos/ChemDraft Nightly.app" \
+            --target "$TARGET" --commit "$COMMIT" --identifier org.chemdraft.desktop.nightly --product-name 'ChemDraft Nightly' \
+            --bundle-version "$BUILD_NUMBER" --no-document-types --feed-url "$feed" --public-key "$key"
+
+      - name: Archive the app with its symlinks and file modes
+        env:
+          TARGET: ${{ matrix.target }}
+          COMMIT: ${{ needs.select.outputs.commit }}
+          VERSION: ${{ needs.select.outputs.version }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/macos-app"
+          mkdir -p "$out"
+          ditto -c -k --keepParent "apps/desktop/src-tauri/target/$TARGET/release/bundle/macos/ChemDraft Nightly.app" "$out/app.zip"
+          printf '{"commit":"%s","version":"%s","target":"%s"}\n' "$COMMIT" "$VERSION" "$TARGET" > "$out/source.json"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-app-${{ matrix.arch }}
+          path: ${{ runner.temp }}/macos-app/
+          if-no-files-found: error
+          overwrite: true
+
+  # The sign job of macos-release.yml for the nightly app. It installs no packages: only the actions below,
+  # node scripts without dependencies from the workflow commit, and macOS tools. The app is data, not code it runs.
+  macos-sign:
+    needs: [select, macos-build]
+    if: >-
+      !failure() && !cancelled() && github.ref == 'refs/heads/main' && needs.select.outputs.rehearsal == 'false' &&
+      contains(needs.select.outputs.build, 'macos')
+    environment: nightly-signing
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.mac_matrix) }}
+    # codesign, notarytool and stapler handle either architecture.
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Require the signing secrets and team
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in APPLE_CERTIFICATE_P12 APPLE_CERTIFICATE_PASSWORD APPLE_NOTARY_KEY_P8 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID SPARKLE_PRIVATE_KEY; do
+            [ -n "${!name//[[:space:]]/}" ] || missing+=("secret $name")
+          done
+          [ -n "$APPLE_TEAM_ID" ] || missing+=("variable APPLE_TEAM_ID")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            list=$(printf '%s, ' "${missing[@]}")
+            echo "::error::The nightly-signing environment lacks: ${list%, }."
+            exit 1
+          fi
+          [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo '::error::The variable APPLE_TEAM_ID must be a 10-character Apple team ID.'; exit 1; }
+          echo 'Signing secrets and APPLE_TEAM_ID are present.'
+
+      # The tools are the workflow commit's, not those of the commit that was built.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          token: ''
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-app-${{ matrix.arch }}
+          path: ${{ runner.temp }}/macos-app
+
+      # With assessments off, spctl --assess accepts anything, so the release gate below would prove nothing.
+      - name: Require Gatekeeper assessments
+        run: |
+          set -euo pipefail
+          status=$(spctl --status 2>&1 || true)
+          if [ "$status" != 'assessments enabled' ]; then
+            echo "Gatekeeper reports '$status'; enabling assessments once."
+            sudo spctl --global-enable 2>/dev/null || sudo spctl --master-enable 2>/dev/null || true
+            status=$(spctl --status 2>&1 || true)
+          fi
+          [ "$status" = 'assessments enabled' ] \
+            || { echo "::error::Gatekeeper assessments are not enabled on this runner ('$status'), so spctl --assess cannot check the nightly. Refusing to continue."; exit 1; }
+          echo 'Gatekeeper assessments are enabled.'
+
+      # Exactly the commit select chose; the signing step checks the app's own stamp against it too.
+      - name: Unpack the unsigned app and check its source
+        id: app
+        env:
+          BUILD_COMMIT: ${{ needs.select.outputs.commit }}
+          VERSION: ${{ needs.select.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/macos-app"
+          node -e 'const s = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const e = process.env;
+            if (s.commit !== e.BUILD_COMMIT || s.version !== e.VERSION || s.target !== e.TARGET) { console.error(`::error::The app archive is ${JSON.stringify(s)}, expected ${e.BUILD_COMMIT} ${e.VERSION} ${e.TARGET}.`); process.exit(1); }' \
+            "$dir/source.json"
+          # Lists the archive's entries and refuses paths or links that lead outside the app, then unpacks.
+          node tools/release/sign-macos-app.mjs unpack --archive "$dir/app.zip" --out "$dir/unpacked" --product-name 'ChemDraft Nightly'
+          echo "app=$dir/unpacked/ChemDraft Nightly.app" >> "$GITHUB_OUTPUT"
+
+      # A temporary keychain with a random password; the login keychain is never touched.
+      - name: Create the temporary signing keychain
+        id: keychain
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          # Apple's "Developer ID Certification Authority" G2 intermediate, issued by Apple Root CA.
+          DEVELOPER_ID_G2_URL: https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          DEVELOPER_ID_G2_SHA256: f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/signing"
+          mkdir -m 700 "$dir"
+          keychain="$dir/release.keychain-db"
+          password=$(openssl rand -hex 32)
+          echo "::add-mask::$password"
+          node -e 'const fs = require("node:fs"); const e = process.env;
+            fs.writeFileSync(process.argv[1], Buffer.from(e.APPLE_CERTIFICATE_P12, "base64"), { mode: 0o600 });
+            fs.writeFileSync(process.argv[2], e.APPLE_NOTARY_KEY_P8, { mode: 0o600 });' \
+            "$dir/certificate.p12" "$dir/notary-key.p8"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$dir/certificate.p12" -k "$keychain" -f pkcs12 -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$dir/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          # A .p12 need not carry the intermediate, and the runner may not have it.
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            --output "$dir/developer-id-g2.cer" "$DEVELOPER_ID_G2_URL"
+          echo "$DEVELOPER_ID_G2_SHA256  $dir/developer-id-g2.cer" | shasum -a 256 -c - \
+            || { echo '::error::The downloaded Developer ID G2 intermediate does not match its pinned SHA-256.'; exit 1; }
+          security import "$dir/developer-id-g2.cer" -k "$keychain"
+          # Add it to the user search list so codesign finds the certificate chain.
+          existing=()
+          while IFS= read -r line; do
+            line=${line//\"/}
+            line=${line#"${line%%[![:space:]]*}"}
+            [ -n "$line" ] && existing+=("$line")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" ${existing[@]+"${existing[@]}"}
+          identity=$(node tools/release/sign-macos-app.mjs identity --keychain "$keychain" --team-id "$APPLE_TEAM_ID")
+          {
+            echo "keychain=$keychain"
+            echo "identity=$identity"
+            echo "notary-key=$dir/notary-key.p8"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Sign the app, make the DMG, notarize and staple it
+        env:
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APP: ${{ steps.app.outputs.app }}
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.select.outputs.version }}
+          BUILD_COMMIT: ${{ needs.select.outputs.commit }}
+          IDENTITY: ${{ steps.keychain.outputs.identity }}
+          KEYCHAIN: ${{ steps.keychain.outputs.keychain }}
+          NOTARY_KEY: ${{ steps.keychain.outputs.notary-key }}
+        run: |
+          node tools/release/sign-macos-app.mjs sign --app "$APP" --target "$TARGET" --version "$VERSION" \
+            --commit "$BUILD_COMMIT" --out "$RUNNER_TEMP/release" --identity "$IDENTITY" --keychain "$KEYCHAIN" \
+            --team-id "$APPLE_TEAM_ID" --notary-key "$NOTARY_KEY" --product-name 'ChemDraft Nightly' --file-prefix ChemDraft-Nightly
+
+      - name: Delete the signing keychain and key files
+        if: always()
+        run: |
+          dir="$RUNNER_TEMP/signing"
+          keychain="$dir/release.keychain-db"
+          if [ -e "$keychain" ]; then security delete-keychain "$keychain" || echo '::warning::Could not delete the signing keychain.'; fi
+          rm -rf -- "$dir"
+          [ ! -e "$dir" ] || { echo '::error::The signing files are still present.'; exit 1; }
+
+      # Nothing below changes the DMG: it is verified and signed for Sparkle as stapled.
+      - name: Verify the nightly DMG and the app inside it
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.select.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          BUILD_COMMIT: ${{ needs.select.outputs.commit }}
+          BUILD_NUMBER: ${{ needs.select.outputs.build_number }}
+          FEED: ${{ matrix.feed }}
+        run: |
+          set -euo pipefail
+          key=$(node -p "require('./apps/desktop/src-tauri/nightly-update-keys.json').sparkle")
+          node tools/release/verify-macos-app.mjs --target "$TARGET" --release \
+            --dmg "$RUNNER_TEMP/release/ChemDraft-Nightly_${VERSION}_${ARCH}.dmg" --commit "$BUILD_COMMIT" --team-id "$APPLE_TEAM_ID" \
+            --identifier org.chemdraft.desktop.nightly --product-name 'ChemDraft Nightly' --bundle-version "$BUILD_NUMBER" \
+            --no-document-types --feed-url "$FEED" --public-key "$key"
+
+      # The pinned, SHA-256-checked Sparkle tools, as every local build gets them.
+      - name: Fetch the pinned Sparkle tools
+        run: bash scripts/prepare-sparkle.sh
+
+      # In nightly-signing, SPARKLE_PRIVATE_KEY is the nightly key; its signature must verify with the nightly public key.
+      - name: Sign the final DMG for Sparkle
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          VERSION: ${{ needs.select.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          key=$(node -p "require('./apps/desktop/src-tauri/nightly-update-keys.json').sparkle")
+          node tools/release/sign-macos-app.mjs sparkle --dmg "$RUNNER_TEMP/release/ChemDraft-Nightly_${VERSION}_${ARCH}.dmg" \
+            --sign-update apps/desktop/src-tauri/sparkle-bin/sign_update --public-key "$key"
+
+      # The DMG and its .sparkle.json sidecar.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nightly-${{ matrix.platform }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          overwrite: true
+
+  # A rehearsal. No environment and no secrets: the same signing order and DMG code, ad hoc.
+  macos-rehearse:
+    needs: [select, macos-build]
+    if: needs.select.outputs.rehearsal == 'true' && contains(needs.select.outputs.build, 'macos')
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.mac_matrix) }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      # The same tools as macos-sign: the workflow commit's.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          token: ''
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-app-${{ matrix.arch }}
+          path: ${{ runner.temp }}/macos-app
+
+      - name: Unpack the unsigned app and check its source
+        id: app
+        env:
+          BUILD_COMMIT: ${{ needs.select.outputs.commit }}
+          VERSION: ${{ needs.select.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/macos-app"
+          node -e 'const s = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const e = process.env;
+            if (s.commit !== e.BUILD_COMMIT || s.version !== e.VERSION || s.target !== e.TARGET) { console.error(`::error::The app archive is ${JSON.stringify(s)}, expected ${e.BUILD_COMMIT} ${e.VERSION} ${e.TARGET}.`); process.exit(1); }' \
+            "$dir/source.json"
+          node tools/release/sign-macos-app.mjs unpack --archive "$dir/app.zip" --out "$dir/unpacked" --product-name 'ChemDraft Nightly'
+          echo "app=$dir/unpacked/ChemDraft Nightly.app" >> "$GITHUB_OUTPUT"
+
+      - name: Sign ad hoc and make the UNSIGNED rehearsal DMG
+        env:
+          APP: ${{ steps.app.outputs.app }}
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.select.outputs.version }}
+          BUILD_COMMIT: ${{ needs.select.outputs.commit }}
+        run: |
+          echo '::warning::UNSIGNED REHEARSAL: ad-hoc signatures, not notarized, stamped ChemDraftUnsignedBuild. Never publish these DMGs.'
+          node tools/release/sign-macos-app.mjs sign --rehearsal --app "$APP" --target "$TARGET" --version "$VERSION" \
+            --commit "$BUILD_COMMIT" --out "$RUNNER_TEMP/rehearsal" --product-name 'ChemDraft Nightly' --file-prefix ChemDraft-Nightly
+
+      # Not a release check: --release refuses the ChemDraftUnsignedBuild stamp.
+      - name: Inspect the app inside the rehearsal DMG
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.select.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          BUILD_COMMIT: ${{ needs.select.outputs.commit }}
+          BUILD_NUMBER: ${{ needs.select.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          dmg="$RUNNER_TEMP/rehearsal/ChemDraft-Nightly_${VERSION}_${ARCH}_UNSIGNED.dmg"
+          mount=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount" || hdiutil detach -force "$mount"' EXIT
+          [ -L "$mount/Applications" ] && [ "$(readlink "$mount/Applications")" = /Applications ] \
+            || { echo '::error::The DMG lacks its /Applications link.'; exit 1; }
+          codesign --verify --deep --strict "$mount/ChemDraft Nightly.app"
+          node tools/release/verify-macos-app.mjs "$mount/ChemDraft Nightly.app" --target "$TARGET" --commit "$BUILD_COMMIT" \
+            --identifier org.chemdraft.desktop.nightly --product-name 'ChemDraft Nightly' --bundle-version "$BUILD_NUMBER" \
+            --no-document-types --feed-url '' --public-key ''
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nightly-UNSIGNED-${{ matrix.platform }}
+          path: ${{ runner.temp }}/rehearsal/
+          if-no-files-found: error
+          overwrite: true
+
+  # The only job besides macos-sign with an environment and secrets.
+  sign-updates:
+    needs: [select, windows, linux]
+    if: >-
+      !failure() && !cancelled() && github.ref == 'refs/heads/main' && needs.select.outputs.rehearsal == 'false' &&
+      (contains(needs.select.outputs.build, 'windows') || contains(needs.select.outputs.build, 'linux'))
+    environment: nightly-signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          token: ''
+      - name: Fetch the Tauri signer and check its recorded integrity
+        run: node tools/nightly/tauri-signer.mjs fetch --out "$RUNNER_TEMP/tauri-signer"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: nightly-{windows,linux}
+          path: ${{ runner.temp }}/packages
+      - name: Sign the packages for the in-app updater
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.NIGHTLY_TAURI_PRIVATE_KEY }}
+          VERSION: ${{ needs.select.outputs.version }}
+          HOLD: ${{ needs.select.outputs.hold }}
+        run: |
+          node tools/nightly/tauri-signer.mjs sign --cli "$RUNNER_TEMP/tauri-signer" --input "$RUNNER_TEMP/packages" \
+            --out nightly-signatures --version "$VERSION" --hold "$HOLD"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nightly-signatures
+          path: nightly-signatures/*.sig
+          if-no-files-found: error
+          overwrite: true
+
+  feeds:
+    needs: [select, windows, linux, linux-smoke, sign-updates, macos-sign]
+    if: >-
+      !failure() && !cancelled() && github.ref == 'refs/heads/main' && needs.select.outputs.rehearsal == 'false' &&
+      needs.select.outputs.mode == 'build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          token: ''
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: nightly-*
+          path: ${{ runner.temp }}/staging
+      - name: Verify every signature and write the feeds, manifest and checksums
+        env:
+          COMMIT: ${{ needs.select.outputs.commit }}
+          BRANCH: ${{ needs.select.outputs.branch }}
+          VERSION: ${{ needs.select.outputs.version }}
+          HOLD: ${{ needs.select.outputs.hold }}
+        run: |
+          node tools/nightly/feeds.mjs build --input "$RUNNER_TEMP/staging" --out nightly-release --commit "$COMMIT" \
+            --branch "$BRANCH" --version "$VERSION" --run-id "$GITHUB_RUN_ID" --hold "$HOLD"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nightly-release
+          path: nightly-release/*
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [select, feeds]
+    if: >-
+      !failure() && !cancelled() && github.ref == 'refs/heads/main' && needs.select.outputs.rehearsal == 'false' &&
+      needs.select.outputs.publish == 'true' && (needs.feeds.result == 'success' || needs.select.outputs.mode == 'republish')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # The `nightly` release and tag; tools/nightly/publish.mjs refuses anything else.
+      actions: read
+    env:
+      FILES_RUN: ${{ needs.select.outputs.publish_run || github.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          token: ''
+      - name: Require a successful nightly run on main
+        if: needs.select.outputs.mode == 'republish'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/nightly/publish.mjs check-run --run-id "$FILES_RUN"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nightly-release
+          path: nightly-release
+          run-id: ${{ env.FILES_RUN }}
+          github-token: ${{ github.token }}
+      - name: Verify the files again and publish
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HOLD: ${{ needs.select.outputs.hold }}
+          # The tag points at this workflow's commit on main, not at the commit built.
+          WORKFLOW_COMMIT: ${{ github.sha }}
+        run: |
+          node tools/nightly/publish.mjs publish --dir nightly-release --run-id "$FILES_RUN" --hold "$HOLD" \
+            --workflow-commit "$WORKFLOW_COMMIT"

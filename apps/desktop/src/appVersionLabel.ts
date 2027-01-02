@@ -20,9 +20,10 @@ export function documentWindowTitle(
   dirty: boolean,
   worktreeLabel: string,
   version: string,
-  platform: ShortcutPlatform | "web" = detectShortcutPlatform()
+  platform: ShortcutPlatform | "web" = detectShortcutPlatform(),
+  productName = "ChemDraft"
 ): string {
   if (WEB_DEMO) return `${documentName}${dirty ? " •" : ""} — ChemDraft browser demo`;
-  const product = platform === "linux" ? "ChemDraft " + versionLabel(version) : "ChemDraft";
+  const product = platform === "linux" ? productName + " " + versionLabel(version) : productName;
   return `${documentName}${dirty ? " •" : ""} — ${product}${worktreeLabel ? ` — ${worktreeLabel}` : ""}`;
 }

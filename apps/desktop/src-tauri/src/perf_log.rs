@@ -55,7 +55,7 @@ enum PopoverGeometryRoute {
 // Use the application identity, not debug_assertions: packaged branch builds are release builds.
 // Even a stale worktree label must never write this diagnostic into the stable app's data.
 fn popover_geometry_enabled(identifier: &str) -> bool {
-    identifier == "org.chemdraft.desktop.dev"
+    crate::build_channel::is_development_identifier(identifier)
 }
 
 fn route_popover_geometry(
@@ -1017,6 +1017,7 @@ mod tests {
             .to_string();
         assert!(popover_geometry_enabled("org.chemdraft.desktop.dev"));
         assert!(!popover_geometry_enabled("org.chemdraft.desktop"));
+        assert!(!popover_geometry_enabled("org.chemdraft.desktop.nightly"));
         assert!(!popover_geometry_enabled(
             "org.chemdraft.desktop.dev.untrusted"
         ));

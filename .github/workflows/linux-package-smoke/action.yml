@@ -10,6 +10,9 @@ inputs:
   backend:
     description: x11 or wayland
     required: true
+  program:
+    description: Name of the app's executable, chemdraft or chemdraft-nightly
+    default: chemdraft
   native-wayland:
     description: Set to 1 to exercise native Wayland under Weston
     default: '0'
@@ -38,6 +41,7 @@ runs:
         CONTAINER_USER: ${{ inputs.container-user }}
         CHECK_WINDOW: ${{ inputs.check-window }}
         DIAGNOSTICS: ${{ inputs.diagnostics }}
+        PROGRAM: ${{ inputs.program }}
       run: |
         set -euo pipefail
         bundle=$(realpath "$BUNDLE")
@@ -50,7 +54,7 @@ runs:
           mkdir -p "$LOGS"
         fi
         "${session[@]}" -- bash -s -- "$bundle" "$PACKAGE" "$BACKEND" "$LOGS" "$CHECK_WINDOW" \
-          "$DIAGNOSTICS" "$GITHUB_ACTION_PATH" "$NATIVE_WAYLAND" 2>&1 <<'SMOKE' | tee "$LOGS/harness.log"
+          "$DIAGNOSTICS" "$GITHUB_ACTION_PATH" "$NATIVE_WAYLAND" "$PROGRAM" 2>&1 <<'SMOKE' | tee "$LOGS/harness.log"
         set -euo pipefail
         bundle=$1
         package=$2
@@ -60,6 +64,7 @@ runs:
         diagnostics=$6
         action_path=$7
         native_wayland=$8
+        program=$9
         work=$(mktemp -d)
         display_pid=
         launcher_pid=
@@ -298,7 +303,8 @@ runs:
         launcher_pid=$!
         for _ in {1..60}; do
           kill -0 "$launcher_pid" 2>/dev/null || fail 'ChemDraft or its tracer exited during startup'
-          main_pid=$(launched_pid -x chemdraft || true)
+          # Linux keeps the first 15 characters of a process name.
+          main_pid=$(launched_pid -x "${program:0:15}" || true)
           if [[ -n "$main_pid" ]] && web_process_running && window_ready; then
             break
           fi
