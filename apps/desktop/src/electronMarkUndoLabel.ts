@@ -37,18 +37,16 @@ export function chargeAssociationUndoLabel(before: ChemDraftDocument, after: Che
     const charges = page.objects.filter(isChargeMark);
     if (!charges.length) continue;
     const nextCharges = new Map(nextPage.objects.filter(isChargeMark).map(mark => [mark.id, mark]));
+    // The commit's owners on each side: an unresolved or undecided sign belongs to no atom, whatever its anchor names.
     let beforeAssignments: ReturnType<typeof committedElectronMarkAssignments>["anchorByMarkId"] | undefined;
     let afterAssignments: typeof beforeAssignments;
     for (const mark of charges) {
       const next = nextCharges.get(mark.id);
-      if (!next) continue;
-      const fromLegacy = mark.anchor.kind === "bond" || mark.anchor.kind === "object";
-      const toLegacy = next.anchor.kind === "bond" || next.anchor.kind === "object";
-      if (next === mark && !fromLegacy) continue;
-      if (fromLegacy) beforeAssignments ??= committedElectronMarkAssignments(page).anchorByMarkId;
-      if (toLegacy) afterAssignments ??= committedElectronMarkAssignments(nextPage).anchorByMarkId;
-      const from = mark.anchor.kind === "atom" ? mark.anchor : fromLegacy ? beforeAssignments?.get(mark.id) : undefined;
-      const to = next.anchor.kind === "atom" ? next.anchor : toLegacy ? afterAssignments?.get(mark.id) : undefined;
+      if (!next || next === mark) continue;
+      beforeAssignments ??= committedElectronMarkAssignments(page).anchorByMarkId;
+      afterAssignments ??= committedElectronMarkAssignments(nextPage).anchorByMarkId;
+      const from = beforeAssignments.get(mark.id);
+      const to = afterAssignments.get(mark.id);
       if (from?.objectId === to?.objectId && from?.atomId === to?.atomId) continue;
       actions.add(from && to ? "Transfer Charge" : from ? "Remove Charge" : "Attach Charge");
     }

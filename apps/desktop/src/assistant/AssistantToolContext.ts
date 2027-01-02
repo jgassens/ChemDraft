@@ -55,7 +55,12 @@ export interface AssistantToolContext {
    * expectedSmiles comes only from the typed insert/edit builders; other writes preserve identity.
    * The host verifies the fully normalized desktop document before committing. */
   write(patch: DocumentPatch, signal?: AbortSignal, checkPreconditions?: (document: ChemDraftDocument) => void,
-    expectedSmiles?: ReadonlyMap<string, string>, dependentObjectIds?: readonly string[]): Promise<{ objectIds: string[]; pageSpaceUnanswered?: true }>;
+    expectedSmiles?: ReadonlyMap<string, string>, dependentObjectIds?: readonly string[]): Promise<{
+      objectIds: string[]; pageSpaceUnanswered?: true;
+      /** What the sign opening rule reported for the signs this write brought in (a sign beyond its atom's saved share,
+       * one it could not decide), for the tool's result; the same lines reach the warnings list. */
+      signNotices?: readonly string[];
+    }>;
   /** The host's write admission (`PluginHost.admitDocumentWrite`): throws while the user types an atom
    * label, so a writing tool is refused before it reads, plans or verifies anything. */
   admitWrite?(): void;

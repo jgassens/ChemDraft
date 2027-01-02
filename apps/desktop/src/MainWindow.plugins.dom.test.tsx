@@ -8,7 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantCapabilityPermissions, PluginPanelReportSchema, ProposedDocumentPatchSchema, type PluginCommandContext, type PluginAssistantToolResult } from "@chemdraft/plugin-api";
 import { applyPatch, createEmptyDocument, DocumentStylePreset, nativeDrawingStyleFromObjectStyle, type BracketObject, type ChemDraftDocument, type DocumentObject, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
-import { applyMoleculeTargetBondLength, createSmilesMolecule, inspectHydrogenNormalizedIdentity, pastedStructureDepictionFromMolfile, resolveStructureTemplateName, setReactionArrowConditions } from "@chemdraft/document-workflow-core";
+import { applyMoleculeTargetBondLength, applySignOpeningDecisions, createSmilesMolecule, inspectHydrogenNormalizedIdentity, pastedStructureDepictionFromMolfile, resolveStructureTemplateName, setReactionArrowConditions } from "@chemdraft/document-workflow-core";
 import { ensureRdkit, generateSmiles2DMolfile, setRdkitModuleLoader } from "../../../packages/rdkit-adapter/src/conformer";
 import { depictSmiles2D } from "@chemdraft/ocl-adapter";
 import { applyChargeToolAtPoint, createNativeArtLineGraphicObject, normalizeCommittedDocument } from "./documentWorkflow";
@@ -201,14 +201,15 @@ describe("assistant writes through mounted desktop normalization", () => {
     expect(container.querySelector("[role=status]")?.textContent).toContain("Used the β-Cyclodextrin template layout");
   }, 60_000);
 
+  // Was "refuses a relative move that would attach a mark": a free sign inside the association radius of the moved
+  // atom was attached by distance, so the host refused the move. 1.2.7: the charge tool records a free sign explicit,
+  // and only an explicit atom link counts, so the move lands and the sign stays free, charging nothing.
   it.each([
     { selectedMark: false, kind: "charge" }, { selectedMark: true, kind: "charge" },
     { selectedMark: false, kind: "lone-pair" }, { selectedMark: true, kind: "radical-dot" }
-  ] as const)("refuses a relative move that would attach a $kind mark (selected: $selectedMark), without changing document or history", async ({ selectedMark, kind }) => {
+  ] as const)("a relative move beside a free $kind mark (selected: $selectedMark) lands and leaves the mark free", async ({ selectedMark, kind }) => {
     const fixture = testContext();
-    // Keep an existing 28px molecule: the 22px default's 25.3px association radius
-    // cannot bridge placement's 8px molecule padding + 12px gap + 9px mark half-width.
-    // Merely shrinking the offset makes placement move the atom at least 29px away.
+    // Keep an existing 28px molecule, so the moved atom lands inside the old 1.15-bond association radius of the mark.
     fixture.replace(applyMoleculeTargetBondLength(fixture.context.getDocument()!, [fixture.molecule.id], 28));
     const input = { objectIds: [fixture.molecule.id], to: { relativeTo: fixture.text.id, side: "right" as const } };
     const drawing = fixture.context.getDocument()!;
@@ -219,31 +220,29 @@ describe("assistant writes through mounted desktop normalization", () => {
     const markOffset = nativeDrawingStyleFromObjectStyle(moved.style).bondLengthPx * 1.1;
     const withMark = applyChargeToolAtPoint(drawing, kind === "charge" ? 1 : { kind }, { x: atom.x - markOffset, y: atom.y });
     const mark = withMark.pages[0]!.objects.find(object => object.type === "electron-mark")!;
-    const { port, push, amend, select } = await mount(applyPatch(withMark, { op: "setSelection",
+    const { port, push, amend } = await mount(applyPatch(withMark, { op: "setSelection",
       objectIds: [fixture.molecule.id, ...(selectedMark ? [mark.id] : [])] }));
     const before = port.read("initial")!;
-    expect(before.pages[0]!.objects.find(object => object.id === mark.id)).toMatchObject({ anchor: { kind: "point" } });
-    // Replan with the mark present, as the live tool does, and prove the unsafe
-    // normalized result would attach it before asserting that the host refuses it.
-    const unsafe = normalizeCommittedDocument(applyPatch(before,
+    const beforeMark = before.pages[0]!.objects.find(object => object.id === mark.id);
+    expect(beforeMark).toMatchObject({ anchor: { kind: "point" }, atomAssociation: "explicit" });
+    const normalized = normalizeCommittedDocument(applyPatch(before,
       buildMoveObjects({ ...fixture.context, getDocument: () => before }, input).patch));
-    expect(unsafe.pages[0]!.objects.find(object => object.id === mark.id)).toMatchObject({
-      anchor: { kind: "atom", objectId: moved.id, atomId: atom.id }
-    });
-    expect((await inspectMolecule({ ...fixture.context, chemistry }, before.pages[0]!.objects[0] as MoleculeObject)).canonicalSmiles).toBe("CC");
+    expect(normalized.pages[0]!.objects.find(object => object.id === mark.id)).toEqual(beforeMark);
     const result = await call("move_objects", input);
-    // Before the guard, this mounted path reported success with [] warnings and committed
-    // [CH2+]C instead of CC, while changing the unselected mark's anchor from point to atom.
-    expect(result.isError, JSON.stringify(result)).toBe(true);
-    expect(result.content[0]).toMatchObject({ text: expect.stringContaining(selectedMark
-      ? kind === "charge" ? "change its atom count or charges" : "canonical isomeric SMILES"
-      : `attach the unselected ${kind} mark ${mark.id}`) });
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
     const after = port.read("initial")!;
-    expect(after).toBe(before);
-    expect(push).not.toHaveBeenCalled(); expect(amend).not.toHaveBeenCalled(); expect(select).not.toHaveBeenCalled();
+    expect(after.pages[0]!.objects.find(object => object.id === mark.id)).toEqual(beforeMark);
+    const landed = after.pages[0]!.objects.find(object => object.id === fixture.molecule.id)! as MoleculeObject;
+    expect(landed.atoms.map(({ formalCharge, markCharge, markRadicals }) => [formalCharge, markCharge ?? 0, markRadicals ?? 0]))
+      .toEqual(landed.atoms.map(() => [0, 0, 0]));
+    expect((await inspectMolecule({ ...fixture.context, chemistry }, landed)).canonicalSmiles).toBe("CC");
+    expect(push).toHaveBeenCalledOnce(); expect(amend).not.toHaveBeenCalled();
   });
 
-  it("refuses a keep-position replacement that would absorb a floating charge mark atomically", async () => {
+  // Was "refuses a keep-position replacement that would absorb a floating charge mark atomically": the replacement's
+  // terminal atom landed on a free sign and took it by distance. 1.2.7: the free sign is explicit and stays free, so the
+  // replacement lands neutral and the sign is unchanged.
+  it("a keep-position replacement onto a free charge mark lands neutral and leaves the mark free", async () => {
     const fixture = testContext();
     const drawing = fixture.context.getDocument()!;
     const replacement = createSmilesMolecule(drawing, { x: 250, y: 250 },
@@ -251,14 +250,17 @@ describe("assistant writes through mounted desktop normalization", () => {
     const terminal = replacement.atoms.reduce((left, atom) => atom.x < left.x ? atom : left);
     const withMark = applyChargeToolAtPoint(drawing, 1, terminal);
     const mark = withMark.pages[0]!.objects.find(object => object.type === "electron-mark")!;
-    const { port, push, amend, select } = await mount(applyPatch(withMark, { op: "setSelection", objectIds: [fixture.molecule.id] }));
+    const { port, push } = await mount(applyPatch(withMark, { op: "setSelection", objectIds: [fixture.molecule.id] }));
     const before = port.read("initial")!;
-    expect(before.pages[0]!.objects.find(object => object.id === mark.id)).toMatchObject({ anchor: { kind: "point" } });
+    const beforeMark = before.pages[0]!.objects.find(object => object.id === mark.id);
+    expect(beforeMark).toMatchObject({ anchor: { kind: "point" }, atomAssociation: "explicit" });
     const result = await call("edit_structure", { objectId: fixture.molecule.id, smiles: "CCCCCCCC", keepPosition: true });
-    expect(result.isError, JSON.stringify(result)).toBe(true);
-    expect(result.content[0]).toMatchObject({ text: expect.stringContaining(`unselected charge mark ${mark.id}`) });
-    expect(port.read("initial")).toBe(before);
-    expect(push).not.toHaveBeenCalled(); expect(amend).not.toHaveBeenCalled(); expect(select).not.toHaveBeenCalled();
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    const after = port.read("initial")!;
+    expect(after.pages[0]!.objects.find(object => object.id === mark.id)).toEqual(beforeMark);
+    const molecules = after.pages[0]!.objects.filter((object): object is MoleculeObject => object.type === "molecule");
+    expect(molecules.flatMap(molecule => molecule.atoms.map(atom => atom.formalCharge)).every(charge => charge === 0)).toBe(true);
+    expect(push).toHaveBeenCalledOnce();
   });
 
   it("automatically inserts away from a floating charge mark and records the unchanged mark", async () => {
@@ -947,10 +949,13 @@ describe("plugin direct writes through mounted desktop normalization", () => {
             // entry, so command routing would otherwise choose push before reaching this guard. An assistant
             // write that read nothing is based on the document as its call starts, as the tool route takes it.
             await act(async () => {
+              // 1.2.7: the amend boundary's sign check refuses an explicit sign on an existing atom whose charge did not
+              // follow it (the write's own sign edit never ran here); before the redesign normalization charged the carbon
+              // and the scope guard refused that.
               expect(() => port.amend("initial", applyPatch(before, patch.patch), "Insert charge",
                 guardWithWriteBase(port.writeBase!("initial"),
                   final => assertPluginDocumentWriteScope(before, final, ProposedDocumentPatchSchema.parse(patch), []))))
-                .toThrow(/Plugin write refused:.*formal charge/);
+                .toThrow(/Plugin write refused:.*(formal charge|charge or radical signs would change)/);
             });
           } else {
             const invoke = registerWrite(context => context.documents.applyPatch!(patch));
@@ -992,8 +997,9 @@ describe("plugin direct writes through mounted desktop normalization", () => {
     expect(before.selection.objectIds).toEqual([]);
     expect(molecule.atoms[0]!.formalCharge).toBe(0);
     const patch = { op: "addObject" as const, pageId: before.pages[0]!.id, object: chargeMark(molecule, charge) };
-    // Prove this exact insertion really changes the protected carbon during normalization.
-    const unsafe = normalizeCommittedDocument(applyPatch(before, patch));
+    // Prove this exact insertion really changes the protected carbon: the write's sign edit charges it (1.2.7: the write
+    // does, `withWriteSignsDecided`, where commit normalization did before).
+    const unsafe = normalizeCommittedDocument(workflow.withWriteSignsDecided(before, applyPatch(before, patch), []).document);
     expect((unsafe.pages[0]!.objects[0]! as MoleculeObject).atoms[0]!.formalCharge).toBe(charge);
     const invoke = registerWrite(context => context.documents.applyPatch!({ reason: "Insert charge", patch }));
     await act(async () => {
@@ -1051,19 +1057,22 @@ describe("plugin direct writes through mounted desktop normalization", () => {
     }
   });
 
-  it.each(["ordinary", "assistant push", "assistant amend"] as const)("refuses moving a selected charged molecule when its mark and charge transfer to an unselected neighbor in %s", async mode => {
+  // Was "refuses moving a selected charged molecule when its mark and charge transfer to an unselected neighbor": a
+  // legacy sign left behind charged whichever atom was nearest. 1.2.7: the sign is the atom's own (explicit, as the
+  // charge tool and opening record it) at any distance, so the move keeps the charge on the molecule, the neighbor stays
+  // neutral, and nothing unselected changes: the write lands as one undo entry.
+  it.each(["ordinary", "assistant push", "assistant amend"] as const)("moving a selected charged molecule away keeps its charge off an unselected neighbor in %s", async mode => {
     const fixture = testContext();
     const drawing = fixture.context.getDocument()!;
     const neighbor: MoleculeObject = { ...fixture.molecule, id: "unselected_neighbor", x: fixture.molecule.x + 30,
       atoms: fixture.molecule.atoms.map(atom => ({ ...atom, x: atom.x + 30 })) };
-    // Legacy atom anchors are sticky within the association radius. Moving just the molecule
-    // leaves its mark behind, close enough to charge the neighboring molecule instead.
-    const mark = { ...chargeMark(fixture.molecule), atomAssociation: undefined };
+    const mark = chargeMark(fixture.molecule);
     const pageId = drawing.pages[0]!.id;
-    const port = await mount(applyPatch(drawing, { op: "batch", patches: [
-      { op: "addObject", pageId, object: neighbor }, { op: "addObject", pageId, object: mark },
-      { op: "setSelection", objectIds: [fixture.molecule.id] }
-    ] }));
+    // The + is placed as a sign edit (`applyOwnedSignEdit`), so the molecule is charged before it is mounted.
+    const withNeighbor = applyPatch(drawing, { op: "addObject", pageId, object: neighbor });
+    const port = await mount(workflow.applyOwnedSignEdit(withNeighbor, applyPatch(withNeighbor, { op: "batch", patches: [
+      { op: "addObject", pageId, object: mark }, { op: "setSelection", objectIds: [fixture.molecule.id] }
+    ] })));
     const initial = port.read("initial")!;
     const molecule = initial.pages[0]!.objects[0]! as MoleculeObject;
     expect(molecule.atoms[0]!.formalCharge).toBe(1);
@@ -1071,16 +1080,12 @@ describe("plugin direct writes through mounted desktop normalization", () => {
     const patch = { op: "updateObject" as const, objectId: molecule.id, changes: {
       x: molecule.x + 150, atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x + 150 }))
     } };
-    const unsafe = normalizeCommittedDocument(applyPatch(initial, patch));
-    expect((unsafe.pages[0]!.objects[0]! as MoleculeObject).atoms[0]!.formalCharge).toBe(0);
-    expect(initial.pages[0]!.objects.find(object => object.id === neighbor.id)).toMatchObject({
-      atoms: [expect.objectContaining({ formalCharge: 0 }), expect.objectContaining({ formalCharge: 0 })]
-    });
-    expect(unsafe.pages[0]!.objects.find(object => object.id === neighbor.id)).toMatchObject({
-      atoms: [expect.objectContaining({ formalCharge: 1, markCharge: 1 }), expect.objectContaining({ formalCharge: 0 })]
-    });
-    expect(unsafe.pages[0]!.objects.find(object => object.id === mark.id)).toMatchObject({
-      anchor: { kind: "atom", objectId: neighbor.id, atomId: neighbor.atoms[0]!.id }
+    const normalized = normalizeCommittedDocument(applyPatch(initial, patch));
+    expect((normalized.pages[0]!.objects[0]! as MoleculeObject).atoms[0]!.formalCharge).toBe(1);
+    expect(normalized.pages[0]!.objects.find(object => object.id === neighbor.id))
+      .toEqual(initial.pages[0]!.objects.find(object => object.id === neighbor.id));
+    expect(normalized.pages[0]!.objects.find(object => object.id === mark.id)).toMatchObject({
+      anchor: { kind: "atom", objectId: molecule.id, atomId: molecule.atoms[0]!.id }, atomAssociation: "explicit"
     });
     const transactions = getAssistantTransactions(port);
     const tx = mode === "ordinary" ? undefined : transactions.beginAssistantTransaction({
@@ -1094,19 +1099,29 @@ describe("plugin direct writes through mounted desktop normalization", () => {
           object: { ...fixture.text, id: "accepted_text", y: 450 } } });
         before = port.read("initial")!;
       }
-      await expect(context.documents.applyPatch!({ reason: "Move charged molecule", patch }))
-        .rejects.toThrow(/Plugin write refused: molecule "unselected_neighbor".*formal charge.*not selected/);
+      const write = context.documents.applyPatch!({ reason: "Move charged molecule", patch });
+      // An ordinary command may change only what was selected when it started; the atom's own + follows its atom, and
+      // the + was not selected, so the ordinary write is refused (naming the sign, not the neighbor). A request-bound
+      // assistant write lands.
+      if (mode === "ordinary") {
+        await expect(write).rejects.toThrow('Plugin write refused: electron-mark "inserted_charge" was changed (x), but was not selected when the command started.');
+      } else await expect(write).resolves.toMatchObject({ applied: true });
     });
     await act(async () => { await invoke(); });
-    expect(port.read("initial")).toBe(before);
-    if (tx) await act(async () => { transactions.endAssistantTransaction(tx, { touchedIds: [] }); });
-    expect(port.read("initial")).toEqual(before);
-    await act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.undo" } })); });
-    expect(port.read("initial")).toEqual(initial);
-    if (mode === "assistant amend") {
-      await act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.redo" } })); });
-      expect(port.read("initial")).toEqual(before);
+    if (tx) await act(async () => { transactions.endAssistantTransaction(tx, { touchedIds: [molecule.id] }); });
+    const after = port.read("initial")!;
+    if (mode === "ordinary") {
+      expect(after).toBe(before);
+      return;
     }
+    const movedMolecule = after.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject;
+    expect(movedMolecule.atoms[0]).toMatchObject({ x: molecule.atoms[0]!.x + 150, formalCharge: 1, markCharge: 1 });
+    expect(after.pages[0]!.objects.find(object => object.id === neighbor.id))
+      .toEqual(before.pages[0]!.objects.find(object => object.id === neighbor.id));
+    await act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.undo" } })); });
+    expect(port.read("initial")!.pages).toEqual(initial.pages);
+    await act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.redo" } })); });
+    expect(port.read("initial")!.pages).toEqual(after.pages);
   });
 
   it.each(["radical-dot", "radical-ion"] as const)("refuses an inserted %s mark changing an unselected atom", async kind => {
@@ -1153,31 +1168,45 @@ describe("plugin direct writes through mounted desktop normalization", () => {
     expect(port.read("initial")).toEqual(after);
   });
 
-  it.each(["charge", "radical-dot", "lone-pair"] as const)("refuses attaching an unselected floating %s mark when a selected molecule moves", async kind => {
+  // Was "refuses attaching an unselected floating mark when a selected molecule moves": the moved atom landed on a loose
+  // legacy sign, which normalization attached by distance. 1.2.7: opening decides the loose sign once (no atom near it,
+  // so it is recorded unresolved), nothing attaches it later, and the move lands with the sign unchanged.
+  it.each(["charge", "radical-dot", "lone-pair"] as const)("moving a selected molecule onto an opened loose %s mark leaves the mark loose", async kind => {
     const fixture = testContext();
     const mark: ElectronMarkObject = { ...chargeMark(fixture.molecule), markKind: kind,
       atomAssociation: undefined, anchor: { kind: "point", point: { x: 559, y: 509 } }, x: 550, y: 500 };
-    const drawing = applyPatch(fixture.context.getDocument()!, { op: "addObject", pageId: fixture.context.getDocument()!.pages[0]!.id, object: mark });
+    const drawing = applySignOpeningDecisions(applyPatch(fixture.context.getDocument()!,
+      { op: "addObject", pageId: fixture.context.getDocument()!.pages[0]!.id, object: mark })).document;
     const port = await mount(applyPatch(drawing, { op: "setSelection", objectIds: [fixture.molecule.id] }));
     const before = port.read("initial")!;
+    const beforeMark = before.pages[0]!.objects.find(object => object.id === mark.id);
+    // Opening records a loose charge or radical unresolved; a lone pair at a point is left as stored (only an atom
+    // anchor makes a lone pair an atom's).
+    expect(beforeMark).toMatchObject({ anchor: { kind: "point" } });
+    expect((beforeMark as ElectronMarkObject).atomAssociation).toBe(kind === "lone-pair" ? undefined : "unresolved");
     const molecule = before.pages[0]!.objects[0]! as MoleculeObject;
     const dx = 559 - molecule.atoms[0]!.x, dy = 509 - molecule.atoms[0]!.y;
     const invoke = registerWrite(context => context.documents.applyPatch!({ reason: "Move structure", patch: {
       op: "updateObject", objectId: molecule.id, changes: { x: molecule.x + dx, y: molecule.y + dy,
         atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x + dx, y: atom.y + dy })) }
     } }));
-    // rot-pin: lone pairs are pinned at the move step, so the pair stays free and is refused for its pinned atomAssociation.
-    const refusal = kind === "lone-pair" ? /Plugin write refused: electron-mark.*atomAssociation/ : /Plugin write refused: electron-mark.*anchor/;
-    await act(async () => { await expect(invoke()).rejects.toThrow(refusal); });
-    expect(port.read("initial")).toBe(before);
+    await act(async () => { await expect(invoke()).resolves.toMatchObject({ applied: true }); });
+    const after = port.read("initial")!;
+    expect(after.pages[0]!.objects.find(object => object.id === mark.id)).toEqual(beforeMark);
+    const moved = after.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject;
+    expect(moved.atoms[0]).toMatchObject({ x: 559, y: 509 });
+    expect(moved.atoms.map(({ formalCharge, markCharge, markRadicals }) => [formalCharge, markCharge ?? 0, markRadicals ?? 0]))
+      .toEqual(molecule.atoms.map(({ formalCharge, markCharge, markRadicals }) => [formalCharge, markCharge ?? 0, markRadicals ?? 0]));
     await act(async () => { window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId: "edit.undo" } })); });
-    expect(port.read("initial")).toBe(before);
+    expect(port.read("initial")!.pages).toEqual(before.pages);
   });
 
   it("refuses removing a selected charge mark if it would discharge an unselected molecule", async () => {
     const fixture = testContext();
     const mark = chargeMark(fixture.molecule);
-    const drawing = applyPatch(fixture.context.getDocument()!, { op: "addObject", pageId: fixture.context.getDocument()!.pages[0]!.id, object: mark });
+    // The + is placed as a sign edit (`applyOwnedSignEdit`), so the molecule is charged before it is mounted.
+    const unsigned = fixture.context.getDocument()!;
+    const drawing = workflow.applyOwnedSignEdit(unsigned, applyPatch(unsigned, { op: "addObject", pageId: unsigned.pages[0]!.id, object: mark }));
     const port = await mount(applyPatch(drawing, { op: "setSelection", objectIds: [mark.id] }));
     const before = port.read("initial")!;
     expect((before.pages[0]!.objects[0]! as MoleculeObject).atoms[0]!.formalCharge).toBe(1);

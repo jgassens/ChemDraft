@@ -4,7 +4,7 @@ import {
   type Model3dRecordV1, type MoleculeAtom, type MoleculeObject
 } from "@chemdraft/chem-core";
 import {
-  atomDisplayLabelPlacement, electronMarkAssociationRadiusPx, nativeBondOrderResolution,
+  atomDisplayLabelPlacement, nativeBondOrderResolution,
   recordedLabelBondSide, transformPointForObject, type LayoutBounds, type LayoutPoint,
   type PageSvgElementFragment, type PageSvgFragment, type PageSvgRenderWarning
 } from "./index";
@@ -248,6 +248,9 @@ export function modelInput(molecule: MoleculeObject, record: StoredModel3dRecord
         element: atom.element,
         // A record leaves out a charge of 0, so an own charge that cancels the mark's is stored as none.
         formalCharge: atom.formalCharge === undefined && !markCharge ? undefined : (atom.formalCharge ?? 0) - markCharge,
+        // The halo shows the whole charge, also the part a mark beside the model already shows as a sign. A record that
+        // leaves the charge out (0) while a mark's share is taken off the label says 0, so the label's charge is no halo.
+        ...(atom.formalCharge === undefined ? (markCharge ? { haloCharge: 0 } : {}) : { haloCharge: atom.formalCharge }),
         position: { x: coords3d[index * 3]!, y: coords3d[index * 3 + 1]!, z: coords3d[index * 3 + 2]! },
         ...(standIn ? { label: standIn.text, ...(standIn.charge ? { labelCharge: standIn.charge } : {}),
           ...(standIn.anchor ? { labelAnchor: standIn.anchor } : {}), ...(standIn.unknown ? { neutral: true } : {}) } : {}),
@@ -410,43 +413,19 @@ type Owner = { molecule: MoleculeObject; atom: MoleculeAtom | undefined };
 
 /**
  * The atom a mark belongs to, by the commit's rule (document-workflow-core `nativeElectronMarkAssignments`,
- * which depends on this package): the atom it is linked to while in reach (at any distance when explicit or
- * turned), else the nearest atom in reach. An explicit mark at a point floats. Each molecule's reach and bounds
- * are found once for all the marks asked about.
+ * which depends on this package): a charge or radical sign recorded `atomAssociation: "explicit"` on an atom that is
+ * there, at any distance; a lone pair, its linked atom. No mark is ever given an atom by where it stands, and an
+ * unresolved sign belongs to no atom.
  */
 function markOwners(molecules: readonly MoleculeObject[]): (mark: ElectronMarkObject) => Owner | undefined {
   const byId = new Map(molecules.map(molecule => [molecule.id, molecule]));
-  const areas = molecules.map(molecule => {
-    const reach = electronMarkAssociationRadiusPx(molecule);
-    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-    for (const { x, y } of molecule.atoms) {
-      left = Math.min(left, x - reach);
-      top = Math.min(top, y - reach);
-      right = Math.max(right, x + reach);
-      bottom = Math.max(bottom, y + reach);
-    }
-    return { molecule, reach, left, top, right, bottom };
-  });
   return mark => {
     const { anchor, atomAssociation } = mark;
-    if (anchor.kind === "point" && atomAssociation === "explicit") return undefined;
-    const x = mark.x + mark.width / 2, y = mark.y + mark.height / 2;
-    const away = (atom: LayoutPoint) => Math.hypot(x - atom.x, y - atom.y);
-    if (anchor.kind === "atom" && anchor.objectId && anchor.atomId) {
-      const molecule = byId.get(anchor.objectId);
-      const atom = molecule?.atoms.find(candidate => candidate.id === anchor.atomId);
-      if (molecule && atom && (atomAssociation === "explicit" || molecule.rotation
-        || away(atom) <= electronMarkAssociationRadiusPx(molecule))) return { molecule, atom };
-    }
-    let owner: Owner | undefined, nearest = Infinity;
-    for (const { molecule, reach, left, top, right, bottom } of areas) {
-      if (x < left || x > right || y < top || y > bottom) continue;
-      for (const atom of molecule.atoms) {
-        const distance = away(atom);
-        if (distance <= reach && distance < nearest) [owner, nearest] = [{ molecule, atom }, distance];
-      }
-    }
-    return owner;
+    if (atomAssociation === "unresolved" || anchor.kind !== "atom" || !anchor.objectId || !anchor.atomId) return undefined;
+    if (mark.markKind !== "lone-pair" && atomAssociation !== "explicit") return undefined;
+    const molecule = byId.get(anchor.objectId);
+    const atom = molecule?.atoms.find(candidate => candidate.id === anchor.atomId);
+    return molecule && atom ? { molecule, atom } : undefined;
   };
 }
 
@@ -489,7 +468,8 @@ export function hiddenByStoredModels(
       const owner = ownerOf(mark);
       if (owner) return byId.has(owner.molecule.id) ? owner : undefined;
     }
-    // No atom claims it: it goes where its link does.
+    // No atom claims it: it goes where its link does. An unresolved sign stands on its own and is drawn.
+    if (mark.atomAssociation === "unresolved") return undefined;
     const molecule = anchor.kind === "point" ? undefined : byId.get(anchor.objectId ?? "");
     const atomId = anchor.kind === "atom" ? anchor.atomId : undefined;
     return molecule && { molecule, atom: molecule.atoms.find(atom => atom.id === atomId) };

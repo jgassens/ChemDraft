@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, stat } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { lstat, mkdir, open, readdir, realpath, rename, stat, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const inside = (parent: string, path: string) => {
@@ -92,3 +93,32 @@ async function write(path: string, data: string | Uint8Array, append: boolean, m
 }
 export const writeOutput = (path: string, data: string | Uint8Array, options?: { mode?: number; flag?: "wx" }) => write(path, data, false, options?.mode, options?.flag === "wx");
 export const appendOutput = (path: string, data: string, options?: { mode?: number }) => write(path, data, true, options?.mode);
+
+/**
+ * Replace `path` with `data` in one step: the data goes into a NEW file beside it (created exclusively, never
+ * following a link), and that file is renamed over the old one. The old file is never opened, truncated or
+ * appended to, so nothing waits on a handle still open on it (Windows refuses some opens of a file just
+ * written, and a half-written result is never seen under the final name). The destination is checked as for
+ * any write (no link, no hardlink, no original's inode), and so is its folder: a rename replaces a link
+ * rather than following it, but the temporary file is made only in a real folder, next to the destination.
+ */
+export async function replaceOutput(path: string, data: string | Uint8Array, options?: { mode?: number }): Promise<void> {
+  const folder = dirname(resolve(path));
+  const folderEntry = await noSymlink(folder);
+  if (!folderEntry?.isDirectory()) throw new Error("Output must not contain symlinks.");
+  const exists = await writableOutput(path);
+  if (exists?.isDirectory()) throw new Error("Output must be a file, not a folder.");
+  const temporary = join(folder, `.${basename(path)}.${randomBytes(8).toString("hex")}.tmp`);
+  let created = false;
+  try {
+    const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), options?.mode ?? 0o600);
+    created = true;
+    try { await file.writeFile(data); } finally { await file.close(); }
+    // Checked again at the last moment: another process may have put a link at the destination meanwhile.
+    await writableOutput(path);
+    await rename(temporary, path);
+    created = false;
+  } finally {
+    if (created) await unlink(temporary).catch(() => {});
+  }
+}

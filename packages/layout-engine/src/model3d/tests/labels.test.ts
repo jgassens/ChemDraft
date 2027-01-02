@@ -61,6 +61,27 @@ function shapes(fragments: readonly PageSvgElementFragment[]): PageSvgElementFra
   return fragments.flatMap(fragment => [fragment, ...shapes(fragment.children.filter((child): child is PageSvgElementFragment => child.kind === "element"))]);
 }
 
+it("labels a charged carbon or hydrogen with its sign under the default labels, and only that", () => {
+  const input = fixture("ethanol", { atomLabels: "heteroatoms", chargeHalo: "off" });
+  const atoms = input.atoms.map(atom => atom.id === "1" ? { ...atom, formalCharge: 1 } : atom.id === "4" ? { ...atom, formalCharge: -2 } : atom);
+  const labelled = (atomLabels: "none" | "heteroatoms" | "all") =>
+    layoutModel3D({ ...input, atoms, settings: { ...input.settings, atomLabels } }).fragments
+      .filter(f => f.key.endsWith("-label")).map(f => f.key);
+  const text = (key: string) => shapes(layoutModel3D({ ...input, atoms }).fragments.filter(f => f.key === key))
+    .filter(shape => shape.key.includes("-ink-")).map(ink => ink.children[0]?.kind === "text" ? ink.children[0].text : "").join("");
+  const keys = labelled("heteroatoms");
+  // The charged carbon (atom-0) and charged hydrogen (atom-3) and the oxygen; the uncharged carbon (atom-1) has none.
+  expect(keys).toContain("atom-0-label");
+  expect(keys).toContain("atom-3-label");
+  expect(keys).toContain("atom-2-label");
+  expect(keys).not.toContain("atom-1-label");
+  expect(keys).toHaveLength(3);
+  expect(text("atom-0-label")).toBe("C+");
+  expect(text("atom-3-label")).toBe("H2-");
+  expect(labelled("none")).toEqual([]);
+  expect(labelled("all")).toHaveLength(input.atoms.length);
+});
+
 /** Ethanol with its first carbon standing in for an unknown group. */
 function standIn(style: "ball-stick" | "stick" | "wireframe" | "space-filling", look: "flat" | "glossy", dark: boolean,
   extra: Partial<Parameters<typeof fixture>[1]> = {}) {

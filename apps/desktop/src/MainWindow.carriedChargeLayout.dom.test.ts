@@ -73,36 +73,32 @@ describe.each(["macos", "windows"] as const)("toolbar charge layout (%s)", platf
     await act(async () => window.dispatchEvent(new CustomEvent(DOM_COMMAND_EVENT, { detail: { commandId } })));
   }
 
-  function expectDissociatedCharge(before: ChemDraftDocument, after: ChemDraftDocument, markId: string) {
+  // 1.2.7 sign rule: arrange, spacing and align move a selected sign without its molecule as an object, and never change
+  // which atom it belongs to. Before the redesign these tests expected the moved + to leave N ("Charge removed from N");
+  // now it stays N's, explicit, at any distance, and no molecule's chemistry changes.
+  function expectChargeKept(before: ChemDraftDocument, after: ChemDraftDocument, markId: string) {
     const beforeObjects = before.pages[0].objects;
     const afterObjects = after.pages[0].objects;
     const originalMark = beforeObjects.find((object): object is ElectronMarkObject =>
       object.type === "electron-mark" && object.id === markId)!;
     const molecules = beforeObjects.filter(object => object.type === "molecule");
     const [source, other] = molecules;
-    const [nitrogen, ...otherAtoms] = source.atoms;
+    const [nitrogen] = source.atoms;
     expect(originalMark.anchor).toMatchObject({ kind: "atom", objectId: source.id, atomId: nitrogen.id });
     expect(nitrogen).toMatchObject({ formalCharge: 1, markCharge: 1 });
     expect(source.chemistry).toMatchObject({ totalCharge: 1, formula: "C2H6NO2" });
 
-    const neutral = afterObjects.find((object): object is MoleculeObject =>
-      object.type === "molecule" && object.id === source.id)!;
-    const { markCharge: _markCharge, ...originalNitrogen } = nitrogen;
-    expect(neutral.atoms).toEqual([{ ...originalNitrogen, formalCharge: 0 }, ...otherAtoms]);
-    expect(neutral.bonds).toEqual(source.bonds);
-    expect(neutral.chemistry).toMatchObject({ totalCharge: 0, formula: "C2H5NO2" });
+    const kept = afterObjects.find((object): object is MoleculeObject => object.type === "molecule" && object.id === source.id)!;
+    expect(kept).toEqual(source);
     expect(afterObjects.find(object => object.id === other.id)).toEqual(other);
     const otherMark = beforeObjects.find(object => object.type === "electron-mark" && object.anchor.objectId === other.id)!;
     expect(afterObjects.find(object => object.id === otherMark.id)).toEqual(otherMark);
 
     const movedMark = afterObjects.find((object): object is ElectronMarkObject =>
       object.type === "electron-mark" && object.id === markId)!;
-    expect(movedMark).toMatchObject({
-      markKind: "charge", charge: 1, atomAssociation: "explicit",
-      anchor: { kind: "point", point: workflow.nativeChargeMarkCenter(movedMark) }
-    });
+    expect(movedMark).toMatchObject({ markKind: "charge", charge: 1, atomAssociation: "explicit", anchor: originalMark.anchor });
     expect(movedMark.x).not.toBe(originalMark.x);
-    expect(container.querySelector("[data-status-message]")?.textContent).toBe("Charge removed from N (N now H2N)");
+    expect(container.querySelector("[data-status-message]")?.textContent ?? "").not.toMatch(/Charge/);
     return movedMark;
   }
 
@@ -119,7 +115,7 @@ describe.each(["macos", "windows"] as const)("toolbar charge layout (%s)", platf
     await act(async () => container.querySelector<HTMLButtonElement>('.arrangement-spacing-dialog button[type="submit"]')!.click());
   }
 
-  it.each(["arrange", "spacing"])("dissociates an independently moved explicit charge through %s and reports it", async operation => {
+  it.each(["arrange", "spacing"])("keeps an independently moved explicit charge on its atom through %s", async operation => {
     let initialDocument = twoGlycinesAndArrow();
     const objects = initialDocument.pages[0].objects;
     const mark = objects.find(object => object.type === "electron-mark")!;
@@ -131,7 +127,7 @@ describe.each(["macos", "windows"] as const)("toolbar charge layout (%s)", platf
     if (operation === "arrange") await command("layout.arrange.row");
     else await changeSpacing();
     const after = snapshot();
-    const movedMark = expectDissociatedCharge(before, after, mark.id);
+    const movedMark = expectChargeKept(before, after, mark.id);
     // Both operations retain their translation-only policy; the unselected molecules stay put.
     expect(after.pages[0].objects.filter(object => object.type === "molecule").map(({ x, y }) => ({ x, y })))
       .toEqual(before.pages[0].objects.filter(object => object.type === "molecule").map(({ x, y }) => ({ x, y })));
@@ -159,7 +155,7 @@ describe.each(["macos", "windows"] as const)("toolbar charge layout (%s)", platf
     }
     await command("edit.undo");
     const undoLabel = operation === "arrange" ? "Arrange in a Row" : "Adjust arrangement spacing";
-    expect(container.querySelector("[data-status-message]")?.textContent).toBe(`Undid ${undoLabel} and Remove Charge`);
+    expect(container.querySelector("[data-status-message]")?.textContent).toBe(`Undid ${undoLabel}`);
     expect(snapshot().pages).toEqual(before.pages);
     await command("edit.redo");
     expect(snapshot().pages).toEqual(after.pages);
@@ -175,7 +171,8 @@ describe.each(["macos", "windows"] as const)("toolbar charge layout (%s)", platf
       const before = snapshot();
       const marks = before.pages[0].objects.filter(object => object.type === "electron-mark");
       expect(marks).toHaveLength(2);
-      marks.forEach(mark => expect(mark.atomAssociation).toBeUndefined());
+      // 1.2.7: the charge tool records the atom's own + explicit.
+      marks.forEach(mark => expect(mark.atomAssociation).toBe("explicit"));
       await command(`layout.distribute.mode.${mode}`);
       if (commandId === "layout.adjustArrangementSpacing") await changeSpacing();
       else await command(commandId);
@@ -238,7 +235,8 @@ describe.each(["macos", "windows"] as const)("toolbar charge layout (%s)", platf
         expect(molecule.atoms.map(atom => atom.formalCharge)).toEqual(original.atoms.map(atom => atom.formalCharge));
         expect(molecule.atoms[0].formalCharge).toBe(1);
         expect(mark).toMatchObject({ anchor: originalMark.anchor });
-        expect(mark.atomAssociation).toBeUndefined();
+        // 1.2.7: the charge tool's explicit link is kept through layout.
+        expect(mark.atomAssociation).toBe("explicit");
         expect(mark.x - molecule.x).toBeCloseTo(originalMark.x - original.x);
         expect(mark.y - molecule.y).toBeCloseTo(originalMark.y - original.y);
       }
@@ -252,7 +250,7 @@ describe.each(["macos", "windows"] as const)("toolbar charge layout (%s)", platf
   it.each([
     { association: "ordinary", distant: false },
     { association: "explicit", distant: true }
-  ])("dissociates an independently aligned $association charge and reports it", async ({ distant }) => {
+  ])("keeps an independently aligned $association charge on its atom", async ({ distant }) => {
     let initialDocument = twoGlycinesAndArrow(distant);
     const objects = initialDocument.pages[0].objects;
     const mark = objects.find(object => object.type === "electron-mark")!;
@@ -263,7 +261,7 @@ describe.each(["macos", "windows"] as const)("toolbar charge layout (%s)", platf
     const before = snapshot();
     await command("layout.alignRight");
     const after = snapshot();
-    const movedMark = expectDissociatedCharge(before, after, mark.id);
+    const movedMark = expectChargeKept(before, after, mark.id);
     const afterObjects = after.pages[0].objects;
     const markBounds = workflow.selectionBounds(afterObjects, [movedMark.id])!;
     const arrowBounds = workflow.selectionBounds(afterObjects, [arrow.id])!;

@@ -54,7 +54,8 @@ describe("desktop native save of the electron-mark owner surface", () => {
     const committed = normalizeCommittedDocument(document);
     const objects = committed.pages[0]!.objects;
     const mark = objects.find((object): object is ElectronMarkObject => object.type === "electron-mark" && object.id === "m");
-    expect(mark?.anchor).toStrictEqual({ kind: "bond", objectId: "A", bondId: "co" });
+    // Was: the commit kept its bond anchor. 1.2.7: a sign still undecided at a commit is recorded unresolved where it stands.
+    expect(mark).toMatchObject({ atomAssociation: "unresolved", anchor: { kind: "point" } });
     const methanol = objects.find((object): object is MoleculeObject => object.type === "molecule" && object.id === "A");
     expect(methanol?.atoms.find(atom => atom.id === "o")?.formalCharge).toBe(0);
 

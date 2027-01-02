@@ -8,7 +8,7 @@ import { moleculeFillCycleKey, planPageSvgRender } from "@chemdraft/layout-engin
 import { elementFragments } from "@chemdraft/layout-engine/testing";
 import { describe, expect, it } from "vitest";
 import { drawn } from "./editTestKit";
-import { equalGroupsExchanged, onlyExchanged, referredIn } from "./exchange";
+import { bracketsHold, equalGroupsExchanged, exchangedAtoms, exchangedFor, onlyExchanged, referredIn } from "./exchange";
 
 const doubleBond = (molecule: MoleculeObject) => molecule.bonds.find(bond => bond.order === "double")!.id;
 type Referred = Parameters<typeof equalGroupsExchanged>[3];
@@ -163,6 +163,44 @@ describe("equalGroupsExchanged", () => {
     };
     expect(exchangeAt(molecule, 0, brackets([molecule.atoms[0]!]))).toBeUndefined();
     expect(exchangeAt(molecule, 0, brackets(molecule.atoms))).toBeDefined();
+    // Atoms that move away instead of trading places could leave a pair that holds all of them.
+    const one = new Set([molecule.atoms[0]!.id]);
+    expect([undefined, true].map(moved => brackets(molecule.atoms)(one, new Set(), moved))).toEqual([false, true]);
+    expect(referredIn(page(molecule), "m")(one, new Set(), true)).toBe(false);
+  });
+
+  it("asks the bracket question of a page by itself: some of the atoms, or all of them where they move away", () => {
+    const molecule = { ...methyls(), id: "m" };
+    const d = 8;
+    const glyph = (id: string, side: "open" | "close", x: number, top: number, bottom: number) => ({
+      id, type: "bracket", bracketKind: "round", side, pairId: "p", x, y: top, width: 1, height: bottom - top, rotation: 0, style: {}, containedObjectIds: []
+    }) as unknown as DocumentObject;
+    const around = (atoms: MoleculeObject["atoms"]) => page(molecule, [
+      glyph("o", "open", Math.min(...atoms.map(each => each.x)) - d, Math.min(...atoms.map(each => each.y)) - d, Math.max(...atoms.map(each => each.y)) + d),
+      glyph("k", "close", Math.max(...atoms.map(each => each.x)) + d - 1, Math.min(...atoms.map(each => each.y)) - d, Math.max(...atoms.map(each => each.y)) + d)
+    ]).pages[0]!;
+    const all = new Set(molecule.atoms.map(atom => atom.id));
+    // Around two atoms: some of all five are held; around all five, none is left out, so only a move takes them from it.
+    expect(bracketsHold(around(molecule.atoms.slice(0, 2)), "m", all)).toBe(true);
+    expect(bracketsHold(around(molecule.atoms), "m", all)).toBe(false);
+    expect(bracketsHold(around(molecule.atoms), "m", all, true)).toBe(true);
+    expect(bracketsHold(around(molecule.atoms.slice(0, 2)), "other", all, true)).toBe(false);
+    expect(bracketsHold(page(molecule).pages[0]!, "m", all, true)).toBe(false);
+  });
+
+  it("names the double bond from the reason and exchanges at the atom given, once it could be E or Z only now", () => {
+    const molecule = methyls();
+    const bond = molecule.bonds.find(each => each.order === "double")!;
+    const names = (id: string) => `C${molecule.atoms.findIndex(atom => atom.id === id) + 1}`;
+    const why = `the model doesn't match the new drawing: the ${names(bond.fromAtomId)}=${names(bond.toAtomId)} double bond would change its E geometry`;
+    const doubles = { could: new Set<string>(), can: new Set([bond.id]) };
+    const exchanged = exchangedFor(molecule, molecule.atoms[0]!.id, why, doubles);
+    expect(places(molecule, exchanged)).toEqual([2, 1, 0, 3, 4]);
+    expect([...exchangedAtoms(molecule, exchanged!)]).toEqual([molecule.atoms[0]!.id, molecule.atoms[2]!.id]);
+    // No such double bond, one that could be E/Z before, or an atom of another group: none.
+    expect(exchangedFor(molecule, molecule.atoms[0]!.id, "another reason", doubles)).toBeUndefined();
+    expect(exchangedFor(molecule, molecule.atoms[0]!.id, why, { ...doubles, could: new Set([bond.id]) })).toBeUndefined();
+    expect(exchangedFor(molecule, molecule.atoms[4]!.id, why, doubles)).toBeUndefined();
   });
 
   it("finds none where a bond of one of the two is brought in front at a crossing (review 4)", () => {

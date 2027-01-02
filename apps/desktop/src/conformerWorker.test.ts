@@ -210,3 +210,74 @@ describe("conformer worker started signal", () => {
     expect(stagesFor(2)).toEqual(["started", "embedded", "complete"]);
   });
 });
+
+describe("conformer worker, a request that allows only RDKit", () => {
+  const ok = { originalAtomCount: 2, embed: { status: "ok" }, mapping: { coords3dByOriginalAtom: new Float64Array(6) }, warnings: [] };
+  const failedEmbed = { ...ok, embed: { status: "failed", failureReason: "RDKit ETKDG embedding found no conformer (or timed out)" } };
+  const rdkitFails = () => engines.rdkitGenerate.mockResolvedValue({ embedded: failedEmbed });
+  const oclSucceeds = () => engines.oclGenerate.mockResolvedValue({ embedded: ok, refineFromEmbedded: () => ok });
+
+  function generate(id: number, molfile: string, enginePreference: Spin3dEnginePreference, fallback?: false): void {
+    receive({ data: {
+      kind: "generate", id, molfile, originalAtomCount: 2, enginePreference,
+      options: { optimize: "none", ...(fallback === undefined ? {} : { fallback }) }
+    } } as MessageEvent<ConformerWorkRequest>);
+  }
+  /** What the client was told of request `id` at its embedded stage. */
+  const embeddedFor = (id: number) => postMessage.mock.calls.map(([response]) => response)
+    .find(response => response.id === id && response.stage === "embedded")?.result;
+
+  it("answers a failed RDKit embed as failed at once, with no OpenChemLib embed", async () => {
+    rdkitFails();
+    oclSucceeds();
+    generate(1, "zinc", "auto", false);
+    await vi.runAllTimersAsync();
+    expect(engines.oclGenerate).not.toHaveBeenCalled();
+    expect(embeddedFor(1)?.embed).toEqual(failedEmbed.embed);
+  });
+
+  it("without the option still falls back to OpenChemLib, as always", async () => {
+    rdkitFails();
+    oclSucceeds();
+    generate(1, "plain", "auto");
+    await vi.runAllTimersAsync();
+    expect(engines.oclGenerate).toHaveBeenCalledOnce();
+    expect(embeddedFor(1)?.embed.status).toBe("ok");
+  });
+
+  it("answers as failed, with no engine run, when RDKit is unavailable or OpenChemLib is chosen", async () => {
+    oclSucceeds();
+    engines.ensureRdkit.mockRejectedValue(new Error("no wasm"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    generate(1, "unavailable", "auto", false);
+    await vi.runAllTimersAsync();
+    expect(embeddedFor(1)?.embed).toEqual({ status: "failed", failureReason: "RDKit is unavailable" });
+    generate(2, "forced", "openchemlib", false);
+    await vi.runAllTimersAsync();
+    expect(embeddedFor(2)?.embed.status).toBe("failed");
+    expect(engines.oclGenerate).not.toHaveBeenCalled();
+    // The same molfile without the option is embedded by OpenChemLib, now that RDKit is known to be unavailable.
+    generate(3, "unavailable", "auto");
+    await vi.runAllTimersAsync();
+    expect(engines.oclGenerate).toHaveBeenCalledOnce();
+    expect(embeddedFor(3)?.embed.status).toBe("ok");
+  });
+
+  it("is not served a cached shape that OpenChemLib made after RDKit failed", async () => {
+    rdkitFails();
+    oclSucceeds();
+    generate(1, "kept", "auto");
+    await vi.runAllTimersAsync();
+    expect(engines.oclGenerate).toHaveBeenCalledOnce();
+    // Another request for the same molecule takes the kept shape, as before; the RDKit-only one does not.
+    generate(2, "kept", "auto");
+    await vi.runAllTimersAsync();
+    expect(embeddedFor(2)?.embed.status).toBe("ok");
+    expect(engines.rdkitGenerate).toHaveBeenCalledOnce();
+    generate(3, "kept", "auto", false);
+    await vi.runAllTimersAsync();
+    expect(engines.rdkitGenerate).toHaveBeenCalledTimes(2);
+    expect(engines.oclGenerate).toHaveBeenCalledOnce();
+    expect(embeddedFor(3)?.embed.status).toBe("failed");
+  });
+});

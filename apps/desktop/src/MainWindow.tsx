@@ -1,7 +1,7 @@
 import type { ListenForAppHandoff } from "./appHandoff/nativeMenu";
 import "@tauri-apps/api/path";
 import { CanvasContextMenu, NATIVE_CANVAS_MENU_CLOSED_EVENT } from "./CanvasContextMenu";
-import { PLUGIN_CHANGE_REFUSED, RECOGNITION_REFUSED, chemistryRefusalOf, refusalSentence } from "./plugins/requestWrites/chemistryRefusal";
+import { ChemistryRefusal, PLUGIN_CHANGE_REFUSED, PLUGIN_WRITE_REFUSED, RECOGNITION_REFUSED, chemistryRefusalOf, refusalSentence } from "./plugins/requestWrites/chemistryRefusal";
 import { buildObjectCanvasMenu, pageCanvasMenu, SET_DEFAULT_ARROW_STYLE_COMMAND_ID } from "./canvasContextMenuModel";
 import { editRotationEntryField, rotationEntryKeyAction } from "./rotationEntryKeys";
 import {
@@ -26,7 +26,7 @@ import { ATOM_MAPS_REMOVED_STATUS, documentDrawingDefaults, isDativeClipboardSmi
 import { readDativePaste } from "./moleculeSmiles";
 import "./AtomProblemMarker";
 import { atomProblemCommandId, atomProblemSnapshot, tiltMarkAt, type ProblemTarget } from "./atomProblemCommands";
-import { atomProblem, nativeUncountedGroupAtomIndices, nativeUncountedGroupLabels, type AtomProblemAction } from "@chemdraft/document-workflow-core";
+import { atomProblem, nativeUncountedGroupAtomIndices, nativeUncountedGroupLabels, type AtomProblemAction, type SignOpeningReportWarning } from "@chemdraft/document-workflow-core";
 import { knownTiltMarks, missingReaderNote, sentences, tiltStatusText, useTiltMarks, type TiltStatus } from "./tiltMarks";
 import {
   STORED_MODEL_HIT_SCREEN_PX, hiddenDrawingMoleculeIds, moleculeDrawingHidden, storedModelAtPoint, storedModelHiddenMarkIds
@@ -38,7 +38,7 @@ import { dropElectronMark, dropElectronMarksInSelection, electronMarkDropTarget,
 import { chargeAssociationUndoLabel, electronMarkUndoLabel } from "./electronMarkUndoLabel";
 import { chemistryEditRefusalText, deleteCommitChemistry, keptReusedIdMarkRefusal, reusedTargetIdRefusal } from "./electronMarkDeleteScope";
 import {
-  CHEMISTRY_EDIT, PLUGIN_WRITE, PRESERVE_CHEMISTRY, TEXT_EDIT, chemistryEditOf, chemistryRefusalStatus, policyChemistryRefusals,
+  CHEMISTRY_EDIT, PLUGIN_WRITE, PRESERVE_CHEMISTRY, TEXT_EDIT, chemistryEditOf, chemistryRefusalStatus, policyChemistryRefusals, signOwnershipRefusals,
   flipChemistry, loadCommitStereoEngine, pendingCommitStereoCheck, preserveChemistry, selectionTransformChemistry, tiltChemistry, structureEditChemistry, structureEditorChemistry, withIndependentlyMovedMarks,
   type CommitChemistryPolicy, type IndependentMarkMoves
 } from "./commitChemistryGuard";
@@ -76,6 +76,7 @@ import { onPerfStarted, perfCanvasReady, perfHook, perfProbe, startPerfProbe, na
 import { assistantDocumentContentUnchanged, guardWithWriteBase, registerAssistantHistoryPort, writeBaseOfGuard,
   type AssistantHistoryPort, type FinalDocumentGuard } from "./assistant/historyPort";
 import { getAssistantTransactions } from "./assistant/assistantTransaction";
+import { attachSignOpeningNotices, signOpeningNoticesOf } from "./assistant/signOpeningNotices";
 import { offerUserEditCommitForTests } from "./testing/userEditCommit";
 import { documentZoomCenterAnchor, documentZoomScaleForCommand, documentZoomStepScale, documentZoomVisibleRect, normalizeDocumentZoomRange } from "./documentZoom";
 import {
@@ -572,6 +573,9 @@ import {
   createMechanismArrowBetween,
   type MechanismArrowEndpoint,
   normalizeCommittedDocument,
+  withIncomingSignsDecided,
+  withWriteSignsDecided,
+  insertedObjectIds,
   documentContentMatchesExceptSelection,
   committedElectronMarkAtoms,
   committedNormalForm,
@@ -1208,13 +1212,16 @@ import {
   openBrowserUtilityWindow, shouldEnableArtStyleQaLayer, shouldEnableArtTransformQaLayer, shouldEnableEdit3dTryout
 } from "./documentWindow/browserGates";
 import {
-  MODEL_COVERS_STATUS, MODEL_ONLY_EDIT_STATUS, statusWriteCounter, useWorkshop3d, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID,
+  MODEL_COVERS_STATUS, MODEL_ONLY_EDIT_STATUS, statusWriteCounter, useWorkshop3d, type Workshop3dController, useWorkshop3dPaper, WORKSHOP3D_RENEW_COMMAND_ID,
   WORKSHOP3D_SHOW_2D_COMMAND_ID, WORKSHOP3D_SHOW_3D_COMMAND_ID, WORKSHOP3D_SHOW_BOTH_COMMAND_ID
 } from "./documentWindow/workshop3d/useWorkshop3d";
 import {
   DRAW_MODEL3D_VIEW_LABEL, Model3dViewDrawer, drawModel3dViewDisabledReason, type Model3dViewDrawerHost
 } from "./documentWindow/workshop3d/drawModel3dView";
 import { useWorkshop3dPanel } from "./documentWindow/workshop3d/useWorkshop3dPanel";
+import { editToolFor } from "./model3d/edit/liveEdit";
+import { EDIT_3D_GUARD_REFUSAL, MODEL_SELECTED, NO_EDIT_TOOL_ERASE, NOTHING_LIT, NOTHING_LIT_EDITED } from "./model3d/edit/editWords";
+import { flatOntoModelRefusal } from "./model3d/edit/flatSide";
 import { WEB_DEMO } from "./webDemo/flag";
 import { webDemoAtomProblemHost } from "./webDemo/atomProblem";
 import { WebPaletteTitle } from "./WebPaletteTitle";
@@ -1738,11 +1745,15 @@ function commitChemistryRefusal(
   policy: CommitChemistryPolicy,
   undoLabel?: string | ((before: ChemDraftDocument, after: ChemDraftDocument) => string)
 ): string | undefined {
-  if (policy.kind !== "preserve" || before === after) return undefined;
-  const messages = policyChemistryRefusals(policy, {
+  if (before === after) return undefined;
+  const operation = typeof undoLabel === "string" ? `apply "${undoLabel}"` : undefined;
+  // A preserving commit is judged by the chemistry guard first (its message names the molecule it would change), then by the
+  // sign check, which is what sees the share flags and the signs a preserving operation may not add, remove or move.
+  const messages = policy.kind !== "preserve" ? [] : policyChemistryRefusals(policy, {
     before, next, after, normalize: committedNormalForm, markAtoms: committedElectronMarkAtoms, marksShown: knownTiltMarks
-  }, typeof undoLabel === "string" ? `apply "${undoLabel}"` : undefined);
-  return messages.length > 0 ? chemistryRefusalStatus(messages) : undefined;
+  }, operation);
+  const refusals = messages.length > 0 ? messages : signOwnershipRefusals(policy, before, after, operation);
+  return refusals.length > 0 ? chemistryRefusalStatus(refusals) : undefined;
 }
 /**
  * The commit policy of a placement drag by its kind (`commitNativePlacementDrag` records with it, and the frames shown
@@ -2016,6 +2027,10 @@ interface LitNativeHover {
   target?: NativeMoleculeDeleteTarget;
   press?: NativeMoleculeDeleteTarget;
 }
+
+/** The app's Delete and Backspace commands, by its own key tables. */
+const isDeleteKeyCommand = (commandId: string | undefined) =>
+  commandId === "edit.deleteHoveredNativeTarget" || commandId === "edit.forwardDeleteHoveredNativeTarget";
 
 export function MainWindow({
   listenForAppHandoff,
@@ -3092,6 +3107,22 @@ export function MainWindow({
     if (status !== undefined) noticeHeldRef.current = true;
     return true;
   }, []);
+  /**
+   * Keeps what the sign opening rule recorded for an insert (a paste, a plugin or assistant insert:
+   * `withIncomingSignsDecided`) in the warnings list, as edit notices, as `keepStoredSourceNotices` keeps its own.
+   */
+  const keepSignOpeningNotices = useCallback((warnings: readonly { code: string; message: string; sourceObjectId?: string; atomIds?: string[] }[]) => {
+    if (warnings.length === 0) return;
+    const entries: OpenWarning[] = warnings.map(warning => ({ ...warning, edit: true }));
+    const report = tabWarningsRef.current;
+    const title = documentTabsRef.current.find((tab) => tab.id === activeDocumentTabIdRef.current)?.title ?? "Untitled";
+    const next: OpenWarningsReport = report
+      ? { ...report, warnings: [...report.warnings, ...entries] }
+      : { displayName: title, sourceLabel: "ChemDraft document", warnings: entries };
+    tabWarningsRef.current = next;
+    openWarningsRef.current = fileWarningReports(next, tabSaveWarningsRef.current)[0];
+    setOpenWarningsReport(next);
+  }, []);
   /** `status` of an edit from `before` to `after` on the status line, with what the edit removed kept as above. */
   const setStatusWithNotices = useCallback((before: ChemDraftDocument, after: ChemDraftDocument, status: string) => {
     setStatus(status);
@@ -3424,6 +3455,8 @@ export function MainWindow({
   // The page point the canvas hover was last resolved at: picks a hovered bond's nearer atom
   // when an element key is typed with the pointer resting on the bond.
   const hoverPagePointRef = useRef<ClientPoint | undefined>(undefined);
+  // The last pointer move was a touch: no part of a 3D model is lit for it (`Workshop3dController.hoverAt`).
+  const hoverTouchRef = useRef(false);
   // Latest binding of the pointermove hover derivation, re-invoked by hover keys after a
   // commit. The hotkeys are declared far above `updateNativeCanvasHover`, so a direct reference
   // would be a use-before-initialization in the deps array (same reason `invokeCommandRef`
@@ -3843,6 +3876,7 @@ export function MainWindow({
   const model3dPaper = useWorkshop3dPaper(pageRef);
   // The 3D editing try-out's switch, read once when the window opens.
   const [edit3dTryout] = useState(shouldEnableEdit3dTryout);
+  const edit3dEditTool = edit3dTryout ? editToolFor(activeToolState.activeCommandId) : undefined;
   // Drafts stay on the original atom in history. Render the plan Enter commits (`finishedAtomLabelDraft`),
   // so an eligible label previews its attachment without adding atoms on each keystroke. It is the
   // same function on the same inputs: the draft baseline restored first, then the attachment judged at
@@ -3993,6 +4027,8 @@ export function MainWindow({
   const shortcutOverrides = shortcutSettings.overrides?.[KEYBINDING_SCHEME];
   const hoverShortcuts = useMemo(() => customHoverShortcutTables(shortcutOverrides, shortcutPlatform), [shortcutOverrides, shortcutPlatform]);
   const hoverShortcutsRef = useRef(hoverShortcuts);
+  /** The key of a Delete or Backspace pressed on a live 3D model, until it is let go: its repeats are the model's, wherever the pointer goes. */
+  const modelDeleteHeldRef = useRef<string | undefined>(undefined);
   hoverShortcutsRef.current = hoverShortcuts;
   useEffect(() => {
     let disposed = false;
@@ -4509,7 +4545,7 @@ export function MainWindow({
       const selectionOnly = documentContentMatchesExceptSelection(currentHistory.present, nextDocument) ||
         (preserved !== undefined && documentContentMatchesExceptSelection(preserved, nextDocument));
       const present = preserved === nextDocument || selectionOnly ? nextDocument
-        : normalizeCommittedDocument(nextDocument, formatting ? { preserveElectronMarks: true } : undefined);
+        : normalizeCommittedDocument(nextDocument, formatting ? { preserveElectronMarks: true } : { before: currentHistory.present });
       if (formatting && !formattingInstalledOnlyItsOwnChanges(currentHistory.present, nextDocument, present)) {
         formatting.refused = true;
         return currentHistory;
@@ -4560,7 +4596,7 @@ export function MainWindow({
       ? restoreAtomLabelDraft(current, edit) : current;
     // An unchanged snapshot already passed commit normalization. Record it exactly, including
     // a floating electron mark deliberately left outside a direct drop's capture radius.
-    const clean = stripped === current ? current : normalizeCommittedDocument(stripped);
+    const clean = stripped === current ? current : normalizeCommittedDocument(stripped, { before: current });
     const label = documentUndoLabelsRef.current.get(current);
     if (label) documentUndoLabelsRef.current.set(clean, label);
     return clean;
@@ -4575,7 +4611,10 @@ export function MainWindow({
   // clears as the overlay's other errors do (its next press, or the overlay closing), and on the next
   // change to the document, so it never stands over a later commit.
   const overlayRefusalRef = useRef<string | undefined>(undefined);
-  const reportChemistryRefusal = useCallback((message: string) => {
+  /** Puts another sentence in the user's place for the refusal being reported (an edit in 3D, which has its own words). */
+  const refusalWordsRef = useRef<((message: string) => string) | undefined>(undefined);
+  const reportChemistryRefusal = useCallback((reported: string) => {
+    const message = refusalWordsRef.current?.(reported) ?? reported;
     lastReportedCommitRefusalRef.current = message;
     setStatus(message);
     queueMicrotask(() => setStatus(message));
@@ -4598,10 +4637,17 @@ export function MainWindow({
   // its ids do not name the same atoms (`marksFollowAtoms`). A structure edit (a bond, chain, ring or
   // template drawn onto existing atoms, by any route) then moves the marks of each atom that gained
   // a bond clear of the new structure, each on its own atom (`clearElectronMarksOfNewBonds`).
+  // `installed` is the document this commit lands on, for a commit that is not an edit of it (an assistant write, a
+  // template insert, a text checkpoint): it is the baseline the charge reconciliation reads, so an atom's charge moves only
+  // by what the commit did to its signs. Without one, a document whose signs disagree with its saved shares (opening keeps the
+  // saved charge) would be rebuilt from its signs: a silent change. `before` is the same baseline for an edit whose marks
+  // also follow moved atoms.
   const prepareDocumentCommit = useCallback((nextDocument: ChemDraftDocument, undoLabel?: string,
     assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void, before?: ChemDraftDocument,
-    chemistry?: CommitChemistryPolicy) => {
-    const normalized = normalizeCommittedDocument(before ? committedMarksOfEdit(before, nextDocument, chemistry) : nextDocument);
+    chemistry?: CommitChemistryPolicy, installed?: ChemDraftDocument) => {
+    const normalized = before
+      ? normalizeCommittedDocument(committedMarksOfEdit(before, nextDocument, chemistry), { before })
+      : normalizeCommittedDocument(nextDocument, installed ? { before: installed } : {});
     const present = assertFinalDocument?.(normalized) ?? normalized;
     claimDocumentUndoLabel(present, undoLabel ?? ownDocumentUndoLabel(nextDocument));
     return present;
@@ -4857,9 +4903,25 @@ export function MainWindow({
       return tabId === activeDocumentTabIdRef.current
         ? documentHistoryRef.current : documentTabSnapshotsRef.current.get(tabId)?.history;
     };
+    // Shows what the sign opening rule did for an assistant or request write in the tab's warnings list: the showing tab's, or
+    // a parked tab's own report, which is restored when it is shown again.
+    const keepSignNotices = (tabId: string, warnings: readonly SignOpeningReportWarning[]) => {
+      if (warnings.length === 0 || !readHistory(tabId)) return;
+      if (tabId === activeDocumentTabIdRef.current) { keepSignOpeningNotices(warnings); return; }
+      const snapshot = documentTabSnapshotsRef.current.get(tabId);
+      if (!snapshot || quitMutationFrozenRef.current) return;
+      const entries: OpenWarning[] = warnings.map(warning => ({ ...warning, edit: true }));
+      const title = documentTabsRef.current.find(tab => tab.id === tabId)?.title ?? "Untitled";
+      // Through `install`, the one place a parked tab's history is written. The history object is renewed with its content as it
+      // was (the primitive writes only a changed history); the warnings list is the field that changes.
+      install(tabId, history => ({ ...history }), false, false, { warnings: snapshot.warnings
+        ? { ...snapshot.warnings, warnings: [...snapshot.warnings.warnings, ...entries] }
+        : { displayName: title, sourceLabel: "ChemDraft document", warnings: entries } });
+    };
     // `amending`: the write replaces the present in place (`amend`, an amending `commitRequest`).
+    // `parkedFields`: a parked tab's other fields to write with no history change (`keepSignNotices`).
     const install = (tabId: string, update: (history: DocumentHistory) => DocumentHistory, requestWrite = false,
-      amending = false) => {
+      amending = false, parkedFields?: { warnings: OpenWarningsReport }) => {
       if (quitMutationFrozenRef.current) throw new Error("Quit is completing; the assistant edit was refused.");
       if (!readHistory(tabId)) throw new Error("The assistant's document tab is closed; write refused.");
       if (tabId === activeDocumentTabIdRef.current) {
@@ -4911,7 +4973,7 @@ export function MainWindow({
         setFileState(fileStateRef.current);
         setSelectedNativeMoleculePart(undefined);
       } else {
-        requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { update }, { parts: [] }, ASSISTANT_PARKED_WRITE));
+        requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { update }, { parts: [], ...parkedFields }, ASSISTANT_PARKED_WRITE));
       }
     };
     // The commit check of every write the port lands (request-bound, shared-assistant and legacy assistant
@@ -4933,8 +4995,21 @@ export function MainWindow({
         refuseStaleWrite(tabId, base, final);
         return final;
       });
-    const labelled = (document: ChemDraftDocument, label: string, assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void) => {
-      const present = prepareDocumentCommit(document, label, assertFinalDocument);
+    // Normalized against the tab's installed document, as the host verified the write (`normalizeScopedWrite`,
+    // `verifyNormalizedWrite`): an atom's charge moves only by what the write did to its signs.
+    // Fail closed (1.2.7): the commit refuses an atom whose signs or saved charge and unpaired electrons changed apart from
+    // each other. Every write here reaches the port with its signs already decided by the one sign rule
+    // (`withWriteSignsDecided`, `requestWriteWithSignsDecided`); one that did not is refused whole, naming the atom.
+    const labelled = (tabId: string, installed: ChemDraftDocument | undefined, document: ChemDraftDocument, label: string,
+      assertFinalDocument?: (document: ChemDraftDocument) => ChemDraftDocument | void) => {
+      const prepared = prepareDocumentCommit(document, label, assertFinalDocument, undefined, undefined, installed ?? readHistory(tabId)?.present);
+      const base = installed ?? readHistory(tabId)?.present;
+      const signRefusals = base ? signOwnershipRefusals(PLUGIN_WRITE, base, prepared, `apply "${label}"`) : [];
+      if (signRefusals.length) {
+        const reason = signRefusals.map(message => message.replace(/\.$/, "")).join("; ");
+        throw new ChemistryRefusal(reason, reason, refusalSentence(PLUGIN_WRITE_REFUSED, reason));
+      }
+      const present = attachSignOpeningNotices(prepared, signOpeningNoticesOf(document));
       assistantRecordedAfterRef.current.set(present, present);
       return present;
     };
@@ -4984,7 +5059,7 @@ export function MainWindow({
         const base = writeBaseOfGuard(assertFinalDocument);
         refuseStaleWrite(tabId, base, after);
         // A refused write must not checkpoint typing and notify the transaction of a user edit.
-        const present = labelled(after, label, recheckedGuard(tabId, base, assertFinalDocument));
+        const present = labelled(tabId, undefined, after, label, recheckedGuard(tabId, base, assertFinalDocument));
         install(tabId, (history) => {
           const beforeLabel = documentUndoLabelsRef.current.get(history.present);
           if (beforeLabel) documentUndoLabelsRef.current.set(before, beforeLabel);
@@ -4996,24 +5071,31 @@ export function MainWindow({
       amend: (tabId, after, label, assertFinalDocument) => {
         const base = writeBaseOfGuard(assertFinalDocument);
         refuseStaleWrite(tabId, base, after);
-        const present = labelled(after, label, recheckedGuard(tabId, base, assertFinalDocument));
+        const present = labelled(tabId, undefined, after, label, recheckedGuard(tabId, base, assertFinalDocument));
         install(tabId, history => ({ ...history, present }), false, true);
       },
       commitRequest: (tabId, after, label, amend, guard, base) => {
         refuseStaleWrite(tabId, base, after);
+        let installed: ChemDraftDocument | undefined;
         install(tabId, history => {
-          const present = labelled(after, label, recheckedGuard(tabId, base, guard));
+          installed = history.present;
+          const present = labelled(tabId, history.present, after, label, recheckedGuard(tabId, base, guard));
           return amend ? { ...history, present } :
             recordHistoryEntry(history, history.present, present);
         }, true, amend);
+        // The write landed. What the sign opening rule did for the signs it brought in (the host verified it with that rule, and
+        // the commit records the same decisions) goes in the warnings list; the rule is read again here for its lines only.
+        if (installed) keepSignNotices(tabId, signOpeningNoticesOf(after).length
+          ? signOpeningNoticesOf(after) : withIncomingSignsDecided(after, insertedObjectIds(installed, after)).warnings);
       },
+      keepSignNotices,
       // The same predicate the plugin host's write admission reads (`atomLabelEditBlocksWrite`).
       atomLabelEditOpen: () => activeAtomLabelEditRef.current !== undefined,
       select: (tabId, objectIds, label) => {
         install(tabId, (history) => {
           const present = history.present;
           const pageId = present.pages.find(page => page.objects.some(object => objectIds.includes(object.id)))?.id ?? present.selection.pageId;
-          return { ...history, present: labelled(adoptDerivedDocument(present,
+          return { ...history, present: labelled(tabId, present, adoptDerivedDocument(present,
             { ...present, selection: { pageId, objectIds: [...objectIds] } }), label) };
         });
       },
@@ -5040,7 +5122,7 @@ export function MainWindow({
         return undone;
       }
     };
-  }, [heldGestureHolds, installDocumentHistory, placementPressHeld, prepareDocumentCommit, refuseWriteDuringHeldPress,
+  }, [heldGestureHolds, installDocumentHistory, keepSignOpeningNotices, placementPressHeld, prepareDocumentCommit, refuseWriteDuringHeldPress,
     setSelectedNativeMoleculePart]);
   const assistantTransactions = useMemo(() => getAssistantTransactions(assistantHistoryPort), [assistantHistoryPort]);
   useEffect(() => {
@@ -6616,7 +6698,7 @@ export function MainWindow({
         const { document, assertMembership } = prepareCleanupRepeatUnits(currentDocument, prepared, targetObjectIds);
         assertNoNewCleanupMoleculeOverlaps(currentDocument, document, cleanupLabel);
         const pendingStereoCheck = document === currentDocument ? undefined : pendingCommitStereoCheck(() => ({
-          before: committedNormalForm(currentDocument),
+          before: currentDocument,
           after: prepareDocumentCommit(document, undefined, undefined, currentDocument, PRESERVE_CHEMISTRY)
         }));
         if (pendingStereoCheck) {
@@ -6730,27 +6812,46 @@ export function MainWindow({
   }, [cancelSpin3dSession, setStatus, spinAtomPull]);
   // Assigned where the tool switch and the drag refs exist, further down.
   const selectToolForWorkshopRef = useRef<() => boolean>(() => false);
+  // The 3D editing try-out: the Bond tool's drag from a flat molecule's atom ends on a model's atom it is over, and its release
+  // joins the two (`Workshop3dController.joinFlatDrop`). The controller only while the try-out is on; the drag and its target.
+  const workshop3dForBondDragRef = useRef<Workshop3dController | undefined>(undefined);
+  const bondDragModelTargetRef = useRef<{ drag: NativeBondDragState; target: NonNullable<ReturnType<Workshop3dController["modelAtomAt"]>> } | undefined>(undefined);
+  const selectModelForEditRef = useRef<(objectId: string, press?: { event: { pointerId: number; pointerType: string; button: number }; point: ClientPoint }) => boolean>(() => false);
   // A move previewed by re-planning the page (text attached to an arrow): the live model gives way to that picture.
   const previewMovedIds = useMemo(() => {
     if (gesturePagePreview?.source !== document) return undefined;
     const before = new Set<DocumentObject>(document.pages[0].objects);
     return gesturePagePreview.page.objects.filter(object => !before.has(object)).map(object => object.id);
   }, [gesturePagePreview, document]);
+  // Held, not shown: a model's first picture hides the drawing before its parts have become the whole molecule.
+  const workshop3dPartObjectIds = heldNativeMoleculeParts.map(part => part.objectId);
   const { layer: workshop3dLayer, workshop: workshop3d, standInKey: workshop3dStandIns,
     hiddenDrawingKey: workshop3dHiddenDrawings, unsettledKey: workshop3dUnsettled,
     gestureEnded: workshop3dGestureEnded } = useWorkshop3d({
     tabId: activeDocumentTabId, document, page: activePage, paper: model3dPaper,
-    nativePartObjectId: selectedNativeMoleculePart?.objectId,
+    nativePartObjectIds: workshop3dPartObjectIds,
     selectToolActive: activeToolState.activeCommandId === "tool.select",
-    editToolActive: edit3dTryout && activeToolState.activeCommandId === "tool.bond",
+    // The try-out's tools: Bond, Dative Bond and the label tools edit the model; the Select arrow only lets its keys.
+    editToolActive: edit3dEditTool !== undefined && edit3dEditTool !== "keys",
+    ...(edit3dEditTool ? { editTool: edit3dEditTool } : {}),
     pageElement: pageRef, pxPerUnit: viewport.scale,
     commit: (update, label) => commitDocumentChange(update, label),
     // An edit in 3D is checked as a flat click on an atom is, with its own check of the final document.
     ...(edit3dTryout ? {
       currentDocument: () => documentRef.current,
-      commitEdit: (update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, structure: boolean,
-        check: (final: ChemDraftDocument) => void) => commitDocumentChange(update, label, false, final => { check(final); },
-        structure ? structureEditChemistry("draw this bond") : PRESERVE_CHEMISTRY)
+      // The edit names its molecule: a change of charge or dative direction moves no atom or bond end, which the guard
+      // alone would not see. A join names both of the molecules it makes one. The editor's own check of the final document
+      // judges how they came out.
+      commitEdit: (update: (current: ChemDraftDocument) => ChemDraftDocument, label: string, edited: string | readonly string[] | undefined,
+        check: (final: ChemDraftDocument) => void) => {
+        // The guard's sentence names objects by id: the user reads the editor's words, the console the full one.
+        refusalWordsRef.current = message => { console.warn(message); return EDIT_3D_GUARD_REFUSAL; };
+        const named = edited === undefined ? [] : typeof edited === "string" ? [edited] : [...edited];
+        try {
+          return commitDocumentChange(update, label, false, final => { check(final); },
+            named.length ? structureEditChemistry("draw this bond", named) : PRESERVE_CHEMISTRY);
+        } finally { refusalWordsRef.current = undefined; }
+      }
     } : {}),
     setStatus, cancelSpin3d: cancelSpin3dForWorkshop,
     // Its own tab's, so that its words follow that tab and its snapshot at once (setTabStatus is defined further down).
@@ -6769,8 +6870,50 @@ export function MainWindow({
     // A drawing's handle held or its Rotate or stretch box open: a model's record waits, so that change is not cut off.
     drawingHeld: Boolean(rotationInput || objectResizeInput || objectTransformPreview || objectRotateReadout ||
       objectResizeReadout || projectedPlaneTiltReadout),
-    movingIds: objectTransformPreview?.objectIds ?? previewMovedIds
+    movingIds: objectTransformPreview?.objectIds ?? previewMovedIds,
+    // The 3D editing try-out: a key on the atom or bond of a model that is not selected (lit on hover) selects the model as a click does.
+    ...(edit3dTryout ? { selectModel: selectModel3dObject } : {})
   });
+  // The 3D editing try-out: a button going down takes the light off a model that is not selected; the press then takes what
+  // was lit there (`Workshop3dController.keepPress`). The pointer's moves, the page and the tool bring it back.
+  useEffect(() => {
+    const off = () => workshop3d.hoverAt(undefined);
+    // A press a live model takes is default-prevented, which leaves a field outside the page (the 3D Workshop's Size) focused,
+    // and the next key its own. The press leaves it, as any press on the page does: its value is committed once on the blur.
+    const leaveField = (event: globalThis.PointerEvent) => {
+      const field = globalThis.document.activeElement;
+      const page = pageRef.current;
+      if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement) ||
+        !page || page.contains(field)) return;
+      const at = pagePointFromRenderedPageRect(page.getBoundingClientRect(), viewportRef.current.scale, { x: event.clientX, y: event.clientY });
+      if (workshop3d.takesPoint(at, event.target)) field.blur();
+    };
+    window.addEventListener("pointerdown", off, true);
+    window.addEventListener("pointerdown", leaveField, true);
+    return () => {
+      window.removeEventListener("pointerdown", off, true);
+      window.removeEventListener("pointerdown", leaveField, true);
+    };
+  }, [workshop3d]);
+  // The 3D editing try-out: the model of `objectId` is selected as a click on it selects it: the selection only, no Undo step.
+  function selectModel3dObject(objectId: string) {
+    replacePresentDocument(current => selectDocumentObjects(current, current.pages[0].id, [objectId]));
+    setSelectedNativeMoleculeParts([]);
+  }
+  // The 3D editing try-out: a press of a tool that edits models on another molecule's model that can be edited selects it,
+  // and its model goes live. The press is kept and handed to the model once it is live: on one of its atoms or bonds it
+  // counts as if the model had been live (`Workshop3dController.keepPress`); elsewhere it only selected it.
+  selectModelForEditRef.current = (objectId, press) => {
+    if (edit3dEditTool === undefined || edit3dEditTool === "keys" || !workshop3d.editable(objectId)) return false;
+    if (press) {
+      const { event, point } = press;
+      workshop3d.keepPress(objectId, { pointerId: event.pointerId, x: point.x, y: point.y, pointerType: event.pointerType || "mouse", button: event.button });
+    }
+    selectModel3dObject(objectId);
+    setStatus(MODEL_SELECTED);
+    return true;
+  };
+  workshop3dForBondDragRef.current = edit3dTryout ? workshop3d : undefined;
   workshop3dGestureEndedRef.current = workshop3dGestureEnded;
   workshop3dEndRef.current = workshop3d.end;
   workshop3dPauseRef.current = workshop3d.pause;
@@ -7038,7 +7181,7 @@ export function MainWindow({
   drawModel3dViewHostRef.current = {
     tabId: () => activeDocumentTabIdRef.current,
     document: () => documentRef.current,
-    nativePartObjectId: () => selectedNativeMoleculePartsRef.current.at(-1)?.objectId,
+    nativePartObjectIds: () => selectedNativeMoleculePartsRef.current.map(part => part.objectId),
     drawingHeld: () => drawModel3dViewDrawingHeld,
     loadedEngines: () => spin3dRdkit && cachedOclAdapter ? { rdkit: spin3dRdkit, ocl: cachedOclAdapter } : undefined,
     // As Spin 3D loads them (§13: on first use, never at startup).
@@ -7843,6 +7986,8 @@ export function MainWindow({
 
     const pageId = page.id;
     const changed = replacePresentDocument((current) => selectAllDocumentObjects(current, pageId));
+    // A selection made anew, though it changed nothing: what a Delete on an edited 3D model may not take whole ends.
+    workshop3d.selectedAnew();
     setActiveEditorObjectId(undefined);
     setActiveTextEditObjectId(undefined);
     setActiveAtomLabelEdit(undefined);
@@ -7859,7 +8004,7 @@ export function MainWindow({
     setStatus(changed
       ? page.objects.length === 1 ? "Selected 1 canvas object" : `Selected ${page.objects.length} canvas objects`
       : "All canvas objects already selected");
-  }, [assignHoveredNativeDeleteTarget, replacePresentDocument]);
+  }, [assignHoveredNativeDeleteTarget, replacePresentDocument, workshop3d]);
 
   // A row of the open-warnings list selects what its warning names: the object, and the atoms or
   // bonds of it when the warning names some, with the Select tool so the selection is in reach.
@@ -8586,7 +8731,10 @@ export function MainWindow({
     if (payload.bounds.width > page.width || payload.bounds.height > page.height) {
       // Oversized content retains its prepared placement and the existing explicit page-size
       // choice. Repeat offsets and clamping apply only when the payload fits the current page.
-      return commitDocumentChangeWithPageFit(nextDocument, label, undefined, undefined, preserveChemistry("paste"), undefined, true);
+      const decided = withIncomingSignsDecided(nextDocument, insertedObjectIds(before, nextDocument));
+      const committed = commitDocumentChangeWithPageFit(decided.document, label, undefined, undefined, preserveChemistry("paste"), undefined, true);
+      if (committed) keepSignOpeningNotices(decided.warnings);
+      return committed;
     }
     const existingIds = new Set(page.objects.map(object => object.id));
     const inserted = nextDocument.pages[0]!.objects.filter(object => !existingIds.has(object.id));
@@ -8611,14 +8759,19 @@ export function MainWindow({
     }
     const translated = translateInsertedDocumentObjects(nextDocument, inserted.map(object => object.id),
       point.x - payload.bounds.centerX, point.y - payload.bounds.centerY, options);
+    // The pasted signs get their one decision here, against the pasted atoms only, never the drawing already on the
+    // page (`withIncomingSignsDecided`); what it recorded goes in the warnings list once the paste commits.
+    const decided = withIncomingSignsDecided(translated, inserted.map(object => object.id));
     // A drawing copied from an older version is read here as a file is: its signs slide off the H of their own atom.
-    const placed = nativePayload ? withElectronMarksOffMovedHydrogens(translated, new Set(inserted.map(object => object.id))) : translated;
-    // The funnel checks the placed, normalized document: only here is it known which molecule a
-    // pasted object lands beside (a loose "+" there may otherwise be re-attributed to it).
+    const placed = nativePayload
+      ? withElectronMarksOffMovedHydrogens(decided.document, new Set(insertedObjectIds(before, decided.document)))
+      : decided.document;
     if (!commitDocumentChange(placed, label, false, undefined, preserveChemistry("paste"), true)) return false;
+    keepSignOpeningNotices(decided.warnings);
     if (placement) selectionClipboardPasteStateRef.current = { ...placement.state, document: documentRef.current };
     return true;
-  }, [commitDocumentChange, commitDocumentChangeWithPageFit, refusePasteAfterTabChange, refusePasteDuringHeldGesture, refuseStalePaste]);
+  }, [commitDocumentChange, commitDocumentChangeWithPageFit, keepSignOpeningNotices, refusePasteAfterTabChange, refusePasteDuringHeldGesture,
+    refuseStalePaste]);
 
   const applySyncClipboardPayload = useCallback((detectedPayload: ClipboardDetectedPayload, anchor: ReturnType<typeof captureClipboardPasteAnchor>) => {
     if (quitInteractionRef.current) { setStatus("Paste canceled while quitting"); return; }
@@ -9279,7 +9432,7 @@ export function MainWindow({
     }
     // An untouched edit (nothing typed) is no draft: the flush writes the document as it is, never normalized here.
     if (atomLabelEditUntouched(edit) || (!atomLabelEditKeepsStartingText(edit) && !documentHasAtomLabelDraft(current, edit))) return current;
-    return includeDraft("atom label", () => normalizeCommittedDocument(finishedAtomLabelDraft(current, edit).document),
+    return includeDraft("atom label", () => normalizeCommittedDocument(finishedAtomLabelDraft(current, edit).document, { before: current }),
       () => restoreAtomLabelDraft(current, edit));
   }, [documentWithPrivateDrafts]);
 
@@ -9701,7 +9854,9 @@ export function MainWindow({
       !assistantDocumentContentUnchanged(snapshot.document, history.present)) {
       // Recorded as the edit's steps installed it, as its close records it (`textEditClosePresent`).
       const installed = history.present;
-      const present = prepareDocumentCommit(installed, "Edit Text", normalized => textEditClosePresent(installed, normalized, objectId));
+      // Against the document the edit began on: the text's steps moved no atom and changed no sign, so no charge moves.
+      const present = prepareDocumentCommit(installed, "Edit Text", normalized => textEditClosePresent(installed, normalized, objectId),
+        undefined, undefined, snapshot.document);
       checkpointHistory = recordHistoryEntry(history, atomLabelHistorySnapshot(snapshot.document), present);
     }
     return {
@@ -12138,7 +12293,7 @@ export function MainWindow({
   const commitInsertionToTabWithPageFit = useCallback((tabId: string, source: ChemDraftDocument,
     proposed: ChemDraftDocument, label: string, status = label) => {
     const inserted = proposed;
-    proposed = prepareDocumentCommit(proposed, label);
+    proposed = prepareDocumentCommit(proposed, label, undefined, undefined, undefined, source);
     // An insertion must not change a molecule already in the tab, whichever tab it goes to.
     const refusal = commitChemistryRefusal(source, inserted, proposed, PRESERVE_CHEMISTRY, label);
     if (refusal) {
@@ -12151,7 +12306,7 @@ export function MainWindow({
         setSelectedNativeMoleculePart(undefined);
         setStatus(status);
       } else {
-        const present = prepareDocumentCommit(document, label);
+        const present = prepareDocumentCommit(document, label, undefined, undefined, undefined, source);
         requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: source, present }, { parts: [], status }, DIALOG_PARKED_WRITE));
       }
     }, { consent: new PageEnlargementConsent(shortcutPlatform), isCurrent: () => {
@@ -12220,7 +12375,7 @@ export function MainWindow({
     }
     const snapshot = documentTabSnapshotsRef.current.get(tabId);
     if (!snapshot) throw new Error("The originating drawing is unavailable.");
-    const present = normalizeCommittedDocument(setDocumentCustomPageSize(snapshot.history.present, size));
+    const present = normalizeCommittedDocument(setDocumentCustomPageSize(snapshot.history.present, size), { before: snapshot.history.present });
     claimDocumentUndoLabel(present, "Set Custom Page Size");
     requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: snapshot.history.present, present }, {
       status: `Page size: custom ${formatPageSizeFieldValue(size.width)} × ${formatPageSizeFieldValue(size.height)} ${pageSizeUnitShortLabel(size.unit)}`
@@ -12249,7 +12404,7 @@ export function MainWindow({
       return;
     }
     if (result.document === source) return;
-    const present = normalizeCommittedDocument(result.document);
+    const present = normalizeCommittedDocument(result.document, { before: source });
     // The same commit-time chemistry guard as the active tab's funnel; the dialog shows the refusal.
     const refusal = commitChemistryRefusal(source, result.document, present,
       selectionTransformChemistry("adjust arrangement spacing", result.independentlyMovedMarkIds));
@@ -12314,7 +12469,7 @@ export function MainWindow({
       setSelectedNativeMoleculePart(result.part);
       setStatus(result.status);
     } else if (snapshot) {
-      const present = normalizeCommittedDocument(committedMarksOfEdit(source, result.document, result.chemistry));
+      const present = normalizeCommittedDocument(committedMarksOfEdit(source, result.document, result.chemistry), { before: source });
       claimDocumentUndoLabel(present, result.label);
       requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: source, present }, {
         parts: result.part ? [result.part] : [], status: result.status
@@ -12338,7 +12493,7 @@ export function MainWindow({
       commitDocumentChange(next, "Edit reaction conditions"); setStatus("Reaction conditions saved"); return;
     }
     if (next === current) return;
-    const present = normalizeCommittedDocument(next);
+    const present = normalizeCommittedDocument(next, { before: current });
     claimDocumentUndoLabel(present, "Edit reaction conditions");
     requireParkedTabWrite(writeParkedTabHistory(parkedTabStore, tabId, { entry: current, present }, { status: "Reaction conditions saved" }, DIALOG_PARKED_WRITE));
   };
@@ -14721,10 +14876,16 @@ export function MainWindow({
           // Duplicate widens a part selection on purpose: it copies the selected objects whole. Copy and Paste is the
           // part-scoped copy.
           const warnings: string[] = [];
+          // What the copies' signs were decided as (`duplicateSelectedDocumentObjects`): kept in the warnings list, as a paste's are.
+          const signNotices: SignOpeningReportWarning[] = [];
           // The page-fit commit may call the update twice (checked, then after the typing checkpoint).
-          const changed = commitDocumentChangeWithPageFit((current) => { warnings.length = 0; return duplicateSelectedDocumentObjects(current, undefined, warnings); },
-            undefined, undefined, undefined, preserveChemistry("duplicate"));
+          const changed = commitDocumentChangeWithPageFit((current) => {
+            warnings.length = 0;
+            signNotices.length = 0;
+            return duplicateSelectedDocumentObjects(current, undefined, warnings, signNotices);
+          }, undefined, undefined, undefined, preserveChemistry("duplicate"));
           setStatus([changed ? action.title : "No selected object", ...warnings].join("; "));
+          if (changed) keepSignOpeningNotices(signNotices);
           return;
         }
 
@@ -14784,7 +14945,7 @@ export function MainWindow({
       register({ id, title, icon: "style", source: "core" }, () => { workshop3d.invoke(id); });
     }
     const drawViewDisabledReason =
-      drawModel3dViewDisabledReason(document, selectedNativeMoleculePart?.objectId, workshop3d.unsettled);
+      drawModel3dViewDisabledReason(document, selectedNativeMoleculeParts.map(part => part.objectId), workshop3d.unsettled);
     register({
       id: structureDrawModel3dViewCommandId, title: DRAW_MODEL3D_VIEW_LABEL, icon: "style", source: "core",
       enabled: drawViewDisabledReason === undefined, disabledReason: drawViewDisabledReason
@@ -15404,8 +15565,13 @@ export function MainWindow({
             });
           }
         }
+        // The signs the write brings in get their one decision, against its own atoms only, and its sign edits on atoms
+        // already drawn move their charge once (`withWriteSignsDecided`).
+        const incomingSigns = withWriteSignsDecided(before, placed, applied.insertedObjectIds);
+        placed = incomingSigns.document;
+        applied.warnings.push(...incomingSigns.warnings.map(warning => warning.message));
         const authored = rebasePluginPatch(before, patch);
-        const normalized = normalizeCommittedDocument(placed);
+        const normalized = normalizeCommittedDocument(placed, { before });
         const refreshed = connectionPointEdit ? verifyConnectionPointEdit(before, normalized, connectionPointEdit, signal)
           : refreshPluginPatchChemistry(before, normalized, authored, writeScopeObjectIds, signal, writeScopePages);
         const isCurrent = () => mountedRef.current && !quitInteractionRef.current && documentIdentityRef.current === documentIdentity &&
@@ -15915,7 +16081,9 @@ export function MainWindow({
               page.id === prepared.pages[0]?.id ? { viewport: visible, covered: visible ? covered : [] } : {});
           }
         }
-        prepared = normalizeCommittedDocument(prepared);
+        const incomingSigns = withWriteSignsDecided(before, prepared, insertedObjectIds(before, prepared));
+        prepared = normalizeCommittedDocument(incomingSigns.document, { before });
+        applyWarnings.push(...incomingSigns.warnings.map(warning => warning.message));
         const authored = rebasePluginPatch(before, proposal.proposal, true);
         const isCurrent = () => mountedRef.current && !quitInteractionRef.current &&
           activeDocumentTabIdRef.current === tab.id && documentIdentityRef.current === documentIdentity &&
@@ -17690,6 +17858,10 @@ export function MainWindow({
       assignHoveredNativeDeleteTarget(undefined);
       setFreeformNativeBond(undefined);
       setHoveredNativeAtom(undefined);
+      if (bondDragModelTargetRef.current) {
+        bondDragModelTargetRef.current = undefined;
+        workshop3dForBondDragRef.current?.showDropTarget(undefined);
+      }
       return "Bond canceled";
     }
     return undefined;
@@ -18014,6 +18186,16 @@ export function MainWindow({
   }, [shortcutPlatform]);
 
   useEffect(() => {
+    // The key of a Delete or Backspace pressed on a live model is let go: its repeats are over, and the next press is new. The
+    // window losing focus is no such end: a key still held goes on repeating, and a fresh keydown resets the ref.
+    const letGo = (event: KeyboardEvent) => {
+      if (modelDeleteHeldRef.current === event.key) modelDeleteHeldRef.current = undefined;
+    };
+    window.addEventListener("keyup", letGo, true);
+    return () => window.removeEventListener("keyup", letGo, true);
+  }, []);
+
+  useEffect(() => {
     // `keepsAim`: the key acts on the atom lit, which stays the target and stays lit after it, whatever the pointer
     // hits then (`rederiveNativeCanvasHoverFromLastPointer`). A key that acted on a bond passes false.
     const invokeCanvasKeyCommand = (commandId: string, rehitAfterEdit: boolean, keepsAim = false) => {
@@ -18212,7 +18394,60 @@ export function MainWindow({
         return;
       }
 
-      if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+      // The 3D editing try-out: a Delete or Backspace pressed on a live model is the model's until it is let go (`keyup`),
+      // wherever the pointer goes: its repeats take nothing, and never reach the window's own delete, which would take the
+      // selected object. A new press is decided afresh, below.
+      const plainDelete = !event.metaKey && !event.ctrlKey && !event.altKey && isDeleteKeyCommand(shortcutRegistry.resolve(event));
+      if (plainDelete && event.repeat && modelDeleteHeldRef.current === event.key) {
+        event.preventDefault();
+        return;
+      }
+      if (plainDelete && !event.repeat) modelDeleteHeldRef.current = undefined;
+      // The 3D editing try-out: while a part of a live model is lit (or held), a plain key is that part's alone. It never
+      // reaches the drawing behind the model, nor the selection; only tool, view and history keys stay the window's.
+      const modelTarget = event.metaKey || event.ctrlKey || event.altKey || event.key === "Escape"
+        ? undefined : workshop3d.editTarget();
+      if (modelTarget) {
+        const tables = hoverShortcutsRef.current;
+        const routeFor = (candidate: string) => modelTarget.kind === "held" ? undefined
+          : hoveredNativeTargetShortcutCommand(modelTarget as unknown as NativeMoleculeDeleteTarget, candidate, tables);
+        const resolved = resolveHoverKey(event, routeFor);
+        const commandId = resolved.match ?? routeFor(resolved.key) ?? shortcutRegistry.resolve(event);
+        const deletesParts = isDeleteKeyCommand(commandId) && selectedNativeMoleculePartsRef.current.length > 0;
+        if (plainDelete && !deletesParts) modelDeleteHeldRef.current = event.key;
+        if (modelTarget.kind === "held" || heldGestureRefusesEdits()) {
+          if (commandId || event.key.length === 1) {
+            event.preventDefault();
+            setStatus(HELD_GESTURE_EDIT_STATUS);
+          }
+          return;
+        }
+        // Parts of a molecule selected on the page go first with Delete, as they do over a flat drawing: the window's own
+        // selection delete below takes them.
+        if (commandId && !deletesParts && !commandId.startsWith("tool.") && !commandId.startsWith("view.") && !editHistoryDirection(commandId)) {
+          event.preventDefault();
+          workshop3d.editCommand(commandId, event.repeat);
+          return;
+        }
+      }
+
+      // The 3D editing try-out: Delete or Backspace with nothing of a live model lit takes nothing, neither the hidden drawing nor
+      // the whole object: with the pointer on its box, and wherever it is once the model was edited since its molecule was
+      // selected, with every tool, a tool that edits no model included. With the pointer elsewhere on a model never edited it is the
+      // window's. With such a tool picked and the pointer on the stored picture of the selected model it takes nothing either.
+      if (!modelTarget && !event.metaKey && !event.ctrlKey && !event.altKey && selectedNativeMoleculePartsRef.current.length === 0 &&
+          isDeleteKeyCommand(shortcutRegistry.resolve(event))) {
+        const edited = workshop3d.keepsWhole();
+        const noTool = edit3dTryout && workshop3d.storedSpace();
+        if (edited || noTool || workshop3d.editSpace()) {
+          event.preventDefault();
+          modelDeleteHeldRef.current = event.key;
+          if (!event.repeat) setStatus(noTool ? NO_EDIT_TOOL_ERASE : edited ? NOTHING_LIT_EDITED : NOTHING_LIT);
+          return;
+        }
+      }
+
+      if (!modelTarget && !event.metaKey && !event.ctrlKey && !event.altKey) {
         const tables = hoverShortcutsRef.current;
         // Each candidate key (the configured literal binding first, then the shifted alternate) runs
         // the hover route, and the first that does something wins, before the global registry
@@ -18325,7 +18560,8 @@ export function MainWindow({
     startAtomLabelEdit,
     switchToSelectTool,
     syncPathArtPreview,
-    updateAtomLabelDraft
+    updateAtomLabelDraft,
+    workshop3d
   ]);
 
   useEffect(() => {
@@ -19452,28 +19688,11 @@ export function MainWindow({
     } : undefined);
   }, [activeNativeBondToolStyle, bondToolActive]);
 
-  const updateNativeCanvasHover = useCallback((
-    sourceDocument: ChemDraftDocument,
-    point: ClientPoint | undefined,
-    eventTarget?: EventTarget | null,
-    aimed?: LitNativeHover
-  ) => {
-    hoverPagePointRef.current = point;
-    // Whatever asks for a hover shows the lit atom's warning again; the re-look after an edit hushes it once more (below).
-    setHoverWarningQuiet(false);
-    // A key's aim lasts until something other than the re-resolve after that key's own edit asks again.
-    hoverAimRef.current = aimed ? { aimed, document: sourceDocument } : undefined;
-    if (!point) {
-      setHoveredNativeAtom(undefined);
-      setNativeDoubleBondSidePreview(undefined);
-      assignHoveredNativeDeleteTarget(undefined);
-      setTemplatePreview(undefined);
-      templatePreviewKeyRef.current = undefined;
-      templatePreviewTargetKeyRef.current = undefined;
-      templatePreviewPlanRef.current = undefined;
-      return;
-    }
-
+  /**
+   * What of a flat drawing the pointer is on at `point` for the active tool, and whether another object's element is (a text, an
+   * arrow or a mark in front): what the hover lights and a press takes, so that both ask this one.
+   */
+  const flatHitsAt = useCallback((sourceDocument: ChemDraftDocument, point: ClientPoint, eventTarget?: EventTarget | null) => {
     // A non-molecule glyph in front owns the pointer. Do not highlight or sprout a
     // hidden atom beneath it; pointer hits and hover must describe the same drawing.
     const ownerElement = eventTarget instanceof Element
@@ -19509,6 +19728,43 @@ export function MainWindow({
       ? nativeLabelPressTarget(sourceDocument.pages[0], point, overNonMolecule ? targetAtPoint() : found,
         STORED_MODEL_HIT_SCREEN_PX / viewportRef.current.scale)
       : undefined;
+    return { overNonMolecule, found, foundByLabel };
+  }, [activeNativeTemplateId, activeToolState.activeCommandId, drawsFromAtomToolActive, workshop3d]);
+
+  /** Whether a part of a flat drawing, or another object's element, is hit at `point` for the active tool. */
+  const flatPartAt = useCallback((sourceDocument: ChemDraftDocument, point: ClientPoint, eventTarget?: EventTarget | null) => {
+    const { overNonMolecule, found, foundByLabel } = flatHitsAt(sourceDocument, point, eventTarget);
+    return overNonMolecule || found !== undefined || foundByLabel !== undefined;
+  }, [flatHitsAt]);
+
+  const updateNativeCanvasHover = useCallback((
+    sourceDocument: ChemDraftDocument,
+    point: ClientPoint | undefined,
+    eventTarget?: EventTarget | null,
+    aimed?: LitNativeHover
+  ) => {
+    hoverPagePointRef.current = point;
+    // Whatever asks for a hover shows the lit atom's warning again; the re-look after an edit hushes it once more (below).
+    setHoverWarningQuiet(false);
+    // A key's aim lasts until something other than the re-resolve after that key's own edit asks again.
+    hoverAimRef.current = aimed ? { aimed, document: sourceDocument } : undefined;
+    if (!point) {
+      workshop3d.hoverAt(undefined);
+      setHoveredNativeAtom(undefined);
+      setNativeDoubleBondSidePreview(undefined);
+      assignHoveredNativeDeleteTarget(undefined);
+      setTemplatePreview(undefined);
+      templatePreviewKeyRef.current = undefined;
+      templatePreviewTargetKeyRef.current = undefined;
+      templatePreviewPlanRef.current = undefined;
+      return;
+    }
+
+    const { overNonMolecule, found, foundByLabel } = flatHitsAt(sourceDocument, point, eventTarget);
+    const resolverFamily = pointerToolFamily(activeToolState.activeCommandId);
+    // The 3D editing try-out: where nothing of a flat drawing is hit, the part of a model that is not selected under the pointer
+    // is lit (and is what a key or press takes there); touch lights nothing.
+    workshop3d.hoverAt(overNonMolecule || found || foundByLabel || aimed || hoverTouchRef.current ? undefined : point);
     // The tools that edit drawings take no bond on blank paper beside a part of it a label covers, as the selection tools
     // take none there (`withBlankPaperBondRule`, its drawing form), and their presses ask the same rule.
     const blankPaperBondRule = (part: typeof found) => !resolverFamily && toolEditsDrawingsActive
@@ -19594,7 +19850,7 @@ export function MainWindow({
     activeNativeTemplateId,
     activeToolState.activeCommandId,
     assignHoveredNativeDeleteTarget,
-    drawsFromAtomToolActive,
+    flatHitsAt,
     toolEditsDrawingsActive,
     updateBondGrowthPreview,
     workshop3d
@@ -19676,6 +19932,7 @@ export function MainWindow({
     };
     const handleWindowPointerMove = (event: globalThis.MouseEvent) => {
       cycledDoubleBondSidePreviewRef.current = undefined;
+      if (event.type === "pointermove") hoverTouchRef.current = (event as globalThis.PointerEvent).pointerType === "touch";
       const clientPoint = { x: event.clientX, y: event.clientY };
       const canvas = canvasRegionRef.current;
       pointerInsideCanvasRef.current = Boolean(canvas && clientPointIsInsideRect(clientPoint, canvas.getBoundingClientRect()));
@@ -19705,6 +19962,13 @@ export function MainWindow({
     };
   }, [updateNativeCanvasHover]);
 
+  // The one question a Bond tool drag asks of a point, the move and the release alike: is it on an atom of a 3D model that can be
+  // joined, and which? Only with the 3D editing try-out on (the ref is empty otherwise), and not for a tool with its own bond style.
+  const bondDragModelAtomAt = useCallback((drag: NativeBondDragState, point: ClientPoint) => {
+    const workshop = workshop3dForBondDragRef.current;
+    return workshop && drag.dragging && !drag.bondStyle ? workshop.modelAtomAt(point, drag.objectId) : undefined;
+  }, []);
+
   const updateFreeformBondPreview = useCallback((
     sourceDocument: ChemDraftDocument,
     drag: NativeBondDragState,
@@ -19722,6 +19986,33 @@ export function MainWindow({
     if (molecule?.type !== "molecule") {
       setFreeformNativeBond(undefined);
       return;
+    }
+    // The 3D editing try-out: over a model's atom the drag ends on it (a ring there, the line to it), as its release joins them.
+    const workshop = workshop3dForBondDragRef.current;
+    const onModel = bondDragModelAtomAt(drag, point);
+    const before = bondDragModelTargetRef.current?.drag === drag ? bondDragModelTargetRef.current.target : undefined;
+    if (onModel) {
+      bondDragModelTargetRef.current = { drag, target: onModel };
+      workshop!.showDropTarget({ x: onModel.atom.x, y: onModel.atom.y, radius: onModel.atom.radius });
+      // The line ends on the model's atom, in the flat molecule's own frame as the preview draws it.
+      const end = inverseTransformPointForObject(molecule, { x: onModel.atom.x, y: onModel.atom.y });
+      const atom = molecule.atoms.find(each => each.id === drag.atomId);
+      const length = atom ? Math.hypot(atom.x - end.x, atom.y - end.y) : 0;
+      const bond: FreeformNativeBondPreview = { objectId: molecule.id, atomId: drag.atomId, newAtomPoint: end, customLength: true,
+        lengthAngstrom: Number((length / nativeDrawingStyleFromObjectStyle(molecule.style).bondLengthPx * 1.54).toFixed(3)) };
+      drag.plannedBond = bond;
+      setFreeformNativeBond(bond);
+      setFreeformBondMarksPreview(undefined);
+      // What refuses the join is said while over the atom, and stays.
+      if (before?.model.molecule.id !== onModel.model.molecule.id || before.atom.id !== onModel.atom.id) {
+        const refused = flatOntoModelRefusal(molecule, drag.atomId, onModel.model, onModel.atom.id);
+        if (refused) setStatus(refused);
+      }
+      return;
+    }
+    if (before) {
+      bondDragModelTargetRef.current = undefined;
+      workshop?.showDropTarget(undefined);
     }
 
     const page = sourceDocument.pages[0];
@@ -19768,7 +20059,7 @@ export function MainWindow({
       if (planned.pages[0] !== page && planned.pages[0]?.id === page.id) marks = { bond, source: sourceDocument, page: planned.pages[0] };
     }
     setFreeformBondMarksPreview(marks);
-  }, []);
+  }, [bondDragModelAtomAt, setStatus]);
 
   const clearNativeBondDrag = useCallback((event: ObjectPointerEvent) => {
     const drag = nativeBondDragRef.current;
@@ -19776,6 +20067,10 @@ export function MainWindow({
       nativeBondDragRef.current = null;
       setFreeformNativeBond(undefined);
       setFreeformBondMarksPreview(undefined);
+      if (bondDragModelTargetRef.current) {
+        bondDragModelTargetRef.current = undefined;
+        workshop3dForBondDragRef.current?.showDropTarget(undefined);
+      }
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId);
       }
@@ -19790,11 +20085,24 @@ export function MainWindow({
     if (!drag || drag.pointerId !== event.pointerId) return;
     event.stopPropagation();
     const point = pagePointFromPointerEvent(event) ?? drag.latestPoint;
-    // Another edit (a Clean Up that finished while the button was held) made the last preview's plan stale.
-    if (drag.dragging && drag.plannedDocument !== documentRef.current) {
-      updateFreeformBondPreview(documentRef.current, drag, drag.latestPoint);
+    // What the last move showed is what the release draws. The release point answers one question only, the move's own
+    // (`bondDragModelAtomAt`): a model's atom that can be joined, and which. The same answer as the last move's (the same atom of
+    // the same model, or none both times) plans nothing afresh; another answer (now on an atom, on another, or on none) is planned
+    // afresh at the release point, where an atom is joined and none draws the ordinary bond. A plan made stale by another edit
+    // (a Clean Up that finished while the button was held) is made again at the last point.
+    if (drag.dragging) {
+      const last = bondDragModelTargetRef.current?.drag === drag ? bondDragModelTargetRef.current.target : undefined;
+      const now = bondDragModelAtomAt(drag, point);
+      const sameAnswer = last?.model.molecule.id === now?.model.molecule.id && last?.atom.id === now?.atom.id;
+      if (!sameAnswer) updateFreeformBondPreview(documentRef.current, drag, point);
+      else if (drag.plannedDocument !== documentRef.current) updateFreeformBondPreview(documentRef.current, drag, drag.latestPoint);
     }
-    if (drag.dragging && drag.existingBond) {
+    const onModel = drag.dragging && bondDragModelTargetRef.current?.drag === drag ? bondDragModelTargetRef.current.target : undefined;
+    const workshop = workshop3dForBondDragRef.current;
+    if (onModel && workshop) {
+      // The 3D editing try-out: let go on a model's atom, the flat molecule and the model become one, never a loose bond.
+      workshop.joinFlatDrop(drag.objectId, drag.atomId, onModel);
+    } else if (drag.dragging && drag.existingBond) {
       applyBondToolToBondTarget(drag.existingBond, drag, drag.atomId);
     } else if (drag.dragging) {
       applyFreeformBondDocumentAtPoint(selectDocumentObject(documentRef.current, drag.objectId), drag.objectId, drag.atomId, drag.latestPoint,
@@ -19804,7 +20112,7 @@ export function MainWindow({
       applySingleBondDocumentAtPoint(documentRef.current, point, drag.bondStyle, drag.bondOrder, drag.bondStereo, drag);
     }
     clearNativeBondDrag(event);
-  }, [applyBondToolToBondTarget, applyFreeformBondDocumentAtPoint, applySingleBondDocumentAtPoint, clearNativeBondDrag, pagePointFromPointerEvent, updateFreeformBondPreview]);
+  }, [applyBondToolToBondTarget, applyFreeformBondDocumentAtPoint, applySingleBondDocumentAtPoint, bondDragModelAtomAt, clearNativeBondDrag, pagePointFromPointerEvent, updateFreeformBondPreview]);
 
   const clearNativeBondEditDrag = useCallback((event: ObjectPointerEvent) => {
     const drag = nativeBondEditDragRef.current;
@@ -20789,7 +21097,7 @@ export function MainWindow({
               coords3d: outcome.depictionCoords3d ?? coords3d,
               orientation: nextQuat,
               engine: model.engine
-            }));
+            }), { before: input.startDocument });
             assertSpin3dDocumentIdentity(input.startDocument, document, options.stereoReference);
           } else {
             rotationRefusal = `3D rotation not applied: ${outcome.refusalReasons[0] ?? "stereochemistry would change"}`;
@@ -21201,7 +21509,7 @@ export function MainWindow({
     // Owner ruling 2026-11-21 (charge always follows): every mark associated with a dragged atom
     // moves with it, so a part drag never changes chemistry and the commit guard checks that it
     // did not.
-    const committed = normalizeCommittedDocument(result.document);
+    const committed = normalizeCommittedDocument(result.document, { before: drag.startDocument });
     if (!commitDocumentHistoryFrom(drag.startDocument, committed, "Move", undefined, preserveChemistry("move"))) return;
     setStatus(result.status ?? "Moved selected molecule part");
   }, [commitDocumentHistoryFrom, nativePartDocumentFromDrag, replacePresentDocument]);
@@ -21788,14 +22096,19 @@ export function MainWindow({
           handleObjectPointerDownRef.current(model.objectId, event);
           return;
         }
-      } else if (toolEditsDrawingsActive) {
+      } else if (toolEditsDrawingsActive || edit3dEditTool === "label") {
         // A model on top takes the press from a tool that edits drawings: nothing under it is touched.
         const model = storedModelAtPoint(pageObjects, point, modelSlack);
         const tolerance = hitToleranceForScale(viewportRef.current.scale);
         // A part in front of the model is found by what the tool's own lookup names (a label's letters beyond its atom's
-        // circle are not in the geometric one), so the model's refusal never answers for it.
-        const partInFront = resolved ? pointerPart(resolved) : nativeMoleculeCanvasHoverTarget(document, point, undefined, tolerance);
-        if (model && !partInFront) {
+        // circle are not in the geometric one), as the hover asks it (`flatHitsAt`), so the model's refusal never answers for it.
+        const partInFront = resolved ? pointerPart(resolved) : flatPartAt(document, point, event.target);
+        if (model && !partInFront && selectModelForEditRef.current(model.objectId, { event, point })) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        if (model && !partInFront && toolEditsDrawingsActive) {
           const covers = pageObjects.slice(0, model.layerIndex).some(object => object.type === "molecule" &&
             !moleculeDrawingHidden(object) && nativeMoleculeHitFromPointerTarget(object, point, undefined, tolerance));
           if (model.hidesDrawing || covers) {
@@ -22072,6 +22385,7 @@ export function MainWindow({
     commitDocumentChange,
     commitDocumentChangeWithPageFit,
     document,
+    flatPartAt,
     pagePointFromPointerEvent,
     startAtomLabelEdit,
     startTapeMeasureDrag,
@@ -23195,6 +23509,7 @@ export function MainWindow({
 
   const handlePagePointerLeave = useCallback(() => {
     cancelPendingCanvasContextMenu();
+    workshop3d.hoverAt(undefined);
 
     if (nativeBondDragRef.current) {
       return;
@@ -23218,7 +23533,7 @@ export function MainWindow({
 
     setHoveredNativeAtom(undefined);
     assignHoveredNativeDeleteTarget(undefined);
-  }, [cancelPendingCanvasContextMenu]);
+  }, [cancelPendingCanvasContextMenu, workshop3d]);
 
   const handleObjectPointerDown = useCallback((objectId: string, event: ObjectPointerEvent, forwarded?: ForwardedPress) => {
     if (event.button !== 0) {
@@ -23335,6 +23650,11 @@ export function MainWindow({
     }
 
     if (modelPress && activeToolState.activeCommandId !== "tool.select") {
+      if (selectModelForEditRef.current(objectId, { event, point })) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (drawingHidden && toolEditsDrawingsActive) {
         event.preventDefault();
         event.stopPropagation();
@@ -26352,7 +26672,7 @@ export function MainWindow({
         canConvertTextToAtomLabel: quickActions.find((action) => action.id === convertTextToAtomLabelCommandId)?.enabled === true,
         canClearIsotope: clearSelectedAtomIsotopesDisabledReason(document, nativeMoleculeFragmentSelections(selectedNativeMoleculeParts)) === undefined,
         canDrawModel3dView:
-          drawModel3dViewDisabledReason(document, selectedNativeMoleculePart?.objectId, workshop3d.unsettled) === undefined,
+          drawModel3dViewDisabledReason(document, selectedNativeMoleculeParts.map(part => part.objectId), workshop3d.unsettled) === undefined,
         toolbars: getToolbarsMenuModel(visibleToolsetIds, toolsetRegistry),
         pluginMenuItems: [...bracketMenuItems, ...pluginRuntime.pluginMenuItems],
         availablePluginUpdateCount,
@@ -27714,7 +28034,8 @@ export function MainWindow({
         }} /> : null}
       {objectContextMenu ? (
         <ObjectLayerContextMenu
-          model3dActions={workshop3d.contextCommands(objectContextMenu.objectId)}
+          model3dActions={workshop3d.contextCommands(objectContextMenu.objectId,
+            { document, nativePartObjectIds: workshop3dPartObjectIds })}
           rotateMoleculeAction={objectContextMenu.targetKind === "object" && selectedNativeMoleculeParts.length === 0
             ? layerActions.find(action => action.id === "layout.rotateMolecule") : undefined}
           bracketActions={findDocumentObject(document, objectContextMenu.objectId)?.type === "bracket" ? bracketActions

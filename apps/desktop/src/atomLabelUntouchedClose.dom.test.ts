@@ -227,7 +227,8 @@ describe.each(SESSION_PLATFORMS)("an untouched label editor changes nothing (%s)
   function expectHiddenOpened(document: ChemDraftDocument) {
     expect(fileAtom(document, hidden())).toMatchObject({ element: "C", formalCharge: 0, labelLiteral: true, labelVisible: false });
     expect(marks(document)[0]).toMatchObject({ markKind: "charge", charge: 1, anchor: { kind: "point" } });
-    expect(marks(document)[0]?.atomAssociation).toBeUndefined();
+    // 1.2.7: opening decided the loose sign once and, with no charged atom to own it, recorded it unresolved.
+    expect(marks(document)[0]?.atomAssociation).toBe("unresolved");
   }
 
   it.each(["Enter", "Escape", "blur"] as const)("a blank opening closed by %s: the carbon uncharged, the sign loose, nothing recorded",

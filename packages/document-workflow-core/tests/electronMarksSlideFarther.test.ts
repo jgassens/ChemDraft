@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ChemDraftDocument, DocumentObject, DocumentPage, ElectronMarkObject, MoleculeAtom, MoleculeObject } from "@chemdraft/chem-core";
 import { atomLabelRunClipShapes, electronMarkDrawnInk, electronMarkPlacementReachPx, planMoleculeAtomLabels,
   planPageSvgRender, transformPointForObject, type PageSvgElementFragment, type PageSvgFragment } from "@chemdraft/layout-engine";
-import { refreshNativeSingleBondGraph, withElectronMarksOffMovedHydrogens } from "../src/index";
+import { applySignOpeningDecisions, refreshNativeSingleBondGraph, withElectronMarksOffMovedHydrogens } from "../src/index";
 import { documentOf, OLD_NH_MOLECULES, OLD_NH_TURNS, oldNhDrawing, oldNhObjects } from "../test/oldNhSigns";
 import { randomSignPages } from "../test/randomSigns";
 
@@ -159,7 +159,10 @@ describe("the 60 drawings of the version before the moved H", () => {
     ["diethylamine", 120, 269.383842, 274.108665], ["diethylamine", 180, 277.607249, 268.046227], ["diethylamine", 210, 312.802579, 275.236825],
     ["diethylamine", 330, 312.802579, 306.763175]
   ];
-  const drawings = OLD_NH_MOLECULES.flatMap(name => OLD_NH_TURNS.map(turn => ({ name, turn, document: oldNhDrawing(name, turn) })));
+  // As the app reads them: since 1.2.7 each old sign gets its owner once, on opening (`applySignOpeningDecisions`), and the slide
+  // moves only a sign with an owner.
+  const drawings = OLD_NH_MOLECULES.flatMap(name => OLD_NH_TURNS.map(turn =>
+    ({ name, turn, document: applySignOpeningDecisions(oldNhDrawing(name, turn)).document })));
 
   it("the 31 signs on a letter go to the places they went to before, and the other 29 stay", () => {
     expect(PLACES).toHaveLength(31);
@@ -255,7 +258,9 @@ describe("a mark whose owner the new place would change is taken out, and the ot
 
 describe("only an electron mark is written to", () => {
   it("another object that shares a moved mark's id is left as it is", () => {
-    const [molecule, sign] = oldNhObjects("pyrrole", 60), [shares] = oldNhObjects("piperidine", 30, sign.id, [200, 200]);
+    const [molecule, old] = oldNhObjects("pyrrole", 60), [shares] = oldNhObjects("piperidine", 30, old.id, [200, 200]);
+    // The sign as opening records it (1.2.7): explicit on its N, so it has an owner and slides.
+    const sign: ElectronMarkObject = { ...old, atomAssociation: "explicit" };
     const after = read(documentOf(molecule, sign, shares));
     expect(objectOf(after, sign)).not.toBe(sign);
     expect(after.pages[0]!.objects.filter(object => object.type === "molecule" && object.id === sign.id)).toEqual([shares]);

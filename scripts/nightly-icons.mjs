@@ -8,12 +8,7 @@ import { Resvg } from "@resvg/resvg-js";
 
 const tauriDir = fileURLToPath(new URL("../apps/desktop/src-tauri/", import.meta.url));
 const outputDir = join(tauriDir, "icons", "nightly");
-const source = readFileSync(join(tauriDir, "icons", "icon.png")).toString("base64");
-const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <image href="data:image/png;base64,${source}" width="1024" height="1024"/>
-  <circle cx="800" cy="800" r="230" fill="#f7c948" stroke="#ffffff" stroke-width="24"/>
-  <path d="M700 920V680L900 920V680" fill="none" stroke="#17202a" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>`;
+const svg = readFileSync(join(outputDir, "icon.svg"));
 
 function png(size) {
   return new Resvg(svg, { fitTo: { mode: "width", value: size } }).render().asPng();

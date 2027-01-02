@@ -17,9 +17,9 @@
 // and the gate's entry and exit; they change no behavior. jsdom has no native MCP session host, so the
 // window's plugin runtime is given an in-test engine that records each session's listener and answers.
 //
-// The refusal control opens unselected neutral ethane B with a plain bond-anchored + 3 px above b0 and
-// sends the same text-only patch: normalization would charge B, so the write is refused with the
-// unselected-B sentence and the drawing and history stay as they were. The older assistant path's own
+// The unresolved control opens unselected neutral ethane B with a plain bond-anchored + 3 px above b0 and
+// sends the same text-only patch. Until 1.2.7 normalization charged B by distance and the write was refused;
+// now opening records the + unresolved, the write is accepted and B stays neutral. The older assistant path's own
 // `normalizeScopedWrite` (assistant/normalizedWrite.ts, behind the built-in tools of
 // `AssistantToolsController.callTool`) is outside this row.
 //
@@ -44,6 +44,7 @@ import {
   type TextObject
 } from "@chemdraft/chem-core";
 import {
+  applySignOpeningDecisions,
   createNativeTextObject,
   nativeSingleBondGraphMetadata,
   nativeSingleBondGraphSmiles,
@@ -83,7 +84,6 @@ import {
   ownerTriples,
   markKey,
   pageObjects,
-  refusalOfResult,
   regeneratedIdentity,
   runElectronMarkProducer,
   sameDrawing,
@@ -227,8 +227,8 @@ const TEXT_ID = "t";
 const CAPTION_POINT = { x: 60, y: 60 } as const;
 const RECOLOR = "#123456";
 const DRAWING_SMILES = { A: "C[O-]", B: "CC" } as const;
-const B_REFUSAL = "refused: desktop normalization would change or remove unselected molecule B; choose another position.";
-const BOND_LINK = { kind: "bond", objectId: "B", bondId: "bb" } as const;
+/** The control's + as opening records it: unresolved, at its own centre. */
+const UNRESOLVED_PLUS = { atomAssociation: "unresolved", anchor: { kind: "point", point: { x: 400, y: 377 } } } as const;
 const NEUTRAL_ETHANE = {
   b0: { formalCharge: 0, markCharge: 0, markRadicals: 0 },
   b1: { formalCharge: 0, markCharge: 0, markRadicals: 0 }
@@ -237,9 +237,8 @@ interface HistoryFlags { readonly canUndo: string | null; readonly canRedo: stri
 const NO_HISTORY: HistoryFlags = { canUndo: "false", canRedo: "false" };
 /** The order of one accepted request write: verify, then the gate, inside which the final re-check runs. */
 const ACCEPTED_EVENTS = ["verify:start", "verify:end", "gate:enter", "checkFinal", "gate:exit"] as const;
-/** A refusal by the shared verifier: it never reaches the gate or the final re-check. */
-const REFUSED_EVENTS = ["verify:start", "verify:refused"] as const;
-/** The checks this suite runs on these rows (the accepted rows and the refusal control). */
+/** The checks this suite runs on these rows (the accepted rows and the unresolved control); the refusal checks stay
+ * declared for the refusal result runRequestWrite still reports, though since 1.2.7 no row here is refused. */
 const SUITE_CHECKS: readonly ElectronMarkCheck[] = ["commit-guard", "owners", "live-links", "literal-sums", "base-charge",
   "identity", "refusal-message", "unchanged-history"];
 
@@ -270,8 +269,9 @@ function requestFixture(angle: ElectronMarkAngle): ChemDraftDocument {
 }
 
 /**
- * The refusal control: unselected neutral ethane B, unturned, b0 = (400, 380), and a plain bond-anchored
- * + centered 3 px above b0 with zero stored shares, plus `t` alone selected.
+ * The unresolved control: unselected neutral ethane B, unturned, b0 = (400, 380), and a plain bond-anchored
+ * + centered 3 px above b0 with zero stored shares, plus `t` alone selected, as opening leaves it: no atom's
+ * share covers the +, so it is recorded unresolved where it stands (and opening it again changes nothing).
  */
 function refusalControlFixture(): ChemDraftDocument {
   const atoms: MoleculeAtom[] = [
@@ -293,7 +293,7 @@ function refusalControlFixture(): ChemDraftDocument {
     ...empty,
     pages: empty.pages.map((page, index) => index === 0 ? { ...page, objects: [ethane, plus] } : page)
   };
-  return withCaptionSelected(document);
+  return withCaptionSelected(applySignOpeningDecisions(document).document);
 }
 
 /** The permitted text-only patch: `t`'s style with color #123456. */
@@ -608,7 +608,7 @@ function expectBeforeSend(kind: RowKind, opened: ChemDraftDocument, fixture: Che
   expect(opened.pages, "before Send: the full opened drawing").toStrictEqual(fixture.pages);
   expect([...opened.selection.objectIds], "before Send: t alone is selected").toStrictEqual([TEXT_ID]);
   expect(atomShares(moleculeOf(opened, "B")), "before Send: B is stored neutral").toStrictEqual(NEUTRAL_ETHANE);
-  if (kind === "control") expect(markOf(opened, "plus").anchor, "before Send: the literal bond link").toStrictEqual(BOND_LINK);
+  if (kind === "control") expect(markOf(opened, "plus"), "before Send: the + recorded unresolved").toMatchObject(UNRESOLVED_PLUS);
   expect(history, "before Send: history is empty").toStrictEqual(NO_HISTORY);
 }
 
@@ -939,8 +939,11 @@ describe.each(PLATFORMS)("request-bound electron-mark producers, mounted (%s)", 
       });
     }
 
-    describe(`${id} | refusal control: unselected neutral B with a plain bond-anchored +`, () => {
-      const label = `${id} | refusal control`;
+    // Was the refusal control: normalization used to give the + to b0 by distance and so charge unselected B, and the
+    // write was refused. 1.2.7: opening records the + unresolved (no atom's saved share covers it), and no edit gives it
+    // an owner, so the same text-only write is accepted and B stays neutral.
+    describe(`${id} | unresolved control: unselected neutral B beside a + opening recorded unresolved`, () => {
+      const label = `${id} | unresolved control`;
       let run: RowRun | undefined;
       beforeAll(async () => {
         run = await runRow(platform, id, 0, refusalControlFixture(), "control");
@@ -949,66 +952,40 @@ describe.each(PLATFORMS)("request-bound electron-mark producers, mounted (%s)", 
         if (!run) throw new TypeError(`${label}: the row did not run`);
         return run;
       };
-      const refused = (): ElectronMarkRefusalResult => refusalOfResult(seen().result);
 
-      it(`${label} | before Send (asserted by the callback before the command): the full opened drawing, t alone selected, B stored neutral, the bond link literal and history empty`, () => {
+      it(`${label} | before Send (asserted by the callback before the command): the full opened drawing, t alone selected, B stored neutral, the + unresolved and history empty`, () => {
         const { observation } = seen();
         expect([...observation.opened.selection.objectIds]).toStrictEqual([TEXT_ID]);
         expect(atomShares(moleculeOf(observation.opened, "B"))).toStrictEqual(NEUTRAL_ETHANE);
-        expect(markOf(observation.opened, "plus").anchor).toStrictEqual(BOND_LINK);
+        expect(markOf(observation.opened, "plus")).toMatchObject(UNRESOLVED_PLUS);
         expect(storedMarkView(observation.opened)).toStrictEqual(storedMarkView(observation.fixture));
         expect(observation.historyAtSend).toStrictEqual(NO_HISTORY);
       });
 
-      it(`${label} | normalizing the verified proposal charges B and keeps the + on its bond link`, () => {
+      it(`${label} | normalizing the verified proposal leaves B neutral and the + unresolved`, () => {
         const { observation } = seen();
         const verified = observation.verifyCalls[0];
         if (!verified) throw new TypeError(`${label}: the shared verification never ran`);
-        const normalized = workflow.normalizeCommittedDocument(verified.draft);
-        expect(atomShares(moleculeOf(normalized, "B"))).toStrictEqual({
-          b0: { formalCharge: 1, markCharge: 1, markRadicals: 0 },
-          b1: { formalCharge: 0, markCharge: 0, markRadicals: 0 }
-        });
-        expect(markOf(normalized, "plus").anchor).toStrictEqual(BOND_LINK);
+        const normalized = workflow.normalizeCommittedDocument(verified.draft, { before: observation.opened });
+        expect(atomShares(moleculeOf(normalized, "B"))).toStrictEqual(NEUTRAL_ETHANE);
+        expect(markOf(normalized, "plus")).toStrictEqual(markOf(observation.opened, "plus"));
         const pageId = firstPageOf(normalized).id;
-        expect(ownerTriples(normalized).get(markKey(pageId, "plus"))).toStrictEqual({ owner: ownerTriple(pageId, "B", "b0"), link: null });
+        expect(ownerTriples(normalized).get(markKey(pageId, "plus"))).toStrictEqual({ owner: null, link: null });
       });
 
-      it(`${label} | shared verification ran once on the Send scope {t} and refused before the gesture gate`, () => {
-        const { observation } = seen();
-        expect(observation.verifyCalls).toHaveLength(1);
-        expect([...observation.verifyCalls[0]!.scope]).toStrictEqual([TEXT_ID]);
-        expect([...observation.events]).toStrictEqual([...REFUSED_EVENTS]);
-        expect(observation.checkFinalCalls).toHaveLength(0);
-      });
-
-      it(`${label} | the write is refused with the unselected-B sentence`, () => {
-        expect(refused().message).toContain(B_REFUSAL);
-      });
-
-      if (id === "assistant-write") {
-        it(`${label} | the tool session lists the shared tool and its tools/call bridge answers an error result with the unselected-B sentence`, () => {
-          const { outcome } = seen().observation;
-          expect([...(outcome.sessionTools ?? [])]).toContain(SHARED_TOOL);
-          expect(bridgeToolResult(outcome.toolResponse))
-            .toStrictEqual({ isError: true, content: [{ type: "text", text: expect.stringContaining(B_REFUSAL) }] });
-        });
+      // The accepted-write checks that read only t, the history and the guard (the drawing rows' A/B chemistry
+      // and owner checks name molecule A, which this fixture does not have).
+      for (const { name, check } of ACCEPTED_CHECKS.slice(0, 8)) {
+        it(`${label} | ${name}`, () => { check(seen()); });
       }
 
-      it(`${label} | t, B, the + and the history are unchanged`, () => {
-        const { observation } = seen();
-        const refusal = refused();
-        const after = refusal.after;
-        if (!after) throw new TypeError(`${label}: the refusal kept no document`);
-        expect(after).toStrictEqual(refusal.before);
-        expect(sameDrawing(after, refusal.before)).toBe(true);
-        expect(textOf(after, TEXT_ID)).toStrictEqual(textOf(refusal.before, TEXT_ID));
-        expect(moleculeGraph(moleculeOf(after, "B"))).toStrictEqual(moleculeGraph(moleculeOf(refusal.before, "B")));
-        expect(atomShares(moleculeOf(after, "B"))).toStrictEqual(NEUTRAL_ETHANE);
+      it(`${label} | B and the + are as opened`, () => {
+        const after = installedDocument(seen().result);
+        if (!after) throw new TypeError(`${label}: the write kept no document`);
+        const { opened } = seen().observation;
+        expect(moleculeOf(after, "B")).toStrictEqual(moleculeOf(opened, "B"));
         expect(regeneratedIdentity(rdkit, moleculeOf(after, "B"))).toStrictEqual(smilesIdentity(rdkit, DRAWING_SMILES.B));
-        expect(markOf(after, "plus")).toStrictEqual(markOf(refusal.before, "plus"));
-        expect(refusal.historyUnchanged).toBe(true);
-        expect(observation.historyAfter).toStrictEqual(NO_HISTORY);
+        expect(markOf(after, "plus")).toStrictEqual(markOf(opened, "plus"));
       });
     });
   }

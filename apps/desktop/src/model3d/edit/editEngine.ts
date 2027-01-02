@@ -12,9 +12,11 @@ import { assertPullableAtoms, atomPullEngineInput, atomPullStandIns, coordsByAto
 import { bounded, DeadlinePassed, EngineLink } from "../../atomPull/engineLink";
 import type { HydrogenPlacement } from "../../chemistry3d/hydrogens";
 import { createDefaultEngine3dTransport, engine3dCoordsInAtomOrder, serializeEngine3dMolfile, type Engine3dTransport } from "../../engine3dSidecar";
+import { hasZinc, zincDativeBonds } from "../zinc";
 import type { DrawingStereo } from "./drawingStereo";
 import { ledgerChange, sides } from "./ledger";
-import { editGraph, type EditGraph } from "./geometry";
+import { at, editGraph, type EditGraph } from "./geometry";
+import { graphPieces, pieceApart } from "./pieces";
 
 /** A model's shape as the live model and the stored record have it: drawn atoms in molecule order, then added hydrogens. */
 export interface EditShape {
@@ -94,22 +96,32 @@ export interface EngineMolecule {
   atomIds: readonly string[];
   graph: EditGraph;
   standIns: readonly number[];
+  molecule: MoleculeObject;
+  hydrogenParents: readonly number[];
 }
+
+/** Said of a drawing that is a zinc alone: it has no hydrogens, and the engine's energy of one atom is no number. */
+export const NO_SINGLE_ATOM_SHAPE = "There is no 3D shape for a single atom.";
 
 /** Throws, with the reason, for a molecule the engine can't take (a metal among them). */
 export function engineMolecule(molecule: MoleculeObject, hydrogenParents: readonly number[]): EngineMolecule {
+  // Before the engine is asked. A lone water or methane has its hydrogens, and a shape.
+  if (molecule.atoms.length === 1 && !hydrogenParents.length && hasZinc(molecule)) throw new Error(NO_SINGLE_ATOM_SHAPE);
   const standIn = atomPullStandIns(molecule, serializeEngine3dMolfile(molecule, []));
   assertPullableAtoms(molecule, standIn.molfile);
   const placement: HydrogenPlacement = { coords: new Float64Array(hydrogenParents.length * 3), parents: [...hydrogenParents] };
   const { input, atomIds } = atomPullEngineInput(standIn.molecule, standIn.molfile, placement);
   const index = new Map(molecule.atoms.map((atom, i) => [atom.id, i]));
+  const zinc = zincDativeBonds(molecule).map(({ donorAtomId, zincAtomId }) => `${donorAtomId} ${zincAtomId}`);
+  const toZinc = ({ fromAtomId: a, toAtomId: b }: MoleculeObject["bonds"][number]) => zinc.includes(`${a} ${b}`) || zinc.includes(`${b} ${a}`);
   const bonds = [
     ...chemicalBonds(molecule.bonds).map(bond => ({ a: index.get(bond.fromAtomId)!, b: index.get(bond.toAtomId)!, order: bond.order,
-      marked: !!bond.stereo || ["wedge", "hashed"].includes(bond.display?.bondStyle ?? "") })),
+      marked: !!bond.stereo || ["wedge", "hashed"].includes(bond.display?.bondStyle ?? ""),
+      ...(zinc.length && toZinc(bond) ? { dativeToZinc: true as const } : {}) })),
     ...hydrogenParents.map((parent, h) => ({ a: parent, b: molecule.atoms.length + h, order: "single" }))
   ];
   const elements = [...molfileAtomSymbols(standIn.molfile), ...hydrogenParents.map(() => "H")];
-  return { input, atomIds, graph: editGraph(elements, bonds), standIns: standIn.atoms };
+  return { input, atomIds, graph: editGraph(elements, bonds), standIns: standIn.atoms, molecule, hydrogenParents };
 }
 
 export const whole = (shape: EditShape) => Float64Array.from([...shape.drawn, ...shape.hydrogens]);
@@ -117,6 +129,24 @@ export const split = (full: Float64Array, drawnCount: number, hydrogenParents: r
   ({ drawn: full.slice(0, drawnCount * 3), hydrogens: full.slice(drawnCount * 3), hydrogenParents });
 
 const NOT_SETTLED: readonly Engine3DOptimizeStopReason[] = ["refused", "failed", "unavailable", "atom-held"];
+
+/** The engine's sentence for a step it refused at a center of five or six ligands (engine3d_session.cpp, `addArrangement`). */
+const ARRANGEMENT_HELD = "Rejected UFF step because it would change which ligands lie opposite each other.";
+
+/** UFF stopped without settling (`stopReason`), with the engine's sentence why. The message is the one it always was. */
+export class NotSettled extends Error {
+  constructor(readonly stopReason: Engine3DOptimizeStopReason, readonly warning?: string) {
+    super(`UFF did not settle (${stopReason}${warning ? `: ${warning}` : ""})`);
+  }
+}
+
+/**
+ * Whether `error` (an `engineShape` failure) is the engine's refusal to settle a center of five or six ligands: it keeps
+ * the arrangement the center starts with, which ligands lie opposite each other, and a start that is no trigonal
+ * bipyramid can't settle from there. An overfull carbon or N+ with five neighbors does this; the edit keeps the shape it has.
+ */
+export const cannotSettle = (error: unknown): boolean => error instanceof NotSettled && error.warning === ARRANGEMENT_HELD;
+
 const UNDONE_IN_A_ROW = 6;
 
 /** `steps`: the settle steps the engine answered (none: it never answered one). */
@@ -127,11 +157,44 @@ export interface Settled {
 /**
  * Opens an engine session on `shape` and checks it took the shape as given, digit for digit, with a finite energy;
  * on timeout only, keep the last accepted frame for further settling. Always close the session. `frame` sees each
- * settled frame, for a caller that may keep an earlier one.
+ * settled frame with the engine's energy of it, for a caller that may keep an earlier one.
  */
 export async function engineShape(
   tools: EditTools, molecule: EngineMolecule, shape: Float64Array, time: Budget, settle: boolean, accepted?: () => void,
-  frame?: (shape: Float64Array) => void
+  frame?: (shape: Float64Array, energy: number) => void, piece = 0
+): Promise<Settled> {
+  const pieces = graphPieces(molecule.graph);
+  // The ordinary path is byte-for-byte the old one: one session on the one whole molecule.
+  if (pieces.length === 1) return engineSession(tools, molecule, shape, time, settle, accepted, frame);
+  const selected = pieces.find(each => each.includes(piece)) ?? pieces[0]!;
+  const n = molecule.molecule.atoms.length;
+  const drawn = selected.filter(i => i < n);
+  const hydrogens = selected.filter(i => i >= n);
+  const oldToNew = new Map(drawn.map((old, i) => [old, i]));
+  const own = new Set(drawn);
+  const part: MoleculeObject = {
+    ...molecule.molecule,
+    atoms: drawn.map(i => molecule.molecule.atoms[i]!),
+    bonds: molecule.molecule.bonds.filter(bond => own.has(molecule.molecule.atoms.findIndex(atom => atom.id === bond.fromAtomId)) &&
+      own.has(molecule.molecule.atoms.findIndex(atom => atom.id === bond.toAtomId)))
+  };
+  const parents = hydrogens.map(i => oldToNew.get(molecule.hydrogenParents[i - n]!)!);
+  const one = engineMolecule(part, parents);
+  const order = [...drawn, ...hydrogens];
+  const opening = Float64Array.from(order.flatMap(i => at(shape, i)));
+  const combine = (current: Float64Array) => {
+    const out = shape.slice();
+    order.forEach((old, i) => out.set(at(current, i), 3 * old));
+    return out;
+  };
+  const settled = await engineSession(tools, one, opening, time, settle, accepted, (current, energy) => frame?.(combine(current), energy));
+  const combined = combine(settled.shape);
+  return { ...settled, shape: pieceApart(molecule.graph, combined, selected) };
+}
+
+async function engineSession(
+  tools: EditTools, molecule: EngineMolecule, shape: Float64Array, time: Budget, settle: boolean, accepted?: () => void,
+  frame?: (shape: Float64Array, energy: number) => void
 ): Promise<Settled> {
   checkTime(time);
   const started = performance.now();
@@ -174,10 +237,10 @@ export async function engineShape(
       }
       // The engine leaves out an energy that is out of range: such a shape is never kept.
       if (step.coords || result.energy !== undefined) energy = result.energy ?? NaN;
-      if (step.coords && Number.isFinite(energy)) frame?.(current);
+      if (step.coords && Number.isFinite(energy)) frame?.(current, energy);
       if (result.settled) {
         if (!Number.isFinite(energy)) throw new Error("UFF's energy of the settled shape is not finite");
-        if (NOT_SETTLED.includes(result.stopReason!)) throw new Error(`UFF did not settle (${result.stopReason}${result.warning ? `: ${result.warning}` : ""})`);
+        if (NOT_SETTLED.includes(result.stopReason!)) throw new NotSettled(result.stopReason!, result.warning);
         return { resting: result.stopReason !== "iteration-limit", shape: current, energy, stopReason: result.stopReason, openMs, settleMs: performance.now() - started - openMs, steps };
       }
       // An undone step: the engine is back where it was; fewer iterations next, as the pull's own settle does.
@@ -194,9 +257,9 @@ export async function engineShape(
   }
 }
 
-/** Compare in the opening graph, with the chosen hydrogen slots filled by their replacements. */
-export function stereoChange(before: EngineMolecule, opening: Float64Array, mapped: Float64Array): string | undefined {
-  return ledgerChange(sides(before.graph, opening), sides(before.graph, mapped));
+/** Compare in the opening graph, with the chosen hydrogen slots filled by their replacements; `ended`: the rows not compared (`noCenterRows` of the drawing after). */
+export function stereoChange(before: EngineMolecule, opening: Float64Array, mapped: Float64Array, ended?: ReadonlySet<string>): string | undefined {
+  return ledgerChange(sides(before.graph, opening), sides(before.graph, mapped), ended);
 }
 
 export const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);

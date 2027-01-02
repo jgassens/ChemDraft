@@ -6,6 +6,7 @@
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChemDraftDocument, ElectronMarkObject, MoleculeObject } from "@chemdraft/chem-core";
+import { applySignOpeningDecisions } from "@chemdraft/document-workflow-core";
 import { electronMarkMeetsLabelInk } from "@chemdraft/layout-engine";
 import { documentOf, oldNhDrawing, oldNhObjects } from "../../../packages/document-workflow-core/test/oldNhSigns";
 import * as workflow from "./documentWorkflow";
@@ -78,8 +79,10 @@ describe.each(["macos", "windows", "linux"] as const)("a drawing of an older ver
   });
 
   it("a paste slides the pasted + only, and one Undo takes back the paste and the slide", async () => {
-    // A + of the drawing already on the page lies on its H too: this paste must leave it there.
-    const start = workflow.normalizeCommittedDocument(documentOf(...oldNhObjects("piperidine", 30, "here", [150, 200])));
+    // A + of the drawing already on the page lies on its H too: this paste must leave it there. Its owner recorded as
+    // opening records it (1.2.7; an unrecorded sign would be committed unresolved, no atom's).
+    const start = workflow.normalizeCommittedDocument(applySignOpeningDecisions(documentOf(...oldNhObjects("piperidine", 30, "here", [150, 200]))).document);
+    expect(signsOf(start)[0]).toMatchObject({ atomAssociation: "explicit", anchor: { kind: "atom", objectId: "here" } });
     expect(onLetter(start)).toBe(true);
     const old = oldNhDrawing("pyrrole", 60), selected = { ...old, selection: { pageId: old.pages[0].id, objectIds: objects(old).map(object => object.id) } };
     const text = workflow.serializeSelectionClipboardPayload(workflow.createSelectionClipboardPayload(selected)!);
