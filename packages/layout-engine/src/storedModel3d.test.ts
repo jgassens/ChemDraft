@@ -292,7 +292,9 @@ it("leaves out the electron marks of a hidden drawing and ends mechanism arrows 
   expect(drawn(planPageSvgRender(filtered, { anchorResolutionPage: full }))).toEqual(["free"]);
 });
 
-it("leaves out the marks that belong to a hidden atom by distance alone", () => {
+// Was "leaves out the marks that belong to a hidden atom by distance alone": 1.2.7 owns nothing by distance, so only
+// the mark linked to the hidden atom goes with it; a loose mark beside it stays drawn, wherever its link once pointed.
+it("leaves out only the marks a hidden atom owns, never one beside it by distance", () => {
   const hidden = stored("caffeine"), shown = stored("alanine", { id: "other", x: 480, show: "both" });
   const near = (molecule: MoleculeObject, atomId: string) => molecule.atoms.find(atom => atom.id === atomId)!;
   const beside = (id: string, at: LayoutPoint, anchor: ElectronMarkObject["anchor"], more: Partial<ElectronMarkObject> = {}) =>
@@ -303,9 +305,9 @@ it("leaves out the marks that belong to a hidden atom by distance alone", () => 
     beside("pair", a, point(a)),
     beside("charge", a, point(a), { markKind: "charge", charge: 1 }),
     beside("dot", a, point(a), { markKind: "radical-dot" }),
-    // Linked to an atom of the shown molecule, but carried out of its reach, next to the hidden one.
+    // Linked to an atom of the shown molecule, but carried next to the hidden one: the link decides, so it is drawn.
     beside("moved", a, { kind: "atom", objectId: "other", atomId: "a2" }),
-    // Linked to the hidden molecule, but carried next to the shown one, which a commit gives it to.
+    // Linked to the hidden molecule, but carried next to the shown one: the link decides, so it is left out.
     beside("moved-away", b, { kind: "atom", objectId: "caffeine", atomId: "a3" }),
     beside("floating", a, point(a), { atomAssociation: "explicit" }),
     beside("elsewhere", far, point(far)),
@@ -313,7 +315,7 @@ it("leaves out the marks that belong to a hidden atom by distance alone", () => 
   ];
   const drawn = (show: "2d" | "3d" | "both") => [...new Set(planPageSvgRender(pageOf([stored("caffeine", { show }), shown, ...marks]))
     .fragments.map(f => String(f.attrs["data-object-id"])))].slice(2);
-  expect(drawn("3d")).toEqual(["moved-away", "floating", "elsewhere", "on-shown"]);
+  expect(drawn("3d")).toEqual(marks.map(m => m.id).filter(id => id !== "moved-away"));
   for (const show of ["2d", "both"] as const) expect(drawn(show)).toEqual(marks.map(m => m.id));
 });
 
@@ -566,6 +568,39 @@ it("draws the full charge exactly once on a page with a charge mark", () => {
       .map(fragment => fragment.attrs["data-object-id"]));
     expect([...markIds], show).toEqual(show === "both" ? ["charge"] : []);
   }
+});
+
+it("gives a charge written as a mark a halo in both and in 3d alone, and a sign only where the page shows none", () => {
+  for (const [label, simulated] of [["O", "O"], ["C", "C"]] as const) for (const show of ["3d", "both"] as const) {
+    const molecule = labelledModel(label, simulated, { charge: 1, markCharge: 1, show, settings: { atomLabels: "all" } });
+    // The halo takes the atom's whole charge from the record; the label's own is taken out when the page shows the mark.
+    expect(inputOf(molecule).atoms[0], `${label} ${show}`).toMatchObject({ haloCharge: 1, formalCharge: show === "3d" ? 1 : 0 });
+    const shapes = shapesOf(layoutStoredModel3d(molecule, record(molecule))!.fragments);
+    expect(shapes.filter(shape => shape.key.includes("atom-0-charge-")), `${label} ${show}`).toHaveLength(3);
+    const text = shapes.filter(shape => shape.key.includes("atom-0-label-ink-"))
+      .map(ink => ink.children[0]?.kind === "text" ? ink.children[0].text : "").join("");
+    expect(text, `${label} ${show}`).toBe(show === "3d" ? `${label}+` : label);
+  }
+  // A cancelling own charge and mark still show the whole charge, which is the record's: none, so no halo circle, whichever
+  // way the label's charge leans (own -1 with a +1 mark, own +1 with a -1 mark).
+  for (const [sign, covered] of [[1, true], [-1, true], [1, false], [-1, false]] as const) {
+    const cancelled = labelledModel("O", "O", { charge: 0, markCharge: sign, show: "both", settings: { atomLabels: "all" } });
+    // The sign names its atom with `atomAssociation: "explicit"`; the uncovered case has no sign at all and says so on the atom.
+    const mark: ElectronMarkObject = { id: "charge", type: "electron-mark", markKind: "charge", charge: sign,
+      chargeStyle: "circled", x: 320, y: 280, width: 16, height: 16, rotation: 0, style: {},
+      anchor: { kind: "atom", objectId: cancelled.id, atomId: "a0" }, atomAssociation: "explicit" };
+    const shown = covered ? cancelled : { ...cancelled, atoms: cancelled.atoms.map(atom => ({ ...atom, markShareUncovered: { charge: true as const } })) };
+    expect(record(shown).atoms[0]?.formalCharge, `${sign} ${covered}`).toBeUndefined();
+    expect(inputOf(shown).atoms[0], `${sign} ${covered}`).toMatchObject({ formalCharge: -sign, haloCharge: 0 });
+    const plan = planPageSvgRender(pageOf(covered ? [shown, mark] : [shown]));
+    const circles = shapesOf(modelOf(plan, shown.id)).filter(shape => shape.key.includes("atom-0-charge-"));
+    expect(circles, `${sign} ${covered}`).toHaveLength(0);
+  }
+  // Off takes the halo and keeps the sign.
+  const off = labelledModel("O", "O", { charge: 1, show: "3d", settings: { atomLabels: "all", chargeHalo: "off" } });
+  const shapes = shapesOf(layoutStoredModel3d(off, record(off))!.fragments);
+  expect(shapes.some(shape => shape.key.includes("atom-0-charge-"))).toBe(false);
+  expect(shapes.some(shape => shape.key.includes("atom-0-label-ink-"))).toBe(true);
 });
 
 it("freezes the shared layout in tests and returns it unchanged on a cache hit", () => {

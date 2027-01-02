@@ -160,13 +160,13 @@ function verifyRuntime(app, machO, run) {
 // Walks the unpacked folder without following links: every real path, and every link's target, must
 // be inside the app.
 function checkUnpacked(out, app) {
-  const root = realpathSync(app);
+  const root = realpathSync.native(app); // native: the OS resolves links such as `up -> here/..` (Node 24 JS realpath does not)
   const visit = (path) => {
     const stat = lstatSync(path);
     const name = relative(out, path);
     if (stat.isSymbolicLink() && isAbsolute(readlinkSync(path))) throw new Error(`Unpacked link is absolute: ${name}`);
     let real;
-    try { real = realpathSync(path); } catch { throw new Error(`Unpacked link has no target: ${name}`); }
+    try { real = realpathSync.native(path); } catch { throw new Error(`Unpacked link has no target: ${name}`); }
     if (real !== root && !real.startsWith(`${root}${sep}`)) throw new Error(`Unpacked path leads outside the app: ${name}`);
     if (stat.isDirectory()) for (const entry of readdirSync(path)) visit(join(path, entry));
   };

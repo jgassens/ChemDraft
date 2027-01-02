@@ -1,14 +1,15 @@
 // The window side of Draw 3D View with a fake window: a document that changes while the readers load, a refusal at the
 // commit's check, a commit that writes nothing, a page question answered after the document changed, and a fault of the
 // window's own. MainWindow.drawModel3dView.dom.test.tsx runs the rest in the real window.
-import type { ChemDraftDocument } from "@chemdraft/chem-core";
+import { createEmptyDocument, type ChemDraftDocument, type Model3dReadResult, type MoleculeObject } from "@chemdraft/chem-core";
 import { ensureRdkit } from "@chemdraft/rdkit-adapter";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { drawSmiles } from "../../atomPull/atomPullTestKit";
+import { zincWithFourWaters } from "../../model3d/zincTestKit";
 import { OCL, axisTurn, storedDocument, storedShape } from "../../model3d/drawViewTestKit";
 import {
   DRAW_MODEL3D_VIEW_CHANGED, DRAW_MODEL3D_VIEW_DRAWING_HELD, DRAW_MODEL3D_VIEW_FAILED, DRAW_MODEL3D_VIEW_LOADING,
-  DRAW_MODEL3D_VIEW_SETTLING,
+  DRAW_MODEL3D_VIEW_SELECT, DRAW_MODEL3D_VIEW_SETTLING, drawModel3dViewDisabledReason, drawModel3dViewTarget,
   Model3dViewDrawer, type Model3dViewDrawerHost, type Model3dViewWorkshop
 } from "./drawModel3dView";
 
@@ -28,7 +29,7 @@ function windowFor(document: ChemDraftDocument, overrides: Partial<Model3dViewDr
   const host: Model3dViewDrawerHost = {
     tabId: () => "tab",
     document: () => state.document,
-    nativePartObjectId: () => undefined,
+    nativePartObjectIds: () => [],
     drawingHeld: () => false,
     loadedEngines: () => undefined,
     loadEngines: async () => ({ rdkit: await ensureRdkit(), ocl: OCL }),
@@ -103,6 +104,21 @@ describe("Draw 3D View's drawer", () => {
       expect(window_.state.statuses.at(-1)).toBe(which === "held" ? DRAW_MODEL3D_VIEW_DRAWING_HELD : DRAW_MODEL3D_VIEW_SETTLING);
       expect(window_.state.writes).toBe(0);
     }
+  });
+
+  it("refuses parts of two molecules as it refuses two selected", LIMIT, async () => {
+    const molecule = drawSmiles(await ensureRdkit(), "CCO");
+    const { document } = storedDocument(molecule, await storedShape(molecule), { show: "3d" },
+      [{ ...molecule, id: "other", x: molecule.x + 200, atoms: molecule.atoms.map(atom => ({ ...atom, x: atom.x + 200 })) }]);
+    let parts = ["other", molecule.id];
+    const window_ = windowFor(document, { nativePartObjectIds: () => parts });
+    const drawer = new Model3dViewDrawer(() => window_.host);
+    await drawer.run();
+    expect(window_.state.statuses).toEqual([DRAW_MODEL3D_VIEW_SELECT]);
+    expect(window_.state.writes).toBe(0);
+    parts = [molecule.id];
+    await drawer.run();
+    expect(window_.state.writes).toBe(1);
   });
 
   it("does nothing while the live model moves, before it even reads the record", LIMIT, async () => {
@@ -265,5 +281,31 @@ describe("Draw 3D View's drawer", () => {
     expect(state.statuses.at(-1)).toBe(DRAW_MODEL3D_VIEW_FAILED);
     expect(errors).toHaveBeenCalledWith("Draw 3D View failed:", expect.any(TypeError));
     expect(drawer.running).toBe(false);
+  });
+});
+
+describe("when Draw 3D View is available for a molecule with a metal", () => {
+  const holding = (molecule: MoleculeObject): ChemDraftDocument => {
+    const empty = createEmptyDocument({ title: "Metal", now: "2026-12-29T08:00:00.000Z", pageId: "p" });
+    return { ...empty, pages: [{ ...empty.pages[0]!, objects: [molecule] }], selection: { pageId: "p", objectIds: [molecule.id] } };
+  };
+  /** A record that reads as current and shows the model, whatever the molecule. */
+  const shown = (() => ({ status: "current", model: { show: "3d" } })) as unknown as () => Model3dReadResult;
+  const METAL = "The 3D view could not be drawn: a new drawing of a molecule with Zn isn't supported yet.";
+
+  it("disables the button, the menu item and the context menu's item with one sentence, and refuses the command", () => {
+    const document = holding(zincWithFourWaters());
+    // The three of them ask here, alike.
+    expect(drawModel3dViewDisabledReason(document, undefined, undefined, shown)).toBe(METAL);
+    expect(drawModel3dViewTarget(document, undefined, "zinc-water", undefined, shown)).toEqual({ reason: METAL });
+    expect(drawModel3dViewTarget(document, undefined, "zinc-water", () => true, shown)).toEqual({ reason: DRAW_MODEL3D_VIEW_SETTLING });
+  });
+
+  it("gives the record's own reasons before it, and never refuses a molecule without a metal", async () => {
+    const zinc = holding(zincWithFourWaters());
+    expect(drawModel3dViewDisabledReason(zinc, undefined, undefined, () => ({ status: "none" }) as Model3dReadResult))
+      .toBe("This molecule has no 3D model. Show it in 3D first.");
+    const plain = drawSmiles(await ensureRdkit(), "CCO");
+    expect(drawModel3dViewDisabledReason(holding(plain), undefined, undefined, shown)).toBeUndefined();
   });
 });

@@ -24,7 +24,8 @@ function markedPresetFixture() {
   const mark: ElectronMarkObject = {
     id: "negative", type: "electron-mark", x: atom.x - 26, y: atom.y - 6,
     width: 12, height: 12, rotation: 0, style: {}, markKind: "charge", charge: -1,
-    anchor: { kind: "atom", objectId: molecule.id, atomId: atom.id }
+    // The atom's own −, recorded explicit as the charge tool and opening record it (1.2.7: only an explicit atom link counts).
+    anchor: { kind: "atom", objectId: molecule.id, atomId: atom.id }, atomAssociation: "explicit"
   };
   document.pages[0]!.objects = [molecule, mark];
   document.selection.objectIds = [molecule.id];
@@ -98,11 +99,14 @@ describe("native style presets through commit normalization", () => {
     expect(result.pages[1]!.objects).toEqual(before.pages[1]!.objects);
   });
 
-  it.each(["charge", "radical-dot"] as const)("still refuses a preset that would lose a real %s contribution", markKind => {
+  // Was "still refuses a preset that would lose a real contribution": a sign then belonged to its atom only within a
+  // radius, so an upscale that carried it out lost it. 1.2.7: the atom's own sign stays its own at any distance, so the
+  // preset is applied and no charge or radical changes.
+  it.each(["charge", "radical-dot"] as const)("carries a real %s contribution through an upscale that puts it far out", markKind => {
     const { document, molecule, mark } = markedPresetFixture();
     const atom = molecule.atoms[0]!;
     molecule.atoms[1]!.x = atom.x + 10;
-    mark.x = atom.x - 46; // Centre 40 px from the atom; upscaling would lose this legacy anchor.
+    mark.x = atom.x - 46; // Centre 40 px from the atom; the upscale carries it farther out.
     if (markKind === "radical-dot") {
       atom.formalCharge = 0;
       delete atom.markCharge;
@@ -113,12 +117,18 @@ describe("native style presets through commit normalization", () => {
     const before = normalizeCommittedDocument(document);
     const warnings: CompatibilityWarning[] = [];
     const patch = nativeStylePresetPatchForSelection(before, Acs1996StylePreset.id, [], warnings);
-    expect(patch.patches).toEqual([]);
-    expect(warnings).toEqual([{
-      code: "style_preset.chemistry_change_refused", objectId: molecule.id,
-      message: `Skipped a structure because it would change a ${markKind === "charge" ? "charge" : "radical"}.`
-    }]);
-    expect(normalizeCommittedDocument(applyPatches(before, patch.patches))).toEqual(before);
+    expect(warnings).toEqual([]);
+    expect(patch.patches.length).toBeGreaterThan(0);
+    const result = normalizeCommittedDocument(applyPatches(before, patch.patches));
+    const styled = result.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject;
+    const styledMark = result.pages[0]!.objects.find(object => object.id === mark.id) as ElectronMarkObject;
+    expect(styled.style.stylePresetId).toBe(Acs1996StylePreset.id);
+    const chemistry = (target: MoleculeObject) => target.atoms.map(({ formalCharge, markCharge, markRadicals }) =>
+      [formalCharge, markCharge ?? 0, markRadicals ?? 0]);
+    const unstyled = before.pages[0]!.objects.find(object => object.id === molecule.id) as MoleculeObject;
+    expect(chemistry(styled)).toEqual(chemistry(unstyled));
+    expect(chemistry(styled)[0]).toEqual(markKind === "charge" ? [-1, -1, 0] : [0, 0, 1]);
+    expect(styledMark).toMatchObject({ anchor: mark.anchor, atomAssociation: "explicit" });
   });
 });
 

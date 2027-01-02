@@ -25,7 +25,9 @@ import { DesktopToolCalls, NativeToolCatalogLimit } from "../plugins/toolSession
 import { compatibilityDeadline, placementDependencies } from "./compatibilityToolCatalog";
 import { countNoun } from "./countText";
 import { normalizeCommittedDocument } from "../documentWorkflow";
-import { assertNormalizedWriteScope, verifyDesktopRequestWrite } from "../plugins/requestWrites/normalizedWrite";
+import { decideRequestWrite, verifyDesktopRequestWrite } from "../plugins/requestWrites/normalizedWrite";
+import { signOpeningNoticesOf } from "./signOpeningNotices";
+import { checkFinalWithSignsDecided, requestWriteWithSignsDecided } from "../plugins/requestWrites/requestHistory";
 import { assistantLayout } from "../plugins/assistantLayout";
 
 type Plugin = { id: string; name: string; requestOwner?: AbortSignal; send?: AssistantSendCapture;
@@ -359,6 +361,9 @@ export class AssistantToolsController implements PluginHostAssistant {
           assertLegacyWritePages(plannedDocument, patch, writeScopePages);
           const verified = await verifyNormalizedAssistantWrite(request.context, plannedDocument, patchDocument(plannedDocument), scope,
             expectedSmiles, writeScopePages);
+          // The sign rule's lines for the write that landed, for the tool's result (the receipt the host parses carries
+          // only ids).
+          let signNotices: readonly string[] = [];
           const apply = () => {
             this.running(plugin, requestId);
             if (abort.signal.aborted || signal?.aborted) throw new Error("Assistant tool call was canceled.");
@@ -387,6 +392,7 @@ export class AssistantToolsController implements PluginHostAssistant {
                   assertLegacyWritePages(before, patch, writeScopePages);
                   const authored = recheckNormalizedAssistantWrite(before, patchDocument(before), scope, verified, plannedDocument,
                     writeScopePages);
+                  const notices = signOpeningNoticesOf(authored).map(warning => warning.message);
                   const fitted = fitDocument(before, authored);
                   let cleanup: ReturnType<typeof finishScopedRepeatUnitCleanup>;
                   request.transactions.writeAssistantTransaction(requestId, fitted, touched, authored, guardWithWriteBase(base, document => {
@@ -394,6 +400,7 @@ export class AssistantToolsController implements PluginHostAssistant {
                     return cleanup?.document;
                   }));
                   cleanup?.record();
+                  signNotices = notices;
                   for (const id of touched) request.touched.add(id);
                   // Grant each insertion by the identity of the new object this write committed under its id
                   // (read synchronously, before anything else can edit), never by bare id, and whether or not
@@ -410,7 +417,7 @@ export class AssistantToolsController implements PluginHostAssistant {
           };
           try {
             const receipt = await this.options.runWrite(apply);
-            return { objectIds: receipt.objectIds };
+            return { objectIds: receipt.objectIds, ...(signNotices.length ? { signNotices } : {}) };
           } catch (error) {
             if (error instanceof PluginWriteGateTimeoutError) throw new Error("The drawing is being edited; try again");
             throw error;
@@ -649,9 +656,10 @@ export class AssistantToolsController implements PluginHostAssistant {
         verify: verifyDesktopRequestWrite,
         carriedStoredChemistry: carriesFlatDrawing,
         normalize: normalizeCommittedDocument,
-        checkFinal: assertNormalizedWriteScope,
+        checkFinal: checkFinalWithSignsDecided,
+        decide: decideRequestWrite,
         write: (document, touched, guard, base) =>
-          request.transactions.writeAssistantTransaction(requestId, document, touched, read(),
+          request.transactions.writeAssistantTransaction(requestId, requestWriteWithSignsDecided(read(), document), touched, read(),
             guardWithWriteBase(earliestWriteBase(request.tabId, callBase, base), guard), true)
       },
       pageSpace: {

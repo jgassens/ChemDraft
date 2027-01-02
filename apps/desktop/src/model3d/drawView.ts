@@ -13,7 +13,8 @@ import { engineFailureSentence } from "../engineFailureStatus";
 import {
   assertSpin3dDocumentIdentity, attachSpin3dModelFromConformer, carryElectronMarksWithMovedAtoms,
   clearElectronMarksOfNewBondsForCommit, committedElectronMarkAtoms, committedNormalForm, flattenSpunMolecule,
-  normalizeCommittedDocument, spin3dModelCoordsForMolecule, validSpin3dModelFor, type FlattenSpunOutcome, type StereoPerceiver
+  formatElementList, nativeMoleculeUnmodeledMetalElements, normalizeCommittedDocument, spin3dModelCoordsForMolecule,
+  validSpin3dModelFor, type FlattenSpunOutcome, type StereoPerceiver
 } from "../documentWorkflow";
 import type { DoubleBondStereoReader } from "../interaction/doubleBondStereo";
 import { quatNormalize, quatToViewMatrix, type Quaternion } from "../interaction/rotation3d";
@@ -193,6 +194,16 @@ export type DrawModel3dViewResult =
   | { status: "refused"; document: ChemDraftDocument; reason: string };
 
 const COULD_NOT_DRAW = "The 3D view could not be drawn";
+
+/**
+ * Why a molecule with a metal can't be drawn from its 3D view, or undefined: Spin 3D's flatten and its checks read no
+ * coordination bonds, so a metal's model is shown and never drawn anew. The command and its button say it alike.
+ */
+export function model3dDrawViewMetalReason(molecule: MoleculeObject): string | undefined {
+  const metals = nativeMoleculeUnmodeledMetalElements(molecule);
+  return metals.length > 0 ? `${COULD_NOT_DRAW}: a new drawing of a molecule with ${formatElementList(metals)} isn't supported yet.` : undefined;
+}
+
 const NEW_MODEL = "A new 3D model can be made from the drawing.";
 
 /**
@@ -270,6 +281,8 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
     return refuse(`${read.reason.replace(/^The 3D model is damaged: The 3D model /, "The 3D model is damaged: it ")} ${NEW_MODEL}`);
   }
   if (read.status === "outdated") return refuse(`The 3D model no longer matches the drawing: ${read.reason} ${NEW_MODEL}`);
+  const metal = model3dDrawViewMetalReason(molecule);
+  if (metal) return refuse(metal);
   const record = read.model;
 
   // By id, never by position: the record's order is its own.
@@ -379,7 +392,7 @@ function drawView(input: DrawModel3dViewInput, refuse: (reason: string) => DrawM
   // marks carried, cleared of new bonds, normalized, then the guard's own OpenChemLib read-back of every molecule.
   const before = committedNormalForm(document);
   const after = normalizeCommittedDocument(clearElectronMarksOfNewBondsForCommit(document,
-    carryElectronMarksWithMovedAtoms(document, next, PRESERVE_CHEMISTRY), PRESERVE_CHEMISTRY));
+    carryElectronMarksWithMovedAtoms(document, next, PRESERVE_CHEMISTRY), PRESERVE_CHEMISTRY), { before: document });
   const guarded = policyChemistryRefusals(PRESERVE_CHEMISTRY, {
     before: document, next, after, normalize: committedNormalForm, markAtoms: committedElectronMarkAtoms, stereoEngine: input.ocl
   }, `apply "${DRAW_MODEL3D_VIEW_LABEL}"`);

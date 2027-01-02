@@ -5,7 +5,9 @@ import test from "node:test";
 import { buildRelease, checksumsText, manifestText, parseNightlyAppcast } from "./feeds.mjs";
 import { CHECKSUMS_NAME, FEEDS, MANIFEST_NAME, PLATFORMS } from "./nightly-files.mjs";
 import { FakeGitHub, nightlyKeys, REPO, sha, sha256, stableTestKeys, stageArtifacts, temporaryFolder } from "./nightly-test-fixtures.mjs";
-import { checkEarlierRun, nightlyClient, publishNightly } from "./publish.mjs";
+import { releaseBody } from "./release-body.mjs";
+import { createRequest } from "./github.mjs";
+import { checkEarlierRun, nightlyClient, NOTES_PATH, publishNightly, readNotes } from "./publish.mjs";
 
 const OLD = "1.2.7-nightly.20270101";
 const NEW = "1.2.7-nightly.20270102";
@@ -311,4 +313,65 @@ test("publish_run takes only a successful run of this workflow on main", async (
 test("the manifest text is the same whoever composes it", (t) => {
   const { manifest, dir } = nightly(t, NEW);
   assert.equal(manifestText(manifest), readFileSync(join(dir, MANIFEST_NAME), "utf8"));
+});
+
+test("the release page opens with the test request, then the notes of the built commit, then the install steps", async (t) => {
+  const built = nightly(t, NEW, { commit: sha("b") });
+  const github = new FakeGitHub();
+  github.contents[`${sha("b")}:${NOTES_PATH}`] = "\n  Known problem: one.\n\n";
+  await publish(github, built, { workflowNotes: "Main notes." });
+  const { body } = github.nightly();
+  assert.ok(body.startsWith("**Help test this build.** Nobody has tried this exact build by hand yet."));
+  const order = ["**Help test this build.**", "These builds are made automatically", "**Version:**", "**Source:**", "Known problem: one.", "## Installing"].map((text) => body.indexOf(text));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  assert.ok(order.every((index) => index >= 0));
+  assert.ok(!body.includes("Main notes."));
+});
+
+test("without a file in the built commit the workflow checkout's copy is used, and without either there are no notes", async (t) => {
+  const built = nightly(t, NEW);
+  const withMain = new FakeGitHub();
+  await publish(withMain, built, { workflowNotes: "Main notes.\n" });
+  assert.ok(withMain.nightly().body.includes("\nMain notes.\n\n## Installing"));
+  const none = new FakeGitHub();
+  await publish(none, built, { workflowNotes: "  \n" });
+  assert.equal(none.nightly().body, releaseBody({ manifest: JSON.parse(none.download(MANIFEST_NAME).toString("utf8")), repo: REPO }));
+});
+
+test("an empty notes file in the built commit means no notes and does not fall back", async (t) => {
+  const built = nightly(t, NEW);
+  const github = new FakeGitHub();
+  github.contents[`${built.manifest.commit}:${NOTES_PATH}`] = "";
+  await publish(github, built, { workflowNotes: "Main notes." });
+  assert.ok(!github.nightly().body.includes("Main notes."));
+});
+
+test("a notes error other than 404, or notes over 20,000 characters, fail before the release changes", async (t) => {
+  const built = nightly(t, NEW);
+  const failing = new FakeGitHub();
+  failing.contentsStatus = 502;
+  await assert.rejects(publish(failing, built), /502/);
+  assert.deepEqual([failing.writes, failing.releases], [[], []]);
+  const big = new FakeGitHub();
+  big.contents[`${built.manifest.commit}:${NOTES_PATH}`] = "x".repeat(20001);
+  await assert.rejects(publish(big, built), /limit is 20000/);
+  assert.deepEqual(big.writes, []);
+  const oldBuilt = nightly(t, OLD);
+  const published = new FakeGitHub();
+  await publish(published, oldBuilt);
+  const before = published.nightly().body;
+  published.writes.length = 0;
+  published.contentsStatus = 500;
+  await assert.rejects(publish(published, built), /500/);
+  assert.deepEqual(published.writes, []);
+  assert.equal(published.nightly().body, before);
+});
+
+test("readNotes reads Markdown through the real request function when GitHub echoes the accept value", async () => {
+  const markdown = "# Notes\n\nA fix.\n";
+  const fetch = async (_url, { headers }) => new Response(markdown, {
+    status: 200, headers: { "content-type": `${headers.accept}; charset=utf-8` } });
+  const request = createRequest({ token: "t", fetch });
+  const notes = await readNotes({ request, repo: REPO, commit: sha("a"), fallback: "" });
+  assert.equal(notes.trim(), markdown.trim());
 });

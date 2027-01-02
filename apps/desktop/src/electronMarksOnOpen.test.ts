@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { admitParsedDocument, type ChemDraftDocument, type ElectronMarkObject, type MoleculeObject } from "@chemdraft/chem-core";
 import { openChemDraftPayload } from "@chemdraft/cdx-compat";
-import { withNativeDocumentLabelBondSides } from "@chemdraft/document-workflow-core";
+import { applySignOpeningDecisions, withNativeDocumentLabelBondSides } from "@chemdraft/document-workflow-core";
 import { electronMarkAssociationRadiusPx, planMoleculeAtomLabels } from "@chemdraft/layout-engine";
 import { loadAgentDocument } from "../../../packages/chemdraft-cli/src/documentInput";
 import { OLD_NH_MOLECULES, OLD_NH_TURNS, oldNhDrawing } from "../../../packages/document-workflow-core/test/oldNhSigns";
@@ -21,8 +21,10 @@ const moleculeOf = (document: ChemDraftDocument) => document.pages[0].objects.fi
 const signOf = (document: ChemDraftDocument) => document.pages[0].objects.find((object): object is ElectronMarkObject => object.type === "electron-mark")!;
 /** How far the sign's ink, as the page draws it, is from the nearest letter (below zero: it lies on one). */
 const letterGap = (document: ChemDraftDocument) => inkGapToLetters(moleculeOf(document), renderedDiscs(document.pages[0], signOf(document)));
-/** What the reader made of a file before it had the step: the payload with its label bond sides. */
-const readWithoutStep = (contents: string) => withNativeDocumentLabelBondSides(openChemDraftPayload(contents).document!);
+/** What the reader made of a file before it had the step: the payload with its label bond sides, and (since 1.2.7) each
+ * sign's owner recorded once by the opening rule, which the slide reads. */
+const readWithoutStep = (contents: string) =>
+  applySignOpeningDecisions(withNativeDocumentLabelBondSides(openChemDraftPayload(contents).document!)).document;
 /** The opened document as the window installs it, saved. */
 const savedAgain = (opened: ChemDraftDocument) => workflow.createNativeSavePayload(
   workflow.normalizeCommittedDocument(admitParsedDocument(opened), { preserveElectronMarks: true })).contents;

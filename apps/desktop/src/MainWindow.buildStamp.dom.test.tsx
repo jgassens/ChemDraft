@@ -51,7 +51,7 @@ vi.mock("./dialogs/dialogTransport", () => ({ nativeDialogTransport: {
   open: async (snapshot: NonNullable<typeof native.snapshot>) => { native.snapshot = snapshot; return { hostId: "host", windowLabel: "dialog-main-about-0" }; },
   publish: native.publish, close: async () => {}
 } }));
-vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "0.0.0-test" }));
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "0.0.0-test", getIdentifier: async () => "org.chemdraft.desktop" }));
 vi.mock("./problemReports", async original => ({
   ...await original<typeof import("./problemReports")>(),
   currentReportEnvironment: native.reportEnvironment, openProblemReport: native.openReport

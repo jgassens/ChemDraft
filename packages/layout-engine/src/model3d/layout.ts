@@ -1,5 +1,6 @@
 // Adapted from ReShiki models3d.rs (6597dd4), MIT. See NOTICE.
 import { drawBall, type Ball } from "./balls";
+import { drawChargeHalo } from "./chargeHalo";
 import { contacts } from "./contact";
 import { drawLabel } from "./labels";
 import { element, isHydrogen } from "./elements";
@@ -124,6 +125,7 @@ export function layoutModel3D(input: Model3DInput): Model3DLayout {
       hidden.add(ball);
       continue;
     }
+    drawChargeHalo(paint, ball, key + "-charge");
     // Stick and wireframe have no ball to hollow out: a stand-in is its dashed bond halves and its label.
     const ballless = ball.atom.neutral && (settings.style === "stick" || settings.style === "wireframe");
     if (settings.style === "stick" && !ballless) drawJoint(paint, key, ball, neighbors);

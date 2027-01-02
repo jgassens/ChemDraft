@@ -10,6 +10,8 @@ export interface Model3DAtom {
   element: string;
   position: Model3DPoint;
   formalCharge?: number;
+  /** The whole charge the atom's halo shows, when the label's `formalCharge` is not it (a mark drawn beside the model is not repeated as a sign). */
+  haloCharge?: number;
   /** The drawing's label when this atom only stands in for it; shown under every atom-label setting. */
   label?: string;
   /** The label's own charge and reading anchor, as the page planned them. */
@@ -35,6 +37,8 @@ export interface Model3DSettings {
   depthFade: number;
   perspective: number;
   background: "none" | "card";
+  /** The halo behind a charged atom's ball; `on` when missing. */
+  chargeHalo: "on" | "off";
 }
 
 export interface Model3DView {

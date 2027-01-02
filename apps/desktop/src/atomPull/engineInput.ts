@@ -13,6 +13,7 @@ import {
   createEngine3DBondSignature, createEngine3DGraphSignature, type Engine3DCoordinate, type Engine3DSessionInput
 } from "@chemdraft/engine3d-api";
 import type { HydrogenPlacement } from "../chemistry3d/hydrogens";
+import { zincComplexIssue } from "../model3d/zinc";
 import {
   ENGINE3D_MOLFILE_MAX_COUNT, molfileLabelNumbers, serializeEngine3dMolfile, withMolfileMasses
 } from "../engine3dSidecar";
@@ -82,29 +83,41 @@ export function atomPullStandIns(molecule: MoleculeObject, molfile: string): { m
   return { molecule: standing, molfile: withMolfileMasses(sent, molfileLabelNumbers(molecule, atoms, drawnMasses)), atoms };
 }
 
-/** Per atom, the orders of its bond lines in a V2000 molfile added up. */
+/** Per atom, the orders of its bond lines in a V2000 molfile added up; a coordination bond (type 9) counts 0. */
 function molfileBondOrderSums(molfile: string): number[] {
   const lines = molfile.split(/\r?\n/);
   const atomCount = Number(lines[3]?.slice(0, 3));
   const sums = new Array<number>(atomCount).fill(0);
   for (const line of lines.slice(4 + atomCount, 4 + atomCount + Number(lines[3]?.slice(3, 6)))) {
     const order = Number(line.slice(6, 9));
-    for (const atom of [Number(line.slice(0, 3)) - 1, Number(line.slice(3, 6)) - 1]) sums[atom]! += order === 4 ? 1.5 : order;
+    for (const atom of [Number(line.slice(0, 3)) - 1, Number(line.slice(3, 6)) - 1]) {
+      sums[atom]! += order === 4 ? 1.5 : order === 9 ? 0 : order;
+    }
   }
   return sums;
 }
 
-/** Refuses, as unavailable, a molecule whose engine molfile has an atom UFF cannot pull. */
+/**
+ * Refuses, as unavailable, a molecule whose engine molfile has an atom UFF cannot pull. Zinc is pulled when the
+ * zinc rules (`zincComplexIssue`) have nothing against the molecule, and refused with their reason otherwise.
+ */
 export function assertPullableAtoms(molecule: MoleculeObject, molfile: string): void {
   const symbols = molfileAtomSymbols(molfile);
+  let zinc = false;
   for (const [index, symbol] of symbols.entries()) {
     const label = molecule.atoms[index]?.element.trim() ?? symbol;
     if (PULLABLE_ELEMENTS.has(symbol)) continue;
+    if (symbol === "Zn") {
+      zinc = true;
+      continue;
+    }
     if (NOBLE_GASES.has(symbol) || !/^[A-Z][a-z]?$/.test(symbol)) {
       throw new AtomPullUnavailable("unsupported-element", `UFF can't pull ${symbol === label ? symbol : `"${label}"`}`);
     }
     throw new AtomPullUnavailable("metal", `pulling a molecule with a metal (${symbol}) isn't supported`);
   }
+  const issue = zinc ? zincComplexIssue(molecule) : undefined;
+  if (issue) throw new AtomPullUnavailable("metal", issue);
 }
 
 /**
@@ -173,7 +186,8 @@ export interface AtomPullEngineInput {
 
 /**
  * The engine's input: `molfile` (written for `molecule`, one line per drawn atom) with an atom line and
- * a single bond for each added hydrogen. Refuses, as unavailable, more than V2000's 999 atoms or bonds.
+ * a single bond for each added hydrogen, and each coordination bond (type 9) as a plain single bond, the only
+ * kind the engine reads. Refuses, as unavailable, more than V2000's 999 atoms or bonds.
  */
 export function atomPullEngineInput(molecule: MoleculeObject, molfile: string, placement: HydrogenPlacement): AtomPullEngineInput {
   const lines = molfile.split(/\r?\n/);
@@ -199,7 +213,7 @@ export function atomPullEngineInput(molecule: MoleculeObject, molfile: string, p
     `${n3(atoms)}${n3(bonds)}${lines[3]!.slice(6)}`,
     ...lines.slice(4, 4 + atomCount),
     ...hydrogenLines,
-    ...lines.slice(4 + atomCount, bondEnd),
+    ...lines.slice(4 + atomCount, bondEnd).map(line => line.slice(6, 9) === "  9" ? `${line.slice(0, 6)}  1${line.slice(9)}` : line),
     ...hydrogenBonds,
     ...lines.slice(bondEnd)
   ].join("\n");

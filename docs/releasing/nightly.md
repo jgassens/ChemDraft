@@ -12,7 +12,7 @@ ChemDraft Nightly is an automatically built snapshot of the day's changes. It ca
 | Debian package | `chem-draft` | `chem-draft-nightly` |
 | Polkit action | `org.chemdraft.update` | `org.chemdraft.nightly.update` |
 | Password-store service | `org.chemdraft.desktop.plugin-web` | `org.chemdraft.desktop.plugin-web.nightly` |
-| Icons | `icons/` | `icons/nightly/` with an N badge |
+| Icons | `icons/` | `icons/nightly/`, a dark moon and benzene ring (`icon.svg`) |
 
 The identifier separates macOS application data, the single-instance lock, and WebKit storage. It also separates Windows WebView2 data and the Linux D-Bus single-instance name. On Linux the package icons are named `chemdraft-nightly`, the desktop file is `ChemDraft Nightly.desktop`, and the library folder is `/usr/lib/ChemDraft Nightly`. The Windows per-user install directory and uninstall entry come from the nightly product name. App Paths remains exclusive to stable.
 
@@ -69,6 +69,10 @@ The owner supplies the public values. Private signing material is not stored in 
 Until both public values are present, a build requires the explicit `--allow-missing-keys` flag. That build has no update feed or key. The macOS plist sets `SUFeedURL` and `SUPublicEDKey` to empty strings, overwriting the values merged from `Info.plist`; Sparkle does not start and there is no Check for Updates… item. Windows and Linux carry an empty public key and an empty endpoint list, and their update command says, "Updates are off in this nightly build."
 
 Automatic checks retain the same daily settings as stable. Sparkle's `SUAutomaticallyUpdate` and `SUAllowsAutomaticUpdates` are `false`, and the Windows and Linux flows ask before every install. The Linux administrator side accepts only `chem-draft-nightly` packages signed by the nightly minisign key, and runs only `/usr/bin/chemdraft-nightly` through `org.chemdraft.nightly.update`.
+
+## Release page notes
+
+The release page opens with a request to test the build, then the warning, the version and source lines, and the contents of `release-notes/nightly.md` (trimmed, at most 20,000 characters, omitted when blank). The publisher reads that file from the commit that was built, so a branch updates the notes together with its fixes; a commit without the file uses the copy on `main`, and an empty file means no notes. Any other read error stops the publish before the release changes.
 
 ## Nothing is shared with stable
 

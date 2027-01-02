@@ -33,6 +33,7 @@ export const model3dLooks = ["flat", "glossy"] as const;
 export const model3dHydrogenModes = ["all", "polar", "none"] as const;
 export const model3dAtomLabelModes = ["none", "heteroatoms", "all"] as const;
 export const model3dBackgrounds = ["none", "card"] as const;
+const model3dChargeHalos = ["on", "off"] as const;
 
 export type Model3dBondOrder = typeof model3dBondOrders[number];
 export type Model3dShow = typeof model3dShows[number];
@@ -55,6 +56,8 @@ export interface Model3dSettings {
   /** 0 to 1. */
   perspective: number;
   background: typeof model3dBackgrounds[number];
+  /** The halo behind a charged atom's ball. Missing means `on`: a model stored before this setting has its halo. */
+  chargeHalo?: typeof model3dChargeHalos[number];
 }
 
 export interface Model3dQuaternion { w: number; x: number; y: number; z: number }
@@ -266,6 +269,10 @@ function checkSettings(raw: unknown): Check<Model3dSettings> {
   if (!unitInterval(raw.depthFade)) return fail("depthFade is not a number from 0 to 1");
   if (!unitInterval(raw.perspective)) return fail("perspective is not a number from 0 to 1");
   if (!oneOf(model3dBackgrounds, raw.background)) return fail(`unknown background ${quoted(raw.background)}`);
+  // Missing is fine (an older file); a value present must be one of the two.
+  if (raw.chargeHalo !== undefined && !oneOf(model3dChargeHalos, raw.chargeHalo)) {
+    return fail(`unknown charge halo setting ${quoted(raw.chargeHalo)}`);
+  }
   return { ok: true, value: raw as unknown as Model3dSettings };
 }
 

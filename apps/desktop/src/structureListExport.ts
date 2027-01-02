@@ -6,7 +6,7 @@ import {
 } from "@chemdraft/chem-core";
 import {
   assertMolfileExportIdentity, assertTiltedMolfileExportIdentity, documentDrawingDefaults, isTilted, moleculeBeforeTilt, moleculeToInteropMolfile, expandNativeMoleculeLabelGroups,
-  nativeSingleHeavyElementLabelValence, pushAtomMapsDroppedWarning
+  nativeSingleHeavyElementLabelValence, nativeDocumentSignExportWarnings, pushAtomMapsDroppedWarning
 } from "@chemdraft/document-workflow-core";
 import { getExportFormatDescriptor, repeatUnitExportWarnings, repeatUnitMolfileGroups, type ExportWarning, type TextExportResult } from "@chemdraft/export-engine";
 import { nativeBondOrderResolution } from "@chemdraft/layout-engine";
@@ -147,6 +147,8 @@ export async function exportStructureListSdf(
       + "$$$$\n");
   }
   warnings.push(...await tiltedPictureWarnings(molecules));
+  // As every export route says when the drawing's signs do not match a saved charge: the records hold the saved charges.
+  if (molecules.length > 0) warnings.push(...nativeDocumentSignExportWarnings(document));
   return {
     format: descriptor.id,
     kind: "text",
@@ -173,6 +175,8 @@ export async function exportStructureListSmi(document: ChemDraftDocument): Promi
       warnings.push(smilesWriteFailure(molecule, error));
     }
   }
+  // As every export route says when the drawing's signs do not match a saved charge: the lines hold the saved charges.
+  if (molecules.length > 0) warnings.push(...nativeDocumentSignExportWarnings(document));
   return {
     format: descriptor.id,
     kind: "text",

@@ -27,7 +27,7 @@ import {
   nativeMoleculeInvalidAtomStates,
   nativeTextObjectElementWithCharge,
   openNativeDocument,
-  reconcileNativeChargeMarks,
+  reconcileNativeChargeMarks, applyOwnedSignEdit,
   selectDocumentObjects,
   selectedTextToAtomLabelDisabledReason
 } from "./documentWorkflow";
@@ -329,9 +329,14 @@ describe("a charged label the atom cannot hold is refused and changes nothing", 
     const { document: plain, atom, target } = ethane();
     const neighbor = molecule(plain).atoms.find(candidate => candidate.id !== atom.id)!;
     const plus = applyChargeToolAtNativeAtom(plain, 1, target);
-    // A -1 dropped half a bond out on the side away from the bond: this carbon is the nearest atom.
+    // A -1 put half a bond out on the side away from the bond, then stored on this carbon explicitly, as a drop onto
+    // the atom records it (since 1.2.7 a sign with no record owns nothing by distance).
     const away = { x: atom.x + (atom.x - neighbor.x) / 2, y: atom.y + (atom.y - neighbor.y) / 2 };
-    const marked = reconcileNativeChargeMarks(applyChargeToolAtPoint(plus, -1, away));
+    const loose = applyChargeToolAtPoint(plus, -1, away);
+    const minus = loose.pages[0].objects.find(object => object.type === "electron-mark" && object.charge === -1)!;
+    // The drop onto the atom is a sign edit (`applyOwnedSignEdit`); commit normalization no longer counts it (1.2.7).
+    const marked = reconcileNativeChargeMarks(applyOwnedSignEdit(loose, applyPatches(loose, [{ op: "updateObject", objectId: minus.id,
+      changes: { anchor: { kind: "atom", objectId: target.objectId, atomId: atom.id }, atomAssociation: "explicit" } }])));
     const document = selectDocumentObjects(marked, marked.pages[0].id, []);
     const marks = document.pages[0].objects.filter(object => object.type === "electron-mark");
     expect(marks.map(mark => mark.type === "electron-mark" ? mark.charge : undefined).sort()).toEqual([-1, 1]);

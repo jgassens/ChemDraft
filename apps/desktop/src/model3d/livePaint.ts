@@ -20,12 +20,21 @@ export interface LiveModel3dPicture {
   edit?: LiveModel3dEditMarks;
 }
 
-/** Where a click adds a carbon (the growth arrow), the bond a release would make, and the atoms lit with it. */
+/**
+ * Where a click adds a carbon (the growth arrow), the bond a release would make, and the atoms lit with it; or a bond
+ * a click takes (`lit`), in the lit ring's color.
+ */
 export interface LiveModel3dEditMarks {
-  arrow?: { from: LivePoint; to: LivePoint };
-  bond?: { from: LivePoint; to: LivePoint };
+  /** `dashed`: the Dative Bond tool's, a dashed line. */
+  arrow?: { from: LivePoint; to: LivePoint; dashed?: true };
+  bond?: { from: LivePoint; to: LivePoint; lit?: true };
   /** In place of the model's own lit ring. */
   rings?: readonly { x: number; y: number; radius: number; held: boolean }[];
+  /**
+   * What the Eraser's click takes: rings on its atoms and their hydrogens, and its bonds, in the color the flat drawing
+   * lights what the eraser takes.
+   */
+  erase?: { rings: readonly { x: number; y: number; radius: number }[]; bonds: readonly { from: LivePoint; to: LivePoint }[] };
 }
 
 /** Where a live model draws; `createSvgLiveModel3dSurface` in the app, a recorder in tests. */
@@ -124,14 +133,26 @@ function markElements({ lit, gap, edit }: LiveModel3dPicture, make: Make): Eleme
 
 const HELD = "#f08a24";
 const ACCENT = "var(--cd-accent, #1d7f68)";
+/** What the flat drawing's eraser lights (`.native-atom-delete-hover`, `.native-bond-delete-hover`). */
+const DANGER = "var(--cd-danger, #b3261e)";
 
 /** In the lit ring's style: a white halo under each line, so that it shows on every look of the model. */
-function editElements({ arrow, bond, rings }: LiveModel3dEditMarks, make: Make): Element[] {
+function editElements({ arrow, bond, rings, erase }: LiveModel3dEditMarks, make: Make): Element[] {
   const out: Element[] = [];
   const line = (from: LivePoint, to: LivePoint) => ({ x1: fixed(from.x), y1: fixed(from.y), x2: fixed(to.x), y2: fixed(to.y) });
+  for (const each of erase?.bonds ?? []) {
+    out.push(make("line", { ...line(each.from, each.to), ...thin, stroke: "#ffffff", "stroke-opacity": "0.7", "stroke-width": "5" }));
+    out.push(make("line", { ...line(each.from, each.to), ...thin, stroke: DANGER, "stroke-width": "3", "data-live-model3d-erase": "bond" }));
+  }
+  for (const ring of erase?.rings ?? []) {
+    const circle = { cx: fixed(ring.x), cy: fixed(ring.y), r: fixed(ring.radius) };
+    out.push(make("circle", { ...circle, ...thin, stroke: "#ffffff", "stroke-opacity": "0.7", "stroke-width": "3" }));
+    out.push(make("circle", { ...circle, ...thin, stroke: DANGER, "stroke-width": "1.5", "data-live-model3d-erase": "atom" }));
+  }
   if (bond) {
     out.push(make("line", { ...line(bond.from, bond.to), ...thin, stroke: "#ffffff", "stroke-opacity": "0.7", "stroke-width": "5" }));
-    out.push(make("line", { ...line(bond.from, bond.to), ...thin, stroke: HELD, "stroke-width": "2.5", "data-live-model3d-bond": "true" }));
+    out.push(make("line", { ...line(bond.from, bond.to), ...thin, stroke: bond.lit ? ACCENT : HELD, "stroke-width": "2.5",
+      "data-live-model3d-bond": bond.lit ? "lit" : "true" }));
   }
   if (arrow) {
     const length = Math.hypot(arrow.to.x - arrow.from.x, arrow.to.y - arrow.from.y);
@@ -143,7 +164,8 @@ function editElements({ arrow, bond, rings }: LiveModel3dEditMarks, make: Make):
       const d = `M${fixed(arrow.from.x)} ${fixed(arrow.from.y)}L${fixed(arrow.to.x)} ${fixed(arrow.to.y)}` +
         `M${fixed(wing(1).x)} ${fixed(wing(1).y)}L${fixed(arrow.to.x)} ${fixed(arrow.to.y)}L${fixed(wing(-1).x)} ${fixed(wing(-1).y)}`;
       out.push(make("path", { d, ...thin, stroke: "#ffffff", "stroke-opacity": "0.7", "stroke-width": "4", "stroke-linejoin": "round" }));
-      out.push(make("path", { d, ...thin, stroke: ACCENT, "stroke-width": "1.5", "stroke-linejoin": "round", "data-live-model3d-arrow": "true" }));
+      out.push(make("path", { d, ...thin, stroke: ACCENT, "stroke-width": "1.5", "stroke-linejoin": "round", "data-live-model3d-arrow": "true",
+        ...(arrow.dashed ? { "stroke-dasharray": "4 3", "data-live-model3d-dashed": "true" } : {}) }));
     }
   }
   for (const ring of rings ?? []) {

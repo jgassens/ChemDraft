@@ -142,7 +142,9 @@ describe.each(["macos", "windows"] as const)("Text tool on shapes (%s)", platfor
       end: { kind: "point", point: { x: 360, y: 300 } } },
     { type: "mechanism-arrow", arrowKind: "full-headed", source: anchor,
       target: { kind: "point", point: { x: 360, y: 300 } } },
-    { type: "electron-mark", markKind: "charge", anchor, charge: 1 },
+    // A free sign as the charge tool places one at a point: recorded explicit (1.2.7; an unrecorded sign would be committed
+    // unresolved by the text's commit).
+    { type: "electron-mark", markKind: "charge", anchor, charge: 1, atomAssociation: "explicit" },
     { type: "bracket", bracketKind: "square" },
     { type: "plus" },
     { type: "annotation", message: "Note" },

@@ -1,6 +1,11 @@
+import type { MoleculeObject } from "@chemdraft/chem-core";
 import { expect, it } from "vitest";
+import { drawnHydrogenCounts } from "../../atomPull/engineInput";
+import { flatBond } from "./closeRing";
+import { engineMolecule } from "./editEngine";
+import { drawn } from "./editTestKit";
 import { editGraph, turnableBonds } from "./geometry";
-import { ledgerChange, sides } from "./ledger";
+import { ledgerChange, noCenterRows, sides } from "./ledger";
 
 const graph = (elements: string[], bonds: [number, number, string?][]) =>
   editGraph(elements, bonds.map(([a, b, order = "single"]) => ({ a, b, order })));
@@ -108,4 +113,32 @@ it("allows julolidine to flatten but refuses a readable inversion", () => {
 it("ignores nitrogen in one four-membered ring with an outside substituent", () => {
   const g = graph(["N", "C", "C", "C", "C"], [[0, 1], [1, 2], [2, 3], [3, 0], [0, 4]]);
   expect([...sides(g, [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, -1, 0, 0]).keys()].filter(k => k.endsWith("N1"))).toEqual([]);
+});
+
+/** The rows `noCenterRows` names for the drawing `molecule` as it is, with the hydrogens the drawing gives each atom, none of its atoms stated. */
+const noCenters = (molecule: MoleculeObject, stated: readonly string[] = []) => {
+  const parents = drawnHydrogenCounts(molecule).flatMap((count, i) => Array<number>(count ?? 0).fill(i));
+  return [...noCenterRows(molecule, engineMolecule(molecule, parents).graph, new Set(stated))].sort();
+};
+const chain = (elements: string[], bonds: [number, number][]) =>
+  drawn(elements.map((element, i): [string, number, number] => [element, 30 * i, i % 2 ? 15 : 0]), bonds.map(([a, b]): [number, number] => [a + 1, b + 1]));
+
+it("names the rows of atoms that surely are no center: two hydrogens, two equal single atoms, and nothing wider", () => {
+  // CF2 and C(CH3)2 (two equal single atoms), each methyl and CH2 (two or more hydrogens the engine adds).
+  expect(noCenters(chain(["C", "C", "F", "F", "Cl"], [[0, 1], [1, 2], [1, 3], [1, 4]]))).toEqual(["center C1", "center C2"]);
+  const dimethyl = chain(["C", "C", "C", "F", "Cl"], [[0, 1], [1, 2], [1, 3], [1, 4]]);
+  expect(noCenters(dimethyl)).toEqual(["center C1", "center C2", "center C3"]);
+  // The drawing states the center: it stays asked about.
+  expect(noCenters(dimethyl, [dimethyl.atoms[1]!.id])).toEqual(["center C1", "center C3"]);
+  // Two groups that only look alike are no reason: the carbinol between two equal CH(F)CH3 groups, and a CH with three different groups.
+  const carbinol = chain(["C", "C", "F", "C", "O", "C", "F", "C"], [[0, 1], [1, 2], [1, 3], [3, 4], [3, 5], [5, 6], [5, 7]]);
+  expect(noCenters(carbinol)).toEqual(["center C1", "center C8"]);
+  expect(noCenters(chain(["C", "C", "F", "Cl"], [[0, 1], [1, 2], [1, 3]]))).toEqual(["center C1"]);
+});
+
+it("judges the drawing after the bond: a CH2 that gives a hydrogen to it is asked about, and its neighbor CH2 is not", () => {
+  const hexane = chain(Array(6).fill("C"), [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]]);
+  const closed = flatBond(hexane, 1, 4);
+  if ("status" in closed) throw new Error(closed.reason);
+  expect(noCenters(closed)).toEqual(["center C1", "center C3", "center C4", "center C6"]);
 });
