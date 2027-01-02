@@ -94,8 +94,10 @@ function direct(document: ChemDraftDocument, delta: Point) {
 
 function inSelection(document: ChemDraftDocument, delta: Point) {
   const center = centerOf(markOf(document));
-  const selected = selectDocumentObjects(document, "page_1", ["mark", "other"]);
-  const r = dropElectronMarksInSelection(selected, ["mark", "other"], delta,
+  // The second object "other" only some documents have (`setup` adds it); select what is there.
+  const ids = ["mark", ...(document.pages[0]!.objects.some(object => object.id === "other") ? ["other"] : [])];
+  const selected = selectDocumentObjects(document, "page_1", ids);
+  const r = dropElectronMarksInSelection(selected, ids, delta,
     { grabbedObjectId: "mark", point: { x: center.x + delta.x, y: center.y + delta.y } });
   return r.document;
 }

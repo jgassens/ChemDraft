@@ -64,7 +64,9 @@ describe("movedPieceMarks", () => {
     const middle = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
     const turned = (atom: { x: number; y: number }) => ({ x: middle.x - (atom.y - middle.y), y: middle.y + 40 + (atom.x - middle.x) });
     const after = { ...before, atoms: before.atoms.map((atom, i) => i < 2 ? { ...atom, ...turned(atom) } : atom) };
-    const marks = [lonePair(before, 0, "moving"), lonePair(before, 1, "found", false), lonePair(before, 2, "staying")];
+    const marks = [lonePair(before, 0, "moving"), lonePair(before, 1, "found"), lonePair(before, 2, "staying"),
+      // Lies by the moved second atom but names none: by the rule for signs it belongs to no atom and stays where it is.
+      lonePair(before, 1, "loose", false)];
     const page = { ...createPhase4Document().pages[0]!, objects: [before, ...marks] as DocumentObject[] };
     const patches = movedPieceMarks(page, before, after, [p.id, q.id]);
     expect(patches.map(patch => patch.op === "updateObject" ? patch.objectId : patch.op)).toEqual(["moving", "found"]);
@@ -82,6 +84,7 @@ describe("movedPieceMarks", () => {
     expect(owners.get("found")).toEqual({ objectId: before.id, atomId: q.id });
     expect(mark("found").atomAssociation).toBe("explicit");
     expect(mark("staying")).toEqual(marks[2]);
+    expect(mark("loose")).toEqual(marks[3]);
   });
 
   it("names the atoms by their new ids in the molecule they joined", () => {

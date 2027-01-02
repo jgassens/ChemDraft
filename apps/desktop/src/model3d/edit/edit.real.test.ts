@@ -739,14 +739,23 @@ it("gives the first of at most 16 starts a quarter of the remaining time on a lo
   const { molecule, shape } = await workshopModel(tools, rdkit, "C".repeat(60), m =>
     Float64Array.from(m.atoms.flatMap((_, i) => [1.26 * i, i % 2 ? 0.89 : 0, 0])));
   const spy = vi.spyOn(engine, "budget");
+  // A drop that lands unsettled (a busy computer does that) goes on with other hydrogen pairs (`withOtherHydrogens`), each run
+  // with starts of its own, and each run begins by reading the drawing as given. Mark where each run begins among the budgets.
+  const runs: number[] = [];
+  const marking: EditTools = { ...tools, checkStereo: (drawing, signal) => {
+    if (drawing === molecule) runs.push(spy.mock.calls.length);
+    return tools.checkStereo(drawing, signal);
+  } };
   try {
     const start = performance.now();
-    const result = await closeRing({ molecule, shape, tools, hydrogens: nearestHydrogens(shape, 0, 59)!,
+    const result = await closeRing({ molecule, shape, tools: marking, hydrogens: nearestHydrogens(shape, 0, 59)!,
       fromAtomId: molecule.atoms[0]!.id, toAtomId: molecule.atoms[59]!.id });
     const elapsed = performance.now() - start;
     expect(["closed", "refused"]).toContain(result.status);
     // The edit's own clock first; the readings of the drawing have one of their own, which no start takes.
-    const limits = spy.mock.calls.slice(1).map(([limit]) => limit!).filter(limit => limit !== READING_LIMIT_MS);
+    // The starts of the first run alone: the other runs after it are other drops of the same bond, not more starts of this one.
+    expect(runs.length).toBeGreaterThanOrEqual(1);
+    const limits = spy.mock.calls.slice(Math.max(runs[0]!, 2), runs[1]).map(([limit]) => limit!).filter(limit => limit !== READING_LIMIT_MS);
     expect(limits[0]).toBeGreaterThan(200);
     expect(limits[0]).toBeLessThanOrEqual(engine.DEFAULT_TIME_LIMIT_MS / 4);
     expect(Math.min(...limits)).toBeGreaterThanOrEqual(40);

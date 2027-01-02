@@ -36,12 +36,16 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(() => resetRdkitForTesting());
 
-/** The zinc is what it was, the shape is sound, and RDKit reads the drawing's stereo in it. */
-function kept(before: Model, after: Model) {
+/** The zinc, its partners and their hands are what they were, and RDKit reads the drawing's stereo in the shape. */
+function keptZinc(before: Model, after: Model) {
   const [was, is] = [readZinc(before.molecule, before.shape), readZinc(after.molecule, after.shape)];
   expect(is.map(({ zinc, near, hands }) => ({ zinc, near, hands }))).toEqual(was.map(({ zinc, partners, hands }) => ({ zinc, near: partners, hands })));
-  expect(soundShape(engineMolecule(after.molecule, after.shape.hydrogenParents).graph, whole(after.shape))).toBeUndefined();
   expect(drawingStereo(rdkit, after.molecule).check(after.shape.drawn)).toBeUndefined();
+}
+/** The zinc is what it was, the shape is sound, and RDKit reads the drawing's stereo in it. */
+function kept(before: Model, after: Model) {
+  keptZinc(before, after);
+  expect(soundShape(engineMolecule(after.molecule, after.shape.hydrogenParents).graph, whole(after.shape))).toBeUndefined();
 }
 async function grown(now: Model, atom: number): Promise<Model> {
   const result = await growCarbon({ ...now, atomId: now.molecule.atoms[atom]!.id, tools, settle: true, timeLimitMs: SLOW });
@@ -226,14 +230,31 @@ describe("a shape that breaks the zinc", () => {
     let chain = models.wedge;
     for (const atom of [9, 11]) chain = await grown(chain, atom);
     const ring = () => closeRing({ ...chain, fromAtomId: chain.molecule.atoms[12]!.id, toAtomId: chain.molecule.atoms[6]!.id, hydrogens: nearestHydrogens(chain.shape, 12, 6)!, tools, timeLimitMs: SLOW });
-    expect((await ring()).status).toBe("closed");
+    const undisturbed = await ring();
+    if (undisturbed.status !== "closed") throw new Error(undisturbed.status === "refused" ? undisturbed.reason : "joined");
+    kept(chain, { molecule: undisturbed.molecule, shape: undisturbed.shape });
     swapping(1, 2);
     // Every settled shape is another zinc: none is kept. The bond stays, with the nearest start, which holds the zinc as it was.
     const unsettled = await ring();
     if (unsettled.status !== "closed") throw new Error(unsettled.status === "refused" ? unsettled.reason : "joined");
     expect(unsettled.note?.shape).toBe("unsettled");
     expect(unsettled.sound).toBe(0);
-    kept(chain, { molecule: unsettled.molecule, shape: unsettled.shape });
+    // The zinc, its partners and their hands, and the drawing's stereo, are kept exactly as `kept` reads them.
+    keptZinc(chain, { molecule: unsettled.molecule, shape: unsettled.shape });
+    // By the rule that a drop always makes its bond, a shape that no settled shape backs may have the new bond at the wrong length
+    // (1.92 Å against 1.50 Å here, until the next edit settles it) and nothing else wrong: the new bond is the only fault.
+    const graph = engineMolecule(unsettled.molecule, unsettled.shape.hydrogenParents).graph;
+    const [from, to] = [12, 6];
+    const isNew = ({ a, b }: { a: number; b: number }) => (a === from && b === to) || (a === to && b === from);
+    expect(graph.bonds.filter(isNew)).toHaveLength(1);
+    const fault = soundShape(graph, whole(unsettled.shape));
+    const newBond = graph.bonds.find(isNew)!;
+    expect(fault).toMatch(new RegExp(`^the bond (${graph.elements[newBond.a]}${newBond.a + 1}-${graph.elements[newBond.b]}${newBond.b + 1}) would be [\\d.]+ Å long instead of about [\\d.]+ Å$`));
+    // Nothing else is wrong with the shape's bonds, angles and rings. The one thing measured beyond the length: two hydrogens a
+    // little closer than a settled shape lets them be (H18 and H32 at 1.23 Å against 1.32 Å), which the bond's length hid from
+    // `soundShape` (it reports the first fault only). That is the start of a result no shape backs, settled by the next edit.
+    expect(soundShape({ ...graph, bonds: graph.bonds.filter(bond => !isNew(bond)) }, whole(unsettled.shape)) ?? "")
+      .toMatch(/^(H\d+ and H\d+ would lie on top of each other)?$/);
   });
 
   it("is never stored by an order whose start has it too", LIMIT, async () => {

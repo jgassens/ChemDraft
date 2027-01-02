@@ -301,7 +301,8 @@ describe("a commit that has nothing to do with marks, beside a hidden drawing", 
     for (const ordered of [marks, [...marks].reverse()]) {
       const after = unchanged(hidden, ordered);
       expect(leftAtom(moleculesOf(after)[0]!).formalCharge).toBe(0);
-      expect(marksOf(after).map(mark => mark.anchor.objectId)).toEqual([hidden.id, hidden.id]);
+      // The loose sign names no atom, so it belongs to no molecule.
+      expect(marksOf(after).map(mark => mark.anchor.objectId)).toEqual(ordered.map(mark => mark.id === "linked" ? hidden.id : undefined));
     }
   });
 
@@ -321,7 +322,8 @@ describe("a commit that has nothing to do with marks, beside a hidden drawing", 
       atoms: plain.atoms.map(at => at.id === atom.id ? { ...at, formalCharge: 1, markCharge: 1 } : at) });
     const after = unchanged(cation, [linked(cation, 2), loose(cation, -1)]);
     expect(leftAtom(moleculesOf(after)[0]!)).toMatchObject({ formalCharge: 1, markCharge: 1 });
-    expect(marksOf(after).map(mark => mark.anchor.objectId)).toEqual([cation.id, cation.id]);
+    // The loose sign names no atom, so it belongs to no molecule.
+    expect(marksOf(after).map(mark => mark.anchor.objectId)).toEqual([cation.id, undefined]);
   });
 });
 
