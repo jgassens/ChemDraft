@@ -206,6 +206,7 @@ export default defineConfig({
   define: {
     __ABOUT_PROVENANCE__: JSON.stringify({ components, licenseTexts }),
     "import.meta.env.CHEMDRAFT_WKPROFILE": JSON.stringify(process.env.CHEMDRAFT_WKPROFILE === "1" ? "1" : ""),
+    "import.meta.env.CHEMDRAFT_NIGHTLY": JSON.stringify(process.env.CHEMDRAFT_NIGHTLY === "1" ? "1" : ""),
     __BUILD_STAMP__: JSON.stringify(buildStamp()),
     __APP_VERSION__: JSON.stringify(appVersion()),
     __WORKTREE_LABEL__: JSON.stringify(worktreeLabel())
