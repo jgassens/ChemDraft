@@ -1,3 +1,4 @@
+import { isNightlyBuild } from "../nightlyBuild";
 import { WEB_DEMO } from "../webDemo/flag";
 
 export function shouldEnableArtTransformQaLayer(): boolean {
@@ -41,16 +42,28 @@ export function shouldEnableArtStyleQaLayer(): boolean {
 }
 
 /**
- * The try-out of editing a structure in its live 3D model with the Bond tool: off unless `?edit3d=1` or localStorage
- * `chemdraft.edit3dTryout` is "enabled", and never in the web demo. Read once, when the window opens.
+ * The try-out of editing a structure in its live 3D model with the Bond tool. Off unless `?edit3d=1` or localStorage
+ * `chemdraft.edit3dTryout` is "enabled"; in a nightly build (`isNightlyBuild`) on unless `?edit3d=0` or the stored
+ * setting is "disabled". Never in the web demo. Read once, when the window opens.
  */
 export function shouldEnableEdit3dTryout(): boolean {
   if (WEB_DEMO || typeof window === "undefined") return false;
+  if (!isNightlyBuild()) {
+    try {
+      return new URLSearchParams(window.location.search).get("edit3d") === "1" ||
+        window.localStorage.getItem("chemdraft.edit3dTryout") === "enabled";
+    } catch {
+      return false;
+    }
+  }
+  // A nightly is on by itself; only an explicit "off" turns it off, and an unreadable setting is no "off".
   try {
-    return new URLSearchParams(window.location.search).get("edit3d") === "1" ||
-      window.localStorage.getItem("chemdraft.edit3dTryout") === "enabled";
+    const address = new URLSearchParams(window.location.search).get("edit3d");
+    if (address === "0") return false;
+    if (address === "1") return true;
+    return window.localStorage.getItem("chemdraft.edit3dTryout") !== "disabled";
   } catch {
-    return false;
+    return true;
   }
 }
 
