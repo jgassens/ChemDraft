@@ -8,7 +8,7 @@
 import { realpathSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
-import { UsageError } from "./output";
+import { isRefusal, printableError } from "./output";
 import type { DecoderChoice } from "./protocol";
 
 const usage = `Usage:
@@ -16,17 +16,6 @@ const usage = `Usage:
                               [--timeout-ms <ms>] [--startup-timeout-ms <ms>]
   sign-opening-report report --out <dir>
 `;
-
-/** Messages that name no path or content: the harness's output guards. This tool's own are `UsageError`s. */
-const printableMessages = new Set([
-  "Output must not contain symlinks.",
-  "Output must not contain hardlinked files.",
-  "Output must not share an original's inode.",
-  "List entries must be absolute paths without tabs or newlines.",
-  "Output must be outside every original's directory.",
-  "Output must not contain an original.",
-  "Output must have a valid private index."
-]);
 
 /** Node writes what passes through its streams, paths and file contents among it, when the NODE_ ones are
  * set; tsx writes the paths of the modules it loads when TSX_DEBUG is. */
@@ -45,17 +34,6 @@ const atRepositoryRoot = () => {
     return false;
   }
 };
-
-/** What may be printed about an error: a fixed message, or an errno-style code, never the error's own text. */
-function printableError(error: unknown): string {
-  const message = error instanceof Error ? error.message : "";
-  if (error instanceof UsageError || printableMessages.has(message)) return message;
-  const code = (error as NodeJS.ErrnoException)?.code;
-  return typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? `failed (${code})` : "failed";
-}
-
-/** 2 for a refusal the user can act on, 1 for a failure. */
-const exitCodeFor = (error: unknown) => (error instanceof UsageError || printableMessages.has((error as Error)?.message) ? 2 : 1);
 
 async function main(argv: string[]): Promise<number> {
   // Before anything private is read.
@@ -106,7 +84,7 @@ async function main(argv: string[]): Promise<number> {
       process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
       return exitCode;
     } catch (error) {
-      return fail(`collect ${printableError(error)}`, exitCodeFor(error));
+      return fail(`collect ${printableError(error)}`, (isRefusal(error) ? 2 : 1));
     }
   }
   if (command === "report") {
@@ -120,7 +98,7 @@ async function main(argv: string[]): Promise<number> {
       process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
       return exitCode;
     } catch (error) {
-      return fail(`report ${printableError(error)}`, exitCodeFor(error));
+      return fail(`report ${printableError(error)}`, (isRefusal(error) ? 2 : 1));
     }
   }
   return fail(`unknown command.\n${usage}`, 2);

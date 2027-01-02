@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { readSerializedDocument } from "../../packages/chem-core/src/index";
 import { signOpeningDecisions, type SignOpeningPageDecisions } from "../../packages/document-workflow-core/src/signOpeningRule";
 import { lines, readBounded, withCopy, safeError } from "../cdx-compat-harness/io";
-import { appendOutput, noSymlink, writeOutput } from "../cdx-compat-harness/safety";
+import { noSymlink, replaceOutput } from "../cdx-compat-harness/safety";
 import { addFile, emptyTally, inChargeSignOnlySubset, type Tally } from "./counts";
 import { privateOutput, UsageError } from "./output";
 
@@ -74,7 +74,8 @@ export async function report(outArgument: string): Promise<{ summary: ReportSumm
   await privateOutput(out);
   const directory = join(out, "private", "chemdraft");
   const results = join(out, "private", "signs.jsonl");
-  await writeOutput(results, "", { mode: 0o600 });
+  // Built in memory and put in place in one step at the end: an earlier result is never truncated or appended to.
+  const written: string[] = [];
 
   const all = emptyTally(), subset = emptyTally();
   const failures: Record<string, number> = {};
@@ -97,8 +98,9 @@ export async function report(outArgument: string): Promise<{ summary: ReportSumm
       failures[code] = (failures[code] ?? 0) + 1;
       line = JSON.stringify({ id, error: code });
     }
-    await appendOutput(results, `${line}\n`, { mode: 0o600 });
+    written.push(`${line}\n`);
   }
+  await replaceOutput(results, written.join(""), { mode: 0o600 });
   const failed = ids.length - read;
   return {
     summary: { command: "report", files: { read, failed }, failures, all, chargeSignsWithoutFormalCharge: subset },
